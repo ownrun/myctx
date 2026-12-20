@@ -35,7 +35,7 @@ Agents pass `search_aliases` to `save_document` ([workflow](../using.md#find-a-s
 
 ## 3. Index PDF text and scans
 
-Off by default. The [PDF worker](../../crates/myctx/src/pdf.rs) sends every stored PDF to an isolated local [extractor](../../examples/integrations/pdf/extract.py) (embedded text plus Tesseract OCR; no ports, database credentials, or blob access).
+Off by default. The [PDF worker](../../server/myctx/src/pdf.rs) sends every stored PDF to an isolated local [extractor](../../examples/integrations/pdf/extract.py) (embedded text plus Tesseract OCR; no ports, database credentials, or blob access).
 
 The worker also reads bounded UTF-8 text and JSON locally. Without the PDF sidecar, text extraction runs when embeddings are enabled for the files. Paperless imports can supply unpaginated OCR directly with the file reference. When a stored PDF is extracted, its numbered pages replace that fallback. Other formats remain searchable by filename and description.
 

@@ -9,7 +9,7 @@ use uuid::Uuid;
 
 pub static MIGRATOR: sqlx::migrate::Migrator = sqlx::migrate!("../../migrations");
 
-/// Static 4-role PostgreSQL 18 cluster bootstrap SQL (`crates/myctx/sql/roles.sql`).
+/// Static 4-role PostgreSQL 18 cluster bootstrap SQL (`server/myctx/sql/roles.sql`).
 pub const ROLES_SQL: &str = include_str!("../../sql/roles.sql");
 
 #[derive(Debug, Clone, Args)]

@@ -1,19 +1,19 @@
 [workspace]
 members = [
-  "crates/myctx",
-  "crates/myctx-blobs",
-  "crates/myctx-config",
-  "crates/myctx-core",
-  "crates/myctx-e2e",
-  "crates/myctx-files",
-  "crates/myctx-oauth",
-  "crates/myctx-sources",
-  "crates/myctx-store",
-  "crates/myctx-types",
-  "crates/myctx-console",
-  "crates/myctx-mcp",
+  "domain/myctx-types",
+  "server/myctx",
+  "server/myctx-blobs",
+  "server/myctx-config",
+  "server/myctx-console",
+  "server/myctx-core",
+  "server/myctx-e2e",
+  "server/myctx-files",
+  "server/myctx-mcp",
+  "server/myctx-oauth",
+  "server/myctx-sources",
+  "server/myctx-store",
 ]
-default-members = ["crates/myctx"]
+default-members = ["server/myctx"]
 resolver = "3"
 
 [workspace.package]
@@ -47,16 +47,16 @@ http-range-header = "1"
 httpdate = "1"
 ipnet = "2"
 jsonwebtoken = { version = "12", default-features = false, features = ["rust_crypto", "use_pem"] }
-myctx-blobs = { path = "crates/myctx-blobs" }
-myctx-config = { path = "crates/myctx-config" }
-myctx-console = { path = "crates/myctx-console" }
-myctx-core = { path = "crates/myctx-core" }
-myctx-files = { path = "crates/myctx-files" }
-myctx-mcp = { path = "crates/myctx-mcp" }
-myctx-oauth = { path = "crates/myctx-oauth" }
-myctx-sources = { path = "crates/myctx-sources" }
-myctx-store = { path = "crates/myctx-store" }
-myctx-types = { path = "crates/myctx-types" }
+myctx-blobs = { path = "server/myctx-blobs" }
+myctx-config = { path = "server/myctx-config" }
+myctx-console = { path = "server/myctx-console" }
+myctx-core = { path = "server/myctx-core" }
+myctx-files = { path = "server/myctx-files" }
+myctx-mcp = { path = "server/myctx-mcp" }
+myctx-oauth = { path = "server/myctx-oauth" }
+myctx-sources = { path = "server/myctx-sources" }
+myctx-store = { path = "server/myctx-store" }
+myctx-types = { path = "domain/myctx-types" }
 mail-parser = "1"
 md-5 = "0.11"
 nutype = { version = "0.8", features = ["serde"] }

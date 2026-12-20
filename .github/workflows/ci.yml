@@ -79,8 +79,8 @@ jobs:
               *.md|*.MD|*.svg|LICENSE|docs/assets/*|tests/verify_docs.py) continue ;;
               examples/demo/compose.yaml|examples/integrations/rauthy-external-as/Dockerfile.rauthy)
                 release=true ;;
-              crates/myctx-console/ui/*) ui=true ;;
-              .github/workflows/*|.github/docker/*|.github/actions/*|Cargo.toml|Cargo.lock|crates/*/Cargo.toml)
+              server/myctx-console/ui/*) ui=true ;;
+              .github/workflows/*|.github/docker/*|.github/actions/*|Cargo.toml|Cargo.lock|domain/*/Cargo.toml|server/*/Cargo.toml)
                 release=true ;;
             esac
             build=true
@@ -102,10 +102,10 @@ jobs:
         if: steps.changes.outputs.build_needed == 'true'
         run: |
           python3 - <<'PY'
-          import glob, sys
+          import subprocess, sys
 
           errors = []
-          for path in sorted(glob.glob("crates/**/*.rs", recursive=True)):
+          for path in sorted(subprocess.check_output(["git", "ls-files", "*.rs"], text=True).splitlines()):
               lines = open(path).read().splitlines()
               i = 0
               while i < len(lines) and (lines[i].startswith("//!") or lines[i].startswith("#![") or lines[i].strip() == ""):
@@ -164,7 +164,7 @@ jobs:
 
           SKIP_EXT = (".png", ".ico", ".lock")
           SKIP_EXACT = {
-              "crates/myctx-console/ui/package-lock.json",
+              "server/myctx-console/ui/package-lock.json",
           }
 
           errors = []
@@ -224,7 +224,7 @@ jobs:
           import json, re, sys
 
           DENY = re.compile(r"\b(A?GPL|LGPL|SSPL|CPAL|EUPL|OSL)\b", re.IGNORECASE)
-          lock = json.load(open("crates/myctx-console/ui/package-lock.json", encoding="utf-8"))
+          lock = json.load(open("server/myctx-console/ui/package-lock.json", encoding="utf-8"))
           bad = []
           for path, info in lock.get("packages", {}).items():
               if not path:
@@ -274,7 +274,7 @@ jobs:
 
       - name: Check UI dependencies for known vulnerabilities
         if: steps.changes.outputs.build_needed == 'true' || github.event_name == 'schedule'
-        working-directory: crates/myctx-console/ui
+        working-directory: server/myctx-console/ui
         run: npm audit --package-lock-only --include=dev --audit-level=high
 
   ui:
@@ -294,10 +294,10 @@ jobs:
         with:
           node-version: "24"
           cache: npm
-          cache-dependency-path: crates/myctx-console/ui/package-lock.json
+          cache-dependency-path: server/myctx-console/ui/package-lock.json
 
       - name: Check, test, and build Console UI
-        working-directory: crates/myctx-console/ui
+        working-directory: server/myctx-console/ui
         run: |
           set -euo pipefail
           npm ci
@@ -308,8 +308,8 @@ jobs:
       - name: Verify committed UI dist matches build output
         run: |
           set -euo pipefail
-          if ! git diff --exit-code crates/myctx-console/ui/dist; then
-            echo "::error::crates/myctx-console/ui/dist is out of date; run 'npm run build' in crates/myctx-console/ui and commit the result."
+          if ! git diff --exit-code server/myctx-console/ui/dist; then
+            echo "::error::server/myctx-console/ui/dist is out of date; run 'npm run build' in server/myctx-console/ui and commit the result."
             exit 1
           fi
 

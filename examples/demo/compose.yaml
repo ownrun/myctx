@@ -14,7 +14,7 @@ services:
       - ./home-policy.pdf:/demo/home-policy.pdf:ro
       - ./approval.sql:/demo/approval.sql:ro
       - ./seed.sql:/demo/seed.sql:ro
-      - ../../crates/myctx/sql/roles.sql:/demo/roles.sql:ro
+      - ../../server/myctx/sql/roles.sql:/demo/roles.sql:ro
       - ../../migrations:/demo/migrations:ro
     healthcheck:
       test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-U", "postgres", "-d", "context"]

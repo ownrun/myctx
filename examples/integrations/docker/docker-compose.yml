@@ -13,7 +13,7 @@ services:
       MYCTX_MCP_PASSWORD: ${MYCTX_MCP_PASSWORD:?set MYCTX_MCP_PASSWORD in .env}
     volumes:
       - pgdata:/var/lib/postgresql
-      - ../../../crates/myctx/sql/roles.sql:/docker-entrypoint-initdb.d/01-roles.sql:ro
+      - ../../../server/myctx/sql/roles.sql:/docker-entrypoint-initdb.d/01-roles.sql:ro
       - ./init-db.sh:/docker-entrypoint-initdb.d/02-init-db.sh:ro
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U postgres -d context"]

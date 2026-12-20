@@ -78,7 +78,7 @@ pub use self::types::{
 ///
 /// Designed to be shared across `/u/{tok}/multipart/*` (`myctx-files`),
 /// `/api/content/documents/{id}/files/multipart/*` (`myctx-console`), and the background
-/// sweeper task (`crates/myctx/src/server.rs`).
+/// sweeper task (`server/myctx/src/server.rs`).
 pub struct MultipartUploadService {
     config: Arc<Config>,
     pools: DbPools,

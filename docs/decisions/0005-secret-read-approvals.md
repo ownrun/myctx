@@ -13,7 +13,7 @@
 ## 1. Context
 
 Before this change, enabling [secrets](../sharing.md#vault-access-and-attachments) let an existing PDF reader call
-[`get_secret`](../../crates/myctx-mcp/src/tools/secrets.rs) for the entire secret on a readable record.
+[`get_secret`](../../server/myctx-mcp/src/tools/secrets.rs) for the entire secret on a readable record.
 Separate records can distinguish people. They cannot separate two agents acting for the same person.
 
 ## 2. Decision
@@ -34,7 +34,7 @@ retires outstanding requests and grants. Sharing the same record again requires 
 
 ## 3. Connection identity
 
-A stateless MCP server cannot observe a client closing a tab. The [verified access token](../../crates/myctx-oauth/src/broker/oidc.rs)
+A stateless MCP server cannot observe a client closing a tab. The [verified access token](../../server/myctx-oauth/src/broker/oidc.rs)
 identifies the current authorization. A MAC keyed by the deployment binds the request to that exact token,
 user, issuer, subject and client. A [client ID alone](https://www.rfc-editor.org/rfc/rfc6749.html#section-2.2)
 does not identify an installation. No operator-maintained list of clients is required.
@@ -71,7 +71,7 @@ On approval, return a short-lived, single-use download URL. The agent must keep 
 
 ## 5. Enforcement
 
-Extend [the transaction context](../../crates/myctx-core/src/db.rs) with the verified identity and binding
+Extend [the transaction context](../../server/myctx-core/src/db.rs) with the verified identity and binding
 from authentication. Ignore client-supplied identity fields. Require `console:full` through restrictive
 [PostgreSQL policies](0001-access-model.md) for direct reads of current and historical secrets, secret writes
 and approval decisions. MCP may request access but cannot mint grants.

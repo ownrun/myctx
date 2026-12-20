@@ -12,9 +12,9 @@
 
 One Rust binary serves:
 
-- **Web console** ([`crates/myctx-console/`](../crates/myctx-console/)): embedded Svelte UI.
-- **MCP endpoint** ([`crates/myctx-mcp/`](../crates/myctx-mcp/)): stateless Streamable HTTP `/mcp` tools.
-- **File gateway** ([`crates/myctx-files/`](../crates/myctx-files/)): streaming uploads, downloads, and short-lived capability links.
+- **Web console** ([`server/myctx-console/`](../server/myctx-console/)): embedded Svelte UI.
+- **MCP endpoint** ([`server/myctx-mcp/`](../server/myctx-mcp/)): stateless Streamable HTTP `/mcp` tools.
+- **File gateway** ([`server/myctx-files/`](../server/myctx-files/)): streaming uploads, downloads, and short-lived capability links.
 
 PostgreSQL 18 and blob storage [hold all data](#where-data-lives). Outside the server:
 
@@ -30,11 +30,11 @@ PostgreSQL 18 and blob storage [hold all data](#where-data-lives). Outside the s
 
 PostgreSQL row-level security (RLS) enforces the [document permissions and client scopes](sharing.md#two-locks) on each request.
 
-1. **Authenticate.** The console uses OpenID Connect; [`crates/myctx-oauth/`](../crates/myctx-oauth/) validates MCP bearer tokens and maps them to a linked local user.
-2. **Bind.** [`with_user_tx`](../crates/myctx-core/src/db.rs) sets the transaction-local user ID, scopes, and `actor_app` (OAuth client ID, `web-console`, or `myctx-cli`).
+1. **Authenticate.** The console uses OpenID Connect; [`server/myctx-oauth/`](../server/myctx-oauth/) validates MCP bearer tokens and maps them to a linked local user.
+2. **Bind.** [`with_user_tx`](../server/myctx-core/src/db.rs) sets the transaction-local user ID, scopes, and `actor_app` (OAuth client ID, `web-console`, or `myctx-cli`).
 3. **Enforce.** The pool connects as `myctx_mcp`, which has no `USAGE` on the `context` or `vault` schemas. `with_user_tx` switches to `myctx_user` or `myctx_vault`; role and session state reset before reuse. No identity or no scopes means no access.
 
-Roles: [`crates/myctx/sql/roles.sql`](../crates/myctx/sql/roles.sql). Policies: [`migrations/`](../migrations/).
+Roles: [`server/myctx/sql/roles.sql`](../server/myctx/sql/roles.sql). Policies: [`migrations/`](../migrations/).
 
 <a name="oauth-scopes"></a>
 
@@ -44,7 +44,7 @@ Roles: [`crates/myctx/sql/roles.sql`](../crates/myctx/sql/roles.sql). Policies: 
 
 An assistant with `context:read` can request a field on a readable document. Existing `vault:read` clients can request by ID. The [approval function](decisions/0005-secret-read-approvals.md) runs under the vault role with the original token scopes. A successful read requires a matching decision and an audit entry. The approval adds no file permissions. Write requires read in the same domain and sharing requires context read.
 
-See the [scope rules](../crates/myctx-types/src/validated/auth.rs) and [advertised scopes](../crates/myctx-config/src/auth.rs).
+See the [scope rules](../domain/myctx-types/src/validated/auth.rs) and [advertised scopes](../server/myctx-config/src/auth.rs).
 
 <a name="how-access-works"></a>
 <a name="vault-access-and-attachments"></a>
@@ -94,11 +94,11 @@ Rationale: [Decision 0004](decisions/0004-search-architecture.md). Benchmarks: [
 
 ### 5.1 Semantic search
 
-Optional [pgvector search](operations/search.md#optional-semantic-search) adds to keyword results. After commit, the [embedding worker](../crates/myctx-store/src/embeddings/index.rs) encodes passages of enrolled documents, rechecking access and version before storing vectors. The [search coordinator](../crates/myctx-store/src/documents.rs) encodes plain relevance queries outside the transaction, and PostgreSQL computes cosine distance under RLS. Document passages share one access rule. Filenames, file passages and top-level field names have separate vectors. PostgreSQL filters those vectors by current access before scoring and combines matches by document.
+Optional [pgvector search](operations/search.md#optional-semantic-search) adds to keyword results. After commit, the [embedding worker](../server/myctx-store/src/embeddings/index.rs) encodes passages of enrolled documents, rechecking access and version before storing vectors. The [search coordinator](../server/myctx-store/src/documents.rs) encodes plain relevance queries outside the transaction, and PostgreSQL computes cosine distance under RLS. Document passages share one access rule. Filenames, file passages and top-level field names have separate vectors. PostgreSQL filters those vectors by current access before scoring and combines matches by document.
 
 `fallback` mode calls the encoder only when keyword search finds nothing. For eligible queries, `hybrid` runs keyword search and semantic search concurrently in separate user transactions. Encoder failures fall back to keyword search.
 
-The console and MCP use the same [candidate limit](../crates/myctx-store/src/documents.rs) for hybrid search. They combine the two rankings by [reciprocal rank fusion](../crates/myctx-store/src/embeddings/mod.rs) before taking the requested page. A full title match after normalization gets an extra first-place contribution so it stays ahead of partial matches while indexing is pending.
+The console and MCP use the same [candidate limit](../server/myctx-store/src/documents.rs) for hybrid search. They combine the two rankings by [reciprocal rank fusion](../server/myctx-store/src/embeddings/mod.rs) before taking the requested page. A full title match after normalization gets an extra first-place contribution so it stays ahead of partial matches while indexing is pending.
 
 <a name="where-data-lives"></a>
 
@@ -118,7 +118,7 @@ Uploads publish the blob first and commit the PostgreSQL reference second, so yo
 
 ### 5.3 Blob encryption
 
-The standalone [blob engine](../crates/myctx-blobs/src/) encrypts local and S3 payloads in one authenticated streaming format (`LCB2`), with per-blob data keys wrapped by generation keys held in hybrid post-quantum `age` envelopes. See [Decision 0003](decisions/0003-blob-encryption.md) and [Storage operations](operations/storage.md).
+The standalone [blob engine](../server/myctx-blobs/src/) encrypts local and S3 payloads in one authenticated streaming format (`LCB2`), with per-blob data keys wrapped by generation keys held in hybrid post-quantum `age` envelopes. See [Decision 0003](decisions/0003-blob-encryption.md) and [Storage operations](operations/storage.md).
 
 <a name="trust-boundaries"></a>
 

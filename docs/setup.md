@@ -71,7 +71,7 @@ The [configuration template](../examples/config/config.toml) allows members of t
 
 See the [Rauthy client](../examples/integrations/rauthy/client.json), [Pocket ID browser setup](../examples/integrations/pocket-id/README.md) and [authorization design](decisions/0002-external-authorization.md).
 
-If your provider issues only standard OIDC scopes, set `scopes_supported` and `required_scopes` to those scopes. Set `default_scopes` to the minimum myctx permissions needed by all such clients. These grants [apply only to tokens without myctx scopes](../crates/myctx-oauth/src/broker/oidc.rs).
+If your provider issues only standard OIDC scopes, set `scopes_supported` and `required_scopes` to those scopes. Set `default_scopes` to the minimum myctx permissions needed by all such clients. These grants [apply only to tokens without myctx scopes](../server/myctx-oauth/src/broker/oidc.rs).
 
 </details>
 
@@ -267,7 +267,7 @@ sudo useradd --system --user-group --no-create-home myctx_mcp
 
 The database needs a UTF-8 character type (`LC_CTYPE` other than `C` or `POSIX`; `psql -l` shows it). With `LC_CTYPE` `C`, `pg_trgm` extracts no trigrams from non-ASCII text and typo-tolerant search finds nothing for it. The builtin `C.UTF-8` locale provider does not change this on its own; set `LC_CTYPE` as well.
 
-On a fresh cluster ([roles](../crates/myctx/sql/roles.sql)):
+On a fresh cluster ([roles](../server/myctx/sql/roles.sql)):
 
 ```sh
 sudo -u postgres createdb context

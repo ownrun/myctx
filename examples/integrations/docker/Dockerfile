@@ -5,13 +5,13 @@
 
 FROM node:24-bookworm-slim AS ui-builder
 
-WORKDIR /src/crates/myctx-console/ui
+WORKDIR /src/server/myctx-console/ui
 
-COPY crates/myctx-console/ui/package.json crates/myctx-console/ui/package-lock.json ./
+COPY server/myctx-console/ui/package.json server/myctx-console/ui/package-lock.json ./
 RUN --mount=type=cache,target=/root/.npm npm ci
 
-COPY crates/myctx-console/ui/index.html crates/myctx-console/ui/vite.config.ts crates/myctx-console/ui/tsconfig.json ./
-COPY crates/myctx-console/ui/src ./src
+COPY server/myctx-console/ui/index.html server/myctx-console/ui/vite.config.ts server/myctx-console/ui/tsconfig.json ./
+COPY server/myctx-console/ui/src ./src
 RUN npm run build
 
 FROM rust:1-slim-bookworm AS builder
@@ -21,8 +21,9 @@ WORKDIR /src
 # Copy workspace manifests and crates required to build the unified myctx binary.
 COPY Cargo.toml Cargo.lock ./
 COPY migrations ./migrations
-COPY crates ./crates
-COPY --from=ui-builder /src/crates/myctx-console/ui/dist ./crates/myctx-console/ui/dist
+COPY domain ./domain
+COPY server ./server
+COPY --from=ui-builder /src/server/myctx-console/ui/dist ./server/myctx-console/ui/dist
 
 RUN --mount=type=cache,target=/usr/local/cargo/registry \
     --mount=type=cache,target=/usr/local/cargo/git \
