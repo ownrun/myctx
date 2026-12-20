@@ -88,7 +88,9 @@ A rejected write adds no revision. **History** in the console shows each revisio
 
 `context.search()` runs in PostgreSQL under the caller's RLS and ranks titles, tags, [search aliases](operations/search.md#add-multilingual-search-terms), and body text. It normalizes accents (`unaccent`), stems with the configured text search configurations, tolerates typos (`pg_trgm`), and supports `"quoted phrases"`, `OR`, `-word`, and `expiring_within_days`. For plain queries, the console and MCP favor titles containing all query words and accept longer word prefixes, so "review repo" can find "How to review a repository". They combine these results with [file and field matches](using.md#find-a-source) before pagination. File metadata and indexed page text use the caller's file permissions. PostgreSQL checks document and agent access before matching secret names and checks [protected file access](sharing.md#vault-access-and-attachments) before matching page content.
 
-Rationale: [Decision 0004](decisions/0004-search-architecture.md). Benchmarks: [search quality research](research/search-quality.md).
+See [why search stays in PostgreSQL](decisions/0004-search-architecture.md),
+[how each kind of match is found](decisions/0006-search-execution.md) and
+the [search quality research](research/search-quality.md).
 
 <a name="semantic-search"></a>
 

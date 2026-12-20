@@ -2,6 +2,9 @@
 
 **Accepted**
 
+[Decision 0006](0006-search-execution.md) describes how document ranking,
+attachment text lookup and semantic scoring work together.
+
 <a name="context"></a>
 
 ## 1. Context
