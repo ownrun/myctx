@@ -81,7 +81,7 @@ search. Measure both interactions together before changing the request.
 
 ## 5. Persisted passage maps
 
-The [implemented map](../../migrations/20261220000031_preview_passages.up.sql)
+The [implemented map](../../migrations/20261220000030_search_execution.up.sql)
 uses whitespace boundaries and keeps neighboring text around matches.
 It stores character offsets and sets of words from the raw text. It
 skips short notes, possible tags, literal highlight markers, custom
