@@ -75,8 +75,23 @@ pub fn ConfirmModal(
     });
     on_cleanup(move || {
         keydown_handle.remove();
-        if let Some(Some(el)) = previous_focus.try_get_value() {
-            let _ = el.focus();
+        let restored = previous_focus.try_get_value().flatten().is_some_and(|el| {
+            if el.is_connected() && !el.has_attribute("disabled") {
+                let _ = el.focus();
+                true
+            } else {
+                false
+            }
+        });
+        if !restored
+            && let Some(doc) = web_sys::window().and_then(|w| w.document())
+            && let Ok(Some(fallback)) = doc.query_selector("main h2, main h1, main")
+            && let Ok(html_el) = fallback.dyn_into::<web_sys::HtmlElement>()
+        {
+            if !html_el.has_attribute("tabindex") {
+                let _ = html_el.set_attribute("tabindex", "-1");
+            }
+            let _ = html_el.focus();
         }
     });
 

@@ -1,4 +1,4 @@
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::sync::atomic::Ordering;
 
 use leptos::ev;
@@ -13,11 +13,24 @@ use myctx_wire::circles::{
 };
 use wasm_bindgen::JsCast;
 
+use crate::app::AppOverlayState;
+use crate::routes::CircleRouteTarget;
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum CircleSelection {
     List,
     Creating,
     Detail(String),
+}
+
+impl CircleSelection {
+    fn from_target(target: Option<CircleRouteTarget>) -> Self {
+        match target {
+            None => Self::List,
+            Some(CircleRouteTarget::New) => Self::Creating,
+            Some(CircleRouteTarget::Detail(name)) => Self::Detail(name.into_inner()),
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -41,6 +54,17 @@ enum PendingCircleAction {
     },
 }
 
+impl PendingCircleAction {
+    fn circle_name(&self) -> &str {
+        match self {
+            Self::InviteOwner { circle, .. }
+            | Self::ChangeRole { circle, .. }
+            | Self::RemoveMember { circle, .. }
+            | Self::ArchiveCircle { circle } => circle,
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct PendingConfirm {
     spec: ConfirmDialogSpec,
@@ -52,6 +76,110 @@ struct MemberControls {
     can_change_role_to_any: bool,
     can_self_step_down: bool,
     can_remove: bool,
+}
+
+/// Per-circle mutation coordinator preventing overlapping mutations on the same circle,
+/// stale envelope application, and unlocked edits during ambiguous-failure reconciliation.
+#[derive(Debug, Default, Clone)]
+struct CircleMutationState {
+    locked: HashSet<String>,
+    epochs: HashMap<String, u64>,
+    reconciling: HashSet<String>,
+}
+
+impl CircleMutationState {
+    fn try_lock(&mut self, circle: &str) -> Option<u64> {
+        if self.locked.contains(circle) {
+            return None;
+        }
+        self.locked.insert(circle.to_string());
+        let entry = self.epochs.entry(circle.to_string()).or_insert(0);
+        *entry += 1;
+        Some(*entry)
+    }
+
+    fn bump_epoch(&mut self, circle: &str) {
+        let entry = self.epochs.entry(circle.to_string()).or_insert(0);
+        *entry += 1;
+    }
+
+    fn is_locked(&self, circle: &str) -> bool {
+        self.locked.contains(circle)
+    }
+
+    fn is_reconciling(&self, circle: &str) -> bool {
+        self.reconciling.contains(circle)
+    }
+
+    fn finish_success(&mut self, circle: &str, epoch: u64) -> bool {
+        if self.epochs.get(circle).copied() != Some(epoch) {
+            return false;
+        }
+        self.locked.remove(circle);
+        self.reconciling.remove(circle);
+        true
+    }
+
+    fn finish_definitive_error(&mut self, circle: &str, epoch: u64) {
+        if self.epochs.get(circle).copied() == Some(epoch) {
+            self.locked.remove(circle);
+            self.reconciling.remove(circle);
+        }
+    }
+
+    fn mark_ambiguous(&mut self, circle: &str, epoch: u64) {
+        if self.epochs.get(circle).copied() == Some(epoch) {
+            self.locked.insert(circle.to_string());
+            self.reconciling.insert(circle.to_string());
+        }
+    }
+
+    fn snapshot_epochs(&self) -> HashMap<String, u64> {
+        self.epochs.clone()
+    }
+
+    /// Reconcile a fetched list against local per-circle epochs:
+    /// - Unlocks reconciling circles whose epoch did not advance after the GET started.
+    /// - Preserves newer local state for any circle whose epoch advanced after the GET started.
+    fn reconcile_fetched_list(
+        &mut self,
+        started_epochs: &HashMap<String, u64>,
+        mut fetched: CirclesListResponse,
+        current: Option<&CirclesListResponse>,
+    ) -> CirclesListResponse {
+        let reconciled: Vec<String> = self
+            .reconciling
+            .iter()
+            .filter(|name| {
+                let cur = self.epochs.get(*name).copied().unwrap_or(0);
+                let started = started_epochs.get(*name).copied().unwrap_or(0);
+                cur == started
+            })
+            .cloned()
+            .collect();
+        for name in reconciled {
+            self.reconciling.remove(&name);
+            self.locked.remove(&name);
+        }
+
+        let Some(prev) = current else {
+            return fetched;
+        };
+        let prev_by_name: HashMap<&str, &CircleView> =
+            prev.circles.iter().map(|c| (c.name.as_str(), c)).collect();
+
+        for (name, &cur_epoch) in &self.epochs {
+            let started_epoch = started_epochs.get(name).copied().unwrap_or(0);
+            if cur_epoch > started_epoch && !self.reconciling.contains(name) {
+                fetched.circles.retain(|c| c.name != *name);
+                if let Some(local) = prev_by_name.get(name.as_str()) {
+                    fetched.circles.push((*local).clone());
+                }
+            }
+        }
+        fetched.circles.sort_by(|a, b| a.name.cmp(&b.name));
+        fetched
+    }
 }
 
 fn member_controls(
@@ -192,10 +320,38 @@ fn reconcile_invitee_selection(
     }
 }
 
+fn hydration_key_for_circle(c: &CircleView) -> String {
+    let can_edit = c.my_role == "owner" && c.archived_at.is_none();
+    format!(
+        "{}:{}:{}:{}",
+        c.name,
+        c.description,
+        if c.auto_co_own { "1" } else { "0" },
+        if can_edit { "1" } else { "0" },
+    )
+}
+
+fn is_typing_target(target: Option<web_sys::EventTarget>) -> bool {
+    let Some(el) = target.and_then(|t| t.dyn_into::<web_sys::Element>().ok()) else {
+        return false;
+    };
+    let tag = el.tag_name();
+    if tag.eq_ignore_ascii_case("INPUT")
+        || tag.eq_ignore_ascii_case("TEXTAREA")
+        || tag.eq_ignore_ascii_case("SELECT")
+    {
+        return true;
+    }
+    el.get_attribute("contenteditable")
+        .is_some_and(|v| !v.eq_ignore_ascii_case("false"))
+}
+
 #[component]
 pub fn CirclesView(
     api: ConsoleApi,
     current_user: String,
+    target: Signal<Option<CircleRouteTarget>>,
+    on_select_target: Callback<Option<CircleRouteTarget>>,
     on_open_space: impl Fn(SpaceName) + Copy + Send + Sync + 'static,
     on_mutated: Callback<()>,
     on_flash: impl Fn(String) + Copy + Send + Sync + 'static,
@@ -206,11 +362,15 @@ pub fn CirclesView(
     let selection_gen = GenCounter::new();
     let api_store = StoredValue::new(api);
     let current_user_store = StoredValue::new(current_user);
+    let overlay_state = use_context::<AppOverlayState>();
 
-    let (data, set_data) = signal(Option::<Result<CirclesListResponse, ApiClientError>>::None);
+    let (list_data, set_list_data) = signal(Option::<CirclesListResponse>::None);
+    let (load_error, set_load_error) = signal(Option::<ApiClientError>::None);
     let (loading, set_loading) = signal(true);
     let (include_archived, set_include_archived) = signal(false);
-    let (selection, set_selection) = signal(CircleSelection::List);
+    let (mutations, set_mutations) = signal(CircleMutationState::default());
+
+    let selection = Signal::derive(move || CircleSelection::from_target(target.get()));
 
     // Create circle form state
     let (create_name, set_create_name) = signal(String::new());
@@ -222,42 +382,77 @@ pub fn CirclesView(
     // Selected circle settings form state
     let (edit_desc, set_edit_desc) = signal(String::new());
     let (edit_auto_co_own, set_edit_auto_co_own) = signal(false);
-    let (saving_settings, set_saving_settings) = signal(Option::<String>::None);
     let (settings_error, set_settings_error) = signal(Option::<String>::None);
     let last_hydrated_key = StoredValue::new(String::new());
 
-    // Member management & archive state (scoped to circle name)
+    // Member management & archive state
     let (invite_member, set_invite_member) = signal(String::new());
     let (invite_role, set_invite_role) = signal("write".to_string());
-    let (inviting, set_inviting) = signal(Option::<String>::None);
     let (member_error, set_member_error) = signal(Option::<String>::None);
-    let (busy_member, set_busy_member) = signal(Option::<(String, String)>::None);
-    let (busy_archive, set_busy_archive) = signal(Option::<String>::None);
     let (confirm_modal, set_confirm_modal) = signal(Option::<PendingConfirm>::None);
 
-    let select_view = move |next: CircleSelection| {
-        selection_gen.bump();
-        let _ = set_confirm_modal.try_set(None);
-        let _ = set_settings_error.try_set(None);
-        let _ = set_member_error.try_set(None);
-        let _ = set_create_error.try_set(None);
-        let _ = set_invite_member.try_set(String::new());
-        let _ = set_invite_role.try_set("write".to_string());
-        let _ = set_selection.try_set(next);
+    let navigate_target = move |next: Option<CircleRouteTarget>| {
+        let _ = on_select_target.try_run(next);
+    };
+
+    // Reset local transient state whenever the URL-selected circle target changes (including Back/Forward).
+    let last_target = StoredValue::new(target.get_untracked());
+    Effect::new(move || {
+        let cur = target.get();
+        let changed = last_target.try_get_value().is_none_or(|prev| prev != cur);
+        if changed {
+            last_target.set_value(cur);
+            selection_gen.bump();
+            let _ = set_confirm_modal.try_set(None);
+            let _ = set_settings_error.try_set(None);
+            let _ = set_member_error.try_set(None);
+            let _ = set_create_error.try_set(None);
+            let _ = set_invite_member.try_set(String::new());
+            let _ = set_invite_role.try_set("write".to_string());
+        }
+    });
+
+    // Escape returns from circle detail or create view back to the circles list when no modal/input is active.
+    let keydown_handle = window_event_listener(ev::keydown, move |ev: web_sys::KeyboardEvent| {
+        if ev.key() != "Escape" {
+            return;
+        }
+        if confirm_modal.get_untracked().is_some()
+            || overlay_state.is_some_and(|o| o.search_open.get_untracked())
+            || is_typing_target(ev.target())
+        {
+            return;
+        }
+        if target.get_untracked().is_some() {
+            ev.prevent_default();
+            navigate_target(None);
+        }
+    });
+    on_cleanup(move || keydown_handle.remove());
+
+    let open_confirm = move |pending: PendingConfirm| {
+        if overlay_state.is_some_and(|o| o.search_open.get_untracked()) {
+            return;
+        }
+        let cname = pending.action.circle_name();
+        if mutations.with_untracked(|m| m.is_locked(cname)) {
+            return;
+        }
+        set_confirm_modal.set(Some(pending));
     };
 
     let apply_circle_update = move |updated: CircleView| {
         let with_archived = include_archived.get_untracked();
-        let _ = set_data.try_update(|slot| {
-            if let Some(Ok(resp)) = slot.as_mut() {
+        let _ = set_list_data.try_update(|slot| {
+            if let Some(resp) = slot.as_mut() {
                 upsert_circle_in_list(&mut resp.circles, updated, with_archived);
             }
         });
     };
 
     let apply_circle_removal = move |circle_name: &str| {
-        let _ = set_data.try_update(|slot| {
-            if let Some(Ok(resp)) = slot.as_mut() {
+        let _ = set_list_data.try_update(|slot| {
+            if let Some(resp) = slot.as_mut() {
                 remove_circle_from_list(&mut resp.circles, circle_name);
             }
         });
@@ -273,6 +468,7 @@ pub fn CirclesView(
         let Some((req_gen, gen_arc)) = load_gen.next_token() else {
             return;
         };
+        let started_epochs = mutations.with_untracked(CircleMutationState::snapshot_epochs);
         set_loading.set(true);
         spawn_local(async move {
             let res = client.circles(with_archived).await;
@@ -281,13 +477,22 @@ pub fn CirclesView(
             }
             match res {
                 Ok(resp) => {
-                    let _ = set_data.try_set(Some(Ok(resp)));
+                    let _ = set_load_error.try_set(None);
+                    let current = list_data.get_untracked();
+                    let mut merged = None;
+                    let _ = set_mutations.try_update(|m| {
+                        merged =
+                            Some(m.reconcile_fetched_list(&started_epochs, resp, current.as_ref()));
+                    });
+                    if let Some(next) = merged {
+                        let _ = set_list_data.try_set(Some(next));
+                    }
                 }
                 Err(err) => {
                     if err.is_unauthorized() || err.reauth_url.is_some() {
                         on_auth_err(err);
                     } else {
-                        let _ = set_data.try_set(Some(Err(err)));
+                        let _ = set_load_error.try_set(Some(err));
                     }
                 }
             }
@@ -303,20 +508,15 @@ pub fn CirclesView(
         let CircleSelection::Detail(name) = selection.get() else {
             return None;
         };
-        data.get()
-            .and_then(Result::ok)
+        list_data
+            .get()
             .and_then(|resp| resp.circles.into_iter().find(|c| c.name == name))
     });
 
     Effect::new(move || {
-        let key = selected_circle.get().map_or_else(String::new, |c| {
-            format!(
-                "{}:{}:{}",
-                c.name,
-                c.description,
-                if c.auto_co_own { "1" } else { "0" }
-            )
-        });
+        let key = selected_circle
+            .get()
+            .map_or_else(String::new, |c| hydration_key_for_circle(&c));
         let changed = last_hydrated_key
             .try_get_value()
             .is_none_or(|prev| prev != key);
@@ -334,11 +534,7 @@ pub fn CirclesView(
         let Some(circle) = selected_circle.get() else {
             return;
         };
-        let known_users = data
-            .get()
-            .and_then(Result::ok)
-            .map(|d| d.known_users)
-            .unwrap_or_default();
+        let known_users = list_data.get().map(|d| d.known_users).unwrap_or_default();
         let available = available_invitees(&circle, &known_users);
         let current = invite_member.get_untracked();
         let reconciled = reconcile_invitee_selection(&current, &available, &known_users);
@@ -346,6 +542,50 @@ pub fn CirclesView(
             set_invite_member.set(reconciled);
         }
     });
+
+    let try_lock_circle = move |circle_name: &str| -> Option<u64> {
+        let mut locked_epoch = None;
+        let _ = set_mutations.try_update(|m| {
+            locked_epoch = m.try_lock(circle_name);
+        });
+        if locked_epoch.is_some() {
+            load_gen.bump();
+        }
+        locked_epoch
+    };
+
+    let handle_mutation_error = move |circle_name: &str,
+                                      epoch: u64,
+                                      err: ApiClientError,
+                                      same_selection: bool,
+                                      inline_error: WriteSignal<Option<String>>,
+                                      context_label: &str| {
+        if err.is_unauthorized() || err.reauth_url.is_some() {
+            let _ = set_mutations.try_update(|m| m.finish_definitive_error(circle_name, epoch));
+            on_auth_err(err);
+            return;
+        }
+        if err.ambiguous {
+            let _ = set_mutations.try_update(|m| m.mark_ambiguous(circle_name, epoch));
+            let msg = format!(
+                "{context_label} outcome is uncertain ({}). Refreshing circle state...",
+                err.message
+            );
+            if same_selection {
+                let _ = inline_error.try_set(Some(msg.clone()));
+            }
+            on_flash(msg);
+            let _ = on_mutated.try_run(());
+            load_circles(include_archived.get_untracked());
+            return;
+        }
+        let _ = set_mutations.try_update(|m| m.finish_definitive_error(circle_name, epoch));
+        if same_selection {
+            let _ = inline_error.try_set(Some(err.message));
+        } else {
+            on_flash(format!("{context_label} failed: {}", err.message));
+        }
+    };
 
     let execute_invite = move |circle_name: String, member: String, role: String| {
         let Some(client) = api_store.try_get_value() else {
@@ -357,7 +597,9 @@ pub fn CirclesView(
         let Some((sel_gen, sel_arc)) = selection_gen.current_token() else {
             return;
         };
-        set_inviting.set(Some(circle_name.clone()));
+        let Some(epoch) = try_lock_circle(&circle_name) else {
+            return;
+        };
         set_member_error.set(None);
         spawn_local(async move {
             let res = client
@@ -370,7 +612,7 @@ pub fn CirclesView(
                     },
                 )
                 .await;
-            if res.is_ok() {
+            if res.is_ok() || res.as_ref().is_err_and(|e| e.ambiguous) {
                 let _ = on_mutated.try_run(());
             }
             if !alive_tok.load(Ordering::Acquire) {
@@ -379,12 +621,13 @@ pub fn CirclesView(
             let same_selection = sel_arc.load(Ordering::Acquire) == sel_gen;
             match res {
                 Ok(env) => {
-                    apply_circle_update(env.circle);
-                    let _ = set_inviting.try_update(|cur| {
-                        if cur.as_deref() == Some(circle_name.as_str()) {
-                            *cur = None;
-                        }
+                    let mut should_apply = false;
+                    let _ = set_mutations.try_update(|m| {
+                        should_apply = m.finish_success(&circle_name, epoch);
                     });
+                    if should_apply {
+                        apply_circle_update(env.circle);
+                    }
                     if same_selection {
                         let _ = set_invite_member.try_set(String::new());
                         let _ = set_invite_role.try_set("write".to_string());
@@ -393,21 +636,14 @@ pub fn CirclesView(
                     on_flash(format!("Added {member} to \"{circle_name}\" as {role}."));
                 }
                 Err(err) => {
-                    let _ = set_inviting.try_update(|cur| {
-                        if cur.as_deref() == Some(circle_name.as_str()) {
-                            *cur = None;
-                        }
-                    });
-                    if err.is_unauthorized() || err.reauth_url.is_some() {
-                        on_auth_err(err);
-                    } else if same_selection {
-                        let _ = set_member_error.try_set(Some(err.message));
-                    } else {
-                        on_flash(format!(
-                            "Failed to invite {member} to \"{circle_name}\": {}",
-                            err.message
-                        ));
-                    }
+                    handle_mutation_error(
+                        &circle_name,
+                        epoch,
+                        err,
+                        same_selection,
+                        set_member_error,
+                        &format!("Inviting {member} to \"{circle_name}\""),
+                    );
                 }
             }
         });
@@ -423,7 +659,9 @@ pub fn CirclesView(
         let Some((sel_gen, sel_arc)) = selection_gen.current_token() else {
             return;
         };
-        set_busy_member.set(Some((circle_name.clone(), member.clone())));
+        let Some(epoch) = try_lock_circle(&circle_name) else {
+            return;
+        };
         set_member_error.set(None);
         spawn_local(async move {
             let res = client
@@ -436,7 +674,7 @@ pub fn CirclesView(
                     },
                 )
                 .await;
-            if res.is_ok() {
+            if res.is_ok() || res.as_ref().is_err_and(|e| e.ambiguous) {
                 let _ = on_mutated.try_run(());
             }
             if !alive_tok.load(Ordering::Acquire) {
@@ -445,39 +683,27 @@ pub fn CirclesView(
             let same_selection = sel_arc.load(Ordering::Acquire) == sel_gen;
             match res {
                 Ok(env) => {
-                    apply_circle_update(env.circle);
-                    let _ = set_busy_member.try_update(|cur| {
-                        if cur
-                            .as_ref()
-                            .is_some_and(|(c, m)| c == &circle_name && m == &member)
-                        {
-                            *cur = None;
-                        }
+                    let mut should_apply = false;
+                    let _ = set_mutations.try_update(|m| {
+                        should_apply = m.finish_success(&circle_name, epoch);
                     });
+                    if should_apply {
+                        apply_circle_update(env.circle);
+                    }
                     load_circles(include_archived.get_untracked());
                     on_flash(format!(
                         "Updated {member}'s role in \"{circle_name}\" to {next_role}."
                     ));
                 }
                 Err(err) => {
-                    let _ = set_busy_member.try_update(|cur| {
-                        if cur
-                            .as_ref()
-                            .is_some_and(|(c, m)| c == &circle_name && m == &member)
-                        {
-                            *cur = None;
-                        }
-                    });
-                    if err.is_unauthorized() || err.reauth_url.is_some() {
-                        on_auth_err(err);
-                    } else if same_selection {
-                        let _ = set_member_error.try_set(Some(err.message));
-                    } else {
-                        on_flash(format!(
-                            "Failed to update {member}'s role in \"{circle_name}\": {}",
-                            err.message
-                        ));
-                    }
+                    handle_mutation_error(
+                        &circle_name,
+                        epoch,
+                        err,
+                        same_selection,
+                        set_member_error,
+                        &format!("Updating {member}'s role in \"{circle_name}\""),
+                    );
                 }
             }
         });
@@ -493,13 +719,15 @@ pub fn CirclesView(
         let Some((sel_gen, sel_arc)) = selection_gen.current_token() else {
             return;
         };
-        set_busy_member.set(Some((circle_name.clone(), member.clone())));
+        let Some(epoch) = try_lock_circle(&circle_name) else {
+            return;
+        };
         set_member_error.set(None);
         spawn_local(async move {
             let res = client
                 .remove_circle_member(&circle_name, &member, None)
                 .await;
-            if res.is_ok() {
+            if res.is_ok() || res.as_ref().is_err_and(|e| e.ambiguous) {
                 let _ = on_mutated.try_run(());
             }
             if !alive_tok.load(Ordering::Acquire) {
@@ -508,25 +736,23 @@ pub fn CirclesView(
             let same_selection = sel_arc.load(Ordering::Acquire) == sel_gen;
             match res {
                 Ok(resp) => {
-                    if is_self {
-                        apply_circle_removal(&circle_name);
-                    } else if let Some(updated) = resp.circle {
-                        apply_circle_update(updated);
-                    } else {
-                        apply_circle_removal(&circle_name);
-                    }
-                    let _ = set_busy_member.try_update(|cur| {
-                        if cur
-                            .as_ref()
-                            .is_some_and(|(c, m)| c == &circle_name && m == &member)
-                        {
-                            *cur = None;
-                        }
+                    let mut should_apply = false;
+                    let _ = set_mutations.try_update(|m| {
+                        should_apply = m.finish_success(&circle_name, epoch);
                     });
+                    if should_apply {
+                        if is_self {
+                            apply_circle_removal(&circle_name);
+                        } else if let Some(updated) = resp.circle {
+                            apply_circle_update(updated);
+                        } else {
+                            apply_circle_removal(&circle_name);
+                        }
+                    }
                     load_circles(include_archived.get_untracked());
                     if is_self {
                         if same_selection {
-                            select_view(CircleSelection::List);
+                            navigate_target(None);
                         }
                         let detached = if resp.detached_document_count > 0 {
                             let noun = if resp.detached_document_count == 1 {
@@ -547,29 +773,19 @@ pub fn CirclesView(
                     }
                 }
                 Err(err) => {
-                    let _ = set_busy_member.try_update(|cur| {
-                        if cur
-                            .as_ref()
-                            .is_some_and(|(c, m)| c == &circle_name && m == &member)
-                        {
-                            *cur = None;
-                        }
-                    });
-                    if err.is_unauthorized() || err.reauth_url.is_some() {
-                        on_auth_err(err);
-                    } else if same_selection {
-                        let _ = set_member_error.try_set(Some(err.message));
-                    } else if is_self {
-                        on_flash(format!(
-                            "Failed to leave circle \"{circle_name}\": {}",
-                            err.message
-                        ));
+                    let label = if is_self {
+                        format!("Leaving circle \"{circle_name}\"")
                     } else {
-                        on_flash(format!(
-                            "Failed to remove {member} from \"{circle_name}\": {}",
-                            err.message
-                        ));
-                    }
+                        format!("Removing {member} from \"{circle_name}\"")
+                    };
+                    handle_mutation_error(
+                        &circle_name,
+                        epoch,
+                        err,
+                        same_selection,
+                        set_member_error,
+                        &label,
+                    );
                 }
             }
         });
@@ -585,7 +801,9 @@ pub fn CirclesView(
         let Some((sel_gen, sel_arc)) = selection_gen.current_token() else {
             return;
         };
-        set_busy_archive.set(Some(circle_name.clone()));
+        let Some(epoch) = try_lock_circle(&circle_name) else {
+            return;
+        };
         set_member_error.set(None);
         spawn_local(async move {
             let res = if archive {
@@ -593,7 +811,7 @@ pub fn CirclesView(
             } else {
                 client.restore_circle(&circle_name, None).await
             };
-            if res.is_ok() {
+            if res.is_ok() || res.as_ref().is_err_and(|e| e.ambiguous) {
                 let _ = on_mutated.try_run(());
             }
             if !alive_tok.load(Ordering::Acquire) {
@@ -602,15 +820,16 @@ pub fn CirclesView(
             let same_selection = sel_arc.load(Ordering::Acquire) == sel_gen;
             match res {
                 Ok(env) => {
-                    apply_circle_update(env.circle);
-                    let _ = set_busy_archive.try_update(|cur| {
-                        if cur.as_deref() == Some(circle_name.as_str()) {
-                            *cur = None;
-                        }
+                    let mut should_apply = false;
+                    let _ = set_mutations.try_update(|m| {
+                        should_apply = m.finish_success(&circle_name, epoch);
                     });
+                    if should_apply {
+                        apply_circle_update(env.circle);
+                    }
                     load_circles(include_archived.get_untracked());
                     if archive && !include_archived.get_untracked() && same_selection {
-                        select_view(CircleSelection::List);
+                        navigate_target(None);
                     }
                     on_flash(if archive {
                         format!("Archived circle \"{circle_name}\".")
@@ -619,22 +838,15 @@ pub fn CirclesView(
                     });
                 }
                 Err(err) => {
-                    let _ = set_busy_archive.try_update(|cur| {
-                        if cur.as_deref() == Some(circle_name.as_str()) {
-                            *cur = None;
-                        }
-                    });
-                    if err.is_unauthorized() || err.reauth_url.is_some() {
-                        on_auth_err(err);
-                    } else if same_selection {
-                        let _ = set_member_error.try_set(Some(err.message));
-                    } else {
-                        let verb = if archive { "archive" } else { "restore" };
-                        on_flash(format!(
-                            "Failed to {verb} circle \"{circle_name}\": {}",
-                            err.message
-                        ));
-                    }
+                    let verb = if archive { "Archiving" } else { "Restoring" };
+                    handle_mutation_error(
+                        &circle_name,
+                        epoch,
+                        err,
+                        same_selection,
+                        set_member_error,
+                        &format!("{verb} circle \"{circle_name}\""),
+                    );
                 }
             }
         });
@@ -697,6 +909,7 @@ pub fn CirclesView(
         let auto_co_own = create_auto_co_own.get_untracked();
         set_creating.set(true);
         set_create_error.set(None);
+        load_gen.bump();
         spawn_local(async move {
             let res = client
                 .create_circle(&CreateCircleRequest {
@@ -706,7 +919,7 @@ pub fn CirclesView(
                     reason: None,
                 })
                 .await;
-            if res.is_ok() {
+            if res.is_ok() || res.as_ref().is_err_and(|e| e.ambiguous) {
                 let _ = on_mutated.try_run(());
             }
             if !alive_tok.load(Ordering::Acquire) {
@@ -716,13 +929,17 @@ pub fn CirclesView(
             match res {
                 Ok(env) => {
                     let created_name = env.circle.name.clone();
+                    let _ = set_mutations.try_update(|m| m.bump_epoch(&created_name));
                     apply_circle_update(env.circle);
                     let _ = set_creating.try_set(false);
                     let _ = set_create_name.try_set(String::new());
                     let _ = set_create_desc.try_set(String::new());
                     let _ = set_create_auto_co_own.try_set(false);
                     if same_selection {
-                        select_view(CircleSelection::Detail(created_name.clone()));
+                        let next_target = CircleName::try_new(created_name.clone())
+                            .ok()
+                            .map(CircleRouteTarget::Detail);
+                        navigate_target(next_target);
                     }
                     load_circles(include_archived.get_untracked());
                     on_flash(format!("Created circle \"{created_name}\"."));
@@ -731,6 +948,16 @@ pub fn CirclesView(
                     let _ = set_creating.try_set(false);
                     if err.is_unauthorized() || err.reauth_url.is_some() {
                         on_auth_err(err);
+                    } else if err.ambiguous {
+                        let msg = format!(
+                            "Circle creation outcome is uncertain ({}). Refreshing circles...",
+                            err.message
+                        );
+                        if same_selection {
+                            let _ = set_create_error.try_set(Some(msg.clone()));
+                        }
+                        on_flash(msg);
+                        load_circles(include_archived.get_untracked());
                     } else if same_selection {
                         let _ = set_create_error.try_set(Some(err.message));
                     } else {
@@ -746,7 +973,7 @@ pub fn CirclesView(
         let Some(circle) = selected_circle.get_untracked() else {
             return;
         };
-        if saving_settings.get_untracked().as_deref() == Some(circle.name.as_str()) {
+        if circle.my_role != "owner" || circle.archived_at.is_some() {
             return;
         }
         let raw_desc = edit_desc.get_untracked();
@@ -776,11 +1003,13 @@ pub fn CirclesView(
             return;
         };
         let cname = circle.name;
-        set_saving_settings.set(Some(cname.clone()));
+        let Some(epoch) = try_lock_circle(&cname) else {
+            return;
+        };
         set_settings_error.set(None);
         spawn_local(async move {
             let res = client.update_circle(&cname, &req).await;
-            if res.is_ok() {
+            if res.is_ok() || res.as_ref().is_err_and(|e| e.ambiguous) {
                 let _ = on_mutated.try_run(());
             }
             if !alive_tok.load(Ordering::Acquire) {
@@ -789,31 +1018,25 @@ pub fn CirclesView(
             let same_selection = sel_arc.load(Ordering::Acquire) == sel_gen;
             match res {
                 Ok(env) => {
-                    apply_circle_update(env.circle);
-                    let _ = set_saving_settings.try_update(|cur| {
-                        if cur.as_deref() == Some(cname.as_str()) {
-                            *cur = None;
-                        }
+                    let mut should_apply = false;
+                    let _ = set_mutations.try_update(|m| {
+                        should_apply = m.finish_success(&cname, epoch);
                     });
+                    if should_apply {
+                        apply_circle_update(env.circle);
+                    }
                     load_circles(include_archived.get_untracked());
                     on_flash(format!("Saved settings for \"{cname}\"."));
                 }
                 Err(err) => {
-                    let _ = set_saving_settings.try_update(|cur| {
-                        if cur.as_deref() == Some(cname.as_str()) {
-                            *cur = None;
-                        }
-                    });
-                    if err.is_unauthorized() || err.reauth_url.is_some() {
-                        on_auth_err(err);
-                    } else if same_selection {
-                        let _ = set_settings_error.try_set(Some(err.message));
-                    } else {
-                        on_flash(format!(
-                            "Failed to save settings for \"{cname}\": {}",
-                            err.message
-                        ));
-                    }
+                    handle_mutation_error(
+                        &cname,
+                        epoch,
+                        err,
+                        same_selection,
+                        set_settings_error,
+                        &format!("Saving settings for \"{cname}\""),
+                    );
                 }
             }
         });
@@ -824,7 +1047,10 @@ pub fn CirclesView(
         let Some(circle) = selected_circle.get_untracked() else {
             return;
         };
-        if inviting.get_untracked().as_deref() == Some(circle.name.as_str()) {
+        if circle.my_role != "owner"
+            || circle.archived_at.is_some()
+            || mutations.with_untracked(|m| m.is_locked(&circle.name))
+        {
             return;
         }
         let raw_member = invite_member.get_untracked();
@@ -846,7 +1072,7 @@ pub fn CirclesView(
         let role = invite_role.get_untracked();
         if role == "owner" {
             let cname = circle.name;
-            set_confirm_modal.set(Some(PendingConfirm {
+            open_confirm(PendingConfirm {
                 spec: ConfirmDialogSpec {
                     title: format!("Make {member} a co-owner of \"{cname}\"?"),
                     body: "Co-owners have full control over circle membership and settings. Under the Iron Ownership Rule, another owner cannot be demoted or removed - only self-deassigned.".to_string(),
@@ -857,10 +1083,28 @@ pub fn CirclesView(
                     circle: cname,
                     member,
                 },
-            }));
+            });
         } else {
             execute_invite(circle.name, member, role);
         }
+    };
+
+    let render_refresh_error = move || {
+        load_error.get().map(|err| {
+            view! {
+                <div class="banner banner-err">
+                    <span>{format!("Refresh failed: {}", err.message)}</span>
+                    <button
+                        type="button"
+                        class="btn btn-sm"
+                        disabled=move || loading.get()
+                        on:click=move |_| load_circles(include_archived.get_untracked())
+                    >
+                        "Retry"
+                    </button>
+                </div>
+            }
+        })
     };
 
     view! {
@@ -873,7 +1117,7 @@ pub fn CirclesView(
                                 type="button"
                                 class="btn btn-sm"
                                 disabled=move || creating.get()
-                                on:click=move |_| select_view(CircleSelection::List)
+                                on:click=move |_| navigate_target(None)
                             >
                                 "Back to circles"
                             </button>
@@ -929,7 +1173,7 @@ pub fn CirclesView(
                                     }
                                 }
                             />
-                            <span>"Joint ownership (every circle owner automatically co-owns new documents added here)"</span>
+                            <span>"Joint ownership (new write links to this circle automatically add all circle owners as document co-owners; turning this off keeps existing direct ownership)"</span>
                         </label>
 
                         <div class="filter-bar" style="margin-bottom:0;">
@@ -939,7 +1183,7 @@ pub fn CirclesView(
                                     type="button"
                                     class="btn btn-sm"
                                     disabled=move || creating.get()
-                                    on:click=move |_| select_view(CircleSelection::List)
+                                    on:click=move |_| navigate_target(None)
                                 >
                                     "Cancel"
                                 </button>
@@ -965,11 +1209,12 @@ pub fn CirclesView(
                                 <button
                                     type="button"
                                     class="btn btn-sm"
-                                    on:click=move |_| select_view(CircleSelection::List)
+                                    on:click=move |_| navigate_target(None)
                                 >
                                     "Back to circles"
                                 </button>
                             </div>
+                            {render_refresh_error}
                             <p class="muted">
                                 {if loading.get() {
                                     format!("Loading circle \"{target_name}\"...")
@@ -977,6 +1222,15 @@ pub fn CirclesView(
                                     format!("Circle \"{target_name}\" is not visible in the current list.")
                                 }}
                             </p>
+                            <Show when=move || !loading.get() && !include_archived.get()>
+                                <button
+                                    type="button"
+                                    class="btn btn-sm"
+                                    on:click=move |_| set_include_archived.set(true)
+                                >
+                                    "Show archived circles"
+                                </button>
+                            </Show>
                         </div>
                     }.into_any();
                 };
@@ -984,22 +1238,24 @@ pub fn CirclesView(
                 let me = current_user_store.try_get_value().unwrap_or_default();
                 let is_owner = circle.my_role == "owner";
                 let is_archived = circle.archived_at.is_some();
+                let can_edit_settings = is_owner && !is_archived;
                 let owner_count = circle.members.iter().filter(|m| m.role == "owner").count();
                 let cannot_leave = is_owner && owner_count <= 1;
-                let known_users = data
+                let known_users = list_data
                     .get()
-                    .and_then(Result::ok)
                     .map(|d| d.known_users)
                     .unwrap_or_default();
                 let invitees = available_invitees(&circle, &known_users);
                 let space_parsed = SpaceName::try_new(circle.name.clone()).ok();
 
                 let orig_desc = circle.description.clone();
+                let orig_desc_for_input = circle.description.clone();
                 let orig_desc_for_reset = circle.description.clone();
                 let orig_co_own = circle.auto_co_own;
                 let settings_dirty = move || {
-                    edit_desc.get().trim() != orig_desc.trim()
-                        || edit_auto_co_own.get() != orig_co_own
+                    can_edit_settings
+                        && (edit_desc.get().trim() != orig_desc.trim()
+                            || edit_auto_co_own.get() != orig_co_own)
                 };
 
                 let cname_leave = circle.name.clone();
@@ -1007,23 +1263,13 @@ pub fn CirclesView(
                 let cname_restore = circle.name.clone();
                 let me_for_leave = me.clone();
 
-                let cname_saving = circle.name.clone();
-                let is_saving_this = Signal::derive(move || {
-                    saving_settings.get().as_deref() == Some(cname_saving.as_str())
+                let cname_locked = circle.name.clone();
+                let is_circle_busy = Signal::derive(move || {
+                    mutations.with(|m| m.is_locked(&cname_locked))
                 });
-                let cname_inviting = circle.name.clone();
-                let is_inviting_this = Signal::derive(move || {
-                    inviting.get().as_deref() == Some(cname_inviting.as_str())
-                });
-                let cname_member_busy = circle.name.clone();
-                let is_member_busy_this = Signal::derive(move || {
-                    busy_member
-                        .get()
-                        .is_some_and(|(c, _)| c == cname_member_busy)
-                });
-                let cname_archive_busy = circle.name.clone();
-                let is_archive_busy_this = Signal::derive(move || {
-                    busy_archive.get().as_deref() == Some(cname_archive_busy.as_str())
+                let cname_reconciling = circle.name.clone();
+                let is_circle_reconciling = Signal::derive(move || {
+                    mutations.with(|m| m.is_reconciling(&cname_reconciling))
                 });
 
                 view! {
@@ -1033,7 +1279,7 @@ pub fn CirclesView(
                                 <button
                                     type="button"
                                     class="btn btn-sm"
-                                    on:click=move |_| select_view(CircleSelection::List)
+                                    on:click=move |_| navigate_target(None)
                                 >
                                     "Back to circles"
                                 </button>
@@ -1056,6 +1302,22 @@ pub fn CirclesView(
                             }))}
                         </div>
 
+                        {render_refresh_error}
+
+                        <Show when=move || is_circle_reconciling.get()>
+                            <div class="banner banner-warn">
+                                <span>"Verifying circle state after an uncertain response. Controls are paused until refresh succeeds."</span>
+                                <button
+                                    type="button"
+                                    class="btn btn-sm"
+                                    disabled=move || loading.get()
+                                    on:click=move |_| load_circles(include_archived.get_untracked())
+                                >
+                                    "Refresh now"
+                                </button>
+                            </div>
+                        </Show>
+
                         {move || member_error.get().map(|err| view! {
                             <div class="banner banner-err"><span>{err}</span></div>
                         })}
@@ -1074,35 +1336,52 @@ pub fn CirclesView(
                                         class="text-input"
                                         placeholder="Short description of this shared space"
                                         maxlength=ShortDescription::MAX_CHARS.to_string()
-                                        disabled=move || !is_owner || is_archived || is_saving_this.get()
-                                        prop:value=move || edit_desc.get()
-                                        on:input=move |ev| set_edit_desc.set(event_target_value(&ev))
+                                        disabled=move || !can_edit_settings || is_circle_busy.get()
+                                        prop:value=move || {
+                                            if can_edit_settings {
+                                                edit_desc.get()
+                                            } else {
+                                                orig_desc_for_input.clone()
+                                            }
+                                        }
+                                        on:input=move |ev| {
+                                            if can_edit_settings {
+                                                set_edit_desc.set(event_target_value(&ev));
+                                            }
+                                        }
                                     />
                                 </div>
                                 <label class="checkbox-label" style="margin-bottom:10px;">
                                     <input
                                         type="checkbox"
-                                        disabled=move || !is_owner || is_archived || is_saving_this.get()
-                                        prop:checked=move || edit_auto_co_own.get()
+                                        disabled=move || !can_edit_settings || is_circle_busy.get()
+                                        prop:checked=move || {
+                                            if can_edit_settings {
+                                                edit_auto_co_own.get()
+                                            } else {
+                                                orig_co_own
+                                            }
+                                        }
                                         on:change=move |ev| {
-                                            if let Some(target) = ev.target()
+                                            if can_edit_settings
+                                                && let Some(target) = ev.target()
                                                 && let Ok(input) = target.dyn_into::<web_sys::HtmlInputElement>()
                                             {
                                                 set_edit_auto_co_own.set(input.checked());
                                             }
                                         }
                                     />
-                                    <span>"Joint ownership (every circle owner automatically co-owns new documents added here)"</span>
+                                    <span>"Joint ownership (new write links to this circle automatically add all circle owners as document co-owners; turning this off keeps existing direct ownership)"</span>
                                 </label>
 
-                                <Show when=move || is_owner && !is_archived && settings_dirty()>
+                                <Show when=settings_dirty>
                                     <div class="filter-bar" style="margin-top:10px;margin-bottom:0;">
                                         <span class="muted">"Unsaved changes"</span>
                                         <div class="pill-group">
                                             <button
                                                 type="button"
                                                 class="btn btn-sm"
-                                                disabled=move || is_saving_this.get()
+                                                disabled=move || is_circle_busy.get()
                                                 on:click={
                                                     let reset_desc = orig_desc_for_reset.clone();
                                                     move |_| {
@@ -1117,9 +1396,9 @@ pub fn CirclesView(
                                             <button
                                                 type="submit"
                                                 class="btn btn-primary btn-sm"
-                                                disabled=move || is_saving_this.get()
+                                                disabled=move || is_circle_busy.get()
                                             >
-                                                {move || if is_saving_this.get() { "Saving..." } else { "Save" }}
+                                                {move || if is_circle_busy.get() { "Saving..." } else { "Save" }}
                                             </button>
                                         </div>
                                     </div>
@@ -1170,7 +1449,7 @@ pub fn CirclesView(
                                                         <select
                                                             class="text-input"
                                                             aria-label=format!("Role for {member_for_role}")
-                                                            disabled=move || is_member_busy_this.get()
+                                                            disabled=move || is_circle_busy.get()
                                                             prop:value=role_cur.clone()
                                                             on:change=move |ev| {
                                                                 let next_role = event_target_value(&ev);
@@ -1183,7 +1462,7 @@ pub fn CirclesView(
                                                                     return;
                                                                 }
                                                                 if next_role == "owner" {
-                                                                    set_confirm_modal.set(Some(PendingConfirm {
+                                                                    open_confirm(PendingConfirm {
                                                                         spec: ConfirmDialogSpec {
                                                                             title: format!(
                                                                                 "Promote {member_for_role} to owner of \"{cname_role}\"?"
@@ -1197,7 +1476,7 @@ pub fn CirclesView(
                                                                             member: member_for_role.clone(),
                                                                             next_role,
                                                                         },
-                                                                    }));
+                                                                    });
                                                                 } else {
                                                                     execute_role_change(
                                                                         cname_role.clone(),
@@ -1217,7 +1496,7 @@ pub fn CirclesView(
                                                         <select
                                                             class="text-input"
                                                             aria-label="Step down from owner role"
-                                                            disabled=move || is_member_busy_this.get()
+                                                            disabled=move || is_circle_busy.get()
                                                             prop:value="owner"
                                                             on:change=move |ev| {
                                                                 let next_role = event_target_value(&ev);
@@ -1229,7 +1508,7 @@ pub fn CirclesView(
                                                                 if next_role == "owner" {
                                                                     return;
                                                                 }
-                                                                set_confirm_modal.set(Some(PendingConfirm {
+                                                                open_confirm(PendingConfirm {
                                                                     spec: ConfirmDialogSpec {
                                                                         title: format!(
                                                                             "Step down from owner of \"{cname_step}\"?"
@@ -1245,7 +1524,7 @@ pub fn CirclesView(
                                                                         member: member_for_step.clone(),
                                                                         next_role,
                                                                     },
-                                                                }));
+                                                                });
                                                             }
                                                         >
                                                             <option value="owner" selected=true>"owner"</option>
@@ -1261,15 +1540,15 @@ pub fn CirclesView(
                                                     <button
                                                         type="button"
                                                         class="btn btn-sm btn-danger"
-                                                        disabled=move || is_member_busy_this.get()
+                                                        disabled=move || is_circle_busy.get()
                                                         on:click=move |_| {
-                                                            set_confirm_modal.set(Some(PendingConfirm {
+                                                            open_confirm(PendingConfirm {
                                                                 spec: ConfirmDialogSpec {
                                                                     title: format!(
                                                                         "Remove {member_for_remove} from \"{cname_remove}\"?"
                                                                     ),
                                                                     body: format!(
-                                                                        "{member_for_remove} will immediately lose access to documents shared exclusively through \"{cname_remove}\"."
+                                                                        "{member_for_remove} will immediately lose access to documents shared exclusively through \"{cname_remove}\". Any documents left without an owner in this circle will be detached from it."
                                                                     ),
                                                                     confirm_label: "Remove Member".to_string(),
                                                                     danger: true,
@@ -1279,7 +1558,7 @@ pub fn CirclesView(
                                                                     member: member_for_remove.clone(),
                                                                     is_self: false,
                                                                 },
-                                                            }));
+                                                            });
                                                         }
                                                     >
                                                         "Remove"
@@ -1291,7 +1570,7 @@ pub fn CirclesView(
                                 }).collect_view()}
                             </div>
 
-                            {(is_owner && !is_archived).then(|| {
+                            {can_edit_settings.then(|| {
                                 let has_invitees = !invitees.is_empty();
                                 let has_known_users = !known_users.is_empty();
                                 if !has_invitees && has_known_users {
@@ -1312,7 +1591,7 @@ pub fn CirclesView(
                                                 <select
                                                     class="text-input"
                                                     aria-label="Select user to invite"
-                                                    disabled=move || is_inviting_this.get()
+                                                    disabled=move || is_circle_busy.get()
                                                     prop:value=move || invite_member.get()
                                                     on:change=move |ev| set_invite_member.set(event_target_value(&ev))
                                                 >
@@ -1330,7 +1609,7 @@ pub fn CirclesView(
                                                     class="text-input"
                                                     placeholder="Username to invite..."
                                                     maxlength="63"
-                                                    disabled=move || is_inviting_this.get()
+                                                    disabled=move || is_circle_busy.get()
                                                     prop:value=move || invite_member.get()
                                                     on:input=move |ev| set_invite_member.set(event_target_value(&ev))
                                                 />
@@ -1340,7 +1619,7 @@ pub fn CirclesView(
                                         <select
                                             class="text-input"
                                             aria-label="Role for invited member"
-                                            disabled=move || is_inviting_this.get()
+                                            disabled=move || is_circle_busy.get()
                                             prop:value=move || invite_role.get()
                                             on:change=move |ev| set_invite_role.set(event_target_value(&ev))
                                         >
@@ -1352,9 +1631,9 @@ pub fn CirclesView(
                                         <button
                                             type="submit"
                                             class="btn btn-primary btn-sm"
-                                            disabled=move || is_inviting_this.get() || invite_member.get().trim().is_empty()
+                                            disabled=move || is_circle_busy.get() || invite_member.get().trim().is_empty()
                                         >
-                                            {move || if is_inviting_this.get() { "Adding..." } else { "Invite" }}
+                                            {move || if is_circle_busy.get() { "Working..." } else { "Invite" }}
                                         </button>
                                     </form>
                                 }.into_any()
@@ -1376,7 +1655,7 @@ pub fn CirclesView(
                                                     "Promote another member to owner before leaving this circle.".to_string()
                                                 } else {
                                                     format!(
-                                                        "Step down from {cname_text}. Any documents you solely own in this circle will be detached from it."
+                                                        "Step down from {cname_text}. Documents left without an owner in this circle will be detached from it."
                                                     )
                                                 }}
                                             </div>
@@ -1384,13 +1663,13 @@ pub fn CirclesView(
                                         <button
                                             type="button"
                                             class="btn btn-sm btn-danger"
-                                            disabled=move || is_member_busy_this.get() || cannot_leave
+                                            disabled=move || is_circle_busy.get() || cannot_leave
                                             on:click=move |_| {
-                                                set_confirm_modal.set(Some(PendingConfirm {
+                                                open_confirm(PendingConfirm {
                                                     spec: ConfirmDialogSpec {
                                                         title: format!("Leave circle \"{cname_action}\"?"),
                                                         body: format!(
-                                                            "You will lose access to documents shared exclusively through \"{cname_action}\". Any documents you solely own will be detached from this circle."
+                                                            "You will lose access to documents shared exclusively through \"{cname_action}\". Any documents left without an owner in this circle will be detached from it."
                                                         ),
                                                         confirm_label: "Leave Circle".to_string(),
                                                         danger: true,
@@ -1400,7 +1679,7 @@ pub fn CirclesView(
                                                         member: self_user.clone(),
                                                         is_self: true,
                                                     },
-                                                }));
+                                                });
                                             }
                                         >
                                             "Leave"
@@ -1417,7 +1696,7 @@ pub fn CirclesView(
                                             {if is_archived {
                                                 "Make this circle active again for browsing and new shares."
                                             } else {
-                                                "Hide from active spaces and block new shares. Restorable anytime."
+                                                "Hide from active spaces, suspend access granted through this circle, and block new shares. Restorable anytime."
                                             }}
                                         </div>
                                     </div>
@@ -1426,10 +1705,10 @@ pub fn CirclesView(
                                             <button
                                                 type="button"
                                                 class="btn btn-sm"
-                                                disabled=move || is_archive_busy_this.get()
+                                                disabled=move || is_circle_busy.get()
                                                 on:click=move |_| execute_archive_toggle(cname_restore.clone(), false)
                                             >
-                                                {move || if is_archive_busy_this.get() { "Restoring..." } else { "Restore" }}
+                                                {move || if is_circle_busy.get() { "Working..." } else { "Restore" }}
                                             </button>
                                         }.into_any()
                                     } else {
@@ -1437,22 +1716,22 @@ pub fn CirclesView(
                                             <button
                                                 type="button"
                                                 class="btn btn-sm btn-danger"
-                                                disabled=move || is_archive_busy_this.get()
+                                                disabled=move || is_circle_busy.get()
                                                 on:click=move |_| {
-                                                    set_confirm_modal.set(Some(PendingConfirm {
+                                                    open_confirm(PendingConfirm {
                                                         spec: ConfirmDialogSpec {
                                                             title: format!("Archive circle \"{cname_archive}\"?"),
-                                                            body: "Archiving hides this circle from active spaces and blocks new shares into it. Existing owners can restore it anytime.".to_string(),
+                                                            body: "Archiving hides this circle from active spaces, suspends access granted exclusively through it, and blocks new shares into it. Existing owners can restore it anytime.".to_string(),
                                                             confirm_label: "Archive Circle".to_string(),
                                                             danger: true,
                                                         },
                                                         action: PendingCircleAction::ArchiveCircle {
                                                             circle: cname_archive.clone(),
                                                         },
-                                                    }));
+                                                    });
                                                 }
                                             >
-                                                {move || if is_archive_busy_this.get() { "Archiving..." } else { "Archive" }}
+                                                {move || if is_circle_busy.get() { "Working..." } else { "Archive" }}
                                             </button>
                                         }.into_any()
                                     }}
@@ -1482,28 +1761,24 @@ pub fn CirclesView(
                             <button
                                 type="button"
                                 class="btn btn-primary btn-sm"
-                                on:click=move |_| select_view(CircleSelection::Creating)
+                                on:click=move |_| navigate_target(Some(CircleRouteTarget::New))
                             >
                                 "New circle"
                             </button>
                         </div>
                     </div>
 
-                    {move || match data.get() {
-                        None => view! { <p class="muted">"Loading circles..."</p> }.into_any(),
-                        Some(Err(err)) => view! {
-                            <div class="banner banner-err">
-                                <span>{err.message}</span>
-                                <button
-                                    type="button"
-                                    class="btn btn-sm"
-                                    on:click=move |_| load_circles(include_archived.get_untracked())
-                                >
-                                    "Retry"
-                                </button>
-                            </div>
-                        }.into_any(),
-                        Some(Ok(resp)) if resp.circles.is_empty() => view! {
+                    {render_refresh_error}
+
+                    {move || match list_data.get() {
+                        None => {
+                            if load_error.get().is_some() {
+                                view! { <p class="muted">"Could not load circles."</p> }.into_any()
+                            } else {
+                                view! { <p class="muted">"Loading circles..."</p> }.into_any()
+                            }
+                        }
+                        Some(resp) if resp.circles.is_empty() => view! {
                             <div class="section-card" style="text-align:center;padding:28px;">
                                 <h3 style="margin-top:0;">"No shared circles yet"</h3>
                                 <p class="muted" style="margin-bottom:16px;">
@@ -1512,13 +1787,13 @@ pub fn CirclesView(
                                 <button
                                     type="button"
                                     class="btn btn-primary btn-sm"
-                                    on:click=move |_| select_view(CircleSelection::Creating)
+                                    on:click=move |_| navigate_target(Some(CircleRouteTarget::New))
                                 >
                                     "Create your first circle"
                                 </button>
                             </div>
                         }.into_any(),
-                        Some(Ok(resp)) => view! {
+                        Some(resp) => view! {
                             <div class="table-card">
                                 <table>
                                     <thead>
@@ -1534,13 +1809,16 @@ pub fn CirclesView(
                                         {resp.circles.into_iter().map(|c| {
                                             let is_archived = c.archived_at.is_some();
                                             let summary = format_circle_summary(&c);
-                                            let cname_open = c.name.clone();
+                                            let target_open = CircleName::try_new(c.name.clone())
+                                                .ok()
+                                                .map(CircleRouteTarget::Detail);
+                                            let target_manage = target_open.clone();
                                             let space_parsed = SpaceName::try_new(c.name.clone()).ok();
                                             view! {
                                                 <tr
                                                     class="clickable"
                                                     on:click=move |_| {
-                                                        select_view(CircleSelection::Detail(cname_open.clone()));
+                                                        navigate_target(target_open.clone());
                                                     }
                                                 >
                                                     <td>
@@ -1569,11 +1847,8 @@ pub fn CirclesView(
                                                             <button
                                                                 type="button"
                                                                 class="btn btn-sm"
-                                                                on:click={
-                                                                    let cname_manage = c.name.clone();
-                                                                    move |_| {
-                                                                        select_view(CircleSelection::Detail(cname_manage.clone()));
-                                                                    }
+                                                                on:click=move |_| {
+                                                                    navigate_target(target_manage.clone());
                                                                 }
                                                             >
                                                                 "Manage"
@@ -1607,9 +1882,9 @@ pub fn CirclesView(
 mod tests {
     use super::*;
 
-    fn sample_circle(members: &[(&str, &str)], auto_co_own: bool) -> CircleView {
+    fn sample_circle_named(name: &str, members: &[(&str, &str)], auto_co_own: bool) -> CircleView {
         CircleView {
-            name: "family".to_string(),
+            name: name.to_string(),
             description: "Shared household docs".to_string(),
             auto_co_own,
             my_role: "owner".to_string(),
@@ -1625,6 +1900,10 @@ mod tests {
             created_at: "2026-12-20T00:00:00Z".to_string(),
             archived_at: None,
         }
+    }
+
+    fn sample_circle(members: &[(&str, &str)], auto_co_own: bool) -> CircleView {
+        sample_circle_named("family", members, auto_co_own)
     }
 
     #[test]
@@ -1772,5 +2051,103 @@ mod tests {
         assert_eq!(reconcile_invitee_selection("bob", &available, &known), "");
         // Free-text fallback when known_users is empty keeps typed input.
         assert_eq!(reconcile_invitee_selection("harvey", &[], &[]), "harvey");
+    }
+
+    #[test]
+    fn mutation_state_serializes_per_circle_and_rejects_stale_envelopes_and_gets() {
+        let mut state = CircleMutationState::default();
+
+        // Locking circle A prevents any second concurrent mutation on A,
+        // while circle B can still mutate independently without overwriting A's lock.
+        let epoch_a1 = state.try_lock("family");
+        assert_eq!(epoch_a1, Some(1));
+        assert!(state.try_lock("family").is_none());
+
+        let epoch_b1 = state.try_lock("cabin");
+        assert_eq!(epoch_b1, Some(1));
+        assert!(state.is_locked("family"));
+        assert!(state.is_locked("cabin"));
+
+        // Finishing B leaves A locked.
+        assert!(state.finish_success("cabin", 1));
+        assert!(!state.is_locked("cabin"));
+        assert!(state.is_locked("family"));
+
+        // A stale GET started before family mutated must not overwrite family's newer local state.
+        let stale_get_epochs = HashMap::new();
+        assert!(state.finish_success("family", 1));
+        let local_after_mutation = CirclesListResponse {
+            circles: vec![sample_circle(
+                &[("alice", "owner"), ("bob", "write")],
+                false,
+            )],
+            known_users: vec!["alice".to_string(), "bob".to_string()],
+        };
+        let stale_fetched = CirclesListResponse {
+            circles: vec![sample_circle(&[("alice", "owner"), ("bob", "read")], false)],
+            known_users: vec!["alice".to_string(), "bob".to_string()],
+        };
+        let merged = state.reconcile_fetched_list(
+            &stale_get_epochs,
+            stale_fetched,
+            Some(&local_after_mutation),
+        );
+        assert_eq!(merged.circles[0].members[1].role, "write");
+
+        // A stale completion with an older epoch is ignored.
+        let epoch_a2 = state.try_lock("family");
+        assert_eq!(epoch_a2, Some(2));
+        assert!(!state.finish_success("family", 1));
+        assert!(state.is_locked("family"));
+        assert!(state.finish_success("family", 2));
+        assert!(!state.is_locked("family"));
+    }
+
+    #[test]
+    fn ambiguous_failure_locks_circle_until_post_failure_refresh_reconciles() {
+        let mut state = CircleMutationState::default();
+        let pre_failure_epochs = state.snapshot_epochs();
+        let epoch = state.try_lock("family");
+        assert_eq!(epoch, Some(1));
+
+        state.mark_ambiguous("family", 1);
+        assert!(state.is_locked("family"));
+        assert!(state.is_reconciling("family"));
+        // Conflicting mutations stay blocked until reconciled.
+        assert!(state.try_lock("family").is_none());
+
+        // A GET started before the failure must NOT unlock reconciliation.
+        let authoritative = CirclesListResponse {
+            circles: vec![sample_circle(
+                &[("alice", "owner"), ("bob", "owner")],
+                false,
+            )],
+            known_users: vec!["alice".to_string(), "bob".to_string()],
+        };
+        let _ = state.reconcile_fetched_list(&pre_failure_epochs, authoritative.clone(), None);
+        assert!(state.is_locked("family"));
+        assert!(state.is_reconciling("family"));
+
+        // A GET started AFTER mark_ambiguous reconciles and unlocks the circle.
+        let post_failure_epochs = state.snapshot_epochs();
+        let merged = state.reconcile_fetched_list(&post_failure_epochs, authoritative, None);
+        assert!(!state.is_locked("family"));
+        assert!(!state.is_reconciling("family"));
+        assert_eq!(merged.circles[0].members[1].role, "owner");
+    }
+
+    #[test]
+    fn hydration_key_changes_when_editability_changes() {
+        let mut c = sample_circle(&[("alice", "owner"), ("bob", "owner")], false);
+        let owner_key = hydration_key_for_circle(&c);
+
+        c.my_role = "write".to_string();
+        let write_key = hydration_key_for_circle(&c);
+        assert_ne!(owner_key, write_key);
+
+        c.my_role = "owner".to_string();
+        c.archived_at = Some("2026-12-20T02:00:00Z".to_string());
+        let archived_key = hydration_key_for_circle(&c);
+        assert_ne!(owner_key, archived_key);
     }
 }
