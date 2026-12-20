@@ -20,61 +20,95 @@ The result limit alone cannot tell us which files to skip.
 
 ## 2. Decision
 
-Resolve document grants in batches. Use a trigram index to skip files
-only when it yields a complete list of candidates. For every eligible
-file, the result must agree with reading its pages in order and stopping
-at the first literal match.
+Two rules govern changes to the search plan.
+
+- **Same access.** Changing the plan must preserve exactly which documents,
+  names and contents the requesting agent can search.
+- **Same keyword match.** For each eligible ordinary file, return the same
+  page and excerpt as an ordered scan that stops at the first literal match.
+  [Semantic search](../architecture.md#semantic-search) ranks by similarity
+  and can select a different passage.
 
 ### 2.1 Keep access independent of the plan
 
-[Search policies](../../migrations/20261220000027_keyword_search.up.sql)
-combine live direct and circle grants, then apply the agent's restrictions.
-The transaction setting `myctx.keyword_search` selects the batched checks.
-They must give the same read access as point lookups. Vault-only reads
-keep their existing parent check and cannot use this document search.
+Start with an enabled account and document read scope. An agent's selection
+can narrow the user's grants. It can never add a document the user cannot read.
 
-Semantic search shares the grant calculation. Its
-[request filters](../../server/myctx-store/src/embeddings/scope.sql)
-in `myctx.embedding_search` can only narrow visibility. Enrollment and
-`no-embed` govern vector search independently of keyword access.
+```mermaid
+flowchart TD
+    accTitle: What the requesting agent can search
+    accDescr: Apply agent restrictions to the user's grants. Ordinary files require file access. Discovering a protected name does not authorize matching the file contents.
+    U["Direct grants and active circle grants"]
+    U --> A["Keep documents allowed for this agent"]
+    A --> D["Document title and body"]
+    A -->|File read scope| F["Ordinary files and page excerpts"]
+    A -->|Secret search enabled| N["Protected filenames and field keys"]
+    N -->|Always allow for this file| T["Protected page match without excerpt"]
+```
 
-### 2.2 Use the index to select ordinary files
+Ordinary filenames, descriptions and pages require file access. With
+secret search enabled, a document reader can discover protected filenames
+and top-level field names. A console reader can also match protected page
+text. An agent needs [**Always allow**](../sharing.md#vault-access-and-attachments)
+for that specific file. **Allow once** covers an explicit download only.
+Neither search path returns protected excerpts or secret field values.
 
-The [GIN index and lookup](../../migrations/20261220000029_attachment_index.up.sql)
-operate on lowercased page text. If the document filter already selects
-few documents or the term has no usable trigram, search pages in order.
-Otherwise, the index probe collects a file ID for each readable matching
-page before the caller applies document filters.
+[Keyword policies](../../migrations/20261220000027_keyword_search.up.sql)
+resolve live grants in sets. Several stages can each evaluate a batch.
+The transaction setting `myctx.keyword_search` selects this plan and
+grants no access. A vault-only token keeps its restricted parent lookup
+and cannot run document search.
 
-| Probe outcome | What the caller does |
-| --- | --- |
-| No matching pages | Skip further page reads. Still check filenames and descriptions. |
-| Complete list below the budget | Check pages only in the listed files that pass the request filters. |
-| Budget reached | Discard the partial list and check every eligible file. |
+Semantic search starts with the same grants. Enrollment, `no-embed`,
+model compatibility and [request filters](../../server/myctx-store/src/embeddings/scope.sql)
+further restrict which vectors can be scored. Keyword search works
+independently of enrollment.
 
-**The budget counts matching pages.** A single PDF can exhaust it. Keeping that
-partial list would hide matches in later files. The ordered lookup checks
-the current file checksum and supported extractors, stops at the first
-literal match per file and builds the excerpt there. Imported OCR may
+### 2.2 Find the first keyword match in an ordinary file
+
+Check filenames and descriptions independently of page matches. When a
+document filter selects few documents or the query lacks a usable trigram,
+read pages in order. Otherwise, probe the
+[trigram GIN index](../../migrations/20261220000029_attachment_index.up.sql)
+on lowercased page text. Only a complete list can rule out files.
+
+```mermaid
+flowchart TD
+    accTitle: Choosing which ordinary files need page reads
+    accDescr: A complete probe narrows the search to matching file IDs. An empty probe skips further page reads. If the probe is skipped or fills its budget, check all eligible files in page order.
+    Q{"Use the index?"}
+    Q -->|No| A["All eligible files"]
+    Q -->|Yes| I{"Index probe result"}
+    I -->|Budget reached| A
+    I -->|Below budget with hits| C["Listed files passing request filters"]
+    I -->|No hits| N["Skip further page reads"]
+    A --> P["Read in order and stop at the first match per file"]
+    C --> P
+```
+
+**The budget counts matching pages.** Each readable matching page
+contributes a file ID before document filters apply. A single long PDF
+can exhaust the budget. In that case, discard the partial list and
+check all eligible files so later matches survive. An empty list still
+allows a match by filename or description.
+
+The ordered lookup checks the current checksum and supported extractors.
+It builds the excerpt from the first matching page. Imported OCR can
 supply text without a physical page number.
 
 ### 2.3 Restrict what the index lookup can disclose
 
 A direct `LIKE` filter under page row-level security (RLS) did not use
-the index in our tests. PostgreSQL cannot freely move `LIKE` ahead of
+the index in our tests. PostgreSQL restricts moving `LIKE` ahead of
 security checks because the operator is not leakproof.
 
-The probe runs with owner privileges (`SECURITY DEFINER`). Its result
-must be safe even when called directly. It checks both document and
-vault read scopes, live grants, active parents and current ordinary files
-before a page counts toward the budget. It returns only eligible file IDs
-or a signal to search all eligible files. The caller reads page text and
+The probe runs with owner privileges (`SECURITY DEFINER`). **Its output
+must be safe even when called directly.** Before counting a page toward
+the budget, the helper checks document and vault read scopes, live user
+and agent access, an active parent and a current, unprotected file.
+It can return only eligible file IDs or a signal to use the ordered
+lookup for all eligible files. The caller reads the matching pages and
 builds excerpts under RLS.
-
-[Protected file search](../sharing.md#vault-access-and-attachments)
-checks permission to match page text separately. Protected matches never
-include an excerpt. Permission to discover a name conveys no right to
-read its contents.
 
 ## 3. Alternatives considered
 
@@ -87,10 +121,13 @@ read its contents.
 ## 4. Consequences
 
 The index adds storage and write cost. Common terms can incur both the
-probe and the ordered lookup. The index covers the whole page table,
-including protected text. PostgreSQL can build a bitmap and recheck rows
-outside the caller's readable set. Even with a fixed budget, scan time
-can depend on matches in other accounts.
+probe and the ordered lookup. The page budget limits the matches the
+helper collects. It cannot bound the work PostgreSQL does to find them.
+
+The physical index covers the whole page table, including protected text.
+PostgreSQL can build a bitmap and recheck rows outside the caller's
+readable set. Only authorized ordinary files can enter the candidate
+list, but scan time can depend on matches in other accounts.
 
 When access rules change, check the owner lookup and caller policies
 together. Verify [visibility and index use](../../tests/24_attachment_index.sql),
