@@ -9,6 +9,7 @@ use http::StatusCode;
 use myctx::config::EmbeddingBackend;
 use myctx::pdf::Extractor;
 use myctx::store::embeddings::run_indexer;
+use myctx::{ModelAction, run_models};
 use myctx_blobs::LocalFsBlobStore;
 use serde_json::{Value, json};
 use sqlx::Executor as _;
@@ -190,6 +191,18 @@ pub async fn run(hybrid: bool) -> Result<()> {
         dimensions: 4,
         token_file: None,
     };
+    let mut candidate = backend.clone();
+    if let EmbeddingBackend::OpenAiCompatible {
+        trusted_local,
+        model,
+        dimensions,
+        ..
+    } = &mut candidate
+    {
+        *trusted_local = false;
+        *model = "green".into();
+        *dimensions = 5;
+    }
     let inputs = Arc::new(Mutex::new(Vec::<String>::new()));
     let seen = inputs.clone();
     let app = Router::new().route(
@@ -202,12 +215,25 @@ pub async fn run(hybrid: bool) -> Result<()> {
                 if texts == ["repo changes"] {
                     return Err(StatusCode::SERVICE_UNAVAILABLE);
                 }
+                let green = body["model"] == "green";
                 let data: Vec<_> = texts
                     .iter()
                     .enumerate()
-                    .map(|(index, text)| json!({"index":index,"embedding":vector(text)}))
+                    .map(|(index, text)| {
+                        let mut embedding = vector(text).to_vec();
+                        if green {
+                            embedding.push(0);
+                        }
+                        json!({"index":index,"embedding":embedding})
+                    })
                     .collect();
-                seen.lock().await.extend(texts);
+                seen.lock().await.extend(texts.into_iter().map(|text| {
+                    if green {
+                        format!("green {}", text.trim())
+                    } else {
+                        text
+                    }
+                }));
                 Ok::<_, StatusCode>(Json(json!({"data":data})))
             }
         }),
@@ -219,7 +245,7 @@ pub async fn run(hybrid: bool) -> Result<()> {
         } else {
             "[embeddings]\nmode='fallback'"
         },
-        Some(backend),
+        [("default".into(), backend), ("green".into(), candidate)].into(),
         async |env| {
             if hybrid {
                 exercise_hybrid(env, &inputs).await
@@ -329,7 +355,7 @@ async fn exercise_hybrid(env: &E2eEnv, inputs: &Mutex<Vec<String>>) -> Result<()
     let index = run_until(
         env,
         run_indexer(
-            env.config.secrets.embedding_backend.clone(),
+            env.config.secrets.embedding_profiles.clone(),
             true,
             env.pools.clone(),
             stop,
@@ -521,14 +547,22 @@ async fn exercise(env: &E2eEnv, inputs: &Mutex<Vec<String>>) -> Result<()> {
     let trusted = env
         .config
         .secrets
-        .embedding_backend
-        .clone()
+        .embedding_profiles
+        .get("default")
+        .cloned()
         .context("encoder")?;
     let mut ordinary = trusted.clone();
     if let EmbeddingBackend::OpenAiCompatible { trusted_local, .. } = &mut ordinary {
         *trusted_local = false;
     }
-    let index = |backend| run_indexer(Some(backend), true, env.pools.clone(), stop.clone());
+    let index = |backend| {
+        run_indexer(
+            [("default".into(), backend)].into(),
+            true,
+            env.pools.clone(),
+            stop.clone(),
+        )
+    };
     let targets = "SELECT count(*) FROM context.target_embeddings";
     run_until(env, index(ordinary), targets, 2).await?;
     assert_eq!(
@@ -609,6 +643,101 @@ async fn exercise(env: &E2eEnv, inputs: &Mutex<Vec<String>>) -> Result<()> {
         )
         .await?;
     assert_eq!(search("airfare").await?["documents"], json!([]));
+    take_inputs(inputs).await;
+    lifecycle(env, inputs, doc).await
+}
+
+async fn lifecycle(env: &E2eEnv, inputs: &Mutex<Vec<String>>, doc: Uuid) -> Result<()> {
+    let db = &env.ephemeral_admin_pool;
+    let profiles = &env.config.secrets.embedding_profiles;
+    let manage = async |action: ModelAction| run_models(db, &action, profiles, true).await;
+    let activate = async |name: &str| manage(ModelAction::Activate { name: name.into() }).await;
+    let jwt = env.alice_jwt()?;
+    let search = || env.tool_ok(&jwt, "search_documents", json!({"query":"expenses"}));
+    let (_shutdown, stop) = watch::channel(false);
+    let workers = || run_indexer(profiles.clone(), true, env.pools.clone(), stop.clone());
+    let add = async |name: &str| manage(ModelAction::Add { name: name.into() }).await;
+    assert!(add("green").await.is_err());
+    add("default").await?;
+    add("green").await?;
+    assert!(activate("green").await.is_err());
+    assert_eq!(search().await?["documents"][0]["match_type"], "semantic");
+    assert_eq!(take_inputs(inputs).await, ["expenses"]);
+
+    // Green gets the document, public name and public page only. No
+    // re-encoding the active model, protected filename, page or field key.
+    run_until(
+        env,
+        workers(),
+        "SELECT count(*) FROM context.target_embeddings",
+        7,
+    )
+    .await?;
+    assert_eq!(
+        take_inputs(inputs).await,
+        [
+            "green Records",
+            "green public.txt",
+            "green purchase receipt"
+        ]
+    );
+    manage(ModelAction::Status).await?;
+    activate("green").await?;
+    for _ in 0..2 {
+        assert_eq!(search().await?["documents"][0]["match_type"], "semantic");
+    }
+    assert_eq!(
+        take_inputs(inputs).await,
+        ["green expenses", "green expenses"]
+    );
+    let retire = || {
+        manage(ModelAction::Retire {
+            name: "green".into(),
+        })
+    };
+    let purge = || {
+        manage(ModelAction::Purge {
+            name: "green".into(),
+            yes: true,
+        })
+    };
+    assert!(retire().await.is_err());
+    assert!(purge().await.is_err());
+
+    let mut tx = env.begin_vault_tx(env.alice_id).await?;
+    sqlx::query("UPDATE context.documents SET title='Updated' WHERE id=$1")
+        .bind(doc)
+        .execute(&mut *tx)
+        .await?;
+    tx.commit().await?;
+    assert!(activate("default").await.is_err());
+    run_until(
+        env,
+        workers(),
+        "SELECT count(*) FROM context.document_embeddings",
+        2,
+    )
+    .await?;
+    assert_eq!(take_inputs(inputs).await, ["Updated", "green Updated"]);
+    activate("default").await?;
+    assert_eq!(search().await?["documents"][0]["match_type"], "semantic");
+    assert_eq!(take_inputs(inputs).await, ["expenses"]);
+    retire().await?;
+    purge().await?;
+    assert_eq!(
+        sqlx::query_scalar::<_, i64>(
+            "SELECT (SELECT count(*) FROM context.document_embeddings)
+        + (SELECT count(*) FROM context.target_embeddings)"
+        )
+        .fetch_one(db)
+        .await?,
+        6
+    );
+    // Simulate publication after a delayed HTTP response to a retired worker.
+    let result = sqlx::query("INSERT INTO context.document_embeddings
+        SELECT $1,model,0,0,0,ARRAY[1,0,0,0,0]::real[] FROM context.embedding_models WHERE name='green'")
+        .bind(doc).execute(db).await?;
+    assert_eq!(result.rows_affected(), 0);
     Ok(())
 }
 

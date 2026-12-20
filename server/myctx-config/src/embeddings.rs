@@ -1,3 +1,4 @@
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, ensure};
@@ -59,7 +60,42 @@ impl EmbeddingBackend {
         }
     }
 
-    pub(crate) fn load(lookup: &impl Fn(&str) -> Option<String>) -> Result<Option<Self>> {
+    pub fn profiles_from_env() -> Result<BTreeMap<String, Self>> {
+        Self::profiles(&|key| std::env::var(key).ok())
+    }
+
+    pub(crate) fn profiles(
+        lookup: &impl Fn(&str) -> Option<String>,
+    ) -> Result<BTreeMap<String, Self>> {
+        let mut profiles = BTreeMap::new();
+        if let Some(backend) = Self::load(lookup)? {
+            profiles.insert("default".into(), backend);
+        }
+        if let Some(names) = lookup("MYCTX_EMBEDDING_PROFILES") {
+            for name in names.split(',').map(str::trim) {
+                ensure!(
+                    name.len() <= 63
+                        && name.starts_with(|c: char| c.is_ascii_lowercase())
+                        && name
+                            .bytes()
+                            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_')
+                        && name != "default"
+                        && !profiles.contains_key(name),
+                    "invalid or duplicate embedding profile"
+                );
+                let prefix = format!("MYCTX_PROFILE_{}_", name.to_ascii_uppercase());
+                let backend = Self::load(&|key| {
+                    lookup(&format!("{prefix}{}", key.trim_start_matches("MYCTX_")))
+                })
+                .with_context(|| format!("invalid embedding profile {name}"))?
+                .with_context(|| format!("missing settings for embedding profile {name}"))?;
+                profiles.insert(name.into(), backend);
+            }
+        }
+        Ok(profiles)
+    }
+
+    fn load(lookup: &impl Fn(&str) -> Option<String>) -> Result<Option<Self>> {
         let account = lookup("MYCTX_CLOUDFLARE_ACCOUNT_ID");
         let file = lookup("MYCTX_WORKERS_AI_TOKEN_FILE");
         let local_url = lookup("MYCTX_LOCAL_EMBEDDING_URL");
@@ -191,6 +227,36 @@ mod tests {
         );
         assert!(load(url, url).is_err());
         assert!(load(None, Some("https://host.example/v1")).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn profiles_do_not_inherit_credentials_or_local_trust() -> Result<()> {
+        let load = |names: &str| {
+            EmbeddingBackend::profiles(&|k| {
+                Some(
+                    match k {
+                        "MYCTX_EMBEDDING_PROFILES" => names,
+                        "MYCTX_LOCAL_EMBEDDING_URL" => "http://localhost/v1",
+                        "MYCTX_EMBEDDING_MODEL" => "v1",
+                        "MYCTX_EMBEDDING_TOKEN_FILE" => "/token",
+                        "MYCTX_EMBEDDING_DIMENSIONS" => "384",
+                        "MYCTX_PROFILE_GREEN_EMBEDDING_URL" => "https://encoder.example.com/v1",
+                        "MYCTX_PROFILE_GREEN_EMBEDDING_MODEL" => "v2",
+                        "MYCTX_PROFILE_GREEN_EMBEDDING_DIMENSIONS" => "768",
+                        _ => return None,
+                    }
+                    .into(),
+                )
+            })
+        };
+        let profiles = load("green")?;
+        assert!(profiles["default"].accepts_protected_inputs());
+        assert!(!profiles["green"].accepts_protected_inputs());
+        assert!(profiles["green"].token_file().is_none());
+        for invalid in ["green,green", "default", "green,missing", "Green", ""] {
+            assert!(load(invalid).is_err());
+        }
         Ok(())
     }
 

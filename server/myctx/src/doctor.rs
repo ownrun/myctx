@@ -770,7 +770,7 @@ blob_dir = "{}"
             introspection_client_secret_path: None,
             sources_key: None,
             sources_key_path: None,
-            embedding_backend: None,
+            embedding_profiles: Default::default(),
             store_secrets: Default::default(),
         };
         Config::from_toml_and_secrets(&toml, secrets)
@@ -1045,7 +1045,7 @@ enabled = {enabled}
                 introspection_client_secret_path: None,
                 sources_key: sources_key.map(SecretString::from),
                 sources_key_path,
-                embedding_backend: None,
+                embedding_profiles: Default::default(),
                 store_secrets: Default::default(),
             };
             Config::from_toml_and_secrets(&toml, secrets)

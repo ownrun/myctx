@@ -14,6 +14,9 @@ pub struct EmbeddingsArgs {
 
 #[derive(Debug, Clone, Subcommand)]
 enum Action {
+    /// Manage embedding models and monitor background indexing.
+    #[command(subcommand)]
+    Models(super::ModelAction),
     /// Enroll new targets for notes, ordinary files and eligible queries.
     /// A designated local encoder may also process protected files and field names.
     Enable(Target),
@@ -39,15 +42,19 @@ struct Target {
 
 pub async fn cmd_embeddings(pool: &PgPool, args: &EmbeddingsArgs) -> Result<()> {
     assert_owner_role(pool).await?;
+    let enrollment = match &args.action {
+        Some(Action::Models(action)) => {
+            return super::embedding_models::command(pool, action).await;
+        }
+        Some(Action::Enable(t) | Action::Upgrade(t)) => Some((true, t)),
+        Some(Action::Disable(t)) => Some((false, t)),
+        None => None,
+    };
     let mut tx = pool.begin().await?;
-    if let Some(action) = &args.action {
-        let (enable, target) = match action {
-            Action::Enable(t) => (true, t),
-            Action::Disable(t) => (false, t),
-            Action::Upgrade(t) => (true, t),
-        };
+    if let Some((enable, target)) = enrollment {
+        let upgrade = matches!(args.action, Some(Action::Upgrade(_)));
         if target.all || target.user.is_some() {
-            let sql = if matches!(action, Action::Upgrade(_)) {
+            let sql = if upgrade {
                 "UPDATE context.embedding_users e SET include_files=true FROM context.users u
                  WHERE e.user_id=u.id AND u.enabled AND u.merged_into_user_id IS NULL
                    AND ($1::text IS NULL OR u.username=$1)"
@@ -79,7 +86,7 @@ pub async fn cmd_embeddings(pool: &PgPool, args: &EmbeddingsArgs) -> Result<()> 
                 .await?;
         }
         if target.all || target.circle.is_some() {
-            let sql = if matches!(action, Action::Upgrade(_)) {
+            let sql = if upgrade {
                 "UPDATE context.embedding_circles e SET include_files=true FROM context.circles c
                  WHERE e.circle=c.name AND c.archived_at IS NULL AND ($1::text IS NULL OR c.name=$1)"
             } else if enable {
