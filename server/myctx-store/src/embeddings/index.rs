@@ -6,6 +6,7 @@ use myctx_core::config::EmbeddingBackend;
 use myctx_core::db::{DbPools, TxContext};
 use myctx_core::error::AppError;
 use myctx_core::validated::{AuthScope, EffectiveScopes, UserId};
+use sqlx::PgConnection;
 use tokio::sync::watch;
 use uuid::Uuid;
 
@@ -93,10 +94,29 @@ async fn next_document(
         .await
 }
 
+struct Claim {
+    ticket: Uuid,
+    doc: Uuid,
+}
+
+impl Claim {
+    // Lock last, after all source checks. The transaction holds the job
+    // through every chunk insert, never through the encoder request.
+    async fn lock(&self, tx: &mut PgConnection, model: &str) -> Result<bool, AppError> {
+        sqlx::query_scalar("SELECT context.lock_embedding_claim($1,$2,$3)")
+            .bind(self.ticket)
+            .bind(self.doc)
+            .bind(model)
+            .fetch_one(tx)
+            .await
+            .map_err(AppError::from_sqlx)
+    }
+}
+
 async fn publish(
     pools: &DbPools,
     ctx: &TxContext,
-    id: Uuid,
+    claim: Claim,
     version: i32,
     parts: Vec<Chunk>,
     vectors: Vec<Embedding>,
@@ -105,6 +125,7 @@ async fn publish(
     pools
         .with_user_tx(ctx, move |tx| {
             Box::pin(async move {
+                let id = claim.doc;
                 // Lock before checking the cache. An editor or another worker can win
                 // while HTTP is in flight. Never attach work to a new version.
                 let current = sqlx::query_scalar::<_, Uuid>(
@@ -129,7 +150,7 @@ async fn publish(
                 .fetch_one(&mut **tx)
                 .await
                 .map_err(AppError::from_sqlx)?;
-                if indexed {
+                if indexed || !claim.lock(tx, &model_key).await? {
                     return Ok(());
                 }
                 for (n, (part, vector)) in parts.into_iter().zip(vectors).enumerate() {
@@ -185,7 +206,16 @@ async fn index_one(
     let Some(vectors) = encode_parts(worker, pools, &ctx, id, &parts).await? else {
         return Ok(Progress::Deferred);
     };
-    publish(pools, &ctx, id, version, parts, vectors, model_key).await?;
+    publish(
+        pools,
+        &ctx,
+        Claim { ticket, doc: id },
+        version,
+        parts,
+        vectors,
+        model_key,
+    )
+    .await?;
     Ok(Progress::Indexed)
 }
 
@@ -322,15 +352,8 @@ async fn index_target(
                 .map_err(AppError::from_sqlx)? {
                     return Ok(());
                 }
-                // An edit during inference can replace a page with the same
-                // file checksum. Only publish for the still-current lease.
-                if sqlx::query_scalar::<_, Option<Uuid>>(
-                    "SELECT context.embedding_work_document($1)",
-                )
-                .bind(ticket)
-                .fetch_one(&mut **tx)
-                .await
-                .map_err(AppError::from_sqlx)? != Some(doc) {
+                let claim = Claim { ticket, doc };
+                if !claim.lock(tx, &model).await? {
                     return Ok(());
                 }
                 for (n, (part, vector)) in parts.into_iter().zip(vectors).enumerate() {

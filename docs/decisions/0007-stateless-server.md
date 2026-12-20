@@ -147,7 +147,7 @@ A local wakeup shortens the wait. A lease reserves a job for one worker.
 ```mermaid
 sequenceDiagram
     accTitle: Another worker recovers an abandoned embedding job
-    accDescr: A queues a job. B claims it and stalls. Once the lease expires, C can poll PostgreSQL, claim the job and publish current vectors. PostgreSQL ignores B's late completion after C takes over.
+    accDescr: B stalls while encoding. C claims the expired job. PostgreSQL rejects B's old claim and ignores its late completion. C locks the job, saves the vectors and then finishes the job.
     participant B as Worker B
     participant DB as PostgreSQL
     participant C as Worker C
@@ -158,18 +158,31 @@ sequenceDiagram
     Note over DB: Lease expires
     C->>DB: Poll and claim job
     DB-->>C: Grant new lease
-    B->>DB: Try to finish with old claim
+    B->>DB: Try to lock job with old claim
+    DB-->>B: Reject publication
+    B->>DB: Finish with old claim
     DB-->>B: Ignore late completion
-    C->>DB: Save vectors and finish
+    C->>DB: Lock job with current claim
+    DB-->>C: Claim valid
+    C->>DB: Save vectors and commit
+    C->>DB: Finish with current claim
 ```
+
+The [indexer](../../server/myctx-store/src/embeddings/index.rs) holds no
+database locks while the encoder runs. Before saving document, file or
+field vectors, it rechecks the source and the writer's access. PostgreSQL
+then locks the job and verifies that the lease is still live for that
+writer, document and model. An expired or replaced claim fails even if
+the source is unchanged.
+
+The lock prevents another worker from claiming the job until the write
+commits or rolls back. If the worker crashes before acknowledging the
+job, the next worker can reuse any committed vectors after the lease
+expires. During a rolling upgrade, this guarantee applies to all writes
+once every indexer runs the new claim check.
 
 [PDF extraction](../../server/myctx/src/pdf.rs) already scans for missing
 text and rechecks the file revision before saving pages.
-
-**Proposed.** Extend the [indexer's](../../server/myctx-store/src/embeddings/index.rs)
-existing claim check for file and field vectors to document vectors.
-Verify both claim and version at publication so B cannot publish after
-C takes over, even if the document is unchanged.
 
 ### 2.4 What changes for email search and sync?
 
