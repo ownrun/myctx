@@ -87,7 +87,8 @@ bytes separately. A database rollback cannot undo an object-store write.
 | Sign-in transactions, web sessions, logout replay records, grants, audit, source schedules and cursors | Already in PostgreSQL. Keep the existing authorities. |
 | [OIDC metadata and public keys](../../server/myctx-oauth/src/broker/oidc.rs) | Refresh locally with bounded lifetimes. A cold start reloads public data. Continue verifying each token. |
 | [Upload locks](../../server/myctx-files/src/multipart/upload.rs) and [sync locks](../../server/myctx-sources/src/sync/locks.rs) | Local guards reject redundant work early. Database claims or advisory locks coordinate processes. Local guards cannot be required for correctness. |
-| [PDF extraction](../../server/myctx/src/pdf.rs) and [embedding](../../server/myctx-store/src/embeddings/index.rs) wakeups, timers and scan cursors | Periodic scans rediscover missing results. Recheck input revisions and make writes idempotent. Extra provider calls are a cost concern. Add work leases only if warranted. |
+| [Embedding jobs](0006-search-execution.md#25-when-changes-become-searchable) | Use the proposed PostgreSQL queue and expiring claims. Any replica can poll for ready work. After takeover, the old claim cannot publish vectors or clear the new job. Only wakeups and polling timers stay local. |
+| [PDF extraction](../../server/myctx/src/pdf.rs) | Periodic scans find files missing current text. A lost wakeup delays extraction. Recheck the file revision before publishing. Concurrent scans can repeat extraction, so keep writes idempotent. |
 | [Multipart cleanup](../../server/myctx-files/src/multipart/sweeper.rs) and [auth pruning](../../server/myctx-oauth/src/broker/session.rs) | Each replica may schedule cleanup. Coordinate destructive operations in PostgreSQL and tolerate repeated cleanup. |
 | Pools, HTTP clients, stream buffers, transfer slots and inference limits | Recreate on restart. Each process protects its own resources. |
 | [S3 conditional write support](../../server/myctx-blobs/src/s3_store.rs) | A replica can rediscover provider capabilities on its first write. Every staging attempt still needs its own object key. |
@@ -139,4 +140,5 @@ Route consecutive requests to different instances and restart the issuer.
 | Disconnect PostgreSQL during a claim | A service error, no local fallback and no duplicate effect after recovery. |
 | Change a source on A and search on B with a warm cache | Obsolete headers are absent. Thread membership for unchanged inputs matches a cold server. |
 | Drop the sync lock connection, reset the mailbox and let the old worker finish | No duplicate active import or stale cursor update. |
-| Lose an indexing wakeup and run competing scans | A later scan completes missing work. Only current results are visible. |
+| Save on A, disconnect B after it claims the embedding job and start C without a wakeup | C waits for lease expiry, indexes the current revision and clears the job. A late completion from B has no effect. |
+| Lose a PDF extraction wakeup and run competing scans | A later scan finds the file. Only current results are visible. |

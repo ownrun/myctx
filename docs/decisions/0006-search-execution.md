@@ -333,6 +333,11 @@ A committed title or filename can match immediately. Extracted text
 becomes searchable by keyword when extraction saves it. Embeddings
 can lag both events.
 
+Indexing must survive a restart. PostgreSQL records what still needs
+work. A local wakeup after commit only reduces the wait until the next
+poll. Another replica can finish indexing even if it never received the
+signal. See [Decision 0007](0007-stateless-server.md) for recovery rules.
+
 ```mermaid
 flowchart TD
     accTitle: From a committed change to searchable text and vectors
