@@ -66,7 +66,7 @@ impl Config {
         store_name: &StoreName,
         opts: EncryptedStoreLoadOpts,
     ) -> Result<EncryptedStoreCliConfig> {
-        let (_, toml_str) = Self::read_config_toml()?;
+        let toml_str = Self::read_config_toml()?.contents;
         let bundle = Self::from_toml_for_encrypted_store_with_env(
             &toml_str,
             store_name,
@@ -169,7 +169,7 @@ impl Config {
     /// Load and strictly validate only the `[files]` section of `config.toml` without requiring
     /// DB URLs, OAuth signing keys, S3 credentials, or `age` private identities (e.g. `backup-manifest`).
     pub fn load_files_only() -> Result<FilesConfig> {
-        let (_, toml_str) = Self::read_config_toml()?;
+        let toml_str = Self::read_config_toml()?.contents;
         Self::from_toml_files_only(&toml_str)
     }
 
@@ -183,7 +183,7 @@ impl Config {
     /// Load a local store (`LocalCas` or `LocalEncrypted`) in bootstrap mode for `myctx local-qualify --store <name>`.
     /// Works pre-init and post-init without requiring DB URLs, OAuth signing keys, S3 credentials, or `age` identities.
     pub fn load_for_local_qualify(store_name: &StoreName) -> Result<LocalStoreQualifyConfig> {
-        let (_, toml_str) = Self::read_config_toml()?;
+        let toml_str = Self::read_config_toml()?.contents;
         Self::from_toml_for_local_qualify(&toml_str, store_name)
     }
 
@@ -397,7 +397,7 @@ impl Config {
         require_identities: bool,
         target_store: Option<&StoreName>,
     ) -> Result<Self> {
-        let (_, toml_str) = Self::read_config_toml()?;
+        let toml_str = Self::read_config_toml()?.contents;
         let cfg = Self::from_toml_for_blobs_cli_with_env(
             &toml_str,
             db_url,

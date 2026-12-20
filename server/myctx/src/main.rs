@@ -15,7 +15,7 @@ use myctx::blobs_cli::{
     run_keys_rotate_gen_reencrypt_encrypted, run_recover_blob_from_store, run_recover_blob_offline,
     run_verify_blobs_encrypted, validate_all_referenced_encrypted_stores,
 };
-use myctx::config::{Config, DbRole, RuntimeSecrets, resolve_config_path};
+use myctx::config::{Config, DbRole, resolve_config_path};
 use myctx::db::DbPools;
 use myctx::doctor::{format_zero_users_hint, run_doctor};
 use myctx::files::{
@@ -38,7 +38,6 @@ use myctx_blobs::{
     BlobStore, ParsedIdentities, S3Client, StoreRegistry, run_local_filesystem_qualification,
     run_s3_provider_qualification,
 };
-use secrecy::SecretString;
 use tracing_subscriber::EnvFilter;
 use zeroize::Zeroizing;
 
@@ -958,9 +957,8 @@ fn cmd_backup_manifest(args: BackupManifestArgs) -> Result<()> {
 async fn cmd_healthcheck(addr: Option<SocketAddr>) -> Result<()> {
     let target = match addr {
         Some(a) => a,
-        None => {
-            load_bind_addr_from_config().unwrap_or_else(|| SocketAddr::from(([127, 0, 0, 1], 8090)))
-        }
+        None => Config::configured_bind_addr()
+            .unwrap_or_else(|_| SocketAddr::from(([127, 0, 0, 1], 8090))),
     };
 
     let url = format!("http://{target}/healthz");
@@ -1644,24 +1642,6 @@ async fn cmd_upsert_source(args: UpsertSourceArgs) -> Result<()> {
         })
     );
     Ok(())
-}
-
-fn load_bind_addr_from_config() -> Option<SocketAddr> {
-    let (_, toml_str) = Config::read_config_toml().ok()?;
-    let secrets = RuntimeSecrets {
-        db_url: SecretString::from(String::new()),
-        oidc_client_secrets: Default::default(),
-        oidc_client_secret_paths: Default::default(),
-        introspection_client_secret: None,
-        introspection_client_secret_path: None,
-        sources_key: None,
-        sources_key_path: None,
-        embedding_profiles: Default::default(),
-        store_secrets: Default::default(),
-    };
-    Config::from_toml_and_secrets(&toml_str, secrets)
-        .ok()
-        .map(|c| c.server.bind_addr)
 }
 
 async fn shutdown_signal() {
