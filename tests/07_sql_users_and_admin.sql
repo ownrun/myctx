@@ -201,7 +201,7 @@ BEGIN
   EXCEPTION WHEN OTHERS THEN
     GET STACKED DIAGNOSTICS v_sqlstate = RETURNED_SQLSTATE, v_detail = PG_EXCEPTION_DETAIL;
   END;
-  IF v_sqlstate <> '42501' OR v_detail <> 'user_disabled' THEN
+  IF v_sqlstate IS DISTINCT FROM '42501' OR v_detail IS DISTINCT FROM 'user_disabled' THEN
     RAISE EXCEPTION 'FAIL: nonexistent UUID INSERT expected 42501/user_disabled, got %/%', v_sqlstate, v_detail;
   END IF;
   PERFORM pg_catalog.set_config('myctx.user_id', '', true);
@@ -272,7 +272,7 @@ BEGIN
   EXCEPTION WHEN OTHERS THEN
     GET STACKED DIAGNOSTICS v_sqlstate = RETURNED_SQLSTATE, v_detail = PG_EXCEPTION_DETAIL;
   END;
-  IF v_sqlstate <> '42501' OR v_detail <> 'vault_access_denied' THEN
+  IF v_sqlstate IS DISTINCT FROM '42501' OR v_detail IS DISTINCT FROM 'vault_access_denied' THEN
     RAISE EXCEPTION 'FAIL: non-vault space move expected 42501/vault_access_denied, got %/%', v_sqlstate, v_detail;
   END IF;
 
@@ -392,7 +392,7 @@ BEGIN
   EXCEPTION WHEN OTHERS THEN
     GET STACKED DIAGNOSTICS v_sqlstate = RETURNED_SQLSTATE, v_detail = PG_EXCEPTION_DETAIL;
   END;
-  IF v_sqlstate <> '23514' OR v_detail <> 'circle_name_reserved' THEN
+  IF v_sqlstate IS DISTINCT FROM '23514' OR v_detail IS DISTINCT FROM 'circle_name_reserved' THEN
     RAISE EXCEPTION 'FAIL: circle colliding with user expected 23514/circle_name_reserved, got %/%', v_sqlstate, v_detail;
   END IF;
 
@@ -405,7 +405,7 @@ BEGIN
   EXCEPTION WHEN OTHERS THEN
     GET STACKED DIAGNOSTICS v_sqlstate = RETURNED_SQLSTATE, v_detail = PG_EXCEPTION_DETAIL;
   END;
-  IF v_sqlstate <> '23514' OR v_detail <> 'username_conflicts_with_circle' THEN
+  IF v_sqlstate IS DISTINCT FROM '23514' OR v_detail IS DISTINCT FROM 'username_conflicts_with_circle' THEN
     RAISE EXCEPTION 'FAIL: user colliding with circle expected 23514/username_conflicts_with_circle, got %/%', v_sqlstate, v_detail;
   END IF;
 
@@ -429,7 +429,7 @@ BEGIN
   EXCEPTION WHEN OTHERS THEN
     GET STACKED DIAGNOSTICS v_sqlstate = RETURNED_SQLSTATE, v_detail = PG_EXCEPTION_DETAIL;
   END;
-  IF v_sqlstate <> '23514' OR v_detail <> 'user_id_immutable' THEN
+  IF v_sqlstate IS DISTINCT FROM '23514' OR v_detail IS DISTINCT FROM 'user_id_immutable' THEN
     RAISE EXCEPTION 'FAIL: user id mutation expected 23514/user_id_immutable, got %/%', v_sqlstate, v_detail;
   END IF;
 
@@ -482,7 +482,7 @@ BEGIN
   EXCEPTION WHEN OTHERS THEN
     GET STACKED DIAGNOSTICS v_sqlstate = RETURNED_SQLSTATE, v_detail = PG_EXCEPTION_DETAIL;
   END;
-  IF v_sqlstate <> '23514' OR v_detail <> 'username_conflicts_with_circle' THEN
+  IF v_sqlstate IS DISTINCT FROM '23514' OR v_detail IS DISTINCT FROM 'username_conflicts_with_circle' THEN
     RAISE EXCEPTION 'FAIL: rename colliding with circle expected 23514/username_conflicts_with_circle, got %/%', v_sqlstate, v_detail;
   END IF;
 
@@ -629,7 +629,7 @@ BEGIN
   EXCEPTION WHEN OTHERS THEN
     GET STACKED DIAGNOSTICS v_sqlstate = RETURNED_SQLSTATE, v_detail = PG_EXCEPTION_DETAIL;
   END;
-  IF v_sqlstate <> '23514' OR v_detail <> 'invite_invalid_or_expired' THEN
+  IF v_sqlstate IS DISTINCT FROM '23514' OR v_detail IS DISTINCT FROM 'invite_invalid_or_expired' THEN
     RAISE EXCEPTION 'FAIL: revoked invite expected 23514/invite_invalid_or_expired, got %/%', v_sqlstate, v_detail;
   END IF;
 
@@ -639,7 +639,7 @@ BEGIN
   EXCEPTION WHEN OTHERS THEN
     GET STACKED DIAGNOSTICS v_sqlstate = RETURNED_SQLSTATE, v_detail = PG_EXCEPTION_DETAIL;
   END;
-  IF v_sqlstate <> '23514' OR v_detail <> 'invite_invalid_or_expired' THEN
+  IF v_sqlstate IS DISTINCT FROM '23514' OR v_detail IS DISTINCT FROM 'invite_invalid_or_expired' THEN
     RAISE EXCEPTION 'FAIL: expired invite expected 23514/invite_invalid_or_expired, got %/%', v_sqlstate, v_detail;
   END IF;
 
@@ -650,7 +650,7 @@ BEGIN
   EXCEPTION WHEN OTHERS THEN
     GET STACKED DIAGNOSTICS v_sqlstate = RETURNED_SQLSTATE, v_detail = PG_EXCEPTION_DETAIL;
   END;
-  IF v_sqlstate <> '42501' OR v_detail <> 'invite_issuer_mismatch' THEN
+  IF v_sqlstate IS DISTINCT FROM '42501' OR v_detail IS DISTINCT FROM 'invite_issuer_mismatch' THEN
     RAISE EXCEPTION 'FAIL: issuer mismatch expected 42501/invite_issuer_mismatch, got %/%', v_sqlstate, v_detail;
   END IF;
 
@@ -661,7 +661,7 @@ BEGIN
   EXCEPTION WHEN OTHERS THEN
     GET STACKED DIAGNOSTICS v_sqlstate = RETURNED_SQLSTATE, v_detail = PG_EXCEPTION_DETAIL;
   END;
-  IF v_sqlstate <> '42501' OR v_detail <> 'invite_email_mismatch' THEN
+  IF v_sqlstate IS DISTINCT FROM '42501' OR v_detail IS DISTINCT FROM 'invite_email_mismatch' THEN
     RAISE EXCEPTION 'FAIL: unverified expected_email expected 42501/invite_email_mismatch, got %/%', v_sqlstate, v_detail;
   END IF;
 
@@ -671,7 +671,7 @@ BEGIN
   EXCEPTION WHEN OTHERS THEN
     GET STACKED DIAGNOSTICS v_sqlstate = RETURNED_SQLSTATE, v_detail = PG_EXCEPTION_DETAIL;
   END;
-  IF v_sqlstate <> '42501' OR v_detail <> 'invite_email_mismatch' THEN
+  IF v_sqlstate IS DISTINCT FROM '42501' OR v_detail IS DISTINCT FROM 'invite_email_mismatch' THEN
     RAISE EXCEPTION 'FAIL: wrong expected_email expected 42501/invite_email_mismatch, got %/%', v_sqlstate, v_detail;
   END IF;
 
@@ -705,7 +705,7 @@ BEGIN
   EXCEPTION WHEN OTHERS THEN
     GET STACKED DIAGNOSTICS v_sqlstate = RETURNED_SQLSTATE, v_detail = PG_EXCEPTION_DETAIL;
   END;
-  IF v_sqlstate <> '23505' OR v_detail <> 'identity_already_linked' THEN
+  IF v_sqlstate IS DISTINCT FROM '23505' OR v_detail IS DISTINCT FROM 'identity_already_linked' THEN
     RAISE EXCEPTION 'FAIL: cross-user conflict expected 23505/identity_already_linked, got %/%', v_sqlstate, v_detail;
   END IF;
 
@@ -741,7 +741,7 @@ BEGIN
   EXCEPTION WHEN OTHERS THEN
     GET STACKED DIAGNOSTICS v_sqlstate = RETURNED_SQLSTATE, v_detail = PG_EXCEPTION_DETAIL;
   END;
-  IF v_sqlstate <> '23514' OR v_detail <> 'invite_invalid_or_expired' THEN
+  IF v_sqlstate IS DISTINCT FROM '23514' OR v_detail IS DISTINCT FROM 'invite_invalid_or_expired' THEN
     RAISE EXCEPTION 'FAIL: double redemption expected 23514/invite_invalid_or_expired, got %/%', v_sqlstate, v_detail;
   END IF;
 
@@ -898,7 +898,7 @@ BEGIN
   EXCEPTION WHEN OTHERS THEN
     GET STACKED DIAGNOSTICS v_sqlstate = RETURNED_SQLSTATE, v_detail = PG_EXCEPTION_DETAIL;
   END;
-  IF v_sqlstate <> '23505' OR v_detail <> 'verified_email_exists' THEN
+  IF v_sqlstate IS DISTINCT FROM '23505' OR v_detail IS DISTINCT FROM 'verified_email_exists' THEN
     RAISE EXCEPTION 'FAIL: verified email collision expected 23505/verified_email_exists, got %/%', v_sqlstate, v_detail;
   END IF;
 
@@ -993,7 +993,7 @@ BEGIN
   EXCEPTION WHEN OTHERS THEN
     GET STACKED DIAGNOSTICS v_sqlstate = RETURNED_SQLSTATE, v_detail = PG_EXCEPTION_DETAIL;
   END;
-  IF v_sqlstate <> '42501' OR v_detail <> 'user_disabled' THEN
+  IF v_sqlstate IS DISTINCT FROM '42501' OR v_detail IS DISTINCT FROM 'user_disabled' THEN
     RAISE EXCEPTION 'FAIL: disabled user provision_oidc_user expected 42501/user_disabled, got %/%', v_sqlstate, v_detail;
   END IF;
 

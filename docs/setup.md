@@ -264,6 +264,8 @@ sudo useradd --system --user-group --no-create-home myctx_mcp
 
 ### 6.1 Prepare PostgreSQL
 
+The database needs a UTF-8 character type (`LC_CTYPE` other than `C` or `POSIX`; `psql -l` shows it). With `LC_CTYPE` `C`, `pg_trgm` extracts no trigrams from non-ASCII text and typo-tolerant search finds nothing for it. The builtin `C.UTF-8` locale provider does not change this on its own; set `LC_CTYPE` as well.
+
 On a fresh cluster ([roles](../crates/myctx/sql/roles.sql)):
 
 ```sh

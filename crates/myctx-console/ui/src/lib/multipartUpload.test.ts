@@ -159,7 +159,11 @@ describe('multipartUpload retry, framing, and error parsing', () => {
     assert.equal(isLeaseRetryCode(409, 'PART_IN_FLIGHT'), true);
     assert.equal(isLeaseRetryCode(409, 'LEASE_EXPIRED'), true);
     assert.equal(isLeaseRetryCode(408, null), true);
+    assert.equal(isLeaseRetryCode(409, 'COMPLETION_IN_PROGRESS'), true);
     assert.equal(isLeaseRetryCode(409, 'UPLOAD_ABORTED'), false);
+    assert.equal(isLeaseRetryCode(409, 'UPLOAD_CONFLICT'), false);
+    assert.equal(isLeaseRetryCode(409, 'ALREADY_COMMITTED'), false);
+    assert.equal(isLeaseRetryCode(409, null), false);
 
     // Terminal 4xx statuses fail immediately without transient retries.
     for (const status of [400, 401, 403, 404, 410, 413, 415, 422]) {
@@ -174,6 +178,9 @@ describe('multipartUpload retry, framing, and error parsing', () => {
     assert.equal(isTerminalUploadHttpStatus(409, 'GENERATION_REVOKED'), true);
     assert.equal(isTerminalUploadHttpStatus(409, 'PART_IN_FLIGHT'), false);
     assert.equal(isTerminalUploadHttpStatus(409, 'LEASE_EXPIRED'), false);
+    assert.equal(isTerminalUploadHttpStatus(409, 'COMPLETION_IN_PROGRESS'), false);
+    assert.equal(isTerminalUploadHttpStatus(409, 'UPLOAD_CONFLICT'), true);
+    assert.equal(isTerminalUploadHttpStatus(409, 'ALREADY_COMMITTED'), true);
     assert.equal(isTerminalUploadHttpStatus(409, 'PART_ALREADY_UPLOADED'), false);
     assert.equal(isTerminalUploadHttpStatus(408, null), false);
     assert.equal(isTerminalUploadHttpStatus(429, null), false);

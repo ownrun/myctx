@@ -297,7 +297,8 @@ code{font-family:ui-monospace,SFMono-Regular,monospace;font-size:.84rem}
         if (seq !== runSeq) return;
         compData = await compResp.json().catch(function(){ return {}; });
         if (compResp.ok) break;
-        if (isRetryableStatus(compResp.status) && compAttempts < 5) {
+        var compBusy = compResp.status === 409 && compData.code === 'COMPLETION_IN_PROGRESS';
+        if ((isRetryableStatus(compResp.status) || compBusy) && compAttempts < 5) {
           compAttempts += 1;
           mpStatus.textContent = 'Finalizing temporarily busy; retrying...';
           await sleep(retryDelayMs(compAttempts - 1, compResp.headers.get('Retry-After')));

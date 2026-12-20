@@ -1,4 +1,5 @@
 use std::sync::Arc;
+use std::time::Duration;
 
 use anyhow::Context as _;
 use axum::body::Body;
@@ -589,6 +590,75 @@ async fn managed_blob_head_ignores_range_with_zero_s3_calls_and_handles_zero_byt
         resp_416.headers().get(header::CONTENT_RANGE),
         Some(&HeaderValue::from_static("bytes */0"))
     );
+    Ok(())
+}
+
+// The three tests below drive the response body directly with a paused clock: they test the pump
+// in `streaming_blob_response`, not hyper.
+fn pump_response(sem: &Arc<Semaphore>, chunks: usize) -> anyhow::Result<Response> {
+    let reader = std::io::Cursor::new(vec![7u8; chunks * DOWNLOAD_CHUNK_BYTES]);
+    let permit = sem.clone().try_acquire_owned()?;
+    Ok(streaming_blob_response(
+        StatusCode::OK,
+        reader,
+        permit,
+        None,
+    ))
+}
+
+#[tokio::test(start_paused = true)]
+async fn stalled_download_releases_permit_and_fails_body() -> anyhow::Result<()> {
+    let sem = Arc::new(Semaphore::new(1));
+    let resp = pump_response(&sem, 3)?;
+
+    tokio::time::sleep(DOWNLOAD_IDLE_TIMEOUT - Duration::from_secs(1)).await;
+    assert_eq!(sem.available_permits(), 0);
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    assert_eq!(sem.available_permits(), 1);
+
+    // A client that reads again gets an error, not a clean end of stream.
+    assert!(
+        axum::body::to_bytes(resp.into_body(), usize::MAX)
+            .await
+            .is_err()
+    );
+    Ok(())
+}
+
+#[tokio::test(start_paused = true)]
+async fn slow_but_progressing_download_completes() -> anyhow::Result<()> {
+    use futures_util::StreamExt as _;
+
+    let sem = Arc::new(Semaphore::new(1));
+    let started = tokio::time::Instant::now();
+    let mut body = pump_response(&sem, 4)?.into_body().into_data_stream();
+
+    let mut total = 0;
+    while let Some(frame) = body.next().await {
+        total += frame?.len();
+        tokio::time::sleep(DOWNLOAD_IDLE_TIMEOUT - Duration::from_secs(1)).await;
+    }
+    assert_eq!(total, 4 * DOWNLOAD_CHUNK_BYTES);
+    assert!(started.elapsed() > 2 * DOWNLOAD_IDLE_TIMEOUT);
+    assert_eq!(sem.available_permits(), 1);
+    Ok(())
+}
+
+#[tokio::test(start_paused = true)]
+async fn dropped_download_body_releases_permit() -> anyhow::Result<()> {
+    let sem = Arc::new(Semaphore::new(1));
+    // The blob read never yields, so only the disconnect arm of the pump can free the permit.
+    let (reader, _writer) = tokio::io::duplex(1);
+    let permit = sem.clone().try_acquire_owned()?;
+    drop(streaming_blob_response(
+        StatusCode::OK,
+        reader,
+        permit,
+        None,
+    ));
+
+    tokio::time::sleep(Duration::from_millis(1)).await;
+    assert_eq!(sem.available_permits(), 1);
     Ok(())
 }
 

@@ -36,7 +36,7 @@ use crate::multipart::MultipartUploadService;
 use crate::security::escape_html;
 
 pub use self::download::{
-    DOWNLOAD_CHUNK_BYTES, PermitStream, TRANSFER_SEMAPHORE_WAIT, acquire_transfer_permit,
+    DOWNLOAD_CHUNK_BYTES, DOWNLOAD_IDLE_TIMEOUT, TRANSFER_SEMAPHORE_WAIT, acquire_transfer_permit,
     apply_file_download_headers, build_range_not_satisfiable_response,
     load_legacy_inline_file_bytes, resolve_blob_total_size, streaming_blob_response,
 };

@@ -1,6 +1,4 @@
-use std::pin::Pin;
 use std::sync::Arc;
-use std::task::{Context as TaskContext, Poll};
 use std::time::Duration;
 
 use axum::body::Body;
@@ -11,7 +9,7 @@ use bytes::Bytes;
 use chrono::Utc;
 use cookie::time::Duration as CookieDuration;
 use cookie::{Cookie, SameSite};
-use futures_util::Stream;
+use futures_util::StreamExt as _;
 use myctx_blobs::BlobStore;
 use myctx_core::db::{DbPools, TxContext};
 use myctx_core::error::AppError;
@@ -22,6 +20,7 @@ use subtle::ConstantTimeEq;
 use tokio::io::AsyncRead;
 use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 use tokio_util::io::ReaderStream;
+use tracing::Instrument as _;
 use uuid::Uuid;
 
 use super::{FilesState, apply_interstitial_headers, html_error_page, is_cap_user_active};
@@ -37,22 +36,12 @@ pub const DOWNLOAD_CHUNK_BYTES: usize = 64 * 1024;
 /// Maximum wait time when acquiring a slot from the shared transfer concurrency semaphore.
 pub const TRANSFER_SEMAPHORE_WAIT: Duration = Duration::from_secs(5);
 
+/// Longest a streaming download may go without the client accepting the next chunk before the
+/// blob reader and transfer permit are released.
+pub const DOWNLOAD_IDLE_TIMEOUT: Duration = Duration::from_secs(300);
+
 /// Browser cookie name holding the 128-bit download activation nonce.
 const DOWNLOAD_COOKIE_NAME: &str = "lc_dl";
-
-/// Stream wrapper keeping the concurrency semaphore permit alive until the HTTP body finishes.
-pub struct PermitStream<S> {
-    pub inner: S,
-    pub _permit: OwnedSemaphorePermit,
-}
-
-impl<S: Stream + Unpin> Stream for PermitStream<S> {
-    type Item = S::Item;
-
-    fn poll_next(mut self: Pin<&mut Self>, cx: &mut TaskContext<'_>) -> Poll<Option<Self::Item>> {
-        Pin::new(&mut self.inner).poll_next(cx)
-    }
-}
 
 /// Acquire a bounded transfer concurrency semaphore permit, mapping shutdown and timeout
 /// deterministically to `503 Service Unavailable`.
@@ -122,7 +111,9 @@ pub fn build_range_not_satisfiable_response(total_size: u64) -> Response {
 }
 
 /// Wrap an async reader and transfer permit into an HTTP streaming response, attaching
-/// `Content-Range` when serving a partial `206` byte range.
+/// `Content-Range` when serving a partial `206` byte range. The reader and permit are released
+/// when the body ends, the client disconnects, or the client accepts no chunk for
+/// `DOWNLOAD_IDLE_TIMEOUT`.
 pub fn streaming_blob_response<R>(
     status: StatusCode,
     reader: R,
@@ -132,10 +123,43 @@ pub fn streaming_blob_response<R>(
 where
     R: AsyncRead + Send + Unpin + 'static,
 {
-    let body_stream = PermitStream {
-        inner: ReaderStream::with_capacity(reader, DOWNLOAD_CHUNK_BYTES),
-        _permit: permit,
-    };
+    // hyper stops polling a body whose client stopped reading, so a timer inside the body never
+    // fires. The reader and permit live in this task instead; the body only drains the channel.
+    // shortcut: the stalled socket itself stays open, closing it needs a listener write timeout.
+    let (tx, mut rx) = tokio::sync::mpsc::channel::<std::io::Result<Bytes>>(1);
+    tokio::spawn(
+        async move {
+            let mut chunks = ReaderStream::with_capacity(reader, DOWNLOAD_CHUNK_BYTES);
+            let stalled = loop {
+                let next = tokio::select! {
+                    biased;
+                    () = tx.closed() => break false,
+                    next = chunks.next() => next,
+                };
+                let Some(chunk) = next else { break false };
+                match tokio::time::timeout(DOWNLOAD_IDLE_TIMEOUT, tx.send(chunk)).await {
+                    Ok(Ok(())) => {}
+                    Ok(Err(_)) => break false,
+                    Err(_) => break true,
+                }
+            };
+            drop(chunks);
+            drop(permit);
+            if stalled {
+                tracing::warn!("download stalled; blob reader and transfer permit released");
+                // Ends the body with an error if the client reads again, so a cut download is
+                // never taken for a complete file.
+                let _ = tx
+                    .send(Err(std::io::Error::new(
+                        std::io::ErrorKind::TimedOut,
+                        "download stalled",
+                    )))
+                    .await;
+            }
+        }
+        .in_current_span(),
+    );
+    let body_stream = futures_util::stream::poll_fn(move |cx| rx.poll_recv(cx));
     let mut resp = (status, Body::from_stream(body_stream)).into_response();
     if let Some((start, end_inclusive, total_size)) = content_range
         && let Ok(cr) =

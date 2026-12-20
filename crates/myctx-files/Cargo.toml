@@ -37,6 +37,7 @@ age = { workspace = true }
 myctx-blobs = { workspace = true, features = ["test-util"] }
 rstest = { workspace = true }
 secrecy = { workspace = true }
+tokio = { workspace = true, features = ["test-util"] }
 tower = { workspace = true }
 
 [lints]

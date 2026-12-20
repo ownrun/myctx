@@ -682,4 +682,78 @@ describe('AttachmentUploadController lifecycle regressions', () => {
       completeUploader.destroy();
     }
   });
+
+  it('retries 409 COMPLETION_IN_PROGRESS on complete, then pauses and keeps the session', async (t) => {
+    const itemId = '01950a1b-0000-7000-8000-000000000017';
+    const { storage } = createMemoryStorage();
+    let completeAttempts = 0;
+    // No jitter: with `Retry-After: 0` every backoff is 0 ms.
+    t.mock.method(Math, 'random', () => 0);
+
+    const mockFetch = (async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.endsWith('/init')) {
+        return new Response(
+          JSON.stringify({
+            upload_id: 'up-complete-busy',
+            part_size_bytes: 8,
+            total_parts: 1,
+          }),
+          { status: 201, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      if (url.includes('/parts/1')) {
+        return new Response(
+          JSON.stringify({ next_part_number: 2, uploaded_bytes: 8 }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      if (url.endsWith('/complete')) {
+        completeAttempts++;
+        return new Response(
+          JSON.stringify({
+            code: 'COMPLETION_IN_PROGRESS',
+            error: {
+              code: 'COMPLETION_IN_PROGRESS',
+              message: 'Upload completion is already in progress.',
+            },
+          }),
+          {
+            status: 409,
+            headers: { 'Content-Type': 'application/json', 'Retry-After': '0' },
+          },
+        );
+      }
+      throw new Error(`Unexpected request: ${url}`);
+    }) as typeof fetch;
+
+    const uploader = mountController({
+      context: { itemId, csrfToken: 'csrf-tok-123', uploads: MULTIPART_CAPS },
+      fetchFn: mockFetch,
+      storage,
+      onFlash: () => {},
+      onUploaded: () => {},
+    });
+
+    try {
+      uploader.selectFile(
+        new File(['12345678'], 'complete-busy.bin', {
+          type: 'application/octet-stream',
+        }),
+      );
+      for (let i = 0; i < 200 && uploader.getState().phase !== 'paused'; i++) {
+        await new Promise((resolve) => setTimeout(resolve, 5));
+      }
+
+      const st = uploader.getState();
+      assert.equal(st.phase, 'paused');
+      assert.equal(completeAttempts, 6, 'first attempt plus five retries');
+      assert.equal(st.errorText, 'Upload completion is already in progress.');
+      assert.equal(st.activeSession?.upload_id, 'up-complete-busy');
+      assert.ok(st.activeFile, 'Resume needs the selected file');
+      assert.equal(listStoredMultipartSessionsForItem(itemId, storage).length, 1);
+    } finally {
+      uploader.destroy();
+    }
+  });
 });

@@ -26,7 +26,7 @@ use crate::store::{ImapCursor, ImapSourceConfig, ImapTlsMode};
 
 const IMAP_CONNECT_TIMEOUT: Duration = Duration::from_secs(20);
 const IMAP_OP_TIMEOUT: Duration = Duration::from_secs(45);
-const IMAP_SESSION_TIMEOUT: Duration = Duration::from_secs(180);
+pub(crate) const IMAP_SESSION_TIMEOUT: Duration = Duration::from_secs(180);
 const IMAP_FETCH_BATCH_SIZE: usize = 10;
 const MAX_LIST_FOLDERS: usize = 500;
 const MAX_SEARCH_LIMIT: usize = 50;
@@ -696,123 +696,119 @@ async fn fetch_folder_on_session<S: AsyncRead + AsyncWrite + Unpin + Send + fmt:
         let mut messages = Vec::new();
         let mut skipped_oversized = 0u32;
         let mut accumulated_bytes: usize = 0;
+        // First failure of the pass. Messages gathered before it are still returned.
+        let mut failure = None;
 
-        for chunk in uids.chunks(IMAP_FETCH_BATCH_SIZE) {
-            if TokioInstant::now() >= session_deadline {
-                bail!("IMAP folder sync session for {folder:?} exceeded overall deadline");
-            }
-            if accumulated_bytes >= MAX_FOLDER_PASS_BYTES {
-                tracing::warn!(
-                    host = %cfg.host,
-                    folder = %folder,
-                    accumulated_bytes,
-                    "IMAP folder pass reached cumulative byte cap; deferring remaining UIDs to next tick"
-                );
-                break;
-            }
-            let seq_set = format_uid_seq_set(chunk);
+        'pass: for chunk in uids.chunks(IMAP_FETCH_BATCH_SIZE) {
             let max_responses_per_batch = chunk.len().saturating_mul(2).saturating_add(16);
 
             // 1. Check RFC822.SIZE first so oversized messages are skipped without buffering them.
-            let size_fetches = uid_fetch_bounded(
+            let size_fetches = match uid_fetch_bounded(
                 session,
-                &seq_set,
+                &format_uid_seq_set(chunk),
                 "(UID RFC822.SIZE)",
                 chunk.len(),
                 max_responses_per_batch,
                 &format!("IMAP size check in {folder:?}"),
                 session_deadline,
             )
-            .await?;
+            .await
+            {
+                Ok(fetches) => fetches,
+                Err(err) => {
+                    failure = Some(err);
+                    break;
+                }
+            };
 
-            let mut seen_size_uids = HashSet::with_capacity(chunk.len());
-            let mut oversized_uids = HashSet::new();
-            let mut fetchable_uids = Vec::new();
-            for f in size_fetches {
-                let Some(uid) = f.uid else { continue };
-                if chunk.binary_search(&uid).is_err() {
-                    continue;
-                }
-                let Some(size) = f.size else { continue };
-                if !seen_size_uids.insert(uid) {
-                    continue;
-                }
-                if (size as usize) > max_message_bytes {
-                    oversized_uids.insert(uid);
-                } else {
-                    fetchable_uids.push(uid);
-                }
-            }
+            let mut sized: Vec<(u32, usize)> = size_fetches
+                .iter()
+                .filter_map(|f| Some((f.uid?, f.size? as usize)))
+                .filter(|(uid, _)| chunk.binary_search(uid).is_ok())
+                .collect();
+            sized.sort_by_key(|&(uid, _)| uid);
+            sized.dedup_by_key(|&mut (uid, _)| uid);
 
-            if seen_size_uids.is_empty() && !chunk.is_empty() {
-                bail!(
+            if sized.is_empty() {
+                failure = Some(anyhow!(
                     "IMAP RFC822.SIZE in {folder:?} returned no responses for {} requested UID(s)",
                     chunk.len()
-                );
+                ));
+                break;
             }
 
-            let mut returned_body_uids = HashSet::with_capacity(fetchable_uids.len());
-            let mut chunk_messages = Vec::with_capacity(fetchable_uids.len());
-            let mut chunk_body_oversized = 0u32;
-
-            if !fetchable_uids.is_empty() {
-                let fetchable_set: HashSet<u32> = fetchable_uids.iter().copied().collect();
-                let body_seq = format_uid_seq_set(&fetchable_uids);
-
-                // 2. Fetch full RFC822 bytes with BODY.PEEK[] (non-mutating, bounded).
-                let body_fetches = uid_fetch_bounded(
+            // 2. Fetch full RFC822 bytes with BODY.PEEK[] (non-mutating, bounded), one UID per
+            // command in ascending order, so a failure never discards the messages before it.
+            for (uid, size) in sized {
+                if size > max_message_bytes {
+                    skipped_oversized = skipped_oversized.saturating_add(1);
+                    highest_seen_uid = highest_seen_uid.max(uid);
+                    continue;
+                }
+                if !messages.is_empty()
+                    && accumulated_bytes.saturating_add(size) > MAX_FOLDER_PASS_BYTES
+                {
+                    tracing::warn!(
+                        host = %cfg.host,
+                        folder = %folder,
+                        accumulated_bytes,
+                        "IMAP folder pass reached cumulative byte cap; deferring remaining UIDs to next tick"
+                    );
+                    break 'pass;
+                }
+                let body_fetches = match uid_fetch_bounded(
                     session,
-                    &body_seq,
+                    &uid.to_string(),
                     "(UID BODY.PEEK[])",
-                    fetchable_uids.len(),
+                    1,
                     max_responses_per_batch,
-                    &format!("IMAP BODY.PEEK[] fetch in {folder:?}"),
+                    &format!("IMAP BODY.PEEK[] fetch of UID {uid} in {folder:?}"),
                     session_deadline,
                 )
-                .await?;
-
-                for f in body_fetches {
-                    let Some(uid) = f.uid else { continue };
-                    if !fetchable_set.contains(&uid) {
-                        continue;
+                .await
+                {
+                    Ok(fetches) => fetches,
+                    Err(err) => {
+                        failure = Some(err);
+                        break 'pass;
                     }
-                    let Some(body) = f.body() else { continue };
-                    if !returned_body_uids.insert(uid) {
-                        continue;
-                    }
-                    if body.len() > max_message_bytes {
-                        chunk_body_oversized = chunk_body_oversized.saturating_add(1);
-                        continue;
-                    }
-                    accumulated_bytes = accumulated_bytes.saturating_add(body.len());
-                    chunk_messages.push(FetchedMessage {
-                        uid,
-                        raw_rfc822: body.to_vec(),
-                    });
-                }
-
-                if returned_body_uids.len() < fetchable_set.len() {
-                    bail!(
-                        "IMAP BODY.PEEK[] in {folder:?} returned {}/{} expected message(s)",
-                        returned_body_uids.len(),
-                        fetchable_set.len()
-                    );
-                }
-            }
-
-            // Only advance `highest_seen_uid` after confirming every expected UID in this chunk
-            // was either confirmed oversized or returned with a body.
-            skipped_oversized = skipped_oversized
-                .saturating_add(oversized_uids.len() as u32)
-                .saturating_add(chunk_body_oversized);
-            for uid in oversized_uids.into_iter().chain(returned_body_uids) {
+                };
+                // A flags-only response for the same UID may arrive before the one with the body.
+                let Some(body) = body_fetches
+                    .iter()
+                    .filter(|f| f.uid == Some(uid))
+                    .find_map(|f| f.body())
+                else {
+                    failure = Some(anyhow!(
+                        "IMAP BODY.PEEK[] in {folder:?} returned no body for UID {uid}"
+                    ));
+                    break 'pass;
+                };
                 highest_seen_uid = highest_seen_uid.max(uid);
+                if body.len() > max_message_bytes {
+                    skipped_oversized = skipped_oversized.saturating_add(1);
+                    continue;
+                }
+                accumulated_bytes = accumulated_bytes.saturating_add(body.len());
+                messages.push(FetchedMessage {
+                    uid,
+                    raw_rfc822: body.to_vec(),
+                });
             }
-            messages.extend(chunk_messages);
         }
 
-        messages.sort_by_key(|m| m.uid);
-        logout_best_effort(session).await;
+        match failure {
+            Some(err) if messages.is_empty() => return Err(err),
+            // Return without another await (no LOGOUT): the session deadline may have expired
+            // with the failure, and the timeouts wrapping this pass expire at the same instant.
+            Some(err) => tracing::warn!(
+                host = %cfg.host,
+                folder = %folder,
+                error = %format!("{err:#}"),
+                "IMAP folder pass stopped early; continuing next tick"
+            ),
+            None => logout_best_effort(session).await,
+        }
 
         Ok(FolderFetchResult {
             uidvalidity,
@@ -1715,6 +1711,10 @@ mod tests {
     async fn spawn_mock_imap_session(
         uid_count: u32,
         per_fetch_delay: Duration,
+        // The BODY fetch of this UID never gets a reply.
+        stall_body_uid: Option<u32>,
+        // RFC822.SIZE reported for every UID instead of the real body length.
+        declared_size: Option<usize>,
     ) -> anyhow::Result<(
         async_imap::Session<BoundedStream<tokio::io::DuplexStream>>,
         tokio::task::JoinHandle<()>,
@@ -1789,11 +1789,14 @@ mod tests {
                             out.extend_from_slice(
                                 format!(
                                     "* {uid} FETCH (UID {uid} RFC822.SIZE {})\r\n",
-                                    body_bytes.len()
+                                    declared_size.unwrap_or(body_bytes.len())
                                 )
                                 .as_bytes(),
                             );
                         } else {
+                            if stall_body_uid == Some(uid) {
+                                std::future::pending::<()>().await;
+                            }
                             out.extend_from_slice(
                                 format!(
                                     "* {uid} FETCH (UID {uid} BODY[] {{{}}}\r\n",
@@ -1840,27 +1843,15 @@ mod tests {
 
     #[tokio::test]
     async fn imap_session_deadline_bounds_tarpit_multi_batch_fetches() -> anyhow::Result<()> {
-        let cfg = ImapSourceConfig {
-            host: "imap.example.com".to_string(),
-            port: 993,
-            tls_mode: ImapTlsMode::Implicit,
-            folders: vec!["INBOX".to_string()],
-            default_tags: vec!["email".to_string()],
-            sender_rules: Vec::new(),
-            only_matching_rules: false,
-            save_attachments: false,
-            max_initial_messages: 25,
-            poll_interval_secs: 900,
-            sync_mode: crate::store::SyncMode::Auto,
-        };
+        let cfg = mock_folder_cfg();
 
-        // 1. fetch_folder_on_session: 25 UIDs (3 batches = 6 fetches x 60ms = 360ms) with a 150ms
-        // session deadline must abort cleanly at the session deadline even though each fetch is
-        // far below IMAP_OP_TIMEOUT (45s).
+        // 1. fetch_folder_on_session: 25 UIDs at 60ms per fetch with a 100ms session deadline
+        // (size check done at 60ms, first body not before 120ms) gathers nothing and must abort
+        // cleanly at the session deadline even though each fetch is far below IMAP_OP_TIMEOUT (45s).
         let (mut session, server_task) =
-            spawn_mock_imap_session(25, Duration::from_millis(60)).await?;
+            spawn_mock_imap_session(25, Duration::from_millis(60), None, None).await?;
         let started = TokioInstant::now();
-        let deadline = started + Duration::from_millis(150);
+        let deadline = started + Duration::from_millis(100);
         let Err(err) =
             fetch_folder_on_session(&mut session, &cfg, "INBOX", None, 1024 * 1024, deadline).await
         else {
@@ -1880,7 +1871,7 @@ mod tests {
         // 2. fetch_messages_by_uid_on_session: same tarpit across 25 UIDs must return
         // ServiceUnavailable when the session deadline expires.
         let (mut session2, server_task2) =
-            spawn_mock_imap_session(25, Duration::from_millis(60)).await?;
+            spawn_mock_imap_session(25, Duration::from_millis(60), None, None).await?;
         let started2 = TokioInstant::now();
         let deadline2 = started2 + Duration::from_millis(150);
         let groups = vec![("INBOX".to_string(), 42u32, (1u32..=25).collect::<Vec<_>>())];
@@ -1910,7 +1901,8 @@ mod tests {
         server_task2.abort();
 
         // 3. Fast server within the session deadline succeeds and returns all 12 messages.
-        let (mut session3, server_task3) = spawn_mock_imap_session(12, Duration::ZERO).await?;
+        let (mut session3, server_task3) =
+            spawn_mock_imap_session(12, Duration::ZERO, None, None).await?;
         let ok_res = fetch_folder_on_session(
             &mut session3,
             &cfg,
@@ -1924,6 +1916,99 @@ mod tests {
         assert_eq!(ok_res.messages.len(), 12);
         assert_eq!(ok_res.highest_seen_uid, 12);
         server_task3.abort();
+        Ok(())
+    }
+
+    fn mock_folder_cfg() -> ImapSourceConfig {
+        ImapSourceConfig {
+            host: "imap.example.com".to_string(),
+            port: 993,
+            tls_mode: ImapTlsMode::Implicit,
+            folders: vec!["INBOX".to_string()],
+            default_tags: vec!["email".to_string()],
+            sender_rules: Vec::new(),
+            only_matching_rules: false,
+            save_attachments: false,
+            max_initial_messages: 25,
+            poll_interval_secs: 900,
+            sync_mode: crate::store::SyncMode::Auto,
+        }
+    }
+
+    #[tokio::test]
+    async fn fetch_folder_keeps_messages_gathered_before_a_stalled_body() -> anyhow::Result<()> {
+        let cfg = mock_folder_cfg();
+
+        // The server never answers the body fetch of UID 2: the pass ends at the session deadline
+        // and still succeeds with UID 1, so the cursor advances to 1.
+        let (mut session, server_task) =
+            spawn_mock_imap_session(12, Duration::ZERO, Some(2), None).await?;
+        let res = fetch_folder_on_session(
+            &mut session,
+            &cfg,
+            "INBOX",
+            None,
+            1024 * 1024,
+            TokioInstant::now() + Duration::from_millis(200),
+        )
+        .await?;
+        assert_eq!(
+            res.messages.iter().map(|m| m.uid).collect::<Vec<_>>(),
+            vec![1]
+        );
+        assert_eq!(res.highest_seen_uid, 1);
+        server_task.abort();
+
+        // The next pass starts at UID 2, gathers nothing and reports the failure.
+        let cursor = ImapCursor {
+            source_id: uuid::Uuid::nil(),
+            folder: "INBOX".to_string(),
+            uidvalidity: res.uidvalidity,
+            last_uid: res.highest_seen_uid,
+        };
+        let (mut session2, server_task2) =
+            spawn_mock_imap_session(12, Duration::ZERO, Some(2), None).await?;
+        let Err(err) = fetch_folder_on_session(
+            &mut session2,
+            &cfg,
+            "INBOX",
+            Some(&cursor),
+            1024 * 1024,
+            TokioInstant::now() + Duration::from_millis(200),
+        )
+        .await
+        else {
+            anyhow::bail!("a pass that gathered nothing must fail");
+        };
+        assert!(
+            format!("{err:#}").contains("deadline"),
+            "expected deadline error, got: {err:#}"
+        );
+        server_task2.abort();
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn fetch_folder_defers_message_whose_declared_size_exceeds_pass_cap() -> anyhow::Result<()>
+    {
+        // Every message declares more than the pass cap: the first is always fetched, and the second
+        // would take the pass over MAX_FOLDER_PASS_BYTES, so it is deferred without being fetched.
+        let declared = MAX_FOLDER_PASS_BYTES + 1;
+        let (mut session, server_task) =
+            spawn_mock_imap_session(3, Duration::ZERO, None, Some(declared)).await?;
+        let res = fetch_folder_on_session(
+            &mut session,
+            &mock_folder_cfg(),
+            "INBOX",
+            None,
+            declared,
+            TokioInstant::now() + Duration::from_secs(5),
+        )
+        .await?;
+        assert_eq!(res.messages.len(), 1);
+        assert_eq!(res.highest_seen_uid, 1);
+        assert_eq!(res.skipped_oversized, 0);
+        server_task.abort();
         Ok(())
     }
 }

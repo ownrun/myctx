@@ -554,7 +554,11 @@ export function classifyStatusFailure(status: number): 'discard' | 'pause' {
 export function isLeaseRetryCode(status: number, code: string | null): boolean {
   return (
     status === 408 ||
-    (status === 409 && (code === 'PART_IN_FLIGHT' || code === 'LEASE_EXPIRED'))
+    (status === 409 &&
+      (code === 'PART_IN_FLIGHT' ||
+        code === 'LEASE_EXPIRED' ||
+        // Completion claim is held: retry, then pause and keep the session.
+        code === 'COMPLETION_IN_PROGRESS'))
   );
 }
 

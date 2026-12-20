@@ -100,7 +100,10 @@ impl SourceSyncEngine {
         // Run due source syncs with bounded concurrency and a per-source wall-clock deadline
         // so one slow/tarpit IMAP server cannot starve other users.
         use futures_util::StreamExt as _;
-        const PER_SOURCE_DEADLINE: Duration = Duration::from_secs(180);
+        // Longer than one IMAP session, so a folder pass that runs to its own deadline still gets
+        // its partial result committed.
+        const PER_SOURCE_DEADLINE: Duration =
+            Duration::from_secs(crate::imap::IMAP_SESSION_TIMEOUT.as_secs() + 120);
         const MAX_CONCURRENT_SCHEDULED_SYNCS: usize = 4;
 
         let results: Vec<Option<SyncOutcome>> = futures_util::stream::iter(due)
@@ -139,6 +142,15 @@ impl SourceSyncEngine {
                             deadline_secs = PER_SOURCE_DEADLINE.as_secs(),
                             "scheduled email source sync timed out"
                         );
+                        // The dropped future never reached its own error arm.
+                        let _ = record_sync_error(
+                            self.pools.main_pool(),
+                            source.id,
+                            source.config.poll_interval_secs(),
+                            source.consecutive_errors,
+                            "sync exceeded the per-source deadline",
+                        )
+                        .await;
                         None
                     }
                 }

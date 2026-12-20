@@ -30,6 +30,16 @@ ORDER BY a.changed_at;
 
 **Sign-in cleanup.** Expired sign-in transactions, web sessions and logout tokens are removed every minute instead of hourly.
 
+**Mail sync keeps what it fetched.** Background mail sync now fetches one message per command and keeps the messages it fetched when a pass stops early. It continues from there on the next poll. Before, a few large messages could fail every pass and stop a mailbox from syncing. A source that exceeds its sync deadline now records an error and backs off.
+
+**Stalled downloads release their slot.** A file download ends when its client accepts no data for several minutes, so stalled downloads no longer hold the shared transfer slots until a restart. A download paused for longer must be resumed or started again. A stalled one-time secret-file download needs a new approval.
+
+**Interrupted uploads are kept.** When finishing a large upload fails part-way, the Console and the upload page now retry, then pause and keep the upload. Before, the Console discarded it. The server can still refuse to finish for about 15 minutes. Press **Resume** after that.
+
+**RC1 import steps.** The [Moving from v0.1.0-rc.1](#moving-from-v010-rc1) steps now revert the new database to the base migration before the import and run `myctx migrate` after it. The rc.2 steps always failed at the import.
+
+**Search needs a UTF-8 character type.** The [setup guide](docs/setup.md) now states that the database needs an `LC_CTYPE` other than `C`. Typo-tolerant search finds nothing for non-ASCII text otherwise.
+
 ## v0.1.0-rc.2
 
 Agents can save notes and files and share selected records. [Secret reads](docs/sharing.md#vault-access-and-attachments) require approval under **Secrets**. Choose one read or persistent access for that OAuth client across your devices. Upgrading from the earlier preview retires pending requests, timed grants and installation grants. Rollback revokes persistent grants. Remove `server.trusted_secret_clients` and `auth.external_as.trust_agent_id` from preview configurations.
@@ -48,7 +58,7 @@ The Console reports automatic cleanup of pending and one-time approvals as syste
 
 1. Finish or abort uploads, stop writes and [back up](docs/operations/backup-and-restore.md). Work on an isolated RC1 restore. Keep the original database, stores and keys intact for rollback.
 2. For encrypted files, use the RC1 binary to run `myctx migrate-blobs --from OLD --to local --verify` for each encrypted store. The temporary local store holds plaintext. Use an encrypted, access-restricted staging volume and keep the service offline.
-3. Prepare an empty [new installation](docs/setup.md) through the database migration. Leave the app stopped. Use fresh runtime credentials and keep your OIDC issuer and client settings.
+3. Prepare an empty [new installation](docs/setup.md) through the database migration. Leave the app stopped. Use fresh runtime credentials and keep your OIDC issuer and client settings. Then, as [database owner](docs/operations.md#run-administration-commands), run `myctx revert --to 20261218000002 --yes`. The RC1 data matches that base schema, and the import refuses any other.
 4. As the PostgreSQL administrator, export only the application data and import it once. Replace `rc1` and `myctx_new` with the source and destination database names. Run from the new checkout, with the dump on the protected staging volume.
 
    ```sh
@@ -57,6 +67,8 @@ The Console reports automatic cleanup of pending and one-time approvals as syste
    pg_dump -d rc1 --data-only --disable-triggers -n context -n vault -n mcp -n ingest -f "$dump" &&
      psql -X -d myctx_new -v dump_file="$dump" -f examples/upgrade/rc1.sql
    ```
+
+   Then, as database owner, run `myctx migrate` before anything else. The base schema has no secret approvals, so do not start the app until `myctx status` shows no `pending` migration.
 
 5. Restore the local store. For encrypted storage, [initialize new stores](docs/operations/storage.md) with new directories or bucket prefixes, then run `myctx migrate-blobs --from local --to NEW --verify`. Run `myctx check`, `myctx verify-blobs --all-stores` and the [service checks](docs/operations.md#check-the-service) before reopening access.
 6. The import disables connectors. Have each owner replace their credentials in the console before resuming sync. Verify notes, permissions and files, then retire staging data. If verification fails, keep writes paused and return to RC1 with its original data.

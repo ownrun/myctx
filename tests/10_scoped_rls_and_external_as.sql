@@ -501,7 +501,7 @@ BEGIN
   EXCEPTION WHEN OTHERS THEN
     GET STACKED DIAGNOSTICS v_sqlstate = RETURNED_SQLSTATE, v_detail = PG_EXCEPTION_DETAIL;
   END;
-  IF v_sqlstate <> '23505' OR v_detail <> 'identity_already_linked' THEN
+  IF v_sqlstate IS DISTINCT FROM '23505' OR v_detail IS DISTINCT FROM 'identity_already_linked' THEN
     RAISE EXCEPTION 'FAIL: cross-user link expected 23505/identity_already_linked, got %/%', v_sqlstate, v_detail;
   END IF;
 
@@ -512,7 +512,7 @@ BEGIN
   EXCEPTION WHEN OTHERS THEN
     GET STACKED DIAGNOSTICS v_sqlstate = RETURNED_SQLSTATE, v_detail = PG_EXCEPTION_DETAIL;
   END;
-  IF v_sqlstate <> '23505' OR v_detail <> 'verified_email_exists' THEN
+  IF v_sqlstate IS DISTINCT FROM '23505' OR v_detail IS DISTINCT FROM 'verified_email_exists' THEN
     RAISE EXCEPTION 'FAIL: verified email collision on link expected 23505/verified_email_exists, got %/%', v_sqlstate, v_detail;
   END IF;
 
@@ -533,7 +533,7 @@ BEGIN
   EXCEPTION WHEN OTHERS THEN
     GET STACKED DIAGNOSTICS v_sqlstate = RETURNED_SQLSTATE, v_detail = PG_EXCEPTION_DETAIL;
   END;
-  IF v_sqlstate <> '02000' OR v_detail <> 'identity_not_found' THEN
+  IF v_sqlstate IS DISTINCT FROM '02000' OR v_detail IS DISTINCT FROM 'identity_not_found' THEN
     RAISE EXCEPTION 'FAIL: missing identity unlink expected 02000/identity_not_found, got %/%', v_sqlstate, v_detail;
   END IF;
 
@@ -551,7 +551,7 @@ BEGIN
   EXCEPTION WHEN OTHERS THEN
     GET STACKED DIAGNOSTICS v_sqlstate = RETURNED_SQLSTATE, v_detail = PG_EXCEPTION_DETAIL;
   END;
-  IF v_sqlstate <> '23514' OR v_detail <> 'last_identity' THEN
+  IF v_sqlstate IS DISTINCT FROM '23514' OR v_detail IS DISTINCT FROM 'last_identity' THEN
     RAISE EXCEPTION 'FAIL: last identity unlink expected 23514/last_identity, got %/%', v_sqlstate, v_detail;
   END IF;
 

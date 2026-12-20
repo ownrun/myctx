@@ -1,4 +1,5 @@
--- Offline RC1 import into an empty installation. See CHANGELOG.md.
+-- Offline RC1 import into an empty installation at the base migration.
+-- Run myctx migrate straight afterwards. See CHANGELOG.md.
 \set ON_ERROR_STOP on
 BEGIN;
 -- Keep the new database's roles, schema and migration ledger intact.
@@ -9,10 +10,15 @@ DECLARE
   relation regclass;
   populated boolean;
 BEGIN
+  -- Checked first so the revert hint below never reaches a database with data.
+  IF EXISTS (SELECT FROM context.users) THEN
+    RAISE EXCEPTION 'Destination already contains data in context.users';
+  END IF;
   IF (SELECT count(*) FROM public._sqlx_migrations) <> 1 OR NOT EXISTS (
       SELECT FROM public._sqlx_migrations WHERE version = 20261218000002 AND success
   ) THEN
-    RAISE EXCEPTION 'Import requires a fresh myctx database';
+    RAISE EXCEPTION 'Import requires an empty myctx database at the base migration'
+      USING HINT = 'On this new, empty installation run as the database owner: myctx revert --to 20261218000002 --yes';
   END IF;
   FOR relation IN
     SELECT oid::regclass FROM pg_class
@@ -55,3 +61,4 @@ END $$;
 -- The new connector cipher requires owners to re-enter credentials.
 UPDATE ingest.sources SET enabled = false WHERE enabled;
 COMMIT;
+\echo 'Imported. As the database owner run now: myctx migrate'
