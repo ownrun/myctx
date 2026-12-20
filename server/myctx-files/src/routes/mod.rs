@@ -31,8 +31,8 @@ use self::multipart::{
 };
 use self::page::get_upload_page;
 use self::upload::{post_upload_file, put_upload_raw};
+use crate::FileTransfers;
 use crate::security::escape_html;
-use crate::{FileTransfers, TRANSFER_CHUNK_BYTES};
 
 /// Multipart framing & form field overhead added on top of `files.max_blob_bytes` (`1 MiB`).
 const MULTIPART_OVERHEAD_BYTES: usize = 1_048_576;
@@ -94,7 +94,7 @@ impl FilesState {
 /// - `GET` / `HEAD /f/{tok}/raw`: streaming delivery (`Range`/`206` for `blob_dir`; `200` no-`Range` for legacy `BYTEA`)
 /// - `GET /u/{tok}`: HTML-escaped 1-file upload page with per-request nonce-CSP JS (progressive multipart for S3)
 /// - `POST /u/{tok}`: 2-phase locked streaming multipart upload (bounded `DefaultBodyLimit::max(max_blob_bytes + 1 MiB)`)
-/// - `PUT /u/{tok}/raw`: 2-phase locked programmatic raw streaming upload (bounded `DefaultBodyLimit::max(max_blob_bytes + 64 KiB)`, no `Origin`)
+/// - `PUT /u/{tok}/raw`: programmatic upload capped by the streaming reader (no `Origin`)
 /// - `/u/{tok}/multipart/*`: 5 resumable S3 multipart upload endpoints (init, parts, status, complete, abort)
 pub fn router(state: Arc<FilesState>) -> Router {
     let (standard, multipart_part) = split_routers(state);
@@ -105,17 +105,13 @@ pub fn router(state: Arc<FilesState>) -> Router {
 /// `server.rs` can attach an extended timeout (`>= max(file_request_timeout_secs, 360)`) to
 /// `PUT /u/{tok}/multipart/{upload_id}/parts/{part_number}` without extending non-part routes.
 pub fn split_routers(state: Arc<FilesState>) -> (Router, Router) {
-    let max_raw_body_bytes =
-        usize::try_from(state.config.files.max_blob_bytes).unwrap_or(usize::MAX);
-    let max_body_bytes = max_raw_body_bytes.saturating_add(MULTIPART_OVERHEAD_BYTES);
+    let max_body_bytes = usize::try_from(state.config.files.max_blob_bytes)
+        .unwrap_or(usize::MAX)
+        .saturating_add(MULTIPART_OVERHEAD_BYTES);
     let upload_post = post_upload_file.layer(DefaultBodyLimit::max(max_body_bytes));
-    // Give DefaultBodyLimit 64 KiB headroom above `max_blob_bytes` so `stage_raw_body_stream` /
-    // `blobs.put(..., max_bytes)` always observes byte `max_bytes + 1` cleanly and returns 413
-    // with zero partial orphan blobs.
-    let upload_put_raw = put_upload_raw.layer(DefaultBodyLimit::max(
-        max_raw_body_bytes.saturating_add(TRANSFER_CHUNK_BYTES),
-    ));
 
+    // Raw Body streams enforce file limits as they read. Only the multipart
+    // extractor needs a separate allowance for framing and text fields.
     let standard = Router::new()
         .route(
             "/f/{tok}",
@@ -127,7 +123,7 @@ pub fn split_routers(state: Arc<FilesState>) -> (Router, Router) {
         )
         .route("/f/{tok}/secret", post(download::post_secret_download))
         .route("/u/{tok}", get(get_upload_page).post(upload_post))
-        .route("/u/{tok}/raw", put(upload_put_raw))
+        .route("/u/{tok}/raw", put(put_upload_raw))
         .route("/u/{tok}/multipart/init", post(post_cap_multipart_init))
         .route(
             "/u/{tok}/multipart/{upload_id}/status",

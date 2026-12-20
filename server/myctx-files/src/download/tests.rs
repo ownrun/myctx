@@ -7,7 +7,7 @@ use super::*;
 // The three tests below drive the response body directly with a paused clock: they test the pump
 // in `streaming_blob_response`, not hyper.
 fn pump_response(sem: &Arc<Semaphore>, chunks: usize) -> anyhow::Result<Response> {
-    let reader = std::io::Cursor::new(vec![7u8; chunks * TRANSFER_CHUNK_BYTES]);
+    let reader = std::io::Cursor::new(vec![7u8; chunks * DOWNLOAD_CHUNK_BYTES]);
     let permit = sem.clone().try_acquire_owned()?;
     Ok(streaming_blob_response(
         StatusCode::OK,
@@ -49,7 +49,7 @@ async fn slow_but_progressing_download_completes() -> anyhow::Result<()> {
         total += frame?.len();
         tokio::time::sleep(DOWNLOAD_IDLE_TIMEOUT - Duration::from_secs(1)).await;
     }
-    assert_eq!(total, 4 * TRANSFER_CHUNK_BYTES);
+    assert_eq!(total, 4 * DOWNLOAD_CHUNK_BYTES);
     assert!(started.elapsed() > 2 * DOWNLOAD_IDLE_TIMEOUT);
     assert_eq!(sem.available_permits(), 1);
     Ok(())

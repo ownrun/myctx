@@ -6,6 +6,8 @@ Rust callers of `myctx-console` should use `ConsoleState` in place of `SourcesSt
 
 Use `FilesState::with_registry` to build file services and pass `files.transfers.clone()` to `ConsoleState`. The shared `FileTransfers` replaces the separate multipart service and transfer semaphore. Raw uploads return HTTP 503 when no transfer slot becomes available within the shared wait limit.
 
+Use `ShortDescription::MAX_CHARS` in place of `MAX_SHORT_DESCRIPTION_CHARS`. Uploads use `ShortDescription::truncate` to trim and shorten free-form text. Strict fields continue to use `ShortDescription::try_new`.
+
 ## v0.1.0-rc.4
 
 **Breaking change for existing installations.** The same versioned note is now called a document throughout myctx. IDs, history, attachments, sharing, secret approvals and embeddings carry over. Old API names have no aliases.

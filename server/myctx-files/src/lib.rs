@@ -110,5 +110,3 @@ impl FileTransfers {
         }
     }
 }
-
-const TRANSFER_CHUNK_BYTES: usize = 64 * 1024;

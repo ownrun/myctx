@@ -1,7 +1,5 @@
 use axum::body::Bytes;
-use myctx_core::validated::{
-    MAX_LINK_RELATION_CHARS, MAX_SECRET_KEY_CHARS, MAX_SHORT_DESCRIPTION_CHARS,
-};
+use myctx_core::validated::{MAX_LINK_RELATION_CHARS, MAX_SECRET_KEY_CHARS};
 use myctx_store::access_level_str;
 use myctx_store::secrets::{MAX_SECRET_DATA_BYTES, MAX_SECRET_KEYS};
 use rstest::rstest;
@@ -326,9 +324,9 @@ fn document_link_create_and_delete_validation() -> anyhow::Result<()> {
             .map_err(|e| anyhow::anyhow!("{e}"))?,
         "Joint lease exhibit A"
     );
-    assert!(validate_document_link_note(Some(&"n".repeat(MAX_SHORT_DESCRIPTION_CHARS))).is_ok());
+    assert!(validate_document_link_note(Some(&"n".repeat(ShortDescription::MAX_CHARS))).is_ok());
     assert!(
-        validate_document_link_note(Some(&"n".repeat(MAX_SHORT_DESCRIPTION_CHARS + 1))).is_err()
+        validate_document_link_note(Some(&"n".repeat(ShortDescription::MAX_CHARS + 1))).is_err()
     );
     assert!(validate_document_link_note(Some("bad\nnewline")).is_err());
     assert!(validate_document_link_note(Some("bad\0nul")).is_err());

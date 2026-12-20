@@ -7,7 +7,7 @@ use chrono::Utc;
 use myctx_core::db::TxContext;
 use myctx_core::error::AppError;
 use myctx_core::types::{UploadState, UploadTarget};
-use myctx_core::validated::MAX_SHORT_DESCRIPTION_CHARS;
+use myctx_core::validated::ShortDescription;
 
 use super::{
     FilesState, apply_interstitial_headers, html_error_page, is_cap_user_active,
@@ -43,7 +43,7 @@ pub fn render_upload_page(params: &UploadPageRenderParams<'_>) -> String {
         .replace("{{ACCEPT_ATTR}}", params.accept_attr)
         .replace(
             "{{MAX_DESCRIPTION_CHARS}}",
-            &MAX_SHORT_DESCRIPTION_CHARS.to_string(),
+            &ShortDescription::MAX_CHARS.to_string(),
         )
         .replace("{{SCRIPT_NONCE}}", params.script_nonce)
         .replace("{{MAX_BYTES}}", &params.max_bytes.to_string())

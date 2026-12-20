@@ -298,20 +298,15 @@ async fn raw_put_oversized_and_broken_stream_return_413_400_with_zero_orphan_blo
     let blobs: Arc<dyn BlobStore> = local_blobs.clone();
     let max_blob_bytes: u64 = 1024;
 
-    // Route wired with the exact same DefaultBodyLimit headroom as `router()`.
-    let blobs_for_route = blobs.clone();
-    let handler = (move |body: Body| {
-        let blobs = blobs_for_route.clone();
+    let handler = move |body: Body| {
+        let blobs = blobs.clone();
         async move {
             match stage_raw_body_stream(&blobs, body, None, 0, max_blob_bytes).await {
                 Ok(_) => StatusCode::CREATED.into_response(),
                 Err(err) => err.into_response(),
             }
         }
-    })
-    .layer(DefaultBodyLimit::max(
-        (max_blob_bytes as usize).saturating_add(TRANSFER_CHUNK_BYTES),
-    ));
+    };
     let app = Router::new().route("/u/{tok}/raw", put(handler));
 
     // 1. max_blob_bytes + 1 streamed in multiple chunks -> 413 Payload Too Large, zero blobs
@@ -332,18 +327,15 @@ async fn raw_put_oversized_and_broken_stream_return_413_400_with_zero_orphan_blo
     assert_eq!(resp_plus_one.status(), StatusCode::PAYLOAD_TOO_LARGE);
     assert!(local_blobs.list_all_local().await?.is_empty());
 
-    // 2. Exceeds DefaultBodyLimit headroom itself -> still 413 Payload Too Large, zero blobs
-    let huge_chunks = futures_util::stream::iter(vec![
-        Ok::<Bytes, std::io::Error>(Bytes::from(vec![b'x'; 512])),
-        Ok(Bytes::from(vec![b'y'; TRANSFER_CHUNK_BYTES + 2048])),
-    ]);
+    // 2. A single oversized chunk must also fail before storing any bytes.
+    let huge_chunk = vec![b'y'; 2 * max_blob_bytes as usize];
     let resp_huge = app
         .clone()
         .oneshot(
             Request::builder()
                 .method(Method::PUT)
                 .uri("/u/test-tok/raw")
-                .body(Body::from_stream(huge_chunks))?,
+                .body(Body::from(huge_chunk))?,
         )
         .await?;
     assert_eq!(resp_huge.status(), StatusCode::PAYLOAD_TOO_LARGE);
@@ -358,6 +350,7 @@ async fn raw_put_oversized_and_broken_stream_return_413_400_with_zero_orphan_blo
         )),
     ]);
     let resp_broken = app
+        .clone()
         .oneshot(
             Request::builder()
                 .method(Method::PUT)
@@ -367,6 +360,18 @@ async fn raw_put_oversized_and_broken_stream_return_413_400_with_zero_orphan_blo
         .await?;
     assert_eq!(resp_broken.status(), StatusCode::BAD_REQUEST);
     assert!(local_blobs.list_all_local().await?.is_empty());
+
+    // Exactly the configured limit remains valid even when the last byte
+    // arrives in a separate chunk.
+    let exact = futures_util::stream::iter([
+        Ok::<_, std::io::Error>(Bytes::from(vec![b'x'; max_blob_bytes as usize - 1])),
+        Ok(Bytes::from_static(b"y")),
+    ]);
+    let resp = app
+        .oneshot(Request::put("/u/test-tok/raw").body(Body::from_stream(exact))?)
+        .await?;
+    assert_eq!(resp.status(), StatusCode::CREATED);
+    assert_eq!(local_blobs.list_all_local().await?.len(), 1);
 
     Ok(())
 }
@@ -845,6 +850,10 @@ fn render_upload_page_interpolates_all_placeholders_without_leftovers() {
     assert!(!html.contains("}}"));
     assert!(html.contains(r#"action="/u/tok123""#));
     assert!(html.contains(r#"<script nonce="nonceXYZ">"#));
+    assert!(html.contains(&format!(
+        r#"maxlength="{}""#,
+        myctx_core::validated::ShortDescription::MAX_CHARS
+    )));
     assert!(html.contains("var maxBytes = 26214400;"));
     assert!(html.contains("var multipartEnabled = true;"));
     assert!(html.contains("var uploadCutoffBytes = 5242880;"));

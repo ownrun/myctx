@@ -10,7 +10,7 @@ use myctx_core::types::{
     lcb2_ciphertext_len,
 };
 use myctx_core::validated::{
-    AuthScope, BlobId, EffectiveScopes, MAX_SHORT_DESCRIPTION_CHARS, StoreId, StoreName, UserId,
+    AuthScope, BlobId, EffectiveScopes, ShortDescription, StoreId, StoreName, UserId,
 };
 use rand::Rng as _;
 use sqlx::Row as _;
@@ -247,12 +247,7 @@ impl FileTransfers {
         };
 
         let filename = extract_and_validate_filename(&input.filename)?;
-        let description: String = input
-            .description
-            .trim()
-            .chars()
-            .take(MAX_SHORT_DESCRIPTION_CHARS)
-            .collect();
+        let description = ShortDescription::truncate(&input.description);
         let declared_mime_type = match input.declared_mime_type.as_deref() {
             Some(raw) if !raw.trim().is_empty() => {
                 let norm = normalize_and_validate_mime_type(raw).ok_or_else(|| {

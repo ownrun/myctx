@@ -16,9 +16,10 @@ use tokio_util::io::ReaderStream;
 use tracing::Instrument as _;
 use uuid::Uuid;
 
+use crate::FileTransfers;
 use crate::security::{ParsedRange, parse_byte_range};
-use crate::{FileTransfers, TRANSFER_CHUNK_BYTES};
 
+const DOWNLOAD_CHUNK_BYTES: usize = 64 * 1024;
 const DOWNLOAD_IDLE_TIMEOUT: Duration = Duration::from_secs(300);
 const SNIFF_BYTES: usize = 16;
 
@@ -252,7 +253,7 @@ where
     let (tx, mut rx) = tokio::sync::mpsc::channel::<std::io::Result<Bytes>>(1);
     tokio::spawn(
         async move {
-            let mut chunks = ReaderStream::with_capacity(reader, TRANSFER_CHUNK_BYTES);
+            let mut chunks = ReaderStream::with_capacity(reader, DOWNLOAD_CHUNK_BYTES);
             let stalled = loop {
                 let next = tokio::select! {
                     biased;

@@ -12,7 +12,7 @@ use myctx_blobs::registry::StoreRegistry;
 use myctx_core::db::{TxContext, UploadBudget, UploadTarget};
 use myctx_core::error::AppError;
 use myctx_core::http_util::apply_json_security_headers;
-use myctx_core::validated::MAX_SHORT_DESCRIPTION_CHARS;
+use myctx_core::validated::ShortDescription;
 use serde::Deserialize;
 use tokio_util::io::StreamReader;
 
@@ -318,7 +318,7 @@ pub async fn put_upload_raw(
         Err(err) => return err.into_response(),
     };
 
-    // Parse optional `X-Description` header (bounded at 4 KiB bytes, trimmed & capped at 500 chars)
+    // Bound the header in bytes before decoding or applying the character limit.
     let description_override = if let Some(hv) = headers.get("x-description") {
         if hv.as_bytes().len() > MAX_DESCRIPTION_BYTES {
             return AppError::PayloadTooLarge(format!(
@@ -330,12 +330,7 @@ pub async fn put_upload_raw(
             return AppError::BadRequest("X-Description header must be valid UTF-8.".to_string())
                 .into_response();
         };
-        let trimmed: String = desc_str
-            .trim()
-            .chars()
-            .take(MAX_SHORT_DESCRIPTION_CHARS)
-            .collect();
-        Some(trimmed)
+        Some(desc_str)
     } else {
         None
     };
@@ -448,13 +443,8 @@ pub async fn put_upload_raw(
         Err(err) => return budget.stream_error(maximum, err).into_response(),
     };
 
-    let final_description = description_override.unwrap_or_else(|| {
-        cap.description
-            .trim()
-            .chars()
-            .take(MAX_SHORT_DESCRIPTION_CHARS)
-            .collect()
-    });
+    let final_description =
+        ShortDescription::truncate(description_override.unwrap_or(&cap.description));
     let reason = if cap.reason.trim().is_empty() {
         "Programmatic file upload".to_string()
     } else {
