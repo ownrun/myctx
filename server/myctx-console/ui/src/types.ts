@@ -1247,6 +1247,7 @@ export async function apiRequest<T>(
     method?: 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE';
     body?: unknown;
     csrfToken?: string;
+    signal?: AbortSignal;
   } = {},
 ): Promise<T> {
   const method = options.method ?? 'GET';
@@ -1264,9 +1265,15 @@ export async function apiRequest<T>(
     credentials: 'same-origin',
     headers,
     body: serializedBody,
+    signal: options.signal,
   });
 
-  const data = await res.json().catch(() => null);
+  const data = await res.json().catch((err: unknown) => {
+    // Fetch can resolve before cancellation interrupts the response body.
+    options.signal?.throwIfAborted();
+    if (err instanceof Error && err.name === 'AbortError') throw err;
+    return null;
+  });
   if (!res.ok) {
     const message =
       data &&

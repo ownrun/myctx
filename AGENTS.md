@@ -26,6 +26,7 @@ Repo conventions and verification gates for contributors and coding agents worki
 - **Standalone blob engine:** Keep `myctx-blobs` extractable as an independent OSS crate: preserve the design boundary documented in [`server/myctx-blobs/src/lib.rs`](server/myctx-blobs/src/lib.rs) (no `unsafe`, no `axum`/`sqlx`/DB/app coupling, app-agnostic public types and errors).
 - **Docs single source of truth:** Never duplicate volatile facts (role/tool/migration counts, CLI subcommand lists, vendor/client/directory inventories, SQL object lists, or numeric defaults) outside the file or code that owns them; link to the owning file or `--help` instead.
 - **Web Console UI:** Whenever editing `server/myctx-console/ui/src/`, run `npm run check && npm run build` and commit the updated `server/myctx-console/ui/dist/`.
+- **Performance fixes:** Add a regression test that reproduces the unnecessary work. Count requests, database operations or concurrent tasks where possible. Keep elapsed times as diagnostics when runner load can affect them.
 
 ## Docs SSOT Ownership Map
 
@@ -68,8 +69,8 @@ cargo deny check licenses sources advisories
 # Docs structure and link check:
 python3 tests/verify_docs.py
 
-# When UI source changes:
-cd server/myctx-console/ui && npm run check && npm run build
+# When UI source changes (the browser suite uses Google Chrome):
+(cd server/myctx-console/ui && npm run check && npm test && npm run build && npm run test:browser)
 
 # SQL suites (PostgreSQL 18 with roles and migrations applied per CONTRIBUTING.md):
 for f in tests/*.sql; do psql -U postgres -d context -v ON_ERROR_STOP=1 < "$f"; done

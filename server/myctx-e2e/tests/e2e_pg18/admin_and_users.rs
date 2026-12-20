@@ -157,6 +157,9 @@ pub async fn run_migrator_and_revert_e2e() -> Result<()> {
         let ctx_pool = myctx::connect(&ctx_url).await?;
         verify_approval_migration(&ctx_pool).await?;
         verify_document_rename(&ctx_pool, &eph_admin).await?;
+        if std::env::var("MYCTX_TEST_PGVECTOR").as_deref() == Ok("1") {
+            verify_native_embeddings(&ctx_pool, &eph_admin).await?;
+        }
         eph_admin.close().await;
         ctx_pool.close().await;
         Ok(())
@@ -372,6 +375,56 @@ async fn verify_document_rename(pool: &sqlx::PgPool, admin: &sqlx::PgPool) -> Re
     .fetch_all(pool)
     .await?;
     assert_eq!(history, ["Before", "After"]);
+    Ok(())
+}
+
+// An existing deployment can install pgvector after all migrations have
+// run. Reuse the renamed document and attachment to check both stores.
+async fn verify_native_embeddings(pool: &sqlx::PgPool, admin: &sqlx::PgPool) -> Result<()> {
+    pool.execute(
+        "INSERT INTO context.document_embeddings(document_id,model,chunk_no,start_char,end_char,embedding)
+         SELECT document_id,'compatible/v1/3/upgrade',0,0,5,ARRAY[0.25,-1,2]::real[]
+         FROM vault.files WHERE filename='item.txt';
+         INSERT INTO context.target_embeddings
+           (document_id,model,file_id,label,page_no,extractor,chunk_no,start_char,end_char,embedding)
+         SELECT document_id,'compatible/v1/2/upgrade',id,filename,0,0,0,0,0,ARRAY[-0.5,3]::real[]
+         FROM vault.files WHERE filename='item.txt'",
+    )
+    .await?;
+    let check = async |storage: &str| -> Result<()> {
+        let preserved: bool = sqlx::query_scalar(
+            "SELECT EXISTS (
+               SELECT FROM context.document_embeddings d JOIN context.target_embeddings t USING (document_id)
+               WHERE d.model='compatible/v1/3/upgrade' AND t.model='compatible/v1/2/upgrade'
+                 AND pg_typeof(d.embedding)=to_regtype($1) AND pg_typeof(t.embedding)=to_regtype($1)
+                 AND d.embedding::real[]=ARRAY[0.25,-1,2]::real[]
+                 AND t.embedding::real[]=ARRAY[-0.5,3]::real[]
+             )",
+        )
+        .bind(storage)
+        .fetch_one(pool)
+        .await?;
+        assert!(preserved, "expected both embeddings as {storage}");
+        Ok(())
+    };
+    check("real[]").await?;
+    admin.execute("CREATE EXTENSION vector").await?;
+    cmd_migrate(pool).await?;
+    check("public.vector").await?;
+    cmd_revert(
+        pool,
+        &RevertArgs {
+            database_url: None,
+            steps: None,
+            to: Some(20261220000025),
+            dry_run: false,
+            yes: true,
+        },
+    )
+    .await?;
+    check("real[]").await?;
+    cmd_migrate(pool).await?;
+    check("public.vector").await?;
     Ok(())
 }
 

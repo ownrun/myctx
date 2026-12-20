@@ -117,7 +117,7 @@ async fn publish(
                     sqlx::query(
                         "INSERT INTO context.document_embeddings
                        (document_id, model, chunk_no, start_char, end_char, embedding)
-                     VALUES ($1, $2, $3, $4, $5, $6)",
+                     VALUES ($1, $2, $3, $4, $5, $6::real[])",
                     )
                     .bind(id)
                     .bind(&model_key)
@@ -276,7 +276,7 @@ async fn index_target(
                     sqlx::query(
                         "INSERT INTO context.target_embeddings
                          (document_id,model,file_id,label,page_no,extractor,chunk_no,start_char,end_char,embedding)
-                         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10) ON CONFLICT DO NOTHING",
+                         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10::real[]) ON CONFLICT DO NOTHING",
                     )
                     .bind(doc)
                     .bind(&model)

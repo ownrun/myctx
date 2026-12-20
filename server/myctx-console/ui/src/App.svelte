@@ -15,6 +15,7 @@
   import ShortcutsModal from './components/ShortcutsModal.svelte';
   import Icon from './Icon.svelte';
   import SourceEditor from './SourceEditor.svelte';
+  import { loadDocumentPage, type DocumentPage } from './lib/documentSearch';
   import { applyDetailToSummary } from './lib/documentEditor';
   import {
     buildLoginReturnTo,
@@ -214,7 +215,7 @@
   let contentExpiring = $state(false);
   let contentIncludeArchived = $state(false);
   let contentSort = $state<ContentSort>('');
-  let contentFetchSeq = 0;
+  let contentPage: DocumentPage | undefined;
 
   // Content Reader controlled state
   let activeDocumentId = $state<string | null>(null);
@@ -730,7 +731,8 @@
     contentExpiring = false;
     contentIncludeArchived = false;
     contentSort = '';
-    contentFetchSeq++;
+    contentPage?.controller.abort();
+    contentPage = undefined;
     clearActiveDocumentState();
     activeDocumentMutating = false;
     bulkArchiving = false;
@@ -798,7 +800,7 @@
 
   async function request<T>(
     path: string,
-    options: { method?: 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE'; body?: unknown } = {},
+    options: { method?: 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE'; body?: unknown; signal?: AbortSignal } = {},
   ): Promise<T> {
     try {
       return await apiRequest<T>(path, { ...options, csrfToken });
@@ -910,8 +912,11 @@
     return `/api/content/documents?${params.toString()}`;
   }
 
-  async function loadContentDocuments(reset = true) {
-    const seq = ++contentFetchSeq;
+  async function loadContentDocuments(reset = true, preview?: DocumentPage) {
+    contentPage?.controller.abort();
+    const offset = reset ? 0 : (contentNextOffset ?? contentDocuments.length);
+    const page = loadDocumentPage(request, buildContentDocumentsUrl(offset), preview);
+    contentPage = page;
     if (reset) {
       contentLoading = true;
       contentError = null;
@@ -919,9 +924,8 @@
       contentLoadingMore = true;
     }
     try {
-      const offset = reset ? 0 : (contentNextOffset ?? contentDocuments.length);
-      const res = await request<ContentDocumentsResponse>(buildContentDocumentsUrl(offset));
-      if (seq !== contentFetchSeq) return;
+      const res = await page.response;
+      if (page !== contentPage) return;
       contentMode = res.mode;
       contentDocuments = reset ? res.documents : [...contentDocuments, ...res.documents];
       loadedContentSpace = contentSpace;
@@ -930,10 +934,11 @@
       contentNextOffset = res.next_offset;
       contentLoaded = true;
     } catch (err) {
-      if (seq !== contentFetchSeq) return;
+      if (page !== contentPage) return;
       contentError = errorMessage(err, 'Failed to load documents.');
     } finally {
-      if (seq === contentFetchSeq) {
+      if (page === contentPage) {
+        contentPage = undefined;
         contentLoading = false;
         contentLoadingMore = false;
       }
@@ -1400,6 +1405,7 @@
   function applyCollectionScope(
     opts: {
       query?: string;
+      preview?: DocumentPage;
       space?: string;
       tags?: string[];
       expiring?: boolean;
@@ -1422,7 +1428,7 @@
     syncUrl(opts.urlMode ?? 'push');
     void Promise.all([
       loadContentOverview(contentSpace, contentTags),
-      loadContentDocuments(true),
+      loadContentDocuments(true, opts.preview),
     ]);
   }
 
@@ -1446,8 +1452,8 @@
     applyCollectionScope({ space, tags: [tag.trim().toLowerCase()] });
   }
 
-  function handlePaletteSearchAll(q: string) {
-    applyCollectionScope({ query: q.trim() });
+  function handlePaletteSearchAll(q: string, preview?: DocumentPage) {
+    applyCollectionScope({ query: q.trim(), preview });
   }
 
   function openCommandPalette() {
@@ -1466,6 +1472,7 @@
   }
 
   function handleContentSearchChange(value: string) {
+    if (!contentError && contentQuery.trim() === value.trim()) return;
     contentQuery = value;
     if (value.trim()) contentExpiring = false;
     syncUrl('replace');

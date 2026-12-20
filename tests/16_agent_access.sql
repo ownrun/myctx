@@ -2,6 +2,8 @@
 -- can make an inaccessible record visible or turn one field into file access.
 BEGIN;
 INSERT INTO context.users(username) VALUES ('limit_owner'),('limit_other');
+INSERT INTO context.embedding_users(user_id,include_files)
+  SELECT id,true FROM context.users WHERE username IN ('limit_owner','limit_other');
 
 DO $$
 DECLARE
@@ -67,6 +69,21 @@ BEGIN
      OR EXISTS (SELECT FROM context.my_circles() WHERE circle='agent_hidden')
      OR EXISTS (SELECT FROM context.document_circles WHERE circle='agent_hidden') THEN
      RAISE EXCEPTION 'record or circle outside selection'; END IF;
+  -- The batch must match document RLS for direct and circle selections.
+  -- A link on a readable document cannot expose an unselected circle.
+  IF (SELECT array_agg(id ORDER BY id) FROM context.embedding_search_documents(false) d(id))
+     IS DISTINCT FROM (SELECT array_agg(id ORDER BY id) FROM context.documents) THEN
+    RAISE EXCEPTION 'agent search and document visibility disagree';
+  END IF;
+  PERFORM set_config('myctx.embedding_search','{"space":"agent_hidden"}',true);
+  IF EXISTS (SELECT FROM context.embedding_search_documents(true)) THEN
+    RAISE EXCEPTION 'agent search found an unselected circle link';
+  END IF;
+  PERFORM set_config('myctx.embedding_search','{"space":"agent_selected"}',true);
+  IF (SELECT array_agg(id) FROM context.embedding_search_documents(false) d(id)) IS DISTINCT FROM ARRAY[shared] THEN
+    RAISE EXCEPTION 'agent search lost the selected circle';
+  END IF;
+  PERFORM set_config('myctx.embedding_search','',true);
   IF context.has_scope('sharing:write') OR context.has_scope('sources:read')
     OR context.has_scope('vault:read') OR context.has_scope('vault:write')
     OR EXISTS (SELECT FROM vault.files) OR EXISTS(SELECT FROM context.vault_parent_document_meta(direct,false))
@@ -118,6 +135,9 @@ BEGIN
   PERFORM set_config('myctx.scopes',array_to_string(scopes,','),true);
   IF (SELECT count(*) FROM context.documents) <> 1 OR context.my_document_access(shared) < 1
      OR EXISTS(SELECT FROM vault.files) THEN RAISE EXCEPTION 'dynamic circle selection'; END IF;
+  IF (SELECT array_agg(id) FROM context.embedding_search_documents(true) d(id)) IS DISTINCT FROM ARRAY[shared] THEN
+    RAISE EXCEPTION 'search retained a revoked direct grant';
+  END IF;
   -- Files are enabled here, so the vault guard passes and only the sharing scope stops the move.
   BEGIN
     UPDATE context.documents SET space = 'agent_hidden' WHERE id = shared;

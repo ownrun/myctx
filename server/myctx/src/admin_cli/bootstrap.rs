@@ -124,6 +124,11 @@ pub async fn cmd_migrate(pool: &PgPool) -> Result<()> {
         .run(pool)
         .await
         .context("failed to apply sqlx migrations")?;
+    // pgvector may have been installed after the schema was migrated.
+    sqlx::query("SELECT context.enable_native_embeddings()")
+        .execute(pool)
+        .await
+        .context("failed to enable native embedding storage")?;
     println!("Migrations are up to date.");
     cmd_status(pool).await
 }

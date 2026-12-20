@@ -1,0 +1,212 @@
+//! Measure work in the caller's transaction. Wall time is diagnostic only.
+use anyhow::Result;
+use myctx::types::{FILE_EXTRACTOR_VERSION, IMPORTED_OCR_VERSION};
+use serde_json::Value;
+use sqlx::Executor as _;
+
+use super::harness::E2eEnv;
+use super::semantic_search::enroll;
+
+const DOCUMENTS: i32 = 2048;
+const MODEL: &str = "compatible/v1/3/workload";
+
+pub async fn run(env: &E2eEnv) -> Result<()> {
+    enroll(env).await?;
+    let mut tx = env.begin_vault_tx(env.alice_id).await?;
+    sqlx::query(
+        "INSERT INTO context.documents(space,title,body,tags)
+         SELECT context.acting_user(),'Review '||n,'abcdefgh',
+                CASE WHEN n=2 THEN ARRAY['needle'] ELSE '{}'::text[] END FROM generate_series(1,$1) n",
+    )
+    .bind(DOCUMENTS)
+    .execute(&mut *tx)
+    .await?;
+    tx.execute(
+        "INSERT INTO vault.files(document_id,filename,mime_type,data)
+         SELECT id,'review.txt','text/plain','abcdefgh' FROM context.documents",
+    )
+    .await?;
+    let space: String = sqlx::query_scalar("SELECT context.acting_user()")
+        .fetch_one(&mut *tx)
+        .await?;
+    tx.commit().await?;
+
+    // Same documents, files and top hits, with eight times as many chunks.
+    let short = rank(env, 1, None, None).await?;
+    let long = rank(env, 8, None, None).await?;
+    assert_eq!(short, long);
+    let filtered = rank(env, 8, None, Some(vec!["needle".to_string()])).await?;
+    assert_eq!(filtered, serde_json::json!([long[1]]));
+    assert_eq!(rank(env, 8, Some(&space), None).await?, long);
+    Ok(())
+}
+
+async fn rank(
+    env: &E2eEnv,
+    chunks: i32,
+    space: Option<&str>,
+    tags: Option<Vec<String>>,
+) -> Result<Value> {
+    let mut tx = env.begin_vault_tx(env.alice_id).await?;
+    // Bulk seed synthetic vectors as administrator. Match the first chunk
+    // of one document and the last chunk of a different document's file.
+    tx.execute("RESET ROLE").await?;
+    tx.execute("SET LOCAL track_functions = 'none'").await?;
+    sqlx::query(
+        "INSERT INTO context.document_embeddings(document_id,model,chunk_no,start_char,end_char,embedding)
+         SELECT id,$1,n,n,n+1,CASE WHEN n=0 AND title='Review 1' THEN ARRAY[1,0,0]
+                                   ELSE ARRAY[0,1,0] END::real[]
+         FROM context.documents CROSS JOIN generate_series(0,$2-1) n
+         WHERE title<>'Review 2'",
+    )
+    .bind(MODEL)
+    .bind(chunks)
+    .execute(&mut *tx)
+    .await?;
+    sqlx::query(
+        "INSERT INTO context.target_embeddings
+            (document_id,model,file_id,label,page_no,extractor,chunk_no,start_char,end_char,embedding)
+         SELECT d.id,$1,f.id,f.filename,1,$3,n,n,n+1,
+                CASE WHEN n=$2-1 AND d.title='Review 2' THEN ARRAY[1,0,1] ELSE ARRAY[0,1,0] END::real[]
+         FROM context.documents d JOIN vault.files f ON f.document_id=d.id
+         CROSS JOIN generate_series(0,$2-1) n",
+    )
+    .bind(MODEL)
+    .bind(chunks)
+    .bind(FILE_EXTRACTOR_VERSION)
+    .execute(&mut *tx)
+    .await?;
+    // The previous model's filenames must not enter passage checks.
+    tx.execute(
+        "INSERT INTO context.target_embeddings
+            (document_id,model,file_id,label,page_no,extractor,chunk_no,start_char,end_char,embedding)
+         SELECT document_id,'compatible/v1/3/old',id,filename,0,0,0,0,0,ARRAY[1,0,0]::real[]
+         FROM vault.files",
+    )
+    .await?;
+    tx.execute("ANALYZE context.documents, context.document_embeddings, context.target_embeddings")
+        .await?;
+    let before = checks(&mut tx).await?;
+    tx.execute("SET LOCAL track_functions = 'all'").await?;
+    tx.execute("SET LOCAL ROLE myctx_vault").await?;
+    tx.execute("SET LOCAL myctx.scopes = 'context:read,vault:read'")
+        .await?;
+
+    sqlx::query(include_str!(
+        "../../../myctx-store/src/embeddings/scope.sql"
+    ))
+    .bind(MODEL)
+    .bind(space)
+    .bind(&tags)
+    .bind(FILE_EXTRACTOR_VERSION)
+    .bind(IMPORTED_OCR_VERSION)
+    .bind(false)
+    .bind(true)
+    .execute(&mut *tx)
+    .await?;
+    // The sole tagged document has no body vectors, forcing the
+    // pre-encoder lookup to check access to the file as well.
+    if tags.is_some() {
+        let ready: bool = sqlx::query_scalar(include_str!(
+            "../../../myctx-store/src/embeddings/ready.sql"
+        ))
+        .bind(MODEL)
+        .bind(FILE_EXTRACTOR_VERSION)
+        .bind(IMPORTED_OCR_VERSION)
+        .fetch_one(&mut *tx)
+        .await?;
+        assert!(ready);
+    }
+
+    // Keep the plan and results so skipping a branch cannot make this test pass.
+    let plan: Value = sqlx::query_scalar(concat!(
+        "EXPLAIN (ANALYZE, TIMING OFF, FORMAT JSON) CREATE TEMP TABLE ranked AS ",
+        include_str!("../../../myctx-store/src/embeddings/rank.sql")
+    ))
+    .bind(&[1.0_f32, 0.0, 0.0][..])
+    .bind(MODEL)
+    .bind(10_i32)
+    .bind(FILE_EXTRACTOR_VERSION)
+    .bind(IMPORTED_OCR_VERSION)
+    .fetch_one(&mut *tx)
+    .await?;
+    let hits: Value =
+        sqlx::query_scalar("SELECT jsonb_agg(r ORDER BY score DESC) FROM pg_temp.ranked r")
+            .fetch_one(&mut *tx)
+            .await?;
+    if tags.is_none() {
+        assert_eq!(hits[0]["title"], "Review 1");
+        assert_eq!(hits[1]["title"], "Review 2");
+        assert_eq!(hits[1]["matches"][0]["filename"], "review.txt");
+        assert_eq!(hits.as_array().map(Vec::len), Some(2));
+    }
+
+    tx.execute("RESET ROLE").await?;
+    let after = checks(&mut tx).await?;
+
+    // EXPLAIN can fold the query vector into a constant. Exercise a real
+    // prepared SELECT too, where the parameter survives in the cached plan.
+    if tags.is_none() && space.is_none() && chunks > 1 {
+        let casts = "SELECT coalesce(pg_stat_get_xact_function_calls(
+            'public.array_to_vector(real[],integer,boolean)'::regprocedure),0)";
+        let initial: i64 = sqlx::query_scalar(casts).fetch_one(&mut *tx).await?;
+        tx.execute("SET LOCAL plan_cache_mode = force_generic_plan")
+            .await?;
+        tx.execute("SET LOCAL ROLE myctx_vault").await?;
+        let cached: Value = sqlx::query_scalar(concat!(
+            "SELECT jsonb_agg(r ORDER BY score DESC) FROM (",
+            include_str!("../../../myctx-store/src/embeddings/rank.sql"),
+            ") r"
+        ))
+        .bind(&[1.0_f32, 0.0, 0.0][..])
+        .bind(MODEL)
+        .bind(10_i32)
+        .bind(FILE_EXTRACTOR_VERSION)
+        .bind(IMPORTED_OCR_VERSION)
+        .fetch_one(&mut *tx)
+        .await?;
+        assert_eq!(cached, hits);
+        tx.execute("RESET ROLE").await?;
+        let total: i64 = sqlx::query_scalar(casts).fetch_one(&mut *tx).await?;
+        assert_eq!(total - initial, 1, "convert query once on a cached plan");
+    }
+    let (parents, sources, enrollments, batches, grants) = (
+        after.0 - before.0,
+        after.1 - before.1,
+        after.2 - before.2,
+        after.3 - before.3,
+        after.4 - before.4,
+    );
+    tx.rollback().await?;
+    eprintln!(
+        "Space={space:?}, tags={tags:?}, chunks={chunks}, {batches} batches, {parents} parent checks, {sources} source checks, {enrollments} enrollment checks, {} ms",
+        plan[0]["Execution Time"]
+    );
+    // Only returned rows need scalar access levels and source kinds.
+    let rows = hits.as_array().map_or(0, Vec::len) as i64;
+    assert!(parents <= 2 * rows, "{parents} parent checks");
+    assert!(
+        grants <= 2 * rows + sources,
+        "{grants} scalar grant lookups"
+    );
+    assert_eq!(sources, 1, "classify only the winning attachment");
+    let statements = if tags.is_some() { 2 } else { 1 };
+    assert_eq!(enrollments, statements, "one file enrollment per statement");
+    assert!(
+        (statements..=2 * statements).contains(&batches),
+        "{batches} batches"
+    );
+    Ok(hits)
+}
+
+async fn checks(conn: &mut sqlx::PgConnection) -> Result<(i64, i64, i64, i64, i64)> {
+    Ok(sqlx::query_as(
+        "SELECT coalesce(pg_stat_get_xact_function_calls('context.my_document_access(uuid)'::regprocedure),0),
+                coalesce(pg_stat_get_xact_function_calls('context.search_target_kind(uuid,uuid,text,integer)'::regprocedure),0),
+                coalesce(pg_stat_get_xact_function_calls('context.file_embedding_access(text)'::regprocedure),0),
+                coalesce(pg_stat_get_xact_function_calls('context.embedding_search_documents(boolean)'::regprocedure),0),
+                coalesce(pg_stat_get_xact_function_calls('context._document_access_for_user(uuid,uuid)'::regprocedure),0)",
+    )
+    .fetch_one(conn)
+    .await?)
+}

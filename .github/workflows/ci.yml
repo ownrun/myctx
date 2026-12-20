@@ -305,6 +305,10 @@ jobs:
           npm test
           npm run build
 
+      - name: Check search requests in the built console
+        working-directory: server/myctx-console/ui
+        run: npm run test:browser
+
       - name: Verify committed UI dist matches build output
         run: |
           set -euo pipefail

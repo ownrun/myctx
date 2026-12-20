@@ -125,3 +125,14 @@ async fn e2e_semantic_search() -> Result<()> {
 async fn e2e_hybrid_search() -> Result<()> {
     Box::pin(suite::semantic_search::run(true)).await
 }
+
+#[tokio::test]
+async fn e2e_search_workload() -> Result<()> {
+    if std::env::var("MYCTX_TEST_PGVECTOR").as_deref() != Ok("1") {
+        eprintln!(
+            "SKIPPED e2e_search_workload: set MYCTX_TEST_PGVECTOR=1 with pgvector installed."
+        );
+        return Ok(());
+    }
+    run_e2e_test("e2e_search_workload", suite::search_workload::run).await
+}

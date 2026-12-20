@@ -12,6 +12,7 @@ DECLARE
   doc uuid;
   request record;
   counts integer[];
+  filters jsonb := '{"model":"compatible/v1/3/test","extractors":[0,1],"protected":true,"tags":[]}';
 BEGIN
   SET LOCAL ROLE myctx_vault;
   PERFORM set_config('myctx.user_id',owner_id::text,true);
@@ -28,30 +29,72 @@ BEGIN
     (document_id,model,file_id,label,page_no,extractor,chunk_no,start_char,end_char,embedding)
     SELECT doc,'compatible/v1/3/test',id,filename,0,0,0,0,0,ARRAY[1,0,0]::real[]
     FROM vault.files WHERE document_id=doc;
+  INSERT INTO vault.file_pages(file_id,checksum,extractor,page_no,body)
+    SELECT id,checksum,1,p,'sample' FROM vault.files CROSS JOIN generate_series(1,2) p
+    WHERE document_id=doc;
+  INSERT INTO context.target_embeddings
+    (document_id,model,file_id,label,page_no,extractor,chunk_no,start_char,end_char,embedding)
+    SELECT doc,'compatible/v1/3/test',f.id,f.filename,p.page_no,1,n,n*3,n*3+3,ARRAY[1,0,0]::real[]
+    FROM vault.files f JOIN vault.file_pages p ON p.file_id=f.id CROSS JOIN generate_series(0,1) n
+    WHERE f.document_id=doc;
 
-  -- Document readers see protected names. Only the console can read
-  -- the protected file row directly. Ordinary names require file access.
+  -- Each file has a name and four chunks. The helper must return one
+  -- key for the name and one for all allowed passages, even when called
+  -- directly. Document readers see protected names without their text.
   FOR request IN SELECT * FROM (VALUES
-    (owner_id,'console:full',           ARRAY[1,2,1,2]),
-    (owner_id,'context:read',           ARRAY[1,0,1,1]),
-    (owner_id,'context:read,vault:read',ARRAY[1,1,1,2]),
-    (owner_id,'vault:read',             ARRAY[0,1,0,0]),
-    (other_id,'console:full',           ARRAY[0,0,0,0]),
-    (owner_id,'console:full',           ARRAY[1,2,1,2])
-  ) AS cases(uid,scopes,expected) LOOP
+    (owner_id,'console:full',           ARRAY[1,2,1,10,4]),
+    (owner_id,'context:read',           ARRAY[1,0,1,1,1]),
+    (owner_id,'context:read,vault:read',ARRAY[1,1,1,6,3]),
+    (owner_id,'vault:read',             ARRAY[0,1,0,0,0]),
+    (other_id,'console:full',           ARRAY[0,0,0,0,0]),
+    (owner_id,'console:full',           ARRAY[1,2,1,10,4])
+  ) AS cases(uid,scopes,expected)
+  CROSS JOIN (VALUES (false),(true)) AS modes(ranking) LOOP
+    -- Exercise both point reads and batched ranking with the same cached plan.
+    PERFORM set_config('myctx.embedding_search',CASE WHEN request.ranking THEN filters::text ELSE '' END,true);
     PERFORM set_config('myctx.user_id',request.uid::text,true);
     PERFORM set_config('myctx.scopes',request.scopes,true);
     SELECT ARRAY[
       (SELECT count(*) FROM context.documents WHERE id=doc),
       (SELECT count(*) FROM vault.files WHERE document_id=doc),
       (SELECT count(*) FROM context.document_embeddings WHERE document_id=doc),
-      (SELECT count(*) FROM context.target_embeddings WHERE document_id=doc)
+      (SELECT count(*) FROM context.target_embeddings WHERE document_id=doc),
+      (SELECT count(*) FROM context.visible_embedding_targets())
     ] INTO counts;
     IF counts IS DISTINCT FROM request.expected THEN
       RAISE EXCEPTION 'wrong search visibility for % with %: % instead of %',
         request.uid,request.scopes,counts,request.expected;
     END IF;
   END LOOP;
+  PERFORM set_config('myctx.user_id',owner_id::text,true);
+  PERFORM set_config('myctx.scopes','console:full',true);
+  PERFORM set_config('myctx.embedding_search',(filters || '{"tags":["absent"]}')::text,true);
+  IF EXISTS (SELECT FROM context.visible_embedding_targets())
+     OR EXISTS (SELECT FROM context.document_embeddings WHERE document_id=doc)
+     OR EXISTS (SELECT FROM context.target_embeddings WHERE document_id=doc) THEN
+    RAISE EXCEPTION 'empty search filter expanded to the whole collection';
+  END IF;
+  PERFORM set_config('myctx.embedding_search',(filters || '{"model":"different"}')::text,true);
+  IF EXISTS (SELECT FROM context.visible_embedding_targets()) THEN
+    RAISE EXCEPTION 'search included sources from another model';
+  END IF;
+  PERFORM set_config('myctx.embedding_search',(filters || '{"extractors":[0]}')::text,true);
+  IF (SELECT count(*) FROM context.visible_embedding_targets())<>2 THEN
+    RAISE EXCEPTION 'extractor filter did not isolate filenames';
+  END IF;
+  PERFORM set_config('myctx.embedding_search',(filters || '{"protected":false}')::text,true);
+  IF EXISTS (SELECT FROM context.visible_embedding_targets() WHERE name='private.txt')
+     OR (SELECT count(*) FROM context.target_embeddings WHERE document_id=doc)<>5 THEN
+    RAISE EXCEPTION 'unprotected search included protected vectors';
+  END IF;
+  PERFORM set_config('myctx.embedding_search',filters::text,true);
+  RESET ROLE;
+  UPDATE context.embedding_users SET include_files=false WHERE user_id=owner_id;
+  SET LOCAL ROLE myctx_vault;
+  IF EXISTS (SELECT FROM context.visible_embedding_targets())
+     OR EXISTS (SELECT FROM context.target_embeddings WHERE document_id=doc) THEN
+    RAISE EXCEPTION 'withdrawn file enrollment retained indexed sources';
+  END IF;
 END;
 $$;
 ROLLBACK;

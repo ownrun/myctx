@@ -1,5 +1,6 @@
 <script lang="ts">
-  import { tick } from 'svelte';
+  import { onDestroy, tick } from 'svelte';
+  import { loadDocumentPage, previewUrl, type DocumentPage } from '../lib/documentSearch';
   import Icon, { type IconName } from '../Icon.svelte';
   import {
     errorMessage,
@@ -21,10 +22,10 @@
     sourcesEnabled: boolean;
     secretsEnabled?: boolean;
     canImport: boolean;
-    request: <T>(path: string) => Promise<T>;
+    request: (path: string, options: { signal: AbortSignal }) => Promise<ContentDocumentsResponse>;
     onClose: () => void;
     onOpenDocument: (id: string, hit?: SearchMatch) => void;
-    onSearchAll: (query: string) => void;
+    onSearchAll: (query: string, preview?: DocumentPage) => void;
     onSearchEmail: (query: string) => void;
     onOpenImporter: () => void;
     onSelectAllDocuments: () => void;
@@ -97,14 +98,15 @@
   let activeIndex = $state(0);
   let inputEl = $state<HTMLInputElement | null>(null);
   let debounceTimer: ReturnType<typeof setTimeout> | null = null;
-  let fetchSeq = 0;
+  let preview: DocumentPage | undefined;
 
   function clearSearchState() {
     if (debounceTimer !== null) {
       clearTimeout(debounceTimer);
       debounceTimer = null;
     }
-    fetchSeq++;
+    preview?.controller.abort();
+    preview = undefined;
     query = '';
     results = [];
     searching = false;
@@ -123,57 +125,48 @@
     }
   });
 
-  async function runLiveSearch(raw: string) {
-    const trimmed = raw.trim();
-    const seq = ++fetchSeq;
-    if (!trimmed) {
-      results = [];
-      searching = false;
-      searchError = null;
-      return;
-    }
-    searching = true;
-    searchError = null;
+  onDestroy(clearSearchState);
+
+  async function runLiveSearch(trimmed: string) {
+    const page = loadDocumentPage(request, previewUrl(trimmed));
+    preview = page;
     try {
-      const params = new URLSearchParams();
-      params.set('q', trimmed);
-      params.set('limit', '8');
-      const res = await request<ContentDocumentsResponse>(
-        `/api/content/documents?${params.toString()}`,
-      );
-      if (seq !== fetchSeq) return;
-      results = res.documents;
+      const res = await page.response;
+      if (page !== preview) return;
+      results = res.documents.slice(0, 8);
       activeIndex = 0;
+      searching = false;
     } catch (err) {
-      if (seq !== fetchSeq) return;
+      if (page !== preview) return;
+      preview = undefined;
+      searching = false;
       searchError = errorMessage(err, 'Search failed.');
-      results = [];
-    } finally {
-      if (seq === fetchSeq) searching = false;
     }
   }
 
   function handleInput(event: Event) {
     const next = (event.currentTarget as HTMLInputElement).value;
-    query = next;
-    activeIndex = 0;
-    if (debounceTimer !== null) {
-      clearTimeout(debounceTimer);
-      debounceTimer = null;
-    }
     const trimmed = next.trim();
-    if (!trimmed) {
-      fetchSeq++;
-      results = [];
-      searching = false;
-      searchError = null;
+    if (trimmed === query.trim()) {
+      query = next;
       return;
     }
+    // Invalidate the old selection immediately, before the debounce ends.
+    clearSearchState();
+    query = next;
+    if (!trimmed) return;
     searching = true;
     debounceTimer = setTimeout(() => {
       debounceTimer = null;
       void runLiveSearch(trimmed);
     }, 180);
+  }
+
+  function searchAll(q: string) {
+    const page = preview;
+    preview = undefined;
+    onClose();
+    onSearchAll(q, page);
   }
 
   const circleSet = $derived(
@@ -381,6 +374,10 @@
   });
 
   function executeEntry(entry: PaletteEntry) {
+    if (entry.kind === 'search-all') {
+      searchAll(entry.query);
+      return;
+    }
     onClose();
     if (entry.kind === 'document') {
       onOpenDocument(entry.document.id, entry.hit);
@@ -388,8 +385,6 @@
       entry.run();
     } else if (entry.kind === 'search-email') {
       onSearchEmail(entry.query);
-    } else {
-      onSearchAll(entry.query);
     }
   }
 
@@ -420,9 +415,7 @@
       if (target) {
         executeEntry(target);
       } else if (query.trim()) {
-        const q = query.trim();
-        onClose();
-        onSearchAll(q);
+        searchAll(query.trim());
       }
     }
   }

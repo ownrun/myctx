@@ -8,12 +8,14 @@
     "build": "vite build",
     "check": "tsc --noEmit --runExternalCode && svelte-check --tsconfig ./tsconfig.json",
     "test": "node --test \"src/**/*.test.ts\"",
-    "preview": "vite preview"
+    "preview": "vite preview",
+    "test:browser": "node --test tests/search.browser.mjs"
   },
   "devDependencies": {
     "@sveltejs/ts-content-mapper": "^0.2.1",
     "@sveltejs/vite-plugin-svelte": "^7.3.3",
     "@types/node": "^26.6.12",
+    "playwright-core": "^1.66.1",
     "svelte": "^5.61.1",
     "svelte-check": "^4.8.1",
     "typescript": "^7.1.2",

@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { tick } from 'svelte';
+  import { onDestroy, tick } from 'svelte';
   import Icon from '../Icon.svelte';
   import FolderMascot from './FolderMascot.svelte';
   import DropdownMenu, { type DropdownOption } from './DropdownMenu.svelte';
@@ -526,6 +526,10 @@
     if (daysLeft <= 365) return { label: `${daysLeft}d`, tone: 'muted' };
     return null;
   }
+
+  onDestroy(() => {
+    if (debounceTimer !== null) clearTimeout(debounceTimer);
+  });
 
   function handleSearchInput(event: Event) {
     const next = (event.currentTarget as HTMLInputElement).value;

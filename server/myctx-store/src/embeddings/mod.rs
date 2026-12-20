@@ -37,6 +37,28 @@ pub(crate) async fn search(
     try_search(cfg, pools, ctx, q).await.unwrap_or_default()
 }
 
+async fn set_search_scope(
+    conn: &mut sqlx::PgConnection,
+    model: &str,
+    space: Option<&str>,
+    tags: Option<&[String]>,
+    archived: bool,
+    protected: bool,
+) -> Result<(), AppError> {
+    sqlx::query(include_str!("scope.sql"))
+        .bind(model)
+        .bind(space)
+        .bind(tags)
+        .bind(crate::FILE_EXTRACTOR_VERSION)
+        .bind(myctx_core::types::IMPORTED_OCR_VERSION)
+        .bind(archived)
+        .bind(protected)
+        .execute(conn)
+        .await
+        .map_err(AppError::from_sqlx)?;
+    Ok(())
+}
+
 async fn try_search(
     cfg: &Config,
     pools: &DbPools,
@@ -54,31 +76,22 @@ async fn try_search(
     let ready = pools
         .with_user_tx(ctx, move |tx| {
             Box::pin(async move {
-                sqlx::query_scalar::<_, bool>(
-                    "WITH eligible AS MATERIALIZED (
-                        SELECT i.id FROM context.documents i
-                        WHERE ($2::text IS NULL OR i.space=$2 OR EXISTS (
-                            SELECT FROM context.document_circles c WHERE c.document_id=i.id AND c.circle=$2))
-                          AND ($3::text[] IS NULL OR i.tags @> $3)
-                          AND ($4 OR i.archived_at IS NULL)
-                     )
-                     SELECT to_regtype('public.vector') IS NOT NULL
-                      AND EXISTS (SELECT FROM eligible i WHERE
-                          EXISTS (SELECT FROM context.document_embeddings e WHERE e.document_id=i.id AND e.model=$1)
-                          OR EXISTS (SELECT FROM context.target_embeddings t
-                              WHERE t.document_id=i.id AND t.model=$1 AND t.extractor IN (0,$5,$6)
-                              AND ($7 OR context.search_target_kind(t.document_id,t.file_id,t.label,t.page_no)='file')))",
+                set_search_scope(
+                    tx,
+                    &search_key,
+                    space.as_deref(),
+                    tags.as_deref(),
+                    include_archived,
+                    protected,
                 )
-                .bind(search_key)
-                .bind(space)
-                .bind(tags)
-                .bind(include_archived)
-                .bind(crate::FILE_EXTRACTOR_VERSION)
-                .bind(myctx_core::types::IMPORTED_OCR_VERSION)
-                .bind(protected)
-                .fetch_one(&mut **tx)
-                .await
-                .map_err(AppError::from_sqlx)
+                .await?;
+                sqlx::query_scalar::<_, bool>(include_str!("ready.sql"))
+                    .bind(search_key)
+                    .bind(crate::FILE_EXTRACTOR_VERSION)
+                    .bind(myctx_core::types::IMPORTED_OCR_VERSION)
+                    .fetch_one(&mut **tx)
+                    .await
+                    .map_err(AppError::from_sqlx)
             })
         })
         .await
@@ -103,14 +116,19 @@ async fn try_search(
     let rows = pools
         .with_user_tx(ctx, move |tx| {
             Box::pin(async move {
+                set_search_scope(
+                    tx,
+                    &model_key,
+                    q.space.as_deref(),
+                    q.tags.as_deref(),
+                    include_archived,
+                    protected,
+                )
+                .await?;
                 sqlx::query(include_str!("rank.sql"))
                     .bind(vector.as_slice())
                     .bind(model_key)
-                    .bind(q.space)
-                    .bind(q.tags)
                     .bind(q.sql_limit)
-                    .bind(q.include_archived)
-                    .bind(protected)
                     .bind(crate::FILE_EXTRACTOR_VERSION)
                     .bind(myctx_core::types::IMPORTED_OCR_VERSION)
                     .fetch_all(&mut **tx)

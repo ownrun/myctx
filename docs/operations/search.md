@@ -81,10 +81,13 @@ After [configuring the overlay and provider](../setup.md#compose-with-semantic-s
 docker compose stop myctx
 docker compose up -d --wait postgres
 docker compose exec -T postgres psql -U postgres -d context -v ON_ERROR_STOP=1 < enable-vector.sql
+docker compose run --rm admin migrate
 docker compose up -d --wait --force-recreate myctx
 ```
 
-For an existing systemd installation, [enable pgvector and configure the service](../setup.md#systemd-embeddings), then run `sudo systemctl daemon-reload` and `sudo systemctl restart myctx`.
+For an existing systemd installation, stop myctx, [enable pgvector and configure the service](../setup.md#systemd-embeddings), then [run the owner migration and check](../setup.md#prepare-postgresql). Run `sudo systemctl daemon-reload` and `sudo systemctl restart myctx`.
+
+Run the migration even if the schema was already current when you enabled pgvector. It converts any existing embedding arrays to native vectors without contacting the encoder. Allow time and disk space for both table rewrites. Keep pgvector installed while the database contains native vectors, including when semantic search is disabled.
 
 <a name="manage-enrollment"></a>
 

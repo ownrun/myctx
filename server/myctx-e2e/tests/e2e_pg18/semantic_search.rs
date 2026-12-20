@@ -232,9 +232,9 @@ pub async fn run(hybrid: bool) -> Result<()> {
     }
 }
 
-async fn enroll(env: &E2eEnv) -> Result<()> {
+pub(super) async fn enroll(env: &E2eEnv) -> Result<()> {
     env.ephemeral_admin_pool
-        .execute("CREATE EXTENSION vector")
+        .execute("CREATE EXTENSION vector; SET LOCAL ROLE context; SELECT context.enable_native_embeddings()")
         .await?;
     sqlx::query("INSERT INTO context.embedding_users(user_id,include_files) VALUES ($1,true)")
         .bind(env.alice_id.as_uuid())
