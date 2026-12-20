@@ -224,6 +224,45 @@ impl FileTransfers {
             .await
     }
 
+    /// A lost init response leaves the holder with only their original link.
+    /// Recover the open session by digest, then repeat normal session authorization.
+    pub(crate) async fn resume_link_init(
+        &self,
+        token: &str,
+        declaration: [u8; 32],
+    ) -> Result<MultipartInitResponse, AppError> {
+        let row: Option<(Uuid, Option<Vec<u8>>, i32)> = sqlx::query_as(
+            "SELECT id,declaration_digest,chunks_per_part FROM mcp.blob_uploads
+           WHERE capability_token_hash=$1 AND status<>'aborted'
+             ORDER BY created_at DESC LIMIT 1",
+        )
+        .bind(hash_capability_token(token).as_slice())
+        .fetch_optional(self.pools.main_pool())
+        .await?;
+        let (id, digest, chunks) =
+            row.ok_or_else(|| AppError::NotFound("Upload link is invalid or expired.".into()))?;
+        let caller = self.authenticate_capability_session(token, id).await?;
+        let status = self.get_status(&caller, id).await?;
+        if digest.as_deref() != Some(declaration.as_slice()) || status.status != "open" {
+            return Err(AppError::Conflict(
+                "The link already opened a different upload.".into(),
+            ));
+        }
+        Ok(MultipartInitResponse {
+            upload_id: id,
+            file_id: status.file_id,
+            document_id: status.document_id,
+            store_name: status.store_name,
+            filename: status.filename,
+            total_size_bytes: status.total_size_bytes,
+            part_size_bytes: status.part_size_bytes,
+            total_parts: status.total_parts,
+            chunks_per_part: chunks as u32,
+            next_part_number: status.next_part_number,
+            expires_at: status.expires_at,
+        })
+    }
+
     /// 1. `POST .../multipart/init`: validate framing, preflight RLS, enforce open-upload quota,
     ///    persist `initializing` row with 72B wrapped DEK, initiate S3 MPU, and open the session.
     pub async fn init_upload(
@@ -231,6 +270,20 @@ impl FileTransfers {
         caller: &MultipartCaller,
         input: MultipartInitInput,
     ) -> Result<MultipartInitResponse, AppError> {
+        self.init_claimed_upload(caller, input, None).await
+    }
+
+    pub(crate) async fn init_claimed_upload(
+        &self,
+        caller: &MultipartCaller,
+        input: MultipartInitInput,
+        claim: Option<(Uuid, [u8; 32])>,
+    ) -> Result<MultipartInitResponse, AppError> {
+        if caller.is_capability_link() != claim.is_some() {
+            return Err(AppError::Conflict(
+                "Multipart link requires a current claim.".into(),
+            ));
+        }
         let Some(s3_store) = self.default_s3_store() else {
             return Err(AppError::upload(
                 UploadErrorCode::MultipartUnsupportedStore,
@@ -471,56 +524,66 @@ impl FileTransfers {
             }
         };
 
-        let opened: Option<Uuid> = match sqlx::query_scalar(
-            "UPDATE mcp.blob_uploads
-             SET s3_upload_id = $2,
-                 status = 'open',
-                 updated_at = now()
-             WHERE id = $1 AND status = 'initializing'
-             RETURNING id",
-        )
-        .bind(upload_id)
-        .bind(&s3_upload_id)
-        .fetch_optional(self.pools.main_pool())
-        .await
-        {
-            Ok(v) => v,
-            Err(db_err) => {
-                let _ = s3_store
+        // Stage outside SQL, then spend the claim and open the session atomically.
+        // A lost COMMIT response must not abort an upload that actually opened.
+        let opening = async {
+            let mut tx = self.pools.main_pool().begin().await?;
+            let owned = if let Some((ticket, _)) = claim {
+                sqlx::query_scalar::<_, Option<bool>>("SELECT mcp.spend_multipart_link($1,$2,$3)")
+                    .bind(cap_hash_slice)
+                    .bind(ticket)
+                    .bind(upload_id)
+                    .fetch_one(&mut *tx)
+                    .await?
+                    == Some(true)
+            } else {
+                true
+            };
+            let opened = owned
+                && sqlx::query(
+                    "UPDATE mcp.blob_uploads SET s3_upload_id=$2, status='open',
+                declaration_digest=$3,updated_at=now() WHERE id=$1 AND status='initializing'",
+                )
+                .bind(upload_id)
+                .bind(&s3_upload_id)
+                .bind(claim.as_ref().map(|(_, digest)| digest.as_slice()))
+                .execute(&mut *tx)
+                .await?
+                .rows_affected()
+                    == 1;
+            if !opened {
+                return Err(AppError::upload(
+                    UploadErrorCode::UploadAborted,
+                    "Upload session was aborted during initialization.",
+                ));
+            }
+            Ok(tx)
+        }
+        .await;
+        let tx = match opening {
+            Ok(tx) => tx,
+            Err(err) => {
+                if let Err(abort_err) = s3_store
                     .s3_client()
                     .abort_multipart_upload(&s3_key, &s3_upload_id)
-                    .await;
+                    .await
+                {
+                    tracing::warn!(%upload_id,error=%abort_err,"failed aborting unopened multipart upload");
+                }
                 if let Err(db_err) = sqlx::query(
-                    "UPDATE mcp.blob_uploads
-                     SET status = 'aborted',
-                         encrypted_dek = NULL,
-                         updated_at = now()
-                     WHERE id = $1 AND status = 'initializing'",
+                    "UPDATE mcp.blob_uploads SET status='aborted', encrypted_dek=NULL, updated_at=now()
+                     WHERE id=$1 AND status='initializing'",
                 )
                 .bind(upload_id)
                 .execute(self.pools.main_pool())
                 .await
                 {
-                    tracing::warn!(
-                        upload_id = %upload_id,
-                        error = %db_err,
-                        "failed marking initializing upload aborted after S3 CreateMultipartUpload failure"
-                    );
+                    tracing::warn!(%upload_id,error=%db_err,"failed closing unfinished multipart initialization");
                 }
-                return Err(AppError::from_sqlx(db_err));
+                return Err(err);
             }
         };
-
-        if opened.is_none() {
-            let _ = s3_store
-                .s3_client()
-                .abort_multipart_upload(&s3_key, &s3_upload_id)
-                .await;
-            return Err(AppError::upload(
-                UploadErrorCode::UploadAborted,
-                "Upload session was aborted during initialization.",
-            ));
-        }
+        tx.commit().await?;
 
         tracing::info!(
             upload_id = %upload_id,

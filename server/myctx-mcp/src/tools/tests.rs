@@ -5,7 +5,7 @@ use myctx_blobs::BlobStore;
 use myctx_core::config::{Config, DbRole, RuntimeSecrets};
 use myctx_core::db::DbPools;
 use myctx_core::error::{AppError, McpErrorCode};
-use myctx_core::types::{AuthUser, CapabilityStore};
+use myctx_core::types::AuthUser;
 use myctx_core::validated::{AuthScope, EffectiveScopes, UserId};
 use sqlx::postgres::PgPoolOptions;
 use uuid::Uuid;
@@ -60,14 +60,10 @@ blob_dir = "{}"
     let blobs: Arc<dyn BlobStore> = Arc::new(myctx_blobs::LocalFsBlobStore::open(
         blob_dir.path().to_path_buf(),
     )?);
-    let caps: Arc<dyn CapabilityStore> = Arc::new(
-        myctx_files::InMemoryCapabilityStore::from_config(&config.files),
-    );
     Ok((
         ToolDeps {
             config,
             pools,
-            caps,
             blobs,
             registry: None,
             sources: None,

@@ -339,8 +339,25 @@ pub async fn commit_staged_upload_with_file_id(
     staged: StagedUpload,
     preallocated_file_id: Option<Uuid>,
 ) -> Result<UploadedFileResult, AppError> {
+    let origin = preallocated_file_id.map_or(UploadOrigin::Direct, UploadOrigin::Multipart);
+    commit_upload(pools, write_ctx, params, staged, origin).await
+}
+
+pub(crate) enum UploadOrigin {
+    Direct,
+    Multipart(Uuid),
+    Link(Uuid),
+}
+
+pub(crate) async fn commit_upload(
+    pools: &DbPools,
+    write_ctx: &TxContext,
+    params: CommitUploadParams,
+    staged: StagedUpload,
+    origin: UploadOrigin,
+) -> Result<UploadedFileResult, AppError> {
     if matches!(params.destination, UploadDestination::NewPrivate)
-        && (params.replace_file_id.is_some() || preallocated_file_id.is_some())
+        && (params.replace_file_id.is_some() || !matches!(origin, UploadOrigin::Direct))
     {
         return Err(AppError::Conflict(
             "New documents cannot replace a file or resume an upload.".into(),
@@ -353,14 +370,14 @@ pub async fn commit_staged_upload_with_file_id(
         StagedUpload::Inline { .. } => {
             pools
                 .with_file_user_tx(write_ctx, move |tx| {
-                    Box::pin(publish_upload(tx, params, staged, preallocated_file_id))
+                    Box::pin(publish_upload(tx, params, staged, origin))
                 })
                 .await
         }
         StagedUpload::Blob { .. } => {
             pools
                 .with_user_tx(write_ctx, move |tx| {
-                    Box::pin(publish_upload(tx, params, staged, preallocated_file_id))
+                    Box::pin(publish_upload(tx, params, staged, origin))
                 })
                 .await
         }
@@ -373,8 +390,21 @@ async fn publish_upload(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     params: CommitUploadParams,
     staged: StagedUpload,
-    preallocated_file_id: Option<Uuid>,
+    origin: UploadOrigin,
 ) -> Result<UploadedFileResult, AppError> {
+    let preallocated_file_id = match origin {
+        UploadOrigin::Direct => None,
+        UploadOrigin::Multipart(id) => Some(id),
+        UploadOrigin::Link(attempt) => {
+            let UploadDestination::Existing(doc) = &params.destination else {
+                return Err(AppError::Conflict(
+                    "Upload links require an existing document.".into(),
+                ));
+            };
+            crate::capability::spend(tx, *doc, Some(attempt), None).await?;
+            None
+        }
+    };
     let CommitUploadParams {
         destination,
         filename,

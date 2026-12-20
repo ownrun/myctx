@@ -180,6 +180,14 @@ async fn queue_work(env: &E2eEnv) -> Result<()> {
         .fetch_one(&mut *tx)
         .await?;
     assert_eq!(active, Some(doc));
+    for (ticket, expected) in [(first, false), (second, true)] {
+        let can_publish: bool = sqlx::query_scalar("SELECT context.lock_embedding_claim($1,$2)")
+            .bind(ticket)
+            .bind(doc)
+            .fetch_one(&mut *tx)
+            .await?;
+        assert_eq!(can_publish, expected);
+    }
     check_target_lookup(&mut tx, second).await?;
     sqlx::query("UPDATE vault.files SET filename='changed.txt' WHERE document_id=$1")
         .bind(doc)

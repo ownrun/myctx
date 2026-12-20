@@ -10,11 +10,10 @@ use http::{StatusCode, header};
 use jsonwebtoken::jwk::{Jwk, JwkSet, PublicKeyUse};
 use jsonwebtoken::{Algorithm, EncodingKey, Header, encode};
 use myctx::config::{Config, RuntimeSecrets};
-use myctx::files::{FilesState, InMemoryCapabilityStore, run_gc_blobs};
+use myctx::files::{FilesState, run_gc_blobs};
 use myctx::oauth::{OAuthState, encode_identity_id, hash_token};
 use myctx::revoke_user_sessions;
 use myctx::server::{ServerComponents, build_app};
-use myctx::types::CapabilityStore;
 use myctx::validated::UserId;
 use myctx_blobs::{BlobStore, LocalFsBlobStore};
 use reqwest::Client;
@@ -313,12 +312,9 @@ blob_dir = "{blob_dir}"
 
         let oauth = Arc::new(OAuthState::new(config.clone(), env.pools.clone())?);
         let blobs: Arc<dyn BlobStore> = Arc::new(LocalFsBlobStore::open(env.blob_dir.clone())?);
-        let caps: Arc<dyn CapabilityStore> =
-            Arc::new(InMemoryCapabilityStore::from_config(&config.files));
         let files = Arc::new(FilesState::new(
             config.clone(),
             env.pools.clone(),
-            caps.clone(),
             blobs.clone(),
         ));
         let app = build_app(ServerComponents {
@@ -326,7 +322,6 @@ blob_dir = "{blob_dir}"
             pools: env.pools.clone(),
             oauth: oauth.clone(),
             files,
-            caps,
             blobs,
             sources: None,
         })?;

@@ -56,17 +56,19 @@ pub async fn get_secret(
                 json!({"status":"approved","key":key,"value":value})
             }
             (SecretTarget::File(file_id), ApprovedSecret::File { grant_id }) => {
-                let (token, expires) = deps.caps.mint_download(
-                    file_id,
-                    auth.user_id,
-                    auth.db_role.clone(),
-                    auth.actor.clone(),
-                    auth.scopes.clone(),
-                    Some(ApprovedDownload {
-                        grant: grant_id,
-                        client,
-                    }),
-                )?;
+                let (token, expires) = myctx_files::FileLinks::new(&deps.pools, &deps.config.files)
+                    .mint_download(
+                        file_id,
+                        auth.user_id,
+                        auth.db_role.clone(),
+                        auth.actor.clone(),
+                        auth.scopes.clone(),
+                        Some(ApprovedDownload {
+                            grant: grant_id,
+                            client,
+                        }),
+                    )
+                    .await?;
                 json!({
                     "status":"approved", "file_id":file_id, "method":"POST",
                     "download_url":format!("{base}/f/{token}/secret"), "download_expires_at":expires

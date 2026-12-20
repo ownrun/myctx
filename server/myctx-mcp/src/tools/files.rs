@@ -118,14 +118,16 @@ pub async fn get_file(
 
     let (download_url, download_expires_at) = match storage {
         FileStorageKind::Blob | FileStorageKind::Inline => {
-            let (tok, exp) = deps.caps.mint_download(
-                file_id,
-                auth.user_id,
-                auth.db_role.clone(),
-                auth.actor.clone(),
-                download_cap_scopes(auth),
-                None,
-            )?;
+            let (tok, exp) = myctx_files::FileLinks::new(&deps.pools, &deps.config.files)
+                .mint_download(
+                    file_id,
+                    auth.user_id,
+                    auth.db_role.clone(),
+                    auth.actor.clone(),
+                    download_cap_scopes(auth),
+                    None,
+                )
+                .await?;
             let url = format!("{}/f/{tok}", deps.config.server.public_base_url_trimmed());
             (Some(url), Some(exp))
         }
@@ -391,25 +393,27 @@ pub async fn create_upload_link(
         })
         .await?;
 
-    let (token, expires_at) = deps.caps.mint_upload(MintUploadRequest {
-        document_id,
-        document_title: document_title.clone().unwrap_or_default(),
-        space: space.clone(),
-        user_id: auth.user_id,
-        db_role: auth.db_role.clone(),
-        actor: auth.actor.clone(),
-        scopes: upload_cap_scopes(auth),
-        description,
-        target: match replace_file_id {
-            Some(file_id) => UploadTarget::ReplaceExisting { file_id },
-            None => UploadTarget::AttachNew,
-        },
-        reason: if reason.is_empty() {
-            "mobile file upload".to_string()
-        } else {
-            reason
-        },
-    })?;
+    let (token, expires_at) = myctx_files::FileLinks::new(&deps.pools, &deps.config.files)
+        .mint_upload(MintUploadRequest {
+            document_id,
+            document_title: document_title.clone().unwrap_or_default(),
+            space: space.clone(),
+            user_id: auth.user_id,
+            db_role: auth.db_role.clone(),
+            actor: auth.actor.clone(),
+            scopes: upload_cap_scopes(auth),
+            description,
+            target: match replace_file_id {
+                Some(file_id) => UploadTarget::ReplaceExisting { file_id },
+                None => UploadTarget::AttachNew,
+            },
+            reason: if reason.is_empty() {
+                "mobile file upload".to_string()
+            } else {
+                reason
+            },
+        })
+        .await?;
 
     let output = CreateUploadLinkOutput {
         upload_url: format!("{}/u/{token}", deps.config.server.public_base_url_trimmed()),

@@ -312,13 +312,13 @@ async fn get_api_draft(
     Path(tok): Path<String>,
     Session(session): Session,
 ) -> ApiResult {
-    let drafts = state
+    state
         .sources
         .as_ref()
-        .map(|s| &s.drafts)
         .ok_or_else(sources_disabled_response)?;
-
-    match drafts.consume(session.user_id, &tok) {
+    match myctx_sources::SourceDraft::consume(state.pools.main_pool(), session.user_id, &tok)
+        .await?
+    {
         Some(draft) => Ok(api_json(
             StatusCode::OK,
             &DraftEnvelope {

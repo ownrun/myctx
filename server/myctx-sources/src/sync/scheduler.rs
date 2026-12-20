@@ -18,9 +18,9 @@ use super::locks::{InFlightGuard, PgAdvisoryLockGuard};
 use super::types::{SyncAuditContext, SyncOutcome};
 use crate::email::{PreparedEmailDocument, parse_rfc5322, prepare_email_document};
 use crate::store::{
-    SourceAuditAction, SourceAuditActor, SourceConfig, SourceRecord, get_enabled_source_for_sync,
-    get_imap_cursor, list_all_enabled_sources, list_due_sources, record_sync_error,
-    record_sync_success, upsert_imap_cursor,
+    ImapCursor, SourceAuditAction, SourceAuditActor, SourceConfig, SourceRecord,
+    advance_imap_cursor, get_enabled_source_for_sync, get_imap_cursor, list_all_enabled_sources,
+    list_due_sources, record_sync_error, record_sync_success,
 };
 
 /// Explicit least-privilege scopes used by background auto-sync (`email-sync`):
@@ -143,14 +143,15 @@ impl SourceSyncEngine {
                             "scheduled email source sync timed out"
                         );
                         // The dropped future never reached its own error arm.
-                        let _ = record_sync_error(
+                        if let Err(error) = record_sync_error(
                             self.pools.main_pool(),
-                            source.id,
-                            source.config.poll_interval_secs(),
-                            source.consecutive_errors,
+                            &source,
                             "sync exceeded the per-source deadline",
                         )
-                        .await;
+                        .await
+                        {
+                            tracing::warn!(%error, "could not record sync timeout");
+                        }
                         None
                     }
                 }
@@ -259,14 +260,16 @@ impl SourceSyncEngine {
 
         let out = match res {
             Ok((outcome, completed)) => {
-                if completed {
-                    let _ = record_sync_success(
+                if completed
+                    && let Err(err) = record_sync_success(
                         self.pools.main_pool(),
-                        source.id,
+                        source,
                         outcome.imported_documents,
-                        source.config.poll_interval_secs(),
                     )
-                    .await;
+                    .await
+                {
+                    pg_lock.release().await;
+                    return Err(err.into());
                 }
                 self.record_audit(
                     source.owner_user_id,
@@ -287,16 +290,17 @@ impl SourceSyncEngine {
                 self.invalidate_feed_cache(source.owner_user_id);
                 Ok(outcome)
             }
+            // Another sync advanced the mailbox. Do not overwrite its status.
+            Err(err) if matches!(err.downcast_ref::<AppError>(), Some(AppError::Conflict(_))) => {
+                Err(err)
+            }
             Err(err) => {
                 let full_err = format!("{err:#}");
-                let _ = record_sync_error(
-                    self.pools.main_pool(),
-                    source.id,
-                    source.config.poll_interval_secs(),
-                    source.consecutive_errors,
-                    &full_err,
-                )
-                .await;
+                if let Err(error) =
+                    record_sync_error(self.pools.main_pool(), source, &full_err).await
+                {
+                    tracing::warn!(%error, "could not record sync failure");
+                }
                 let bounded_err: String = full_err.chars().take(200).collect();
                 self.record_audit(
                     source.owner_user_id,
@@ -365,7 +369,7 @@ impl SourceSyncEngine {
                 break;
             }
 
-            let cursor = get_imap_cursor(self.pools.main_pool(), source.id, folder)
+            let mut cursor = get_imap_cursor(self.pools.main_pool(), source.id, folder)
                 .await
                 .map_err(|e| anyhow!("failed reading cursor for folder {folder:?}: {e}"))?;
 
@@ -425,7 +429,13 @@ impl SourceSyncEngine {
                         parsed,
                     )? {
                         let upsert = self
-                            .upsert_email_document(source, owner_username, folder, prepared)
+                            .upsert_email_document(
+                                source,
+                                owner_username,
+                                folder,
+                                cursor.as_ref(),
+                                prepared,
+                            )
                             .await
                             .with_context(|| {
                                 format!(
@@ -454,15 +464,18 @@ impl SourceSyncEngine {
                 }
 
                 last_committed_uid = last_committed_uid.max(msg.uid);
-                upsert_imap_cursor(
-                    self.pools.main_pool(),
-                    source.id,
-                    folder,
-                    fetched.uidvalidity,
-                    last_committed_uid,
-                )
-                .await
-                .map_err(|e| anyhow!("failed updating IMAP cursor: {e}"))?;
+                cursor = Some(
+                    advance_imap_cursor(
+                        self.pools.main_pool(),
+                        source,
+                        folder,
+                        cursor.as_ref(),
+                        fetched.uidvalidity,
+                        last_committed_uid,
+                    )
+                    .await
+                    .context("failed updating IMAP cursor")?,
+                );
             }
 
             if interrupted {
@@ -473,15 +486,16 @@ impl SourceSyncEngine {
                 .as_ref()
                 .is_none_or(|c| c.uidvalidity != fetched.uidvalidity);
             if fetched.highest_seen_uid > last_committed_uid || validity_changed {
-                upsert_imap_cursor(
+                advance_imap_cursor(
                     self.pools.main_pool(),
-                    source.id,
+                    source,
                     folder,
+                    cursor.as_ref(),
                     fetched.uidvalidity,
                     fetched.highest_seen_uid.max(last_committed_uid),
                 )
                 .await
-                .map_err(|e| anyhow!("failed updating IMAP cursor: {e}"))?;
+                .context("failed updating IMAP cursor")?;
             }
         }
 
@@ -513,6 +527,7 @@ impl SourceSyncEngine {
         source: &SourceRecord,
         owner_username: &str,
         folder: &str,
+        cursor: Option<&ImapCursor>,
         mut document: PreparedEmailDocument,
     ) -> Result<UpsertEmailResult> {
         let target_space = owner_username.to_string();
@@ -595,6 +610,10 @@ impl SourceSyncEngine {
             attachments: staged,
         };
 
+        let source_id = source.id;
+        let revision = source.updated_at;
+        let folder = folder.to_owned();
+        let previous = cursor.map(|c| (i64::from(c.uidvalidity), i64::from(c.last_uid)));
         let outcome = self
             .run_write_tx(
                 source.owner_user_id,
@@ -603,10 +622,26 @@ impl SourceSyncEngine {
                 None,
                 reason,
                 has_inline_bytea,
-                move |tx| Box::pin(insert_email_and_attachments_in_tx(tx, payload)),
+                move |tx| {
+                    Box::pin(async move {
+                        let current: bool =
+                            sqlx::query_scalar("SELECT context.lock_sync_source($1,$2,$3,$4,$5)")
+                                .bind(source_id)
+                                .bind(revision)
+                                .bind(folder)
+                                .bind(previous.map(|p| p.0))
+                                .bind(previous.map(|p| p.1))
+                                .fetch_one(&mut **tx)
+                                .await?;
+                        if !current {
+                            return Err(AppError::Conflict("Mailbox changed during sync.".into()));
+                        }
+                        insert_email_and_attachments_in_tx(tx, payload).await
+                    })
+                },
             )
             .await
-            .map_err(|e| anyhow!("database atomic email upsert failed: {e}"))?;
+            .context("database atomic email upsert failed")?;
         drop(write_lock);
 
         if outcome.inserted {

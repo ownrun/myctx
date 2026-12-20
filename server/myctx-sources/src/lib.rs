@@ -10,7 +10,7 @@ pub use crypto::{
     CredentialKeyVersion, EncryptedCredentials, EndpointBinding, ImapCredentials,
     PaperlessCredentials, PaperlessEndpointBinding, SourceCipher,
 };
-pub use draft::{SourceDraft, SourceDraftStore};
+pub use draft::SourceDraft;
 pub use email::{
     AttachmentSelection, EmailAttachment, EmailAttachmentMeta, EmailHeaderPreview,
     MAX_ATTACHMENTS_PER_THREAD, ParseEmailWithSelectionError, PreparedEmailThreadDocument,

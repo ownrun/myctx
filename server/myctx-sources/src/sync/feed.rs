@@ -88,8 +88,11 @@ impl FeedFilterParams {
         owner_user_id: UserId,
         source_id: Option<Uuid>,
         kind: Option<SourceKind>,
+        sources: &[SourceRecord],
     ) -> FeedCacheKey {
+        let revisions = sources.iter().map(|src| (src.id, src.updated_at)).collect();
         FeedCacheKey {
+            revisions,
             owner_user_id,
             source_id,
             kind,
@@ -206,10 +209,7 @@ impl SourceSyncEngine {
         self.fetch_email_feed(auth, req).await
     }
 
-    #[allow(clippy::too_many_arguments)]
     fn build_grouped_imap_hits(
-        &self,
-        owner_user_id: UserId,
         source_id: Uuid,
         source_name: &str,
         folder: String,
@@ -217,8 +217,6 @@ impl SourceSyncEngine {
         messages: Vec<ImapSearchHit>,
         query_opt: Option<&str>,
         has_search_filter: bool,
-        allow_context_read: bool,
-        allow_context_write: bool,
     ) -> Vec<RawFeedHit> {
         let fetched_members: Vec<RawImapMember> = messages
             .into_iter()
@@ -237,39 +235,10 @@ impl SourceSyncEngine {
             })
             .collect();
 
-        let members_for_threading = if has_search_filter {
-            let cached_siblings = if allow_context_read {
-                let mut cache = self.feed_cache.lock().unwrap_or_else(|e| e.into_inner());
-                cache.get_source_context(
-                    owner_user_id,
-                    source_id,
-                    &folder,
-                    uidvalidity,
-                    Instant::now(),
-                )
-            } else {
-                None
-            };
-            merge_matched_and_context_members(fetched_members, cached_siblings)
-        } else {
-            if allow_context_write {
-                let mut cache = self.feed_cache.lock().unwrap_or_else(|e| e.into_inner());
-                cache.insert_source_context(
-                    owner_user_id,
-                    source_id,
-                    &folder,
-                    uidvalidity,
-                    fetched_members.clone(),
-                    Instant::now(),
-                );
-            }
-            fetched_members
-        };
-
         group_source_imap_members(
             source_id,
             source_name,
-            members_for_threading,
+            fetched_members,
             query_opt,
             has_search_filter,
         )
@@ -294,7 +263,7 @@ impl SourceSyncEngine {
             FeedSourceSelection::Sources(sources) => sources,
         };
 
-        let cache_key = filters.cache_key(auth.user_id, req.source_id, req.kind);
+        let cache_key = filters.cache_key(auth.user_id, req.source_id, req.kind, &selected_sources);
         let cached_payload = if !filters.refresh {
             let mut cache = self.feed_cache.lock().unwrap_or_else(|e| e.into_inner());
             cache.get(&cache_key, Instant::now())
@@ -533,8 +502,7 @@ impl SourceSyncEngine {
                 let source_has_more = raw.total_matches > raw.messages.len();
                 let has_search_filter =
                     filters.query.is_some() || filters.from.is_some() || filters.subject.is_some();
-                let grouped_hits = self.build_grouped_imap_hits(
-                    auth.user_id,
+                let grouped_hits = Self::build_grouped_imap_hits(
                     src.id,
                     &src.name,
                     raw.folder.clone(),
@@ -542,8 +510,6 @@ impl SourceSyncEngine {
                     raw.messages,
                     filters.query.as_deref(),
                     has_search_filter,
-                    !filters.refresh,
-                    !filters.unseen_only && filters.since.is_none() && filters.before.is_none(),
                 );
                 let hit_count = grouped_hits.len();
                 (
@@ -727,8 +693,7 @@ impl SourceSyncEngine {
                 .as_deref()
                 .is_some_and(|s| !s.trim().is_empty());
 
-        let grouped_hits = self.build_grouped_imap_hits(
-            auth.user_id,
+        let grouped_hits = Self::build_grouped_imap_hits(
             source.id,
             &source.name,
             raw_result.folder.clone(),
@@ -736,10 +701,6 @@ impl SourceSyncEngine {
             raw_result.messages,
             query_opt,
             has_search_filter,
-            true,
-            !effective_req.unseen_only
-                && effective_req.since.is_none()
-                && effective_req.before.is_none(),
         );
 
         let unique_keys = collect_unique_lookup_keys(&grouped_hits);
@@ -957,26 +918,6 @@ fn header_matches_query(hit: &ImapSearchHit, query: &str) -> bool {
     tokens
         .iter()
         .all(|tok| from_l.contains(tok) || to_l.contains(tok) || subj_l.contains(tok))
-}
-
-/// Merge IMAP search-matched members (`matched = true`) with cached recent sibling headers
-/// (`matched = false`) for the same source/folder without duplicating UIDs.
-pub fn merge_matched_and_context_members(
-    matched_members: Vec<RawImapMember>,
-    cached_siblings: Option<Vec<RawImapMember>>,
-) -> Vec<RawImapMember> {
-    let Some(siblings) = cached_siblings else {
-        return matched_members;
-    };
-    let mut seen_uids: HashSet<u32> = matched_members.iter().map(|m| m.hit.uid).collect();
-    let mut combined = matched_members;
-    for mut sib in siblings {
-        if seen_uids.insert(sib.hit.uid) {
-            sib.matched = false;
-            combined.push(sib);
-        }
-    }
-    combined
 }
 
 /// Group IMAP hits for ONE `source_id` using deterministic Union-Find threading:

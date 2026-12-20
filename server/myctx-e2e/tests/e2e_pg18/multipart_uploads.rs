@@ -10,12 +10,12 @@ use myctx::config::{Config, RuntimeSecrets, S3Credentials, StoreSecrets};
 use myctx::db::TxContext;
 use myctx::error::{AppError, UploadErrorCode};
 use myctx::files::{
-    CommitUploadParams, FileTransfers, FilesState, InMemoryCapabilityStore, MultipartCaller,
-    StagedUpload, commit_staged_upload_with_file_id, hash_capability_token,
+    CommitUploadParams, FileTransfers, FilesState, MultipartCaller, StagedUpload,
+    commit_staged_upload_with_file_id, hash_capability_token,
 };
 use myctx::oauth::OAuthState;
 use myctx::server::{ServerComponents, build_app};
-use myctx::types::{BlobRef, CapabilityStore, LCB2_FULL_RECORD_BYTES, lcb2_ciphertext_len};
+use myctx::types::{BlobRef, LCB2_FULL_RECORD_BYTES, lcb2_ciphertext_len};
 use myctx::validated::{EffectiveScopes, StoreName};
 use myctx_blobs::MockS3Server;
 use myctx_blobs::{BlobStore, ParsedIdentities, StoreRegistry};
@@ -178,13 +178,10 @@ recipients = ["{pub1}", "{pub_recovery}"]
     let config = Arc::new(cfg_mut);
 
     let blobs: Arc<dyn BlobStore> = registry.clone();
-    let caps: Arc<dyn CapabilityStore> =
-        Arc::new(InMemoryCapabilityStore::from_config(&config.files));
     let oauth = Arc::new(OAuthState::new(config.clone(), env.pools.clone())?);
     let files = Arc::new(FilesState::with_registry(
         config.clone(),
         env.pools.clone(),
-        caps.clone(),
         registry.clone(),
     ));
     let transfers = files.transfers.clone();
@@ -193,7 +190,6 @@ recipients = ["{pub1}", "{pub_recovery}"]
         pools: env.pools.clone(),
         oauth: oauth.clone(),
         files,
-        caps,
         blobs,
         sources: None,
     })?;
@@ -288,7 +284,7 @@ async fn wait_for_in_flight_part(
 /// 1. Multi-part R2 equal-size uploads (`12 MiB` M=3, `10 MiB` exact M=2, `5 MiB` M=1) via Console & `/u/{tok}`,
 ///    plus `vault.files` metadata, full `GET`, interior `Range 206`, and `verify-blobs`.
 /// 2. Retry-with-mutated-plaintext nonce uniqueness (zero 24B nonce reuse) + malicious S3 splicing detection.
-/// 3. Server crash/restart resume for BOTH Console AND `/u/{tok}` with brand-new empty `InMemoryCapabilityStore`.
+/// 3. Server crash/restart resume for BOTH Console AND `/u/{tok}` with the same database.
 /// 4. Fenced lease & concurrency (`PART_IN_FLIGHT`, `PART_ALREADY_UPLOADED`, `OUT_OF_ORDER_PART`,
 ///    `LEASE_EXPIRED`, and `DELETE` during active part upload clearing lease).
 /// 5. RLS-hidden `mcp.check_file_published` preservation when user is disabled + sweeper-first
@@ -1128,7 +1124,7 @@ recipients = ["{pub1}", "{pub_recovery}"]
         .await?;
     assert_eq!(p1_r_cap.status(), StatusCode::OK);
 
-    // Shut down Server #1 and construct Server #2 (brand-new InMemoryCapabilityStore,
+    // Shut down Server #1 and construct Server #2 (independent pools,
     // StoreRegistry, FileTransfers, and Axum app).
     drop(srv);
     let srv2 = start_s3_server(env, &mock_s3, &server_opts).await?;
@@ -1202,8 +1198,22 @@ recipients = ["{pub1}", "{pub_recovery}"]
         .await?;
     assert_eq!(dl_rc.as_ref(), payload_res_console.as_slice());
 
-    // Resume `/u/{tok}` upload on Server #2 (against brand-new EMPTY InMemoryCapabilityStore!).
+    // Resume `/u/{tok}` upload on Server #2 (using PostgreSQL).
     let cap_url_res2 = format!("{}/u/{cap_tok_res}", srv2.base_url);
+    // A lost init response leaves the browser with the link but no session ID.
+    let retry = |filename: &str| {
+        env.http.post(format!("{cap_url_res2}/multipart/init"))
+        .json(&json!({"filename":filename,"total_size_bytes":payload_res_cap.len(),"mime_type":"application/pdf"})).send()
+    };
+    let recovered: Value = retry("restart-cap-10m.pdf")
+        .await?
+        .error_for_status()?
+        .json()
+        .await?;
+    assert_eq!(recovered["upload_id"], init_r_cap["upload_id"]);
+    assert_eq!(recovered["next_part_number"], 2);
+    assert_eq!(retry("other.pdf").await?.status(), StatusCode::CONFLICT);
+
     let st_r_cap: Value = env
         .http
         .get(format!("{cap_url_res2}/multipart/{up_r_cap}/status"))

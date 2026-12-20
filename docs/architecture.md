@@ -156,6 +156,10 @@ and the [search quality research](research/search-quality.md).
 - **`ingest`**: sources, encrypted connector credentials, feed triage.
 - **Blob stores**: immutable files on local disk (plaintext or [encrypted](operations/storage.md#operate-encrypted-local-blob-stores)) or in [encrypted S3](operations/storage.md#operate-encrypted-s3-blob-stores).
 
+Replicas can handle successive requests without session affinity. They must share configuration, keys, PostgreSQL and blob storage. Use encrypted S3 across hosts. Local stores require the same persistent directory on one host.
+
+PostgreSQL tracks link and draft lifetimes, activation cookies, upload attempts and issuance limits. Only token and cookie digests are stored. Secret downloads spend the link and record the approved read together before streaming. A database outage returns HTTP 503. Retry after recovery.
+
 Uploads publish the blob first and commit the PostgreSQL reference second, so you can [back up PostgreSQL first and blobs second](operations/backup-and-restore.md#back-up-the-instance) without pausing uploads.
 
 <a name="blob-encryption"></a>

@@ -14,3 +14,4 @@ pub mod s3_ops_phase3;
 pub mod search_workload;
 pub mod semantic_search;
 pub mod sources_and_preview;
+pub mod stateless;

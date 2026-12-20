@@ -716,7 +716,7 @@ pub async fn manage_source(
 
 async fn manage_source_setup_link(
     deps: &ToolDeps,
-    enabled: &SourcesHandle,
+    _enabled: &SourcesHandle,
     auth: &AuthUser,
     input: ManageSourceInput,
 ) -> Result<CallToolResult, AppError> {
@@ -857,7 +857,7 @@ async fn manage_source_setup_link(
         ..Default::default()
     };
 
-    let (token, expires_at) = enabled.drafts.mint(auth.user_id, draft);
+    let (token, expires_at) = draft.mint(deps.pools.main_pool(), auth.user_id).await?;
     insert_audit_event(
         deps.pools.main_pool(),
         &AuditEvent {

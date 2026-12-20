@@ -93,11 +93,24 @@ async fn next_document(
         .await
 }
 
+async fn lock_claim(
+    tx: &mut sqlx::PgConnection,
+    ticket: Uuid,
+    document: Uuid,
+) -> Result<bool, AppError> {
+    sqlx::query_scalar("SELECT context.lock_embedding_claim($1,$2)")
+        .bind(ticket)
+        .bind(document)
+        .fetch_one(tx)
+        .await
+        .map_err(AppError::from_sqlx)
+}
+
 async fn publish(
     pools: &DbPools,
     ctx: &TxContext,
-    id: Uuid,
-    version: i32,
+    ticket: Uuid,
+    (id, version): (Uuid, i32),
     parts: Vec<Chunk>,
     vectors: Vec<Embedding>,
     model_key: String,
@@ -117,7 +130,7 @@ async fn publish(
                 .fetch_optional(&mut **tx)
                 .await
                 .map_err(AppError::from_sqlx)?;
-                if current.is_none() {
+                if current.is_none() || !lock_claim(tx, ticket, id).await? {
                     return Ok(());
                 }
                 let indexed = sqlx::query_scalar::<_, bool>(
@@ -185,7 +198,16 @@ async fn index_one(
     let Some(vectors) = encode_parts(worker, pools, &ctx, id, &parts).await? else {
         return Ok(Progress::Deferred);
     };
-    publish(pools, &ctx, id, version, parts, vectors, model_key).await?;
+    publish(
+        pools,
+        &ctx,
+        ticket,
+        (id, version),
+        parts,
+        vectors,
+        model_key,
+    )
+    .await?;
     Ok(Progress::Indexed)
 }
 
@@ -324,13 +346,7 @@ async fn index_target(
                 }
                 // An edit during inference can replace a page with the same
                 // file checksum. Only publish for the still-current lease.
-                if sqlx::query_scalar::<_, Option<Uuid>>(
-                    "SELECT context.embedding_work_document($1)",
-                )
-                .bind(ticket)
-                .fetch_one(&mut **tx)
-                .await
-                .map_err(AppError::from_sqlx)? != Some(doc) {
+                if !lock_claim(tx,ticket,doc).await? {
                     return Ok(());
                 }
                 for (n, (part, vector)) in parts.into_iter().zip(vectors).enumerate() {
