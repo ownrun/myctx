@@ -1,6 +1,4 @@
 use anyhow::{Context, Result, anyhow};
-use axum::http::StatusCode;
-use axum::response::Response;
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use chrono::{DateTime, Duration, Utc};
@@ -17,10 +15,22 @@ use url::Url;
 use uuid::Uuid;
 
 use super::OAuthState;
-use super::handlers::{
-    error_html_response, provider_chooser_html_response, sanitize_web_return_to,
-};
 use super::oidc::{OidcProviderRuntime, discover_oidc_provider};
+
+const MAX_WEB_RETURN_TO_LEN: usize = 1024;
+pub fn sanitize_web_return_to(raw: &str) -> String {
+    let trimmed = raw.trim();
+    if trimmed.is_empty()
+        || trimmed.len() > MAX_WEB_RETURN_TO_LEN
+        || !trimmed.starts_with('/')
+        || trimmed.starts_with("//")
+        || trimmed.starts_with("/\\")
+        || trimmed.chars().any(char::is_control)
+    {
+        return "/".to_string();
+    }
+    trimmed.to_string()
+}
 
 pub const WEB_SESSION_COOKIE_NAME: &str = "lc_session";
 pub const AUTH_TX_COOKIE_NAME: &str = "lc_tx";
@@ -267,7 +277,7 @@ impl OAuthState {
         } else {
             AuthTransactionPurpose::Login
         };
-        begin_oidc_browser_tx(self, &provider, purpose, return_to, None, None, fresh).await
+        begin_oidc_browser_tx(self, provider, purpose, return_to, None, None, fresh).await
     }
 
     /// Start an OIDC PKCE browser login (or fresh re-auth) for a specific `provider_id`.
@@ -285,7 +295,7 @@ impl OAuthState {
         } else {
             AuthTransactionPurpose::Login
         };
-        begin_oidc_browser_tx(self, &provider, purpose, return_to, None, None, fresh).await
+        begin_oidc_browser_tx(self, provider, purpose, return_to, None, None, fresh).await
     }
 
     /// Start an OIDC PKCE identity-linking transaction bound to `user_id`.
@@ -300,7 +310,7 @@ impl OAuthState {
             .ok_or_else(|| anyhow!("unknown OIDC provider: {provider_id}"))?;
         begin_oidc_browser_tx(
             self,
-            &provider,
+            provider,
             AuthTransactionPurpose::Link,
             return_to,
             None,
@@ -308,42 +318,6 @@ impl OAuthState {
             false,
         )
         .await
-    }
-
-    /// Render the self-contained HTML provider-chooser page for `/login` when multiple
-    /// OIDC providers are configured and `?provider=` was omitted.
-    pub fn render_web_provider_chooser_response(&self, return_to: &str, fresh: bool) -> Response {
-        let safe_return = sanitize_web_return_to(return_to);
-        let options: Vec<(String, String)> = self
-            .providers
-            .iter()
-            .map(|p| {
-                let mut ser = url::form_urlencoded::Serializer::new(String::new());
-                ser.append_pair("provider", p.config.id_str());
-                if safe_return != "/" {
-                    ser.append_pair("return_to", &safe_return);
-                }
-                if fresh {
-                    ser.append_pair("fresh", "1");
-                }
-                let href = format!("/login?{}", ser.finish());
-                (p.config.display_name.clone(), href)
-            })
-            .collect();
-        provider_chooser_html_response(
-            "Sign in to myctx",
-            "Choose an identity provider to sign in to the myctx console.",
-            &options,
-        )
-    }
-
-    /// Render an HTTP 400 HTML error page for an unknown `?provider=` query parameter.
-    pub fn render_unknown_provider_response(&self) -> Response {
-        error_html_response(
-            StatusCode::BAD_REQUEST,
-            "Unknown identity provider",
-            "The requested identity provider is not configured on this server.",
-        )
     }
 
     /// Verify an opaque Console BFF session cookie (`lc_ws_...`), enforce idle/absolute expiry,
@@ -400,7 +374,7 @@ impl OAuthState {
         let provider_id = provider.as_ref().map(|p| p.config.id_str().to_string());
 
         // Enforce continuing group eligibility recheck TTL for `registration = "group"` providers.
-        if let Some(ref prov) = provider
+        if let Some(prov) = provider
             && prov.config.registration == ProviderRegistrationMode::Group
         {
             let recheck_secs = self.config.auth.sessions.eligibility_recheck_ttl_secs as i64;
@@ -473,7 +447,7 @@ impl OAuthState {
 
         if let Some(prov) = provider
             && prov.config.rp_initiated_logout
-            && let Ok(doc) = discover_oidc_provider(self, &prov).await
+            && let Ok(doc) = discover_oidc_provider(self, prov).await
             && let Some(ref end_session) = doc.end_session_endpoint
             && let Ok(mut url) = Url::parse(end_session)
         {

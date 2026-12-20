@@ -4,7 +4,7 @@ use std::time::{Duration, Instant};
 
 use anyhow::Context as _;
 use chrono::{DateTime, NaiveDate, Utc};
-use myctx_core::error::AppError;
+use myctx_core::error::{AppError, McpErrorCode};
 use myctx_core::validated::UserId;
 use uuid::Uuid;
 
@@ -589,9 +589,12 @@ fn selective_attachment_indices_filtering_validation_and_backward_compat() -> Re
     assert_eq!(normalize_attachment_indices(&[])?, Vec::<usize>::new());
     assert_eq!(normalize_attachment_indices(&[0; 64])?, vec![0]);
     let Err(over_err) = normalize_attachment_indices(&[0; 65]) else {
-        anyhow::bail!("expected 400 for > 64 attachment_indices");
+        anyhow::bail!("expected invalid input for > 64 attachment_indices");
     };
-    assert_eq!(over_err.status_code().as_u16(), 400);
+    assert_eq!(
+        over_err.mcp_error_payload().error.code,
+        McpErrorCode::InvalidInput
+    );
 
     // 2. Email with: [0] tool.exe (non-importable), [1] logo.png (inline), [2] receipt.pdf (regular)
     let raw_multi = concat!(
@@ -648,17 +651,20 @@ fn selective_attachment_indices_filtering_validation_and_backward_compat() -> Re
         parse_email_for_import(raw_multi.as_bytes(), Some(true), Some(&[]), 1024)?;
     assert!(parsed_empty_true.attachments.is_empty());
 
-    // Out-of-range index returns 400 Bad Request with "Invalid attachment index"
+    // Out-of-range index returns invalid input with "Invalid attachment index"
     let Err(oor_err) = parse_email_for_import(raw_multi.as_bytes(), None, Some(&[3]), 1024) else {
-        anyhow::bail!("expected 400 for out-of-range attachment index");
+        anyhow::bail!("expected invalid input for out-of-range attachment index");
     };
-    assert_eq!(oor_err.status_code().as_u16(), 400);
+    assert_eq!(
+        oor_err.mcp_error_payload().error.code,
+        McpErrorCode::InvalidInput
+    );
     assert!(
         oor_err.to_string().contains("Invalid attachment index"),
         "unexpected error message: {oor_err}"
     );
 
-    // Zero-attachment email: Some(&[]) succeeds; Some(&[0]) fails with 400
+    // Zero-attachment email: Some(&[]) succeeds; Some(&[0]) is invalid
     let raw_plain = "From: a@example.com\r\nSubject: Plain\r\n\r\nHello.\r\n";
     assert!(
         parse_email_for_import(raw_plain.as_bytes(), None, Some(&[]), 1024)?
@@ -667,9 +673,12 @@ fn selective_attachment_indices_filtering_validation_and_backward_compat() -> Re
     );
     let Err(plain_oor) = parse_email_for_import(raw_plain.as_bytes(), None, Some(&[0]), 1024)
     else {
-        anyhow::bail!("expected 400 for index 0 on email without attachments");
+        anyhow::bail!("expected invalid input for index 0 on email without attachments");
     };
-    assert_eq!(plain_oor.status_code().as_u16(), 400);
+    assert_eq!(
+        plain_oor.mcp_error_payload().error.code,
+        McpErrorCode::InvalidInput
+    );
     assert!(plain_oor.to_string().contains("Invalid attachment index"));
 
     // Backward-compatible None preserves save_attachments (None/true -> all importable, false -> none)
@@ -1410,11 +1419,13 @@ fn thread_aware_import_status_bubbles_new_replies_and_tracks_imported_threads() 
 
 #[test]
 fn thread_messages_validate_bounds_and_deduplicate() -> Result<()> {
-    // Empty rejected with 400
     let Err(empty_err) = ThreadMessages::parse(&[]) else {
-        anyhow::bail!("expected 400 for empty messages");
+        anyhow::bail!("expected invalid input for empty messages");
     };
-    assert_eq!(empty_err.status_code().as_u16(), 400);
+    assert_eq!(
+        empty_err.mcp_error_payload().error.code,
+        McpErrorCode::InvalidInput
+    );
 
     for (folder, uid, uidvalidity) in [(" ", 1, 1), ("Inbox", 0, 1), ("Inbox", 1, 0)] {
         let input = ImportThreadMessageInput {
@@ -1425,7 +1436,10 @@ fn thread_messages_validate_bounds_and_deduplicate() -> Result<()> {
         let Err(error) = ThreadMessages::parse(&[input]) else {
             anyhow::bail!("accepted invalid message reference");
         };
-        assert_eq!(error.status_code().as_u16(), 400);
+        assert_eq!(
+            error.mcp_error_payload().error.code,
+            McpErrorCode::InvalidInput
+        );
     }
 
     let over: Vec<ImportThreadMessageInput> = (1..=u32::try_from(MAX_THREAD_IMPORT_MESSAGES)? + 1)
@@ -1442,9 +1456,12 @@ fn thread_messages_validate_bounds_and_deduplicate() -> Result<()> {
         MAX_THREAD_IMPORT_MESSAGES
     );
     let Err(over_err) = ThreadMessages::parse(&over) else {
-        anyhow::bail!("expected 400 for an oversized thread");
+        anyhow::bail!("expected invalid input for an oversized thread");
     };
-    assert_eq!(over_err.status_code().as_u16(), 400);
+    assert_eq!(
+        over_err.mcp_error_payload().error.code,
+        McpErrorCode::InvalidInput
+    );
 
     // Deduplicates exact duplicates and normalizes "inbox" -> "INBOX"
     let deduped = ThreadMessages::parse(&[
@@ -1470,7 +1487,7 @@ fn thread_messages_validate_bounds_and_deduplicate() -> Result<()> {
     assert_eq!(deduped[0].uid.get(), 10);
     assert_eq!(deduped[1].uid.get(), 11);
 
-    // Conflicting uidvalidity for same (folder, uid) rejected with 400
+    // Conflicting uidvalidity for same (folder, uid) is rejected
     let Err(conflict_err) = ThreadMessages::parse(&[
         ImportThreadMessageInput {
             folder: "INBOX".to_string(),
@@ -1483,8 +1500,11 @@ fn thread_messages_validate_bounds_and_deduplicate() -> Result<()> {
             uidvalidity: 9002,
         },
     ]) else {
-        anyhow::bail!("expected 400 for conflicting uidvalidity");
+        anyhow::bail!("expected invalid input for conflicting uidvalidity");
     };
-    assert_eq!(conflict_err.status_code().as_u16(), 400);
+    assert_eq!(
+        conflict_err.mcp_error_payload().error.code,
+        McpErrorCode::InvalidInput
+    );
     Ok(())
 }

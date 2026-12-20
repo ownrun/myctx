@@ -1,21 +1,21 @@
 use anyhow::{Context, Result, anyhow, bail};
 use chrono::{DateTime, Utc};
 use myctx_core::audit::{NewAuthAuditEvent, insert_auth_audit_event};
-#[cfg(test)]
+#[cfg(any(test, feature = "test-util"))]
 use myctx_core::config::DbRole;
 use myctx_core::db::{
     DbPools, IdentityLookupStatus, NewWebSession, ProvisionOidcUserParams, ProvisionedUser,
     RedeemedInvite, TxContext, UserIdentity,
 };
 use myctx_core::error::AppError;
-#[cfg(test)]
+#[cfg(any(test, feature = "test-util"))]
 use myctx_core::error::McpErrorCode;
 use myctx_core::types::{
     AuthAuditAction, AuthTransactionRecord, NewAuthTransaction, WebSessionRecord,
 };
 use myctx_core::validated::{EffectiveScopes, UserId};
 use sqlx::Row as _;
-#[cfg(test)]
+#[cfg(any(test, feature = "test-util"))]
 use tokio::sync::RwLock;
 use uuid::Uuid;
 
@@ -442,7 +442,7 @@ impl AuthRepoBackend for PgAuthRepo {
 
 pub enum AuthRepo {
     Pg(PgAuthRepo),
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-util"))]
     Memory(InMemoryAuthRepo),
 }
 
@@ -450,7 +450,7 @@ macro_rules! dispatch_repo {
     ($self:expr, $method:ident ( $($arg:expr),* $(,)? )) => {
         match $self {
             AuthRepo::Pg(pg) => pg.$method($($arg),*).await,
-            #[cfg(test)]
+            #[cfg(any(test, feature = "test-util"))]
             AuthRepo::Memory(mem) => mem.$method($($arg),*).await,
         }
     };
@@ -466,7 +466,7 @@ impl AuthRepo {
     ) -> Result<EffectiveScopes> {
         let pg = match self {
             Self::Pg(pg) => pg,
-            #[cfg(test)]
+            #[cfg(any(test, feature = "test-util"))]
             Self::Memory(_) => return Ok(scopes),
         };
         let tx = TxContext::read_write(
@@ -501,7 +501,7 @@ impl AuthRepo {
                 .fetch_one(pg.pools.main_pool())
                 .await?
             }
-            #[cfg(test)]
+            #[cfg(any(test, feature = "test-util"))]
             Self::Memory(mem) => mem.binding_key.to_vec(),
         };
         Ok(zeroize::Zeroizing::new(bytes))
@@ -511,19 +511,19 @@ impl AuthRepo {
         Self::Pg(PgAuthRepo { pools })
     }
 
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-util"))]
     pub fn in_memory(users: Vec<UserIdentity>) -> Self {
         Self::Memory(InMemoryAuthRepo::new(users))
     }
 
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-util"))]
     pub async fn set_test_invites(&self, invites: Vec<TestInvite>) {
         if let Self::Memory(mem) = self {
             mem.store.write().await.invites = invites;
         }
     }
 
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-util"))]
     pub async fn test_store_snapshot(&self) -> TestAuthStore {
         if let Self::Memory(mem) = self {
             let guard = mem.store.read().await;
@@ -540,7 +540,7 @@ impl AuthRepo {
         }
     }
 
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-util"))]
     pub async fn mutate_test_store<F>(&self, f: F)
     where
         F: FnOnce(&mut TestAuthStore),
@@ -722,7 +722,7 @@ impl AuthRepo {
     }
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-util"))]
 #[derive(Debug, Clone)]
 pub struct TestInvite {
     pub token_hash: [u8; 32],
@@ -737,7 +737,7 @@ pub struct TestInvite {
     pub revoked_at: Option<DateTime<Utc>>,
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-util"))]
 #[derive(Debug, Default)]
 pub struct TestAuthStore {
     pub users: Vec<UserIdentity>,
@@ -748,13 +748,13 @@ pub struct TestAuthStore {
     pub audit_actions: Vec<AuthAuditAction>,
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-util"))]
 pub struct InMemoryAuthRepo {
     binding_key: [u8; 32],
     store: RwLock<TestAuthStore>,
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-util"))]
 impl InMemoryAuthRepo {
     fn new(users: Vec<UserIdentity>) -> Self {
         Self {
@@ -767,7 +767,7 @@ impl InMemoryAuthRepo {
     }
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-util"))]
 impl AuthRepoBackend for InMemoryAuthRepo {
     async fn record_auth_audit(
         &self,

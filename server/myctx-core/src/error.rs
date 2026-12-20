@@ -1,6 +1,3 @@
-use axum::Json;
-use axum::http::{HeaderValue, StatusCode, header};
-use axum::response::{IntoResponse, Response};
 pub use myctx_types::blob::BlobError;
 use serde::Serialize;
 use serde_json::Value;
@@ -64,6 +61,59 @@ pub struct McpErrorPayload {
     pub details: Option<Value>,
 }
 
+/// Stable machine-readable reasons returned to upload clients.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+pub enum UploadErrorCode {
+    AlreadyCommitted,
+    ChecksumMismatch,
+    CompletionInProgress,
+    GenerationRevoked,
+    IncompleteUpload,
+    InvalidPartLength,
+    InvalidPartNumber,
+    LeaseExpired,
+    MultipartUnsupportedStore,
+    OutOfOrderPart,
+    PartAlreadyUploaded,
+    PartInFlight,
+    TooManyOpenUploads,
+    UploadAborted,
+    UploadConflict,
+    UploadInitializing,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum UploadErrorKind {
+    InvalidInput,
+    Conflict,
+    LimitExceeded,
+    ChecksumMismatch,
+}
+
+impl UploadErrorCode {
+    pub fn kind(self) -> UploadErrorKind {
+        match self {
+            Self::InvalidPartLength
+            | Self::InvalidPartNumber
+            | Self::IncompleteUpload
+            | Self::MultipartUnsupportedStore => UploadErrorKind::InvalidInput,
+            Self::ChecksumMismatch => UploadErrorKind::ChecksumMismatch,
+            Self::TooManyOpenUploads => UploadErrorKind::LimitExceeded,
+            Self::AlreadyCommitted
+            | Self::CompletionInProgress
+            | Self::GenerationRevoked
+            | Self::LeaseExpired
+            | Self::OutOfOrderPart
+            | Self::PartAlreadyUploaded
+            | Self::PartInFlight
+            | Self::UploadAborted
+            | Self::UploadConflict
+            | Self::UploadInitializing => UploadErrorKind::Conflict,
+        }
+    }
+}
+
 /// Unified application error shared across `db`, `oauth`, `mcp`, and `files`.
 #[derive(Debug, thiserror::Error)]
 pub enum AppError {
@@ -96,9 +146,8 @@ pub enum AppError {
     Conflict(String),
 
     #[error("{message}")]
-    Coded {
-        status: StatusCode,
-        code: &'static str,
+    Upload {
+        code: UploadErrorCode,
         message: String,
         details: Option<Value>,
     },
@@ -152,48 +201,27 @@ impl AppError {
         }
     }
 
-    /// Construct an HTTP error with an explicit status code and machine-readable string error code
-    /// (e.g. `409 PART_IN_FLIGHT`, `400 INVALID_PART_NUMBER`, `422 CHECKSUM_MISMATCH`).
-    pub fn coded(status: StatusCode, code: &'static str, message: impl Into<String>) -> Self {
-        Self::Coded {
-            status,
+    pub fn upload(code: UploadErrorCode, message: impl Into<String>) -> Self {
+        Self::Upload {
             code,
             message: message.into(),
             details: None,
         }
     }
 
-    /// Construct an HTTP error with an explicit status code, machine-readable string error code,
-    /// and structured JSON details (object keys are also surfaced at top level in HTTP responses).
-    pub fn coded_with_details(
-        status: StatusCode,
-        code: &'static str,
+    pub fn upload_with_details(
+        code: UploadErrorCode,
         message: impl Into<String>,
         details: Value,
     ) -> Self {
-        Self::Coded {
-            status,
+        Self::Upload {
             code,
             message: message.into(),
             details: Some(details),
         }
     }
 
-    /// Convenience constructor for a `409 Conflict` with a machine-readable error code.
-    pub fn conflict_code(code: &'static str, message: impl Into<String>) -> Self {
-        Self::coded(StatusCode::CONFLICT, code, message)
-    }
-
-    /// Convenience constructor for a `409 Conflict` with a machine-readable error code and JSON details.
-    pub fn conflict_code_with_details(
-        code: &'static str,
-        message: impl Into<String>,
-        details: Value,
-    ) -> Self {
-        Self::coded_with_details(StatusCode::CONFLICT, code, message, details)
-    }
-
-    /// Construct a structured `INSUFFICIENT_SCOPE` error carrying the exact `required_scopes`.
+    /// Build an insufficient-scope error with the missing scopes.
     pub fn insufficient_scope(required_scopes: &[AuthScope]) -> Self {
         let names: Vec<&str> = required_scopes.iter().map(|s| s.as_str()).collect();
         let joined = names.join(" ");
@@ -456,25 +484,17 @@ impl AppError {
             }
             Self::NotFound(msg) | Self::Gone(msg) => (McpErrorCode::NotFound, msg.clone(), None),
             Self::Conflict(msg) => (McpErrorCode::ExternalKeyConflict, msg.clone(), None),
-            Self::Coded {
-                status,
+            Self::Upload {
+                code,
                 message,
                 details,
-                ..
             } => {
-                let code = match *status {
-                    StatusCode::BAD_REQUEST
-                    | StatusCode::PAYLOAD_TOO_LARGE
-                    | StatusCode::UNSUPPORTED_MEDIA_TYPE
-                    | StatusCode::UNPROCESSABLE_ENTITY => McpErrorCode::InvalidInput,
-                    StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN => {
-                        McpErrorCode::SpaceAccessDenied
+                let code = match code.kind() {
+                    UploadErrorKind::InvalidInput | UploadErrorKind::ChecksumMismatch => {
+                        McpErrorCode::InvalidInput
                     }
-                    StatusCode::NOT_FOUND | StatusCode::GONE => McpErrorCode::NotFound,
-                    StatusCode::CONFLICT => McpErrorCode::ExternalKeyConflict,
-                    StatusCode::TOO_MANY_REQUESTS => McpErrorCode::LockTimeout,
-                    StatusCode::SERVICE_UNAVAILABLE => McpErrorCode::QueryTimeout,
-                    _ => McpErrorCode::InternalError,
+                    UploadErrorKind::Conflict => McpErrorCode::ExternalKeyConflict,
+                    UploadErrorKind::LimitExceeded => McpErrorCode::LockTimeout,
                 };
                 (code, message.clone(), details.clone())
             }
@@ -507,57 +527,6 @@ impl AppError {
             r#"{"error":{"code":"INTERNAL_ERROR","message":"An internal server error occurred."}}"#
                 .to_string()
         })
-    }
-
-    pub fn status_code(&self) -> StatusCode {
-        match self {
-            Self::Tool { code, .. } => match code {
-                McpErrorCode::NotFound => StatusCode::NOT_FOUND,
-                McpErrorCode::QuotaExceeded => StatusCode::TOO_MANY_REQUESTS,
-                McpErrorCode::EligibilityRecheckRequired => StatusCode::UNAUTHORIZED,
-                McpErrorCode::SpaceAccessDenied
-                | McpErrorCode::VaultAccessDenied
-                | McpErrorCode::WriteAccessDenied
-                | McpErrorCode::OwnerAccessRequired
-                | McpErrorCode::CannotModifyCoOwner
-                | McpErrorCode::InsufficientScope
-                | McpErrorCode::FreshAuthRequired
-                | McpErrorCode::InviteIssuerMismatch
-                | McpErrorCode::InviteEmailMismatch
-                | McpErrorCode::UserDisabled => StatusCode::FORBIDDEN,
-                McpErrorCode::VersionConflict
-                | McpErrorCode::DocumentArchived
-                | McpErrorCode::ExternalKeyConflict
-                | McpErrorCode::LastOwnerProtected
-                | McpErrorCode::InviteLimitExceeded
-                | McpErrorCode::IdentityAlreadyLinked
-                | McpErrorCode::VerifiedEmailExists
-                | McpErrorCode::SecretShareConfirmationRequired => StatusCode::CONFLICT,
-                McpErrorCode::InvalidInput
-                | McpErrorCode::InviteInvalidOrExpired
-                | McpErrorCode::LastIdentityProtected => StatusCode::BAD_REQUEST,
-                McpErrorCode::QueryTimeout | McpErrorCode::LockTimeout => {
-                    StatusCode::SERVICE_UNAVAILABLE
-                }
-                McpErrorCode::InternalError => StatusCode::INTERNAL_SERVER_ERROR,
-            },
-            Self::Validation(_) | Self::BadRequest(_) => StatusCode::BAD_REQUEST,
-            Self::Unauthorized(_) => StatusCode::UNAUTHORIZED,
-            Self::Forbidden(_) => StatusCode::FORBIDDEN,
-            Self::NotFound(_) => StatusCode::NOT_FOUND,
-            Self::Gone(_) => StatusCode::GONE,
-            Self::Conflict(_) => StatusCode::CONFLICT,
-            Self::Coded { status, .. } => *status,
-            Self::PayloadTooLarge(_) => StatusCode::PAYLOAD_TOO_LARGE,
-            Self::UnsupportedMediaType(_) => StatusCode::UNSUPPORTED_MEDIA_TYPE,
-            Self::UnprocessableEntity(_) => StatusCode::UNPROCESSABLE_ENTITY,
-            Self::TooManyRequests(_) => StatusCode::TOO_MANY_REQUESTS,
-            Self::BadGateway(_) => StatusCode::BAD_GATEWAY,
-            Self::ServiceUnavailable(_) => StatusCode::SERVICE_UNAVAILABLE,
-            Self::Database(_) | Self::Io(_) | Self::Internal(_) => {
-                StatusCode::INTERNAL_SERVER_ERROR
-            }
-        }
     }
 }
 
@@ -630,268 +599,3 @@ impl_from_validation_error!(
     AgeRecipientError,
     InvalidScopeCombination,
 );
-
-impl IntoResponse for AppError {
-    fn into_response(self) -> Response {
-        let status = self.status_code();
-        let mut resp = match self {
-            Self::Coded {
-                status,
-                code,
-                message,
-                details,
-            } => {
-                let mut err_obj = serde_json::Map::new();
-                err_obj.insert("code".to_string(), Value::String(code.to_string()));
-                err_obj.insert("message".to_string(), Value::String(message));
-                if let Some(ref det) = details {
-                    err_obj.insert("details".to_string(), det.clone());
-                }
-
-                let mut body = serde_json::Map::new();
-                body.insert("code".to_string(), Value::String(code.to_string()));
-                if let Some(Value::Object(map)) = details {
-                    for (k, v) in map {
-                        if k != "code" && k != "error" {
-                            body.insert(k, v);
-                        }
-                    }
-                }
-                body.insert("error".to_string(), Value::Object(err_obj));
-                (status, Json(Value::Object(body))).into_response()
-            }
-            other => {
-                let payload = other.mcp_error_payload();
-                (status, Json(payload)).into_response()
-            }
-        };
-        resp.headers_mut()
-            .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
-        resp.headers_mut().insert(
-            header::X_CONTENT_TYPE_OPTIONS,
-            HeaderValue::from_static("nosniff"),
-        );
-        resp.headers_mut().insert(
-            header::REFERRER_POLICY,
-            HeaderValue::from_static("no-referrer"),
-        );
-        resp
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn acl_error_codes_serialize_and_map_http_status_codes() -> anyhow::Result<()> {
-        let cases = [
-            (
-                McpErrorCode::WriteAccessDenied,
-                "WRITE_ACCESS_DENIED",
-                StatusCode::FORBIDDEN,
-            ),
-            (
-                McpErrorCode::OwnerAccessRequired,
-                "OWNER_ACCESS_REQUIRED",
-                StatusCode::FORBIDDEN,
-            ),
-            (
-                McpErrorCode::CannotModifyCoOwner,
-                "CANNOT_MODIFY_CO_OWNER",
-                StatusCode::FORBIDDEN,
-            ),
-            (
-                McpErrorCode::LastOwnerProtected,
-                "LAST_OWNER_PROTECTED",
-                StatusCode::CONFLICT,
-            ),
-            (
-                McpErrorCode::InsufficientScope,
-                "INSUFFICIENT_SCOPE",
-                StatusCode::FORBIDDEN,
-            ),
-            (
-                McpErrorCode::FreshAuthRequired,
-                "FRESH_AUTH_REQUIRED",
-                StatusCode::FORBIDDEN,
-            ),
-            (
-                McpErrorCode::EligibilityRecheckRequired,
-                "ELIGIBILITY_RECHECK_REQUIRED",
-                StatusCode::UNAUTHORIZED,
-            ),
-            (
-                McpErrorCode::UserDisabled,
-                "USER_DISABLED",
-                StatusCode::FORBIDDEN,
-            ),
-            (
-                McpErrorCode::InviteInvalidOrExpired,
-                "INVITE_INVALID_OR_EXPIRED",
-                StatusCode::BAD_REQUEST,
-            ),
-            (
-                McpErrorCode::InviteIssuerMismatch,
-                "INVITE_ISSUER_MISMATCH",
-                StatusCode::FORBIDDEN,
-            ),
-            (
-                McpErrorCode::InviteEmailMismatch,
-                "INVITE_EMAIL_MISMATCH",
-                StatusCode::FORBIDDEN,
-            ),
-            (
-                McpErrorCode::InviteLimitExceeded,
-                "INVITE_LIMIT_EXCEEDED",
-                StatusCode::CONFLICT,
-            ),
-            (
-                McpErrorCode::IdentityAlreadyLinked,
-                "IDENTITY_ALREADY_LINKED",
-                StatusCode::CONFLICT,
-            ),
-            (
-                McpErrorCode::VerifiedEmailExists,
-                "VERIFIED_EMAIL_EXISTS",
-                StatusCode::CONFLICT,
-            ),
-            (
-                McpErrorCode::LastIdentityProtected,
-                "LAST_IDENTITY_PROTECTED",
-                StatusCode::BAD_REQUEST,
-            ),
-        ];
-
-        for (code, wire_name, expected_status) in cases {
-            let err = AppError::tool(code, "test");
-            assert_eq!(err.status_code(), expected_status);
-            let json = serde_json::to_value(err.mcp_error_payload())?;
-            assert_eq!(json["error"]["code"].as_str(), Some(wire_name));
-        }
-        Ok(())
-    }
-
-    #[test]
-    fn validation_errors_map_to_bad_request_and_invalid_input() -> anyhow::Result<()> {
-        let err: AppError = UsernameError::Reserved("postgres".to_string()).into();
-        assert_eq!(err.status_code(), StatusCode::BAD_REQUEST);
-        let payload = err.mcp_error_payload();
-        assert_eq!(payload.error.code, McpErrorCode::InvalidInput);
-        assert!(payload.error.message.contains("postgres"));
-        Ok(())
-    }
-
-    #[test]
-    fn blob_errors_convert_to_expected_app_error_status_and_mcp_code() -> anyhow::Result<()> {
-        let bad_req: AppError = BlobError::BadRequest("bad blob uri".to_string()).into();
-        assert!(matches!(bad_req, AppError::BadRequest(ref m) if m == "bad blob uri"));
-        assert_eq!(bad_req.status_code(), StatusCode::BAD_REQUEST);
-        assert_eq!(
-            bad_req.mcp_error_payload().error.code,
-            McpErrorCode::InvalidInput
-        );
-
-        let forbidden: AppError = BlobError::Forbidden("store read-only".to_string()).into();
-        assert!(matches!(forbidden, AppError::Forbidden(ref m) if m == "store read-only"));
-        assert_eq!(forbidden.status_code(), StatusCode::FORBIDDEN);
-        assert_eq!(
-            forbidden.mcp_error_payload().error.code,
-            McpErrorCode::SpaceAccessDenied
-        );
-
-        let not_found: AppError = BlobError::NotFound("blob missing".to_string()).into();
-        assert!(matches!(not_found, AppError::NotFound(ref m) if m == "blob missing"));
-        assert_eq!(not_found.status_code(), StatusCode::NOT_FOUND);
-        assert_eq!(
-            not_found.mcp_error_payload().error.code,
-            McpErrorCode::NotFound
-        );
-
-        let too_large: AppError = BlobError::PayloadTooLarge("exceeds limit".to_string()).into();
-        assert!(matches!(too_large, AppError::PayloadTooLarge(ref m) if m == "exceeds limit"));
-        assert_eq!(too_large.status_code(), StatusCode::PAYLOAD_TOO_LARGE);
-        assert_eq!(
-            too_large.mcp_error_payload().error.code,
-            McpErrorCode::InvalidInput
-        );
-
-        let io_err: AppError = BlobError::Io(std::io::Error::other("disk error")).into();
-        assert!(matches!(io_err, AppError::Io(_)));
-        assert_eq!(io_err.status_code(), StatusCode::INTERNAL_SERVER_ERROR);
-        assert_eq!(
-            io_err.mcp_error_payload().error.code,
-            McpErrorCode::InternalError
-        );
-
-        let internal: AppError = BlobError::Internal(anyhow::anyhow!("lcb2 auth failed")).into();
-        assert!(matches!(internal, AppError::Internal(_)));
-        assert_eq!(internal.status_code(), StatusCode::INTERNAL_SERVER_ERROR);
-        assert_eq!(
-            internal.mcp_error_payload().error.code,
-            McpErrorCode::InternalError
-        );
-
-        let parse_err: AppError = "paperless:doc/42"
-            .parse::<crate::types::BlobRef>()
-            .err()
-            .ok_or_else(|| anyhow::anyhow!("invalid blob URI must error"))?
-            .into();
-        assert!(matches!(parse_err, AppError::BadRequest(_)));
-        assert_eq!(parse_err.status_code(), StatusCode::BAD_REQUEST);
-        Ok(())
-    }
-
-    #[tokio::test]
-    async fn coded_and_gone_errors_serialize_status_headers_and_fields() -> anyhow::Result<()> {
-        let gone = AppError::Gone("Upload session has expired.".to_string());
-        assert_eq!(gone.status_code(), StatusCode::GONE);
-        let gone_resp = gone.into_response();
-        assert_eq!(gone_resp.status(), StatusCode::GONE);
-        assert_eq!(
-            gone_resp.headers().get(header::CACHE_CONTROL),
-            Some(&HeaderValue::from_static("no-store"))
-        );
-
-        let conflict = AppError::conflict_code_with_details(
-            "PART_ALREADY_UPLOADED",
-            "Part has already been uploaded.",
-            serde_json::json!({ "next_part_number": 3 }),
-        );
-        assert_eq!(conflict.status_code(), StatusCode::CONFLICT);
-        let resp = conflict.into_response();
-        assert_eq!(resp.status(), StatusCode::CONFLICT);
-        assert_eq!(
-            resp.headers().get(header::X_CONTENT_TYPE_OPTIONS),
-            Some(&HeaderValue::from_static("nosniff"))
-        );
-        let bytes = axum::body::to_bytes(resp.into_body(), 4096).await?;
-        let json: Value = serde_json::from_slice(&bytes)?;
-        assert_eq!(json["code"].as_str(), Some("PART_ALREADY_UPLOADED"));
-        assert_eq!(json["next_part_number"].as_u64(), Some(3));
-        assert_eq!(
-            json["error"]["code"].as_str(),
-            Some("PART_ALREADY_UPLOADED")
-        );
-        assert_eq!(
-            json["error"]["message"].as_str(),
-            Some("Part has already been uploaded.")
-        );
-        assert_eq!(
-            json["error"]["details"]["next_part_number"].as_u64(),
-            Some(3)
-        );
-
-        let unproc = AppError::coded(
-            StatusCode::UNPROCESSABLE_ENTITY,
-            "CHECKSUM_MISMATCH",
-            "Uploaded content SHA-256 does not match expected_sha256.",
-        );
-        assert_eq!(unproc.status_code(), StatusCode::UNPROCESSABLE_ENTITY);
-        assert_eq!(
-            unproc.mcp_error_payload().error.code,
-            McpErrorCode::InvalidInput
-        );
-        Ok(())
-    }
-}

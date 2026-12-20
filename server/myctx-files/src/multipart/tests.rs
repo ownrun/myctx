@@ -1,7 +1,6 @@
 use std::time::Duration;
 
 use anyhow::{Context as _, Result};
-use axum::http::{StatusCode, header};
 use myctx_blobs::s3::S3Error;
 use myctx_core::config::{
     DEFAULT_S3_CONNECT_TIMEOUT_SECS, DEFAULT_S3_PROVIDER_MAX_OBJECT_BYTES,
@@ -9,7 +8,7 @@ use myctx_core::config::{
     FilesConfig, GenerationConfig, RecipientPolicy, S3SseMode, S3StoreConfig,
     StoreEncryptionConfig,
 };
-use myctx_core::error::{AppError, McpErrorCode};
+use myctx_core::error::{AppError, McpErrorCode, UploadErrorCode};
 use myctx_core::validated::{
     AgeRecipient, EffectiveScopes, S3Bucket, S3Prefix, S3Region, StoreId, UserId, Username,
 };
@@ -197,22 +196,11 @@ async fn init_upload_rejects_local_default_store_with_400_coded_error() -> Resul
         .context("local store must reject multipart init")?;
     assert!(matches!(
         err,
-        AppError::Coded {
-            status: StatusCode::BAD_REQUEST,
-            code: "MULTIPART_UNSUPPORTED_STORE",
+        AppError::Upload {
+            code: UploadErrorCode::MultipartUnsupportedStore,
             ..
         }
     ));
-
-    // Also check 503 response includes Retry-After header
-    let resp = multipart_error_response(AppError::ServiceUnavailable("retry".to_string()));
-    assert_eq!(resp.status(), StatusCode::SERVICE_UNAVAILABLE);
-    assert_eq!(
-        resp.headers()
-            .get(header::RETRY_AFTER)
-            .and_then(|v| v.to_str().ok()),
-        Some("5")
-    );
 
     Ok(())
 }

@@ -11,14 +11,17 @@ use myctx_core::db::TxContext;
 use myctx_core::error::AppError;
 use myctx_core::types::{BlobRef, is_valid_sha256_hex};
 use myctx_core::validated::EffectiveScopes;
-use myctx_files::download::{ManagedBlob, load_legacy_inline_file_bytes};
-use myctx_files::security::{build_content_disposition, is_inline_preview_allowed, sniff_mime};
+use myctx_files::download::{
+    load_inline_file_preview, load_inline_file_version, load_legacy_inline_file_bytes,
+};
+use myctx_files::security::{is_inline_preview_allowed, sniff_mime};
 use myctx_store::{file_history, load_active_file_meta};
-use sqlx::Row;
 
 use super::dto::{ContentFileTextResponse, FileDownloadQuery};
 use super::parsing::{is_text_preview_allowed, parse_file_id};
 use crate::ConsoleState;
+use crate::files::download::ManagedBlob;
+use crate::files::headers::build_content_disposition;
 use crate::http::ConsoleRouter;
 use crate::http::{
     ApiErr, ApiResult, api_error, api_json, bad_request, parse_opt_bool, parse_query,
@@ -332,24 +335,7 @@ async fn get_api_content_file(
             state.pools.file_statement_timeout_ms(),
         );
         let bytes_res = if let Some(current) = history_of {
-            state
-                .pools
-                .with_file_user_tx(&file_tx_ctx, move |tx| {
-                    Box::pin(async move {
-                        sqlx::query_scalar::<_, Vec<u8>>(
-                            "SELECT f.data FROM vault.files f JOIN vault.files h
-                       ON coalesce(f.attachment_id,f.id)=coalesce(h.attachment_id,h.id)
-                     WHERE f.id=$1 AND h.id=$2 AND f.superseded AND h.archived_at IS NULL
-                       AND f.data IS NOT NULL AND context.has_scope('console:full')",
-                        )
-                        .bind(file_id)
-                        .bind(current)
-                        .fetch_optional(&mut **tx)
-                        .await
-                        .map_err(AppError::from_sqlx)
-                    })
-                })
-                .await
+            load_inline_file_version(&state.pools, &file_tx_ctx, file_id, current).await
         } else {
             load_legacy_inline_file_bytes(&state.pools, &file_tx_ctx, file_id).await
         };
@@ -463,30 +449,13 @@ async fn get_api_content_file_text(
             AUDIT_ACTOR_UI.to_string(),
             state.pools.file_statement_timeout_ms(),
         );
-        let chunk_res = state
-            .pools
-            .with_file_user_tx(&file_tx_ctx, move |tx| {
-                Box::pin(async move {
-                    let row = sqlx::query(
-                        "SELECT substring(data FROM 1 FOR $2::integer) AS chunk,
-                                octet_length(data)::bigint AS total_bytes
-                         FROM vault.files
-                         WHERE id = $1::uuid AND archived_at IS NULL AND data IS NOT NULL",
-                    )
-                    .bind(file_id)
-                    .bind(MAX_TEXT_PREVIEW_BYTES as i32)
-                    .fetch_optional(&mut **tx)
-                    .await
-                    .map_err(AppError::from_sqlx)?;
-                    Ok(row.map(|r| {
-                        let chunk: Vec<u8> = r.get("chunk");
-                        let total: i64 = r.get("total_bytes");
-                        (chunk, total.max(0) as u64)
-                    }))
-                })
-            })
-            .await;
-
+        let chunk_res = load_inline_file_preview(
+            &state.pools,
+            &file_tx_ctx,
+            file_id,
+            MAX_TEXT_PREVIEW_BYTES as i32,
+        )
+        .await;
         match chunk_res {
             Ok(Some(pair)) => pair,
             Ok(None) | Err(AppError::Tool { .. }) => {

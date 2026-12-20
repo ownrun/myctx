@@ -7,13 +7,11 @@ use chrono::Utc;
 use myctx_core::error::AppError;
 use myctx_core::types::{UploadState, UploadTarget};
 use myctx_core::validated::ShortDescription;
+use myctx_files::capability::generate_nonce_128;
+use myctx_files::format_bytes;
 
-use super::{
-    FilesState, apply_interstitial_headers, html_error_page, is_cap_user_active,
-    upload_error_response,
-};
-use crate::capability::generate_nonce_128;
-use crate::security::{escape_html, format_bytes};
+use super::{FilesState, apply_interstitial_headers, html_error_page, upload_error_response};
+use crate::http_util::escape_html;
 
 const UPLOAD_PAGE_TEMPLATE: &str = include_str!("upload_page.html");
 
@@ -76,7 +74,7 @@ pub async fn get_upload_page(
         );
     }
 
-    if !is_cap_user_active(&state.pools, cap.user_id, cap.issued_at).await {
+    if !state.is_cap_user_active(cap.user_id, cap.issued_at).await {
         return html_error_page(
             StatusCode::NOT_FOUND,
             "Upload link expired",

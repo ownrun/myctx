@@ -6,28 +6,14 @@ use axum::extract::{Path, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use myctx_core::error::AppError;
-use myctx_core::http_util::apply_json_security_headers;
-use serde::Deserialize;
+use myctx_files::{LinkMultipartInput, MultipartCaller};
 use uuid::Uuid;
 
-use super::{FilesState, UploadLockGuard, is_cap_user_active};
-use crate::multipart::{
-    MultipartCaller, MultipartInitInput, hash_capability_token, multipart_error_response,
-};
-use crate::security::verify_same_origin;
-
-#[derive(Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct CapMultipartInitRequest {
-    filename: String,
-    total_size_bytes: u64,
-    #[serde(default)]
-    description: Option<String>,
-    #[serde(default)]
-    mime_type: Option<String>,
-    #[serde(default)]
-    expected_sha256: Option<String>,
-}
+use super::FilesState;
+use crate::error::HttpError as _;
+use crate::files::headers::verify_same_origin;
+use crate::files::parts::{completion_status, multipart_error_response, upload_part};
+use crate::http_util::apply_json_security_headers;
 
 /// Origin guard for `/u/{tok}/multipart/*`: browser `fetch()` requests from the same origin
 /// (with matching `Origin` or `Sec-Fetch-Site: same-origin`) and non-browser CLI callers (no
@@ -74,7 +60,7 @@ pub async fn post_cap_multipart_init(
     State(state): State<Arc<FilesState>>,
     Path(tok): Path<String>,
     headers: HeaderMap,
-    Json(req): Json<CapMultipartInitRequest>,
+    Json(req): Json<LinkMultipartInput>,
 ) -> Response {
     if !verify_capability_multipart_origin(&headers, state.config.server.public_base_url_trimmed())
     {
@@ -84,58 +70,9 @@ pub async fn post_cap_multipart_init(
         .into_response();
     }
 
-    let (cap, guard) = match UploadLockGuard::begin(&state, &tok) {
-        Ok(c) => c,
-        Err(err) => return multipart_error_response(err),
-    };
-
-    if state.transfers.is_s3_default_store()
-        && !is_cap_user_active(&state.pools, cap.user_id, cap.issued_at).await
-    {
-        return multipart_error_response(AppError::NotFound(
-            "Upload link is invalid or expired.".to_string(),
-        ));
-    }
-
-    let caller = MultipartCaller {
-        user_id: cap.user_id,
-        username: cap.db_role.clone(),
-        actor: cap.actor.clone(),
-        scopes: cap.scopes.clone(),
-        capability_token_hash: Some(hash_capability_token(&tok)),
-    };
-    let reason = cap.reason_or("Multipart capability upload");
-    let description = req
-        .description
-        .unwrap_or_else(|| cap.description.into_inner());
-
-    match state
-        .transfers
-        .init_upload(
-            &caller,
-            MultipartInitInput {
-                is_secret: false,
-                document_id: cap.document_id,
-                filename: req.filename,
-                description,
-                declared_mime_type: req.mime_type,
-                total_size_bytes: req.total_size_bytes,
-                expected_sha256: req.expected_sha256,
-                replace_file_id: cap.target.replace_file_id(),
-                reason,
-            },
-        )
-        .await
-    {
-        Ok(init_resp) => {
-            // Session is now durable in PostgreSQL (`status = 'open'`) -> consume UploadCap.
-            guard.complete();
-            secured_response((StatusCode::CREATED, Json(init_resp)).into_response())
-        }
-        Err(err) => {
-            // Guard drop reverts UploadCap back to Idle so caller can retry init cleanly.
-            multipart_error_response(err)
-        }
+    match state.init_link_upload(&tok, req).await {
+        Ok(init_resp) => secured_response((StatusCode::CREATED, Json(init_resp)).into_response()),
+        Err(err) => multipart_error_response(err),
     }
 }
 
@@ -151,10 +88,15 @@ pub async fn put_cap_multipart_part(
         Err(resp) => return resp,
     };
 
-    match state
-        .transfers
-        .upload_part(&caller, upload_id, part_number, body)
-        .await
+    match upload_part(
+        &state.transfers,
+        state.config.files.max_proxied_plaintext_part_bytes(),
+        &caller,
+        upload_id,
+        part_number,
+        body,
+    )
+    .await
     {
         Ok(part_resp) => secured_response((StatusCode::OK, Json(part_resp)).into_response()),
         Err(err) => multipart_error_response(err),
@@ -190,7 +132,9 @@ pub async fn post_cap_multipart_complete(
     };
 
     match state.transfers.complete_upload(&caller, upload_id).await {
-        Ok((status, result)) => secured_response((status, Json(result)).into_response()),
+        Ok((completion, result)) => {
+            secured_response((completion_status(completion), Json(result)).into_response())
+        }
         Err(err) => multipart_error_response(err),
     }
 }
@@ -207,7 +151,7 @@ pub async fn delete_cap_multipart_abort(
     };
 
     match state.transfers.abort_upload(&caller, upload_id).await {
-        Ok(status) => secured_response(status.into_response()),
+        Ok(()) => secured_response(StatusCode::NO_CONTENT.into_response()),
         Err(err) => multipart_error_response(err),
     }
 }

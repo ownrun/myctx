@@ -18,13 +18,11 @@ use myctx_blobs::safe_fs::StoreLockGuard;
 use myctx_core::audit::AUDIT_ACTOR_UI;
 use myctx_core::db::{DbPools, TxContext, UploadBudget, UploadTarget};
 use myctx_core::error::AppError;
-use myctx_core::http_util::apply_json_security_headers;
 use myctx_core::validated::EffectiveScopes;
-use myctx_files::multipart::{MultipartCaller, MultipartInitInput, multipart_error_response};
+use myctx_files::multipart::{MultipartCaller, MultipartInitInput};
 use myctx_files::upload::{
-    CommitUploadParams, MultipartUploadOpts, ReplaceMissingBehavior, StagedUpload,
-    UploadDestination, UploadMimePolicy, UploadedFileResult, commit_staged_upload,
-    map_multipart_rejection, parse_and_stage_multipart_upload,
+    CommitUploadParams, ReplaceMissingBehavior, StagedUpload, UploadDestination,
+    UploadedFileResult, commit_staged_upload,
 };
 use myctx_oauth::WebSessionUser;
 use myctx_wire::content::MultipartInitRequest;
@@ -32,10 +30,16 @@ use serde::Deserialize;
 use uuid::Uuid;
 
 use crate::ConsoleState;
+use crate::files::form::{
+    MultipartUploadOpts, UploadMimePolicy, map_multipart_rejection,
+    parse_and_stage_multipart_upload,
+};
+use crate::files::parts::{completion_status, multipart_error_response, upload_part};
 use crate::http::{
     ApiErr, ApiResult, api_error, api_json, parse_document_id, parse_json, parse_query,
 };
 use crate::http::{ConsoleRouter, api_error_with_code};
+use crate::http_util::apply_json_security_headers;
 use crate::session::Session;
 
 pub fn router(state: &Arc<ConsoleState>, file_timeout: Duration) -> ConsoleRouter {
@@ -189,10 +193,15 @@ async fn put_api_content_document_file_multipart_part(
     let (caller, upload_id) =
         resolve_console_multipart_upload(&state, &session, &raw_id, &raw_upload_id).await?;
 
-    match state
-        .transfers
-        .upload_part(&caller, upload_id, part_number, body)
-        .await
+    match upload_part(
+        &state.transfers,
+        state.config.files.max_proxied_plaintext_part_bytes(),
+        &caller,
+        upload_id,
+        part_number,
+        body,
+    )
+    .await
     {
         Ok(part_resp) => Ok(api_json(StatusCode::OK, &part_resp)),
         Err(err) => Ok(console_multipart_err(err)),
@@ -226,7 +235,7 @@ async fn post_api_content_document_file_multipart_complete(
         resolve_console_multipart_upload(&state, &session, &raw_id, &raw_upload_id).await?;
 
     match state.transfers.complete_upload(&caller, upload_id).await {
-        Ok((status, result)) => Ok(api_json(status, &result)),
+        Ok((completion, result)) => Ok(api_json(completion_status(completion), &result)),
         Err(err) => Ok(console_multipart_err(err)),
     }
 }
@@ -242,8 +251,8 @@ async fn delete_api_content_document_file_multipart_abort(
         resolve_console_multipart_upload(&state, &session, &raw_id, &raw_upload_id).await?;
 
     match state.transfers.abort_upload(&caller, upload_id).await {
-        Ok(status) => {
-            let mut resp = status.into_response();
+        Ok(()) => {
+            let mut resp = StatusCode::NO_CONTENT.into_response();
             apply_json_security_headers(resp.headers_mut());
             Ok(resp)
         }
@@ -304,8 +313,8 @@ struct ParsedSingleShotUpload {
 }
 
 async fn parse_and_stage_single_shot_multipart(
-    blobs: &Arc<dyn BlobStore>,
-    registry: Option<&Arc<StoreRegistry>>,
+    blobs: &dyn BlobStore,
+    registry: Option<&StoreRegistry>,
     strict_mime_allowlist: bool,
     multipart: Multipart,
     budget: UploadBudget,
@@ -520,8 +529,8 @@ async fn upload_to(
     };
 
     let parsed = match parse_and_stage_single_shot_multipart(
-        &state.blobs,
-        state.transfers.registry(),
+        state.blobs.as_ref(),
+        state.transfers.registry().map(AsRef::as_ref),
         state.config.files.multipart_strict_mime_allowlist,
         multipart,
         budget,

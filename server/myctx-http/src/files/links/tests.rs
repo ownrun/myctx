@@ -9,6 +9,8 @@ use myctx_blobs::BlobStore;
 use myctx_core::error::AppError;
 use myctx_core::types::{UploadState, UploadTarget};
 use myctx_core::validated::{UploadFilename, UserId};
+use myctx_files::StagedUpload;
+use myctx_files::test_support::local_files;
 use uuid::Uuid;
 
 use super::download::gateway_download;
@@ -16,9 +18,9 @@ use super::multipart::verify_capability_multipart_origin;
 use super::page::{UploadPageRenderParams, render_upload_page};
 use super::upload::{parse_and_stage_gateway_multipart, stage_raw_body_stream};
 use super::*;
-use crate::download::{Download, ManagedBlob};
-use crate::test_support::local_files;
-use crate::upload::{MAX_DESCRIPTION_BYTES, StagedUpload, read_bounded_multipart_text_field};
+use crate::error::HttpError as _;
+use crate::files::download::{Download, ManagedBlob};
+use crate::files::form::{MAX_DESCRIPTION_BYTES, read_bounded_multipart_text_field};
 
 async fn extract_first_field_text(
     body_value: &str,
@@ -289,17 +291,24 @@ async fn stage_raw_body_stream_rejects_empty_and_oversized_and_streams_blob() ->
     let blobs: Arc<dyn BlobStore> = local_blobs.clone();
 
     // 1. 0-byte body -> 400 BadRequest
-    let err_empty = stage_raw_body_stream(&blobs, Body::empty(), "empty", None, 0, 1024)
+    let err_empty = stage_raw_body_stream(blobs.as_ref(), Body::empty(), "empty", None, 0, 1024)
         .await
         .err()
         .context("empty body must fail")?;
     assert!(matches!(err_empty, AppError::BadRequest(_)));
 
     // 2. Oversized body -> 413 PayloadTooLarge and zero blobs written
-    let err_big = stage_raw_body_stream(&blobs, Body::from(vec![b'A'; 2048]), "big", None, 0, 1024)
-        .await
-        .err()
-        .context("oversized body must fail")?;
+    let err_big = stage_raw_body_stream(
+        blobs.as_ref(),
+        Body::from(vec![b'A'; 2048]),
+        "big",
+        None,
+        0,
+        1024,
+    )
+    .await
+    .err()
+    .context("oversized body must fail")?;
     assert!(matches!(err_big, AppError::PayloadTooLarge(_)));
     assert!(local_blobs.list_all_local().await?.is_empty());
 
@@ -308,7 +317,7 @@ async fn stage_raw_body_stream_rejects_empty_and_oversized_and_streams_blob() ->
     let too_long = "x".repeat(myctx_core::validated::UploadFilename::MAX_CHARS);
     assert!(matches!(
         stage_raw_body_stream(
-            &blobs,
+            blobs.as_ref(),
             Body::from(pdf_bytes.clone()),
             &too_long,
             None,
@@ -320,7 +329,7 @@ async fn stage_raw_body_stream_rejects_empty_and_oversized_and_streams_blob() ->
     ));
     assert!(local_blobs.list_all_local().await?.is_empty());
     let (filename, mime, staged) = stage_raw_body_stream(
-        &blobs,
+        blobs.as_ref(),
         Body::from(pdf_bytes.clone()),
         "scan",
         Some("application/x-www-form-urlencoded"),
@@ -346,7 +355,7 @@ async fn stage_raw_body_stream_rejects_empty_and_oversized_and_streams_blob() ->
 
     // 4. Inline threshold active -> keeps small text payload inline
     let (_, mime_txt, staged_inline) = stage_raw_body_stream(
-        &blobs,
+        blobs.as_ref(),
         Body::from("hello raw inline"),
         "hello.txt",
         Some("text/plain"),
@@ -379,7 +388,9 @@ async fn raw_put_oversized_and_broken_stream_return_413_400_with_zero_orphan_blo
     let handler = move |body: Body| {
         let blobs = blobs.clone();
         async move {
-            match stage_raw_body_stream(&blobs, body, "sample", None, 0, max_blob_bytes).await {
+            match stage_raw_body_stream(blobs.as_ref(), body, "sample", None, 0, max_blob_bytes)
+                .await
+            {
                 Ok(_) => StatusCode::CREATED.into_response(),
                 Err(err) => err.into_response(),
             }
@@ -839,7 +850,7 @@ async fn gateway_multipart_checks_framing_and_final_filename() -> anyhow::Result
                 let blobs = blobs.clone();
                 async move {
                     match parse_and_stage_gateway_multipart(
-                        &blobs,
+                        blobs.as_ref(),
                         None,
                         multipart,
                         Default::default(),

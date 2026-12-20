@@ -14,13 +14,15 @@ use myctx_core::db::{DbPools, TxContext};
 use myctx_core::error::AppError;
 use myctx_core::types::BlobRef;
 use myctx_core::validated::EffectiveScopes;
+use myctx_files::StagedUpload;
 use myctx_files::security::resolve_and_enforce_upload_policy;
-use myctx_files::upload::{MAX_DESCRIPTION_BYTES, StagedUpload, map_multipart_rejection};
 use tokio::io::AsyncReadExt as _;
 use tokio_util::io::ReaderStream;
 use uuid::Uuid;
 
 use super::*;
+use crate::error::HttpError as _;
+use crate::files::form::{MAX_DESCRIPTION_BYTES, map_multipart_rejection};
 use crate::http::api_json;
 
 #[test]
@@ -176,8 +178,8 @@ fn single_shot_test_router(harness: SingleShotTestHarness) -> axum::Router {
             }
         };
         match parse_and_stage_single_shot_multipart(
-            &st.blobs,
-            st.registry.as_ref(),
+            st.blobs.as_ref(),
+            st.registry.as_deref(),
             st.strict_mime,
             multipart,
             Default::default(),

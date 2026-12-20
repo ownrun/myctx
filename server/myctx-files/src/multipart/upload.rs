@@ -1,7 +1,5 @@
 use std::sync::Arc;
 
-use axum::body::{Body, HttpBody as _};
-use axum::http::StatusCode;
 use bytes::Bytes;
 use futures_util::{Stream, StreamExt as _};
 use myctx_blobs::blob_store::encode_hex_lower;
@@ -11,7 +9,7 @@ use myctx_blobs::crypto::{
 };
 use myctx_blobs::s3::CompletedPart;
 use myctx_blobs::s3_store::S3BlobStore;
-use myctx_core::error::AppError;
+use myctx_core::error::{AppError, UploadErrorCode};
 use myctx_core::types::{
     LCB2_CHUNK_BYTES, LCB2_FOOTER_BYTES, LCB2_FULL_RECORD_BYTES, LCB2_RECORD_OVERHEAD_BYTES,
 };
@@ -26,9 +24,8 @@ use super::FileTransfers;
 use super::session::{load_session_access, verify_live_write_authz};
 use super::types::{
     LEASE_HEARTBEAT_INTERVAL_BYTES, LeaseGuard, MultipartCaller, MultipartPartResponse,
-    PART_BODY_LIMIT_SLACK_BYTES, PartHashOutcome, ProducerError, UploadSessionRow,
-    VerifiedSessionStore, extend_fenced_lease_on_pool, map_part_body_error,
-    map_s3_upload_part_error, parse_session_row,
+    PartHashOutcome, ProducerError, UploadSessionRow, VerifiedSessionStore,
+    extend_fenced_lease_on_pool, map_s3_upload_part_error, parse_session_row,
 };
 use crate::security::enforce_upload_mime_policy;
 
@@ -62,38 +59,7 @@ struct Part1HeadResult {
 }
 
 impl FileTransfers {
-    /// 2. `PUT .../multipart/{upload_id}/parts/{part_number}` accepting an Axum `Body`.
-    ///
-    /// Enforces a hard raw-body cap of `max_proxied_plaintext_part_bytes() + 64 KiB` on the
-    /// incoming stream (since Axum 0.8 `DefaultBodyLimit` does not wrap raw `Body` extractors).
-    pub async fn upload_part(
-        &self,
-        caller: &MultipartCaller,
-        upload_id: Uuid,
-        part_number: u32,
-        body: Body,
-    ) -> Result<MultipartPartResponse, AppError> {
-        let max_part_bytes = self
-            .config
-            .files
-            .max_proxied_plaintext_part_bytes()
-            .saturating_add(PART_BODY_LIMIT_SLACK_BYTES);
-        if let Some(exact) = body.size_hint().exact()
-            && exact > max_part_bytes
-        {
-            return Err(AppError::PayloadTooLarge(format!(
-                "Part payload exceeds maximum allowed size of {max_part_bytes} bytes."
-            )));
-        }
-        let body_stream = body
-            .into_data_stream()
-            .map(move |res| res.map_err(|err| map_part_body_error(err, max_part_bytes)));
-        self.upload_part_stream(caller, upload_id, part_number, body_stream)
-            .await
-    }
-
-    /// 2b. Streaming implementation of `upload_part` accepting any `Bytes` stream (reusable by
-    ///     both Axum handlers and unit tests).
+    /// Stream a single part and enforce its expected size before publication.
     pub async fn upload_part_stream<S>(
         &self,
         caller: &MultipartCaller,
@@ -110,8 +76,8 @@ impl FileTransfers {
 
         // Step 1b: Fast-path in-process per-upload_id try_lock.
         let Some(_in_proc_guard) = self.try_acquire_in_process_lock(upload_id) else {
-            return Err(AppError::conflict_code(
-                "PART_IN_FLIGHT",
+            return Err(AppError::upload(
+                UploadErrorCode::PartInFlight,
                 "Another part upload for this session is already in progress.",
             ));
         };
@@ -234,26 +200,26 @@ impl FileTransfers {
         match session.status.as_str() {
             "open" => {}
             "initializing" => {
-                return Err(AppError::conflict_code(
-                    "UPLOAD_INITIALIZING",
+                return Err(AppError::upload(
+                    UploadErrorCode::UploadInitializing,
                     "Upload session is still initializing.",
                 ));
             }
             "completing" => {
-                return Err(AppError::conflict_code(
-                    "COMPLETION_IN_PROGRESS",
+                return Err(AppError::upload(
+                    UploadErrorCode::CompletionInProgress,
                     "Upload completion is already in progress.",
                 ));
             }
             "object_committed" | "published" => {
-                return Err(AppError::conflict_code(
-                    "ALREADY_COMMITTED",
+                return Err(AppError::upload(
+                    UploadErrorCode::AlreadyCommitted,
                     "Upload has already been committed.",
                 ));
             }
             _ => {
-                return Err(AppError::conflict_code(
-                    "UPLOAD_ABORTED",
+                return Err(AppError::upload(
+                    UploadErrorCode::UploadAborted,
                     "Upload session has been aborted.",
                 ));
             }
@@ -265,29 +231,28 @@ impl FileTransfers {
         let total_parts = session.total_parts_u32()?;
         let next_part = session.next_part_u32()?;
         if part_number < 1 || part_number > total_parts {
-            return Err(AppError::coded(
-                StatusCode::BAD_REQUEST,
-                "INVALID_PART_NUMBER",
+            return Err(AppError::upload(
+                UploadErrorCode::InvalidPartNumber,
                 format!("Part number {part_number} is out of range (1..={total_parts})."),
             ));
         }
         if part_number < next_part {
-            return Err(AppError::conflict_code_with_details(
-                "PART_ALREADY_UPLOADED",
+            return Err(AppError::upload_with_details(
+                UploadErrorCode::PartAlreadyUploaded,
                 format!("Part {part_number} has already been uploaded."),
                 serde_json::json!({ "next_part_number": next_part }),
             ));
         }
         if part_number > next_part {
-            return Err(AppError::conflict_code_with_details(
-                "OUT_OF_ORDER_PART",
+            return Err(AppError::upload_with_details(
+                UploadErrorCode::OutOfOrderPart,
                 format!("Expected part {next_part}, got {part_number}."),
                 serde_json::json!({ "next_part_number": next_part }),
             ));
         }
         if session.in_flight_part.is_some() && session.lease_active {
-            return Err(AppError::conflict_code(
-                "PART_IN_FLIGHT",
+            return Err(AppError::upload(
+                UploadErrorCode::PartInFlight,
                 "This part is currently being uploaded by another request.",
             ));
         }
@@ -358,9 +323,8 @@ impl FileTransfers {
                         )
                         .await;
                         lease_guard.disarm();
-                        return Err(AppError::coded(
-                            StatusCode::BAD_REQUEST,
-                            "INVALID_PART_LENGTH",
+                        return Err(AppError::upload(
+                            UploadErrorCode::InvalidPartLength,
                             format!("Part {part_number} exceeds expected {expected_pt_len} bytes."),
                         ));
                     }
@@ -383,9 +347,8 @@ impl FileTransfers {
             self.release_fenced_lease(upload_id, claimed.attempt_id, claimed.lease_epoch)
                 .await;
             lease_guard.disarm();
-            return Err(AppError::coded(
-                StatusCode::BAD_REQUEST,
-                "INVALID_PART_LENGTH",
+            return Err(AppError::upload(
+                UploadErrorCode::InvalidPartLength,
                 format!(
                     "Part {part_number} truncated: received {} bytes, expected {expected_pt_len} bytes.",
                     prefix.len()
@@ -560,9 +523,8 @@ impl FileTransfers {
                 while !slice.is_empty() {
                     let next_total = total_read.saturating_add(slice.len() as u64);
                     if next_total > expected_pt_len {
-                        return Err(AppError::coded(
-                            StatusCode::BAD_REQUEST,
-                            "INVALID_PART_LENGTH",
+                        return Err(AppError::upload(
+                            UploadErrorCode::InvalidPartLength,
                             format!("Part {part_number} exceeds expected {expected_pt_len} bytes."),
                         ));
                     }
@@ -658,8 +620,8 @@ impl FileTransfers {
                             {
                                 Ok(true) => {}
                                 Ok(false) => {
-                                    let err = AppError::conflict_code(
-                                        "LEASE_EXPIRED",
+                                    let err = AppError::upload(
+                                        UploadErrorCode::LeaseExpired,
                                         "Part upload lease expired or was superseded during streaming; check upload status and retry.",
                                     );
                                     let _ = tx_ct
@@ -685,9 +647,8 @@ impl FileTransfers {
 
             // EOF reached: verify exact byte length before emitting the final record of this part.
             if total_read != expected_pt_len {
-                let err = AppError::coded(
-                    StatusCode::BAD_REQUEST,
-                    "INVALID_PART_LENGTH",
+                let err = AppError::upload(
+                    UploadErrorCode::InvalidPartLength,
                     format!(
                         "Part {part_number} truncated: received {total_read} bytes, expected {expected_pt_len} bytes."
                     ),
@@ -862,8 +823,8 @@ impl FileTransfers {
 
         let Some(committed_row) = committed_row else {
             lease_guard.disarm();
-            return Err(AppError::conflict_code(
-                "LEASE_EXPIRED",
+            return Err(AppError::upload(
+                UploadErrorCode::LeaseExpired,
                 "Part upload lease expired or was superseded before commit; check upload status and retry.",
             ));
         };

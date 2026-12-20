@@ -3,12 +3,16 @@ name = "myctx-http"
 version = { workspace = true }
 edition = { workspace = true }
 license = { workspace = true }
-description = "HTTP API layer (/api/*), auth/session routes, and embedded web UI assets for myctx"
+description = "HTTP API, file links, authentication routes, and embedded web UI for myctx"
 
 [dependencies]
 axum = { workspace = true }
+bytes = { workspace = true }
 chrono = { workspace = true }
+cookie = { workspace = true }
 futures-util = { workspace = true }
+html-escape = { workspace = true }
+http-range-header = { workspace = true }
 myctx-blobs = { workspace = true }
 myctx-core = { workspace = true }
 myctx-files = { workspace = true }
@@ -16,9 +20,10 @@ myctx-oauth = { workspace = true }
 myctx-sources = { workspace = true }
 myctx-store = { workspace = true }
 myctx-wire = { workspace = true }
+percent-encoding = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
-sqlx = { workspace = true, features = ["uuid", "chrono", "json"] }
+subtle = { workspace = true }
 tokio = { workspace = true, features = ["io-util", "sync", "time"] }
 tokio-util = { workspace = true }
 tower = { workspace = true }
@@ -28,10 +33,17 @@ url = { workspace = true }
 uuid = { workspace = true }
 
 [dev-dependencies]
+age = { workspace = true }
 anyhow = { workspace = true }
+jsonwebtoken = { workspace = true }
 myctx-blobs = { workspace = true, features = ["test-util"] }
+myctx-files = { workspace = true, features = ["test-util"] }
+myctx-oauth = { workspace = true, features = ["test-util"] }
 rstest = { workspace = true }
+rustls = { workspace = true }
 secrecy = { workspace = true }
+sqlx = { workspace = true }
+tokio = { workspace = true, features = ["test-util"] }
 
 [lints]
 workspace = true

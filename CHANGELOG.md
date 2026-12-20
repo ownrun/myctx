@@ -2,7 +2,9 @@
 
 ## Unreleased
 
-Upload checks no longer fetch the document title. For Rust callers of `myctx-files`, `verify_upload_preflight` now returns `Result<(), AppError>`. `ParsedMultipartUpload` is now `ParsedUpload` and covers both form and raw uploads.
+Upload checks no longer fetch the document title. For Rust callers of `myctx-files`, `verify_upload_preflight` now returns `Result<(), AppError>`. Form and raw upload parsing is internal to `myctx-http`.
+
+Rust callers now mount file links through `myctx_http::file_links` and authentication routes through `myctx_http::oauth`. `myctx-files` accepts part streams and returns `UploadCompletion` on completion. Match `AppError::Upload` and `UploadErrorCode` for upload failures. The HTTP endpoints and response formats are unchanged.
 
 ## v0.1.1
 

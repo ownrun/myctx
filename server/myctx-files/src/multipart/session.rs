@@ -1,10 +1,9 @@
-use axum::http::StatusCode;
 use chrono::{DateTime, Utc};
 use myctx_blobs::crypto::{compute_gen_kek_commitment, open_lcb2_footer, wrap_session_dek};
 use myctx_blobs::s3::{CompletedPart, S3Error};
 use myctx_blobs::s3_store::S3BlobStore;
 use myctx_core::db::TxContext;
-use myctx_core::error::AppError;
+use myctx_core::error::{AppError, UploadErrorCode};
 use myctx_core::types::{
     BlobRef, FileStorageKind, LCB2_CHUNK_BYTES, LCB2_FOOTER_BYTES, is_valid_sha256_hex,
     lcb2_ciphertext_len,
@@ -19,6 +18,7 @@ use uuid::Uuid;
 use zeroize::Zeroizing;
 
 use super::FileTransfers;
+use super::UploadCompletion;
 use super::types::{
     CompletePhaseAction, FooterReconcileOutcome, MultipartCaller, MultipartInitInput,
     MultipartInitResponse, MultipartStatusResponse, SessionAccessRow, UploadSessionRow,
@@ -232,9 +232,8 @@ impl FileTransfers {
         input: MultipartInitInput,
     ) -> Result<MultipartInitResponse, AppError> {
         let Some(s3_store) = self.default_s3_store() else {
-            return Err(AppError::coded(
-                StatusCode::BAD_REQUEST,
-                "MULTIPART_UNSUPPORTED_STORE",
+            return Err(AppError::upload(
+                UploadErrorCode::MultipartUnsupportedStore,
                 "Resumable multipart upload requires an encrypted S3 default_store.",
             ));
         };
@@ -375,9 +374,8 @@ impl FileTransfers {
         .map_err(AppError::from_sqlx)?;
 
         if active_count >= max_open {
-            return Err(AppError::coded(
-                StatusCode::TOO_MANY_REQUESTS,
-                "TOO_MANY_OPEN_UPLOADS",
+            return Err(AppError::upload(
+                UploadErrorCode::TooManyOpenUploads,
                 format!(
                     "Maximum open multipart uploads ({max_open}) reached; complete or cancel an existing upload first."
                 ),
@@ -518,8 +516,8 @@ impl FileTransfers {
                 .s3_client()
                 .abort_multipart_upload(&s3_key, &s3_upload_id)
                 .await;
-            return Err(AppError::conflict_code(
-                "UPLOAD_ABORTED",
+            return Err(AppError::upload(
+                UploadErrorCode::UploadAborted,
                 "Upload session was aborted during initialization.",
             ));
         }
@@ -623,7 +621,7 @@ impl FileTransfers {
         &self,
         caller: &MultipartCaller,
         upload_id: Uuid,
-    ) -> Result<(StatusCode, UploadedFileResult), AppError> {
+    ) -> Result<(UploadCompletion, UploadedFileResult), AppError> {
         let access = self.load_session_access(caller, upload_id).await?;
         if access.status == "published" {
             self.verify_live_read_authz(caller, access.document_id)
@@ -672,14 +670,14 @@ impl FileTransfers {
                     replace_file_id: session.replace_file_id,
                 },
                 "initializing" => {
-                    return Err(AppError::conflict_code(
-                        "UPLOAD_INITIALIZING",
+                    return Err(AppError::upload(
+                        UploadErrorCode::UploadInitializing,
                         "Upload session is still initializing.",
                     ));
                 }
                 "abort_requested" | "aborted" => {
-                    return Err(AppError::conflict_code(
-                        "UPLOAD_ABORTED",
+                    return Err(AppError::upload(
+                        UploadErrorCode::UploadAborted,
                         "Upload session has been aborted.",
                     ));
                 }
@@ -688,8 +686,8 @@ impl FileTransfers {
                 },
                 "completing" => {
                     if !session.is_stale_15m {
-                        return Err(AppError::conflict_code(
-                            "COMPLETION_IN_PROGRESS",
+                        return Err(AppError::upload(
+                            UploadErrorCode::CompletionInProgress,
                             "Upload completion is already in progress.",
                         ));
                     }
@@ -719,17 +717,16 @@ impl FileTransfers {
                         return Err(AppError::Gone("Upload session has expired.".to_string()));
                     }
                     if session.in_flight_part.is_some() && session.lease_active {
-                        return Err(AppError::conflict_code(
-                            "PART_IN_FLIGHT",
+                        return Err(AppError::upload(
+                            UploadErrorCode::PartInFlight,
                             "A part upload is currently in flight; wait for it to finish before completing.",
                         ));
                     }
                     let total_parts = session.total_parts_u32()?;
                     let next_part = session.next_part_u32()?;
                     if next_part != total_parts + 1 {
-                        return Err(AppError::coded_with_details(
-                            StatusCode::BAD_REQUEST,
-                            "INCOMPLETE_UPLOAD",
+                        return Err(AppError::upload_with_details(
+                            UploadErrorCode::IncompleteUpload,
                             format!(
                                 "Upload is incomplete: expected part {next_part} of {total_parts}."
                             ),
@@ -769,9 +766,8 @@ impl FileTransfers {
                         .await
                         .map_err(AppError::from_sqlx)?;
                         tx.commit().await.map_err(AppError::from_sqlx)?;
-                        return Err(AppError::coded(
-                            StatusCode::UNPROCESSABLE_ENTITY,
-                            "CHECKSUM_MISMATCH",
+                        return Err(AppError::upload(
+                            UploadErrorCode::ChecksumMismatch,
                             "Uploaded content SHA-256 does not match expected_sha256.",
                         ));
                     }
@@ -823,7 +819,7 @@ impl FileTransfers {
                 let res = self
                     .fetch_published_file_result(caller, file_id, replace_file_id)
                     .await?;
-                return Ok((StatusCode::OK, res));
+                return Ok((UploadCompletion::AlreadyPublished, res));
             }
             CompletePhaseAction::RunPublish { session } => session,
             CompletePhaseAction::RunS3Complete {
@@ -918,8 +914,8 @@ impl FileTransfers {
                         .execute(self.pools.main_pool())
                         .await
                         .map_err(AppError::from_sqlx)?;
-                        Err(AppError::conflict_code(
-                            "UPLOAD_ABORTED",
+                        Err(AppError::upload(
+                            UploadErrorCode::UploadAborted,
                             "Multipart upload no longer exists in object storage.",
                         ))
                     }
@@ -975,8 +971,8 @@ impl FileTransfers {
                 .bind(session.id)
                 .execute(self.pools.main_pool())
                 .await;
-                Err(AppError::conflict_code(
-                    "UPLOAD_CONFLICT",
+                Err(AppError::upload(
+                    UploadErrorCode::UploadConflict,
                     "Object storage rejected multipart completion.",
                 ))
             }
@@ -1004,8 +1000,8 @@ impl FileTransfers {
                 .map_err(AppError::from_sqlx)?;
         match cur.as_deref() {
             Some("object_committed" | "published") => Ok(()),
-            Some("abort_requested" | "aborted") => Err(AppError::conflict_code(
-                "UPLOAD_ABORTED",
+            Some("abort_requested" | "aborted") => Err(AppError::upload(
+                UploadErrorCode::UploadAborted,
                 "Upload session was aborted during completion.",
             )),
             _ => Err(AppError::ServiceUnavailable(
@@ -1119,7 +1115,7 @@ impl FileTransfers {
         &self,
         caller: &MultipartCaller,
         session: &UploadSessionRow,
-    ) -> Result<(StatusCode, UploadedFileResult), AppError> {
+    ) -> Result<(UploadCompletion, UploadedFileResult), AppError> {
         let external_uri = session.external_uri();
 
         // Check under advisory lock whether a prior attempt already committed `vault.files`.
@@ -1149,7 +1145,7 @@ impl FileTransfers {
                             session.replace_file_id,
                         )
                         .await?;
-                    return Ok((StatusCode::OK, res));
+                    return Ok((UploadCompletion::AlreadyPublished, res));
                 }
                 Some("object_committed") => {
                     let already_published: bool =
@@ -1179,13 +1175,13 @@ impl FileTransfers {
                                 session.replace_file_id,
                             )
                             .await?;
-                        return Ok((StatusCode::CREATED, res));
+                        return Ok((UploadCompletion::Created, res));
                     }
                     tx.commit().await.map_err(AppError::from_sqlx)?;
                 }
                 _ => {
-                    return Err(AppError::conflict_code(
-                        "UPLOAD_ABORTED",
+                    return Err(AppError::upload(
+                        UploadErrorCode::UploadAborted,
                         "Upload session is no longer publishable.",
                     ));
                 }
@@ -1273,7 +1269,7 @@ impl FileTransfers {
                     size_bytes = uploaded.size_bytes,
                     "published durable S3 multipart upload"
                 );
-                Ok((StatusCode::CREATED, uploaded))
+                Ok((UploadCompletion::Created, uploaded))
             }
             Err(pub_err) => {
                 if is_definite_business_rejection(&pub_err) {
@@ -1312,7 +1308,7 @@ impl FileTransfers {
                                 )
                                 .await
                             {
-                                return Ok((StatusCode::CREATED, res));
+                                return Ok((UploadCompletion::Created, res));
                             }
                         } else {
                             let _ = sqlx::query(
@@ -1397,7 +1393,7 @@ impl FileTransfers {
         &self,
         caller: &MultipartCaller,
         upload_id: Uuid,
-    ) -> Result<StatusCode, AppError> {
+    ) -> Result<(), AppError> {
         let access = self.load_session_access(caller, upload_id).await?;
         if matches!(access.status.as_str(), "initializing" | "open") {
             self.verify_live_write_authz(caller, access.document_id, None)
@@ -1477,14 +1473,14 @@ impl FileTransfers {
                     ))
                 }
                 "completing" => {
-                    return Err(AppError::conflict_code(
-                        "COMPLETION_IN_PROGRESS",
+                    return Err(AppError::upload(
+                        UploadErrorCode::CompletionInProgress,
                         "Upload completion is currently in progress and cannot be aborted.",
                     ));
                 }
                 "object_committed" | "published" => {
-                    return Err(AppError::conflict_code(
-                        "ALREADY_COMMITTED",
+                    return Err(AppError::upload(
+                        UploadErrorCode::AlreadyCommitted,
                         "Upload has already been committed and cannot be aborted.",
                     ));
                 }
@@ -1531,7 +1527,7 @@ impl FileTransfers {
             }
         }
 
-        Ok(StatusCode::NO_CONTENT)
+        Ok(())
     }
 }
 

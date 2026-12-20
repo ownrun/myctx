@@ -8,7 +8,7 @@ use http::{StatusCode, header};
 use myctx::blobs_cli::{VerifyBlobsOptions, run_keys_init_encrypted, run_verify_blobs_encrypted};
 use myctx::config::{Config, RuntimeSecrets, S3Credentials, StoreSecrets};
 use myctx::db::TxContext;
-use myctx::error::AppError;
+use myctx::error::{AppError, UploadErrorCode};
 use myctx::files::{
     CommitUploadParams, FileTransfers, FilesState, InMemoryCapabilityStore, MultipartCaller,
     StagedUpload, commit_staged_upload_with_file_id, hash_capability_token,
@@ -1674,9 +1674,8 @@ recipients = ["{pub1}", "{pub_recovery}"]
     )
     .await;
     match late_res {
-        Err(AppError::Coded { status, code, .. }) => {
-            assert_eq!(status, StatusCode::CONFLICT);
-            assert_eq!(code, "UPLOAD_ABORTED");
+        Err(AppError::Upload { code, .. }) => {
+            assert_eq!(code, UploadErrorCode::UploadAborted);
         }
         other => anyhow::bail!("expected 409 UPLOAD_ABORTED for late publisher, got: {other:?}"),
     }
@@ -2319,7 +2318,12 @@ recipients = ["{pub1}", "{pub_recovery}"]
     let drop_body = payload_r1.clone();
     let drop_task = tokio::spawn(async move {
         let _ = mp_clone
-            .upload_part(&alice_caller, up_r2, 1, axum::body::Body::from(drop_body))
+            .upload_part_stream(
+                &alice_caller,
+                up_r2,
+                1,
+                futures_util::stream::iter([Ok(drop_body.into())]),
+            )
             .await;
     });
     wait_for_in_flight_part(&env.ephemeral_admin_pool, up_r2, 1).await?;

@@ -10,7 +10,6 @@ use chrono::SecondsFormat;
 use myctx_core::audit::list_user_auth_audit_log;
 use myctx_core::config::{Config, ProviderRegistrationMode};
 use myctx_core::types::{AuthAuditRow, OidcIdentityRecord, WebSessionRecord};
-use myctx_files::security::{extract_cookie, verify_same_origin};
 use myctx_oauth::{ConsoleSessionError, WebSessionUser, encode_identity_id};
 use myctx_wire::auth::{
     AuthActivityResponse, AuthAuditEntryView, AuthIdentitiesResponse, AuthInfoResponse,
@@ -21,9 +20,11 @@ use uuid::Uuid;
 
 use super::sources::{SourceDefaultsView, invalidate_feed_cache, load_source_views};
 use crate::ConsoleState;
+use crate::files::headers::verify_same_origin;
 use crate::http::ApiResult;
 use crate::http::ConsoleRouter;
 use crate::http::{api_error, api_json, api_reauth_error, redirect_found, redirect_with_err};
+use crate::http_util::extract_cookie;
 use crate::session::{Session, submitted_csrf_header, verify_csrf};
 
 pub fn router() -> ConsoleRouter {
@@ -193,7 +194,7 @@ async fn get_console_login(
     let login_res = match requested_provider {
         Some(raw_id) => {
             if !state.oauth.has_provider(raw_id) {
-                return state.oauth.render_unknown_provider_response();
+                return crate::oauth::render_unknown_provider_response();
             }
             state
                 .oauth
@@ -201,9 +202,8 @@ async fn get_console_login(
                 .await
         }
         None if state.oauth.has_multiple_providers() => {
-            let mut resp = state
-                .oauth
-                .render_web_provider_chooser_response(return_to, fresh);
+            let mut resp =
+                crate::oauth::render_web_provider_chooser_response(&state.oauth, return_to, fresh);
             resp.headers_mut()
                 .insert(header::X_FRAME_OPTIONS, HeaderValue::from_static("DENY"));
             return resp;

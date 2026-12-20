@@ -2,7 +2,6 @@ use std::net::{Ipv4Addr, Ipv6Addr};
 use std::time::{Duration as StdDuration, Instant};
 
 use anyhow::{Context, Result, anyhow, bail};
-use axum::http::header;
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
 use hmac::{Hmac, KeyInit, Mac};
@@ -22,6 +21,7 @@ use myctx_core::validated::{
     AllowedEmailError, AuthScope, DisplayName, DisplayNameError, EffectiveScopes,
     InvalidScopeCombination, OidcEmail, Username, is_loopback_url,
 };
+use reqwest::header;
 use secrecy::{ExposeSecret, SecretString};
 use serde::Deserialize;
 use sha2::{Digest as _, Sha256};
@@ -230,7 +230,7 @@ impl OAuthState {
 
     pub async fn discover_oidc(&self) -> Result<OidcDiscoveryDoc> {
         let provider = self.default_provider();
-        discover_oidc_provider(self, &provider).await
+        discover_oidc_provider(self, provider).await
     }
 
     pub async fn discover_all_oidc_providers(
@@ -290,10 +290,10 @@ pub async fn verify_access_token_detailed(
         })?
         .to_string();
 
-    let doc = discover_oidc_provider(state, &provider)
+    let doc = discover_oidc_provider(state, provider)
         .await
         .map_err(AccessTokenVerifyError::InvalidToken)?;
-    let decoding_key = get_oidc_decoding_key(state, &provider, &doc.jwks_uri, &kid, header.alg)
+    let decoding_key = get_oidc_decoding_key(state, provider, &doc.jwks_uri, &kid, header.alg)
         .await
         .map_err(AccessTokenVerifyError::InvalidToken)?;
 
@@ -346,7 +346,7 @@ pub async fn verify_access_token_detailed(
 
     // Optional RFC 7662 token introspection for real-time revocation checks.
     if ext.introspect {
-        verify_token_introspection(state, &provider, &doc, ext, token)
+        verify_token_introspection(state, provider, &doc, ext, token)
             .await
             .map_err(AccessTokenVerifyError::InvalidToken)?;
     }

@@ -3,10 +3,10 @@ pub mod download;
 pub mod gc;
 pub mod migrate;
 pub mod multipart;
-pub mod routes;
 pub mod security;
-#[cfg(test)]
-mod test_support;
+mod state;
+#[cfg(any(test, feature = "test-util"))]
+pub mod test_support;
 pub mod upload;
 
 use std::collections::HashMap;
@@ -27,35 +27,33 @@ pub use migrate::{
 };
 pub use multipart::{
     MultipartCaller, MultipartFraming, MultipartInitInput, MultipartInitResponse,
-    MultipartPartResponse, MultipartStatusResponse, MultipartSweepStats, compute_multipart_framing,
-    hash_capability_token, multipart_error_response,
+    MultipartPartResponse, MultipartStatusResponse, MultipartSweepStats, UploadCompletion,
+    compute_multipart_framing, hash_capability_token,
 };
 use myctx_blobs::StoreRegistry;
 use myctx_core::config::Config;
 use myctx_core::db::DbPools;
 use myctx_core::error::AppError;
-pub use routes::{FilesState, router};
 pub use security::{
-    INLINE_PREVIEW_MIMES, ParsedRange, SniffedMime, build_content_disposition,
-    decode_header_filename, enforce_upload_mime_policy, escape_html, extract_and_validate_filename,
-    extract_cookie, format_bytes, is_inline_preview_allowed, normalize_and_validate_mime_type,
-    parse_byte_range, resolve_and_enforce_upload_policy, resolve_upload_mime, sanitize_filename,
-    sniff_mime, verify_same_origin,
+    INLINE_PREVIEW_MIMES, SniffedMime, enforce_upload_mime_policy, extract_and_validate_filename,
+    format_bytes, is_inline_preview_allowed, normalize_and_validate_mime_type,
+    resolve_and_enforce_upload_policy, resolve_upload_mime, sanitize_filename, sniff_mime,
 };
+pub use state::{FilesState, LinkMultipartInput, ReservedUpload};
 use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 pub use upload::{
-    CommitUploadParams, DirectUploadRequest, MAX_DESCRIPTION_BYTES, MAX_INLINE_BYTEA_BYTES,
-    ReplaceMissingBehavior, StagedUpload, UploadDestination, UploadedFileResult,
-    commit_staged_upload, commit_staged_upload_with_file_id, map_multipart_error,
-    map_multipart_rejection, read_bounded_multipart_text_field, read_multipart_file_prefix,
-    resolve_file_size, stage_multipart_file_field, store_direct_upload,
+    CommitUploadParams, DirectUploadRequest, MAX_INLINE_BYTEA_BYTES, ReplaceMissingBehavior,
+    StagedUpload, UploadDestination, UploadedFileResult, commit_staged_upload,
+    commit_staged_upload_with_file_id, resolve_file_size, store_direct_upload,
     store_direct_upload_with_registry,
 };
 use uuid::Uuid;
 
 /// Holds capacity until the transfer finishes or is cancelled.
 #[must_use = "keep the slot for the duration of the transfer"]
-pub struct TransferSlot(OwnedSemaphorePermit);
+pub struct TransferSlot {
+    _permit: OwnedSemaphorePermit,
+}
 
 /// Shared transfer budget, store registry and resumable upload locks for the
 /// file gateway, web console and background sweeper.
@@ -103,7 +101,7 @@ impl FileTransfers {
         )
         .await
         {
-            Ok(Ok(permit)) => Ok(TransferSlot(permit)),
+            Ok(Ok(permit)) => Ok(TransferSlot { _permit: permit }),
             Ok(Err(_)) => Err(AppError::ServiceUnavailable(
                 "Server is shutting down.".to_string(),
             )),

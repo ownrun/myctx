@@ -27,10 +27,12 @@ use uuid::Uuid;
 
 use crate::config::{Config, LOCAL_STORE_MARKER_FILE};
 use crate::db::DbPools;
-use crate::files::routes::{self as file_routes, FilesState};
+use crate::files::FilesState;
+use crate::http::file_links;
+use crate::http::oauth;
 use crate::http::{self as myctx_http, ConsoleState};
 use crate::mcp;
-use crate::oauth::{self, OAuthState};
+use crate::oauth::OAuthState;
 use crate::sources::SourcesHandle;
 use crate::types::CapabilityStore;
 
@@ -156,7 +158,7 @@ pub fn build_app(components: ServerComponents) -> Result<Router> {
     // receives at least 360s so slow uplinks can stream 16-64 MiB parts cleanly).
     let transfers = files.transfers.clone();
     let part_timeout = Duration::from_secs(config.server.file_request_timeout_secs.max(360));
-    let (file_standard, file_multipart_part) = file_routes::split_routers(files);
+    let (file_standard, file_multipart_part) = file_links::split_routers(files);
     let file_router = file_standard
         .layer(ConcurrencyLimitLayer::new(16))
         .layer(TimeoutLayer::with_status_code(
@@ -467,7 +469,8 @@ mod tests {
     use crate::config::{Config, RuntimeSecrets};
     use crate::db::DbPools;
     use crate::files::InMemoryCapabilityStore;
-    use crate::oauth::{OAuthState, www_authenticate_header};
+    use crate::http::oauth::www_authenticate_header;
+    use crate::oauth::OAuthState;
 
     fn test_app() -> anyhow::Result<(Router, Arc<Config>, myctx_blobs::test_helpers::TestTempDir)> {
         test_app_with_provider("127.0.0.1:8085")

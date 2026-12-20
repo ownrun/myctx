@@ -5,6 +5,7 @@ use myctx_sources::store::{ImapSourceConfig, ImapTlsMode, SourceKind, SyncMode};
 use uuid::Uuid;
 
 use super::*;
+use crate::error::HttpError as _;
 use crate::test_support::*;
 
 fn sample_payload() -> SourcePayload {
