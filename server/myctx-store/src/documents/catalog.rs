@@ -427,6 +427,7 @@ pub async fn list(
                 source_prefix: params.source_prefix,
                 sort,
             },
+            params.offset as usize..(params.offset as usize).saturating_add(limit),
         )
         .await?;
         // Count facets over all hits and discard off-page rows before borrowing a connection.

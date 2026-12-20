@@ -35,7 +35,7 @@ WITH visible AS (
            )) ORDER BY distance,kind,label,file_id) FILTER (WHERE kind IS NOT NULL) AS matches
     FROM hits WHERE label IS NULL OR kind IS NOT NULL GROUP BY document_id
 )
-SELECT i.id,i.space,i.title,substring(i.body FROM b.start_char+1 FOR least(260,b.end_char-b.start_char)) AS snippet,
+SELECT i.id,i.space,i.title,b.start_char,b.end_char,
        i.tags,i.external_key,i.starts_on,i.ends_on,NULL::integer AS days_left,i.version,
        i.updated_at,i.updated_by,i.archived_at,context.my_document_access(i.id) AS my_access_level,
        false AS exact_title, (1-b.distance)::float8 AS score,'semantic'::text AS match_type,b.matches

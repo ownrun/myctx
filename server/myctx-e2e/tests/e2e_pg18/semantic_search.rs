@@ -154,6 +154,12 @@ pub async fn titles(env: &E2eEnv) -> Result<()> {
         .get_json("/api/content/documents?q=review%20repo&limit=1&offset=2")
         .await?;
     assert_eq!(page["documents"][0]["title"], "Review a repository");
+    let later = alice
+        .get_json("/api/content/documents?q=review%20repo&limit=1&offset=3")
+        .await?;
+    assert_eq!(later["documents"][0]["snippet"], "Review repo");
+    assert_eq!(later["documents"][0]["id"], result["documents"][3]["id"]);
+    assert_eq!(result["documents"][3]["snippet"], "**Review** **repo**");
     assert_eq!(page["next_offset"], 3);
     Ok(())
 }
@@ -397,6 +403,12 @@ async fn exercise_hybrid(env: &E2eEnv, inputs: &Mutex<Vec<String>>) -> Result<()
         assert_eq!(hits.len(), limit);
         for (pos, hit) in hits.iter().enumerate() {
             assert_eq!(hit["id"], console["documents"][pos]["id"]);
+            if hit["id"] == article.to_string() {
+                assert_eq!(hit["match_type"], "semantic");
+                assert!(json_str(hit, "snippet")?.starts_with("Useful steps."));
+            } else {
+                assert_eq!(hit["snippet"], "Please review repo **changes**");
+            }
         }
         assert_eq!(result["has_more"], true);
     }

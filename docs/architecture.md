@@ -86,19 +86,57 @@ A rejected write adds no revision. **History** in the console shows each revisio
 
 ## 5. Search and blob storage
 
-`context.search()` runs in PostgreSQL under the caller's RLS and ranks titles, tags, [search aliases](operations/search.md#add-multilingual-search-terms), and body text. It normalizes accents (`unaccent`), stems with the configured text search configurations, tolerates typos (`pg_trgm`), and supports `"quoted phrases"`, `OR`, `-word`, and `expiring_within_days`. For plain queries, the console and MCP favor titles containing all query words and accept longer word prefixes, so "review repo" can find "How to review a repository". They combine these results with [file and field matches](using.md#find-a-source) before pagination. File metadata and indexed page text use the caller's file permissions. PostgreSQL checks document and agent access before matching secret names and checks [protected file access](sharing.md#vault-access-and-attachments) before matching page content.
+The [console and MCP](using.md#find-a-source) share a coordinator for
+document search. The [search entry points](decisions/0006-search-execution.md#11-which-search-to-use)
+include separate paths for the Files library and live connectors.
 
-Rationale: [Decision 0004](decisions/0004-search-architecture.md). Benchmarks: [search quality research](research/search-quality.md).
+The [keyword query](../server/myctx-store/src/search_documents.sql) groups
+files and fields by document before pagination. [Decision 0006](decisions/0006-search-execution.md)
+explains [what can match](decisions/0006-search-execution.md#21-what-can-match)
+and [whose permissions apply](decisions/0006-search-execution.md#22-who-can-search-each-source).
+The [MCP handler](../server/myctx-mcp/src/tools/documents.rs) applies
+`expiring_within_days` as a document filter.
 
 <a name="semantic-search"></a>
 
 ### 5.1 Semantic search
 
-Optional [pgvector search](operations/search.md#optional-semantic-search) adds to keyword results. After commit, the [embedding worker](../server/myctx-store/src/embeddings/index.rs) encodes passages of enrolled documents, rechecking access and version before storing vectors. The [search coordinator](../server/myctx-store/src/documents.rs) encodes plain relevance queries outside the transaction, and PostgreSQL computes cosine distance under RLS. Document passages share one access rule. Filenames, file passages and top-level field names have separate vectors. PostgreSQL filters those vectors by current access before scoring and combines matches by document.
+The [coordinator](../server/myctx-store/src/documents.rs) uses keyword search
+alone when semantic search is off or the [query and filters](decisions/0006-search-execution.md#211-query-syntax-and-filters)
+are ineligible. Both semantic modes require a plain query sorted by relevance.
 
-`fallback` mode calls the encoder only when keyword search finds nothing. For eligible queries, `hybrid` runs keyword search and semantic search concurrently in separate user transactions. Encoder failures fall back to keyword search.
+```mermaid
+flowchart TD
+    accTitle: Choosing a search mode
+    accDescr: Fallback tries semantic search only after a keyword miss. Hybrid runs both searches concurrently and combines their rankings before pagination.
+    Q{"Mode for this query"}
+    Q -->|Keyword only| K["Use keyword results"]
+    Q -->|Fallback| F{"Any keyword hits?"}
+    F -->|Yes| K
+    F -->|No| S["Try semantic search"]
+    Q -->|Hybrid| H["Run both searches in parallel"]
+    H --> R["Merge by document and fuse ranks"]
+    K --> P["Apply the requested limit"]
+    S --> P
+    R --> P
+```
 
-The console and MCP use the same [candidate limit](../server/myctx-store/src/documents.rs) for hybrid search. They combine the two rankings by [reciprocal rank fusion](../server/myctx-store/src/embeddings/mod.rs) before taking the requested page. A full title match after normalization gets an extra first-place contribution so it stays ahead of partial matches while indexing is pending.
+[Decision 0006](decisions/0006-search-execution.md#23-when-to-use-embeddings)
+explains what the encoder receives and how PostgreSQL checks access again
+before scoring. The [indexing lifecycle](decisions/0006-search-execution.md#25-when-changes-become-searchable)
+explains why a title can match before its vectors are ready.
+
+In hybrid mode both clients use the same [candidate limit](../server/myctx-store/src/documents.rs).
+The application combines document rankings by
+[reciprocal rank fusion](../server/myctx-store/src/embeddings/mod.rs).
+An exact normalized title gets an extra first-place contribution so it
+can lead even while indexing is pending. For the same file, a numbered
+keyword page takes precedence. A semantic hit can supply a missing page.
+
+See [why search stays in PostgreSQL](decisions/0004-search-architecture.md),
+[how attachment search chooses a plan](decisions/0006-search-execution.md#26-how-to-keep-execution-efficient),
+[semantic search setup](operations/search.md#optional-semantic-search)
+and the [search quality research](research/search-quality.md).
 
 <a name="where-data-lives"></a>
 
