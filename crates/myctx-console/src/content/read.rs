@@ -27,9 +27,9 @@ use super::dto::{
     ContentVersionDetailResponse, ContentVersionSummary, DEFAULT_ITEMS_LIMIT, FileListEntry,
     FilesQuery, FilesResponse, ItemAccessSummary, ItemDetailQuery, ItemsQuery, MAX_DETAIL_FILES,
     MAX_ITEM_LINKS_PER_DIR, MAX_ITEMS_OFFSET, MAX_PREDECESSOR_LIMIT, MAX_REFERENCE_LIMIT,
-    MAX_RELATED_ITEMS, MAX_SEARCH_SQL_LIMIT, MAX_SHARED_TAGS_CANDIDATES, MAX_VERSIONS_LIST_LIMIT,
-    OVERVIEW_EXPIRING_DAYS, OVERVIEW_TAGS_LIMIT, OriginFilter, OverviewQuery, RELATED_TAGS_LIMIT,
-    RELATED_TAGS_SLICE_LIMIT, RelatedItemView, SpaceSummary, TagSummary, VersionDetailQuery,
+    MAX_RELATED_ITEMS, MAX_SHARED_TAGS_CANDIDATES, MAX_VERSIONS_LIST_LIMIT, OVERVIEW_EXPIRING_DAYS,
+    OVERVIEW_TAGS_LIMIT, OriginFilter, OverviewQuery, RELATED_TAGS_LIMIT, RELATED_TAGS_SLICE_LIMIT,
+    RelatedItemView, SpaceSummary, TagSummary, VersionDetailQuery,
 };
 use super::mutations::compute_secret_capabilities;
 use super::parsing::{
@@ -371,22 +371,28 @@ pub async fn get_api_content_items(
     let params = parse_items_params(&query).map_err(bad_request)?;
     let tx_ctx = ui_ro_tx(&state, session.user_id);
 
-    let include_secrets = state.config.server.allow_secrets;
-    let embedding = if params.expiring_days.is_none()
-        && params.origin.is_none()
-        && params.source_prefix.is_none()
-        && params.sort.unwrap_or(SortOrder::Relevance) == SortOrder::Relevance
-    {
-        myctx_store::embeddings::prepare_query(
-            &state.config,
-            &state.pools,
-            &tx_ctx,
-            params.query.as_deref(),
-            params.space.as_deref(),
-            Some(&params.tags),
-            params.include_archived,
+    let search_rows = if let Some(query) = &params.query {
+        Some(
+            items_domain::query_search_items(
+                &state.pools,
+                &tx_ctx,
+                &state.config,
+                SearchItemsQuery {
+                    query: Some(query.clone()),
+                    space: params.space.clone(),
+                    tags: (!params.tags.is_empty()).then(|| params.tags.clone()),
+                    include_archived: params.include_archived,
+                    sql_limit: items_domain::SEARCH_CANDIDATES,
+                    expiring: params
+                        .expiring_days
+                        .map(|days| ExpiringSearchFilter::ConsoleWindow { days }),
+                    origin: params.origin.map(OriginFilter::as_str),
+                    source_prefix: params.source_prefix.clone(),
+                    sort: params.sort.unwrap_or(SortOrder::Relevance),
+                },
+            )
+            .await?,
         )
-        .await
     } else {
         None
     };
@@ -402,33 +408,12 @@ pub async fn get_api_content_items(
                 let limit_usize = params.limit as usize;
 
                 let (mode, effective_sort, mut items, related_tags, has_more) =
-                    if let Some(ref q_text) = params.query {
+                    if let Some(search_hits) = search_rows {
                         let effective_sort = params.sort.unwrap_or(SortOrder::Relevance);
-                        let rows = items_domain::query_search_items(
-                            tx,
-                            &SearchItemsQuery {
-                                embedding: embedding.as_ref(),
-                                query: Some(q_text),
-                                space: params.space.as_deref(),
-                                tags: tags_arr.as_deref(),
-                                include_archived: params.include_archived,
-                                include_secrets,
-                                sql_limit: MAX_SEARCH_SQL_LIMIT as i32,
-                                expiring: params
-                                    .expiring_days
-                                    .map(|days| ExpiringSearchFilter::ConsoleWindow { days }),
-                                origin: origin_str,
-                                source_prefix: source_prefix_str,
-                                sort: effective_sort,
-                                row_limit: None,
-                            },
-                        )
-                        .await?;
-
                         let selected_set: HashSet<&str> =
                             params.tags.iter().map(String::as_str).collect();
                         let mut tag_counts: HashMap<String, i64> = HashMap::new();
-                        for r in &rows {
+                        for r in &search_hits {
                             for t in &r.tags {
                                 if t != "(untagged)" && !selected_set.contains(t.as_str()) {
                                     *tag_counts.entry(t.clone()).or_insert(0) += 1;
@@ -446,8 +431,10 @@ pub async fn get_api_content_items(
                         });
                         related.truncate(RELATED_TAGS_LIMIT as usize);
 
-                        let sliced: Vec<_> =
-                            rows.into_iter().skip(params.offset as usize).collect();
+                        let sliced: Vec<_> = search_hits
+                            .into_iter()
+                            .skip(params.offset as usize)
+                            .collect();
                         let has_more = sliced.len() > limit_usize;
                         let page: Vec<ContentItemSummary> = sliced
                             .into_iter()

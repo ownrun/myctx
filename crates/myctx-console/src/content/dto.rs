@@ -8,7 +8,6 @@ pub const DEFAULT_ITEMS_LIMIT: i64 = 30;
 pub const MIN_ITEMS_LIMIT: i64 = 1;
 pub const MAX_ITEMS_LIMIT: i64 = 50;
 pub const MAX_ITEMS_OFFSET: i64 = 5_000;
-pub const MAX_SEARCH_SQL_LIMIT: i64 = 100;
 pub const MAX_FILTER_TAGS_COUNT: usize = 10;
 pub const RELATED_TAGS_SLICE_LIMIT: i64 = 500;
 pub const RELATED_TAGS_LIMIT: i64 = 20;

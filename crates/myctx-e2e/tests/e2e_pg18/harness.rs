@@ -600,6 +600,26 @@ max_initial_messages = 25
         self.rauthy.sign_access_token(&aud, sub, scope)
     }
 
+    // No workers running here. A committed burst leaves one pending wake-up
+    // per affected worker, observable without sleeping or polling the database.
+    #[track_caller]
+    pub fn check_indexing_wakeups(&self, embeddings: bool, extraction: bool) {
+        assert_eq!(
+            self.pools
+                .wait_for_embedding_work()
+                .now_or_never()
+                .is_some(),
+            embeddings
+        );
+        assert_eq!(
+            self.pools
+                .wait_for_extraction_work()
+                .now_or_never()
+                .is_some(),
+            extraction
+        );
+    }
+
     pub fn alice_jwt(&self) -> Result<String> {
         self.mint_jwt_with_scopes("rauthy-sub-alice", FULL_MCP_SCOPES)
     }

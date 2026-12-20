@@ -86,7 +86,7 @@ A rejected write adds no revision. **History** in the console shows each revisio
 
 ## 5. Search and blob storage
 
-`context.search()` runs in PostgreSQL under the caller's RLS and ranks titles, tags, [search aliases](operations/search.md#add-multilingual-search-terms), and body text. It normalizes accents (`unaccent`), stems with the configured text search configurations, tolerates typos (`pg_trgm`), and supports `"quoted phrases"`, `OR`, `-word`, and `expiring_within_days`. The console and MCP combine these results with [file and field matches](using.md#find-a-source) before pagination. File metadata and indexed page text use the caller's file permissions. PostgreSQL checks document and agent access before matching secret names and checks [protected file access](sharing.md#vault-access-and-attachments) before matching page content.
+`context.search()` runs in PostgreSQL under the caller's RLS and ranks titles, tags, [search aliases](operations/search.md#add-multilingual-search-terms), and body text. It normalizes accents (`unaccent`), stems with the configured text search configurations, tolerates typos (`pg_trgm`), and supports `"quoted phrases"`, `OR`, `-word`, and `expiring_within_days`. For plain queries, the console and MCP favor titles containing all query words and accept longer word prefixes, so "review repo" can find "How to review a repository". They combine these results with [file and field matches](using.md#find-a-source) before pagination. File metadata and indexed page text use the caller's file permissions. PostgreSQL checks document and agent access before matching secret names and checks [protected file access](sharing.md#vault-access-and-attachments) before matching page content.
 
 Rationale: [Decision 0004](decisions/0004-search-architecture.md). Benchmarks: [search quality research](research/search-quality.md).
 
@@ -94,7 +94,11 @@ Rationale: [Decision 0004](decisions/0004-search-architecture.md). Benchmarks: [
 
 ### 5.1 Semantic search
 
-Optional [pgvector search](operations/search.md#optional-semantic-search) adds to keyword results. After commit, the [embedding worker](../crates/myctx-store/src/embeddings/index.rs) encodes passages of enrolled records, rechecking access and version before storing vectors. The [search coordinator](../crates/myctx-store/src/embeddings/mod.rs) encodes plain relevance queries outside the transaction, and PostgreSQL computes cosine distance under RLS. Document passages share one access rule. Filenames, file passages and top-level field names have separate vectors. PostgreSQL filters those vectors by current access before scoring and combines matches by document. `fallback` mode calls the encoder only when keyword search finds nothing; `hybrid` always does and merges ranks by reciprocal rank fusion. Encoder failures fall back to keyword search.
+Optional [pgvector search](operations/search.md#optional-semantic-search) adds to keyword results. After commit, the [embedding worker](../crates/myctx-store/src/embeddings/index.rs) encodes passages of enrolled records, rechecking access and version before storing vectors. The [search coordinator](../crates/myctx-store/src/items.rs) encodes plain relevance queries outside the transaction, and PostgreSQL computes cosine distance under RLS. Document passages share one access rule. Filenames, file passages and top-level field names have separate vectors. PostgreSQL filters those vectors by current access before scoring and combines matches by document.
+
+`fallback` mode calls the encoder only when keyword search finds nothing. For eligible queries, `hybrid` runs keyword search and semantic search concurrently in separate user transactions. Encoder failures fall back to keyword search.
+
+The console and MCP use the same [candidate limit](../crates/myctx-store/src/items.rs) for hybrid search. They combine the two rankings by [reciprocal rank fusion](../crates/myctx-store/src/embeddings/mod.rs) before taking the requested page. A full title match after normalization gets an extra first-place contribution so it stays ahead of partial matches while indexing is pending.
 
 <a name="where-data-lives"></a>
 

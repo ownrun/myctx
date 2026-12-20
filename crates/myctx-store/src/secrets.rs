@@ -449,7 +449,7 @@ pub async fn upsert_secret(
     ctx: &TxContext,
     params: UpsertSecretParams,
 ) -> Result<UpsertSecretResult, AppError> {
-    pools
+    let (out, added_key) = pools
         .with_user_tx(ctx, move |tx| {
             Box::pin(async move {
                 require_vault_usage(tx, "Your account does not have vault access.").await?;
@@ -549,7 +549,9 @@ pub async fn upsert_secret(
                             "INSERT INTO vault.secrets (item_id, data) VALUES ($1::uuid, $2::jsonb)",
                             $conflict,
                             " RETURNING version, updated_at, updated_by,
-                               ARRAY(SELECT k FROM jsonb_object_keys(data) AS k ORDER BY k) AS keys"
+                               ARRAY(SELECT k FROM jsonb_object_keys(data) AS k ORDER BY k) AS keys,
+                               EXISTS (SELECT FROM jsonb_object_keys(data) AS k
+                                       WHERE NOT (coalesce(old.data, '{}'::jsonb) ? k)) AS added_key"
                         )
                     };
                 }
@@ -590,7 +592,7 @@ pub async fn upsert_secret(
                     Some(_) => ("unchanged", false),
                 };
 
-                Ok(UpsertSecretResult {
+                Ok((UpsertSecretResult {
                     item_id: params.item_id,
                     version: new_version,
                     outcome,
@@ -599,10 +601,14 @@ pub async fn upsert_secret(
                     merge: params.merge,
                     updated_at: row.get("updated_at"),
                     updated_by: row.get("updated_by"),
-                })
+                }, row.get::<bool, _>("added_key")))
             })
         })
-        .await
+        .await?;
+    if added_key {
+        pools.wake_embeddings();
+    }
+    Ok(out)
 }
 
 /// Only an owner may make an existing attachment available to ordinary file clients.
@@ -636,7 +642,11 @@ pub async fn protect_file(
                 Ok(())
             })
         })
-        .await
+        .await?;
+    if !secret {
+        pools.wake_file_indexing();
+    }
+    Ok(())
 }
 
 pub enum SecretTarget {

@@ -1,6 +1,7 @@
 use std::collections::{HashMap, HashSet};
 
 use chrono::{DateTime, Utc};
+use myctx_core::config::{Config, EmbeddingMode};
 use myctx_core::db::{DbPools, TxContext};
 use myctx_core::error::{AppError, McpErrorCode};
 use sqlx::{Postgres, Row, Transaction};
@@ -54,6 +55,7 @@ pub struct ItemListRow {
     pub updated_by: String,
     pub archived_at: Option<DateTime<Utc>>,
     pub my_access_level: i16,
+    pub(crate) exact_title: bool,
     pub score: Option<f64>,
     pub match_type: Option<String>,
     pub matches: Option<serde_json::Value>,
@@ -74,20 +76,22 @@ pub enum ExpiringSearchFilter {
     McpWindow { days: i32, include_overdue: bool },
 }
 
+/// Shared retrieval window for console pagination and hybrid rank fusion.
+/// Matches the upper bound of context.search.
+pub const SEARCH_CANDIDATES: i32 = 100;
+
 /// Parameters for `query_search_items` (`context.search(...)`).
-pub struct SearchItemsQuery<'a> {
-    pub embedding: Option<&'a crate::embeddings::QueryVector>,
-    pub query: Option<&'a str>,
-    pub space: Option<&'a str>,
-    pub tags: Option<&'a [String]>,
+#[derive(Clone)]
+pub struct SearchItemsQuery {
+    pub query: Option<String>,
+    pub space: Option<String>,
+    pub tags: Option<Vec<String>>,
     pub include_archived: bool,
-    pub include_secrets: bool,
     pub sql_limit: i32,
     pub expiring: Option<ExpiringSearchFilter>,
     pub origin: Option<&'static str>,
-    pub source_prefix: Option<&'a str>,
+    pub source_prefix: Option<String>,
     pub sort: ItemSortOrder,
-    pub row_limit: Option<i64>,
 }
 
 /// Parameters for `query_expiring_items` (`context.expiring_soon`).
@@ -278,6 +282,7 @@ pub(crate) fn map_item_list_row(r: sqlx::postgres::PgRow, with_search_meta: bool
         updated_by: r.get("updated_by"),
         archived_at: r.get("archived_at"),
         my_access_level: r.get("my_access_level"),
+        exact_title: with_search_meta && r.get("exact_title"),
         score: if with_search_meta {
             Some(r.get("score"))
         } else {
@@ -296,18 +301,61 @@ pub(crate) fn map_item_list_row(r: sqlx::postgres::PgRow, with_search_meta: bool
     }
 }
 
-/// Combine visible document, file and field matches before optional semantic ranking.
+/// Both clients rank the same hybrid candidates before applying page limits.
+/// Each branch uses its own short user transaction. No connection is held
+/// waiting for the encoder, even when the pool has only one connection.
 pub async fn query_search_items(
-    tx: &mut Transaction<'_, Postgres>,
-    q: &SearchItemsQuery<'_>,
+    pools: &DbPools,
+    ctx: &TxContext,
+    cfg: &Config,
+    mut q: SearchItemsQuery,
 ) -> Result<Vec<ItemListRow>, AppError> {
-    let lexical = query_lexical(tx, q).await?;
-    crate::embeddings::rank(tx, q, lexical).await
+    let plain = q
+        .query
+        .as_deref()
+        .is_some_and(crate::embeddings::plain_text);
+    let mode = if plain
+        && q.expiring.is_none()
+        && q.origin.is_none()
+        && q.source_prefix.is_none()
+        && q.sort == ItemSortOrder::Relevance
+    {
+        cfg.embeddings.mode
+    } else {
+        EmbeddingMode::Off
+    };
+    let limit = q.sql_limit as usize;
+    if mode == EmbeddingMode::Hybrid {
+        q.sql_limit = SEARCH_CANDIDATES;
+    }
+    let include_secrets = cfg.server.allow_secrets;
+    let keywords = q.clone();
+    let lexical = pools.with_user_tx(ctx, move |tx| {
+        Box::pin(async move { query_lexical(tx, &keywords, include_secrets, plain).await })
+    });
+    let semantic = crate::embeddings::search(cfg, pools, ctx, q);
+    match mode {
+        EmbeddingMode::Off => lexical.await,
+        EmbeddingMode::Fallback => {
+            let rows = lexical.await?;
+            if rows.is_empty() {
+                Ok(semantic.await)
+            } else {
+                Ok(rows)
+            }
+        }
+        EmbeddingMode::Hybrid => {
+            let (rows, dense) = tokio::join!(lexical, semantic);
+            Ok(crate::embeddings::fuse(rows?, dense, limit))
+        }
+    }
 }
 
 async fn query_lexical(
     tx: &mut Transaction<'_, Postgres>,
-    q: &SearchItemsQuery<'_>,
+    q: &SearchItemsQuery,
+    include_secrets: bool,
+    plain: bool,
 ) -> Result<Vec<ItemListRow>, AppError> {
     let (expiring_days, include_overdue, console_window) = match q.expiring {
         None => (None, false, false),
@@ -324,14 +372,16 @@ async fn query_lexical(
                 include_str!("search_items.sql"),
                 " ORDER BY ",
                 $order,
-                " LIMIT $11"
+                " LIMIT $5"
             )
         };
     }
 
     let sql: &'static str = match q.sort {
         ItemSortOrder::Relevance => {
-            search_sql!("least(i.ordinality, i.target_rank), i.target_rank NULLS LAST, i.id")
+            search_sql!(
+                "i.exact_title DESC, i.title_rank DESC, least(i.ordinality, i.target_rank), i.target_rank NULLS LAST, i.updated_at DESC, i.id"
+            )
         }
         ItemSortOrder::Updated => search_sql!("i.updated_at DESC, i.id DESC"),
         ItemSortOrder::Created => search_sql!("i.created_at DESC, i.id DESC"),
@@ -343,19 +393,19 @@ async fn query_lexical(
     };
 
     let rows = sqlx::query(sql)
-        .bind(q.query)
-        .bind(q.space)
-        .bind(q.tags)
+        .bind(q.query.as_deref())
+        .bind(q.space.as_deref())
+        .bind(q.tags.as_deref())
         .bind(q.include_archived)
         .bind(q.sql_limit)
         .bind(expiring_days)
         .bind(include_overdue)
         .bind(console_window)
         .bind(q.origin)
-        .bind(q.source_prefix)
-        .bind(q.row_limit.unwrap_or(i64::from(q.sql_limit)))
-        .bind(q.include_secrets)
+        .bind(q.source_prefix.as_deref())
+        .bind(include_secrets)
         .bind(crate::FILE_EXTRACTOR_VERSION)
+        .bind(plain)
         .fetch_all(&mut **tx)
         .await
         .map_err(AppError::from_sqlx)?;
@@ -1012,7 +1062,7 @@ pub async fn set_item_archived(
     expected_version: i32,
     archive: bool,
 ) -> Result<ItemArchiveStateResult, VersionedMutationError> {
-    pools
+    let out = pools
         .with_user_tx(ctx, move |tx| {
             Box::pin(async move {
                 let (owner_msg, update_sql) = if archive {
@@ -1061,7 +1111,15 @@ pub async fn set_item_archived(
             })
         })
         .await
-        .map_err(VersionedMutationError::from_tx_error)
+        .map_err(VersionedMutationError::from_tx_error)?;
+    if out.changed {
+        if archive {
+            pools.wake_embeddings();
+        } else {
+            pools.wake_file_indexing();
+        }
+    }
+    Ok(out)
 }
 
 /// Bulk-archive caller-owned items in canonical `ORDER BY id ASC` lock order without leaking
@@ -1072,7 +1130,7 @@ pub async fn bulk_archive_items(
     dedup_ids: Vec<Uuid>,
     sort_output: bool,
 ) -> Result<BulkArchiveResult, AppError> {
-    pools
+    let out = pools
         .with_user_tx(ctx, move |tx| {
             Box::pin(async move {
                 // Plain SELECT first so already-archived rows are classified without acquiring
@@ -1174,7 +1232,11 @@ pub async fn bulk_archive_items(
                 })
             })
         })
-        .await
+        .await?;
+    if !out.archived_ids.is_empty() {
+        pools.wake_embeddings();
+    }
+    Ok(out)
 }
 
 // ============================================================================

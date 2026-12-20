@@ -361,6 +361,7 @@ pub async fn run_indexer(
         };
         tokio::select! {
             _ = shutdown.changed() => return,
+            _ = pools.wait_for_embedding_work(), if !busy && !failed => {},
             _ = tokio::time::sleep(Duration::from_secs(wait)) => {}
         }
     }

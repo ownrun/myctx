@@ -375,6 +375,7 @@ impl SourceSyncEngine {
                     )
                     .await?;
                 drop(write_lock);
+                self.wake_after_import(outcome.attachments_saved > 0);
                 self.clear_dismissed_triage_keys(
                     auth.user_id,
                     source.id,
@@ -495,6 +496,9 @@ impl SourceSyncEngine {
             )
             .await?;
         drop(write_lock);
+        if outcome.outcome == ImportEmailStatus::Created {
+            self.wake_after_import(outcome.attachments_saved > 0);
+        }
 
         if matches!(
             outcome.outcome,

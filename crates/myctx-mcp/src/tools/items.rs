@@ -20,6 +20,7 @@ use myctx_store::{
 use rmcp::model::CallToolResult;
 use serde_json::json;
 use sqlx::Row;
+use sqlx::postgres::PgRow;
 use uuid::Uuid;
 
 use super::{
@@ -316,35 +317,16 @@ pub async fn search_items(
 
     let include_overdue = input.include_overdue.unwrap_or(true);
     let include_archived = input.include_archived.unwrap_or(false);
-    let include_secrets = deps.config.server.allow_secrets;
     let expiring_within_days = input.expiring_within_days;
-
     let ctx = ro_ctx(deps, auth);
-
-    let embedding = if expiring_within_days.is_none() {
-        myctx_store::embeddings::prepare_query(
-            &deps.config,
-            &deps.pools,
-            &ctx,
-            query.as_deref(),
-            space.as_deref(),
-            tags.as_deref(),
-            include_archived,
-        )
-        .await
-    } else {
-        None
-    };
-
-    let output = deps
-        .pools
-        .with_user_tx(&ctx, move |tx| {
-            Box::pin(async move {
-                // Dedicated expiring_soon browse mode when `expiring_within_days` is set without a text query
-                if let Some(days) = expiring_within_days
-                    && query.is_none()
-                {
-                    let rows = items_domain::query_expiring_items(
+    let expiring_only = query.is_none() && expiring_within_days.is_some();
+    let rows = if let Some(days) = expiring_within_days
+        && query.is_none()
+    {
+        deps.pools
+            .with_user_tx(&ctx, move |tx| {
+                Box::pin(async move {
+                    items_domain::query_expiring_items(
                         tx,
                         &ExpiringItemsQuery {
                             days,
@@ -359,111 +341,71 @@ pub async fn search_items(
                             offset: 0,
                         },
                     )
-                    .await?;
-
-                    let has_more = rows.len() > limit as usize;
-                    let items: Vec<SearchHit> = rows
-                        .into_iter()
-                        .take(limit as usize)
-                        .map(|r| {
-                            let my_access = r.my_access_name().map(str::to_string);
-                            SearchHit {
-                                id: r.id,
-                                space: r.space,
-                                title: r.title,
-                                snippet: None,
-                                tags: r.tags,
-                                external_key: None,
-                                starts_on: r.starts_on,
-                                ends_on: r.ends_on,
-                                days_left: r.days_left,
-                                version: None,
-                                updated_at: r.updated_at,
-                                updated_by: None,
-                                score: None,
-                                match_type: "expiring".to_string(),
-                                matches: None,
-                                my_access,
-                            }
-                        })
-                        .collect();
-
-                    let returned = items.len();
-                    return Ok(SearchItemsOutput {
-                        items,
-                        returned,
-                        has_more,
-                    });
-                }
-
-                // Standard context.search(...) mode (with optional ends_on filter when combined with query)
-                let p_limit: i32 = if expiring_within_days.is_some() {
-                    ((limit + 1) * 3).min(100) as i32
-                } else {
-                    (limit + 1) as i32
-                };
-
-                let rows = items_domain::query_search_items(
-                    tx,
-                    &SearchItemsQuery {
-                        embedding: embedding.as_ref(),
-                        query: query.as_deref(),
-                        space: space.as_deref(),
-                        tags: tags.as_deref(),
-                        include_archived,
-                        include_secrets,
-                        sql_limit: p_limit,
-                        expiring: expiring_within_days.map(|days| {
-                            ExpiringSearchFilter::McpWindow {
-                                days,
-                                include_overdue,
-                            }
-                        }),
-                        origin: None,
-                        source_prefix: None,
-                        sort: ItemSortOrder::Relevance,
-                        row_limit: Some(i64::from(limit) + 1),
-                    },
-                )
-                .await?;
-
-                let has_more = rows.len() > limit as usize;
-                let items: Vec<SearchHit> = rows
-                    .into_iter()
-                    .take(limit as usize)
-                    .map(|r| {
-                        let my_access = r.my_access_name().map(str::to_string);
-                        SearchHit {
-                            id: r.id,
-                            space: r.space,
-                            title: r.title,
-                            snippet: r.snippet,
-                            tags: r.tags,
-                            external_key: r.external_key,
-                            starts_on: r.starts_on,
-                            ends_on: r.ends_on,
-                            days_left: None,
-                            version: Some(r.version),
-                            updated_at: r.updated_at,
-                            updated_by: Some(r.updated_by),
-                            score: r.score,
-                            match_type: r.match_type.unwrap_or_default(),
-                            matches: r.matches,
-                            my_access,
-                        }
-                    })
-                    .collect();
-
-                let returned = items.len();
-                Ok(SearchItemsOutput {
-                    items,
-                    returned,
-                    has_more,
+                    .await
                 })
             })
+            .await?
+    } else {
+        items_domain::query_search_items(
+            &deps.pools,
+            &ctx,
+            &deps.config,
+            SearchItemsQuery {
+                query,
+                space,
+                tags,
+                include_archived,
+                sql_limit: if expiring_within_days.is_some() {
+                    (((limit + 1) * 3) as i32).min(items_domain::SEARCH_CANDIDATES)
+                } else {
+                    (limit + 1) as i32
+                },
+                expiring: expiring_within_days.map(|days| ExpiringSearchFilter::McpWindow {
+                    days,
+                    include_overdue,
+                }),
+                origin: None,
+                source_prefix: None,
+                sort: ItemSortOrder::Relevance,
+            },
+        )
+        .await?
+    };
+    let has_more = rows.len() > limit as usize;
+    let items: Vec<SearchHit> = rows
+        .into_iter()
+        .take(limit as usize)
+        .map(|r| {
+            let my_access = r.my_access_name().map(str::to_string);
+            SearchHit {
+                id: r.id,
+                space: r.space,
+                title: r.title,
+                snippet: if expiring_only { None } else { r.snippet },
+                tags: r.tags,
+                external_key: if expiring_only { None } else { r.external_key },
+                starts_on: r.starts_on,
+                ends_on: r.ends_on,
+                days_left: if expiring_only { r.days_left } else { None },
+                version: (!expiring_only).then_some(r.version),
+                updated_at: r.updated_at,
+                updated_by: (!expiring_only).then_some(r.updated_by),
+                score: r.score,
+                match_type: if expiring_only {
+                    "expiring".to_string()
+                } else {
+                    r.match_type.unwrap_or_default()
+                },
+                matches: r.matches,
+                my_access,
+            }
         })
-        .await?;
-
+        .collect();
+    let output = SearchItemsOutput {
+        returned: items.len(),
+        items,
+        has_more,
+    };
     json_success(&output)
 }
 
@@ -729,6 +671,58 @@ pub async fn save_item(
     create_or_upsert_item(deps, auth, &ctx, input, fields).await
 }
 
+// Match the embedding invalidation triggers using the rows actually written,
+// including the conflict branch of an external-key upsert.
+macro_rules! returning_saved_item {
+    ($statement:literal) => {
+        concat!(
+            $statement,
+            " RETURNING id, space, title, tags, external_key, starts_on, ends_on,
+                        version, created_at, updated_at, updated_by,
+                        old.id IS NULL AS created,
+                        old.version IS DISTINCT FROM new.version AS modified,
+                        (old.title, old.body) IS DISTINCT FROM (new.title, new.body) AS text_changed,
+                        ('no-embed' = ANY(old.tags)) IS TRUE AS was_excluded"
+        )
+    };
+}
+
+fn saved_item(
+    deps: &ToolDeps,
+    (row, aliases_changed): (PgRow, bool),
+) -> Result<CallToolResult, AppError> {
+    let tags: Vec<String> = row.get("tags");
+    if !tags.iter().any(|tag| tag == "no-embed") {
+        if row.get("was_excluded") {
+            deps.pools.wake_file_indexing();
+        } else if row.get("text_changed") {
+            deps.pools.wake_embeddings();
+        }
+    }
+    let changed = row.get::<bool, _>("modified") || aliases_changed;
+    json_success(&SaveItemOutput {
+        id: row.get("id"),
+        space: row.get("space"),
+        title: row.get("title"),
+        tags,
+        external_key: row.get("external_key"),
+        starts_on: row.get("starts_on"),
+        ends_on: row.get("ends_on"),
+        version: row.get("version"),
+        outcome: if row.get("created") {
+            "created"
+        } else if changed {
+            "updated"
+        } else {
+            "unchanged"
+        },
+        changed,
+        created_at: row.get("created_at"),
+        updated_at: row.get("updated_at"),
+        updated_by: row.get("updated_by"),
+    })
+}
+
 async fn update_existing_item(
     deps: &ToolDeps,
     ctx: &TxContext,
@@ -805,7 +799,7 @@ async fn update_existing_item(
         .pools
         .with_user_tx(ctx, move |tx| {
             Box::pin(async move {
-                let updated = sqlx::query(
+                let updated = sqlx::query(returning_saved_item!(
                     "UPDATE context.items
                      SET
                        title        = COALESCE($3::text, title),
@@ -816,10 +810,8 @@ async fn update_existing_item(
                        external_key = CASE WHEN $11::boolean THEN NULL ELSE COALESCE($8::text, external_key) END
                      WHERE id = $1::uuid
                        AND version = $2::integer
-                       AND archived_at IS NULL
-                     RETURNING id, space, title, tags, external_key, starts_on, ends_on,
-                               version, created_at, updated_at, updated_by",
-                )
+                       AND archived_at IS NULL"
+                ))
                 .bind(id)
                 .bind(expected_version)
                 .bind(title.as_deref())
@@ -836,24 +828,8 @@ async fn update_existing_item(
                 .map_err(AppError::from_sqlx)?;
 
                 if let Some(row) = updated {
-                    let version: i32 = row.get("version");
                     let aliases_changed = save_search_aliases(tx, id, aliases.as_deref()).await?;
-                    let changed = version > expected_version || aliases_changed;
-                    return Ok(SaveItemOutput {
-                        id: row.get("id"),
-                        space: row.get("space"),
-                        title: row.get("title"),
-                        tags: row.get("tags"),
-                        external_key: row.get("external_key"),
-                        starts_on: row.get("starts_on"),
-                        ends_on: row.get("ends_on"),
-                        version,
-                        outcome: if changed { "updated" } else { "unchanged" },
-                        changed,
-                        created_at: row.get("created_at"),
-                        updated_at: row.get("updated_at"),
-                        updated_by: row.get("updated_by"),
-                    });
+                    return Ok((row, aliases_changed));
                 }
 
                 // Diagnostic lookup inside the same transaction
@@ -906,7 +882,7 @@ async fn update_existing_item(
         })
         .await?;
 
-    json_success(&out)
+    saved_item(deps, out)
 }
 
 fn parse_create_circles(
@@ -1071,120 +1047,41 @@ async fn create_or_upsert_item(
         .pools
         .with_user_tx(ctx, move |tx| {
             Box::pin(async move {
-                let (item_id, mut row_out, created) = if let Some(ext_key) = external_key {
-                    // Race-free single-statement upsert matching partial unique index `idx_items_external_key`
-                    let row = sqlx::query(
-                        "INSERT INTO context.items (space, title, body, tags, starts_on, ends_on, external_key)
-                         VALUES ($1, $2, $3, $4, $5, $6, $7)
-                         ON CONFLICT (space, external_key)
-                           WHERE external_key IS NOT NULL AND archived_at IS NULL
-                         DO UPDATE SET
-                           title     = EXCLUDED.title,
-                           body      = EXCLUDED.body,
-                           tags      = EXCLUDED.tags,
-                           starts_on = EXCLUDED.starts_on,
-                           ends_on   = EXCLUDED.ends_on
-                         RETURNING id, space, title, tags, external_key, starts_on, ends_on,
-                                   version, created_at, updated_at, updated_by,
-                                   (xmax = 0) AS created,
-                                   (updated_at = now()) AS modified",
-                    )
-                    .bind(&space)
-                    .bind(&title)
-                    .bind(&body)
-                    .bind(&tags)
-                    .bind(starts_on)
-                    .bind(ends_on)
-                    .bind(&ext_key)
-                    .fetch_one(&mut **tx)
-                    .await
-                    .map_err(AppError::from_sqlx)?;
+                // NULL external keys never conflict with the partial unique index.
+                let row = sqlx::query(returning_saved_item!(
+                    "INSERT INTO context.items (space, title, body, tags, starts_on, ends_on, external_key)
+                     VALUES ($1, $2, $3, $4, $5, $6, $7)
+                     ON CONFLICT (space, external_key)
+                       WHERE external_key IS NOT NULL AND archived_at IS NULL
+                     DO UPDATE SET
+                       title     = EXCLUDED.title,
+                       body      = EXCLUDED.body,
+                       tags      = EXCLUDED.tags,
+                       starts_on = EXCLUDED.starts_on,
+                       ends_on   = EXCLUDED.ends_on"
+                ))
+                .bind(&space)
+                .bind(&title)
+                .bind(&body)
+                .bind(&tags)
+                .bind(starts_on)
+                .bind(ends_on)
+                .bind(&external_key)
+                .fetch_one(&mut **tx)
+                .await
+                .map_err(AppError::from_sqlx)?;
 
-                    let item_id: Uuid = row.get("id");
-                    let created: bool = row.get("created");
-                    let modified: bool = row.get("modified");
-                    let (outcome, changed) = if created {
-                        ("created", true)
-                    } else if modified {
-                        ("updated", true)
-                    } else {
-                        ("unchanged", false)
-                    };
-
-                    (
-                        item_id,
-                        SaveItemOutput {
-                            id: item_id,
-                            space: row.get("space"),
-                            title: row.get("title"),
-                            tags: row.get("tags"),
-                            external_key: row.get("external_key"),
-                            starts_on: row.get("starts_on"),
-                            ends_on: row.get("ends_on"),
-                            version: row.get("version"),
-                            outcome,
-                            changed,
-                            created_at: row.get("created_at"),
-                            updated_at: row.get("updated_at"),
-                            updated_by: row.get("updated_by"),
-                        },
-                        created,
-                    )
-                } else {
-                    let row = sqlx::query(
-                        "INSERT INTO context.items (space, title, body, tags, starts_on, ends_on, external_key)
-                         VALUES ($1, $2, $3, $4, $5, $6, NULL)
-                         RETURNING id, space, title, tags, external_key, starts_on, ends_on,
-                                   version, created_at, updated_at, updated_by",
-                    )
-                    .bind(&space)
-                    .bind(&title)
-                    .bind(&body)
-                    .bind(&tags)
-                    .bind(starts_on)
-                    .bind(ends_on)
-                    .fetch_one(&mut **tx)
-                    .await
-                    .map_err(AppError::from_sqlx)?;
-
-                    let item_id: Uuid = row.get("id");
-                    (
-                        item_id,
-                        SaveItemOutput {
-                            id: item_id,
-                            space: row.get("space"),
-                            title: row.get("title"),
-                            tags: row.get("tags"),
-                            external_key: row.get("external_key"),
-                            starts_on: row.get("starts_on"),
-                            ends_on: row.get("ends_on"),
-                            version: row.get("version"),
-                            outcome: "created",
-                            changed: true,
-                            created_at: row.get("created_at"),
-                            updated_at: row.get("updated_at"),
-                            updated_by: row.get("updated_by"),
-                        },
-                        true,
-                    )
-                };
-
-                if save_search_aliases(tx, item_id, aliases.as_deref()).await? && !created {
-                    row_out.changed = true;
-                    row_out.outcome = "updated";
-                }
-
-                // Apply optional create-only ACLs (`co_owners` and `circles`) strictly on new item creation.
-                if created {
+                let item_id: Uuid = row.get("id");
+                let aliases_changed = save_search_aliases(tx, item_id, aliases.as_deref()).await?;
+                if row.get("created") {
                     apply_create_only_acls(tx, item_id, &create_co_owners, &create_circles).await?;
                 }
-
-                Ok(row_out)
+                Ok((row, aliases_changed))
             })
         })
         .await?;
 
-    json_success(&out)
+    saved_item(deps, out)
 }
 
 // ============================================================================
@@ -1655,6 +1552,9 @@ async fn restore_item(
                 })
                 .await?;
 
+            if out.changed {
+                deps.pools.wake_file_indexing();
+            }
             json_success(&out)
         }
         (Some(item_id), None) => {

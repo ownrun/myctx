@@ -6,28 +6,19 @@ mod vector;
 use std::collections::HashMap;
 use std::time::Duration;
 
-use myctx_core::config::{Config, EmbeddingMode};
+use myctx_core::config::Config;
 use myctx_core::db::{DbPools, TxContext};
 use myctx_core::error::AppError;
-use sqlx::{Acquire, Postgres, Transaction};
 use tokio::sync::Semaphore;
 
 pub use self::index::run_indexer;
 use self::provider::EmbeddingProvider;
-use self::vector::Embedding;
 use crate::items::{ItemListRow, SearchItemsQuery, map_item_list_row};
 
 const QUERY_TIMEOUT: Duration = Duration::from_millis(900);
 static QUERY_SLOTS: Semaphore = Semaphore::const_new(4);
 
-pub struct QueryVector {
-    model_key: String,
-    mode: EmbeddingMode,
-    embedding: Embedding,
-    protected: bool,
-}
-
-fn plain_text(query: &str) -> bool {
+pub(crate) fn plain_text(query: &str) -> bool {
     query.chars().any(char::is_alphanumeric)
         && !query.contains('"')
         && !query
@@ -35,30 +26,31 @@ fn plain_text(query: &str) -> bool {
             .any(|s| s.starts_with('-') || s.eq_ignore_ascii_case("OR"))
 }
 
-/// The preflight ends before sending anything. In fallback mode even a partial
-/// lexical hit keeps the entire query local.
-pub async fn prepare_query(
+/// Check enrollment and accessible vectors before sending any query text.
+/// The caller handles fallback using the actual keyword results.
+pub(crate) async fn search(
     cfg: &Config,
     pools: &DbPools,
     ctx: &TxContext,
-    query: Option<&str>,
-    space: Option<&str>,
-    tags: Option<&[String]>,
-    include_archived: bool,
-) -> Option<QueryVector> {
-    let query = query?;
-    if cfg.embeddings.mode == EmbeddingMode::Off || !plain_text(query) {
-        return None;
-    }
+    q: SearchItemsQuery,
+) -> Vec<ItemListRow> {
+    try_search(cfg, pools, ctx, q).await.unwrap_or_default()
+}
+
+async fn try_search(
+    cfg: &Config,
+    pools: &DbPools,
+    ctx: &TxContext,
+    q: SearchItemsQuery,
+) -> Option<Vec<ItemListRow>> {
+    let query = q.query.as_deref()?;
     let provider = cfg.secrets.embedding_backend.as_ref()?;
     let model_key = provider.model_key();
     let search_key = model_key.clone();
-    let text = query.to_owned();
-    let space = space.map(str::to_owned);
-    let tags = tags.filter(|ts| !ts.is_empty()).map(<[String]>::to_vec);
-    let hybrid = cfg.embeddings.mode == EmbeddingMode::Hybrid;
-    let include_secrets = cfg.server.allow_secrets;
-    let protected = provider.accepts_protected_inputs() && include_secrets;
+    let space = q.space.clone();
+    let tags = q.tags.clone();
+    let include_archived = q.include_archived;
+    let protected = provider.accepts_protected_inputs() && cfg.server.allow_secrets;
     let ready = pools
         .with_user_tx(ctx, move |tx| {
             Box::pin(async move {
@@ -68,26 +60,19 @@ pub async fn prepare_query(
                         WHERE ($2::text IS NULL OR i.space=$2 OR EXISTS (
                             SELECT FROM context.item_circles c WHERE c.item_id=i.id AND c.circle=$2))
                           AND ($3::text[] IS NULL OR i.tags @> $3)
-                          AND ($6 OR i.archived_at IS NULL)
+                          AND ($4 OR i.archived_at IS NULL)
                      )
                      SELECT to_regtype('public.vector') IS NOT NULL
                       AND EXISTS (SELECT FROM eligible i WHERE
                           EXISTS (SELECT FROM context.item_embeddings e WHERE e.item_id=i.id AND e.model=$1)
                           OR EXISTS (SELECT FROM context.target_embeddings t
-                              WHERE t.item_id=i.id AND t.model=$1 AND t.extractor IN (0,$8,$9)
-                              AND ($10 OR context.search_target_kind(t.item_id,t.file_id,t.label,t.page_no)='file')))
-                      AND ($4 OR (NOT EXISTS (SELECT FROM context.search($5,$2,$3,$6,1))
-                          AND NOT EXISTS (SELECT FROM context.search_targets(
-                              $5,$7,$8,CASE WHEN $2 IS NULL AND $3 IS NULL THEN NULL
-                                            ELSE ARRAY(SELECT id FROM eligible) END))))",
+                              WHERE t.item_id=i.id AND t.model=$1 AND t.extractor IN (0,$5,$6)
+                              AND ($7 OR context.search_target_kind(t.item_id,t.file_id,t.label,t.page_no)='file')))",
                 )
                 .bind(search_key)
                 .bind(space)
                 .bind(tags)
-                .bind(hybrid)
-                .bind(text)
                 .bind(include_archived)
-                .bind(include_secrets)
                 .bind(crate::FILE_EXTRACTOR_VERSION)
                 .bind(myctx_core::types::IMPORTED_OCR_VERSION)
                 .bind(protected)
@@ -101,7 +86,7 @@ pub async fn prepare_query(
     if !ready {
         return None;
     }
-    let _permit = QUERY_SLOTS.try_acquire().ok()?;
+    let permit = QUERY_SLOTS.try_acquire().ok()?;
     if !pools
         .reserve_embedding_bytes(ctx, None, query.len())
         .await
@@ -113,51 +98,34 @@ pub async fn prepare_query(
         .await
         .ok()?
         .ok()?;
-    Some(QueryVector {
-        model_key,
-        mode: cfg.embeddings.mode,
-        embedding: vectors.pop()?,
-        protected,
-    })
-}
-
-pub(crate) async fn rank(
-    tx: &mut Transaction<'_, Postgres>,
-    q: &SearchItemsQuery<'_>,
-    lexical: Vec<ItemListRow>,
-) -> Result<Vec<ItemListRow>, AppError> {
-    let Some(vector) = q.embedding else {
-        return Ok(lexical);
-    };
-    if vector.mode == EmbeddingMode::Fallback && !lexical.is_empty() {
-        return Ok(lexical);
-    }
-    // A savepoint lets a missing operator/extension or semantic statement
-    // timeout leave the lexical results and the caller's transaction usable.
-    let mut nested = tx.begin().await.map_err(AppError::from_sqlx)?;
-    let rows = sqlx::query(include_str!("rank.sql"))
-        .bind(vector.embedding.as_slice())
-        .bind(&vector.model_key)
-        .bind(q.space)
-        .bind(q.tags)
-        .bind(q.sql_limit)
-        .bind(q.include_archived)
-        .bind(vector.protected)
-        .bind(crate::FILE_EXTRACTOR_VERSION)
-        .bind(myctx_core::types::IMPORTED_OCR_VERSION)
-        .fetch_all(&mut *nested)
-        .await;
-    let Ok(rows) = rows else {
-        nested.rollback().await.map_err(AppError::from_sqlx)?;
-        tracing::warn!("semantic ranking unavailable, using lexical search");
-        return Ok(lexical);
-    };
-    nested.commit().await.map_err(AppError::from_sqlx)?;
-    let dense = rows
-        .into_iter()
-        .map(|r| map_item_list_row(r, true))
-        .collect();
-    Ok(fuse(lexical, dense, q.sql_limit as usize))
+    drop(permit);
+    let vector = vectors.pop()?;
+    let rows = pools
+        .with_user_tx(ctx, move |tx| {
+            Box::pin(async move {
+                sqlx::query(include_str!("rank.sql"))
+                    .bind(vector.as_slice())
+                    .bind(model_key)
+                    .bind(q.space)
+                    .bind(q.tags)
+                    .bind(q.sql_limit)
+                    .bind(q.include_archived)
+                    .bind(protected)
+                    .bind(crate::FILE_EXTRACTOR_VERSION)
+                    .bind(myctx_core::types::IMPORTED_OCR_VERSION)
+                    .fetch_all(&mut **tx)
+                    .await
+                    .map_err(AppError::from_sqlx)
+            })
+        })
+        .await
+        .map_err(|_| tracing::warn!("semantic ranking unavailable, using keyword search"))
+        .ok()?;
+    Some(
+        rows.into_iter()
+            .map(|r| map_item_list_row(r, true))
+            .collect(),
+    )
 }
 
 // A document can match keywords in its body and semantics on an attachment.
@@ -195,14 +163,21 @@ fn merge_matches(hit: &mut ItemListRow, other: ItemListRow) {
     }
 }
 
-fn fuse(lexical: Vec<ItemListRow>, dense: Vec<ItemListRow>, limit: usize) -> Vec<ItemListRow> {
+pub(crate) fn fuse(
+    mut lexical: Vec<ItemListRow>,
+    mut dense: Vec<ItemListRow>,
+    limit: usize,
+) -> Vec<ItemListRow> {
     if dense.is_empty() {
+        lexical.truncate(limit);
         return lexical;
     }
     if lexical.is_empty() {
+        dense.truncate(limit);
         return dense;
     }
     // Reciprocal rank fusion. Prefer lexical snippets when both branches hit.
+    let reciprocal_rank = |pos: usize| 1.0 / (11 + pos) as f64;
     let mut indices = HashMap::new();
     let mut hits: Vec<(f64, ItemListRow)> = Vec::new();
     for arm in [lexical, dense] {
@@ -211,7 +186,15 @@ fn fuse(lexical: Vec<ItemListRow>, dense: Vec<ItemListRow>, limit: usize) -> Vec
                 std::collections::hash_map::Entry::Vacant(entry) => {
                     let index = hits.len();
                     entry.insert(index);
-                    hits.push((0.0, row));
+                    // Exact titles lead the keyword list. Give them the
+                    // equivalent of a first-place hit so even an unindexed
+                    // title beats a partial match in both lists.
+                    let bonus = if row.exact_title {
+                        reciprocal_rank(0)
+                    } else {
+                        0.0
+                    };
+                    hits.push((bonus, row));
                     index
                 }
                 std::collections::hash_map::Entry::Occupied(entry) => {
@@ -220,7 +203,7 @@ fn fuse(lexical: Vec<ItemListRow>, dense: Vec<ItemListRow>, limit: usize) -> Vec
                     index
                 }
             };
-            hits[idx].0 += 1.0 / (11 + pos) as f64;
+            hits[idx].0 += reciprocal_rank(pos);
         }
     }
     hits.sort_by(|a, b| b.0.total_cmp(&a.0));
@@ -253,6 +236,7 @@ mod tests {
             updated_by: "test".into(),
             archived_at: None,
             my_access_level: 3,
+            exact_title: false,
             score: Some(0.7),
             match_type: Some(source.into()),
             matches: None,
@@ -270,6 +254,29 @@ mod tests {
         assert_eq!(ids, [2, 1, 3]);
         assert_eq!(result[0].snippet.as_deref(), Some("fts"));
         assert_eq!(fuse(vec![hit(1, "fts")], vec![], 1)[0].score, Some(0.7));
+    }
+
+    #[test]
+    fn exact_titles_keep_priority_without_vectors() {
+        let mut exact = hit(1, "title+fts");
+        exact.exact_title = true;
+        let mut another = hit(2, "title+fts");
+        another.exact_title = true;
+        let result = fuse(
+            vec![exact, another, hit(3, "title+fts")],
+            vec![hit(3, "semantic")],
+            3,
+        );
+        let ids: Vec<_> = result.iter().map(|r| r.id.as_u128()).collect();
+        assert_eq!(ids, [1, 2, 3]);
+        assert!(result[1].score > result[2].score);
+    }
+
+    #[test]
+    fn fusion_trims_single_branch_results() {
+        let rows = || vec![hit(1, "fts"), hit(2, "fts")];
+        assert_eq!(fuse(rows(), vec![], 1).len(), 1);
+        assert_eq!(fuse(vec![], rows(), 1).len(), 1);
     }
 
     #[test]

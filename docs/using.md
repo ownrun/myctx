@@ -68,6 +68,8 @@ Choose **History** beside a replacement to download earlier versions you can see
 
 The main search box and the MCP tool `search_items` search documents, filenames, file descriptions and [indexed file text](operations/search.md#index-pdf-text-and-scans). Expand a result to see all matching files and fields. Open a file match to jump to the attachment. The **Files** library also lets you filter by file type.
 
+You can search by title or filename as soon as you save. With results sorted by relevance, `review repo` puts "Review repo" ahead of "How to review a repository", even while indexing is in progress. Searching inside files and finding matches by meaning can take longer. If you just uploaded a file, try its name first.
+
 Try `wifi` to find a note, a file named `wifi.pdf` or a secret field named `wifi_password`. Results show where the match came from. Opening a field takes you to the locked secret. [Your access](sharing.md#vault-access-and-attachments) determines which files can match by content.
 
 > Add "spreadsheet download" as a search alias for "CSV export" in myctx. Keep the existing aliases.

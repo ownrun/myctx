@@ -128,6 +128,10 @@ WHERE e.item_id = i.id AND i.space = :'space';
 
 ### 4.4 Check indexing
 
+Changes to document text, filenames and secret field names wake the relevant local workers after commit. Updating a secret value alone leaves the workers idle. Multipart uploads wake them when the file is published. When extraction saves new pages, it wakes the embedding worker again.
+
+Workers combine rapid changes into one wake-up and scan PostgreSQL for outstanding work. They also poll to catch changes from other instances and direct SQL writes. A backlog or a retry delay can slow indexing. A title match alone does not confirm that the encoder ran.
+
 Vector counts per model:
 
 ```sql

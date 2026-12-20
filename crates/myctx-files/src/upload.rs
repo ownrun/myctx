@@ -379,7 +379,7 @@ pub async fn commit_staged_upload_with_file_id(
 
     // Keep large BYTEA writes on the dedicated pool. Both paths publish
     // through the same transaction so replacements always inherit protection.
-    match staged {
+    let published = match staged {
         StagedUpload::Inline { .. } => {
             pools
                 .with_file_user_tx(write_ctx, move |tx| {
@@ -394,7 +394,9 @@ pub async fn commit_staged_upload_with_file_id(
                 })
                 .await
         }
-    }
+    }?;
+    pools.wake_file_indexing();
+    Ok(published)
 }
 
 async fn publish_upload(

@@ -281,6 +281,7 @@ impl SourceSyncEngine {
                 }
 
                 if outcome.outcome == ImportEmailStatus::Created {
+                    self.wake_after_import(outcome.attachments_saved > 0);
                     self.record_audit(
                         auth.user_id,
                         auth.db_role.as_str(),

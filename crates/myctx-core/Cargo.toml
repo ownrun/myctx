@@ -24,10 +24,8 @@ serde_json = { workspace = true }
 sqlx = { workspace = true, features = ["uuid", "chrono", "json"] }
 thiserror = { workspace = true }
 tracing = { workspace = true }
+tokio = { workspace = true, features = ["sync"] }
 uuid = { workspace = true }
-
-[dev-dependencies]
-tokio = { workspace = true }
 
 [lints]
 workspace = true

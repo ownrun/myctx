@@ -59,6 +59,14 @@ pub struct SourceSyncEngine {
 }
 
 impl SourceSyncEngine {
+    fn wake_after_import(&self, has_files: bool) {
+        if has_files {
+            self.pools.wake_file_indexing();
+        } else {
+            self.pools.wake_embeddings();
+        }
+    }
+
     pub fn new(
         config: Arc<Config>,
         pools: DbPools,

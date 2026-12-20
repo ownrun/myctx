@@ -1368,7 +1368,7 @@ pub async fn move_item_space(
     ctx: &TxContext,
     params: MoveItemSpaceParams,
 ) -> Result<MoveItemSpaceResult, VersionedMutationError> {
-    pools
+    let out = pools
         .with_user_tx(ctx, move |tx| {
             Box::pin(async move {
                 // Plain SELECT first so read-only / non-owner members get 403 instead of 404,
@@ -1609,5 +1609,9 @@ pub async fn move_item_space(
             })
         })
         .await
-        .map_err(VersionedMutationError::from_tx_error)
+        .map_err(VersionedMutationError::from_tx_error)?;
+    if out.changed {
+        pools.wake_file_indexing();
+    }
+    Ok(out)
 }

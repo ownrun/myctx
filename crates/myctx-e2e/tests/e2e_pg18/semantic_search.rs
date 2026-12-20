@@ -16,7 +16,142 @@ use tokio::net::TcpListener;
 use tokio::sync::{Mutex, watch};
 use uuid::Uuid;
 
-use super::harness::{E2eEnv, json_str, run_configured_test};
+use super::harness::{E2eEnv, json_str, json_uuid, run_configured_test};
+
+pub async fn wakeups(env: &E2eEnv) -> Result<()> {
+    let jwt = env.alice_jwt()?;
+    let alice = env.alice_web().await?;
+    // Applying ACLs fails after INSERT and must roll back the entire save.
+    let failure = env
+        .tool_err(
+            &jwt,
+            "save_item",
+            json!({
+                "title":"Rolled back", "co_owners":["missinguser"], "reason":"reject missing owner"
+            }),
+            "INVALID_INPUT",
+        )
+        .await?;
+    assert!(json_str(&failure["error"], "message")?.contains("does not exist"));
+    env.check_indexing_wakeups(false, false);
+
+    let mut article = json!({"title":"Review", "external_key":"wakeups", "reason":"test indexing"});
+    let created = env.tool_ok(&jwt, "save_item", article.clone()).await?;
+    let id = json_str(&created, "id")?;
+    env.check_indexing_wakeups(true, false);
+    env.tool_ok(&jwt, "save_item", article.clone()).await?;
+    env.check_indexing_wakeups(false, false);
+    article["body"] = json!("New body");
+    let updated = env.tool_ok(&jwt, "save_item", article).await?;
+    env.check_indexing_wakeups(true, false);
+
+    let mut version = updated["version"].clone();
+    for (patch, embeddings, extraction) in [
+        (json!({"tags":["notes"]}), false, false),
+        (json!({"title":"Review repo"}), true, false),
+        (json!({"tags":["no-embed"]}), false, false),
+        (json!({"body":"Updated while excluded"}), false, false),
+        (json!({"tags":[]}), true, true),
+    ] {
+        let mut args = patch;
+        args["id"] = json!(id);
+        args["expected_version"] = version;
+        args["reason"] = json!("test indexing");
+        version = env.tool_ok(&jwt, "save_item", args).await?["version"].clone();
+        env.check_indexing_wakeups(embeddings, extraction);
+    }
+
+    alice.put_secret(id, 0, json!({"code":"first"})).await?;
+    env.check_indexing_wakeups(true, false);
+    alice.put_secret(id, 1, json!({"code":"second"})).await?;
+    env.check_indexing_wakeups(false, false);
+    alice
+        .put_secret(id, 2, json!({"door_code":"second"}))
+        .await?;
+    env.check_indexing_wakeups(true, false);
+
+    let upload = |filename: &str, bytes: &str| {
+        json!({
+            "item_id":id, "filename":filename, "mime_type":"text/plain",
+            "content_base64":bytes, "reason":"test indexing"
+        })
+    };
+    let first = env
+        .tool_ok(&jwt, "upload_file", upload("one.txt", "YWJj"))
+        .await?;
+    env.tool_ok(&jwt, "upload_file", upload("two.txt", "ZGVm"))
+        .await?;
+    env.check_indexing_wakeups(true, true);
+    env.check_indexing_wakeups(false, false);
+    env.tool_err(
+        &jwt,
+        "upload_file",
+        upload("duplicate.txt", "YWJj"),
+        "EXTERNAL_KEY_CONFLICT",
+    )
+    .await?;
+    env.check_indexing_wakeups(false, false);
+
+    let mut replacement = upload("renamed.txt", "Z2hp");
+    replacement["replace_file_id"] = first["id"].clone();
+    let replaced = env.tool_ok(&jwt, "upload_file", replacement).await?;
+    env.check_indexing_wakeups(true, true);
+
+    // Names are searchable before extraction. Only the current revision matches.
+    let hits = env
+        .tool_ok(&jwt, "search_items", json!({"query":"renamed.txt"}))
+        .await?;
+    assert_eq!(hits["items"][0]["matches"][0]["file_id"], replaced["id"]);
+    let old = alice.get_json("/api/content/items?q=one.txt").await?;
+    assert_eq!(old["items"], json!([]));
+    env.check_indexing_wakeups(false, false);
+    Ok(())
+}
+
+// Exercise title ranking without pgvector or an encoder.
+pub async fn titles(env: &E2eEnv) -> Result<()> {
+    let mut tx = env.begin_vault_tx(env.alice_id).await?;
+    sqlx::query(
+        "INSERT INTO context.items(space,title,body) VALUES
+         (context.acting_user(),'Message','Review repo'),
+         (context.acting_user(),'Review a repository',''),
+         (context.acting_user(),'How to review repo changes',''),
+         (context.acting_user(),'Review repo','')",
+    )
+    .execute(&mut *tx)
+    .await?;
+    tx.commit().await?;
+
+    let args = json!({"query":"REVIEW repo"});
+    let result = env
+        .tool_ok(&env.alice_jwt()?, "search_items", args.clone())
+        .await?;
+    let titles = result["items"]
+        .as_array()
+        .context("title matches")?
+        .iter()
+        .map(|row| json_str(row, "title"))
+        .collect::<Result<Vec<_>>>()?;
+    assert_eq!(
+        titles,
+        [
+            "Review repo",
+            "How to review repo changes",
+            "Review a repository",
+            "Message"
+        ]
+    );
+    let bob = env.tool_ok(&env.bob_jwt()?, "search_items", args).await?;
+    assert_eq!(bob["items"], json!([]));
+
+    let alice = env.alice_web().await?;
+    let page = alice
+        .get_json("/api/content/items?q=review%20repo&limit=1&offset=2")
+        .await?;
+    assert_eq!(page["items"][0]["title"], "Review a repository");
+    assert_eq!(page["next_offset"], 3);
+    Ok(())
+}
 
 fn vector(text: &str) -> [i32; 4] {
     match text.trim() {
@@ -27,11 +162,14 @@ fn vector(text: &str) -> [i32; 4] {
     }
 }
 
-pub async fn run() -> Result<()> {
+pub async fn run(hybrid: bool) -> Result<()> {
+    let name = if hybrid {
+        "e2e_hybrid_search"
+    } else {
+        "e2e_semantic_search"
+    };
     if std::env::var("MYCTX_TEST_PGVECTOR").as_deref() != Ok("1") {
-        eprintln!(
-            "SKIPPED e2e_semantic_search: set MYCTX_TEST_PGVECTOR=1 with pgvector installed."
-        );
+        eprintln!("SKIPPED {name}: set MYCTX_TEST_PGVECTOR=1 with pgvector installed.");
         return Ok(());
     }
     let listener = TcpListener::bind("127.0.0.1:0").await?;
@@ -51,6 +189,9 @@ pub async fn run() -> Result<()> {
             async move {
                 let texts: Vec<String> = serde_json::from_value(body["input"].clone())
                     .map_err(|_| StatusCode::BAD_REQUEST)?;
+                if texts == ["repo changes"] {
+                    return Err(StatusCode::SERVICE_UNAVAILABLE);
+                }
                 let data: Vec<_> = texts
                     .iter()
                     .enumerate()
@@ -62,10 +203,20 @@ pub async fn run() -> Result<()> {
         }),
     );
     let test = run_configured_test(
-        "e2e_semantic_search",
-        "[embeddings]\nmode='fallback'",
+        name,
+        if hybrid {
+            "[embeddings]\nmode='hybrid'"
+        } else {
+            "[embeddings]\nmode='fallback'"
+        },
         Some(backend),
-        async |env| exercise(env, &inputs).await,
+        async |env| {
+            if hybrid {
+                exercise_hybrid(env, &inputs).await
+            } else {
+                exercise(env, &inputs).await
+            }
+        },
     );
     tokio::select! {
         result = test => result,
@@ -76,7 +227,7 @@ pub async fn run() -> Result<()> {
     }
 }
 
-async fn exercise(env: &E2eEnv, inputs: &Mutex<Vec<String>>) -> Result<()> {
+async fn enroll(env: &E2eEnv) -> Result<()> {
     env.ephemeral_admin_pool
         .execute("CREATE EXTENSION vector")
         .await?;
@@ -84,6 +235,222 @@ async fn exercise(env: &E2eEnv, inputs: &Mutex<Vec<String>>) -> Result<()> {
         .bind(env.alice_id.as_uuid())
         .execute(&env.ephemeral_admin_pool)
         .await?;
+    Ok(())
+}
+
+// Block one table unique to each branch in the disposable test database.
+// Seeing both waiters at once proves overlap without timing either search.
+async fn check_parallel_search(env: &E2eEnv, jwt: &str) -> Result<()> {
+    let mut tx = env.ephemeral_admin_pool.begin().await?;
+    tx.execute(
+        "LOCK TABLE context.search_settings, context.item_embeddings IN ACCESS EXCLUSIVE MODE",
+    )
+    .await?;
+    let wait_for_both = async {
+        loop {
+            let both: bool = sqlx::query_scalar(
+                "SELECT count(DISTINCT pid) = 2 AND count(DISTINCT relation) = 2
+                 FROM pg_locks WHERE NOT granted AND database = (SELECT oid FROM pg_database
+                    WHERE datname = current_database()) AND relation IN
+                    ('context.search_settings'::regclass,'context.item_embeddings'::regclass)",
+            )
+            .fetch_one(&mut *tx)
+            .await?;
+            if both {
+                return tx.rollback().await;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    };
+    let search = env.tool_ok(
+        jwt,
+        "search_items",
+        json!({"query":"review repo","limit":1}),
+    );
+    let (_, result) = tokio::try_join!(
+        async {
+            tokio::time::timeout(Duration::from_secs(5), wait_for_both)
+                .await
+                .context("keyword and semantic queries never overlapped")??;
+            Ok::<_, anyhow::Error>(())
+        },
+        search,
+    )?;
+    assert_eq!(result["items"][0]["title"], "How to review a repository");
+    Ok(())
+}
+
+async fn exercise_hybrid(env: &E2eEnv, inputs: &Mutex<Vec<String>>) -> Result<()> {
+    enroll(env).await?;
+    let jwt = env.alice_jwt()?;
+    // Pause the worker after its empty article scan. Save during the file
+    // scan so the worker must retain the signal until it goes idle.
+    let mut tx = env.ephemeral_admin_pool.begin().await?;
+    tx.execute("LOCK TABLE context.target_embeddings IN ACCESS EXCLUSIVE MODE")
+        .await?;
+    let save = async {
+        while !sqlx::query_scalar::<_, bool>(
+            "SELECT EXISTS (SELECT FROM pg_locks WHERE NOT granted
+             AND database = (SELECT oid FROM pg_database WHERE datname = current_database())
+             AND relation = 'context.target_embeddings'::regclass)",
+        )
+        .fetch_one(&mut *tx)
+        .await?
+        {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        let saved = env
+            .tool_ok(
+                &jwt,
+                "save_item",
+                json!({
+                    "title":"How to review a repository", "body":"Useful steps. ".repeat(80),
+                    "reason":"save while the indexer is busy"
+                }),
+            )
+            .await?;
+        tx.rollback().await?;
+        json_uuid(&saved, "id")
+    };
+    let (_shutdown, stop) = watch::channel(false);
+    let index = run_until(
+        env,
+        run_indexer(
+            env.config.secrets.embedding_backend.clone(),
+            true,
+            env.pools.clone(),
+            stop,
+        ),
+        "SELECT count(*) FROM context.item_embeddings",
+        1,
+    );
+    let (article, ()) = tokio::time::timeout(Duration::from_secs(10), async {
+        tokio::try_join!(save, index)
+    })
+    .await
+    .context("indexer missed the committed article before the next poll")??;
+    take_inputs(inputs).await;
+
+    // Full literal body hits can fill even the largest MCP page. Give the
+    // last hit a weaker semantic match as well, so it competes in both lists.
+    let mut tx = env.begin_vault_tx(env.alice_id).await?;
+    sqlx::query(
+        "INSERT INTO context.items(space,title,body)
+         SELECT context.acting_user(),'Message '||n,'Please review repo changes'
+         FROM generate_series(1,40) n",
+    )
+    .execute(&mut *tx)
+    .await?;
+    tx.commit().await?;
+    sqlx::query(
+        "INSERT INTO context.item_embeddings(item_id,model,chunk_no,start_char,end_char,embedding)
+         SELECT i.id,e.model,0,0,10,ARRAY[0,0,1,2]::real[]
+         FROM context.items i CROSS JOIN context.item_embeddings e
+         WHERE i.title='Message 40' AND e.item_id=$1",
+    )
+    .bind(article)
+    .execute(&env.ephemeral_admin_pool)
+    .await?;
+
+    check_parallel_search(env, &jwt).await?;
+    for limit in [1, 10, 30] {
+        let result = env
+            .tool_ok(
+                &jwt,
+                "search_items",
+                json!({"query":"review repo","limit":limit}),
+            )
+            .await?;
+        let first = &result["items"][0];
+        assert_eq!(first["id"], article.to_string());
+        assert_eq!(first["match_type"], "title+fts");
+        assert!(first["score"].as_f64().is_some_and(|s| s > 0.18));
+        assert_eq!(result["has_more"], true);
+    }
+    let alice = env.alice_web().await?;
+    let console = alice.get_json("/api/content/items?q=review%20repo").await?;
+    assert_eq!(console["items"][0]["id"], article.to_string());
+    assert_eq!(take_inputs(inputs).await, ["review repo"; 5]);
+
+    // The last keyword hit is outside every MCP page. Both clients must
+    // still combine it with its semantic match before trimming the results.
+    let console = alice.get_json("/api/content/items?q=changes").await?;
+    assert_eq!(console["items"][0]["title"], "Message 40");
+    for limit in [1, 10, 30] {
+        let result = env
+            .tool_ok(
+                &jwt,
+                "search_items",
+                json!({"query":"changes","limit":limit}),
+            )
+            .await?;
+        let hits = result["items"].as_array().context("MCP hits")?;
+        assert_eq!(hits.len(), limit);
+        for (pos, hit) in hits.iter().enumerate() {
+            assert_eq!(hit["id"], console["items"][pos]["id"]);
+        }
+        assert_eq!(result["has_more"], true);
+    }
+    assert_eq!(take_inputs(inputs).await, ["changes"; 4]);
+    let unavailable = env
+        .tool_ok(
+            &jwt,
+            "search_items",
+            json!({"query":"repo changes","limit":1}),
+        )
+        .await?;
+    assert_eq!(unavailable["items"].as_array().context("hits")?.len(), 1);
+    assert_eq!(unavailable["items"][0]["match_type"], "fts");
+    assert_eq!(unavailable["has_more"], true);
+
+    // A prefix expansion must never override search operators or filters.
+    for args in [
+        json!({"query":"review repo -repository"}),
+        json!({"query":"\"review repo\""}),
+        json!({"query":"review repo","tags":["absent"]}),
+    ] {
+        let result = env.tool_ok(&jwt, "search_items", args).await?;
+        assert!(
+            result["items"]
+                .as_array()
+                .context("hits")?
+                .iter()
+                .all(|hit| hit["id"] != article.to_string())
+        );
+    }
+    assert!(inputs.lock().await.is_empty());
+
+    // The worker has stopped. An exact title must still beat older hits
+    // present in both rankings, even on a single-result page.
+    let fresh = env
+        .tool_ok(
+            &jwt,
+            "save_item",
+            json!({
+                "title":"Review repo", "reason":"check visibility before indexing"
+            }),
+        )
+        .await?;
+    let mcp = env
+        .tool_ok(
+            &jwt,
+            "search_items",
+            json!({"query":"REVIEW repo","limit":1}),
+        )
+        .await?;
+    let web = alice
+        .get_json("/api/content/items?q=REVIEW%20repo&limit=1")
+        .await?;
+    for results in [mcp, web] {
+        let first = &results["items"][0];
+        assert_eq!(first["id"], fresh["id"]);
+        assert_eq!(first["match_type"], "title+fts");
+    }
+    Ok(())
+}
+
+async fn exercise(env: &E2eEnv, inputs: &Mutex<Vec<String>>) -> Result<()> {
+    enroll(env).await?;
     let mut tx = env.begin_vault_tx(env.alice_id).await?;
     let doc: Uuid = sqlx::query_scalar(
         "INSERT INTO context.items(space,title) VALUES(context.acting_user(),'Records') RETURNING id")
@@ -110,8 +477,8 @@ async fn exercise(env: &E2eEnv, inputs: &Mutex<Vec<String>>) -> Result<()> {
     .await?;
     tx.commit().await?;
 
-    // Let extraction finish first. Otherwise a fast indexer can idle for
-    // a full polling interval between the filename and its extracted text.
+    // Raw SQL seeds bypass application signals. Only the extractor can
+    // wake the embedding worker when its page inserts commit.
     let (_shutdown, stop) = watch::channel(false);
     let extractor = Extractor::configured(true, true)?.context("text extractor")?;
     let blobs = Arc::new(LocalFsBlobStore::open(env.blob_dir.clone())?);
@@ -122,6 +489,8 @@ async fn exercise(env: &E2eEnv, inputs: &Mutex<Vec<String>>) -> Result<()> {
         2,
     )
     .await?;
+
+    env.check_indexing_wakeups(true, false);
 
     // Both configurations use the same endpoint. Loopback alone must not
     // opt the service into encoding protected inputs.
@@ -161,6 +530,10 @@ async fn exercise(env: &E2eEnv, inputs: &Mutex<Vec<String>>) -> Result<()> {
         inputs.lock().await.is_empty(),
         "fallback mode encoded a keyword hit"
     );
+    // No exact word matches "reco". A plain title prefix is still local.
+    let prefix = search("reco").await?;
+    assert_eq!(prefix["items"][0]["id"], doc.to_string());
+    assert!(inputs.lock().await.is_empty());
     let filtered = env
         .tool_ok(
             &jwt,

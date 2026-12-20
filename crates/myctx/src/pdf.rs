@@ -193,12 +193,12 @@ impl Extractor {
             Some("Index file text".into()),
             pools.file_statement_timeout_ms(),
         );
-        pools
+        let inserted = pools
             .with_user_tx(&write, move |tx| {
                 Box::pin(async move {
                     // Lock and recheck the same file, version, active parent and current write grant.
                     // The insert policy independently enforces the live checks for every page.
-                    sqlx::query(
+                    let result = sqlx::query(
                         "WITH source AS (
                     SELECT f.id, f.checksum FROM vault.files f
                     CROSS JOIN LATERAL context.vault_parent_item_meta(f.item_id, true) m
@@ -222,10 +222,13 @@ impl Extractor {
                     .execute(&mut **tx)
                     .await
                     .map_err(AppError::from_sqlx)?;
-                    Ok(())
+                    Ok(result.rows_affected() > 0)
                 })
             })
             .await?;
+        if inserted {
+            pools.wake_embeddings();
+        }
         Ok(true)
     }
 
@@ -271,6 +274,7 @@ impl Extractor {
             };
             tokio::select! {
                 _ = shutdown.changed() => return,
+                _ = pools.wait_for_extraction_work(), if !busy && !failed => {},
                 _ = tokio::time::sleep(Duration::from_secs(delay)) => {}
             }
         }

@@ -569,6 +569,7 @@ pub async fn restore_file_version(
             Box::pin(myctx_store::restore_file_revision(tx, current, source))
         })
         .await?;
+    state.pools.wake_file_indexing();
     Ok(no_cache_json(&serde_json::json!({"file_id":id})))
 }
 

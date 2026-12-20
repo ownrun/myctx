@@ -6,6 +6,7 @@ use chrono::{DateTime, Utc};
 use secrecy::ExposeSecret;
 use sqlx::postgres::{PgConnectOptions, PgPoolOptions, PgRow};
 use sqlx::{Executor, PgPool, Postgres, Row, Transaction};
+use tokio::sync::Notify;
 use uuid::Uuid;
 
 use crate::config::{Config, DbRole};
@@ -231,6 +232,8 @@ impl UploadBudget {
 pub struct DbPools {
     main: PgPool,
     file: PgPool,
+    embedding_work: Arc<Notify>,
+    extraction_work: Arc<Notify>,
     quota_policy: Arc<str>,
     limit_embeddings: bool,
     limit_files: bool,
@@ -313,6 +316,8 @@ impl DbPools {
         Ok(Self {
             main,
             file,
+            embedding_work: Arc::default(),
+            extraction_work: Arc::default(),
             quota_policy,
             limit_embeddings: quotas.any_limit(|l| l.embedding_bytes),
             limit_files: quotas.any_limit(|l| l.file_bytes),
@@ -331,12 +336,34 @@ impl DbPools {
         Self {
             main,
             file,
+            embedding_work: Arc::default(),
+            extraction_work: Arc::default(),
             quota_policy: Arc::from(""),
             limit_embeddings: false,
             limit_files: false,
             default_statement_timeout_ms,
             file_statement_timeout_ms,
         }
+    }
+
+    /// Signal after commit. Each worker has one waiter, so notify_one retains
+    /// a single wake-up across bursts and scans. Pending work lives in Postgres.
+    pub fn wake_embeddings(&self) {
+        self.embedding_work.notify_one();
+    }
+
+    /// A published file has a searchable name before its pages are extracted.
+    pub fn wake_file_indexing(&self) {
+        self.extraction_work.notify_one();
+        self.wake_embeddings();
+    }
+
+    pub async fn wait_for_embedding_work(&self) {
+        self.embedding_work.notified().await;
+    }
+
+    pub async fn wait_for_extraction_work(&self) {
+        self.extraction_work.notified().await;
     }
 
     /// Raw main pool - ONLY for `mcp.*` / `ingest.*` queries as `myctx_mcp` and `/readyz`.

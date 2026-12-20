@@ -107,6 +107,21 @@ async fn e2e_quotas() -> Result<()> {
 }
 
 #[tokio::test]
+async fn e2e_indexing_wakeups() -> Result<()> {
+    run_e2e_test("e2e_indexing_wakeups", suite::semantic_search::wakeups).await
+}
+
+#[tokio::test]
+async fn e2e_title_search() -> Result<()> {
+    run_e2e_test("e2e_title_search", suite::semantic_search::titles).await
+}
+
+#[tokio::test]
 async fn e2e_semantic_search() -> Result<()> {
-    Box::pin(suite::semantic_search::run()).await
+    Box::pin(suite::semantic_search::run(false)).await
+}
+
+#[tokio::test]
+async fn e2e_hybrid_search() -> Result<()> {
+    Box::pin(suite::semantic_search::run(true)).await
 }

@@ -448,6 +448,9 @@ recipients = ["{pub1}", "{pub_recovery}"]
             .context("missing bob_item id")?,
     )?;
 
+    // Drain the coalesced wake-up from the three document saves.
+    env.check_indexing_wakeups(true, false);
+
     // ========================================================================
     // SCENARIO 1: Multi-part R2 equal-size uploads (12 MiB M=3, 10 MiB exact M=2,
     // 5 MiB M=1) via Console API & `/u/{tok}`, full GET, Range 206, and verify-blobs
@@ -534,6 +537,7 @@ recipients = ["{pub1}", "{pub_recovery}"]
         "R2 requires strictly identical non-final ciphertext part lengths"
     );
 
+    env.check_indexing_wakeups(false, false);
     let comp_12m_resp = env
         .http
         .post(format!(
@@ -546,6 +550,7 @@ recipients = ["{pub1}", "{pub_recovery}"]
         .send()
         .await?;
     assert_eq!(comp_12m_resp.status(), StatusCode::CREATED);
+    env.check_indexing_wakeups(true, true);
     let comp_12m: Value = comp_12m_resp.json().await?;
     let file_12m_id = Uuid::parse_str(comp_12m["file_id"].as_str().context("file_12m_id")?)?;
     assert_eq!(comp_12m["size_bytes"], payload_12m.len() as u64);
@@ -564,6 +569,7 @@ recipients = ["{pub1}", "{pub_recovery}"]
         .send()
         .await?;
     assert_eq!(comp_12m_again.status(), StatusCode::OK);
+    env.check_indexing_wakeups(false, false);
 
     // Verify DB state (`vault.files` + cleared `encrypted_dek` on published `mcp.blob_uploads`).
     let vf_row = sqlx::query(

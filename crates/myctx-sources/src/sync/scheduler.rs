@@ -609,6 +609,7 @@ impl SourceSyncEngine {
         drop(write_lock);
 
         if outcome.inserted {
+            self.wake_after_import(outcome.attached_files > 0);
             self.clear_dismissed_triage_keys(
                 source.owner_user_id,
                 source.id,
