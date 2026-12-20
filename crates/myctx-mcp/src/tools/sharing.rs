@@ -1,6 +1,6 @@
 use myctx_core::error::{AppError, McpErrorCode};
 use myctx_core::types::AuthUser;
-use myctx_core::validated::AuthScope;
+use myctx_core::validated::{AuthScope, ShortDescription};
 use myctx_store::MemberOrder;
 use myctx_store::circles::{
     self as circles_domain, AddDocumentMemberParams, CircleDetail, CircleDetailOptions,
@@ -10,16 +10,17 @@ use myctx_store::documents as documents_domain;
 use rmcp::model::CallToolResult;
 
 use super::{
-    ToolDeps, invalid_input, json_success, map_document_circles_mcp, map_document_members_mcp,
-    reject_if, require_field, require_scopes, ro_ctx, rw_ctx,
+    ToolDeps, invalid_input, json_success, reject_if, require_field, require_scopes, ro_ctx, rw_ctx,
+};
+use crate::schema::sharing::{
+    CircleLinkAccess, CircleMemberSummary, CircleSummary, ManageCircleAction, ManageCircleInput,
+    ManageCircleListOutput, ManageCircleOutput, ManageDocumentAccessAction,
+    ManageDocumentAccessInput, ManageDocumentAccessOutput, ManageDocumentLinksAction,
+    ManageDocumentLinksInput, ManageDocumentLinksOutput,
 };
 use crate::schema::{
-    CircleLinkAccess, CircleMemberSummary, CircleSummary, MAX_DESCRIPTION_CHARS,
-    MAX_LINK_NOTE_CHARS, ManageCircleAction, ManageCircleInput, ManageCircleListOutput,
-    ManageCircleOutput, ManageDocumentAccessAction, ManageDocumentAccessInput,
-    ManageDocumentAccessOutput, ManageDocumentLinksAction, ManageDocumentLinksInput,
-    ManageDocumentLinksOutput, normalize_link_relation, normalize_member_role, normalize_space,
-    parse_uuid, validate_opt_reason, validate_reason,
+    normalize_link_relation, normalize_member_role, normalize_space, parse_uuid,
+    validate_opt_reason, validate_reason,
 };
 
 const MCP_CIRCLE_DETAIL: CircleDetailOptions =
@@ -136,19 +137,11 @@ pub async fn manage_circle(
         input.reason.as_deref(),
         format!("`reason` is required for `action: \"{act}\"`."),
     )?)?;
-    let description = match input.description {
-        None => None,
-        Some(raw) => {
-            let trimmed = raw.trim().to_string();
-            reject_if(
-                trimmed.chars().count() > MAX_DESCRIPTION_CHARS,
-                format!(
-                    "`description` exceeds maximum length of {MAX_DESCRIPTION_CHARS} characters."
-                ),
-            )?;
-            Some(trimmed)
-        }
-    };
+    let description = input
+        .description
+        .map(ShortDescription::try_new)
+        .transpose()?
+        .map(ShortDescription::into_inner);
     let auto_co_own = input.auto_co_own;
     let role = input.role;
     let target_member = input
@@ -491,8 +484,8 @@ pub async fn manage_document_access(
         document_id: acl.document_id,
         action: act,
         my_access: acl.my_access,
-        members: map_document_members_mcp(acl.members),
-        circles: map_document_circles_mcp(acl.circles),
+        members: acl.members,
+        circles: acl.circles,
         has_attached_secret: acl.has_attached_secret,
     })
 }
@@ -517,14 +510,7 @@ pub async fn manage_document_links(
 
     let note = match action {
         ManageDocumentLinksAction::Link => {
-            let trimmed = input.note.unwrap_or_default().trim().to_string();
-            if trimmed.chars().count() > MAX_LINK_NOTE_CHARS {
-                return Err(AppError::tool(
-                    McpErrorCode::InvalidInput,
-                    format!("`note` exceeds maximum length of {MAX_LINK_NOTE_CHARS} characters."),
-                ));
-            }
-            trimmed
+            ShortDescription::try_new(input.note.unwrap_or_default())?.into_inner()
         }
         ManageDocumentLinksAction::Unlink => {
             if input.note.is_some() {

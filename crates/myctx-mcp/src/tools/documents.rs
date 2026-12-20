@@ -3,8 +3,8 @@ use std::collections::{HashMap, HashSet};
 use chrono::{DateTime, SecondsFormat, Utc};
 use myctx_core::db::TxContext;
 use myctx_core::error::{AppError, McpErrorCode};
-use myctx_core::types::{AuthUser, FileLinkInfo};
-use myctx_core::validated::AuthScope;
+use myctx_core::types::{AuthUser, FileLinkInfo, MAX_QUERY_CHARS};
+use myctx_core::validated::{AuthScope, DocumentTitle, MAX_DOCUMENT_TAGS};
 use myctx_files::resolve_file_size;
 use myctx_sources::query_source_import_stats;
 use myctx_sources::store::list_user_sources;
@@ -13,7 +13,7 @@ use myctx_store::circles::{
 };
 use myctx_store::documents::{
     self as documents_domain, DocumentLookup, DocumentSortOrder, ExpiringDocumentsQuery,
-    ExpiringSearchFilter, GetDocumentParams, SearchDocumentsQuery,
+    ExpiringSearchFilter, GetDocumentParams, MAX_EXPIRING_FILTER_DAYS, SearchDocumentsQuery,
 };
 use myctx_store::{
     MemberOrder, access_level_str, classify_file_storage, load_my_circles, load_whoami,
@@ -25,23 +25,22 @@ use sqlx::Row;
 use sqlx::postgres::PgRow;
 use uuid::Uuid;
 
-use super::{
-    ToolDeps, json_success, map_document_circles_mcp, map_document_members_mcp, reject_if,
-    require_field, require_scopes, ro_ctx, rw_ctx,
-};
-use crate::schema::{
-    ArchiveDocumentInput, ArchiveDocumentOutput, BulkArchiveOutput, CatalogEntry, CircleLinkAccess,
-    CircleMemberSummary, CircleSummary, ClearableField, DEFAULT_GET_BODY_CHARS, DocumentLinkEntry,
-    DocumentLinks, ExpiringDocumentSummary, GetDocumentInput, GetDocumentOutput, MAX_BODY_CHARS,
-    MAX_BULK_ARCHIVE_IDS, MAX_CREATE_CIRCLES, MAX_CREATE_CO_OWNERS, MAX_GET_BODY_CHARS,
-    MAX_QUERY_CHARS, MAX_SEARCH_TAGS_COUNT, MAX_TAGS_COUNT, MAX_TITLE_CHARS, MIN_GET_BODY_CHARS,
+use super::{ToolDeps, json_success, reject_if, require_field, require_scopes, ro_ctx, rw_ctx};
+use crate::schema::documents::{
+    ArchiveDocumentInput, ArchiveDocumentOutput, BulkArchiveOutput, CatalogEntry, ClearableField,
+    DEFAULT_GET_BODY_CHARS, DocumentLinkEntry, DocumentLinks, ExpiringDocumentSummary,
+    GetDocumentInput, GetDocumentOutput, MAX_BODY_CHARS, MAX_BULK_ARCHIVE_IDS, MAX_CREATE_CIRCLES,
+    MAX_CREATE_CO_OWNERS, MAX_GET_BODY_CHARS, MAX_SEARCH_TAGS_COUNT, MIN_GET_BODY_CHARS,
     ManageDocumentAction, ManageDocumentInput, MoveDocumentSpaceInput, MoveDocumentSpaceOutput,
     OrientInput, OrientOutput, OrientSourceSummary, RecentDocumentSummary, RestoreDocumentInput,
     RestoreDocumentOutput, SaveDocumentCircleLink, SaveDocumentInput, SaveDocumentOutput,
-    SearchDocumentsInput, SearchDocumentsOutput, SearchHit, normalize_member_role,
-    normalize_opt_space, normalize_search_aliases, normalize_space, normalize_tags,
-    parse_opt_timestamp, parse_opt_uuid, parse_uuid, validate_body_offset, validate_external_key,
-    validate_reason,
+    SearchDocumentsInput, SearchDocumentsOutput, SearchHit, normalize_search_aliases,
+    validate_body_offset,
+};
+use crate::schema::sharing::{CircleLinkAccess, CircleMemberSummary, CircleSummary};
+use crate::schema::{
+    normalize_member_role, normalize_opt_space, normalize_space, normalize_tags,
+    parse_opt_timestamp, parse_opt_uuid, parse_uuid, validate_external_key, validate_reason,
 };
 
 // ============================================================================
@@ -65,7 +64,9 @@ pub async fn orient(
         !(1..=200).contains(&catalog_limit),
         "`catalog_limit` must be between 1 and 200.",
     )?;
-    let expiring_days = input.expiring_days.unwrap_or(90);
+    let expiring_days = input
+        .expiring_days
+        .unwrap_or(documents_domain::DEFAULT_EXPIRING_DAYS);
     reject_if(
         !(1..=365).contains(&expiring_days),
         "`expiring_days` must be between 1 and 365.",
@@ -302,11 +303,11 @@ pub async fn search_documents(
     };
 
     if let Some(days) = input.expiring_within_days
-        && !(1..=3650).contains(&days)
+        && !(1..=MAX_EXPIRING_FILTER_DAYS).contains(&days)
     {
         return Err(AppError::tool(
             McpErrorCode::InvalidInput,
-            "`expiring_within_days` must be between 1 and 3650.",
+            format!("`expiring_within_days` must be between 1 and {MAX_EXPIRING_FILTER_DAYS}."),
         ));
     }
 
@@ -485,10 +486,8 @@ pub async fn get_document(
             requested_version,
             member_order: MemberOrder::UsernameAsc,
             include_links: true,
-            links_limit: 50,
             files_newest_first: true,
             focus_file: None,
-            files_limit: 50,
             include_secret_privileges: false,
         },
     )
@@ -579,8 +578,8 @@ pub async fn get_document(
                 .as_array()
                 .is_some_and(|files| !files.is_empty()))
         .then_some(rec.secret_files),
-        members: map_document_members_mcp(rec.members),
-        circles: map_document_circles_mcp(rec.circles),
+        members: rec.members,
+        circles: rec.circles,
         links,
     };
 
@@ -592,6 +591,7 @@ pub async fn get_document(
 // ============================================================================
 
 struct ValidatedSaveFields {
+    title: Option<DocumentTitle>,
     starts_on: Option<DateTime<Utc>>,
     ends_on: Option<DateTime<Utc>>,
     external_key: Option<String>,
@@ -624,20 +624,11 @@ async fn save_search_aliases(
 pub async fn save_document(
     deps: &ToolDeps,
     auth: &AuthUser,
-    input: SaveDocumentInput,
+    mut input: SaveDocumentInput,
 ) -> Result<CallToolResult, AppError> {
     require_scopes(auth, &[AuthScope::ContextRead, AuthScope::ContextWrite])?;
     let reason = validate_reason(&input.reason)?;
 
-    if let Some(ref title) = input.title {
-        let trimmed = title.trim();
-        if trimmed.is_empty() || trimmed.chars().count() > MAX_TITLE_CHARS {
-            return Err(AppError::tool(
-                McpErrorCode::InvalidInput,
-                format!("`title` must be 1..={MAX_TITLE_CHARS} non-whitespace characters."),
-            ));
-        }
-    }
     if let Some(ref body) = input.body
         && body.chars().count() > MAX_BODY_CHARS
     {
@@ -648,6 +639,7 @@ pub async fn save_document(
     }
 
     let fields = ValidatedSaveFields {
+        title: input.title.take().map(DocumentTitle::try_new).transpose()?,
         starts_on: parse_opt_timestamp(input.starts_on.as_deref(), "starts_on")?,
         ends_on: parse_opt_timestamp(input.ends_on.as_deref(), "ends_on")?,
         external_key: match input.external_key.as_deref() {
@@ -656,7 +648,7 @@ pub async fn save_document(
         },
         tags: match input.tags.as_deref() {
             None => None,
-            Some(raw) => Some(normalize_tags(raw, MAX_TAGS_COUNT)?),
+            Some(raw) => Some(normalize_tags(raw, MAX_DOCUMENT_TAGS)?),
         },
         aliases: input
             .search_aliases
@@ -773,7 +765,7 @@ async fn update_existing_document(
         ));
     }
 
-    let has_mutation = input.title.is_some()
+    let has_mutation = fields.title.is_some()
         || fields.aliases.is_some()
         || input.body.is_some()
         || fields.tags.is_some()
@@ -788,9 +780,9 @@ async fn update_existing_document(
         ));
     }
 
-    let title = input.title;
     let body = input.body;
     let ValidatedSaveFields {
+        title,
         starts_on,
         ends_on,
         external_key,
@@ -817,7 +809,7 @@ async fn update_existing_document(
                 ))
                 .bind(id)
                 .bind(expected_version)
-                .bind(title.as_deref())
+                .bind(title.as_ref().map(DocumentTitle::as_str))
                 .bind(body.as_deref())
                 .bind(tags.as_deref())
                 .bind(starts_on)
@@ -1030,20 +1022,21 @@ async fn create_or_upsert_document(
         )?;
     }
 
-    let Some(title) = input.title else {
-        return Err(AppError::tool(
-            McpErrorCode::InvalidInput,
-            "`title` is required when creating a new document.",
-        ));
-    };
     let body = input.body.unwrap_or_default();
     let ValidatedSaveFields {
+        title,
         starts_on,
         ends_on,
         external_key,
         tags,
         aliases,
     } = fields;
+    let Some(title) = title else {
+        return Err(AppError::tool(
+            McpErrorCode::InvalidInput,
+            "`title` is required when creating a new document.",
+        ));
+    };
     let tags = tags.unwrap_or_default();
 
     let out = deps
@@ -1064,7 +1057,7 @@ async fn create_or_upsert_document(
                        ends_on   = EXCLUDED.ends_on"
                 ))
                 .bind(&space)
-                .bind(&title)
+                .bind(title.as_str())
                 .bind(&body)
                 .bind(&tags)
                 .bind(starts_on)

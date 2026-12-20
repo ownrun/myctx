@@ -3,6 +3,8 @@ use std::collections::BTreeSet;
 use chrono::{DateTime, TimeZone, Utc};
 use mail_parser::{AddressList, MessageParser, PartRole};
 use myctx_types::mime::{enforce_mime_extension, sanitize_filename, sniff_mime};
+use myctx_types::validated::{DocumentTitle, MAX_DOCUMENT_TAGS};
+use serde::Serialize;
 use sha2::{Digest as _, Sha256};
 use uuid::Uuid;
 
@@ -29,7 +31,7 @@ pub struct EmailAttachment {
 }
 
 /// Read-only attachment summary returned by `get_email` preview (covers both importable and non-importable parts).
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct EmailAttachmentMeta {
     pub filename: String,
     pub mime_type: String,
@@ -379,18 +381,17 @@ pub fn prepare_email_document_for_import(
     folder: &str,
     config: &ImapSourceConfig,
     parsed: ParsedEmail,
-    title_override: Option<&str>,
+    title_override: Option<DocumentTitle>,
     extra_tags: &[String],
 ) -> PreparedEmailDocument {
     let mut tags = init_email_tags(config);
-    apply_sender_rules(config, &parsed, &mut tags, 50);
-    append_extra_tags(extra_tags, &mut tags, 50);
+    apply_sender_rules(config, &parsed, &mut tags, MAX_DOCUMENT_TAGS);
+    append_extra_tags(extra_tags, &mut tags, MAX_DOCUMENT_TAGS);
 
     let external_key = compute_external_key(source_id, &parsed);
     let body = format_email_markdown(source_id, source_name, account_username, folder, &parsed);
     let title = title_override
-        .map(|t| clean_single_line(t, 300))
-        .filter(|t| !t.is_empty())
+        .map(DocumentTitle::into_inner)
         .unwrap_or(parsed.subject);
 
     PreparedEmailDocument {

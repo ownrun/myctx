@@ -32,10 +32,10 @@ pub use security::{
     sniff_mime, verify_same_origin,
 };
 pub use upload::{
-    CommitUploadParams, DirectUploadRequest, MAX_DESCRIPTION_BYTES, MAX_DESCRIPTION_CHARS,
-    MAX_INLINE_BYTEA_BYTES, ReplaceMissingBehavior, StagedUpload, UploadDestination,
-    UploadedFileResult, commit_staged_upload, commit_staged_upload_with_file_id,
-    map_multipart_error, map_multipart_rejection, read_bounded_multipart_text_field,
-    read_multipart_file_prefix, resolve_file_size, stage_multipart_file_field, store_direct_upload,
+    CommitUploadParams, DirectUploadRequest, MAX_DESCRIPTION_BYTES, MAX_INLINE_BYTEA_BYTES,
+    ReplaceMissingBehavior, StagedUpload, UploadDestination, UploadedFileResult,
+    commit_staged_upload, commit_staged_upload_with_file_id, map_multipart_error,
+    map_multipart_rejection, read_bounded_multipart_text_field, read_multipart_file_prefix,
+    resolve_file_size, stage_multipart_file_field, store_direct_upload,
     store_direct_upload_with_registry,
 };

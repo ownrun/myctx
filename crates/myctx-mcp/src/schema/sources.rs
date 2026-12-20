@@ -1,6 +1,7 @@
 use chrono::NaiveDate;
 use myctx_core::error::{AppError, McpErrorCode};
 use myctx_core::validated::ImapFolder;
+use myctx_sources::sync::ImportThreadMessageInput;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
@@ -222,15 +223,6 @@ pub struct GetSourceDocumentOutput {
     pub external_uri: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub default_save_pdf: Option<bool>,
-}
-
-#[derive(Debug, Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
-#[schemars(inline)]
-pub struct ImportThreadMessageInput {
-    pub folder: String,
-    pub uid: u32,
-    pub uidvalidity: u32,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]

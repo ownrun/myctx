@@ -16,9 +16,8 @@ use super::cache::{
     RawImapMember,
 };
 use super::types::{
-    EmailAttachmentInfo, EmailFeedCounts, EmailFeedHit, EmailFeedOutcome, EmailFeedRequest,
-    EmailFeedSourceStatus, EmailImportStatus, EmailThreadMember, GetEmailOutcome, SearchEmailHit,
-    SearchEmailsOutcome,
+    EmailFeedCounts, EmailFeedHit, EmailFeedOutcome, EmailFeedRequest, EmailFeedSourceStatus,
+    EmailImportStatus, EmailThreadMember, GetEmailOutcome, SearchEmailHit, SearchEmailsOutcome,
 };
 use crate::email::{
     ThreadIdMember, compute_external_key, compute_external_key_from_message_id,
@@ -26,7 +25,7 @@ use crate::email::{
     parse_rfc5322_with_summary, parse_thread_message_keys_from_header, short_sender_name,
     subject_has_reply_or_forward_prefix,
 };
-use crate::imap::{ImapSearchHit, ImapSearchRequest, normalize_imap_folder};
+use crate::imap::{ImapMessageFetchRef, ImapSearchHit, ImapSearchRequest, normalize_imap_folder};
 use crate::store::{
     PaperlessSourceConfig, SourceConfig, SourceKind, SourceRecord, format_paperless_external_key,
     format_paperless_external_uri, get_user_source, list_dismissed_keys, list_user_sources,
@@ -768,26 +767,20 @@ impl SourceSyncEngine {
     /// Read-only on-demand preview of a single IMAP message (`EXAMINE` + `BODY.PEEK[]`), verifying
     /// `uidvalidity` and returning clean truncated text, attachment metadata, and import status.
     /// Performs ZERO database writes.
-    #[allow(clippy::too_many_arguments)]
     pub async fn get_source_email(
         &self,
         auth: &AuthUser,
         source_id: Uuid,
-        folder: &str,
-        uid: u32,
-        uidvalidity: u32,
+        message: &ImapMessageFetchRef,
         max_body_chars: usize,
     ) -> Result<GetEmailOutcome, AppError> {
-        let folder = normalize_imap_folder(folder)?;
         let (source, imap_cfg, creds) = self.load_enabled_user_source(auth, source_id).await?;
         let fetched = self
             .transport
             .fetch_single_message(
                 &imap_cfg,
                 &creds,
-                &folder,
-                uid,
-                uidvalidity,
+                message,
                 self.config.sources.max_message_bytes,
                 &self.config.sources.allowed_private_hosts,
             )
@@ -817,17 +810,6 @@ impl SourceSyncEngine {
         let (body, body_total_chars, body_truncated) =
             truncate_preview_body(&parsed.body_text, limit_chars);
 
-        let attachments = att_summaries
-            .into_iter()
-            .map(|a| EmailAttachmentInfo {
-                filename: a.filename,
-                mime_type: a.mime_type,
-                size_bytes: a.size_bytes,
-                importable: a.importable,
-                is_inline: a.is_inline,
-            })
-            .collect();
-
         Ok(GetEmailOutcome {
             source_id: source.id,
             source_name: source.name,
@@ -848,7 +830,7 @@ impl SourceSyncEngine {
             body,
             body_total_chars,
             body_truncated,
-            attachments,
+            attachments: att_summaries,
         })
     }
 }

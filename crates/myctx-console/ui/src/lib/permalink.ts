@@ -12,6 +12,7 @@ import {
   isFeedStatusFilter,
   isHistoryViewMode,
   isReaderSubTab,
+  MAX_FILTER_TAGS,
   ReaderSubTab,
 } from '../types.ts';
 
@@ -61,7 +62,6 @@ const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/
 const HEX_PREFIX_RE = /^[0-9a-f]{8,32}$/i;
 const CIRCLE_SLUG_RE = /^[a-z][a-z0-9_-]{0,62}$/;
 const INT_RE = /^\d+$/;
-const MAX_TAGS = 10;
 const MAX_QUERY_LEN = 200;
 const MAX_SPACE_LEN = 64;
 const MAX_VERSION = 100_000;
@@ -174,7 +174,7 @@ export function parsePermalink(search: string): PermalinkState {
       if (cleaned && !seen.has(cleaned)) {
         seen.add(cleaned);
         out.push(cleaned);
-        if (out.length >= MAX_TAGS) break;
+        if (out.length >= MAX_FILTER_TAGS) break;
       }
     }
     state.tags = out;
@@ -325,7 +325,7 @@ export function buildPermalink(state: PermalinkState): string {
 
     case ConsoleTab.Documents: {
       if (state.space) params.set('space', state.space);
-      if (state.tags.length > 0) params.set('tags', state.tags.slice(0, MAX_TAGS).join(','));
+      if (state.tags.length > 0) params.set('tags', state.tags.slice(0, MAX_FILTER_TAGS).join(','));
       const q = state.q.trim().slice(0, MAX_QUERY_LEN);
       if (q) params.set('q', q);
       if (state.origin) params.set('origin', state.origin);

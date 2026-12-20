@@ -2,8 +2,10 @@ use nutype::nutype;
 
 use super::to_ascii_lowercase_string;
 
-pub const MAX_CIRCLE_NAME_LEN: usize = 63;
 pub const MAX_SPACE_NAME_LEN: usize = 63;
+pub const MAX_DOCUMENT_TITLE_CHARS: usize = 300;
+pub const MAX_SECRET_KEY_CHARS: usize = 128;
+pub const MAX_DOCUMENT_TAGS: usize = 50;
 pub const MAX_TAG_CHARS: usize = 64;
 pub const MAX_EXTERNAL_KEY_CHARS: usize = 200;
 pub const MAX_AUDIT_REASON_CHARS: usize = 500;
@@ -41,27 +43,13 @@ pub enum CircleNameError {
 }
 
 fn validate_circle_name(s: &str) -> Result<(), CircleNameError> {
-    if s.is_empty() {
-        return Err(CircleNameError::Empty);
-    }
-    let mut chars = s.chars();
-    let Some(first) = chars.next() else {
-        return Err(CircleNameError::Empty);
-    };
-    if !first.is_ascii_lowercase() {
-        return Err(CircleNameError::InvalidStart);
-    }
-    if !chars.all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || matches!(c, '_' | '-')) {
-        return Err(CircleNameError::InvalidCharacters);
-    }
-    let len = s.chars().count();
-    if len > MAX_CIRCLE_NAME_LEN {
-        return Err(CircleNameError::TooLong {
-            max: MAX_CIRCLE_NAME_LEN,
-            actual: len,
-        });
-    }
-    Ok(())
+    // Every circle also names a space.
+    validate_space_name(s).map_err(|err| match err {
+        SpaceNameError::Empty => CircleNameError::Empty,
+        SpaceNameError::InvalidStart => CircleNameError::InvalidStart,
+        SpaceNameError::InvalidCharacters => CircleNameError::InvalidCharacters,
+        SpaceNameError::TooLong { max, actual } => CircleNameError::TooLong { max, actual },
+    })
 }
 
 /// Validated circle slug (`^[a-z][a-z0-9_-]{0,62}$`, trimmed and ASCII-lowercased).
@@ -106,9 +94,6 @@ pub enum SpaceNameError {
 }
 
 fn validate_space_name(s: &str) -> Result<(), SpaceNameError> {
-    if s.is_empty() {
-        return Err(SpaceNameError::Empty);
-    }
     let mut chars = s.chars();
     let Some(first) = chars.next() else {
         return Err(SpaceNameError::Empty);
@@ -153,6 +138,13 @@ fn validate_space_name(s: &str) -> Result<(), SpaceNameError> {
 pub struct SpaceName(String);
 
 impl SpaceName {
+    /// Blank form fields and omitted filters both mean no explicit space.
+    pub fn try_optional(raw: Option<&str>) -> Result<Option<Self>, SpaceNameError> {
+        raw.filter(|s| !s.trim().is_empty())
+            .map(Self::try_new)
+            .transpose()
+    }
+
     pub fn as_str(&self) -> &str {
         self.as_ref()
     }
@@ -162,32 +154,7 @@ impl SpaceName {
 // 6. Tag
 // ============================================================================
 
-#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
-pub enum TagError {
-    #[error("tag must not be empty")]
-    Empty,
-    #[error("tag exceeds maximum length of {max} characters (got {actual})")]
-    TooLong { max: usize, actual: usize },
-    #[error("tag must not contain control characters")]
-    ControlCharacters,
-}
-
-fn validate_tag(s: &str) -> Result<(), TagError> {
-    if s.is_empty() {
-        return Err(TagError::Empty);
-    }
-    let len = s.chars().count();
-    if len > MAX_TAG_CHARS {
-        return Err(TagError::TooLong {
-            max: MAX_TAG_CHARS,
-            actual: len,
-        });
-    }
-    if s.chars().any(char::is_control) {
-        return Err(TagError::ControlCharacters);
-    }
-    Ok(())
-}
+single_line_validator!(validate_tag, TagError, "tag", MAX_TAG_CHARS);
 
 /// Normalized lowercase tag (`1..=64` Unicode scalar chars, trimmed, Unicode-lowercased, no control chars).
 #[nutype(
@@ -222,32 +189,12 @@ impl Tag {
 // 7. ExternalKey
 // ============================================================================
 
-#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
-pub enum ExternalKeyError {
-    #[error("external_key must not be empty")]
-    Empty,
-    #[error("external_key exceeds maximum length of {max} characters (got {actual})")]
-    TooLong { max: usize, actual: usize },
-    #[error("external_key must not contain control characters")]
-    ControlCharacters,
-}
-
-fn validate_external_key(s: &str) -> Result<(), ExternalKeyError> {
-    if s.is_empty() {
-        return Err(ExternalKeyError::Empty);
-    }
-    let len = s.chars().count();
-    if len > MAX_EXTERNAL_KEY_CHARS {
-        return Err(ExternalKeyError::TooLong {
-            max: MAX_EXTERNAL_KEY_CHARS,
-            actual: len,
-        });
-    }
-    if s.chars().any(char::is_control) {
-        return Err(ExternalKeyError::ControlCharacters);
-    }
-    Ok(())
-}
+single_line_validator!(
+    validate_external_key,
+    ExternalKeyError,
+    "external_key",
+    MAX_EXTERNAL_KEY_CHARS
+);
 
 /// Stable idempotent document key (`1..=200` chars, trimmed, no control chars).
 #[nutype(
@@ -282,32 +229,12 @@ impl ExternalKey {
 // 8. AuditReason & McpAuditReason
 // ============================================================================
 
-#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
-pub enum AuditReasonError {
-    #[error("audit reason must not be empty")]
-    Empty,
-    #[error("audit reason exceeds maximum length of {max} characters (got {actual})")]
-    TooLong { max: usize, actual: usize },
-    #[error("audit reason must not contain control characters")]
-    ControlCharacters,
-}
-
-fn validate_audit_reason(s: &str) -> Result<(), AuditReasonError> {
-    if s.is_empty() {
-        return Err(AuditReasonError::Empty);
-    }
-    let len = s.chars().count();
-    if len > MAX_AUDIT_REASON_CHARS {
-        return Err(AuditReasonError::TooLong {
-            max: MAX_AUDIT_REASON_CHARS,
-            actual: len,
-        });
-    }
-    if s.chars().any(char::is_control) {
-        return Err(AuditReasonError::ControlCharacters);
-    }
-    Ok(())
-}
+single_line_validator!(
+    validate_audit_reason,
+    AuditReasonError,
+    "audit reason",
+    MAX_AUDIT_REASON_CHARS
+);
 
 /// Audit reason for console/admin/circle/content mutations (`1..=500` chars, trimmed, no control chars).
 #[nutype(
@@ -349,32 +276,12 @@ impl AuditReason {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
-pub enum McpAuditReasonError {
-    #[error("reason must not be empty")]
-    Empty,
-    #[error("reason exceeds maximum length of {max} characters (got {actual})")]
-    TooLong { max: usize, actual: usize },
-    #[error("reason must not contain control characters")]
-    ControlCharacters,
-}
-
-fn validate_mcp_audit_reason(s: &str) -> Result<(), McpAuditReasonError> {
-    if s.is_empty() {
-        return Err(McpAuditReasonError::Empty);
-    }
-    let len = s.chars().count();
-    if len > MAX_MCP_AUDIT_REASON_CHARS {
-        return Err(McpAuditReasonError::TooLong {
-            max: MAX_MCP_AUDIT_REASON_CHARS,
-            actual: len,
-        });
-    }
-    if s.chars().any(char::is_control) {
-        return Err(McpAuditReasonError::ControlCharacters);
-    }
-    Ok(())
-}
+single_line_validator!(
+    validate_mcp_audit_reason,
+    McpAuditReasonError,
+    "reason",
+    MAX_MCP_AUDIT_REASON_CHARS
+);
 
 /// Audit reason for MCP tool mutations (`1..=200` chars, trimmed, no control chars).
 #[nutype(
@@ -478,32 +385,12 @@ impl LinkRelation {
 // 10. ImapFolder
 // ============================================================================
 
-#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
-pub enum ImapFolderError {
-    #[error("IMAP folder name must not be empty")]
-    Empty,
-    #[error("IMAP folder name exceeds maximum length of {max} characters (got {actual})")]
-    TooLong { max: usize, actual: usize },
-    #[error("IMAP folder name must not contain control characters")]
-    ControlCharacters,
-}
-
-fn validate_imap_folder(s: &str) -> Result<(), ImapFolderError> {
-    if s.is_empty() {
-        return Err(ImapFolderError::Empty);
-    }
-    let len = s.chars().count();
-    if len > MAX_IMAP_FOLDER_CHARS {
-        return Err(ImapFolderError::TooLong {
-            max: MAX_IMAP_FOLDER_CHARS,
-            actual: len,
-        });
-    }
-    if s.chars().any(char::is_control) {
-        return Err(ImapFolderError::ControlCharacters);
-    }
-    Ok(())
-}
+single_line_validator!(
+    validate_imap_folder,
+    ImapFolderError,
+    "IMAP folder name",
+    MAX_IMAP_FOLDER_CHARS
+);
 
 /// Validated IMAP folder name (`1..=200` printable chars, trimmed, RFC 3501 `INBOX` canonicalized).
 #[nutype(
@@ -547,32 +434,12 @@ impl ImapFolder {
 // 11. SourceName
 // ============================================================================
 
-#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
-pub enum SourceNameError {
-    #[error("source name must not be empty")]
-    Empty,
-    #[error("source name exceeds maximum length of {max} characters (got {actual})")]
-    TooLong { max: usize, actual: usize },
-    #[error("source name must not contain control characters")]
-    ControlCharacters,
-}
-
-fn validate_source_name(s: &str) -> Result<(), SourceNameError> {
-    if s.is_empty() {
-        return Err(SourceNameError::Empty);
-    }
-    let len = s.chars().count();
-    if len > MAX_SOURCE_NAME_CHARS {
-        return Err(SourceNameError::TooLong {
-            max: MAX_SOURCE_NAME_CHARS,
-            actual: len,
-        });
-    }
-    if s.chars().any(char::is_control) {
-        return Err(SourceNameError::ControlCharacters);
-    }
-    Ok(())
-}
+single_line_validator!(
+    validate_source_name,
+    SourceNameError,
+    "source name",
+    MAX_SOURCE_NAME_CHARS
+);
 
 /// Validated ingestion source display name (`1..=120` chars, trimmed, no control chars).
 #[nutype(
@@ -607,32 +474,12 @@ impl SourceName {
 // 12. UploadFilename
 // ============================================================================
 
-#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
-pub enum UploadFilenameError {
-    #[error("filename must not be empty")]
-    Empty,
-    #[error("filename exceeds maximum length of {max} characters (got {actual})")]
-    TooLong { max: usize, actual: usize },
-    #[error("filename must not contain control characters")]
-    ControlCharacters,
-}
-
-fn validate_upload_filename(s: &str) -> Result<(), UploadFilenameError> {
-    if s.is_empty() {
-        return Err(UploadFilenameError::Empty);
-    }
-    let len = s.chars().count();
-    if len > MAX_UPLOAD_FILENAME_CHARS {
-        return Err(UploadFilenameError::TooLong {
-            max: MAX_UPLOAD_FILENAME_CHARS,
-            actual: len,
-        });
-    }
-    if s.chars().any(char::is_control) {
-        return Err(UploadFilenameError::ControlCharacters);
-    }
-    Ok(())
-}
+single_line_validator!(
+    validate_upload_filename,
+    UploadFilenameError,
+    "filename",
+    MAX_UPLOAD_FILENAME_CHARS
+);
 
 /// Validated attachment filename (`1..=255` chars, trimmed, no control chars).
 #[nutype(
@@ -664,7 +511,7 @@ impl UploadFilename {
 }
 
 // ============================================================================
-// 13. ShortDescription (Circle description & Document link note)
+// 13. ShortDescription (circle and file descriptions, document link notes)
 // ============================================================================
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
@@ -769,6 +616,63 @@ fn validate_sha256_hex(s: &str) -> Result<(), Sha256HexError> {
 pub struct Sha256Hex(String);
 
 impl Sha256Hex {
+    pub fn as_str(&self) -> &str {
+        self.as_ref()
+    }
+}
+
+single_line_validator!(
+    validate_document_title,
+    DocumentTitleError,
+    "Document title",
+    MAX_DOCUMENT_TITLE_CHARS
+);
+
+/// A user-supplied title for a document or import override.
+#[nutype(
+    sanitize(trim),
+    validate(with = validate_document_title, error = DocumentTitleError),
+    derive(Debug, Clone, PartialEq, Eq, AsRef, Deref, TryFrom, Serialize, Deserialize)
+)]
+pub struct DocumentTitle(String);
+
+impl DocumentTitle {
+    pub fn as_str(&self) -> &str {
+        self.as_ref()
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum SecretFieldKeyError {
+    #[error("Secret field keys must not be empty.")]
+    Empty,
+    #[error("Secret field key exceeds maximum length of {MAX_SECRET_KEY_CHARS} characters.")]
+    TooLong,
+    #[error("Secret field keys must not contain control characters.")]
+    ControlCharacters,
+}
+
+fn validate_secret_field_key(key: &str) -> Result<(), SecretFieldKeyError> {
+    if key.trim().is_empty() {
+        return Err(SecretFieldKeyError::Empty);
+    }
+    if key.chars().count() > MAX_SECRET_KEY_CHARS {
+        return Err(SecretFieldKeyError::TooLong);
+    }
+    if key.chars().any(char::is_control) {
+        return Err(SecretFieldKeyError::ControlCharacters);
+    }
+    Ok(())
+}
+
+/// Exact JSON key. Trimming here could redirect a read or approval to another field.
+#[nutype(
+    validate(with = validate_secret_field_key, error = SecretFieldKeyError),
+    derive(Debug, Clone, PartialEq, Eq, AsRef, Deref, TryFrom, Serialize, Deserialize)
+)]
+pub struct SecretFieldKey(String);
+
+impl SecretFieldKey {
     pub fn as_str(&self) -> &str {
         self.as_ref()
     }

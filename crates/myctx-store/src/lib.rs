@@ -51,7 +51,8 @@ pub struct MyCircleRow {
 }
 
 /// Direct user membership row on a document (`context.document_members`).
-#[derive(Debug, Clone)]
+/// Shared Console and MCP response. Keep internal data out of this type.
+#[derive(Debug, Clone, Serialize)]
 pub struct DocumentMemberRow {
     pub member: String,
     pub role: String,
@@ -59,7 +60,8 @@ pub struct DocumentMemberRow {
 }
 
 /// Linked circle row on a document (`context.document_circles`).
-#[derive(Debug, Clone)]
+/// Shared Console and MCP response. Keep internal data out of this type.
+#[derive(Debug, Clone, Serialize)]
 pub struct DocumentCircleRow {
     pub circle: String,
     pub access: String,
@@ -629,9 +631,9 @@ pub async fn load_document_files(
     tx: &mut Transaction<'_, Postgres>,
     document_id: Uuid,
     newest_first: bool,
-    limit: i64,
     focus_file: Option<Uuid>,
 ) -> Result<Vec<RawFileRow>, AppError> {
+    const MAX_DETAIL_FILES: i64 = 50;
     let sql = if newest_first {
         active_files_sql!(
             "SELECT * FROM active_files WHERE document_id = $1 ORDER BY (id = $3::uuid) DESC, created_at DESC, id DESC LIMIT $2"
@@ -643,13 +645,15 @@ pub async fn load_document_files(
     };
     let rows = sqlx::query(sql)
         .bind(document_id)
-        .bind(limit)
+        .bind(MAX_DETAIL_FILES)
         .bind(focus_file)
         .fetch_all(&mut **tx)
         .await
         .map_err(AppError::from_sqlx)?;
     Ok(rows.iter().map(map_raw_file_row).collect())
 }
+
+pub const FILE_HISTORY_PAGE_SIZE: usize = 50;
 
 /// Only reachable through the authenticated Console. Both the current row
 /// and earlier versions are filtered by the caller's RLS policies.
@@ -670,11 +674,12 @@ pub async fn file_history(
          )",
         "SELECT * FROM active_files
          WHERE ($2::uuid IS NULL OR id=$2) AND ($3::integer IS NULL OR revision<$3)
-         ORDER BY revision DESC LIMIT 51"
+         ORDER BY revision DESC LIMIT $4"
     ))
     .bind(current)
     .bind(version_id)
     .bind(before)
+    .bind(FILE_HISTORY_PAGE_SIZE as i64 + 1)
     .fetch_all(&mut **tx)
     .await
     .map_err(AppError::from_sqlx)?;

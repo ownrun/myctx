@@ -1,58 +1,9 @@
 use std::fmt;
 
 use myctx_store::documents::DocumentSortOrder as SortOrder;
+use myctx_store::{DocumentCircleRow, DocumentMemberRow};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
-
-pub const DEFAULT_DOCUMENTS_LIMIT: i64 = 30;
-pub const MIN_DOCUMENTS_LIMIT: i64 = 1;
-pub const MAX_DOCUMENTS_LIMIT: i64 = 50;
-pub const MAX_DOCUMENTS_OFFSET: i64 = 5_000;
-pub const MAX_FILTER_TAGS_COUNT: usize = 10;
-pub const RELATED_TAGS_SLICE_LIMIT: i64 = 500;
-pub const RELATED_TAGS_LIMIT: i64 = 20;
-
-pub const MIN_EXPIRING_DAYS: i32 = 1;
-pub const MAX_EXPIRING_DAYS: i32 = 3_650;
-pub const OVERVIEW_EXPIRING_DAYS: i32 = 90;
-pub const OVERVIEW_TAGS_LIMIT: i64 = 200;
-
-pub const DEFAULT_BODY_CHARS: i32 = 50_000;
-pub const MIN_BODY_CHARS: i32 = 1_000;
-pub const MAX_BODY_CHARS: i32 = 100_000;
-pub const MAX_DETAIL_FILES: i64 = 50;
-
-pub const MAX_TEXT_PREVIEW_BYTES: usize = 65_536;
-pub const MAX_VERSIONS_LIST_LIMIT: i64 = 100;
-pub const MAX_DOCUMENT_LINKS_PER_DIR: i64 = 50;
-#[cfg(test)]
-pub const MAX_DOCUMENT_LINK_RELATION_CHARS: usize = myctx_core::validated::MAX_LINK_RELATION_CHARS;
-#[cfg(test)]
-pub const MAX_DOCUMENT_LINK_NOTE_CHARS: usize = myctx_core::validated::MAX_SHORT_DESCRIPTION_CHARS;
-pub const MAX_RELATED_DOCUMENTS: usize = 12;
-pub const MAX_PREDECESSOR_LIMIT: i64 = 5;
-pub const MAX_REFERENCE_LIMIT: i64 = 5;
-pub const MAX_SHARED_TAGS_CANDIDATES: i64 = 24;
-pub const MAX_BULK_ARCHIVE_IDS: usize = 100;
-pub const MAX_SECRET_VERSIONS_LIST_LIMIT: i64 = 50;
-pub const MAX_SECRET_KEYS: usize = 64;
-pub const MAX_SECRET_DATA_BYTES: usize = 65_536;
-
-pub const HEADER_CORP: &str = "cross-origin-resource-policy";
-pub const CSP_ATTACHMENT_SANDBOX: &str = "default-src 'none'; sandbox; frame-ancestors 'none'";
-pub const CSP_INLINE_PDF: &str = "default-src 'none'; script-src 'none'; object-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'self'";
-
-/// Strict allowlist for bounded JSON text attachment previews (`GET /api/content/files/{id}/text`).
-pub const TEXT_PREVIEW_MIMES: &[&str] = &[
-    "text/plain",
-    "text/markdown",
-    "text/csv",
-    "application/json",
-    "text/xml",
-    "application/xml",
-    "text/yaml",
-    "application/x-yaml",
-];
 
 // ============================================================================
 // Query parameter schemas
@@ -222,8 +173,8 @@ pub struct ContentDocumentDetailResponse {
     pub can_reveal_secret: bool,
     pub can_manage_secret: bool,
     pub my_access: &'static str,
-    pub members: Vec<DocumentMemberAccess>,
-    pub circles: Vec<DocumentCircleAccess>,
+    pub members: Vec<DocumentMemberRow>,
+    pub circles: Vec<DocumentCircleRow>,
     pub files: Vec<ContentFileView>,
 }
 
@@ -502,22 +453,8 @@ pub struct ContentDocumentLinkTarget {
 
 #[derive(Debug, Serialize)]
 pub struct DocumentAccessSummary {
-    pub members: Vec<DocumentMemberAccess>,
-    pub circles: Vec<DocumentCircleAccess>,
-}
-
-#[derive(Debug, Serialize)]
-pub struct DocumentMemberAccess {
-    pub member: String,
-    pub role: String,
-    pub from_version: i32,
-}
-
-#[derive(Debug, Serialize)]
-pub struct DocumentCircleAccess {
-    pub circle: String,
-    pub access: String,
-    pub from_version: i32,
+    pub members: Vec<DocumentMemberRow>,
+    pub circles: Vec<DocumentCircleRow>,
 }
 
 #[derive(Debug, Serialize)]

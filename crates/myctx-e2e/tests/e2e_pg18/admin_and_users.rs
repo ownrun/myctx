@@ -75,7 +75,6 @@ pub async fn run_migrator_and_revert_e2e() -> Result<()> {
             let _guard = ROLE_BOOTSTRAP_LOCK.lock().await;
             eph_admin.execute(ROLES_SQL).await?;
         }
-        eph_admin.close().await;
 
         // Search languages are an owner-set deployment setting; `--set` reindexes.
         cmd_search_languages(
@@ -157,7 +156,8 @@ pub async fn run_migrator_and_revert_e2e() -> Result<()> {
         ctx_pool.close().await;
         let ctx_pool = myctx::connect(&ctx_url).await?;
         verify_approval_migration(&ctx_pool).await?;
-        verify_document_rename(&ctx_pool).await?;
+        verify_document_rename(&ctx_pool, &eph_admin).await?;
+        eph_admin.close().await;
         ctx_pool.close().await;
         Ok(())
     }
@@ -265,7 +265,7 @@ async fn verify_approval_migration(pool: &sqlx::PgPool) -> Result<()> {
 
 // Exercise both spellings against the version where each is valid. The
 // pre-rename schema must still serve changes made after the upgrade.
-async fn verify_document_rename(pool: &sqlx::PgPool) -> Result<()> {
+async fn verify_document_rename(pool: &sqlx::PgPool, admin: &sqlx::PgPool) -> Result<()> {
     let before_rename = RevertArgs {
         database_url: None,
         steps: None,
@@ -275,13 +275,11 @@ async fn verify_document_rename(pool: &sqlx::PgPool) -> Result<()> {
     };
     cmd_migrate(pool).await?;
     cmd_revert(pool, &before_rename).await?;
-    pool.execute("INSERT INTO context.users(username) VALUES ('rename_test')")
+    let permissions = rename_permissions(pool).await?;
+    pool.execute("INSERT INTO context.users(username) VALUES ('rename_test'),('rename_reader')")
         .await?;
     let mut tx = pool.begin().await?;
-    let identity =
-        "SELECT set_config('myctx.user_id',context.resolve_user_id('rename_test')::text,true),
-                           set_config('myctx.scopes','console:full',true)";
-    tx.execute(identity).await?;
+    tx.execute(RENAME_IDENTITY).await?;
     let id: Uuid = sqlx::query_scalar(
         "INSERT INTO context.items(space,title,body) VALUES ('rename_test','Before','item_id') RETURNING id"
     ).fetch_one(&mut *tx).await?;
@@ -296,11 +294,43 @@ async fn verify_document_rename(pool: &sqlx::PgPool) -> Result<()> {
         .bind(id)
         .execute(&mut *tx)
         .await?;
+    // Explicit sharing creates audit rows that automatic owner grants skip.
+    tx.execute(r#"DO $$
+    DECLARE
+      doc uuid := (SELECT id FROM context.items WHERE space='rename_test');
+      other uuid;
+      aid text;
+      pending jsonb;
+    BEGIN
+      INSERT INTO context.items(space,title) VALUES ('rename_test','Unselected') RETURNING id INTO other;
+      INSERT INTO context.item_members(item_id,user_id,role)
+        VALUES (doc,context.resolve_user_id('rename_reader'),'read');
+      INSERT INTO context.circles(name) VALUES ('rename_circle');
+      INSERT INTO context.item_circles(item_id,circle,access) VALUES (doc,'rename_circle','read');
+      INSERT INTO context.item_links(from_id,to_id,relation) VALUES (doc,other,'related_to');
+
+      SET LOCAL myctx.scopes = 'context:read';
+      SELECT id INTO STRICT aid FROM context.observe_agent(
+        current_setting('myctx.secret_client')::jsonb - 'binding', extract(epoch FROM now())::bigint+600);
+      SET LOCAL myctx.scopes = 'console:full';
+      IF NOT vault.set_agent_access(aid,0,true,true,ARRAY[doc],'{}') THEN
+        RAISE EXCEPTION 'could not select the document';
+      END IF;
+      SET LOCAL myctx.scopes = 'context:read';
+      PERFORM set_config('myctx.agent_id',aid,true);
+      pending := vault.request_secret_key(doc,'item_id',NULL);
+      SET LOCAL myctx.agent_id = '';
+      SET LOCAL myctx.scopes = 'console:full';
+      IF vault.decide_secret_request((pending->>'review_id')::uuid,'always') IS NOT TRUE THEN
+        RAISE EXCEPTION 'could not approve the test field';
+      END IF;
+    END $$"#).await?;
     tx.commit().await?;
 
     cmd_migrate(pool).await?;
+    verify_renamed_access(admin, id, "document").await?;
     let mut tx = pool.begin().await?;
-    tx.execute(identity).await?;
+    tx.execute(RENAME_IDENTITY).await?;
     let preserved: bool = sqlx::query_scalar(
         "SELECT EXISTS (SELECT FROM context.document_versions v
          JOIN vault.files f USING (document_id)
@@ -323,6 +353,8 @@ async fn verify_document_rename(pool: &sqlx::PgPool) -> Result<()> {
     tx.commit().await?;
 
     cmd_revert(pool, &before_rename).await?;
+    assert_eq!(rename_permissions(pool).await?, permissions);
+    verify_renamed_access(admin, id, "item").await?;
     let history: Vec<String> = sqlx::query_scalar(
         "SELECT title FROM context.item_versions WHERE item_id=$1 ORDER BY version",
     )
@@ -331,6 +363,8 @@ async fn verify_document_rename(pool: &sqlx::PgPool) -> Result<()> {
     .await?;
     assert_eq!(history, ["Before", "After"]);
     cmd_migrate(pool).await?;
+    pool.execute("SELECT context.grant_static_roles()").await?;
+    verify_renamed_access(admin, id, "document").await?;
     let history: Vec<String> = sqlx::query_scalar(
         "SELECT title FROM context.document_versions WHERE document_id=$1 ORDER BY version",
     )
@@ -338,6 +372,63 @@ async fn verify_document_rename(pool: &sqlx::PgPool) -> Result<()> {
     .fetch_all(pool)
     .await?;
     assert_eq!(history, ["Before", "After"]);
+    Ok(())
+}
+
+const RENAME_IDENTITY: &str = r#"SELECT
+    set_config('myctx.user_id',context.resolve_user_id('rename_test')::text,true),
+    set_config('myctx.scopes','console:full',true),
+    set_config('myctx.secret_client','{"client_id":"rename","issuer":"test","subject":"demo","binding":"fixture"}',true)"#;
+
+// Compare stable names and predicates because recreated functions get different OIDs.
+async fn rename_permissions(pool: &sqlx::PgPool) -> Result<Vec<String>> {
+    Ok(sqlx::query_scalar(
+        "SELECT to_jsonb(p)::text FROM pg_policies p WHERE schemaname IN ('context','vault')
+         UNION ALL
+         SELECT jsonb_build_array(oid::regprocedure::text,proacl)::text FROM pg_proc
+         WHERE pronamespace::regnamespace::text IN ('context','vault')
+         ORDER BY 1",
+    )
+    .fetch_all(pool)
+    .await?)
+}
+
+// Exercise both schemas through the same runtime role. The owner bypasses RLS.
+async fn verify_renamed_access(admin: &sqlx::PgPool, id: Uuid, noun: &str) -> Result<()> {
+    let mut tx = admin.begin().await?;
+    tx.execute(RENAME_IDENTITY).await?;
+    tx.execute("SET LOCAL ROLE myctx_vault").await?;
+    let events: Vec<String> = sqlx::query_scalar(
+        "SELECT DISTINCT table_name FROM context.audit_log
+         WHERE table_name LIKE 'context.item%' OR table_name LIKE 'context.document%'",
+    )
+    .fetch_all(&mut *tx)
+    .await?;
+    for suffix in ["s", "_members", "_circles", "_links"] {
+        assert!(
+            events.contains(&format!("context.{noun}{suffix}")),
+            "{events:?}"
+        );
+    }
+    tx.execute("SET LOCAL myctx.scopes = 'context:read'")
+        .await?;
+    tx.execute(
+        "SELECT set_config('myctx.agent_id',id,true) FROM context.observe_agent(
+        current_setting('myctx.secret_client')::jsonb - 'binding',extract(epoch FROM now())::bigint+600)",
+    )
+    .await?;
+    let selected: Vec<Uuid> =
+        sqlx::query_scalar("SELECT id FROM context.search(NULL,'rename_test')")
+            .fetch_all(&mut *tx)
+            .await?;
+    assert_eq!(selected, [id]);
+    let status: String =
+        sqlx::query_scalar("SELECT vault.request_secret_key($1,'item_id',NULL)->>'status'")
+            .bind(id)
+            .fetch_one(&mut *tx)
+            .await?;
+    assert_eq!(status, "approved");
+    tx.rollback().await?;
     Ok(())
 }
 

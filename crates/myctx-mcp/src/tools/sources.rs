@@ -1,7 +1,9 @@
 use chrono::SecondsFormat;
 use myctx_core::error::{AppError, McpErrorCode};
-use myctx_core::types::AuthUser;
-use myctx_core::validated::AuthScope;
+use myctx_core::types::{AuthUser, MAX_QUERY_CHARS};
+use myctx_core::validated::{
+    AuthScope, DocumentTitle, MAX_DOCUMENT_TAGS, McpAuditReason, SpaceName,
+};
 use myctx_sources::store::{
     AuditEvent, CredentialUpdate, SourceAuditAction, SourceAuditActor, SourceAuditMeta,
     SourceConfig, SourceKind, SyncMode, dismiss_triage_key_with_audit, get_user_source,
@@ -9,26 +11,26 @@ use myctx_sources::store::{
     validate_email_external_key, validate_paperless_doc_id, validate_paperless_external_key,
     validate_source_name,
 };
+use myctx_sources::sync::{ImportLink, ImportOptions, ThreadMessages};
 use myctx_sources::{
-    EmailFeedHit, EmailFeedRequest, EmailImportStatus, EmailThreadMember, ImapSearchRequest,
-    ImportEmailRequest, ImportEmailThreadRequest, ImportPaperlessRequest, ImportThreadMessageRef,
-    MAX_THREAD_IMPORT_MESSAGES, SourceDraft, SourcesHandle, SyncAuditContext,
-    validate_and_normalize_base_url,
+    EmailFeedHit, EmailFeedRequest, EmailImportStatus, EmailThreadMember, ImapMessageFetchRef,
+    ImapSearchRequest, ImportEmailRequest, ImportEmailThreadRequest, ImportPaperlessRequest,
+    SourceDraft, SourcesHandle, SyncAuditContext, validate_and_normalize_base_url,
 };
 use rmcp::model::CallToolResult;
 use serde_json::json;
 
 use super::{ToolDeps, json_success, require_scopes};
-use crate::schema::{
+use crate::schema::documents::MAX_GET_BODY_CHARS;
+use crate::schema::sources::{
     EmailAttachmentSummary, EmailSearchThreadMember, GetSourceDocumentInput,
     GetSourceDocumentOutput, ImportSourceDocumentInput, ImportSourceDocumentOutput,
-    MAX_GET_BODY_CHARS, MAX_LINK_NOTE_CHARS, MAX_QUERY_CHARS, MAX_TAGS_COUNT, MAX_TITLE_CHARS,
     ManageSourceAction, ManageSourceInput, ManageSourceSetupLinkOutput, ManageSourceSyncOutput,
     ManageSourceTriageOutput, ManageSourceUpdateOutput, SearchSourceStatus, SearchSourcesInput,
-    SearchSourcesOutput, SourceSearchHit, normalize_link_relation, normalize_opt_space,
-    normalize_tags, parse_email_status_filter, parse_opt_imap_date_filter, parse_opt_uuid,
-    parse_uuid, validate_imap_folder, validate_imap_search_term, validate_reason,
+    SearchSourcesOutput, SourceSearchHit, parse_email_status_filter, parse_opt_imap_date_filter,
+    validate_imap_folder, validate_imap_search_term,
 };
+use crate::schema::{normalize_tags, parse_opt_uuid, parse_uuid};
 
 fn require_sources(deps: &ToolDeps) -> Result<&SourcesHandle, AppError> {
     deps.sources.as_ref().ok_or_else(|| {
@@ -383,7 +385,6 @@ pub async fn get_source_document(
                     "`folder` is required for IMAP sources.",
                 )
             })?;
-            let folder = validate_imap_folder(raw_folder)?;
             let uid = input.uid.ok_or_else(|| {
                 AppError::tool(
                     McpErrorCode::InvalidInput,
@@ -396,29 +397,11 @@ pub async fn get_source_document(
                     "`uidvalidity` is required for IMAP sources.",
                 )
             })?;
-            if uid == 0 {
-                return Err(AppError::tool(
-                    McpErrorCode::InvalidInput,
-                    "`uid` must be >= 1.",
-                ));
-            }
-            if uidvalidity == 0 {
-                return Err(AppError::tool(
-                    McpErrorCode::InvalidInput,
-                    "`uidvalidity` must be >= 1.",
-                ));
-            }
+            let message = ImapMessageFetchRef::try_new(raw_folder, uid, uidvalidity)?;
 
             let outcome = enabled
                 .sync
-                .get_source_email(
-                    auth,
-                    source_id,
-                    &folder,
-                    uid,
-                    uidvalidity,
-                    max_body_chars as usize,
-                )
+                .get_source_email(auth, source_id, &message, max_body_chars as usize)
                 .await?;
 
             let attachments = outcome
@@ -539,56 +522,26 @@ pub async fn import_source_document(
         ],
     )?;
     let source_id = parse_uuid(&input.source_id, "source_id")?;
-    let space = normalize_opt_space(input.space.as_deref())?;
-    let title = match input.title {
-        None => None,
-        Some(raw) => {
-            let trimmed = raw.trim().to_string();
-            if trimmed.is_empty() || trimmed.chars().count() > MAX_TITLE_CHARS {
-                return Err(AppError::tool(
-                    McpErrorCode::InvalidInput,
-                    format!("`title` must be 1..={MAX_TITLE_CHARS} non-whitespace characters."),
-                ));
-            }
-            Some(trimmed)
-        }
-    };
+    let space = SpaceName::try_optional(input.space.as_deref())?;
+    let title = input.title.map(DocumentTitle::try_new).transpose()?;
     let tags = match input.tags.as_deref() {
         None => Vec::new(),
-        Some(raw) => normalize_tags(raw, MAX_TAGS_COUNT)?,
+        Some(raw) => normalize_tags(raw, MAX_DOCUMENT_TAGS)?,
     };
     let link_to_id = parse_opt_uuid(input.link_to_id.as_deref(), "link_to_id")?;
-    let (link_relation, link_note) = if link_to_id.is_some() {
-        let rel = match input.link_relation.as_deref() {
-            Some(raw) if !raw.trim().is_empty() => normalize_link_relation(raw)?,
-            _ => "related_to".to_string(),
-        };
-        let note = match input.link_note {
-            None => None,
-            Some(raw) => {
-                let trimmed = raw.trim().to_string();
-                if trimmed.chars().count() > MAX_LINK_NOTE_CHARS {
-                    return Err(AppError::tool(
-                        McpErrorCode::InvalidInput,
-                        format!(
-                            "`link_note` exceeds maximum length of {MAX_LINK_NOTE_CHARS} characters."
-                        ),
-                    ));
-                }
-                Some(trimmed)
-            }
-        };
-        (Some(rel), note)
-    } else {
-        if input.link_relation.is_some() || input.link_note.is_some() {
-            return Err(AppError::tool(
-                McpErrorCode::InvalidInput,
-                "`link_relation` and `link_note` are only valid when `link_to_id` is provided.",
-            ));
-        }
-        (None, None)
+    let link = ImportLink::parse(
+        link_to_id,
+        input.link_relation.as_deref(),
+        input.link_note.as_deref(),
+    )?;
+    let reason = McpAuditReason::try_new(input.reason)?;
+    let options = ImportOptions {
+        space,
+        title,
+        tags,
+        link,
+        reason,
     };
-    let reason = validate_reason(&input.reason)?;
 
     let src = get_user_source(deps.pools.main_pool(), auth.user_id, source_id)
         .await?
@@ -617,30 +570,7 @@ pub async fn import_source_document(
                         "`thread_messages` is mutually exclusive with `folder`, `uid`, and `uidvalidity`.",
                     ));
                 }
-                if raw_messages.is_empty() || raw_messages.len() > MAX_THREAD_IMPORT_MESSAGES {
-                    return Err(AppError::tool(
-                        McpErrorCode::InvalidInput,
-                        format!(
-                            "`thread_messages` must contain 1..={MAX_THREAD_IMPORT_MESSAGES} messages."
-                        ),
-                    ));
-                }
-                let mut messages = Vec::with_capacity(raw_messages.len());
-                for m in raw_messages {
-                    let folder = validate_imap_folder(&m.folder)?;
-                    if m.uid == 0 || m.uidvalidity == 0 {
-                        return Err(AppError::tool(
-                            McpErrorCode::InvalidInput,
-                            "Each entry in `thread_messages` must have `uid >= 1` and `uidvalidity >= 1`.",
-                        ));
-                    }
-                    messages.push(ImportThreadMessageRef {
-                        folder,
-                        uid: m.uid,
-                        uidvalidity: m.uidvalidity,
-                    });
-                }
-
+                let messages = ThreadMessages::parse(&raw_messages)?;
                 let outcome = enabled
                     .sync
                     .import_source_email_thread_with_audit(
@@ -648,14 +578,8 @@ pub async fn import_source_document(
                         ImportEmailThreadRequest {
                             source_id,
                             messages,
-                            space,
-                            title,
-                            tags,
+                            options,
                             save_attachments: input.save_attachments,
-                            link_to_id,
-                            link_relation,
-                            link_note,
-                            reason,
                         },
                         audit_ctx,
                     )
@@ -681,7 +605,6 @@ pub async fn import_source_document(
                         "Provide `folder`, `uid`, and `uidvalidity` (or `thread_messages`) for IMAP sources.",
                     )
                 })?;
-                let folder = validate_imap_folder(raw_folder)?;
                 let uid = input.uid.ok_or_else(|| {
                     AppError::tool(
                         McpErrorCode::InvalidInput,
@@ -694,18 +617,7 @@ pub async fn import_source_document(
                         "`uidvalidity` is required for single IMAP email import.",
                     )
                 })?;
-                if uid == 0 {
-                    return Err(AppError::tool(
-                        McpErrorCode::InvalidInput,
-                        "`uid` must be >= 1.",
-                    ));
-                }
-                if uidvalidity == 0 {
-                    return Err(AppError::tool(
-                        McpErrorCode::InvalidInput,
-                        "`uidvalidity` must be >= 1.",
-                    ));
-                }
+                let message = ImapMessageFetchRef::try_new(raw_folder, uid, uidvalidity)?;
 
                 let outcome = enabled
                     .sync
@@ -713,18 +625,10 @@ pub async fn import_source_document(
                         auth,
                         ImportEmailRequest {
                             source_id,
-                            folder,
-                            uid,
-                            uidvalidity,
-                            space,
-                            title,
-                            tags,
+                            message,
+                            options,
                             save_attachments: input.save_attachments,
                             attachment_indices: None,
-                            link_to_id,
-                            link_relation,
-                            link_note,
-                            reason,
                         },
                         audit_ctx,
                     )
@@ -771,14 +675,8 @@ pub async fn import_source_document(
                     ImportPaperlessRequest {
                         source_id,
                         doc_id,
-                        space,
-                        title,
-                        tags,
+                        options,
                         save_pdf: input.save_attachments,
-                        link_to_id,
-                        link_relation,
-                        link_note,
-                        reason,
                     },
                     audit_ctx,
                 )

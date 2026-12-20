@@ -6,20 +6,21 @@ use axum::body::Bytes;
 use axum::extract::rejection::JsonRejection;
 use axum::extract::{Path, Query, State};
 use axum::http::{HeaderMap, StatusCode};
-use myctx_core::validated::{AuditReason, LinkRelation, ShortDescription};
+use myctx_core::validated::{AuditReason, LinkRelation, SecretFieldKey, ShortDescription};
 use myctx_store::agents;
 use myctx_store::documents as documents_domain;
-use myctx_store::secrets::{self as secrets_domain, RevokeScope, SecretLookup, UpsertSecretParams};
+use myctx_store::secrets::{
+    self as secrets_domain, MAX_SECRET_DATA_BYTES, MAX_SECRET_KEYS, RevokeScope, SecretLookup,
+    UpsertSecretParams,
+};
 use myctx_store::{format_opt_ts, format_ts};
 use uuid::Uuid;
 
 use super::dto::{
     ContentBulkArchiveRequest, ContentBulkArchiveResponse, ContentDocumentLinkMutationResponse,
     ContentDocumentMutationRequest, ContentDocumentMutationResponse, CreateDocumentLinkRequest,
-    DeleteDocumentLinkRequest, DeleteDocumentLinkResponse, MAX_BULK_ARCHIVE_IDS,
-    MAX_SECRET_DATA_BYTES, MAX_SECRET_KEYS, MAX_SECRET_VERSIONS_LIST_LIMIT, PutSecretRequest,
-    PutSecretResponse, SecretRevealRequest, SecretRevealResponse, SecretVersionSummary,
-    SecretVersionsResponse,
+    DeleteDocumentLinkRequest, DeleteDocumentLinkResponse, PutSecretRequest, PutSecretResponse,
+    SecretRevealRequest, SecretRevealResponse, SecretVersionSummary, SecretVersionsResponse,
 };
 use super::parsing::{no_cache_json, require_secrets_enabled};
 use crate::circles::{
@@ -27,6 +28,9 @@ use crate::circles::{
     ui_ro_tx, ui_rw_tx,
 };
 use crate::routes::{SourcesState, api_json};
+
+const MAX_BULK_ARCHIVE_IDS: usize = 100;
+const MAX_SECRET_VERSIONS_LIST_LIMIT: i64 = 50;
 
 // ============================================================================
 // 8. POST /api/content/documents/{id}/archive
@@ -259,15 +263,14 @@ pub fn validate_put_secret_payload(
 
     let mut normalized = serde_json::Map::with_capacity(map.len());
     for (raw_key, val) in map {
-        let key = raw_key.trim();
-        secrets_domain::validate_field_key(key)?;
-        if normalized.contains_key(key) {
+        let key = SecretFieldKey::try_new(raw_key.trim()).map_err(|e| e.to_string())?;
+        if normalized.contains_key(key.as_str()) {
             return Err("Duplicate secret field key after trimming.".to_string());
         }
         if json_contains_nul(val) {
             return Err("Secret values must not contain NUL bytes.".to_string());
         }
-        normalized.insert(key.to_string(), val.clone());
+        normalized.insert(key.into_inner(), val.clone());
     }
 
     let normalized_value = serde_json::Value::Object(normalized);

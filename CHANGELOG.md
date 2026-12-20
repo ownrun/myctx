@@ -10,6 +10,10 @@
 - Update proxy routes and HTTP clients from `/api/content/items` to `/api/content/documents`. The agent access response now lists `documents` in place of `records`. Existing bookmarks and Markdown links still open. The console writes new links with `document=`.
 - Update admin scripts to use `transfer-document` and `--personal-documents`. In SQL, use `context.documents` and `document_id`. The SQL in earlier release notes uses the schema of that release.
 
+**Input validation.** MCP trims document titles before saving and rejects embedded control characters in titles, link notes, and circle and file descriptions. Secret reads still match field names exactly.
+
+**Rust library callers.** The MCP schema module is now private. MCP clients can still discover tools through `tools/list`. Use `myctx_types::validated::MAX_SHORT_DESCRIPTION_CHARS` for file descriptions. The store now applies the file and link limits internally, so remove those arguments from document detail queries. Use `SecretFieldKey` for field targets. Group import settings in `myctx_sources::sync::ImportOptions`. Use `ImapMessageFetchRef` for individual messages and `ThreadMessages::parse` for threads. Email previews return `EmailAttachmentMeta`. Key initialization and rotation both return `KeysInitOutcome`. Circle and space names share `MAX_SPACE_NAME_LEN`.
+
 ## v0.1.0-rc.3
 
 **Unified search.** Apply the migrations before starting the server. Existing embedding enrollments stay notes-only until an operator [upgrades them](docs/operations/search.md#manage-enrollment). Review [file indexing and plaintext storage](docs/operations/search.md#index-pdf-text-and-scans) and [encoder settings](docs/setup.md#embeddings-and-semantic-search) before upgrading. New Paperless imports keep OCR with the file when the importer has file access. New email imports list attachment counts in the note. Older imports may contain OCR and filenames in the note and its history. Review their sharing before relying on file protection. The upgrade preserves existing notes.

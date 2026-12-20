@@ -4,14 +4,10 @@ use base64::Engine as _;
 use chrono::{DateTime, Utc};
 use myctx_core::error::{AppError, McpErrorCode};
 use myctx_core::types::FileLinkInfo;
-use myctx_core::validated::{
-    MAX_UPLOAD_FILENAME_CHARS as CORE_MAX_UPLOAD_FILENAME_CHARS, UploadFilename,
-};
+use myctx_core::validated::UploadFilename;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
-
-pub const MAX_FILENAME_CHARS: usize = CORE_MAX_UPLOAD_FILENAME_CHARS;
 
 pub const ACCEPTED_UPLOAD_MIME_TYPES: &[&str] = &[
     "application/pdf",
@@ -138,7 +134,7 @@ pub struct UploadFileOutput {
     pub replaced_file_id: Option<Uuid>,
 }
 
-/// Validate a non-empty upload filename (`1..=MAX_FILENAME_CHARS` chars).
+/// Validate an upload filename with the shared domain rules.
 pub fn validate_upload_filename(raw: &str) -> Result<String, AppError> {
     UploadFilename::try_new(raw)
         .map(UploadFilename::into_inner)

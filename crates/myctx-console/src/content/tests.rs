@@ -13,12 +13,14 @@ use myctx_blobs::registry::StoreRegistry;
 use myctx_core::db::{DbPools, TxContext};
 use myctx_core::error::AppError;
 use myctx_core::types::{BlobRef, MAX_QUERY_CHARS};
-use myctx_core::validated::EffectiveScopes;
+use myctx_core::validated::{
+    EffectiveScopes, MAX_LINK_RELATION_CHARS, MAX_SECRET_KEY_CHARS, MAX_SHORT_DESCRIPTION_CHARS,
+};
 use myctx_files::security::resolve_and_enforce_upload_policy;
 use myctx_files::upload::{MAX_DESCRIPTION_BYTES, StagedUpload, map_multipart_rejection};
 use myctx_sources::store::AUDIT_ACTOR_UI;
 use myctx_store::documents::DocumentSortOrder as SortOrder;
-use myctx_store::secrets::MAX_SECRET_KEY_CHARS;
+use myctx_store::secrets::{MAX_SECRET_DATA_BYTES, MAX_SECRET_KEYS};
 use myctx_store::{access_level_str, compute_body_pagination};
 use rstest::rstest;
 use tokio::io::AsyncReadExt as _;
@@ -299,6 +301,7 @@ fn detail_query_clamping_and_pagination() -> anyhow::Result<()> {
     })
     .map_err(|e| anyhow::anyhow!("{e}"))?;
     assert_eq!(clamped_hi.body_offset, 1000);
+    assert_eq!(clamped_hi.max_body_chars, 100_000);
 
     let max_offset = parse_detail_params(&DocumentDetailQuery {
         focus_file: None,
@@ -1069,13 +1072,8 @@ fn document_link_create_and_delete_validation() -> anyhow::Result<()> {
     let b = Uuid::now_v7();
 
     // Relation max length boundary: 32 accepted, 33 rejected.
-    assert!(
-        normalize_document_link_relation(&"a".repeat(MAX_DOCUMENT_LINK_RELATION_CHARS)).is_ok()
-    );
-    assert!(
-        normalize_document_link_relation(&"a".repeat(MAX_DOCUMENT_LINK_RELATION_CHARS + 1))
-            .is_err()
-    );
+    assert!(normalize_document_link_relation(&"a".repeat(MAX_LINK_RELATION_CHARS)).is_ok());
+    assert!(normalize_document_link_relation(&"a".repeat(MAX_LINK_RELATION_CHARS + 1)).is_err());
 
     // Note validation: omitted/blank -> "", trims, enforces 500-char limit and rejects control chars.
     assert_eq!(
@@ -1091,9 +1089,9 @@ fn document_link_create_and_delete_validation() -> anyhow::Result<()> {
             .map_err(|e| anyhow::anyhow!("{e}"))?,
         "Joint lease exhibit A"
     );
-    assert!(validate_document_link_note(Some(&"n".repeat(MAX_DOCUMENT_LINK_NOTE_CHARS))).is_ok());
+    assert!(validate_document_link_note(Some(&"n".repeat(MAX_SHORT_DESCRIPTION_CHARS))).is_ok());
     assert!(
-        validate_document_link_note(Some(&"n".repeat(MAX_DOCUMENT_LINK_NOTE_CHARS + 1))).is_err()
+        validate_document_link_note(Some(&"n".repeat(MAX_SHORT_DESCRIPTION_CHARS + 1))).is_err()
     );
     assert!(validate_document_link_note(Some("bad\nnewline")).is_err());
     assert!(validate_document_link_note(Some("bad\0nul")).is_err());

@@ -12,11 +12,15 @@ use uuid::Uuid;
 
 use super::files::{download_cap_scopes, upload_cap_scopes};
 use super::*;
-use crate::schema::{
-    AclRole, CreateUploadLinkInput, GetDocumentInput, GetFileInput, GetSecretInput,
-    ManageCircleAction, ManageCircleInput, ManageDocumentAccessAction, ManageDocumentAccessInput,
-    ManageDocumentAction, ManageDocumentInput, ManageDocumentLinksAction, ManageDocumentLinksInput,
-    OrientInput, SaveDocumentInput, SearchDocumentsInput, UploadFileInput,
+use crate::schema::documents::{
+    GetDocumentInput, ManageDocumentAction, ManageDocumentInput, OrientInput, SaveDocumentInput,
+    SearchDocumentsInput,
+};
+use crate::schema::files::{CreateUploadLinkInput, GetFileInput, UploadFileInput};
+use crate::schema::secrets::GetSecretInput;
+use crate::schema::sharing::{
+    AclRole, ManageCircleAction, ManageCircleInput, ManageDocumentAccessAction,
+    ManageDocumentAccessInput, ManageDocumentLinksAction, ManageDocumentLinksInput,
 };
 
 fn test_deps(allow_secrets: bool) -> anyhow::Result<(ToolDeps, tempfile::TempDir)> {

@@ -113,32 +113,12 @@ impl OidcIssuer {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
-pub enum StoredOidcIssuerError {
-    #[error("OIDC issuer must not be empty")]
-    Empty,
-    #[error("OIDC issuer exceeds maximum length of {max} characters (got {actual})")]
-    TooLong { max: usize, actual: usize },
-    #[error("OIDC issuer must not contain control characters")]
-    ControlCharacters,
-}
-
-fn validate_stored_oidc_issuer(s: &str) -> Result<(), StoredOidcIssuerError> {
-    if s.is_empty() {
-        return Err(StoredOidcIssuerError::Empty);
-    }
-    let len = s.chars().count();
-    if len > MAX_OIDC_ISSUER_CHARS {
-        return Err(StoredOidcIssuerError::TooLong {
-            max: MAX_OIDC_ISSUER_CHARS,
-            actual: len,
-        });
-    }
-    if s.chars().any(char::is_control) {
-        return Err(StoredOidcIssuerError::ControlCharacters);
-    }
-    Ok(())
-}
+single_line_validator!(
+    validate_stored_oidc_issuer,
+    StoredOidcIssuerError,
+    "OIDC issuer",
+    MAX_OIDC_ISSUER_CHARS
+);
 
 /// Stored OIDC issuer lookup key (`1..=1024` printable chars, trimmed verbatim without stripping trailing `/`).
 /// Used when unlinking pre-existing rows in `mcp.user_identities` (including `__legacy__` or non-canonical rows).
@@ -170,32 +150,12 @@ impl StoredOidcIssuer {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
-pub enum OidcSubjectError {
-    #[error("OIDC subject must not be empty")]
-    Empty,
-    #[error("OIDC subject exceeds maximum length of {max} characters (got {actual})")]
-    TooLong { max: usize, actual: usize },
-    #[error("OIDC subject must not contain control characters")]
-    ControlCharacters,
-}
-
-fn validate_oidc_subject(s: &str) -> Result<(), OidcSubjectError> {
-    if s.is_empty() {
-        return Err(OidcSubjectError::Empty);
-    }
-    let len = s.chars().count();
-    if len > MAX_OIDC_SUBJECT_CHARS {
-        return Err(OidcSubjectError::TooLong {
-            max: MAX_OIDC_SUBJECT_CHARS,
-            actual: len,
-        });
-    }
-    if s.chars().any(char::is_control) {
-        return Err(OidcSubjectError::ControlCharacters);
-    }
-    Ok(())
-}
+single_line_validator!(
+    validate_oidc_subject,
+    OidcSubjectError,
+    "OIDC subject",
+    MAX_OIDC_SUBJECT_CHARS
+);
 
 /// Non-empty OIDC `sub` identifier (`1..=512` chars, trimmed, no control characters).
 #[nutype(

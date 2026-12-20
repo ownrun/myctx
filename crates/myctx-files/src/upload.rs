@@ -15,6 +15,7 @@ use myctx_core::config::FilesConfig;
 use myctx_core::db::{DbPools, TxContext, UploadBudget};
 use myctx_core::error::{AppError, McpErrorCode};
 use myctx_core::types::{AuthUser, BlobRef, FileLinkInfo, FileStorageKind};
+use myctx_core::validated::{MAX_AUDIT_REASON_CHARS, MAX_SHORT_DESCRIPTION_CHARS};
 use serde::Serialize;
 use sqlx::Row;
 use tokio::io::{AsyncRead, ReadBuf};
@@ -28,14 +29,8 @@ use crate::security::{
 /// Max PostgreSQL inline `BYTEA` size enforced by `vault.files` schema (`25 MiB`).
 pub const MAX_INLINE_BYTEA_BYTES: u64 = 26_214_400;
 
-/// Maximum length for an uploaded file description (in Unicode scalar values).
-pub const MAX_DESCRIPTION_CHARS: usize = 500;
-
 /// Hard byte cap when reading the `description` form field or `X-Description` header (`4 KiB`).
 pub const MAX_DESCRIPTION_BYTES: usize = 4 * 1024;
-
-/// Maximum length for an optional multipart `reason` form field (in Unicode scalar values).
-const MAX_UPLOAD_REASON_CHARS: usize = 500;
 
 /// Verified active target document metadata returned by `verify_upload_preflight`.
 #[derive(Debug, Clone)]
@@ -595,7 +590,7 @@ async fn store_direct_upload_inner(
         .description
         .trim()
         .chars()
-        .take(MAX_DESCRIPTION_CHARS)
+        .take(MAX_SHORT_DESCRIPTION_CHARS)
         .collect();
     let reason = if req.reason.trim().is_empty() {
         "MCP file upload".to_string()
@@ -1143,7 +1138,7 @@ pub async fn parse_and_stage_multipart_upload(
                         &mut description,
                         next_field,
                         "description",
-                        MAX_DESCRIPTION_CHARS,
+                        MAX_SHORT_DESCRIPTION_CHARS,
                         max_bytes,
                     )
                     .await?;
@@ -1153,7 +1148,7 @@ pub async fn parse_and_stage_multipart_upload(
                         &mut reason,
                         next_field,
                         "reason",
-                        MAX_UPLOAD_REASON_CHARS,
+                        MAX_AUDIT_REASON_CHARS,
                         max_bytes,
                     )
                     .await?;

@@ -5,6 +5,7 @@ use std::time::Duration;
 use chrono::{DateTime, NaiveDate, NaiveDateTime, Utc};
 use myctx_core::error::AppError;
 use myctx_core::types::BoxFuture;
+use myctx_types::validated::{DocumentTitle, MAX_DOCUMENT_TAGS, MAX_DOCUMENT_TITLE_CHARS};
 use reqwest::header::{ACCEPT, AUTHORIZATION, CONTENT_DISPOSITION, HeaderValue};
 use serde::{Deserialize, Serialize};
 use tokio::time::timeout;
@@ -27,8 +28,6 @@ pub const MAX_PAPERLESS_PDF_BYTES: usize = 25 * 1024 * 1024;
 const MAX_PAPERLESS_URL_CHARS: usize = 512;
 const MAX_PAPERLESS_LIST_LIMIT: usize = 50;
 const MAX_PAPERLESS_OCR_IMPORT_CHARS: usize = 200_000;
-const MAX_PAPERLESS_TITLE_CHARS: usize = 300;
-const MAX_PAPERLESS_DOCUMENT_TAGS: usize = 50;
 
 /// Result of `PaperlessTransport::test_connection`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -796,26 +795,27 @@ pub fn prepare_paperless_document_for_import(
     source_name: &str,
     cfg: &PaperlessSourceConfig,
     doc: &PaperlessDocumentDetail,
-    title_override: Option<&str>,
+    title_override: Option<DocumentTitle>,
     extra_tags: &[String],
 ) -> PreparedPaperlessDocument {
     let external_key = format_paperless_external_key(source_id, doc.doc_id);
     let external_uri = format_paperless_external_uri(doc.doc_id);
 
-    let raw_title = title_override
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .unwrap_or(doc.title.as_str());
-    let title: String = raw_title
-        .chars()
-        .filter(|c| !c.is_control())
-        .take(MAX_PAPERLESS_TITLE_CHARS)
-        .collect();
-    let title = if title.trim().is_empty() {
-        format!("Paperless document #{}", doc.doc_id)
-    } else {
-        title.trim().to_string()
-    };
+    let title = title_override
+        .map(DocumentTitle::into_inner)
+        .unwrap_or_else(|| {
+            let title: String = doc
+                .title
+                .chars()
+                .filter(|c| !c.is_control())
+                .take(MAX_DOCUMENT_TITLE_CHARS)
+                .collect();
+            if title.trim().is_empty() {
+                format!("Paperless document #{}", doc.doc_id)
+            } else {
+                title.trim().to_string()
+            }
+        });
 
     // Merge source default tags + "paperless" + document tags + caller-supplied tags.
     let mut all_tags = Vec::new();
@@ -823,7 +823,7 @@ pub fn prepare_paperless_document_for_import(
     all_tags.extend(cfg.default_tags.iter().cloned());
     all_tags.extend(doc.tags.iter().cloned());
     all_tags.extend(extra_tags.iter().cloned());
-    let tags = normalize_tag_list(&all_tags, MAX_PAPERLESS_DOCUMENT_TAGS).unwrap_or_else(|_| {
+    let tags = normalize_tag_list(&all_tags, MAX_DOCUMENT_TAGS).unwrap_or_else(|_| {
         let mut fallback: Vec<String> = all_tags
             .into_iter()
             .map(|t| t.trim().to_lowercase())
@@ -833,7 +833,7 @@ pub fn prepare_paperless_document_for_import(
             .collect();
         fallback.sort();
         fallback.dedup();
-        fallback.truncate(MAX_PAPERLESS_DOCUMENT_TAGS);
+        fallback.truncate(MAX_DOCUMENT_TAGS);
         fallback
     });
 

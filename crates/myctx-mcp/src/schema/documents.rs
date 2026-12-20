@@ -1,18 +1,15 @@
 use chrono::{DateTime, Utc};
 use myctx_core::error::{AppError, McpErrorCode};
 use myctx_core::types::FileLinkInfo;
-use myctx_core::validated::MAX_TAG_CHARS as CORE_MAX_TAG_CHARS;
+use myctx_store::{DocumentCircleRow, DocumentMemberRow};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
-use super::sharing::{CircleLinkAccess, CircleSummary, DocumentCircleInfo, DocumentMemberInfo};
+use super::sharing::{CircleLinkAccess, CircleSummary};
 
-pub const MAX_TITLE_CHARS: usize = 300;
 pub const MAX_BODY_CHARS: usize = 250_000;
-pub const MAX_TAGS_COUNT: usize = 50;
 pub const MAX_SEARCH_TAGS_COUNT: usize = 20;
-pub const MAX_TAG_CHARS: usize = CORE_MAX_TAG_CHARS;
 pub const MAX_CREATE_CIRCLES: usize = 10;
 pub const MAX_CREATE_CO_OWNERS: usize = 20;
 pub const MAX_BULK_ARCHIVE_IDS: usize = 50;
@@ -121,16 +118,6 @@ pub enum ManageDocumentAction {
     Archive,
     Restore,
     MoveSpace,
-}
-
-impl ManageDocumentAction {
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::Archive => "archive",
-            Self::Restore => "restore",
-            Self::MoveSpace => "move_space",
-        }
-    }
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -343,8 +330,8 @@ pub struct GetDocumentOutput {
     pub has_secret: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub secret_files: Option<serde_json::Value>,
-    pub members: Vec<DocumentMemberInfo>,
-    pub circles: Vec<DocumentCircleInfo>,
+    pub members: Vec<DocumentMemberRow>,
+    pub circles: Vec<DocumentCircleRow>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub links: Option<DocumentLinks>,
 }

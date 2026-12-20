@@ -6,7 +6,8 @@ use rmcp::model::CallToolResult;
 use serde_json::json;
 
 use super::{ToolDeps, json_success, require_scopes, rw_ctx};
-use crate::schema::{GetSecretInput, parse_opt_uuid, parse_uuid, validate_opt_reason};
+use crate::schema::secrets::GetSecretInput;
+use crate::schema::{parse_opt_uuid, parse_uuid, validate_opt_reason};
 
 pub async fn get_secret(
     deps: &ToolDeps,
@@ -56,7 +57,7 @@ pub async fn get_secret(
         }),
         SecretReply::Approved(approved) => match (target, approved) {
             (SecretTarget::Field(expected), ApprovedSecret::Field { key, value })
-                if expected == key =>
+                if expected.as_str() == key =>
             {
                 json!({"status":"approved","key":key,"value":value})
             }

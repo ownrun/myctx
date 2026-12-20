@@ -2,6 +2,7 @@ use std::collections::HashSet;
 use std::fmt;
 use std::io;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
+use std::num::NonZeroU32;
 use std::pin::Pin;
 use std::sync::Arc;
 use std::task::{Context as TaskContext, Poll};
@@ -93,9 +94,21 @@ pub struct ImapSearchHit {
 /// Target `(folder, uid, uidvalidity)` reference for batched read-only IMAP fetches.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct ImapMessageFetchRef {
-    pub folder: String,
-    pub uid: u32,
-    pub uidvalidity: u32,
+    pub folder: ImapFolder,
+    pub uid: NonZeroU32,
+    pub uidvalidity: NonZeroU32,
+}
+
+impl ImapMessageFetchRef {
+    pub fn try_new(folder: &str, uid: u32, uidvalidity: u32) -> Result<Self, AppError> {
+        Ok(Self {
+            folder: ImapFolder::try_new(folder)?,
+            uid: NonZeroU32::new(uid)
+                .ok_or_else(|| AppError::BadRequest("UID must be positive.".into()))?,
+            uidvalidity: NonZeroU32::new(uidvalidity)
+                .ok_or_else(|| AppError::BadRequest("UIDVALIDITY must be positive.".into()))?,
+        })
+    }
 }
 
 /// Result of an on-demand read-only IMAP search.
@@ -150,14 +163,11 @@ pub trait ImapTransport: Send + Sync {
         })
     }
 
-    #[allow(clippy::too_many_arguments)]
     fn fetch_single_message<'a>(
         &'a self,
         _cfg: &'a ImapSourceConfig,
         _creds: &'a ImapCredentials,
-        _folder: &'a str,
-        _uid: u32,
-        _expected_uidvalidity: u32,
+        _message: &'a ImapMessageFetchRef,
         _max_message_bytes: usize,
         _allowed_private_hosts: &'a [String],
     ) -> BoxFuture<'a, Result<FetchedSingleMessage, AppError>> {
@@ -183,15 +193,7 @@ pub trait ImapTransport: Send + Sync {
             let mut total_bytes: usize = 0;
             for r in refs {
                 let msg = self
-                    .fetch_single_message(
-                        cfg,
-                        creds,
-                        &r.folder,
-                        r.uid,
-                        r.uidvalidity,
-                        max_message_bytes,
-                        allowed_private_hosts,
-                    )
+                    .fetch_single_message(cfg, creds, r, max_message_bytes, allowed_private_hosts)
                     .await?;
                 total_bytes = total_bytes.saturating_add(msg.raw_rfc822.len());
                 if total_bytes > MAX_FOLDER_PASS_BYTES {
@@ -425,22 +427,16 @@ impl ImapTransport for LiveImapTransport {
         &'a self,
         cfg: &'a ImapSourceConfig,
         creds: &'a ImapCredentials,
-        folder: &'a str,
-        uid: u32,
-        expected_uidvalidity: u32,
+        message: &'a ImapMessageFetchRef,
         max_message_bytes: usize,
         allowed_private_hosts: &'a [String],
     ) -> BoxFuture<'a, Result<FetchedSingleMessage, AppError>> {
         Box::pin(async move {
-            let req = [ImapMessageFetchRef {
-                folder: folder.to_string(),
-                uid,
-                uidvalidity: expected_uidvalidity,
-            }];
+            let uid = message.uid;
             let mut fetched = fetch_messages_by_uid_inner(
                 cfg,
                 creds,
-                &req,
+                std::slice::from_ref(message),
                 max_message_bytes,
                 allowed_private_hosts,
                 false,
@@ -833,30 +829,21 @@ async fn fetch_messages_by_uid_inner(
         return Ok(Vec::new());
     }
 
-    // Pre-validate and group by `(folder, expected_uidvalidity)` in deterministic order.
+    // Preserve first-seen order within each mailbox and validity period.
     let mut groups: Vec<(String, u32, Vec<u32>)> = Vec::new();
-    for r in refs {
-        let folder = normalize_imap_folder(&r.folder)?;
-        if r.uid == 0 {
-            return Err(AppError::BadRequest(
-                "IMAP message UID must be >= 1.".into(),
-            ));
-        }
-        if r.uidvalidity == 0 {
-            return Err(AppError::BadRequest(
-                "IMAP uidvalidity must be >= 1 (pass the uidvalidity returned by search_emails)."
-                    .into(),
-            ));
-        }
+    for message in refs {
+        let folder = message.folder.as_str();
+        let uid = message.uid.get();
+        let validity = message.uidvalidity.get();
         if let Some((_, _, uids)) = groups
             .iter_mut()
-            .find(|(f, uv, _)| *f == folder && *uv == r.uidvalidity)
+            .find(|(f, uv, _)| f == folder && *uv == validity)
         {
-            if !uids.contains(&r.uid) {
-                uids.push(r.uid);
+            if !uids.contains(&uid) {
+                uids.push(uid);
             }
         } else {
-            groups.push((folder, r.uidvalidity, vec![r.uid]));
+            groups.push((folder.to_owned(), validity, vec![uid]));
         }
     }
 

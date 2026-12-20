@@ -14,9 +14,9 @@ use myctx_store::documents::{
     load_document_version_detail, load_documents_vault_counts,
 };
 use myctx_store::{
-    FileSearch, MemberOrder, RawFileRow, access_level_str, browse_files, can_read_vault,
-    compute_body_pagination, format_opt_ts, format_ts, load_document_acl_rows, load_my_circles,
-    load_whoami,
+    FILE_HISTORY_PAGE_SIZE, FileSearch, MemberOrder, RawFileRow, access_level_str, browse_files,
+    can_read_vault, compute_body_pagination, format_opt_ts, format_ts, load_document_acl_rows,
+    load_my_circles, load_whoami,
 };
 use sqlx::Row;
 use uuid::Uuid;
@@ -26,24 +26,29 @@ use super::dto::{
     ContentDocumentLinkView, ContentDocumentRelationsResponse, ContentDocumentSummary,
     ContentDocumentVersionsResponse, ContentDocumentsResponse, ContentFileView,
     ContentOverviewResponse, ContentVersionDetailResponse, ContentVersionSummary,
-    DEFAULT_DOCUMENTS_LIMIT, DocumentAccessSummary, DocumentDetailQuery, DocumentsQuery,
-    FileListEntry, FilesQuery, FilesResponse, MAX_DETAIL_FILES, MAX_DOCUMENT_LINKS_PER_DIR,
-    MAX_DOCUMENTS_OFFSET, MAX_PREDECESSOR_LIMIT, MAX_REFERENCE_LIMIT, MAX_RELATED_DOCUMENTS,
-    MAX_SHARED_TAGS_CANDIDATES, MAX_VERSIONS_LIST_LIMIT, OVERVIEW_EXPIRING_DAYS,
-    OVERVIEW_TAGS_LIMIT, OriginFilter, OverviewQuery, RELATED_TAGS_LIMIT, RELATED_TAGS_SLICE_LIMIT,
-    RelatedDocumentView, SpaceSummary, TagSummary, VersionDetailQuery,
+    DocumentAccessSummary, DocumentDetailQuery, DocumentsQuery, FileListEntry, FilesQuery,
+    FilesResponse, OriginFilter, OverviewQuery, RelatedDocumentView, SpaceSummary, TagSummary,
+    VersionDetailQuery,
 };
 use super::mutations::compute_secret_capabilities;
 use super::parsing::{
-    classify_file_for_ui, classify_preview_kind, clean_browse_snippet, extract_body_uuids,
-    normalize_opt_filter, parse_detail_params, parse_documents_params, parse_search_snippet,
-    parse_tags_filter, parse_version_detail_params,
+    DEFAULT_PAGE_SIZE, MAX_DOCUMENTS_OFFSET, classify_file_for_ui, classify_preview_kind,
+    clean_browse_snippet, extract_body_uuids, normalize_opt_filter, parse_detail_params,
+    parse_documents_params, parse_search_snippet, parse_tags_filter, parse_version_detail_params,
 };
 use crate::circles::{
-    ApiErr, ApiResult, bad_request, map_document_circles, map_document_members, parse_document_id,
-    parse_query, require_session, ui_ro_tx,
+    ApiErr, ApiResult, bad_request, parse_document_id, parse_query, require_session, ui_ro_tx,
 };
 use crate::routes::{SourcesState, api_error, api_json};
+
+const RELATED_TAGS_SLICE_LIMIT: i64 = 500;
+const RELATED_TAGS_LIMIT: i64 = 20;
+const OVERVIEW_TAGS_LIMIT: i64 = 200;
+const MAX_VERSIONS_LIST_LIMIT: i64 = 100;
+const MAX_RELATED_DOCUMENTS: usize = 12;
+const MAX_PREDECESSOR_LIMIT: i64 = 5;
+const MAX_REFERENCE_LIMIT: i64 = 5;
+const MAX_SHARED_TAGS_CANDIDATES: i64 = 24;
 
 pub async fn load_related_tags(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
@@ -303,7 +308,7 @@ pub async fn get_api_content_overview(
                            ))
                        AND ($3::text[] IS NULL OR e.tags @> $3::text[])",
                 )
-                .bind(OVERVIEW_EXPIRING_DAYS)
+                .bind(documents_domain::DEFAULT_EXPIRING_DAYS)
                 .bind(space_filter.as_deref())
                 .bind(tags_arr.as_deref())
                 .fetch_one(&mut **tx)
@@ -601,8 +606,8 @@ pub async fn get_file_history(
             Box::pin(myctx_store::file_history(tx, current, None, query.before))
         })
         .await?;
-    let more = rows.len() > 50;
-    rows.truncate(50);
+    let more = rows.len() > FILE_HISTORY_PAGE_SIZE;
+    rows.truncate(FILE_HISTORY_PAGE_SIZE);
     let versions: Vec<_> = rows
         .into_iter()
         .map(|f| {
@@ -625,7 +630,7 @@ pub async fn get_api_content_files(
 ) -> ApiResult {
     let session = require_session(&state, &headers).await?;
     let query = parse_query(query)?;
-    let limit = query.limit.unwrap_or(DEFAULT_DOCUMENTS_LIMIT);
+    let limit = query.limit.unwrap_or(DEFAULT_PAGE_SIZE);
     let search = FileSearch::new(query.q, query.kind, query.space, query.before, limit)
         .map_err(bad_request)?;
     let tx_ctx = ui_ro_tx(&state, session.user_id);
@@ -688,10 +693,8 @@ pub async fn get_api_content_document(
             requested_version: None,
             member_order: MemberOrder::RoleThenUsername,
             include_links: false,
-            links_limit: 0,
             files_newest_first: false,
             focus_file: query.focus_file,
-            files_limit: MAX_DETAIL_FILES,
             include_secret_privileges: true,
         },
     )
@@ -760,8 +763,8 @@ pub async fn get_api_content_document(
             can_reveal_secret,
             can_manage_secret,
             my_access: access_level_str(raw.my_access_level),
-            members: map_document_members(raw.members),
-            circles: map_document_circles(raw.circles),
+            members: raw.members,
+            circles: raw.circles,
             files,
         },
     ))
@@ -995,14 +998,12 @@ pub async fn get_api_content_document_relations(
                 let target_tags: Vec<String> = target.get("tags");
                 let target_external_key: Option<String> = target.get("external_key");
 
-                let (member_rows, circle_rows) =
+                let (members, circles) =
                     load_document_acl_rows(tx, document_id, MemberOrder::RoleAlphaThenUsername).await?;
-                let members = map_document_members(member_rows);
-                let circles = map_document_circles(circle_rows);
 
                 // Explicit typed directional links (`context.document_links` two-sided RLS).
                 let (outgoing_links, incoming_links) =
-                    load_document_links_by_dir(tx, document_id, true, MAX_DOCUMENT_LINKS_PER_DIR).await?;
+                    load_document_links_by_dir(tx, document_id, true).await?;
                 let mut links: Vec<ContentDocumentLinkView> =
                     Vec::with_capacity(outgoing_links.len() + incoming_links.len());
                 for (direction, rows) in [

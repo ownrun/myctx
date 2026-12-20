@@ -315,10 +315,10 @@ fn circle_name_and_space_name_cover_all_variants() -> Result<(), Box<dyn std::er
     assert_eq!(c.to_string(), "family-2026_a");
     assert_eq!(CircleName::try_new("   "), Err(CircleNameError::Empty));
     assert_eq!(
-        CircleName::try_new("a".repeat(MAX_CIRCLE_NAME_LEN + 1)),
+        CircleName::try_new("a".repeat(MAX_SPACE_NAME_LEN + 1)),
         Err(CircleNameError::TooLong {
-            max: MAX_CIRCLE_NAME_LEN,
-            actual: MAX_CIRCLE_NAME_LEN + 1
+            max: MAX_SPACE_NAME_LEN,
+            actual: MAX_SPACE_NAME_LEN + 1
         })
     );
     assert_eq!(
@@ -598,6 +598,8 @@ fn multibyte_utf8_ascii_slug_inputs_report_char_errors_not_byte_length() {
 #[case::circle_name(ValidationError::from(CircleNameError::Empty))]
 #[case::space_name(ValidationError::from(SpaceNameError::Empty))]
 #[case::tag(ValidationError::from(TagError::Empty))]
+#[case::document_title(ValidationError::from(DocumentTitleError::Empty))]
+#[case::secret_field_key(ValidationError::from(SecretFieldKeyError::Empty))]
 #[case::external_key(ValidationError::from(ExternalKeyError::Empty))]
 #[case::audit_reason(ValidationError::from(AuditReasonError::Empty))]
 #[case::mcp_audit_reason(ValidationError::from(McpAuditReasonError::Empty))]
@@ -1280,5 +1282,63 @@ fn auth_scope_and_effective_scopes_enforce_lattice_and_forbid_console_full()
     assert!(all_ext.needs_vault_role());
     assert!(!all_ext.is_console_full());
     assert_eq!(all_ext.to_strings().len(), 7);
+    Ok(())
+}
+
+#[test]
+fn document_titles_trim_edges_and_count_characters() -> Result<(), DocumentTitleError> {
+    let title = "Я".repeat(MAX_DOCUMENT_TITLE_CHARS);
+    let parsed = DocumentTitle::try_new(format!("\t{title} \n"))?;
+    assert_eq!(parsed.as_str(), title);
+    assert_eq!(
+        DocumentTitle::try_new(" \t "),
+        Err(DocumentTitleError::Empty)
+    );
+    assert_eq!(
+        DocumentTitle::try_new(format!("{title}x")),
+        Err(DocumentTitleError::TooLong {
+            max: MAX_DOCUMENT_TITLE_CHARS,
+            actual: MAX_DOCUMENT_TITLE_CHARS + 1
+        })
+    );
+    assert_eq!(
+        DocumentTitle::try_new("a\nb"),
+        Err(DocumentTitleError::ControlCharacters)
+    );
+    Ok(())
+}
+
+#[test]
+fn secret_keys_preserve_exact_identity_and_count_characters() -> Result<(), SecretFieldKeyError> {
+    let key = "名".repeat(MAX_SECRET_KEY_CHARS);
+    assert_eq!(SecretFieldKey::try_new(&key)?.as_str(), key);
+    assert_ne!(
+        SecretFieldKey::try_new(" pin ")?,
+        SecretFieldKey::try_new("pin")?
+    );
+    assert_eq!(
+        SecretFieldKey::try_new("  "),
+        Err(SecretFieldKeyError::Empty)
+    );
+    assert_eq!(
+        SecretFieldKey::try_new(format!("{key} ")),
+        Err(SecretFieldKeyError::TooLong)
+    );
+    assert_eq!(
+        SecretFieldKey::try_new("pin\n"),
+        Err(SecretFieldKeyError::ControlCharacters)
+    );
+    Ok(())
+}
+
+#[test]
+fn optional_space_defaults_only_for_missing_or_blank_input() -> Result<(), SpaceNameError> {
+    assert_eq!(SpaceName::try_optional(None)?, None);
+    assert_eq!(SpaceName::try_optional(Some("  "))?, None);
+    assert_eq!(
+        SpaceName::try_optional(Some("  Home "))?,
+        Some(SpaceName::try_new("home")?)
+    );
+    assert!(SpaceName::try_optional(Some("bad space")).is_err());
     Ok(())
 }

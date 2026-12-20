@@ -21,7 +21,6 @@ use myctx_store::{DocumentCircleRow, DocumentMemberRow, MemberOrder, format_opt_
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
-use crate::content::{DocumentCircleAccess, DocumentMemberAccess};
 use crate::routes::{
     SourcesState, api_error, api_json, app_error_response, check_api_guards, current_session,
 };
@@ -182,29 +181,9 @@ pub struct SetCircleAccessRequest {
 pub struct DocumentAclMutationResponse {
     pub document_id: Uuid,
     pub my_access: Option<String>,
-    pub members: Vec<DocumentMemberAccess>,
-    pub circles: Vec<DocumentCircleAccess>,
+    pub members: Vec<DocumentMemberRow>,
+    pub circles: Vec<DocumentCircleRow>,
     pub has_secret: bool,
-}
-
-pub fn map_document_members(rows: Vec<DocumentMemberRow>) -> Vec<DocumentMemberAccess> {
-    rows.into_iter()
-        .map(|m| DocumentMemberAccess {
-            member: m.member,
-            role: m.role,
-            from_version: m.from_version,
-        })
-        .collect()
-}
-
-pub fn map_document_circles(rows: Vec<DocumentCircleRow>) -> Vec<DocumentCircleAccess> {
-    rows.into_iter()
-        .map(|c| DocumentCircleAccess {
-            circle: c.circle,
-            access: c.access,
-            from_version: c.from_version,
-        })
-        .collect()
 }
 
 impl From<DocumentAclResult> for DocumentAclMutationResponse {
@@ -217,8 +196,8 @@ impl From<DocumentAclResult> for DocumentAclMutationResponse {
         Self {
             document_id: r.document_id,
             my_access: r.my_access,
-            members: map_document_members(r.members),
-            circles: map_document_circles(r.circles),
+            members: r.members,
+            circles: r.circles,
             has_secret,
         }
     }
@@ -241,8 +220,8 @@ pub struct MoveDocumentSpaceResponse {
     pub version: i32,
     pub updated_at: String,
     pub my_access: Option<String>,
-    pub members: Vec<DocumentMemberAccess>,
-    pub circles: Vec<DocumentCircleAccess>,
+    pub members: Vec<DocumentMemberRow>,
+    pub circles: Vec<DocumentCircleRow>,
     pub has_secret: bool,
 }
 
@@ -943,8 +922,8 @@ pub async fn put_api_move_document_space(
             version: moved.version,
             updated_at: format_ts(moved.updated_at),
             my_access: moved.my_access,
-            members: map_document_members(moved.members),
-            circles: map_document_circles(moved.circles),
+            members: moved.members,
+            circles: moved.circles,
             has_secret,
         },
     ))

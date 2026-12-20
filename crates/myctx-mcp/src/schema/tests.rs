@@ -1,6 +1,28 @@
+use myctx_core::validated::{
+    MAX_DOCUMENT_TAGS, MAX_LINK_RELATION_CHARS, MAX_UPLOAD_FILENAME_CHARS,
+};
+use myctx_store::secrets::SecretTarget;
 use rstest::rstest;
 use schemars::schema_for;
 
+use super::documents::{
+    GetDocumentInput, MAX_BODY_CHARS, ManageDocumentAction, ManageDocumentInput, OrientInput,
+    SaveDocumentInput, SearchDocumentsInput, normalize_search_aliases, validate_body_offset,
+};
+use super::files::{
+    CreateUploadLinkInput, GetFileInput, UploadFileInput, decode_upload_content,
+    validate_upload_filename,
+};
+use super::secrets::GetSecretInput;
+use super::sharing::{
+    CircleLinkAccess, ManageCircleAction, ManageCircleInput, ManageDocumentAccessAction,
+    ManageDocumentAccessInput, ManageDocumentLinksAction, ManageDocumentLinksInput,
+};
+use super::sources::{
+    EmailSearchThreadMember, GetSourceDocumentInput, ImportSourceDocumentInput, ManageSourceAction,
+    ManageSourceInput, SearchSourcesInput, SourceSearchHit, parse_email_status_filter,
+    parse_imap_date_filter, validate_imap_folder, validate_imap_search_term,
+};
 use super::*;
 
 #[rstest]
@@ -59,7 +81,7 @@ fn normalize_tags_deduplicates_lowercases_and_sorts() -> anyhow::Result<()> {
             "travel".into(),
             "  ".into(),
         ],
-        MAX_TAGS_COUNT,
+        MAX_DOCUMENT_TAGS,
     )?;
     assert_eq!(tags, vec!["italy", "travel"]);
     Ok(())
@@ -274,7 +296,7 @@ fn decode_upload_content_validates_exclusivity_base64_variants_and_bounds() -> a
 fn validate_upload_filename_rejects_empty_and_overlong() -> anyhow::Result<()> {
     assert_eq!(validate_upload_filename("  scan.pdf ")?, "scan.pdf");
     assert!(validate_upload_filename("   ").is_err());
-    assert!(validate_upload_filename(&"a".repeat(MAX_FILENAME_CHARS + 1)).is_err());
+    assert!(validate_upload_filename(&"a".repeat(MAX_UPLOAD_FILENAME_CHARS + 1)).is_err());
     Ok(())
 }
 
@@ -441,6 +463,12 @@ fn unified_source_tool_inputs_reject_unknown_fields_and_control_chars() -> anyho
         "reason": "import tax receipt thread"
     }))?;
     assert_eq!(imp_thread.thread_messages.as_ref().map(Vec::len), Some(2));
+    let invalid_thread = serde_json::json!({
+        "source_id": Uuid::now_v7(),
+        "thread_messages": [{"folder":"INBOX", "uid":1, "uidvalidity":1, "extra":true}],
+        "reason": "import"
+    });
+    assert!(serde_json::from_value::<ImportSourceDocumentInput>(invalid_thread).is_err());
     assert_eq!(imp_thread.link_relation.as_deref(), Some("evidence_for"));
     assert!(
         serde_json::from_value::<ImportSourceDocumentInput>(serde_json::json!({
@@ -687,6 +715,9 @@ fn get_secret_supports_files_and_rejects_legacy_fields() -> anyhow::Result<()> {
     let file: GetSecretInput =
         serde_json::from_value(serde_json::json!({"id":input["id"],"file_id":file_id}))?;
     assert!(file.target().is_ok());
+    let field: GetSecretInput =
+        serde_json::from_value(serde_json::json!({"id":input["id"],"key":" pin "}))?;
+    assert!(matches!(field.target()?, SecretTarget::Field(key) if key.as_str() == " pin "));
     for invalid in [
         input.clone(),
         serde_json::json!({"id":input["id"],"file_id":file_id,"key":"pin"}),

@@ -7,7 +7,7 @@ use myctx_blobs::StoreLockGuard;
 use myctx_core::db::{DbPools, TxContext, UploadTarget};
 use myctx_core::error::{AppError, McpErrorCode};
 use myctx_core::types::AuthUser;
-use myctx_core::validated::{AuthScope, LinkRelation, SpaceName};
+use myctx_core::validated::{AuthScope, McpAuditReason, SpaceName};
 use sha2::{Digest as _, Sha256};
 use sqlx::Row;
 use uuid::Uuid;
@@ -16,15 +16,14 @@ use super::SourceSyncEngine;
 use super::feed::cmp_opt_dates_oldest_first;
 use super::types::{
     ImportEmailOutcome, ImportEmailRequest, ImportEmailStatus, ImportEmailThreadOutcome,
-    ImportEmailThreadRequest, ImportThreadMessageRef, MAX_THREAD_IMPORT_MESSAGES,
-    SourceImportStats, SourceImportedEmailSummary, SyncAuditContext,
+    ImportEmailThreadRequest, ImportLink, ImportOptions, SourceImportStats,
+    SourceImportedEmailSummary, SyncAuditContext,
 };
 use crate::email::{
     AttachmentSelection, ParseEmailWithSelectionError, ParsedEmail, PreparedEmailDocument,
     parse_rfc5322_with_selection, parse_thread_message_keys_from_header,
     prepare_email_document_for_import, prepare_email_thread_document_for_import,
 };
-use crate::imap::{ImapMessageFetchRef, normalize_imap_folder};
 use crate::store::{SourceAuditAction, SourceAuditActor};
 
 pub const MAX_INLINE_BYTEA_BYTES: u64 = 26_214_400;
@@ -64,16 +63,14 @@ impl SourceSyncEngine {
         req: ImportEmailRequest,
         audit: SyncAuditContext<'_>,
     ) -> Result<ImportEmailOutcome, AppError> {
-        let folder = normalize_imap_folder(&req.folder)?;
-        let common = parse_common_import_params(
-            auth,
-            req.space.as_deref(),
-            req.link_to_id,
-            req.link_relation.as_deref(),
-            req.link_note.as_deref(),
-            &req.reason,
-            "Imported email via MCP",
-        )?;
+        let ImportOptions {
+            space,
+            title,
+            tags,
+            link,
+            reason,
+        } = req.options;
+        let common = CommonImportParams::new(auth, space, link, reason);
         let normalized_attachment_indices = req
             .attachment_indices
             .as_deref()
@@ -90,9 +87,7 @@ impl SourceSyncEngine {
             .fetch_single_message(
                 &imap_cfg,
                 &creds,
-                &folder,
-                req.uid,
-                req.uidvalidity,
+                &req.message,
                 self.config.sources.max_message_bytes,
                 &self.config.sources.allowed_private_hosts,
             )
@@ -119,8 +114,8 @@ impl SourceSyncEngine {
             &fetched.folder,
             &imap_cfg,
             parsed,
-            req.title.as_deref(),
-            &req.tags,
+            title,
+            &tags,
         );
 
         let preflight = preflight_import(
@@ -235,16 +230,14 @@ impl SourceSyncEngine {
         req: ImportEmailThreadRequest,
         audit: SyncAuditContext<'_>,
     ) -> Result<ImportEmailThreadOutcome, AppError> {
-        let fetch_refs = normalize_thread_import_refs(&req.messages)?;
-        let common = parse_common_import_params(
-            auth,
-            req.space.as_deref(),
-            req.link_to_id,
-            req.link_relation.as_deref(),
-            req.link_note.as_deref(),
-            &req.reason,
-            "Imported email thread",
-        )?;
+        let ImportOptions {
+            space,
+            title,
+            tags,
+            link,
+            reason,
+        } = req.options;
+        let common = CommonImportParams::new(auth, space, link, reason);
         let effective_save_attachments = req.save_attachments.unwrap_or(true);
 
         let (source, imap_cfg, creds) = self.load_enabled_user_source(auth, req.source_id).await?;
@@ -253,7 +246,7 @@ impl SourceSyncEngine {
             .fetch_messages_by_uid(
                 &imap_cfg,
                 &creds,
-                &fetch_refs,
+                req.messages.as_slice(),
                 self.config.sources.max_message_bytes,
                 &self.config.sources.allowed_private_hosts,
             )
@@ -288,8 +281,8 @@ impl SourceSyncEngine {
             &creds.username,
             &imap_cfg,
             sorted_messages,
-            req.title.as_deref(),
-            &req.tags,
+            title,
+            &tags,
         );
 
         let preflight = preflight_import(
@@ -812,15 +805,9 @@ pub async fn query_source_import_stats(
     Ok(out)
 }
 
-pub struct LinkSpec {
-    pub to_id: Uuid,
-    pub relation: String,
-    pub note: String,
-}
-
 pub struct CommonImportParams {
     pub target_space: String,
-    pub link_spec: Option<LinkSpec>,
+    pub link_spec: Option<ImportLink>,
     pub reason: String,
 }
 
@@ -860,7 +847,7 @@ pub struct OnDemandDocumentMeta<'a> {
     pub tags: &'a [String],
     pub starts_on: Option<DateTime<Utc>>,
     pub external_key: &'a str,
-    pub link: Option<&'a LinkSpec>,
+    pub link: Option<&'a ImportLink>,
     pub existing_document_label: &'static str,
     pub concurrent_conflict_msg: &'static str,
 }
@@ -884,56 +871,21 @@ pub enum OnDemandDocumentUpsert {
     },
 }
 
-pub fn parse_common_import_params(
-    auth: &AuthUser,
-    space: Option<&str>,
-    link_to_id: Option<Uuid>,
-    link_relation: Option<&str>,
-    link_note: Option<&str>,
-    reason: &str,
-    default_reason: &str,
-) -> Result<CommonImportParams, AppError> {
-    let target_space = match space {
-        Some(raw) => normalize_target_space(raw)?,
-        None => auth.db_role.as_str().to_string(),
-    };
-    let link_spec = match link_to_id {
-        Some(to_id) => {
-            let relation = match link_relation {
-                Some(r) => validate_link_relation(r)?,
-                None => "related_to".to_string(),
-            };
-            let note = match link_note {
-                Some(n) => {
-                    let trimmed = n.trim();
-                    if trimmed.chars().count() > 500 {
-                        return Err(AppError::tool(
-                            McpErrorCode::InvalidInput,
-                            "Link note must be <= 500 characters.",
-                        ));
-                    }
-                    trimmed.to_string()
-                }
-                None => String::new(),
-            };
-            Some(LinkSpec {
-                to_id,
-                relation,
-                note,
-            })
+impl CommonImportParams {
+    pub fn new(
+        auth: &AuthUser,
+        space: Option<SpaceName>,
+        link_spec: Option<ImportLink>,
+        reason: McpAuditReason,
+    ) -> Self {
+        Self {
+            target_space: space
+                .map(SpaceName::into_inner)
+                .unwrap_or_else(|| auth.db_role.as_str().to_owned()),
+            link_spec,
+            reason: reason.into_inner(),
         }
-        None => None,
-    };
-    let reason = if reason.trim().is_empty() {
-        default_reason.to_string()
-    } else {
-        reason.trim().chars().take(200).collect()
-    };
-    Ok(CommonImportParams {
-        target_space,
-        link_spec,
-        reason,
-    })
+    }
 }
 
 // Not scoped by space on purpose: a record moved to a circle must still be found. Safe because
@@ -1078,7 +1030,7 @@ pub async fn apply_link_to_existing_in_tx(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     document_id: Uuid,
     my_access: i16,
-    link: Option<&LinkSpec>,
+    link: Option<&ImportLink>,
     document_label: &'static str,
 ) -> Result<bool, AppError> {
     let Some(link) = link else {
@@ -1195,13 +1147,13 @@ struct OnDemandEmailInsert {
     pub starts_on: Option<DateTime<Utc>>,
     external_key: String,
     attachments: Vec<StagedAttachment>,
-    link: Option<LinkSpec>,
+    link: Option<ImportLink>,
 }
 
 pub async fn upsert_document_link_in_tx(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     from_id: Uuid,
-    link: &LinkSpec,
+    link: &ImportLink,
 ) -> Result<bool, AppError> {
     if from_id == link.to_id {
         return Err(AppError::tool(
@@ -1214,7 +1166,7 @@ pub async fn upsert_document_link_in_tx(
     )
     .bind(from_id)
     .bind(link.to_id)
-    .bind(&link.relation)
+    .bind(link.relation.as_str())
     .fetch_optional(&mut **tx)
     .await
     .map_err(AppError::from_sqlx)?;
@@ -1226,8 +1178,8 @@ pub async fn upsert_document_link_in_tx(
     )
     .bind(from_id)
     .bind(link.to_id)
-    .bind(&link.relation)
-    .bind(&link.note)
+    .bind(link.relation.as_str())
+    .bind(link.note.as_str())
     .execute(&mut **tx)
     .await
     .map_err(AppError::from_sqlx)?;
@@ -1309,7 +1261,7 @@ struct ExistingThreadUpdate {
     pub starts_on: Option<DateTime<Utc>>,
     external_key: String,
     attachments: Vec<StagedAttachment>,
-    link: Option<LinkSpec>,
+    link: Option<ImportLink>,
     messages_imported: usize,
 }
 
@@ -1451,67 +1403,6 @@ async fn update_existing_thread_in_tx(
         link_added,
         messages_imported: payload.messages_imported,
     })
-}
-
-pub fn normalize_thread_import_refs(
-    messages: &[ImportThreadMessageRef],
-) -> Result<Vec<ImapMessageFetchRef>, AppError> {
-    if messages.is_empty() || messages.len() > MAX_THREAD_IMPORT_MESSAGES {
-        return Err(AppError::BadRequest(format!(
-            "`messages` must contain between 1 and {MAX_THREAD_IMPORT_MESSAGES} email references."
-        )));
-    }
-
-    let mut seen_pair: HashMap<(String, u32), u32> = HashMap::with_capacity(messages.len());
-    let mut out = Vec::with_capacity(messages.len());
-    for m in messages {
-        let folder = normalize_imap_folder(&m.folder)?;
-        if m.uid == 0 {
-            return Err(AppError::BadRequest(
-                "Each message `uid` must be >= 1.".to_string(),
-            ));
-        }
-        if m.uidvalidity == 0 {
-            return Err(AppError::BadRequest(
-                "Each message `uidvalidity` must be >= 1.".to_string(),
-            ));
-        }
-        let key = (folder.clone(), m.uid);
-        if let Some(&prev_uv) = seen_pair.get(&key) {
-            if prev_uv != m.uidvalidity {
-                return Err(AppError::BadRequest(format!(
-                    "Conflicting `uidvalidity` for folder {folder:?} UID {}.",
-                    m.uid
-                )));
-            }
-            continue;
-        }
-        seen_pair.insert(key, m.uidvalidity);
-        out.push(ImapMessageFetchRef {
-            folder,
-            uid: m.uid,
-            uidvalidity: m.uidvalidity,
-        });
-    }
-
-    if out.is_empty() {
-        return Err(AppError::BadRequest(format!(
-            "`messages` must contain between 1 and {MAX_THREAD_IMPORT_MESSAGES} unique email references."
-        )));
-    }
-    Ok(out)
-}
-
-pub fn normalize_target_space(raw: &str) -> Result<String, AppError> {
-    SpaceName::try_new(raw)
-        .map(SpaceName::into_inner)
-        .map_err(AppError::from)
-}
-
-pub fn validate_link_relation(raw: &str) -> Result<String, AppError> {
-    LinkRelation::try_new(raw)
-        .map(LinkRelation::into_inner)
-        .map_err(AppError::from)
 }
 
 pub fn normalize_attachment_indices(indices: &[usize]) -> Result<Vec<usize>, AppError> {

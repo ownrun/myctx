@@ -15,7 +15,6 @@ use myctx_core::error::{AppError, McpErrorCode};
 use myctx_core::types::{AuthUser, CapabilityStore};
 use myctx_core::validated::AuthScope;
 use myctx_sources::SourcesHandle;
-use myctx_store::{DocumentCircleRow, DocumentMemberRow};
 use rmcp::model::{CallToolResult, ContentBlock};
 
 pub use self::documents::{get_document, manage_document, orient, save_document, search_documents};
@@ -25,7 +24,6 @@ pub use self::sharing::{manage_circle, manage_document_access, manage_document_l
 pub use self::sources::{
     get_source_document, import_source_document, manage_source, search_sources,
 };
-use crate::schema::{DocumentCircleInfo, DocumentMemberInfo};
 
 #[derive(Clone)]
 pub struct ToolDeps {
@@ -85,24 +83,4 @@ fn reject_if(cond: bool, msg: impl Into<String>) -> Result<(), AppError> {
 
 fn require_field<T>(opt: Option<T>, msg: impl Into<String>) -> Result<T, AppError> {
     opt.ok_or_else(|| invalid_input(msg))
-}
-
-fn map_document_members_mcp(rows: Vec<DocumentMemberRow>) -> Vec<DocumentMemberInfo> {
-    rows.into_iter()
-        .map(|m| DocumentMemberInfo {
-            member: m.member,
-            role: m.role,
-            from_version: m.from_version,
-        })
-        .collect()
-}
-
-fn map_document_circles_mcp(rows: Vec<DocumentCircleRow>) -> Vec<DocumentCircleInfo> {
-    rows.into_iter()
-        .map(|c| DocumentCircleInfo {
-            circle: c.circle,
-            access: c.access,
-            from_version: c.from_version,
-        })
-        .collect()
 }

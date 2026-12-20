@@ -108,6 +108,8 @@ export const ContentOriginFilter = {
 } as const;
 export type ContentOriginFilter = (typeof ContentOriginFilter)[keyof typeof ContentOriginFilter];
 
+export const MAX_FILTER_TAGS = 10;
+
 export const ContentSort = {
   Default: '',
   Updated: 'updated',

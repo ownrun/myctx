@@ -45,11 +45,10 @@ pub use store::{
     validate_paperless_doc_id, validate_paperless_external_key, validate_triage_external_key,
 };
 pub use sync::{
-    EmailAttachmentInfo, EmailFeedCounts, EmailFeedHit, EmailFeedOutcome, EmailFeedRequest,
-    EmailFeedSourceStatus, EmailImportStatus, EmailThreadMember, GetEmailOutcome,
-    ImportEmailOutcome, ImportEmailRequest, ImportEmailStatus, ImportEmailThreadOutcome,
-    ImportEmailThreadRequest, ImportPaperlessOutcome, ImportPaperlessRequest,
-    ImportThreadMessageRef, MAX_THREAD_IMPORT_MESSAGES, PaperlessPreviewOutcome,
+    EmailFeedCounts, EmailFeedHit, EmailFeedOutcome, EmailFeedRequest, EmailFeedSourceStatus,
+    EmailImportStatus, EmailThreadMember, GetEmailOutcome, ImportEmailOutcome, ImportEmailRequest,
+    ImportEmailStatus, ImportEmailThreadOutcome, ImportEmailThreadRequest, ImportPaperlessOutcome,
+    ImportPaperlessRequest, MAX_THREAD_IMPORT_MESSAGES, PaperlessPreviewOutcome,
     PaperlessTriageOutcome, SearchEmailHit, SearchEmailsOutcome, SourceImportStats,
     SourceImportedEmailSummary, SourceSyncEngine, SourcesHandle, SyncAuditContext, SyncOutcome,
     query_source_import_stats,

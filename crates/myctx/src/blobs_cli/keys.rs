@@ -103,8 +103,8 @@ fn pre_create_local_roots_and_siblings(
         .collect())
 }
 
-/// Result of `myctx-mcp keys --store <name> init`.
-#[derive(Debug, Clone)]
+/// Public metadata for an initialized generation, including rotation.
+#[derive(Debug, Clone, Serialize)]
 pub struct KeysInitOutcome {
     pub store_name: StoreName,
     pub store_id: StoreId,
@@ -128,6 +128,19 @@ impl KeysInitOutcome {
             self.min_next_gen,
             &self.commitment,
             recipients,
+        )
+    }
+
+    /// Render the exact TOML update hint for `[files.stores.<name>.encryption]`.
+    pub fn render_toml_update_hint(&self) -> String {
+        format!(
+            "# Update [files.stores.{}.encryption] in config.toml:\n\
+             # 1. Keep existing generations during migration and add the new generation:\n\
+             #      {{ id = {}, commitment = \"{}\" }},\n\
+             # 2. Switch active writes and advance the monotonic floor:\n\
+             active_gen = {}\n\
+             min_next_gen = {}\n",
+            self.store_name, self.gen_id, self.commitment, self.gen_id, self.min_next_gen
         )
     }
 }
@@ -706,36 +719,6 @@ pub const DEFAULT_ROTATE_GEN_CONCURRENCY: usize = 4;
 /// Maximum permitted concurrent row workers for `keys rotate-gen --from <X> --to <Y>`.
 pub const MAX_ROTATE_GEN_CONCURRENCY: usize = 16;
 
-/// Result of `myctx keys --store <name> rotate-gen --init-only`.
-#[derive(Debug, Clone, Serialize)]
-pub struct KeysRotateGenInitOutcome {
-    pub store_name: StoreName,
-    pub store_id: StoreId,
-    pub gen_id: u32,
-    pub min_next_gen: u32,
-    pub commitment: GenerationCommitment,
-    pub object_key: String,
-    pub etag: String,
-    pub envelope_bytes: usize,
-    pub recipient_count: usize,
-    pub roundtrip_verified: bool,
-}
-
-impl KeysRotateGenInitOutcome {
-    /// Render the exact TOML update hint for `[files.stores.<name>.encryption]`.
-    pub fn render_toml_update_hint(&self) -> String {
-        format!(
-            "# Update [files.stores.{}.encryption] in config.toml:\n\
-             # 1. Keep existing generations during migration and add the new generation:\n\
-             #      {{ id = {}, commitment = \"{}\" }},\n\
-             # 2. Switch active writes and advance the monotonic floor:\n\
-             active_gen = {}\n\
-             min_next_gen = {}\n",
-            self.store_name, self.gen_id, self.commitment, self.gen_id, self.min_next_gen
-        )
-    }
-}
-
 /// Mint and publish the next generation key (`keys/gen-<Y>.age`) with strict exclusive CAS on any
 /// encrypted store (`LocalEncrypted` or `S3Encrypted`, Playbook B Step 2).
 ///
@@ -744,7 +727,7 @@ impl KeysRotateGenInitOutcome {
 pub async fn run_keys_rotate_gen_init_encrypted(
     bundle: &EncryptedStoreCliConfig,
     verify_identities: Option<&ParsedIdentities>,
-) -> Result<KeysRotateGenInitOutcome> {
+) -> Result<KeysInitOutcome> {
     let enc = bundle.target.encryption();
     if enc.recipient_policy != RecipientPolicy::PqRequired {
         bail!(
@@ -828,7 +811,7 @@ pub async fn run_keys_rotate_gen_init_encrypted(
         })?;
     drop(_maintenance_lock);
 
-    Ok(KeysRotateGenInitOutcome {
+    Ok(KeysInitOutcome {
         store_name: bundle.store_name.clone(),
         store_id,
         gen_id: next_id,

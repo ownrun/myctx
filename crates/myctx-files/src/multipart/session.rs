@@ -9,7 +9,9 @@ use myctx_core::types::{
     BlobRef, FileStorageKind, LCB2_CHUNK_BYTES, LCB2_FOOTER_BYTES, is_valid_sha256_hex,
     lcb2_ciphertext_len,
 };
-use myctx_core::validated::{AuthScope, BlobId, EffectiveScopes, StoreId, StoreName, UserId};
+use myctx_core::validated::{
+    AuthScope, BlobId, EffectiveScopes, MAX_SHORT_DESCRIPTION_CHARS, StoreId, StoreName, UserId,
+};
 use rand::Rng as _;
 use sqlx::Row as _;
 use subtle::ConstantTimeEq as _;
@@ -26,8 +28,8 @@ use super::types::{
 };
 use crate::security::{extract_and_validate_filename, normalize_and_validate_mime_type};
 use crate::upload::{
-    CommitUploadParams, MAX_DESCRIPTION_CHARS, ReplaceMissingBehavior, StagedUpload,
-    UploadedFileResult, commit_staged_upload_with_file_id, verify_upload_preflight,
+    CommitUploadParams, ReplaceMissingBehavior, StagedUpload, UploadedFileResult,
+    commit_staged_upload_with_file_id, verify_upload_preflight,
 };
 
 impl MultipartUploadService {
@@ -249,7 +251,7 @@ impl MultipartUploadService {
             .description
             .trim()
             .chars()
-            .take(MAX_DESCRIPTION_CHARS)
+            .take(MAX_SHORT_DESCRIPTION_CHARS)
             .collect();
         let declared_mime_type = match input.declared_mime_type.as_deref() {
             Some(raw) if !raw.trim().is_empty() => {

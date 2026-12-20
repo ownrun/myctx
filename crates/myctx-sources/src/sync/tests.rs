@@ -17,13 +17,10 @@ use super::feed::{
     group_source_imap_members, merge_feed_hits_with_fair_quota, merge_matched_and_context_members,
     resolve_search_folder, sanitize_feed_source_error, truncate_preview_body,
 };
-use super::import::{
-    normalize_attachment_indices, normalize_target_space, normalize_thread_import_refs,
-    parse_email_for_import, validate_link_relation,
-};
+use super::import::{normalize_attachment_indices, parse_email_for_import};
 use super::locks::{InFlightGuard, advisory_lock_key};
 use super::*;
-use crate::email::compute_external_key_from_message_id;
+use crate::email::{EmailAttachmentMeta, compute_external_key_from_message_id};
 use crate::imap::ImapSearchHit;
 use crate::paperless::PaperlessDocumentSummary;
 use crate::store::{SourceKind, format_paperless_external_key};
@@ -108,7 +105,26 @@ fn advisory_lock_key_is_deterministic_and_distinct_for_close_uuidv7s() {
 }
 
 #[test]
-fn preview_body_truncation_and_link_relation_validation_work() -> anyhow::Result<()> {
+fn import_links_validate_the_target_relation_and_note_together() -> anyhow::Result<()> {
+    assert!(super::ImportLink::parse(None, None, None)?.is_none());
+    let target = Some(Uuid::now_v7());
+    let link = super::ImportLink::parse(target, Some("Evidence_For"), Some("  note "))?
+        .context("missing link")?;
+    assert_eq!(link.relation.as_str(), "evidence_for");
+    assert_eq!(link.note.as_str(), "note");
+    assert!(super::ImportLink::parse(target, Some("bad-dash"), None).is_err());
+    assert!(super::ImportLink::parse(target, Some("1invalid"), None).is_err());
+    assert!(super::ImportLink::parse(target, None, Some("bad\nnote")).is_err());
+    assert!(super::ImportLink::parse(None, None, Some("orphan")).is_err());
+    let defaults =
+        super::ImportLink::parse(target, Some(" "), None)?.context("missing default link")?;
+    assert_eq!(defaults.relation.as_str(), "related_to");
+    assert_eq!(defaults.note.as_str(), "");
+    Ok(())
+}
+
+#[test]
+fn preview_body_truncation_and_search_folder_selection_work() -> anyhow::Result<()> {
     let (body, total, trunc) = truncate_preview_body("  hello world  ", 20);
     assert_eq!(body, "hello world");
     assert_eq!(total, 11);
@@ -118,12 +134,6 @@ fn preview_body_truncation_and_link_relation_validation_work() -> anyhow::Result
     assert_eq!(body_ru, "Привет");
     assert_eq!(total_ru, 10);
     assert!(trunc_ru);
-
-    assert_eq!(validate_link_relation("Evidence_For")?, "evidence_for");
-    assert!(validate_link_relation("bad-dash").is_err());
-    assert!(validate_link_relation("1invalid").is_err());
-    assert_eq!(normalize_target_space("  Home ")?, "home");
-    assert!(normalize_target_space("bad space").is_err());
 
     // resolve_search_folder honors explicit folder, else first configured folder, else INBOX
     let configured = vec!["[Gmail]/All Mail".to_string(), "INBOX".to_string()];
@@ -673,8 +683,8 @@ fn selective_attachment_indices_filtering_validation_and_backward_compat() -> Re
         parse_email_for_import(raw_multi.as_bytes(), Some(false), None, 1024)?;
     assert!(parsed_compat_false.attachments.is_empty());
 
-    // EmailAttachmentInfo serializes is_inline
-    let info_json = serde_json::to_value(EmailAttachmentInfo {
+    // EmailAttachmentMeta serializes is_inline
+    let info_json = serde_json::to_value(EmailAttachmentMeta {
         filename: "logo.png".to_string(),
         mime_type: "image/png".to_string(),
         size_bytes: 8,
@@ -1401,57 +1411,75 @@ fn thread_aware_import_status_bubbles_new_replies_and_tracks_imported_threads() 
 }
 
 #[test]
-fn normalize_thread_import_refs_validates_bounds_and_deduplicates() -> Result<()> {
+fn thread_messages_validate_bounds_and_deduplicate() -> Result<()> {
     // Empty rejected with 400
-    let Err(empty_err) = normalize_thread_import_refs(&[]) else {
+    let Err(empty_err) = ThreadMessages::parse(&[]) else {
         anyhow::bail!("expected 400 for empty messages");
     };
     assert_eq!(empty_err.status_code().as_u16(), 400);
 
-    // > 25 rejected with 400
-    let over: Vec<ImportThreadMessageRef> = (1..=26)
-        .map(|uid| ImportThreadMessageRef {
+    for (folder, uid, uidvalidity) in [(" ", 1, 1), ("Inbox", 0, 1), ("Inbox", 1, 0)] {
+        let input = ImportThreadMessageInput {
+            folder: folder.into(),
+            uid,
+            uidvalidity,
+        };
+        let Err(error) = ThreadMessages::parse(&[input]) else {
+            anyhow::bail!("accepted invalid message reference");
+        };
+        assert_eq!(error.status_code().as_u16(), 400);
+    }
+
+    let over: Vec<ImportThreadMessageInput> = (1..=u32::try_from(MAX_THREAD_IMPORT_MESSAGES)? + 1)
+        .map(|uid| ImportThreadMessageInput {
             folder: "INBOX".to_string(),
             uid,
             uidvalidity: 9001,
         })
         .collect();
-    let Err(over_err) = normalize_thread_import_refs(&over) else {
-        anyhow::bail!("expected 400 for > 25 messages");
+    assert_eq!(
+        ThreadMessages::parse(&over[..MAX_THREAD_IMPORT_MESSAGES])?
+            .as_slice()
+            .len(),
+        MAX_THREAD_IMPORT_MESSAGES
+    );
+    let Err(over_err) = ThreadMessages::parse(&over) else {
+        anyhow::bail!("expected 400 for an oversized thread");
     };
     assert_eq!(over_err.status_code().as_u16(), 400);
 
     // Deduplicates exact duplicates and normalizes "inbox" -> "INBOX"
-    let deduped = normalize_thread_import_refs(&[
-        ImportThreadMessageRef {
+    let deduped = ThreadMessages::parse(&[
+        ImportThreadMessageInput {
             folder: "inbox".to_string(),
             uid: 10,
             uidvalidity: 9001,
         },
-        ImportThreadMessageRef {
+        ImportThreadMessageInput {
             folder: "INBOX".to_string(),
             uid: 10,
             uidvalidity: 9001,
         },
-        ImportThreadMessageRef {
+        ImportThreadMessageInput {
             folder: "INBOX".to_string(),
             uid: 11,
             uidvalidity: 9001,
         },
     ])?;
+    let deduped = deduped.as_slice();
     assert_eq!(deduped.len(), 2);
-    assert_eq!(deduped[0].folder, "INBOX");
-    assert_eq!(deduped[0].uid, 10);
-    assert_eq!(deduped[1].uid, 11);
+    assert_eq!(deduped[0].folder.as_str(), "INBOX");
+    assert_eq!(deduped[0].uid.get(), 10);
+    assert_eq!(deduped[1].uid.get(), 11);
 
     // Conflicting uidvalidity for same (folder, uid) rejected with 400
-    let Err(conflict_err) = normalize_thread_import_refs(&[
-        ImportThreadMessageRef {
+    let Err(conflict_err) = ThreadMessages::parse(&[
+        ImportThreadMessageInput {
             folder: "INBOX".to_string(),
             uid: 10,
             uidvalidity: 9001,
         },
-        ImportThreadMessageRef {
+        ImportThreadMessageInput {
             folder: "INBOX".to_string(),
             uid: 10,
             uidvalidity: 9002,

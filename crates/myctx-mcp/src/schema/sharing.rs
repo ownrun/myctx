@@ -1,14 +1,8 @@
 use chrono::{DateTime, Utc};
-use myctx_core::validated::{
-    MAX_LINK_RELATION_CHARS as CORE_MAX_LINK_RELATION_CHARS,
-    MAX_SHORT_DESCRIPTION_CHARS as CORE_MAX_SHORT_DESCRIPTION_CHARS,
-};
+use myctx_store::{DocumentCircleRow, DocumentMemberRow};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
-
-pub const MAX_LINK_RELATION_CHARS: usize = CORE_MAX_LINK_RELATION_CHARS;
-pub const MAX_LINK_NOTE_CHARS: usize = CORE_MAX_SHORT_DESCRIPTION_CHARS;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
@@ -182,20 +176,6 @@ pub struct CircleSummary {
 }
 
 #[derive(Debug, Serialize)]
-pub struct DocumentMemberInfo {
-    pub member: String,
-    pub role: String,
-    pub from_version: i32,
-}
-
-#[derive(Debug, Serialize)]
-pub struct DocumentCircleInfo {
-    pub circle: String,
-    pub access: String,
-    pub from_version: i32,
-}
-
-#[derive(Debug, Serialize)]
 pub struct ManageCircleOutput {
     pub circle: String,
     pub action: &'static str,
@@ -225,8 +205,8 @@ pub struct ManageDocumentAccessOutput {
     pub action: &'static str,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub my_access: Option<String>,
-    pub members: Vec<DocumentMemberInfo>,
-    pub circles: Vec<DocumentCircleInfo>,
+    pub members: Vec<DocumentMemberRow>,
+    pub circles: Vec<DocumentCircleRow>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub has_attached_secret: Option<bool>,
 }

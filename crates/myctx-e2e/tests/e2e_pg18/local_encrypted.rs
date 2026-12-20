@@ -8,11 +8,10 @@ use std::time::Duration;
 use age::secrecy::ExposeSecret as _;
 use anyhow::{Context, Result, bail};
 use myctx::blobs_cli::{
-    KeysInitOutcome, KeysRotateGenInitOutcome, RecoverBlobFromStoreOptions,
-    RotateGenReencryptOptions, VerifyBlobsOptions, run_keys_init_encrypted,
-    run_keys_rotate_gen_init_encrypted, run_keys_rotate_gen_reencrypt_encrypted,
-    run_recover_blob_from_store, run_verify_blobs_encrypted,
-    validate_all_referenced_encrypted_stores,
+    KeysInitOutcome, RecoverBlobFromStoreOptions, RotateGenReencryptOptions, VerifyBlobsOptions,
+    run_keys_init_encrypted, run_keys_rotate_gen_init_encrypted,
+    run_keys_rotate_gen_reencrypt_encrypted, run_recover_blob_from_store,
+    run_verify_blobs_encrypted, validate_all_referenced_encrypted_stores,
 };
 use myctx::config::{Config, StoreSecrets};
 use myctx::files::{
@@ -46,7 +45,7 @@ struct LocalEncryptedE2eCtx {
     s3_name: StoreName,
     enc_g1: KeysInitOutcome,
     s3_g1: KeysInitOutcome,
-    enc_g2: KeysRotateGenInitOutcome,
+    enc_g2: KeysInitOutcome,
     stores_toml: String,
     full_cfg: Config,
     registry: Arc<StoreRegistry>,
@@ -170,7 +169,7 @@ async fn init_stores_and_gen2(
     s3_name: &StoreName,
     pub1: &str,
     parsed_id1: &ParsedIdentities,
-) -> Result<(KeysInitOutcome, KeysInitOutcome, KeysRotateGenInitOutcome)> {
+) -> Result<(KeysInitOutcome, KeysInitOutcome, KeysInitOutcome)> {
     // 1. Initialize `local_enc` and `myb2` via unified `run_keys_init_encrypted`
     let enc_boot_toml = format!(
         r#"

@@ -5,7 +5,7 @@ use myctx_core::error::{AppError, McpErrorCode};
 use myctx_core::types::{
     AuthUser, BlobRef, FileLinkInfo, FileStorageKind, MintUploadRequest, UploadTarget,
 };
-use myctx_core::validated::{AuthScope, EffectiveScopes};
+use myctx_core::validated::{AuthScope, EffectiveScopes, ShortDescription};
 use myctx_files::{
     DirectUploadRequest, resolve_file_size, store_direct_upload, store_direct_upload_with_registry,
 };
@@ -15,12 +15,12 @@ use sqlx::Row;
 use tokio::io::AsyncReadExt;
 
 use super::{ToolDeps, json_success, require_scopes, ro_ctx};
-use crate::schema::{
+use crate::schema::files::{
     ACCEPTED_UPLOAD_MIME_TYPES, CreateUploadLinkInput, CreateUploadLinkOutput, GetFileInput,
-    GetFileOutput, INLINE_IMAGE_MIME_TYPES, MAX_DESCRIPTION_CHARS, ReplacingFileInfo,
-    SearchFilesInput, UploadFileInput, UploadFileOutput, decode_upload_content, parse_opt_uuid,
-    parse_uuid, validate_opt_reason, validate_reason, validate_upload_filename,
+    GetFileOutput, INLINE_IMAGE_MIME_TYPES, ReplacingFileInfo, SearchFilesInput, UploadFileInput,
+    UploadFileOutput, decode_upload_content, validate_upload_filename,
 };
+use crate::schema::{parse_opt_uuid, parse_uuid, validate_opt_reason, validate_reason};
 
 pub fn download_cap_scopes(auth: &AuthUser) -> EffectiveScopes {
     if auth.scopes.is_console_full() {
@@ -264,13 +264,8 @@ pub async fn create_upload_link(
     input: CreateUploadLinkInput,
 ) -> Result<CallToolResult, AppError> {
     require_scopes(auth, &[AuthScope::VaultRead, AuthScope::VaultWrite])?;
-    let description = input.description.unwrap_or_default().trim().to_string();
-    if description.chars().count() > MAX_DESCRIPTION_CHARS {
-        return Err(AppError::tool(
-            McpErrorCode::InvalidInput,
-            format!("`description` exceeds maximum length of {MAX_DESCRIPTION_CHARS} characters."),
-        ));
-    }
+    let description =
+        ShortDescription::try_new(input.description.unwrap_or_default())?.into_inner();
     let reason = validate_opt_reason(input.reason.as_deref())?;
     let document_id = parse_uuid(&input.document_id, "document_id")?;
     let replace_file_id = parse_opt_uuid(input.replace_file_id.as_deref(), "replace_file_id")?;
@@ -442,13 +437,8 @@ pub async fn upload_file(
     let filename = validate_upload_filename(&input.filename)?;
     let reason = validate_reason(&input.reason)?;
 
-    let description = input.description.unwrap_or_default().trim().to_string();
-    if description.chars().count() > MAX_DESCRIPTION_CHARS {
-        return Err(AppError::tool(
-            McpErrorCode::InvalidInput,
-            format!("`description` exceeds maximum length of {MAX_DESCRIPTION_CHARS} characters."),
-        ));
-    }
+    let description =
+        ShortDescription::try_new(input.description.unwrap_or_default())?.into_inner();
 
     let mime_type = input
         .mime_type

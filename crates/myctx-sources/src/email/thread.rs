@@ -1,6 +1,7 @@
 use std::collections::{BTreeSet, HashSet};
 
 use chrono::SecondsFormat;
+use myctx_types::validated::{DocumentTitle, MAX_DOCUMENT_TAGS};
 use sha2::{Digest as _, Sha256};
 use uuid::Uuid;
 
@@ -261,7 +262,7 @@ pub fn prepare_email_thread_document_for_import(
     account_username: &str,
     config: &ImapSourceConfig,
     messages_oldest_first: Vec<(String, u32, ParsedEmail)>,
-    title_override: Option<&str>,
+    title_override: Option<DocumentTitle>,
     extra_tags: &[String],
 ) -> PreparedEmailThreadDocument {
     let mut tags = init_email_tags(config);
@@ -298,10 +299,10 @@ pub fn prepare_email_thread_document_for_import(
         if seen_folders.insert(folder.clone()) {
             folders.push(folder.clone());
         }
-        apply_sender_rules(config, parsed, &mut tags, 50);
+        apply_sender_rules(config, parsed, &mut tags, MAX_DOCUMENT_TAGS);
     }
 
-    append_extra_tags(extra_tags, &mut tags, 50);
+    append_extra_tags(extra_tags, &mut tags, MAX_DOCUMENT_TAGS);
 
     let default_title = messages_oldest_first
         .last()
@@ -317,8 +318,7 @@ pub fn prepare_email_thread_document_for_import(
         .unwrap_or_else(|| "(No subject)".to_string());
 
     let title = title_override
-        .map(|t| clean_single_line(t, 300))
-        .filter(|t| !t.is_empty())
+        .map(DocumentTitle::into_inner)
         .unwrap_or(default_title);
 
     // Deduplicate safe attachments across replies by SHA-256 checksum, capped at <= 20 total.

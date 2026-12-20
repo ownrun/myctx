@@ -67,6 +67,9 @@ impl DocumentListRow {
     }
 }
 
+pub const MAX_EXPIRING_FILTER_DAYS: i32 = 3_650;
+pub const DEFAULT_EXPIRING_DAYS: i32 = 90;
+
 /// Expiry window filter for `query_search_documents`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ExpiringSearchFilter {
@@ -136,10 +139,8 @@ pub struct GetDocumentParams {
     pub requested_version: Option<i32>,
     pub member_order: MemberOrder,
     pub include_links: bool,
-    pub links_limit: i64,
     pub files_newest_first: bool,
     pub focus_file: Option<Uuid>,
-    pub files_limit: i64,
     pub include_secret_privileges: bool,
 }
 
@@ -681,8 +682,8 @@ pub async fn load_document_links_by_dir(
     tx: &mut Transaction<'_, Postgres>,
     document_id: Uuid,
     order_by_created_desc: bool,
-    limit: i64,
 ) -> Result<(Vec<DocumentLinkDetailRow>, Vec<DocumentLinkDetailRow>), AppError> {
+    const MAX_LINKS_PER_DIRECTION: i64 = 50;
     macro_rules! link_sql {
         ($join_col:literal, $where_col:literal, $order:literal) => {
             concat!(
@@ -736,7 +737,7 @@ pub async fn load_document_links_by_dir(
 
     let outgoing = sqlx::query(out_sql)
         .bind(document_id)
-        .bind(limit)
+        .bind(MAX_LINKS_PER_DIRECTION)
         .fetch_all(&mut **tx)
         .await
         .map_err(AppError::from_sqlx)?
@@ -746,7 +747,7 @@ pub async fn load_document_links_by_dir(
 
     let incoming = sqlx::query(in_sql)
         .bind(document_id)
-        .bind(limit)
+        .bind(MAX_LINKS_PER_DIRECTION)
         .fetch_all(&mut **tx)
         .await
         .map_err(AppError::from_sqlx)?
@@ -883,7 +884,7 @@ pub async fn get_document_detail(
                 let (members, circles) =
                     load_document_acl_rows(tx, document_id, params.member_order).await?;
                 let (outgoing_links, incoming_links) = if params.include_links {
-                    load_document_links_by_dir(tx, document_id, false, params.links_limit).await?
+                    load_document_links_by_dir(tx, document_id, false).await?
                 } else {
                     (Vec::new(), Vec::new())
                 };
@@ -892,7 +893,7 @@ pub async fn get_document_detail(
                 // `has_secret` is already resolved via `context.document_has_secret(id)` even without `vault:read`.
                 let (secret_privileges, secret_version, has_secret, files) = if can_access_vault {
                     let files =
-                        load_document_files(tx, document_id, params.files_newest_first, params.files_limit, params.focus_file)
+                        load_document_files(tx, document_id, params.files_newest_first, params.focus_file)
                             .await?;
                     if params.include_secret_privileges {
                         let privs = vault_secret_privileges(tx).await?;

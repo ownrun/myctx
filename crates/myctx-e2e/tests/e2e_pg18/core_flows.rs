@@ -297,7 +297,7 @@ async fn run_flow_3_mcp_tools_and_rls(
             "save_document",
             json!({
                 "space": env.alice_space,
-                "title": "Alice US Passport <Secret & \"Meta\">",
+                "title": "\tAlice US Passport <Secret & \"Meta\">  \n",
                 "body": "US biometric passport (загранпаспорт). Last 4: 4821.",
                 "tags": ["Alice", "Passport", "passport"],
                 "search_aliases": [" Travel document ", "travel document", "удостоверение"],
@@ -307,6 +307,7 @@ async fn run_flow_3_mcp_tools_and_rls(
             }),
         )
         .await?;
+    assert_eq!(created["title"], "Alice US Passport <Secret & \"Meta\">");
     assert_eq!(created["outcome"], "created");
     assert_eq!(created["version"], 1);
     let document_id = json_str(&created, "id")?.to_string();
@@ -398,6 +399,19 @@ async fn run_flow_3_mcp_tools_and_rls(
         .await?;
     assert_eq!(conflict["error"]["details"]["current_version"], 2);
 
+    env.tool_err(
+        alice_jwt,
+        "save_document",
+        json!({
+            "id": document_id,
+            "expected_version": 2,
+            "title": "two\nlines",
+            "reason": "reject an invalid title before updating"
+        }),
+        "INVALID_INPUT",
+    )
+    .await?;
+
     let updated = env
         .tool_ok(
             alice_jwt,
@@ -405,12 +419,14 @@ async fn run_flow_3_mcp_tools_and_rls(
             json!({
                 "id": document_id,
                 "expected_version": 2,
+                "title": "  Alice US Passport <Secret & \"Meta\">\t",
                 "body": "US biometric passport (загранпаспорт). Last 4: 4821. Issued in New York.",
                 "search_aliases": ["удостоверение"],
                 "reason": "clarified city"
             }),
         )
         .await?;
+    assert_eq!(updated["title"], "Alice US Passport <Secret & \"Meta\">");
     assert_eq!(updated["outcome"], "updated");
     assert_eq!(updated["version"], 3);
 

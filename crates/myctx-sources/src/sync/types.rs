@@ -1,12 +1,18 @@
+use std::collections::HashMap;
 use std::sync::Arc;
 
 use chrono::{DateTime, NaiveDate, Utc};
-use myctx_core::validated::UserId;
+use myctx_core::error::AppError;
+use myctx_core::validated::{
+    DocumentTitle, LinkRelation, McpAuditReason, ShortDescription, SpaceName, UserId,
+};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 use super::SourceSyncEngine;
 use crate::draft::SourceDraftStore;
+use crate::email::EmailAttachmentMeta;
+use crate::imap::ImapMessageFetchRef;
 use crate::store::{SourceAuditActor, SourceKind};
 
 pub const MAX_THREAD_IMPORT_MESSAGES: usize = 25;
@@ -280,16 +286,6 @@ impl EmailFeedOutcome {
     }
 }
 
-/// Read-only attachment summary returned by `SourceSyncEngine::get_source_email`.
-#[derive(Debug, Clone, Serialize)]
-pub struct EmailAttachmentInfo {
-    pub filename: String,
-    pub mime_type: String,
-    pub size_bytes: usize,
-    pub importable: bool,
-    pub is_inline: bool,
-}
-
 /// Full read-only preview returned by `SourceSyncEngine::get_source_email` (zero DB writes).
 #[derive(Debug, Clone, Serialize)]
 pub struct GetEmailOutcome {
@@ -312,36 +308,67 @@ pub struct GetEmailOutcome {
     pub body: String,
     pub body_total_chars: usize,
     pub body_truncated: bool,
-    pub attachments: Vec<EmailAttachmentInfo>,
+    pub attachments: Vec<EmailAttachmentMeta>,
 }
 
-/// Input parameters for `SourceSyncEngine::import_source_email`.
+/// A link created alongside an imported document.
+#[derive(Debug, Clone)]
+pub struct ImportLink {
+    pub to_id: Uuid,
+    pub relation: LinkRelation,
+    pub note: ShortDescription,
+}
+
+impl ImportLink {
+    pub fn parse(
+        to_id: Option<Uuid>,
+        relation: Option<&str>,
+        note: Option<&str>,
+    ) -> Result<Option<Self>, AppError> {
+        let Some(to_id) = to_id else {
+            if relation.is_some() || note.is_some() {
+                return Err(AppError::BadRequest(
+                    "`link_relation` and `link_note` are only valid when `link_to_id` is provided."
+                        .to_string(),
+                ));
+            }
+            return Ok(None);
+        };
+        let relation = relation
+            .filter(|r| !r.trim().is_empty())
+            .unwrap_or("related_to");
+        Ok(Some(Self {
+            to_id,
+            relation: LinkRelation::try_new(relation)?,
+            note: ShortDescription::try_new(note.unwrap_or_default())?,
+        }))
+    }
+}
+
+/// Destination, metadata, and audit context for all on-demand imports.
+#[derive(Debug, Clone)]
+pub struct ImportOptions {
+    /// Defaults to the user's personal space.
+    pub space: Option<SpaceName>,
+    /// Optional override for the source title.
+    pub title: Option<DocumentTitle>,
+    pub tags: Vec<String>,
+    pub link: Option<ImportLink>,
+    pub reason: McpAuditReason,
+}
+
+/// Input parameters for an individual email import.
 #[derive(Debug, Clone)]
 pub struct ImportEmailRequest {
     pub source_id: Uuid,
-    pub folder: String,
-    pub uid: u32,
-    pub uidvalidity: u32,
-    /// Target space or active circle (defaults to `auth.db_role` if `None`).
-    pub space: Option<String>,
-    /// Optional title override (defaults to email subject).
-    pub title: Option<String>,
-    /// Extra lowercase tags merged with source defaults, matching rules, and `"email"`.
-    pub tags: Vec<String>,
+    pub message: ImapMessageFetchRef,
+    pub options: ImportOptions,
     /// Whether to save safe PDF/image attachments into `vault.files` (defaults to `true` if `None`).
     pub save_attachments: Option<bool>,
     /// Optional 0-based attachment indices (matching `GetEmailOutcome.attachments`) to import selectively.
     /// When `Some`, imports only the attachments at those indices (`Some(vec![])` imports none);
     /// when `None`, preserves existing `save_attachments` behavior.
     pub attachment_indices: Option<Vec<usize>>,
-    /// Optional target document UUID to link via `context.document_links` (`from_id = email_document, to_id = link_to_id`).
-    pub link_to_id: Option<Uuid>,
-    /// Link relation slug when `link_to_id` is set (defaults to `"related_to"`).
-    pub link_relation: Option<String>,
-    /// Optional short note on the created link when `link_to_id` is set (max 500 chars).
-    pub link_note: Option<String>,
-    /// Audit reason recorded in `context.audit_log`.
-    pub reason: String,
 }
 
 /// Outcome classification returned by `SourceSyncEngine::import_source_email`.
@@ -375,35 +402,61 @@ pub struct ImportEmailOutcome {
     pub link_added: bool,
 }
 
-/// Reference to one IMAP message inside an `ImportEmailThreadRequest`.
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
-pub struct ImportThreadMessageRef {
+/// Raw Console and MCP input. Validate after the caller's scope checks.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema), schemars(inline))]
+pub struct ImportThreadMessageInput {
     pub folder: String,
     pub uid: u32,
     pub uidvalidity: u32,
+}
+
+/// A bounded, nonempty thread in first-seen order, with no duplicate messages.
+#[derive(Debug, Clone)]
+pub struct ThreadMessages(Vec<ImapMessageFetchRef>);
+
+impl ThreadMessages {
+    pub fn parse(messages: &[ImportThreadMessageInput]) -> Result<Self, AppError> {
+        if !(1..=MAX_THREAD_IMPORT_MESSAGES).contains(&messages.len()) {
+            return Err(AppError::BadRequest(format!(
+                "Provide between 1 and {MAX_THREAD_IMPORT_MESSAGES} email references."
+            )));
+        }
+        let mut seen = HashMap::with_capacity(messages.len());
+        let mut refs = Vec::with_capacity(messages.len());
+        for input in messages {
+            let message =
+                ImapMessageFetchRef::try_new(&input.folder, input.uid, input.uidvalidity)?;
+            let key = (message.folder.clone(), message.uid);
+            if let Some(previous) = seen.insert(key, message.uidvalidity) {
+                if previous != message.uidvalidity {
+                    return Err(AppError::BadRequest(format!(
+                        "Conflicting uidvalidity for folder {:?} UID {}.",
+                        message.folder.as_str(),
+                        message.uid
+                    )));
+                }
+                continue;
+            }
+            refs.push(message);
+        }
+        Ok(Self(refs))
+    }
+
+    pub fn as_slice(&self) -> &[ImapMessageFetchRef] {
+        &self.0
+    }
 }
 
 /// Input parameters for `SourceSyncEngine::import_source_email_thread`.
 #[derive(Debug, Clone)]
 pub struct ImportEmailThreadRequest {
     pub source_id: Uuid,
-    pub messages: Vec<ImportThreadMessageRef>,
-    /// Target space or active circle (defaults to `auth.db_role` if `None`).
-    pub space: Option<String>,
-    /// Optional title override (defaults to normalized thread subject).
-    pub title: Option<String>,
-    /// Extra lowercase tags merged with source defaults, matching rules, and `"email"`.
-    pub tags: Vec<String>,
+    pub messages: ThreadMessages,
+    pub options: ImportOptions,
     /// Whether to save safe PDF/image attachments into `vault.files` (defaults to `true` if `None`).
     pub save_attachments: Option<bool>,
-    /// Optional target document UUID to link via `context.document_links`.
-    pub link_to_id: Option<Uuid>,
-    /// Link relation slug when `link_to_id` is set (defaults to `"related_to"`).
-    pub link_relation: Option<String>,
-    /// Optional short note on the created link when `link_to_id` is set (max 500 chars).
-    pub link_note: Option<String>,
-    /// Audit reason recorded in `context.audit_log`.
-    pub reason: String,
 }
 
 /// Result returned by `SourceSyncEngine::import_source_email_thread`.
@@ -448,14 +501,8 @@ pub struct PaperlessPreviewOutcome {
 pub struct ImportPaperlessRequest {
     pub source_id: Uuid,
     pub doc_id: u64,
-    pub space: Option<String>,
-    pub title: Option<String>,
-    pub tags: Vec<String>,
+    pub options: ImportOptions,
     pub save_pdf: Option<bool>,
-    pub link_to_id: Option<Uuid>,
-    pub link_relation: Option<String>,
-    pub link_note: Option<String>,
-    pub reason: String,
 }
 
 /// Result returned by `SourceSyncEngine::import_paperless_document`.

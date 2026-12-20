@@ -1,5 +1,6 @@
 use myctx_core::error::{AppError, McpErrorCode};
-use myctx_store::secrets::{SecretTarget, validate_field_key};
+use myctx_core::validated::SecretFieldKey;
+use myctx_store::secrets::SecretTarget;
 use schemars::JsonSchema;
 use serde::Deserialize;
 
@@ -22,11 +23,7 @@ pub struct GetSecretInput {
 impl GetSecretInput {
     pub(crate) fn target(&self) -> Result<SecretTarget, AppError> {
         match (&self.key, &self.file_id) {
-            (Some(key), None) => {
-                validate_field_key(key)
-                    .map_err(|msg| AppError::tool(McpErrorCode::InvalidInput, msg))?;
-                Ok(SecretTarget::Field(key.clone()))
-            }
+            (Some(key), None) => Ok(SecretTarget::Field(SecretFieldKey::try_new(key)?)),
             (None, Some(file)) => parse_uuid(file, "file_id").map(SecretTarget::File),
             _ => Err(AppError::tool(
                 McpErrorCode::InvalidInput,

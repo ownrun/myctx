@@ -2531,6 +2531,7 @@ dependencies = [
  "reqwest",
  "rstest",
  "rustls",
+ "schemars",
  "serde",
  "serde_json",
  "sha2",

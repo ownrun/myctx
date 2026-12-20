@@ -1,3 +1,32 @@
+// Keep field-specific errors and sanitizers while sharing the single-line text rules.
+macro_rules! single_line_validator {
+    ($validate:ident, $error:ident, $label:literal, $max:ident) => {
+        #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+        pub enum $error {
+            #[error("{} must not be empty", $label)]
+            Empty,
+            #[error("{} exceeds maximum length of {max} characters (got {actual})", $label)]
+            TooLong { max: usize, actual: usize },
+            #[error("{} must not contain control characters", $label)]
+            ControlCharacters,
+        }
+
+        fn $validate(s: &str) -> Result<(), $error> {
+            if s.is_empty() {
+                return Err($error::Empty);
+            }
+            let actual = s.chars().count();
+            if actual > $max {
+                return Err($error::TooLong { max: $max, actual });
+            }
+            if s.chars().any(char::is_control) {
+                return Err($error::ControlCharacters);
+            }
+            Ok(())
+        }
+    };
+}
+
 mod auth;
 mod domain;
 mod identity;
@@ -45,6 +74,10 @@ pub enum ValidationError {
     SpaceName(#[from] SpaceNameError),
     #[error(transparent)]
     Tag(#[from] TagError),
+    #[error(transparent)]
+    DocumentTitle(#[from] DocumentTitleError),
+    #[error(transparent)]
+    SecretFieldKey(#[from] SecretFieldKeyError),
     #[error(transparent)]
     ExternalKey(#[from] ExternalKeyError),
     #[error(transparent)]
@@ -134,6 +167,8 @@ impl_json_schema_delegate! {
     CircleName => String,
     SpaceName => String,
     Tag => String,
+    DocumentTitle => String,
+    SecretFieldKey => String,
     ExternalKey => String,
     AuditReason => String,
     McpAuditReason => String,

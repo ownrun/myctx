@@ -11,8 +11,8 @@ use jsonwebtoken::{Algorithm, EncodingKey, Header};
 use myctx::error::AppError;
 use myctx::sources::{
     FetchedMessage, FetchedSingleMessage, FolderFetchResult, ImapCredentials, ImapCursor,
-    ImapSearchHit, ImapSearchRequest, ImapSearchResult, ImapSourceConfig, ImapTransport,
-    PaperlessCredentials, PaperlessDocumentDetail, PaperlessDocumentSummary,
+    ImapMessageFetchRef, ImapSearchHit, ImapSearchRequest, ImapSearchResult, ImapSourceConfig,
+    ImapTransport, PaperlessCredentials, PaperlessDocumentDetail, PaperlessDocumentSummary,
     PaperlessDownloadedPdf, PaperlessListResult, PaperlessSourceConfig, PaperlessTestResult,
     PaperlessTransport,
 };
@@ -206,9 +206,7 @@ impl ImapTransport for MockImapTransport {
         &'a self,
         _cfg: &'a ImapSourceConfig,
         creds: &'a ImapCredentials,
-        folder: &'a str,
-        uid: u32,
-        expected_uidvalidity: u32,
+        message: &'a ImapMessageFetchRef,
         _max_message_bytes: usize,
         _allowed_private_hosts: &'a [String],
     ) -> BoxFuture<'a, Result<FetchedSingleMessage, AppError>> {
@@ -218,6 +216,9 @@ impl ImapTransport for MockImapTransport {
                     "unexpected mock IMAP credentials"
                 )));
             }
+            let folder = message.folder.as_str();
+            let uid = message.uid.get();
+            let expected_uidvalidity = message.uidvalidity.get();
             let server_uidvalidity = 9001u32;
             if expected_uidvalidity != server_uidvalidity {
                 return Err(AppError::Conflict(format!(

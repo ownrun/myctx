@@ -24,7 +24,7 @@ use uuid::Uuid;
 use self::cache::{
     FEED_CACHE_MAX_GLOBAL, FEED_CACHE_MAX_PER_OWNER, FEED_CACHE_TTL, FeedHeaderCache,
 };
-use self::import::{LinkSpec, upsert_document_link_in_tx};
+use self::import::upsert_document_link_in_tx;
 use crate::crypto::{ImapCredentials, SourceCipher};
 use crate::imap::{ImapTransport, LiveImapTransport};
 use crate::paperless::{LivePaperlessTransport, PaperlessTransport};
@@ -35,13 +35,13 @@ use crate::store::{
 
 pub use import::query_source_import_stats;
 pub use types::{
-    EmailAttachmentInfo, EmailFeedCounts, EmailFeedHit, EmailFeedOutcome, EmailFeedRequest,
-    EmailFeedSourceStatus, EmailImportStatus, EmailThreadMember, GetEmailOutcome,
-    ImportEmailOutcome, ImportEmailRequest, ImportEmailStatus, ImportEmailThreadOutcome,
-    ImportEmailThreadRequest, ImportPaperlessOutcome, ImportPaperlessRequest,
-    ImportThreadMessageRef, MAX_THREAD_IMPORT_MESSAGES, PaperlessPreviewOutcome,
-    PaperlessTriageOutcome, SearchEmailHit, SearchEmailsOutcome, SourceImportStats,
-    SourceImportedEmailSummary, SourcesHandle, SyncAuditContext, SyncOutcome,
+    EmailFeedCounts, EmailFeedHit, EmailFeedOutcome, EmailFeedRequest, EmailFeedSourceStatus,
+    EmailImportStatus, EmailThreadMember, GetEmailOutcome, ImportEmailOutcome, ImportEmailRequest,
+    ImportEmailStatus, ImportEmailThreadOutcome, ImportEmailThreadRequest, ImportLink,
+    ImportOptions, ImportPaperlessOutcome, ImportPaperlessRequest, ImportThreadMessageInput,
+    MAX_THREAD_IMPORT_MESSAGES, PaperlessPreviewOutcome, PaperlessTriageOutcome, SearchEmailHit,
+    SearchEmailsOutcome, SourceImportStats, SourceImportedEmailSummary, SourcesHandle,
+    SyncAuditContext, SyncOutcome, ThreadMessages,
 };
 
 /// Coordinates per-user connector syncing and on-demand feeds/imports (IMAP & Paperless-ngx).
@@ -223,7 +223,7 @@ impl SourceSyncEngine {
         &self,
         auth: &AuthUser,
         document_id: Uuid,
-        link: Option<LinkSpec>,
+        link: Option<ImportLink>,
         reason: String,
     ) -> Result<bool, AppError> {
         let Some(link) = link else {

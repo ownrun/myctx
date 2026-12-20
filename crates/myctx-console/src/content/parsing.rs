@@ -4,19 +4,33 @@ use axum::http::{HeaderValue, StatusCode, header};
 use axum::response::Response;
 use myctx_core::types::{BlobRef, MAX_QUERY_CHARS};
 use myctx_files::security::is_inline_preview_allowed;
-use myctx_store::documents::DocumentSortOrder as SortOrder;
+use myctx_store::documents::{DocumentSortOrder as SortOrder, MAX_EXPIRING_FILTER_DAYS};
 use serde::Serialize;
 use uuid::Uuid;
 
 use super::dto::{
-    DEFAULT_BODY_CHARS, DEFAULT_DOCUMENTS_LIMIT, DocumentDetailQuery, DocumentsQuery,
-    MAX_BODY_CHARS, MAX_DOCUMENTS_LIMIT, MAX_DOCUMENTS_OFFSET, MAX_EXPIRING_DAYS,
-    MAX_FILTER_TAGS_COUNT, MIN_BODY_CHARS, MIN_DOCUMENTS_LIMIT, MIN_EXPIRING_DAYS, OriginFilter,
-    ParsedDetailParams, ParsedDocumentsParams, ParsedVersionDetailParams, SnippetSegment,
-    TEXT_PREVIEW_MIMES, VersionDetailQuery,
+    DocumentDetailQuery, DocumentsQuery, OriginFilter, ParsedDetailParams, ParsedDocumentsParams,
+    ParsedVersionDetailParams, SnippetSegment, VersionDetailQuery,
 };
 use crate::circles::{ApiErr, bad_request};
 use crate::routes::{SourcesState, api_error_with_code, api_json};
+
+pub(super) const DEFAULT_PAGE_SIZE: i64 = 30;
+const MAX_DOCUMENTS_PAGE_SIZE: i64 = 50;
+pub(super) const MAX_DOCUMENTS_OFFSET: i64 = 5_000;
+pub(super) const MAX_FILTER_TAGS_COUNT: usize = 10;
+
+/// Strict allowlist for bounded JSON text attachment previews (`GET /api/content/files/{id}/text`).
+const TEXT_PREVIEW_MIMES: &[&str] = &[
+    "text/plain",
+    "text/markdown",
+    "text/csv",
+    "application/json",
+    "text/xml",
+    "application/xml",
+    "text/yaml",
+    "application/x-yaml",
+];
 
 // ============================================================================
 // Parsing, clamping & formatting helpers
@@ -139,13 +153,13 @@ pub fn parse_documents_params(q: &DocumentsQuery) -> Result<ParsedDocumentsParam
     let source_prefix = parse_source_prefix(q.source_prefix.as_deref())?;
 
     let expiring_days = parse_opt_i64(q.expiring_days.as_deref(), "expiring_days")?
-        .map(|v| v.clamp(i64::from(MIN_EXPIRING_DAYS), i64::from(MAX_EXPIRING_DAYS)) as i32);
+        .map(|v| v.clamp(1, i64::from(MAX_EXPIRING_FILTER_DAYS)) as i32);
 
     let include_archived = parse_opt_bool(q.include_archived.as_deref(), "include_archived")?;
     let sort = parse_sort_param(q.sort.as_deref())?;
     let limit = parse_opt_i64(q.limit.as_deref(), "limit")?
-        .unwrap_or(DEFAULT_DOCUMENTS_LIMIT)
-        .clamp(MIN_DOCUMENTS_LIMIT, MAX_DOCUMENTS_LIMIT);
+        .unwrap_or(DEFAULT_PAGE_SIZE)
+        .clamp(1, MAX_DOCUMENTS_PAGE_SIZE);
     let offset = parse_opt_i64(q.offset.as_deref(), "offset")?
         .unwrap_or(0)
         .clamp(0, MAX_DOCUMENTS_OFFSET);
@@ -164,14 +178,19 @@ pub fn parse_documents_params(q: &DocumentsQuery) -> Result<ParsedDocumentsParam
     })
 }
 
-pub fn parse_detail_params(q: &DocumentDetailQuery) -> Result<ParsedDetailParams, String> {
-    let body_offset = parse_opt_i64(q.body_offset.as_deref(), "body_offset")?
+fn parse_body_page(offset: Option<&str>, size: Option<&str>) -> Result<(i32, i32), String> {
+    let offset = parse_opt_i64(offset, "body_offset")?
         .unwrap_or(0)
-        .clamp(0, i64::from(i32::MAX - 1)) as i32;
-    let max_body_chars = parse_opt_i64(q.max_body_chars.as_deref(), "max_body_chars")?
-        .unwrap_or(i64::from(DEFAULT_BODY_CHARS))
-        .clamp(i64::from(MIN_BODY_CHARS), i64::from(MAX_BODY_CHARS))
-        as i32;
+        .clamp(0, i64::from(i32::MAX - 1));
+    let size = parse_opt_i64(size, "max_body_chars")?
+        .unwrap_or(50_000)
+        .clamp(1_000, 100_000);
+    Ok((offset as i32, size as i32))
+}
+
+pub fn parse_detail_params(q: &DocumentDetailQuery) -> Result<ParsedDetailParams, String> {
+    let (body_offset, max_body_chars) =
+        parse_body_page(q.body_offset.as_deref(), q.max_body_chars.as_deref())?;
     let include_archived = parse_opt_bool(q.include_archived.as_deref(), "include_archived")?;
 
     Ok(ParsedDetailParams {
@@ -184,13 +203,8 @@ pub fn parse_detail_params(q: &DocumentDetailQuery) -> Result<ParsedDetailParams
 pub fn parse_version_detail_params(
     q: &VersionDetailQuery,
 ) -> Result<ParsedVersionDetailParams, String> {
-    let body_offset = parse_opt_i64(q.body_offset.as_deref(), "body_offset")?
-        .unwrap_or(0)
-        .clamp(0, i64::from(i32::MAX - 1)) as i32;
-    let max_body_chars = parse_opt_i64(q.max_body_chars.as_deref(), "max_body_chars")?
-        .unwrap_or(i64::from(DEFAULT_BODY_CHARS))
-        .clamp(i64::from(MIN_BODY_CHARS), i64::from(MAX_BODY_CHARS))
-        as i32;
+    let (body_offset, max_body_chars) =
+        parse_body_page(q.body_offset.as_deref(), q.max_body_chars.as_deref())?;
 
     Ok(ParsedVersionDetailParams {
         body_offset,

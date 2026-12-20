@@ -13,7 +13,7 @@ use myctx_sources::store::{
     ImapSourceConfig, ImapTlsMode, PaperlessSourceConfig, SourceConfig, SourceKind, SourceRecord,
     SyncMode, parse_sender_rules_lines,
 };
-use myctx_sources::sync::SourceSyncEngine;
+use myctx_sources::sync::{ImportThreadMessageInput, SourceSyncEngine};
 use secrecy::SecretString;
 use serde_json::json;
 use tokio::sync::Semaphore;
@@ -612,10 +612,10 @@ fn parse_email_preview_payload_validates_and_clamps() -> anyhow::Result<()> {
         uidvalidity: 9001,
         max_body_chars: None,
     };
-    let (folder, uid, uv, max_chars) = parse_email_preview_payload(&p)?;
-    assert_eq!(folder, "INBOX");
-    assert_eq!(uid, 42);
-    assert_eq!(uv, 9001);
+    let (message, max_chars) = parse_email_preview_payload(&p)?;
+    assert_eq!(message.folder.as_str(), "INBOX");
+    assert_eq!(message.uid.get(), 42);
+    assert_eq!(message.uidvalidity.get(), 9001);
     assert_eq!(max_chars, 20_000);
 
     // Clamps below 100 and above 50_000
@@ -625,7 +625,7 @@ fn parse_email_preview_payload_validates_and_clamps() -> anyhow::Result<()> {
         uidvalidity: 1,
         max_body_chars: Some(10),
     };
-    assert_eq!(parse_email_preview_payload(&low)?.3, 100);
+    assert_eq!(parse_email_preview_payload(&low)?.1, 100);
 
     let high = EmailPreviewPayload {
         folder: "INBOX".to_string(),
@@ -633,7 +633,7 @@ fn parse_email_preview_payload_validates_and_clamps() -> anyhow::Result<()> {
         uidvalidity: 1,
         max_body_chars: Some(999_999),
     };
-    assert_eq!(parse_email_preview_payload(&high)?.3, 50_000);
+    assert_eq!(parse_email_preview_payload(&high)?.1, 50_000);
 
     // Empty folder, uid == 0, uidvalidity == 0 -> 400
     let empty_folder = EmailPreviewPayload {
@@ -676,20 +676,32 @@ fn parse_email_import_payload_validates_defaults_tags_and_links() -> anyhow::Res
     let source_id = Uuid::now_v7();
     let target_id = Uuid::now_v7();
 
-    let minimal: EmailImportPayload =
+    let mut minimal: EmailImportPayload =
         serde_json::from_str(r#"{"folder":"INBOX","uid":7,"uidvalidity":123,"tags":null}"#)?;
     let req = parse_email_import_payload(source_id, &minimal)?;
     assert_eq!(req.source_id, source_id);
-    assert_eq!(req.folder, "INBOX");
-    assert_eq!(req.uid, 7);
-    assert_eq!(req.uidvalidity, 123);
-    assert!(req.space.is_none());
-    assert!(req.title.is_none());
-    assert!(req.tags.is_empty());
+    assert_eq!(req.message.folder.as_str(), "INBOX");
+    assert_eq!(req.message.uid.get(), 7);
+    assert_eq!(req.message.uidvalidity.get(), 123);
+    assert!(req.options.space.is_none());
+    assert!(req.options.title.is_none());
+    assert!(req.options.tags.is_empty());
     assert!(req.save_attachments.is_none());
     assert!(req.attachment_indices.is_none());
-    assert!(req.link_to_id.is_none());
-    assert_eq!(req.reason, "Selective email import via web console");
+    assert!(req.options.link.is_none());
+    minimal.title = Some(" \t ".into());
+    assert!(
+        parse_email_import_payload(source_id, &minimal)?
+            .options
+            .title
+            .is_none()
+    );
+    minimal.title = Some("a\nb".into());
+    assert!(parse_email_import_payload(source_id, &minimal).is_err());
+    assert_eq!(
+        req.options.reason.as_str(),
+        "Selective email import via web console"
+    );
 
     // Full payload with tag normalization, selective attachment_indices dedup, & link
     let full = EmailImportPayload {
@@ -712,15 +724,26 @@ fn parse_email_import_payload_validates_defaults_tags_and_links() -> anyhow::Res
         reason: Some("  Import flight ticket ".to_string()),
     };
     let req_full = parse_email_import_payload(source_id, &full)?;
-    assert_eq!(req_full.space.as_deref(), Some("family"));
-    assert_eq!(req_full.title.as_deref(), Some("Flight Confirmation"));
-    assert_eq!(req_full.tags, vec!["italy", "travel"]);
+    assert_eq!(
+        req_full.options.space.as_ref().map(|s| s.as_str()),
+        Some("family")
+    );
+    assert_eq!(
+        req_full.options.title.as_ref().map(|s| s.as_str()),
+        Some("Flight Confirmation")
+    );
+    assert_eq!(req_full.options.tags, vec!["italy", "travel"]);
     assert_eq!(req_full.save_attachments, Some(false));
     assert_eq!(req_full.attachment_indices, Some(vec![0, 1, 2]));
-    assert_eq!(req_full.link_to_id, Some(target_id));
-    assert_eq!(req_full.link_relation.as_deref(), Some("evidence_for"));
-    assert_eq!(req_full.link_note.as_deref(), Some("Ticket PDF"));
-    assert_eq!(req_full.reason, "Import flight ticket");
+    let link = req_full
+        .options
+        .link
+        .as_ref()
+        .context("missing import link")?;
+    assert_eq!(link.to_id, target_id);
+    assert_eq!(link.relation.as_str(), "evidence_for");
+    assert_eq!(link.note.as_str(), "Ticket PDF");
+    assert_eq!(req_full.options.reason.as_str(), "Import flight ticket");
 
     // Reject link_relation/link_note when link_to_id is absent
     let orphan_link = EmailImportPayload {
@@ -1272,12 +1295,23 @@ fn paperless_source_view_feed_kind_and_import_payload_validation() -> anyhow::Re
     }))?;
     let parsed = parse_paperless_import_payload(src_id, &imp)?;
     assert_eq!(parsed.doc_id, 418);
-    assert_eq!(parsed.space.as_deref(), Some("family"));
-    assert_eq!(parsed.title.as_deref(), Some("2025 Tax Return"));
-    assert_eq!(parsed.tags, vec!["2025", "taxes"]);
+    assert_eq!(
+        parsed.options.space.as_ref().map(|s| s.as_str()),
+        Some("family")
+    );
+    assert_eq!(
+        parsed.options.title.as_ref().map(|s| s.as_str()),
+        Some("2025 Tax Return")
+    );
+    assert_eq!(parsed.options.tags, vec!["2025", "taxes"]);
     assert_eq!(parsed.save_pdf, Some(true));
-    assert_eq!(parsed.link_to_id, Some(target_id));
-    assert_eq!(parsed.link_relation.as_deref(), Some("evidence_for"));
+    let link = parsed
+        .options
+        .link
+        .as_ref()
+        .context("missing import link")?;
+    assert_eq!(link.to_id, target_id);
+    assert_eq!(link.relation.as_str(), "evidence_for");
 
     let bad_imp: PaperlessImportPayload = serde_json::from_str(r#"{"doc_id":0}"#)?;
     assert!(parse_paperless_import_payload(src_id, &bad_imp).is_err());
@@ -1466,7 +1500,7 @@ fn parse_email_thread_import_payload_validates_bounds_dedup_and_fields() -> anyh
     // > 25 messages rejected with 400
     let over = EmailThreadImportPayload {
         messages: (1..=26)
-            .map(|uid| EmailThreadMessageRefPayload {
+            .map(|uid| ImportThreadMessageInput {
                 folder: "INBOX".to_string(),
                 uid,
                 uidvalidity: 9001,
@@ -1518,18 +1552,29 @@ fn parse_email_thread_import_payload_validates_bounds_dedup_and_fields() -> anyh
     }))?;
     let parsed = parse_email_thread_import_payload(source_id, &valid)?;
     assert_eq!(parsed.source_id, source_id);
-    assert_eq!(parsed.messages.len(), 2);
-    assert_eq!(parsed.messages[0].folder, "INBOX");
-    assert_eq!(parsed.messages[0].uid, 10);
-    assert_eq!(parsed.messages[1].uid, 11);
-    assert_eq!(parsed.space.as_deref(), Some("family"));
-    assert_eq!(parsed.title.as_deref(), Some("Pediatric Well-Visit"));
-    assert_eq!(parsed.tags, vec!["kids", "medical"]);
+    assert_eq!(parsed.messages.as_slice().len(), 2);
+    assert_eq!(parsed.messages.as_slice()[0].folder.as_str(), "INBOX");
+    assert_eq!(parsed.messages.as_slice()[0].uid.get(), 10);
+    assert_eq!(parsed.messages.as_slice()[1].uid.get(), 11);
+    assert_eq!(
+        parsed.options.space.as_ref().map(|s| s.as_str()),
+        Some("family")
+    );
+    assert_eq!(
+        parsed.options.title.as_ref().map(|s| s.as_str()),
+        Some("Pediatric Well-Visit")
+    );
+    assert_eq!(parsed.options.tags, vec!["kids", "medical"]);
     assert_eq!(parsed.save_attachments, Some(true));
-    assert_eq!(parsed.link_to_id, Some(target_id));
-    assert_eq!(parsed.link_relation.as_deref(), Some("evidence_for"));
-    assert_eq!(parsed.link_note.as_deref(), Some("Clinic chain"));
-    assert_eq!(parsed.reason, "Import doctor thread");
+    let link = parsed
+        .options
+        .link
+        .as_ref()
+        .context("missing import link")?;
+    assert_eq!(link.to_id, target_id);
+    assert_eq!(link.relation.as_str(), "evidence_for");
+    assert_eq!(link.note.as_str(), "Clinic chain");
+    assert_eq!(parsed.options.reason.as_str(), "Import doctor thread");
 
     // Conflicting uidvalidity for same (folder, uid) rejected with 400
     let conflict: EmailThreadImportPayload = serde_json::from_value(serde_json::json!({

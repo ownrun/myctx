@@ -7,13 +7,12 @@ use uuid::Uuid;
 use super::SourceSyncEngine;
 use super::feed::{classify_email_status, resolve_email_statuses, truncate_preview_body};
 use super::import::{
-    ImportPreflight, LinkSpec, OnDemandDocumentMeta, OnDemandDocumentUpsert,
-    parse_common_import_params, preflight_import, upsert_document_link_in_tx,
-    upsert_on_demand_document_in_tx,
+    CommonImportParams, ImportPreflight, OnDemandDocumentMeta, OnDemandDocumentUpsert,
+    preflight_import, upsert_document_link_in_tx, upsert_on_demand_document_in_tx,
 };
 use super::types::{
-    ImportEmailStatus, ImportPaperlessOutcome, ImportPaperlessRequest, PaperlessPreviewOutcome,
-    PaperlessTriageOutcome, SyncAuditContext,
+    ImportEmailStatus, ImportLink, ImportOptions, ImportPaperlessOutcome, ImportPaperlessRequest,
+    PaperlessPreviewOutcome, PaperlessTriageOutcome, SyncAuditContext,
 };
 use crate::crypto::PaperlessCredentials;
 use crate::paperless::{PaperlessTestResult, prepare_paperless_document_for_import};
@@ -141,15 +140,14 @@ impl SourceSyncEngine {
         audit: SyncAuditContext<'_>,
     ) -> Result<ImportPaperlessOutcome, AppError> {
         validate_paperless_doc_id(req.doc_id)?;
-        let common = parse_common_import_params(
-            auth,
-            req.space.as_deref(),
-            req.link_to_id,
-            req.link_relation.as_deref(),
-            req.link_note.as_deref(),
-            &req.reason,
-            "Imported Paperless document via web console",
-        )?;
+        let ImportOptions {
+            space,
+            title,
+            tags,
+            link,
+            reason,
+        } = req.options;
+        let common = CommonImportParams::new(auth, space, link, reason);
 
         let (source, pl_cfg, creds) = self
             .load_enabled_paperless_source(auth, req.source_id)
@@ -169,8 +167,8 @@ impl SourceSyncEngine {
             &source.name,
             &pl_cfg,
             &doc,
-            req.title.as_deref(),
-            &req.tags,
+            title,
+            &tags,
         );
         let effective_save_pdf = req.save_pdf.unwrap_or(pl_cfg.save_pdf);
 
@@ -400,7 +398,7 @@ struct OnDemandPaperlessInsert {
     filename: String,
     can_access_vault: bool,
     pdf_bytes: Option<Vec<u8>>,
-    link: Option<LinkSpec>,
+    link: Option<ImportLink>,
 }
 
 async fn insert_on_demand_paperless_in_tx(

@@ -32,6 +32,7 @@
     getSourceKind,
     isSafeExternalNavUrl,
     isTypingTarget,
+    MAX_FILTER_TAGS,
     type AuditFilter,
     type AuthActivityResponse,
     type AuthIdentitiesResponse,
@@ -85,7 +86,6 @@
     type WebSessionView,
   } from './types';
 
-  const MAX_TAGS = 10;
   const MAX_TRAVERSAL_DEPTH = 20;
 
   // Auth & session state
@@ -890,7 +890,6 @@
     if (!q && contentExpiring) params.set('expiring_days', '90');
     if (contentIncludeArchived) params.set('include_archived', 'true');
     if (contentSort) params.set('sort', contentSort);
-    params.set('limit', '30');
     params.set('offset', String(offset));
     return `/api/content/documents?${params.toString()}`;
   }
@@ -971,7 +970,7 @@
       }
       const focus = focusFile ? '&focus_file=' + encodeURIComponent(focusFile) : '';
       const detail = await request<ContentDocumentDetail>(
-        `/api/content/documents/${encodeURIComponent(id)}?body_offset=0&max_body_chars=50000&include_archived=true${focus}`,
+        `/api/content/documents/${encodeURIComponent(id)}?include_archived=true${focus}`,
       );
       if (seq !== documentFetchSeq) return;
       if (!focusFile) cacheDocumentDetail(detail);
@@ -1172,7 +1171,7 @@
     activeDocumentError = null;
     try {
       const chunk = await request<ContentDocumentDetail>(
-        `/api/content/documents/${encodeURIComponent(targetId)}?body_offset=${nextOffset}&max_body_chars=50000&include_archived=true`,
+        `/api/content/documents/${encodeURIComponent(targetId)}?body_offset=${nextOffset}&include_archived=true`,
       );
       if (activeDocument && activeDocument.id === targetId) {
         activeDocument = {
@@ -1392,7 +1391,7 @@
 
   function handleAddTag(tag: string) {
     const clean = tag.trim().toLowerCase();
-    if (!clean || contentTags.includes(clean) || contentTags.length >= MAX_TAGS) {
+    if (!clean || contentTags.includes(clean) || contentTags.length >= MAX_FILTER_TAGS) {
       return;
     }
     contentTags = [...contentTags, clean];
@@ -1514,7 +1513,7 @@
     if (!clean) return;
     enterCollectionScope();
     if (!contentTags.includes(clean)) {
-      contentTags = contentTags.length < MAX_TAGS ? [...contentTags, clean] : [clean];
+      contentTags = contentTags.length < MAX_FILTER_TAGS ? [...contentTags, clean] : [clean];
     }
     syncUrl('push');
     void Promise.all([
@@ -2190,7 +2189,7 @@
     documentDetailCache.delete(documentId);
     if (activeDocumentId !== documentId) return;
     const detail = await request<ContentDocumentDetail>(
-      `/api/content/documents/${encodeURIComponent(documentId)}?body_offset=0&max_body_chars=50000&include_archived=true`,
+      `/api/content/documents/${encodeURIComponent(documentId)}?include_archived=true`,
     );
     if (activeDocumentId !== documentId) return;
     cacheDocumentDetail(detail);

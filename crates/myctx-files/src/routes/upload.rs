@@ -12,6 +12,7 @@ use myctx_blobs::registry::StoreRegistry;
 use myctx_core::db::{TxContext, UploadBudget, UploadTarget};
 use myctx_core::error::AppError;
 use myctx_core::http_util::apply_json_security_headers;
+use myctx_core::validated::MAX_SHORT_DESCRIPTION_CHARS;
 use serde::Deserialize;
 use tokio_util::io::StreamReader;
 
@@ -25,10 +26,9 @@ use crate::security::{
     format_bytes, normalize_and_validate_mime_type, resolve_upload_mime, verify_same_origin,
 };
 use crate::upload::{
-    CommitUploadParams, MAX_DESCRIPTION_BYTES, MAX_DESCRIPTION_CHARS, MAX_INLINE_BYTEA_BYTES,
-    MultipartUploadOpts, ParsedMultipartUpload, ReplaceMissingBehavior, StagedUpload,
-    UploadMimePolicy, commit_staged_upload, parse_and_stage_multipart_upload,
-    verify_upload_preflight,
+    CommitUploadParams, MAX_DESCRIPTION_BYTES, MAX_INLINE_BYTEA_BYTES, MultipartUploadOpts,
+    ParsedMultipartUpload, ReplaceMissingBehavior, StagedUpload, UploadMimePolicy,
+    commit_staged_upload, parse_and_stage_multipart_upload, verify_upload_preflight,
 };
 
 #[derive(Debug, Deserialize, Default)]
@@ -335,7 +335,7 @@ pub async fn put_upload_raw(
         let trimmed: String = desc_str
             .trim()
             .chars()
-            .take(MAX_DESCRIPTION_CHARS)
+            .take(MAX_SHORT_DESCRIPTION_CHARS)
             .collect();
         Some(trimmed)
     } else {
@@ -453,7 +453,7 @@ pub async fn put_upload_raw(
         cap.description
             .trim()
             .chars()
-            .take(MAX_DESCRIPTION_CHARS)
+            .take(MAX_SHORT_DESCRIPTION_CHARS)
             .collect()
     });
     let reason = if cap.reason.trim().is_empty() {

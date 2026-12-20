@@ -22,13 +22,16 @@ use myctx_store::{file_history, load_active_file_meta};
 use sqlx::Row;
 use tokio::io::AsyncReadExt as _;
 
-use super::dto::{
-    CSP_ATTACHMENT_SANDBOX, CSP_INLINE_PDF, ContentFileDisposition, ContentFileTextResponse,
-    FileDownloadQuery, HEADER_CORP, MAX_TEXT_PREVIEW_BYTES,
-};
+use super::dto::{ContentFileDisposition, ContentFileTextResponse, FileDownloadQuery};
 use super::parsing::{is_text_preview_allowed, parse_file_id, parse_opt_bool};
 use crate::circles::{ApiErr, ApiResult, bad_request, parse_query, require_session, ui_ro_tx};
 use crate::routes::{SourcesState, api_error, api_json};
+
+const MAX_TEXT_PREVIEW_BYTES: usize = 65_536;
+pub(super) const HEADER_CORP: &str = "cross-origin-resource-policy";
+pub(super) const CSP_ATTACHMENT_SANDBOX: &str =
+    "default-src 'none'; sandbox; frame-ancestors 'none'";
+pub(super) const CSP_INLINE_PDF: &str = "default-src 'none'; script-src 'none'; object-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'self'";
 
 pub fn resolve_content_file_mode(
     inline_requested: bool,

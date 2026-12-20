@@ -7,7 +7,6 @@ mod read;
 mod tests;
 mod upload;
 
-pub use self::dto::{DocumentCircleAccess, DocumentMemberAccess};
 pub use self::files::{get_api_content_file, get_api_content_file_text};
 pub use self::mutations::{
     decide_approval, delete_api_content_document_link, forget_agent, get_agent_documents,

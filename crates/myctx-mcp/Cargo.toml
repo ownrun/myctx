@@ -13,7 +13,7 @@ http = { workspace = true }
 myctx-blobs = { workspace = true }
 myctx-core = { workspace = true, features = ["schemars"] }
 myctx-files = { workspace = true }
-myctx-sources = { workspace = true }
+myctx-sources = { workspace = true, features = ["schemars"] }
 myctx-store = { workspace = true }
 rmcp = { workspace = true }
 schemars = { workspace = true }

@@ -11,10 +11,11 @@ use myctx_core::config::Config;
 use myctx_core::error::AppError;
 use myctx_core::types::AuthUser;
 use myctx_core::validated::{
-    EffectiveScopes, ImapFolder, LinkRelation, McpAuditReason, ShortDescription, SpaceName, Tag,
+    DocumentTitle, EffectiveScopes, ImapFolder, MAX_DOCUMENT_TAGS, McpAuditReason, SpaceName, Tag,
     UserId,
 };
 use myctx_oauth::WebSessionUser;
+use myctx_sources::ImapMessageFetchRef;
 use myctx_sources::crypto::{
     EndpointBinding, ImapCredentials, PaperlessCredentials, PaperlessEndpointBinding,
 };
@@ -30,9 +31,9 @@ use myctx_sources::store::{
     validate_source_name,
 };
 use myctx_sources::sync::{
-    EmailFeedRequest, EmailImportStatus, ImportEmailRequest, ImportEmailThreadRequest,
-    ImportPaperlessRequest, ImportThreadMessageRef, MAX_THREAD_IMPORT_MESSAGES, SourceSyncEngine,
-    SyncAuditContext, SyncOutcome,
+    EmailFeedRequest, EmailImportStatus, ImportEmailRequest, ImportEmailThreadRequest, ImportLink,
+    ImportOptions, ImportPaperlessRequest, ImportThreadMessageInput, SourceSyncEngine,
+    SyncAuditContext, SyncOutcome, ThreadMessages,
 };
 use serde::{Deserialize, Deserializer, Serialize};
 use uuid::Uuid;
@@ -138,8 +139,6 @@ pub const MAX_EMAIL_FEED_LIMIT: usize = 100;
 pub const DEFAULT_EMAIL_PREVIEW_BODY_CHARS: usize = 20_000;
 pub const MIN_EMAIL_PREVIEW_BODY_CHARS: usize = 100;
 pub const MAX_EMAIL_PREVIEW_BODY_CHARS: usize = 50_000;
-pub const MAX_EMAIL_IMPORT_TITLE_CHARS: usize = 300;
-pub const MAX_EMAIL_IMPORT_TAGS_COUNT: usize = 50;
 pub const MAX_EMAIL_IMPORT_ATTACHMENT_INDICES: usize = 64;
 pub const DEFAULT_EMAIL_IMPORT_REASON: &str = "Selective email import via web console";
 pub const DEFAULT_EMAIL_THREAD_IMPORT_REASON: &str = "Email thread import via web console";
@@ -218,16 +217,8 @@ pub struct EmailImportPayload {
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct EmailThreadMessageRefPayload {
-    pub folder: String,
-    pub uid: u32,
-    pub uidvalidity: u32,
-}
-
-#[derive(Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
 pub struct EmailThreadImportPayload {
-    pub messages: Vec<EmailThreadMessageRefPayload>,
+    pub messages: Vec<ImportThreadMessageInput>,
     #[serde(default)]
     pub space: Option<String>,
     #[serde(default)]
@@ -1015,11 +1006,11 @@ pub async fn post_api_preview_source_email(
     let source_id = parse_uuid(&raw_id, "source")?;
     let payload = parse_json(payload)?;
 
-    let (folder, uid, uidvalidity, max_body_chars) = parse_email_preview_payload(&payload)?;
+    let (message, max_body_chars) = parse_email_preview_payload(&payload)?;
 
     let auth = web_session_auth_user(&session);
     let outcome = sync
-        .get_source_email(&auth, source_id, &folder, uid, uidvalidity, max_body_chars)
+        .get_source_email(&auth, source_id, &message, max_body_chars)
         .await
         .map_err(email_api_error_response)?;
     Ok(api_json(StatusCode::OK, &outcome))
@@ -1462,39 +1453,41 @@ pub fn parse_email_feed_payload(payload: &EmailFeedPayload) -> Result<EmailFeedR
 
 pub fn parse_email_preview_payload(
     payload: &EmailPreviewPayload,
-) -> Result<(String, u32, u32, usize), AppError> {
-    let folder = validate_email_folder(&payload.folder)?;
-    if payload.uid == 0 {
-        return Err(AppError::BadRequest("`uid` must be >= 1.".to_string()));
-    }
-    if payload.uidvalidity == 0 {
-        return Err(AppError::BadRequest(
-            "`uidvalidity` must be >= 1.".to_string(),
-        ));
-    }
+) -> Result<(ImapMessageFetchRef, usize), AppError> {
+    let message = ImapMessageFetchRef::try_new(&payload.folder, payload.uid, payload.uidvalidity)?;
     let max_body_chars = payload
         .max_body_chars
         .unwrap_or(DEFAULT_EMAIL_PREVIEW_BODY_CHARS)
         .clamp(MIN_EMAIL_PREVIEW_BODY_CHARS, MAX_EMAIL_PREVIEW_BODY_CHARS);
-    Ok((folder, payload.uid, payload.uidvalidity, max_body_chars))
+    Ok((message, max_body_chars))
 }
 
-pub fn validate_email_import_space(raw: &str) -> Result<String, AppError> {
-    SpaceName::try_new(raw)
-        .map(SpaceName::into_inner)
-        .map_err(AppError::from)
+fn nonblank(value: Option<&str>) -> Option<&str> {
+    value.filter(|s| !s.trim().is_empty())
 }
 
-pub fn validate_email_import_link_relation(raw: &str) -> Result<String, AppError> {
-    LinkRelation::try_new(raw)
-        .map(LinkRelation::into_inner)
-        .map_err(AppError::from)
+fn parse_import_options(
+    space: Option<&str>,
+    title: Option<&str>,
+    tags: &[String],
+    link_to_id: Option<Uuid>,
+    link_relation: Option<&str>,
+    link_note: Option<&str>,
+    reason: &str,
+) -> Result<ImportOptions, AppError> {
+    Ok(ImportOptions {
+        space: SpaceName::try_optional(space)?,
+        title: nonblank(title).map(DocumentTitle::try_new).transpose()?,
+        tags: normalize_email_import_tags(tags)?,
+        link: ImportLink::parse(link_to_id, nonblank(link_relation), nonblank(link_note))?,
+        reason: McpAuditReason::try_new(reason)?,
+    })
 }
 
 pub fn normalize_email_import_tags(tags: &[String]) -> Result<Vec<String>, AppError> {
-    if tags.len() > MAX_EMAIL_IMPORT_TAGS_COUNT {
+    if tags.len() > MAX_DOCUMENT_TAGS {
         return Err(AppError::BadRequest(format!(
-            "Too many tags: maximum is {MAX_EMAIL_IMPORT_TAGS_COUNT}."
+            "Too many tags: maximum is {MAX_DOCUMENT_TAGS}."
         )));
     }
     let mut out = Vec::with_capacity(tags.len());
@@ -1527,100 +1520,29 @@ pub fn parse_email_import_payload(
     source_id: Uuid,
     payload: &EmailImportPayload,
 ) -> Result<ImportEmailRequest, AppError> {
-    let folder = validate_email_folder(&payload.folder)?;
-    if payload.uid == 0 {
-        return Err(AppError::BadRequest("`uid` must be >= 1.".to_string()));
-    }
-    if payload.uidvalidity == 0 {
-        return Err(AppError::BadRequest(
-            "`uidvalidity` must be >= 1.".to_string(),
-        ));
-    }
-    let space = match payload.space.as_deref() {
-        Some(raw) if !raw.trim().is_empty() => Some(validate_email_import_space(raw)?),
-        _ => None,
-    };
-    let title = match payload.title.as_deref() {
-        Some(raw) => {
-            let trimmed = raw.trim();
-            if trimmed.is_empty() {
-                None
-            } else if trimmed.chars().any(char::is_control) {
-                return Err(AppError::BadRequest(
-                    "Invalid `title`: control characters are not allowed.".to_string(),
-                ));
-            } else if trimmed.chars().count() > MAX_EMAIL_IMPORT_TITLE_CHARS {
-                return Err(AppError::BadRequest(format!(
-                    "`title` exceeds maximum length of {MAX_EMAIL_IMPORT_TITLE_CHARS} characters."
-                )));
-            } else {
-                Some(trimmed.to_string())
-            }
-        }
-        None => None,
-    };
-    let tags = normalize_email_import_tags(&payload.tags)?;
+    let message = ImapMessageFetchRef::try_new(&payload.folder, payload.uid, payload.uidvalidity)?;
     let attachment_indices = payload
         .attachment_indices
         .as_deref()
         .map(normalize_email_import_attachment_indices)
         .transpose()?;
 
-    let raw_rel = payload
-        .link_relation
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty());
-    let raw_note = payload
-        .link_note
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty());
-
-    let (link_relation, link_note) = if payload.link_to_id.is_some() {
-        let rel = match raw_rel {
-            Some(r) => Some(validate_email_import_link_relation(r)?),
-            None => None,
-        };
-        let note = match raw_note {
-            Some(n) => Some(ShortDescription::try_new(n)?.into_inner()),
-            None => None,
-        };
-        (rel, note)
-    } else {
-        if raw_rel.is_some() || raw_note.is_some() {
-            return Err(AppError::BadRequest(
-                "`link_relation` and `link_note` are only valid when `link_to_id` is provided."
-                    .to_string(),
-            ));
-        }
-        (None, None)
-    };
-
-    let reason = match payload
-        .reason
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-    {
-        None => DEFAULT_EMAIL_IMPORT_REASON.to_string(),
-        Some(r) => McpAuditReason::try_new(r)?.into_inner(),
-    };
+    let options = parse_import_options(
+        payload.space.as_deref(),
+        payload.title.as_deref(),
+        &payload.tags,
+        payload.link_to_id,
+        payload.link_relation.as_deref(),
+        payload.link_note.as_deref(),
+        nonblank(payload.reason.as_deref()).unwrap_or(DEFAULT_EMAIL_IMPORT_REASON),
+    )?;
 
     Ok(ImportEmailRequest {
         source_id,
-        folder,
-        uid: payload.uid,
-        uidvalidity: payload.uidvalidity,
-        space,
-        title,
-        tags,
+        message,
+        options,
         save_attachments: payload.save_attachments,
         attachment_indices,
-        link_to_id: payload.link_to_id,
-        link_relation,
-        link_note,
-        reason,
     })
 }
 
@@ -1628,127 +1550,23 @@ pub fn parse_email_thread_import_payload(
     source_id: Uuid,
     payload: &EmailThreadImportPayload,
 ) -> Result<ImportEmailThreadRequest, AppError> {
-    if payload.messages.is_empty() || payload.messages.len() > MAX_THREAD_IMPORT_MESSAGES {
-        return Err(AppError::BadRequest(format!(
-            "`messages` must contain between 1 and {MAX_THREAD_IMPORT_MESSAGES} email references."
-        )));
-    }
+    let messages = ThreadMessages::parse(&payload.messages)?;
 
-    let mut seen_pair: std::collections::HashMap<(String, u32), u32> =
-        std::collections::HashMap::with_capacity(payload.messages.len());
-    let mut messages = Vec::with_capacity(payload.messages.len());
-    for message in &payload.messages {
-        let folder = validate_email_folder(&message.folder)?;
-        let folder = if folder.eq_ignore_ascii_case("INBOX") {
-            "INBOX".to_string()
-        } else {
-            folder
-        };
-        if message.uid == 0 {
-            return Err(AppError::BadRequest(
-                "Each message `uid` must be >= 1.".to_string(),
-            ));
-        }
-        if message.uidvalidity == 0 {
-            return Err(AppError::BadRequest(
-                "Each message `uidvalidity` must be >= 1.".to_string(),
-            ));
-        }
-        let key = (folder.clone(), message.uid);
-        if let Some(&prev_uv) = seen_pair.get(&key) {
-            if prev_uv != message.uidvalidity {
-                return Err(AppError::BadRequest(format!(
-                    "Conflicting `uidvalidity` for folder {folder:?} UID {}.",
-                    message.uid
-                )));
-            }
-            continue;
-        }
-        seen_pair.insert(key, message.uidvalidity);
-        messages.push(ImportThreadMessageRef {
-            folder,
-            uid: message.uid,
-            uidvalidity: message.uidvalidity,
-        });
-    }
-
-    let space = match payload.space.as_deref() {
-        Some(raw) if !raw.trim().is_empty() => Some(validate_email_import_space(raw)?),
-        _ => None,
-    };
-    let title = match payload.title.as_deref() {
-        Some(raw) => {
-            let trimmed = raw.trim();
-            if trimmed.is_empty() {
-                None
-            } else if trimmed.chars().any(char::is_control) {
-                return Err(AppError::BadRequest(
-                    "Invalid `title`: control characters are not allowed.".to_string(),
-                ));
-            } else if trimmed.chars().count() > MAX_EMAIL_IMPORT_TITLE_CHARS {
-                return Err(AppError::BadRequest(format!(
-                    "`title` exceeds maximum length of {MAX_EMAIL_IMPORT_TITLE_CHARS} characters."
-                )));
-            } else {
-                Some(trimmed.to_string())
-            }
-        }
-        None => None,
-    };
-    let tags = normalize_email_import_tags(&payload.tags)?;
-
-    let raw_rel = payload
-        .link_relation
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty());
-    let raw_note = payload
-        .link_note
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty());
-
-    let (link_relation, link_note) = if payload.link_to_id.is_some() {
-        let rel = match raw_rel {
-            Some(r) => Some(validate_email_import_link_relation(r)?),
-            None => None,
-        };
-        let note = match raw_note {
-            Some(n) => Some(ShortDescription::try_new(n)?.into_inner()),
-            None => None,
-        };
-        (rel, note)
-    } else {
-        if raw_rel.is_some() || raw_note.is_some() {
-            return Err(AppError::BadRequest(
-                "`link_relation` and `link_note` are only valid when `link_to_id` is provided."
-                    .to_string(),
-            ));
-        }
-        (None, None)
-    };
-
-    let reason = match payload
-        .reason
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-    {
-        None => DEFAULT_EMAIL_THREAD_IMPORT_REASON.to_string(),
-        Some(r) => McpAuditReason::try_new(r)?.into_inner(),
-    };
+    let options = parse_import_options(
+        payload.space.as_deref(),
+        payload.title.as_deref(),
+        &payload.tags,
+        payload.link_to_id,
+        payload.link_relation.as_deref(),
+        payload.link_note.as_deref(),
+        nonblank(payload.reason.as_deref()).unwrap_or(DEFAULT_EMAIL_THREAD_IMPORT_REASON),
+    )?;
 
     Ok(ImportEmailThreadRequest {
         source_id,
         messages,
-        space,
-        title,
-        tags,
+        options,
         save_attachments: payload.save_attachments,
-        link_to_id: payload.link_to_id,
-        link_relation,
-        link_note,
-        reason,
     })
 }
 
@@ -1757,83 +1575,22 @@ pub fn parse_paperless_import_payload(
     payload: &PaperlessImportPayload,
 ) -> Result<ImportPaperlessRequest, AppError> {
     validate_paperless_doc_id(payload.doc_id)?;
-    let space = match payload.space.as_deref() {
-        Some(raw) if !raw.trim().is_empty() => Some(validate_email_import_space(raw)?),
-        _ => None,
-    };
-    let title = match payload.title.as_deref() {
-        Some(raw) => {
-            let trimmed = raw.trim();
-            if trimmed.is_empty() {
-                None
-            } else if trimmed.chars().any(char::is_control) {
-                return Err(AppError::BadRequest(
-                    "Invalid `title`: control characters are not allowed.".to_string(),
-                ));
-            } else if trimmed.chars().count() > MAX_EMAIL_IMPORT_TITLE_CHARS {
-                return Err(AppError::BadRequest(format!(
-                    "`title` exceeds maximum length of {MAX_EMAIL_IMPORT_TITLE_CHARS} characters."
-                )));
-            } else {
-                Some(trimmed.to_string())
-            }
-        }
-        None => None,
-    };
-    let tags = normalize_email_import_tags(&payload.tags)?;
 
-    let raw_rel = payload
-        .link_relation
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty());
-    let raw_note = payload
-        .link_note
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty());
-
-    let (link_relation, link_note) = if payload.link_to_id.is_some() {
-        let rel = match raw_rel {
-            Some(r) => Some(validate_email_import_link_relation(r)?),
-            None => None,
-        };
-        let note = match raw_note {
-            Some(n) => Some(ShortDescription::try_new(n)?.into_inner()),
-            None => None,
-        };
-        (rel, note)
-    } else {
-        if raw_rel.is_some() || raw_note.is_some() {
-            return Err(AppError::BadRequest(
-                "`link_relation` and `link_note` are only valid when `link_to_id` is provided."
-                    .to_string(),
-            ));
-        }
-        (None, None)
-    };
-
-    let reason = match payload
-        .reason
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-    {
-        None => "Selective Paperless import via web console".to_string(),
-        Some(r) => McpAuditReason::try_new(r)?.into_inner(),
-    };
+    let options = parse_import_options(
+        payload.space.as_deref(),
+        payload.title.as_deref(),
+        &payload.tags,
+        payload.link_to_id,
+        payload.link_relation.as_deref(),
+        payload.link_note.as_deref(),
+        nonblank(payload.reason.as_deref()).unwrap_or("Selective Paperless import via web console"),
+    )?;
 
     Ok(ImportPaperlessRequest {
         source_id,
         doc_id: payload.doc_id,
-        space,
-        title,
-        tags,
+        options,
         save_pdf: payload.save_pdf,
-        link_to_id: payload.link_to_id,
-        link_relation,
-        link_note,
-        reason,
     })
 }
 

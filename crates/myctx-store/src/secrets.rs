@@ -3,6 +3,7 @@ use std::fmt;
 use chrono::{DateTime, Utc};
 use myctx_core::db::{DbPools, TxContext};
 use myctx_core::error::{AppError, McpErrorCode};
+use myctx_core::validated::SecretFieldKey;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use sqlx::Row;
@@ -12,23 +13,8 @@ use crate::{
     has_scope, lock_active_document_for_share, require_vault_usage, vault_secret_privileges,
 };
 
-/// Shared limit for the Console editor and single-key MCP requests.
-pub const MAX_SECRET_KEY_CHARS: usize = 128;
-
-pub fn validate_field_key(key: &str) -> Result<(), String> {
-    if key.trim().is_empty() {
-        return Err("Secret field keys must not be empty.".into());
-    }
-    if key.chars().count() > MAX_SECRET_KEY_CHARS {
-        return Err(format!(
-            "Secret field key exceeds maximum length of {MAX_SECRET_KEY_CHARS} characters."
-        ));
-    }
-    if key.chars().any(char::is_control) {
-        return Err("Secret field keys must not contain control characters.".into());
-    }
-    Ok(())
-}
+pub const MAX_SECRET_KEYS: usize = 64;
+pub const MAX_SECRET_DATA_BYTES: usize = 65_536;
 
 /// Lookup key for revealing a vault secret in the Console.
 #[derive(Debug, Clone)]
@@ -655,7 +641,7 @@ pub async fn protect_file(
 }
 
 pub enum SecretTarget {
-    Field(String),
+    Field(SecretFieldKey),
     File(Uuid),
 }
 
@@ -689,7 +675,7 @@ pub async fn request_target(
     request: Option<Uuid>,
 ) -> Result<SecretReply, AppError> {
     let (key, file) = match target {
-        SecretTarget::Field(key) => (Some(key.clone()), None),
+        SecretTarget::Field(key) => (Some(key.as_str().to_owned()), None),
         SecretTarget::File(id) => (None, Some(*id)),
     };
     pools

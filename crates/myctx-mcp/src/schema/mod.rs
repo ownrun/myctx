@@ -1,58 +1,15 @@
-mod documents;
-mod files;
-mod secrets;
-mod sharing;
-mod sources;
+pub(crate) mod documents;
+pub(crate) mod files;
+pub(crate) mod secrets;
+pub(crate) mod sharing;
+pub(crate) mod sources;
 #[cfg(test)]
 mod tests;
 
 use chrono::{DateTime, NaiveDate, TimeZone, Utc};
 use myctx_core::error::{AppError, McpErrorCode};
-pub use myctx_core::types::MAX_QUERY_CHARS;
-use myctx_core::validated::{
-    ExternalKey, LinkRelation, MAX_EXTERNAL_KEY_CHARS as CORE_MAX_EXTERNAL_KEY_CHARS,
-    MAX_SHORT_DESCRIPTION_CHARS as CORE_MAX_SHORT_DESCRIPTION_CHARS, McpAuditReason, SpaceName,
-    Tag, Username,
-};
+use myctx_core::validated::{ExternalKey, LinkRelation, McpAuditReason, SpaceName, Tag, Username};
 use uuid::Uuid;
-
-pub use self::documents::{
-    ArchiveDocumentInput, ArchiveDocumentOutput, BulkArchiveOutput, CatalogEntry, ClearableField,
-    DEFAULT_GET_BODY_CHARS, DocumentLinkEntry, DocumentLinks, ExpiringDocumentSummary,
-    GetDocumentInput, GetDocumentOutput, MAX_BODY_CHARS, MAX_BULK_ARCHIVE_IDS, MAX_CREATE_CIRCLES,
-    MAX_CREATE_CO_OWNERS, MAX_GET_BODY_CHARS, MAX_SEARCH_TAGS_COUNT, MAX_TAG_CHARS, MAX_TAGS_COUNT,
-    MAX_TITLE_CHARS, MIN_GET_BODY_CHARS, ManageDocumentAction, ManageDocumentInput,
-    MoveDocumentSpaceInput, MoveDocumentSpaceOutput, OrientInput, OrientOutput,
-    OrientSourceSummary, RecentDocumentSummary, RestoreDocumentInput, RestoreDocumentOutput,
-    SaveDocumentCircleLink, SaveDocumentInput, SaveDocumentOutput, SearchDocumentsInput,
-    SearchDocumentsOutput, SearchHit, normalize_search_aliases, validate_body_offset,
-};
-pub use self::files::{
-    ACCEPTED_UPLOAD_MIME_TYPES, CreateUploadLinkInput, CreateUploadLinkOutput, GetFileInput,
-    GetFileOutput, INLINE_IMAGE_MIME_TYPES, MAX_FILENAME_CHARS, ReplacingFileInfo,
-    SearchFilesInput, UploadFileInput, UploadFileOutput, decode_upload_content,
-    validate_upload_filename,
-};
-pub use self::secrets::GetSecretInput;
-pub use self::sharing::{
-    AclRole, CircleLinkAccess, CircleMemberSummary, CircleSummary, DocumentCircleInfo,
-    DocumentMemberInfo, MAX_LINK_NOTE_CHARS, MAX_LINK_RELATION_CHARS, ManageCircleAction,
-    ManageCircleInput, ManageCircleListOutput, ManageCircleOutput, ManageDocumentAccessAction,
-    ManageDocumentAccessInput, ManageDocumentAccessOutput, ManageDocumentLinksAction,
-    ManageDocumentLinksInput, ManageDocumentLinksOutput,
-};
-pub use self::sources::{
-    EmailAttachmentSummary, EmailSearchThreadMember, GetSourceDocumentInput,
-    GetSourceDocumentOutput, ImportSourceDocumentInput, ImportSourceDocumentOutput,
-    ImportThreadMessageInput, ManageSourceAction, ManageSourceInput, ManageSourceSetupLinkOutput,
-    ManageSourceSyncOutput, ManageSourceTriageOutput, ManageSourceUpdateOutput, SearchSourceStatus,
-    SearchSourcesInput, SearchSourcesOutput, SourceSearchHit, parse_email_status_filter,
-    parse_imap_date_filter, parse_opt_imap_date_filter, validate_imap_folder,
-    validate_imap_search_term,
-};
-
-pub const MAX_DESCRIPTION_CHARS: usize = CORE_MAX_SHORT_DESCRIPTION_CHARS;
-pub const MAX_EXTERNAL_KEY_CHARS: usize = CORE_MAX_EXTERNAL_KEY_CHARS;
 
 // ============================================================================
 // Shared Validation & Normalization Helpers
@@ -67,11 +24,7 @@ pub fn normalize_space(raw: &str) -> Result<String, AppError> {
 
 /// Normalize optional space filter.
 pub fn normalize_opt_space(raw: Option<&str>) -> Result<Option<String>, AppError> {
-    match raw {
-        None => Ok(None),
-        Some(s) if s.trim().is_empty() => Ok(None),
-        Some(s) => Ok(Some(normalize_space(s)?)),
-    }
+    Ok(SpaceName::try_optional(raw)?.map(SpaceName::into_inner))
 }
 
 /// Normalize tag list to sorted, deduplicated lowercase strings.

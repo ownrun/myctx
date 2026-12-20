@@ -1,4 +1,4 @@
-pub mod schema;
+mod schema;
 mod tools;
 
 use std::sync::Arc;
@@ -23,11 +23,18 @@ use rmcp::transport::streamable_http_server::session::never::NeverSessionManager
 use rmcp::transport::streamable_http_server::{StreamableHttpServerConfig, StreamableHttpService};
 use rmcp::{ErrorData as McpError, RoleServer, ServerHandler, tool, tool_handler, tool_router};
 
-use crate::schema::{
-    CreateUploadLinkInput, GetDocumentInput, GetFileInput, GetSecretInput, GetSourceDocumentInput,
-    ImportSourceDocumentInput, ManageCircleInput, ManageDocumentAccessInput, ManageDocumentInput,
-    ManageDocumentLinksInput, ManageSourceInput, OrientInput, SaveDocumentInput,
-    SearchDocumentsInput, SearchFilesInput, SearchSourcesInput, UploadFileInput,
+use crate::schema::documents::{
+    GetDocumentInput, ManageDocumentInput, OrientInput, SaveDocumentInput, SearchDocumentsInput,
+};
+use crate::schema::files::{
+    CreateUploadLinkInput, GetFileInput, SearchFilesInput, UploadFileInput,
+};
+use crate::schema::secrets::GetSecretInput;
+use crate::schema::sharing::{
+    ManageCircleInput, ManageDocumentAccessInput, ManageDocumentLinksInput,
+};
+use crate::schema::sources::{
+    GetSourceDocumentInput, ImportSourceDocumentInput, ManageSourceInput, SearchSourcesInput,
 };
 use crate::tools::ToolDeps;
 

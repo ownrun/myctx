@@ -157,7 +157,7 @@
       const fetched = await Promise.all(
         missing.map((ver) =>
           request<ContentVersionDetail>(
-            `/api/content/documents/${encodeURIComponent(targetId)}/versions/${ver}?body_offset=0&max_body_chars=50000`,
+            `/api/content/documents/${encodeURIComponent(targetId)}/versions/${ver}`,
           ),
         ),
       );
@@ -301,7 +301,7 @@
     loadingMoreSnapshot = true;
     try {
       const chunk = await request<ContentVersionDetail>(
-        `/api/content/documents/${encodeURIComponent(targetId)}/versions/${ver}?body_offset=${nextOffset}&max_body_chars=50000`,
+        `/api/content/documents/${encodeURIComponent(targetId)}/versions/${ver}?body_offset=${nextOffset}`,
       );
       if (targetId !== loadedDocumentId) return;
       const existing = snapshotCache[ver];
