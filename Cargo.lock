@@ -3114,6 +3114,7 @@ dependencies = [
  "myctx-text",
  "myctx-wire",
  "uuid",
+ "wasm-bindgen",
  "web-sys",
 ]
 

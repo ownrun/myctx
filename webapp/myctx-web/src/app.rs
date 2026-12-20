@@ -1,18 +1,67 @@
+use std::sync::atomic::Ordering;
+
 use leptos::ev;
 use leptos::prelude::*;
 use leptos::task::spawn_local;
 use myctx_http_client::{ApiClientError, ConsoleApi};
 use myctx_types::SpaceName;
+use myctx_ui::GenCounter;
 use myctx_wire::auth::MeResponse;
 use myctx_wire::content::ContentOverviewResponse;
+use uuid::Uuid;
+use wasm_bindgen::JsCast;
 
-use crate::pages::circles::CirclesView;
+use crate::pages::circles::{CirclesCoordinator, CirclesView};
 use crate::pages::documents::{DocumentReaderView, DocumentsView};
 use crate::pages::files::FilesView;
 use crate::pages::settings::SettingsView;
 use crate::routes::{
-    ConsoleRoute, FileKindFilter, ThemeMode, build_login_href, safe_redirect_href,
+    CircleRouteTarget, ConsoleRoute, FileKindFilter, ThemeMode, build_login_href,
+    safe_redirect_href,
 };
+
+/// Shared read-only signal for coordinating overlays across the app shell.
+#[derive(Clone, Copy)]
+pub struct AppOverlayState {
+    pub search_open: ReadSignal<bool>,
+}
+
+#[derive(Clone, PartialEq, Eq)]
+enum ActivePage {
+    Documents {
+        space: Option<SpaceName>,
+        query: Option<String>,
+    },
+    Document {
+        id: Uuid,
+    },
+    Files {
+        kind: FileKindFilter,
+        space: Option<SpaceName>,
+        query: Option<String>,
+    },
+    Circles,
+    Settings,
+}
+
+impl ActivePage {
+    fn from_route(route: &ConsoleRoute) -> Self {
+        match route {
+            ConsoleRoute::Documents { space, query } => Self::Documents {
+                space: space.clone(),
+                query: query.clone(),
+            },
+            ConsoleRoute::Document { id } => Self::Document { id: *id },
+            ConsoleRoute::Files { kind, space, query } => Self::Files {
+                kind: *kind,
+                space: space.clone(),
+                query: query.clone(),
+            },
+            ConsoleRoute::Circles { .. } => Self::Circles,
+            ConsoleRoute::Settings => Self::Settings,
+        }
+    }
+}
 
 fn read_browser_route() -> ConsoleRoute {
     let search = web_sys::window()
@@ -65,8 +114,98 @@ fn apply_theme(mode: ThemeMode) {
     }
 }
 
+fn has_blocking_dialog() -> bool {
+    web_sys::window()
+        .and_then(|w| w.document())
+        .and_then(|d| {
+            d.query_selector("[role=\"dialog\"][aria-modal=\"true\"]")
+                .ok()
+        })
+        .flatten()
+        .is_some()
+}
+
+#[component]
+fn SearchModal(
+    search_query: ReadSignal<String>,
+    set_search_query: WriteSignal<String>,
+    on_close: Callback<()>,
+    on_submit_query: Callback<Option<String>>,
+) -> impl IntoView {
+    let input_ref = NodeRef::<leptos::html::Input>::new();
+    let previous_focus = StoredValue::new_local(
+        web_sys::window()
+            .and_then(|w| w.document())
+            .and_then(|d| d.active_element())
+            .and_then(|el| el.dyn_into::<web_sys::HtmlElement>().ok()),
+    );
+
+    Effect::new(move || {
+        if let Some(input) = input_ref.get() {
+            let _ = input.focus();
+        }
+    });
+
+    let keydown_handle = window_event_listener(ev::keydown, move |ev: web_sys::KeyboardEvent| {
+        let key = ev.key();
+        if (ev.meta_key() || ev.ctrl_key()) && key.eq_ignore_ascii_case("k") {
+            ev.prevent_default();
+            ev.stop_propagation();
+            let _ = on_close.try_run(());
+            return;
+        }
+        if key == "Escape" {
+            ev.prevent_default();
+            ev.stop_propagation();
+            let _ = on_close.try_run(());
+            return;
+        }
+        if key == "Tab" {
+            ev.prevent_default();
+            if let Some(input) = input_ref.get_untracked() {
+                let _ = input.focus();
+            }
+        }
+    });
+    on_cleanup(move || {
+        keydown_handle.remove();
+        if let Some(Some(el)) = previous_focus.try_get_value() {
+            let _ = el.focus();
+        }
+    });
+
+    view! {
+        <div class="modal-backdrop" on:click=move |_| { let _ = on_close.try_run(()); }>
+            <div
+                class="modal"
+                role="dialog"
+                aria-modal="true"
+                aria-label="Search documents"
+                on:click=|ev| ev.stop_propagation()
+            >
+                <form on:submit=move |ev: ev::SubmitEvent| {
+                    ev.prevent_default();
+                    let q = search_query.get_untracked().trim().to_string();
+                    set_search_query.set(String::new());
+                    let _ = on_submit_query.try_run((!q.is_empty()).then_some(q));
+                }>
+                    <input
+                        node_ref=input_ref
+                        class="modal-input"
+                        type="text"
+                        placeholder="Search documents and press Enter..."
+                        prop:value=move || search_query.get()
+                        on:input=move |ev| set_search_query.set(event_target_value(&ev))
+                    />
+                </form>
+            </div>
+        </div>
+    }
+}
+
 #[component]
 pub fn App() -> impl IntoView {
+    let overview_gen = GenCounter::new();
     let (me, set_me) = signal(Option::<Result<MeResponse, ApiClientError>>::None);
     let (route, set_route) = signal(read_browser_route());
     let (theme, set_theme) = signal(load_saved_theme());
@@ -77,14 +216,22 @@ pub fn App() -> impl IntoView {
     let (flash, set_flash) = signal(Option::<String>::None);
     let (editor_unsaved, set_editor_unsaved) = signal(false);
 
+    provide_context(AppOverlayState { search_open });
+
     Effect::new(move || {
         apply_theme(theme.get());
     });
 
     let load_overview = move |csrf_token: String| {
+        let Some((req_gen, gen_arc)) = overview_gen.next_token() else {
+            return;
+        };
         spawn_local(async move {
             let client = ConsoleApi::new(csrf_token);
             let res = client.overview(None).await;
+            if gen_arc.load(Ordering::Acquire) != req_gen {
+                return;
+            }
             let _ = set_overview.try_set(Some(res));
         });
     };
@@ -105,16 +252,24 @@ pub fn App() -> impl IntoView {
     });
 
     let popstate_handle = window_event_listener(ev::popstate, move |_| {
-        set_editor_unsaved.set(false);
-        set_route.set(read_browser_route());
+        let next = read_browser_route();
+        let prev = route.get_untracked();
+        if ActivePage::from_route(&next) != ActivePage::from_route(&prev) {
+            set_editor_unsaved.set(false);
+        }
+        set_route.set(next);
     });
     let keydown_handle = window_event_listener(ev::keydown, move |ev| {
+        if search_open.get_untracked() || has_blocking_dialog() {
+            return;
+        }
         let key = ev.key();
         if (ev.meta_key() || ev.ctrl_key()) && key.eq_ignore_ascii_case("k") {
+            if matches!(route.get_untracked(), ConsoleRoute::Settings) {
+                return;
+            }
             ev.prevent_default();
-            set_search_open.update(|open| *open = !*open);
-        } else if key == "Escape" {
-            set_search_open.set(false);
+            set_search_open.set(true);
         }
     });
     on_cleanup(move || {
@@ -180,6 +335,7 @@ pub fn App() -> impl IntoView {
             }
             Some(Ok(MeResponse::SignedIn {
                 user_id,
+                user,
                 display_name,
                 csrf_token,
                 allow_secrets,
@@ -187,8 +343,22 @@ pub fn App() -> impl IntoView {
                 ..
             })) => {
                 let current_user_id = user_id.to_string();
+                let current_username = user;
                 let api = ConsoleApi::new(csrf_token.clone());
-                let csrf_for_retry = csrf_token;
+                let csrf_for_retry = csrf_token.clone();
+                let circles_coordinator = CirclesCoordinator::new();
+                let on_circles_mutated = Callback::new({
+                    let token = csrf_token;
+                    move |()| load_overview(token.clone())
+                });
+                let on_select_circle_target = Callback::new(move |circle: Option<CircleRouteTarget>| {
+                    navigate(ConsoleRoute::Circles { circle });
+                });
+                let circle_target = Signal::derive(move || match route.get() {
+                    ConsoleRoute::Circles { circle } => circle,
+                    _ => None,
+                });
+                let active_page = Memo::new(move |_| ActivePage::from_route(&route.get()));
                 let api_for_views = api.clone();
                 let allowed_spaces = Signal::derive(move || {
                     overview
@@ -208,7 +378,7 @@ pub fn App() -> impl IntoView {
                     _ => None,
                 };
                 view! {
-                    <div class="app-shell">
+                    <div class="app-shell" inert=move || search_open.get()>
                         <aside class="sidebar">
                             <div class="brand">
                                 <span>"myctx"</span>
@@ -243,8 +413,8 @@ pub fn App() -> impl IntoView {
                                 <button
                                     type="button"
                                     class="nav-item"
-                                    class:active=move || matches!(route.get(), ConsoleRoute::Circles)
-                                    on:click=move |_| navigate(ConsoleRoute::Circles)
+                                    class:active=move || matches!(route.get(), ConsoleRoute::Circles { .. })
+                                    on:click=move |_| navigate(ConsoleRoute::Circles { circle: None })
                                 >
                                     <span>"Circles"</span>
                                     <span class="muted">
@@ -321,7 +491,11 @@ pub fn App() -> impl IntoView {
                                     <button
                                         type="button"
                                         class="search-trigger"
-                                        on:click=move |_| set_search_open.set(true)
+                                        on:click=move |_| {
+                                            if !has_blocking_dialog() {
+                                                set_search_open.set(true);
+                                            }
+                                        }
                                     >
                                         <span>"Search or jump..."</span>
                                         <span class="kbd">"Cmd K"</span>
@@ -354,8 +528,8 @@ pub fn App() -> impl IntoView {
 
                                 {move || {
                                     let api = api_for_views.clone();
-                                    match route.get() {
-                                        ConsoleRoute::Documents { space, query } => view! {
+                                    match active_page.get() {
+                                        ActivePage::Documents { space, query } => view! {
                                             <DocumentsView
                                                 api=api
                                                 space=space
@@ -365,7 +539,7 @@ pub fn App() -> impl IntoView {
                                                 on_auth_err=handle_auth_error
                                             />
                                         }.into_any(),
-                                        ConsoleRoute::Document { id } => view! {
+                                        ActivePage::Document { id } => view! {
                                             <DocumentReaderView
                                                 api=api
                                                 id=id
@@ -381,7 +555,7 @@ pub fn App() -> impl IntoView {
                                                 on_auth_err=handle_auth_error
                                             />
                                         }.into_any(),
-                                        ConsoleRoute::Files { kind, space, query } => {
+                                        ActivePage::Files { kind, space, query } => {
                                             let sp_for_kind = space.clone();
                                             let q_for_kind = query.clone();
                                             view! {
@@ -404,17 +578,26 @@ pub fn App() -> impl IntoView {
                                                 />
                                             }.into_any()
                                         }
-                                        ConsoleRoute::Circles => view! {
-                                            <CirclesView
-                                                api=api
-                                                on_open_space=move |sp| navigate(ConsoleRoute::Documents {
-                                                    space: Some(sp),
-                                                    query: None,
-                                                })
-                                                on_auth_err=handle_auth_error
-                                            />
-                                        }.into_any(),
-                                        ConsoleRoute::Settings => view! {
+                                        ActivePage::Circles => {
+                                            let uname = current_username.clone();
+                                            view! {
+                                                <CirclesView
+                                                    api=api
+                                                    current_user=uname
+                                                    coordinator=circles_coordinator
+                                                    target=circle_target
+                                                    on_select_target=on_select_circle_target
+                                                    on_open_space=move |sp| navigate(ConsoleRoute::Documents {
+                                                        space: Some(sp),
+                                                        query: None,
+                                                    })
+                                                    on_mutated=on_circles_mutated
+                                                    on_flash=move |msg| set_flash.set(Some(msg))
+                                                    on_auth_err=handle_auth_error
+                                                />
+                                            }.into_any()
+                                        }
+                                        ActivePage::Settings => view! {
                                             <SettingsView
                                                 api=api
                                                 theme=theme
@@ -427,33 +610,19 @@ pub fn App() -> impl IntoView {
                                 }}
                             </main>
                         </div>
-
-                        <Show when=move || search_open.get()>
-                            <div class="modal-backdrop" on:click=move |_| set_search_open.set(false)>
-                                <div class="modal" on:click=|ev| ev.stop_propagation()>
-                                    <form on:submit=move |ev: ev::SubmitEvent| {
-                                        ev.prevent_default();
-                                        let q = search_query.get().trim().to_string();
-                                        set_search_open.set(false);
-                                        set_search_query.set(String::new());
-                                        navigate(ConsoleRoute::Documents {
-                                            space: None,
-                                            query: (!q.is_empty()).then_some(q),
-                                        });
-                                    }>
-                                        <input
-                                            class="modal-input"
-                                            type="text"
-                                            placeholder="Search documents and press Enter..."
-                                            prop:value=move || search_query.get()
-                                            on:input=move |ev| set_search_query.set(event_target_value(&ev))
-                                            autofocus=true
-                                        />
-                                    </form>
-                                </div>
-                            </div>
-                        </Show>
                     </div>
+
+                    <Show when=move || search_open.get()>
+                        <SearchModal
+                            search_query=search_query
+                            set_search_query=set_search_query
+                            on_close=Callback::new(move |()| set_search_open.set(false))
+                            on_submit_query=Callback::new(move |query: Option<String>| {
+                                set_search_open.set(false);
+                                navigate(ConsoleRoute::Documents { space: None, query });
+                            })
+                        />
+                    </Show>
                 }.into_any()
             }
         }}
