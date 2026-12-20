@@ -4,7 +4,6 @@ use axum::extract::{Path, State};
 use axum::http::StatusCode;
 use axum::response::{Html, IntoResponse, Response};
 use chrono::Utc;
-use myctx_core::db::TxContext;
 use myctx_core::error::AppError;
 use myctx_core::types::{UploadState, UploadTarget};
 use myctx_core::validated::ShortDescription;
@@ -15,7 +14,6 @@ use super::{
 };
 use crate::capability::generate_nonce_128;
 use crate::security::{escape_html, format_bytes};
-use crate::upload::{ReplaceMissingBehavior, verify_upload_preflight};
 
 const UPLOAD_PAGE_TEMPLATE: &str = include_str!("upload_page.html");
 
@@ -86,33 +84,8 @@ pub async fn get_upload_page(
         );
     }
 
-    // Re-verify active parent document, write access (`access_level >= 2`), and vault privileges
-    // under SET LOCAL ROLE (`run_user_tx` also enforces `mcp.users_ro.enabled = TRUE`; omit private
-    // title/space/description from unauthenticated GET HTML so link unfurlers learn nothing).
-    let tx_ctx = TxContext::read_only(
-        cap.user_id,
-        cap.scopes.clone(),
-        cap.actor.clone(),
-        state.pools.default_statement_timeout_ms(),
-    );
-    let document_id = cap.document_id;
-    let replace_file_id = cap.target.replace_file_id();
-    let document_res = state
-        .pools
-        .with_user_tx(&tx_ctx, move |tx| {
-            Box::pin(async move {
-                verify_upload_preflight(
-                    tx,
-                    document_id,
-                    replace_file_id,
-                    ReplaceMissingBehavior::Conflict,
-                )
-                .await
-            })
-        })
-        .await;
-
-    match document_res {
+    // Check access again before rendering, without including document metadata in the page.
+    match state.preflight_upload_link(&cap).await {
         Ok(_) => {}
         Err(AppError::NotFound(_)) => {
             return html_error_page(

@@ -84,11 +84,10 @@ pub async fn post_cap_multipart_init(
         .into_response();
     }
 
-    let cap = match state.caps.try_begin_upload(&tok) {
+    let (cap, guard) = match UploadLockGuard::begin(&state, &tok) {
         Ok(c) => c,
         Err(err) => return multipart_error_response(err),
     };
-    let guard = UploadLockGuard::new(state.caps.clone(), tok.clone());
 
     if state.transfers.is_s3_default_store()
         && !is_cap_user_active(&state.pools, cap.user_id, cap.issued_at).await

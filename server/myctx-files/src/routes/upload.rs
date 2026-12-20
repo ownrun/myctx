@@ -12,6 +12,7 @@ use myctx_blobs::registry::StoreRegistry;
 use myctx_core::db::{TxContext, UploadBudget, UploadTarget};
 use myctx_core::error::AppError;
 use myctx_core::http_util::apply_json_security_headers;
+use myctx_core::types::UploadCap;
 use myctx_core::validated::{ShortDescription, UploadFilename};
 use serde::Deserialize;
 use tokio_util::io::StreamReader;
@@ -26,8 +27,8 @@ use crate::security::{
 };
 use crate::upload::{
     CommitUploadParams, MAX_DESCRIPTION_BYTES, MAX_INLINE_BYTEA_BYTES, MultipartUploadOpts,
-    ParsedMultipartUpload, ReplaceMissingBehavior, StagedUpload, UploadMimePolicy,
-    commit_staged_upload, parse_and_stage_multipart_upload, verify_upload_preflight,
+    ParsedUpload, StagedUpload, UploadDestination, UploadMimePolicy, UploadedFileResult,
+    commit_staged_upload, parse_and_stage_multipart_upload,
 };
 
 #[derive(Debug, Deserialize, Default)]
@@ -43,7 +44,7 @@ pub async fn parse_and_stage_gateway_multipart(
     budget: UploadBudget,
     max_bytes: u64,
     inline_threshold: u64,
-) -> Result<ParsedMultipartUpload, AppError> {
+) -> Result<ParsedUpload, AppError> {
     let opts = MultipartUploadOpts {
         blobs,
         registry,
@@ -77,7 +78,7 @@ pub async fn post_upload_file(
 
     // Validate and atomically lock the upload token BEFORE acquiring `transfer_semaphore`
     // so unauthenticated bogus-token floods can never starve legitimate transfers.
-    let cap = match state.caps.try_begin_upload(&tok) {
+    let (cap, guard) = match UploadLockGuard::begin(&state, &tok) {
         Ok(c) => c,
         Err(AppError::NotFound(msg)) => {
             return html_error_page(StatusCode::NOT_FOUND, "Link expired", &msg);
@@ -87,7 +88,6 @@ pub async fn post_upload_file(
         }
         Err(err) => return err.into_response(),
     };
-    let guard = UploadLockGuard::new(state.caps.clone(), tok.clone());
 
     let _permit = match state.transfers.acquire().await {
         Ok(permit) => permit,
@@ -108,118 +108,10 @@ pub async fn post_upload_file(
         );
     }
 
-    // Pre-flight RLS, document write access (`my_document_access >= 2`), and vault privilege check
-    // BEFORE reading multipart bytes or writing to BlobStore::put (prevents orphan blobs on demotion).
-    let preflight_ctx = TxContext::read_only(
-        cap.user_id,
-        cap.scopes.clone(),
-        cap.actor.clone(),
-        state.pools.default_statement_timeout_ms(),
-    );
-    let document_id = cap.document_id;
-    let replace_file_id = cap.target.replace_file_id();
-    let preflight = state
-        .pools
-        .with_user_tx(&preflight_ctx, move |tx| {
-            Box::pin(async move {
-                let _ = verify_upload_preflight(
-                    tx,
-                    document_id,
-                    replace_file_id,
-                    ReplaceMissingBehavior::Conflict,
-                )
-                .await?;
-                Ok(())
-            })
-        })
-        .await;
-
-    if let Err(err) = preflight {
-        return upload_error_response(err);
-    }
-
-    // Parse multipart stream: strictly 1 file field + optional description field
-    let maximum = state.config.files.max_blob_bytes;
-    let budget = match state
-        .pools
-        .upload_budget(&preflight_ctx, UploadTarget::Attachment)
-        .await
-    {
-        Ok(budget) => budget,
+    let result = match upload_from_link(&state, &cap, guard, LinkBody::Form(multipart)).await {
+        Ok(result) => result,
         Err(err) => return upload_error_response(err),
     };
-    let inline_threshold = state
-        .config
-        .files
-        .inline_threshold_bytes
-        .min(MAX_INLINE_BYTEA_BYTES)
-        .min(budget.file_limit(maximum));
-
-    let ParsedMultipartUpload {
-        filename,
-        mime_type,
-        allow_db_mime_autodetect,
-        description: description_override,
-        reason: _,
-        staged,
-        write_lock: _write_lock,
-    } = match parse_and_stage_gateway_multipart(
-        &state.blobs,
-        state.transfers.registry(),
-        multipart,
-        budget,
-        maximum,
-        inline_threshold,
-    )
-    .await
-    {
-        Ok(parsed) => parsed,
-        Err(err) => return upload_error_response(err),
-    };
-
-    let reason = cap.reason_or("Mobile file upload");
-    let final_description = description_override.unwrap_or_else(|| cap.description.into_inner());
-
-    let write_ctx = TxContext::read_write(
-        cap.user_id,
-        cap.scopes.clone(),
-        cap.actor.clone(),
-        Some(reason),
-        state.pools.file_statement_timeout_ms(),
-    );
-
-    let result = match commit_staged_upload(
-        &state.pools,
-        &write_ctx,
-        CommitUploadParams {
-            is_secret: false,
-            destination: crate::upload::UploadDestination::Existing(document_id),
-            filename: filename.clone(),
-            description: final_description,
-            mime_type,
-            allow_db_mime_autodetect,
-            replace_file_id,
-        },
-        staged,
-    )
-    .await
-    {
-        Ok(r) => r,
-        Err(err) => return upload_error_response(err),
-    };
-
-    // PostgreSQL transaction committed -> permanently consume upload token
-    guard.complete();
-
-    tracing::info!(
-        file_id = %result.file_id,
-        document_id = %result.document_id,
-        db_role = %cap.db_role,
-        mime_type = %result.mime_type,
-        size_bytes = result.size_bytes,
-        storage = ?result.storage,
-        "uploaded file"
-    );
 
     let escaped_name = escape_html(&result.filename);
     let escaped_mime = escape_html(&result.mime_type);
@@ -284,198 +176,190 @@ pub async fn put_upload_raw(
     Query(query): Query<RawUploadQuery>,
     headers: HeaderMap,
     body: Body,
-) -> Response {
-    // CSRF protection: non-browser programmatic endpoint; reject any browser `Origin` header.
+) -> Result<Response, AppError> {
     if headers.contains_key(header::ORIGIN) {
-        return AppError::Forbidden(
+        return Err(AppError::Forbidden(
             "Cross-origin browser requests are not allowed on raw upload endpoints.".to_string(),
-        )
-        .into_response();
+        ));
     }
 
-    // Parse & validate filename from `X-Filename` header (URL-decoded or raw UTF-8) or `?filename=`
-    let raw_filename = if let Some(hv) = headers.get("x-filename") {
-        let Ok(raw_str) = std::str::from_utf8(hv.as_bytes()) else {
-            return AppError::BadRequest("X-Filename header must be valid UTF-8.".to_string())
-                .into_response();
-        };
-        decode_header_filename(raw_str)
-    } else if let Some(q_name) = query.filename {
-        q_name
-    } else {
-        return AppError::BadRequest(
-            "Missing filename: provide X-Filename header or ?filename= query parameter."
-                .to_string(),
-        )
-        .into_response();
-    };
-    let filename = match extract_and_validate_filename(&raw_filename) {
-        Ok(name) => name,
-        Err(err) => return err.into_response(),
-    };
+    let input = LinkBody::raw(&headers, query, body)?;
+    let _permit = state.transfers.acquire().await?;
+    let (cap, guard) = UploadLockGuard::begin(&state, &tok)?;
+    if !is_cap_user_active(&state.pools, cap.user_id, cap.issued_at).await {
+        return Err(AppError::NotFound(
+            "Upload link is invalid or expired.".to_string(),
+        ));
+    }
 
-    // Bound the header in bytes before decoding or applying the character limit.
-    let description_override = if let Some(hv) = headers.get("x-description") {
-        if hv.as_bytes().len() > MAX_DESCRIPTION_BYTES {
-            return AppError::PayloadTooLarge(format!(
-                "X-Description header exceeds maximum allowed size of {MAX_DESCRIPTION_BYTES} bytes."
-            ))
-            .into_response();
-        }
-        let Ok(desc_str) = std::str::from_utf8(hv.as_bytes()) else {
-            return AppError::BadRequest("X-Description header must be valid UTF-8.".to_string())
-                .into_response();
-        };
-        match ShortDescription::try_truncated(desc_str) {
-            Ok(description) => Some(description),
-            Err(err) => return AppError::from(err).into_response(),
-        }
-    } else {
-        None
-    };
+    let result = upload_from_link(&state, &cap, guard, input).await?;
+    let mut resp = (StatusCode::CREATED, Json(result)).into_response();
+    apply_json_security_headers(resp.headers_mut());
+    Ok(resp)
+}
 
-    // Parse optional `Content-Type` header (validated against vault.files mime_type regex)
-    let explicit_mime = if let Some(hv) = headers.get(header::CONTENT_TYPE) {
-        let Ok(ct_str) = hv.to_str() else {
-            return AppError::BadRequest("Content-Type header must be valid ASCII.".to_string())
-                .into_response();
+enum LinkBody {
+    Form(Multipart),
+    Raw {
+        body: Body,
+        filename: String,
+        mime_type: Option<String>,
+        description: Option<ShortDescription>,
+    },
+}
+
+impl LinkBody {
+    fn raw(headers: &HeaderMap, query: RawUploadQuery, body: Body) -> Result<Self, AppError> {
+        let name = match headers.get("x-filename") {
+            Some(value) => {
+                decode_header_filename(std::str::from_utf8(value.as_bytes()).map_err(|_| {
+                    AppError::BadRequest("X-Filename header must be valid UTF-8.".into())
+                })?)
+            }
+            None => query.filename.ok_or_else(|| {
+                AppError::BadRequest(
+                    "Missing filename: provide X-Filename header or ?filename= query parameter."
+                        .into(),
+                )
+            })?,
         };
-        let trimmed = ct_str.trim();
-        if trimmed.is_empty() {
-            None
+        let filename = extract_and_validate_filename(&name)?;
+        let description = if let Some(value) = headers.get("x-description") {
+            if value.as_bytes().len() > MAX_DESCRIPTION_BYTES {
+                return Err(AppError::PayloadTooLarge(format!(
+                    "X-Description header exceeds maximum allowed size of {MAX_DESCRIPTION_BYTES} bytes."
+                )));
+            }
+            let text = std::str::from_utf8(value.as_bytes()).map_err(|_| {
+                AppError::BadRequest("X-Description header must be valid UTF-8.".into())
+            })?;
+            Some(ShortDescription::try_truncated(text)?)
         } else {
-            match normalize_and_validate_mime_type(trimmed) {
-                Some(norm) => Some(norm),
-                None => {
-                    return AppError::BadRequest(
-                        "Invalid Content-Type header (expected lowercase type/subtype such as application/pdf or text/plain)."
-                            .to_string(),
-                    )
-                    .into_response();
+            None
+        };
+        let mime_type = match headers.get(header::CONTENT_TYPE) {
+            Some(value) => {
+                let text = value
+                    .to_str()
+                    .map_err(|_| {
+                        AppError::BadRequest("Content-Type header must be valid ASCII.".into())
+                    })?
+                    .trim();
+                if text.is_empty() {
+                    None
+                } else {
+                    Some(normalize_and_validate_mime_type(text).ok_or_else(|| {
+                        AppError::BadRequest(
+                            "Invalid Content-Type header (expected lowercase type/subtype such as application/pdf or text/plain).".into(),
+                        )
+                    })?)
                 }
             }
-        }
-    } else {
-        None
-    };
-
-    let _permit = match state.transfers.acquire().await {
-        Ok(permit) => permit,
-        Err(err) => return err.into_response(),
-    };
-
-    // Atomic 2-phase transition: Idle -> InFlight (auto-reverted on drop unless completed)
-    let cap = match state.caps.try_begin_upload(&tok) {
-        Ok(c) => c,
-        Err(err) => return err.into_response(),
-    };
-    let guard = UploadLockGuard::new(state.caps.clone(), tok.clone());
-
-    if !is_cap_user_active(&state.pools, cap.user_id, cap.issued_at).await {
-        return AppError::NotFound("Upload link is invalid or expired.".to_string())
-            .into_response();
-    }
-
-    // Pre-flight RLS, document write access (`my_document_access >= 2`), vault privileges, and
-    // optional `replace_file_id` check BEFORE reading request bytes or writing to BlobStore::put.
-    let preflight_ctx = TxContext::read_only(
-        cap.user_id,
-        cap.scopes.clone(),
-        cap.actor.clone(),
-        state.pools.default_statement_timeout_ms(),
-    );
-    let document_id = cap.document_id;
-    let replace_file_id = cap.target.replace_file_id();
-    let preflight = state
-        .pools
-        .with_user_tx(&preflight_ctx, move |tx| {
-            Box::pin(async move {
-                let _ = verify_upload_preflight(
-                    tx,
-                    document_id,
-                    replace_file_id,
-                    ReplaceMissingBehavior::Conflict,
-                )
-                .await?;
-                Ok(())
-            })
+            None => None,
+        };
+        Ok(Self::Raw {
+            body,
+            filename,
+            mime_type,
+            description,
         })
-        .await;
-    if let Err(err) = preflight {
-        return err.into_response();
     }
+}
 
-    let maximum = state.config.files.max_blob_bytes;
-    let budget = match state
+/// Both single-use link formats authorize before reading bytes and keep the
+/// storage lock through publication. Only a committed upload consumes the link.
+async fn upload_from_link(
+    state: &FilesState,
+    cap: &UploadCap,
+    guard: UploadLockGuard<'_>,
+    input: LinkBody,
+) -> Result<UploadedFileResult, AppError> {
+    let ctx = state.preflight_upload_link(cap).await?;
+    let budget = state
         .pools
-        .upload_budget(&preflight_ctx, UploadTarget::Attachment)
-        .await
-    {
-        Ok(budget) => budget,
-        Err(err) => return err.into_response(),
-    };
-    let inline_threshold = state
+        .upload_budget(&ctx, UploadTarget::Attachment)
+        .await?;
+    let maximum = state.config.files.max_blob_bytes;
+    let limit = budget.file_limit(maximum);
+    let inline = state
         .config
         .files
         .inline_threshold_bytes
         .min(MAX_INLINE_BYTEA_BYTES)
-        .min(budget.file_limit(maximum));
-
-    let _write_lock = match state.transfers.registry() {
-        Some(reg) => match reg.acquire_default_write_lock().await {
-            Ok(g) => g,
-            Err(err) => return AppError::from(err).into_response(),
-        },
-        None => None,
+        .min(limit);
+    let registry = state.transfers.registry();
+    let (file, default_reason) = match input {
+        LinkBody::Form(multipart) => (
+            parse_and_stage_gateway_multipart(
+                &state.blobs,
+                registry,
+                multipart,
+                budget,
+                maximum,
+                inline,
+            )
+            .await?,
+            "Mobile file upload",
+        ),
+        LinkBody::Raw {
+            body,
+            filename,
+            mime_type,
+            description,
+        } => {
+            let write_lock = match registry {
+                Some(registry) => registry.acquire_default_write_lock().await?,
+                None => None,
+            };
+            let (filename, mime_type, staged) = stage_raw_body_stream(
+                &state.blobs,
+                body,
+                &filename,
+                mime_type.as_deref(),
+                inline,
+                limit,
+            )
+            .await
+            .map_err(|err| budget.stream_error(maximum, err))?;
+            (
+                ParsedUpload {
+                    filename,
+                    mime_type,
+                    description: description.map(ShortDescription::into_inner),
+                    allow_db_mime_autodetect: false,
+                    reason: None,
+                    staged,
+                    write_lock,
+                },
+                "Programmatic file upload",
+            )
+        }
     };
-
-    let (filename, resolved_mime, staged) = match stage_raw_body_stream(
-        &state.blobs,
-        body,
-        &filename,
-        explicit_mime.as_deref(),
-        inline_threshold,
-        budget.file_limit(maximum),
-    )
-    .await
-    {
-        Ok(v) => v,
-        Err(err) => return budget.stream_error(maximum, err).into_response(),
-    };
-
-    let reason = cap.reason_or("Programmatic file upload");
-    let final_description = description_override.unwrap_or(cap.description).into_inner();
-
     let write_ctx = TxContext::read_write(
-        cap.user_id,
-        cap.scopes.clone(),
-        cap.actor.clone(),
-        Some(reason),
+        ctx.user_id,
+        ctx.scopes,
+        ctx.actor,
+        Some(cap.reason_or(default_reason)),
         state.pools.file_statement_timeout_ms(),
     );
-    let result = match commit_staged_upload(
+    let result = commit_staged_upload(
         &state.pools,
         &write_ctx,
         CommitUploadParams {
             is_secret: false,
-            destination: crate::upload::UploadDestination::Existing(document_id),
-            filename,
-            description: final_description,
-            mime_type: resolved_mime,
-            allow_db_mime_autodetect: false,
-            replace_file_id,
+            destination: UploadDestination::Existing(cap.document_id),
+            filename: file.filename,
+            description: file
+                .description
+                .unwrap_or_else(|| cap.description.as_str().to_owned()),
+            mime_type: file.mime_type,
+            allow_db_mime_autodetect: file.allow_db_mime_autodetect,
+            replace_file_id: cap.target.replace_file_id(),
         },
-        staged,
+        file.staged,
     )
-    .await
-    {
-        Ok(r) => r,
-        Err(err) => return err.into_response(),
-    };
-
-    // PostgreSQL transaction committed -> permanently consume upload token
+    .await?;
     guard.complete();
-
     tracing::info!(
         file_id = %result.file_id,
         document_id = %result.document_id,
@@ -483,12 +367,9 @@ pub async fn put_upload_raw(
         mime_type = %result.mime_type,
         size_bytes = result.size_bytes,
         storage = ?result.storage,
-        "uploaded file via raw put"
+        "uploaded file"
     );
-
-    let mut resp = (StatusCode::CREATED, Json(result)).into_response();
-    apply_json_security_headers(resp.headers_mut());
-    resp
+    Ok(result)
 }
 
 /// Classify an Axum body stream error, mapping `DefaultBodyLimit` / `LengthLimitError`
