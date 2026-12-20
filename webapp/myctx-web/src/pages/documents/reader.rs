@@ -37,7 +37,9 @@ enum DocPanel {
 pub fn DocumentReaderView(
     api: ConsoleApi,
     id: Uuid,
+    user_id: String,
     secrets_enabled: bool,
+    can_access_vault: Signal<bool>,
     uploads: UploadCapabilitiesView,
     allowed_spaces: Signal<Vec<String>>,
     on_navigate: Callback<ConsoleRoute>,
@@ -60,6 +62,7 @@ pub fn DocumentReaderView(
     let (lifecycle_busy, set_lifecycle_busy) = signal(false);
 
     let api_store = StoredValue::new(api);
+    let user_id_store = StoredValue::new(user_id);
     let uploads_store = StoredValue::new(uploads);
     let debounce_timer = StoredValue::new_local(Option::<TimeoutHandle>::None);
 
@@ -912,10 +915,12 @@ pub fn DocumentReaderView(
                                 <AttachmentsPanel
                                     api=api_store.get_value()
                                     document_id=id
+                                    user_id=user_id_store.get_value()
                                     files=files_sig
                                     can_write=can_write
                                     is_owner=is_owner
                                     secrets_enabled=secrets_enabled
+                                    can_access_vault=can_access_vault
                                     uploads=uploads_store.get_value()
                                     on_preview=Callback::new(move |t| set_preview_target.set(Some(t)))
                                     on_reload_doc=Callback::new(move |()| load_document())

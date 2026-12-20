@@ -630,7 +630,7 @@ impl ConsoleApi {
         signal: Option<&AbortSignal>,
     ) -> Result<UploadedFileView, ApiClientError> {
         let path = build_single_shot_upload_path(Some(document_id), is_secret, replace_file_id);
-        self.upload_multipart(&path, file, description, signal)
+        self.upload_multipart(&path, file, description, Some(document_id), signal)
             .await
     }
 
@@ -652,7 +652,7 @@ impl ConsoleApi {
         signal: Option<&AbortSignal>,
     ) -> Result<UploadedFileView, ApiClientError> {
         let path = build_single_shot_upload_path(None, is_secret, None);
-        self.upload_multipart(&path, file, description, signal)
+        self.upload_multipart(&path, file, description, None, signal)
             .await
     }
 
@@ -720,8 +720,27 @@ impl ConsoleApi {
     ) -> Result<UploadedFileView, ApiClientError> {
         let path =
             format!("/api/content/documents/{document_id}/files/multipart/{upload_id}/complete");
-        self.send_json_with_signal::<(), _>(Request::post(&path), None, signal)
+        let req = Request::post(&path)
+            .credentials(RequestCredentials::SameOrigin)
+            .header("X-CSRF-Token", &self.csrf_token)
+            .header("Content-Type", "application/json")
+            .abort_signal(signal)
+            .body("{}")
+            .map_err(|err| ApiClientError {
+                status: 0,
+                code: None,
+                message: format!("Failed building completion request: {err}"),
+                reauth_url: None,
+                details: None,
+                retry_after: None,
+                aborted: false,
+                ambiguous: false,
+            })?;
+        let resp = req
+            .send()
             .await
+            .map_err(|err| network_error("Network error while finalizing upload", err, signal))?;
+        decode_uploaded_file(resp, signal, &[200, 201], Some(document_id)).await
     }
 
     pub async fn multipart_abort(
@@ -763,6 +782,7 @@ impl ConsoleApi {
         path: &str,
         file: &web_sys::File,
         description: Option<&str>,
+        expected_document_id: Option<Uuid>,
         signal: Option<&AbortSignal>,
     ) -> Result<UploadedFileView, ApiClientError> {
         let form = FormData::new().map_err(|_| ApiClientError {
@@ -810,7 +830,7 @@ impl ConsoleApi {
             .send()
             .await
             .map_err(|err| network_error("Network error during upload", err, signal))?;
-        decode_response(resp, signal).await
+        decode_uploaded_file(resp, signal, &[201], expected_document_id).await
     }
 
     async fn get_json<T: DeserializeOwned>(&self, path: &str) -> Result<T, ApiClientError> {
@@ -1069,6 +1089,89 @@ fn network_error(
     }
 }
 
+async fn decode_uploaded_file(
+    resp: gloo_net::http::Response,
+    signal: Option<&AbortSignal>,
+    allowed_statuses: &[u16],
+    expected_document_id: Option<Uuid>,
+) -> Result<UploadedFileView, ApiClientError> {
+    let status = resp.status();
+    let ok = resp.ok();
+    let retry_after = resp.headers().get("Retry-After");
+    let text = resp.text().await.map_err(|err| {
+        let aborted = is_abort_err(&err, signal);
+        ApiClientError {
+            status,
+            code: None,
+            message: if aborted {
+                "Request aborted.".to_string()
+            } else {
+                format!("Failed reading upload response body ({status}): {err}")
+            },
+            reauth_url: None,
+            details: None,
+            retry_after: retry_after.as_deref().map(Box::from),
+            aborted,
+            ambiguous: !aborted,
+        }
+    })?;
+    if !ok {
+        return Err(parse_api_error_with_retry_after(status, &text, retry_after));
+    }
+    parse_and_validate_uploaded_file(
+        status,
+        &text,
+        allowed_statuses,
+        expected_document_id,
+        retry_after,
+    )
+}
+
+pub fn parse_and_validate_uploaded_file(
+    status: u16,
+    body: &str,
+    allowed_statuses: &[u16],
+    expected_document_id: Option<Uuid>,
+    retry_after: Option<String>,
+) -> Result<UploadedFileView, ApiClientError> {
+    let retry_after = retry_after.map(String::into_boxed_str);
+    if !allowed_statuses.contains(&status) {
+        return Err(ApiClientError {
+            status,
+            code: None,
+            message: format!("Unexpected HTTP status ({status}) from upload endpoint."),
+            reauth_url: None,
+            details: None,
+            retry_after,
+            aborted: false,
+            ambiguous: true,
+        });
+    }
+    let parsed = serde_json::from_str::<UploadedFileView>(body).map_err(|err| ApiClientError {
+        status,
+        code: None,
+        message: format!("Unexpected malformed response from upload endpoint ({status}): {err}"),
+        reauth_url: None,
+        details: None,
+        retry_after: retry_after.clone(),
+        aborted: false,
+        ambiguous: true,
+    })?;
+    if let Err(reason) = parsed.validate(expected_document_id) {
+        return Err(ApiClientError {
+            status,
+            code: None,
+            message: reason.to_string(),
+            reauth_url: None,
+            details: None,
+            retry_after,
+            aborted: false,
+            ambiguous: true,
+        });
+    }
+    Ok(parsed)
+}
+
 async fn decode_response<T: DeserializeOwned>(
     resp: gloo_net::http::Response,
     signal: Option<&AbortSignal>,
@@ -1183,6 +1286,56 @@ mod tests {
         assert_eq!(err.next_part_number(), Some(4));
         assert_eq!(err.retry_after.as_deref(), Some("5"));
         assert!(!err.aborted);
+    }
+
+    #[test]
+    fn validates_uploaded_file_status_storage_checksum_and_document_id() {
+        let doc_id = Uuid::from_u128(77);
+        let file_id = Uuid::from_u128(88);
+        let valid_body = format!(
+            r#"{{"file_id":"{file_id}","document_id":"{doc_id}","space":"personal","filename":"doc.pdf","description":"","mime_type":"application/pdf","size_bytes":100,"checksum":"abc123","storage":"blob","created_by":"alice","created_at":"2026-12-20T00:00:00Z"}}"#
+        );
+
+        assert!(
+            parse_and_validate_uploaded_file(201, &valid_body, &[201], Some(doc_id), None).is_ok()
+        );
+        // Single-shot requires 201, rejects 200.
+        assert!(matches!(
+            parse_and_validate_uploaded_file(200, &valid_body, &[201], Some(doc_id), None),
+            Err(err) if err.ambiguous
+        ));
+
+        // Multipart complete accepts both 200 and 201.
+        assert!(
+            parse_and_validate_uploaded_file(200, &valid_body, &[200, 201], Some(doc_id), None)
+                .is_ok()
+        );
+
+        // Mismatched document_id rejected.
+        assert!(matches!(
+            parse_and_validate_uploaded_file(
+                201,
+                &valid_body,
+                &[201],
+                Some(Uuid::from_u128(99)),
+                None,
+            ),
+            Err(err) if err.ambiguous
+        ));
+
+        // Invalid storage kind rejected.
+        let bad_storage_body = valid_body.replace(r#""storage":"blob""#, r#""storage":"unknown""#);
+        assert!(
+            parse_and_validate_uploaded_file(201, &bad_storage_body, &[201], Some(doc_id), None)
+                .is_err()
+        );
+
+        // Missing checksum rejected.
+        let missing_checksum = valid_body.replace(r#""checksum":"abc123","#, "");
+        assert!(
+            parse_and_validate_uploaded_file(201, &missing_checksum, &[201], Some(doc_id), None)
+                .is_err()
+        );
 
         let share_raw = r#"{"error":{"message":"Confirm sharing secret","code":"secret_share_confirmation_required"},"code":"secret_share_confirmation_required"}"#;
         let share_err = parse_api_error(409, share_raw);

@@ -621,23 +621,45 @@ pub struct MultipartStatusResponse {
 pub struct UploadedFileView {
     pub file_id: Uuid,
     pub document_id: Uuid,
-    #[serde(default)]
     pub space: String,
     pub filename: String,
     #[serde(default)]
     pub description: String,
     pub mime_type: String,
     pub size_bytes: u64,
-    #[serde(default)]
     pub checksum: String,
-    #[serde(default)]
     pub storage: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub external_uri: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub replaced_file_id: Option<Uuid>,
-    #[serde(default)]
     pub created_by: String,
-    #[serde(default)]
     pub created_at: String,
+}
+
+impl UploadedFileView {
+    pub fn is_valid_storage(&self) -> bool {
+        matches!(self.storage.as_str(), "blob" | "inline" | "external")
+    }
+
+    pub fn validate(&self, expected_document_id: Option<Uuid>) -> Result<(), &'static str> {
+        if self.filename.trim().is_empty() {
+            return Err("Uploaded file response is missing filename.");
+        }
+        if self.mime_type.trim().is_empty() {
+            return Err("Uploaded file response is missing mime_type.");
+        }
+        if self.checksum.trim().is_empty() {
+            return Err("Uploaded file response is missing checksum.");
+        }
+        if !self.is_valid_storage() {
+            return Err("Uploaded file response has an unrecognized storage kind.");
+        }
+        if let Some(expected) = expected_document_id
+            && self.document_id != expected
+        {
+            return Err("Uploaded file response document_id does not match the target document.");
+        }
+        Ok(())
+    }
 }

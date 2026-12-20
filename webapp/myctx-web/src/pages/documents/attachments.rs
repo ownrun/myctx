@@ -7,41 +7,26 @@ use leptos::ev;
 use leptos::prelude::*;
 use leptos::task::spawn_local;
 use myctx_http_client::upload::{
-    AttachmentUploadMode, MAX_PART_RETRIES, SINGLE_SHOT_CANCEL_WARNING, StatusFailureAction,
-    StoredMultipartSession, calculate_upload_progress, classify_status_failure,
-    compute_retry_delay_ms, find_stored_session_for_file, is_lease_retry_code,
-    is_retryable_http_status, is_terminal_upload_http_status, list_stored_sessions_for_document,
-    remove_stored_session, resolve_attachment_upload_mode, save_stored_session,
-    should_use_chunked_multipart, slice_part_range,
+    AttachmentUploadMode, COMPLETION_ABORT_CONFLICT_WARNING, LeasePollErrorClass, MAX_PART_RETRIES,
+    PendingInitAction, SINGLE_SHOT_CANCEL_WARNING, SessionIdentity, StatusFailureAction,
+    StoredMultipartSession, UploadPhase, calculate_upload_progress, can_upload_attachment,
+    classify_lease_poll_error, classify_status_failure, compute_retry_delay_ms,
+    is_completion_abort_conflict, is_lease_retry_code, is_retryable_http_status,
+    is_terminal_upload_http_status, list_stored_sessions_for_document, load_stored_sessions,
+    remove_stored_session, resolve_attachment_upload_mode, resolve_resumable_session,
+    save_stored_session, should_use_chunked_multipart, slice_part_range,
 };
 use myctx_http_client::{ApiClientError, ConsoleApi, build_file_download_url};
 use myctx_types::UploadFilename;
 use myctx_ui::{AliveGuard, GenCounter, PreviewTarget, format_bytes};
 use myctx_wire::auth::UploadCapabilitiesView;
-use myctx_wire::content::{ContentFileView, FileVersionsResponse, MultipartInitRequest};
+use myctx_wire::content::{
+    ContentFileView, FileVersionsResponse, MultipartInitRequest, MultipartStatusResponse,
+};
 use uuid::Uuid;
 use wasm_bindgen::JsCast;
 use wasm_bindgen::closure::Closure;
 use wasm_bindgen_futures::JsFuture;
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum UploadPhase {
-    Idle,
-    Initializing,
-    Uploading,
-    Completing,
-    Paused,
-    Error,
-}
-
-impl UploadPhase {
-    fn is_busy(self) -> bool {
-        matches!(
-            self,
-            Self::Initializing | Self::Uploading | Self::Completing
-        )
-    }
-}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum ActiveUploadKind {
@@ -63,6 +48,7 @@ struct PendingChoiceMeta {
     replace_filename: Option<String>,
     is_secret: bool,
     description: String,
+    resuming_session_id: Option<Uuid>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -72,13 +58,30 @@ struct ActiveFileMeta {
     last_modified: i64,
     mime_type: String,
     replace_file_id: Option<Uuid>,
+    replace_filename: Option<String>,
     is_secret: bool,
     description: String,
+}
+
+impl ActiveFileMeta {
+    fn identity<'a>(&'a self, user_id: &'a str, document_id: Uuid) -> SessionIdentity<'a> {
+        SessionIdentity {
+            user_id,
+            document_id,
+            filename: &self.filename,
+            size: self.size_bytes,
+            last_modified: self.last_modified,
+            replace_file_id: self.replace_file_id,
+            is_secret: self.is_secret,
+            description: &self.description,
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct UploadUiState {
     phase: UploadPhase,
+    pending_init_action: PendingInitAction,
     active_file: Option<ActiveFileMeta>,
     active_session: Option<StoredMultipartSession>,
     uploaded_bytes: u64,
@@ -92,6 +95,7 @@ impl UploadUiState {
     fn idle(saved_sessions: Vec<StoredMultipartSession>) -> Self {
         Self {
             phase: UploadPhase::Idle,
+            pending_init_action: PendingInitAction::None,
             active_file: None,
             active_session: None,
             uploaded_bytes: 0,
@@ -108,6 +112,7 @@ struct ActiveRun {
     kind: ActiveUploadKind,
     controller: web_sys::AbortController,
     abort_reason: Rc<RefCell<Option<UploadAbortReason>>>,
+    deferred_init_action: Rc<RefCell<PendingInitAction>>,
 }
 
 #[derive(Default)]
@@ -121,6 +126,7 @@ struct UploadRunHandle {
     seq: u64,
     signal: web_sys::AbortSignal,
     abort_reason: Rc<RefCell<Option<UploadAbortReason>>>,
+    deferred_init_action: Rc<RefCell<PendingInitAction>>,
     tracker: Rc<RefCell<RunTrackerInner>>,
 }
 
@@ -131,6 +137,13 @@ impl UploadRunHandle {
 
     fn abort_reason(&self) -> Option<UploadAbortReason> {
         *self.abort_reason.borrow()
+    }
+
+    fn take_deferred_init_action(&self) -> PendingInitAction {
+        let mut slot = self.deferred_init_action.borrow_mut();
+        let action = *slot;
+        *slot = PendingInitAction::None;
+        action
     }
 
     fn finish(&self) {
@@ -148,6 +161,7 @@ fn start_run(
     let controller = web_sys::AbortController::new().ok()?;
     let signal = controller.signal();
     let abort_reason = Rc::new(RefCell::new(None));
+    let deferred_init_action = Rc::new(RefCell::new(PendingInitAction::None));
     let mut inner = tracker.borrow_mut();
     inner.seq = inner.seq.saturating_add(1);
     let seq = inner.seq;
@@ -160,13 +174,25 @@ fn start_run(
         kind,
         controller,
         abort_reason: Rc::clone(&abort_reason),
+        deferred_init_action: Rc::clone(&deferred_init_action),
     });
     Some(UploadRunHandle {
         seq,
         signal,
         abort_reason,
+        deferred_init_action,
         tracker: Rc::clone(tracker),
     })
+}
+
+fn defer_init_action(tracker: &Rc<RefCell<RunTrackerInner>>, action: PendingInitAction) -> bool {
+    let inner = tracker.borrow();
+    if let Some(active) = inner.active.as_ref() {
+        *active.deferred_init_action.borrow_mut() = action;
+        true
+    } else {
+        false
+    }
 }
 
 /// Abort the active upload run. Returns `true` when an in-flight single-shot upload was cancelled.
@@ -202,7 +228,7 @@ async fn sleep_abortable(ms: u32, signal: &web_sys::AbortSignal) -> bool {
         let resolve_timer = resolve.clone();
         let abort_cb_for_timer = Rc::clone(&abort_cb_slot);
         let timer_slot_for_timer = Rc::clone(&timer_slot);
-        if let Ok(handle) = set_timeout_with_handle(
+        let Ok(handle) = set_timeout_with_handle(
             move || {
                 *timer_slot_for_timer.borrow_mut() = None;
                 if let Some(cb) = abort_cb_for_timer.borrow_mut().take() {
@@ -212,27 +238,48 @@ async fn sleep_abortable(ms: u32, signal: &web_sys::AbortSignal) -> bool {
                 let _ = resolve_timer.call0(&wasm_bindgen::JsValue::NULL);
             },
             Duration::from_millis(u64::from(ms)),
-        ) {
-            *timer_slot.borrow_mut() = Some(handle);
-        }
+        ) else {
+            // Never leave the promise unsettled if timer registration fails.
+            let _ = resolve.call0(&wasm_bindgen::JsValue::NULL);
+            return;
+        };
+        *timer_slot.borrow_mut() = Some(handle);
 
         let abort_cb_for_abort = Rc::clone(&abort_cb_slot);
         let timer_slot_for_abort = Rc::clone(&timer_slot);
+        let resolve_abort = resolve.clone();
         let on_abort = Closure::once(move || {
-            if let Some(handle) = timer_slot_for_abort.borrow_mut().take() {
-                handle.clear();
+            if let Some(h) = timer_slot_for_abort.borrow_mut().take() {
+                h.clear();
             }
             if let Some(cb) = abort_cb_for_abort.borrow_mut().take() {
                 let _ = sig_for_abort
                     .remove_event_listener_with_callback("abort", cb.as_ref().unchecked_ref());
             }
-            let _ = resolve.call0(&wasm_bindgen::JsValue::NULL);
+            let _ = resolve_abort.call0(&wasm_bindgen::JsValue::NULL);
         });
-        let _ = signal.add_event_listener_with_callback("abort", on_abort.as_ref().unchecked_ref());
-        *abort_cb_slot.borrow_mut() = Some(on_abort);
+        if signal
+            .add_event_listener_with_callback("abort", on_abort.as_ref().unchecked_ref())
+            .is_ok()
+        {
+            *abort_cb_slot.borrow_mut() = Some(on_abort);
+        } else {
+            if let Some(h) = timer_slot.borrow_mut().take() {
+                h.clear();
+            }
+            let _ = resolve.call0(&wasm_bindgen::JsValue::NULL);
+        }
     });
     let _ = JsFuture::from(promise).await;
     !signal.aborted()
+}
+
+enum LeasePollOutcome {
+    Idle(MultipartStatusResponse),
+    Aborted,
+    Unauthorized(ApiClientError),
+    MissingSession(ApiClientError),
+    Transient,
 }
 
 async fn poll_status_until_idle(
@@ -241,42 +288,69 @@ async fn poll_status_until_idle(
     upload_id: Uuid,
     run: &UploadRunHandle,
     set_upload: WriteSignal<UploadUiState>,
-) -> Option<myctx_wire::content::MultipartStatusResponse> {
+) -> LeasePollOutcome {
     for poll in 0..6u32 {
         if !run.is_current() || run.abort_reason().is_some() {
-            return None;
+            return LeasePollOutcome::Aborted;
         }
-        let Ok(st) = client
+        match client
             .multipart_status(document_id, upload_id, Some(&run.signal))
             .await
-        else {
-            return None;
-        };
-        if !run.is_current() || run.abort_reason().is_some() {
-            return None;
-        }
-        if st.in_flight_part.is_none() {
-            return Some(st);
-        }
-        let _ = set_upload.try_update(|s| {
-            s.status_note = Some("Waiting for previous part attempt to finish...".to_string());
-        });
-        let delay = compute_retry_delay_ms(poll, None, js_sys::Math::random());
-        if !sleep_abortable(delay, &run.signal).await {
-            return None;
+        {
+            Ok(st) => {
+                if !run.is_current() || run.abort_reason().is_some() {
+                    return LeasePollOutcome::Aborted;
+                }
+                if st.in_flight_part.is_none() {
+                    return LeasePollOutcome::Idle(st);
+                }
+                let _ = set_upload.try_update(|s| {
+                    s.status_note =
+                        Some("Waiting for previous part attempt to finish...".to_string());
+                });
+                let delay = compute_retry_delay_ms(poll, None, js_sys::Math::random());
+                if !sleep_abortable(delay, &run.signal).await {
+                    return LeasePollOutcome::Aborted;
+                }
+            }
+            Err(err) => {
+                if err.aborted || !run.is_current() || run.abort_reason().is_some() {
+                    return LeasePollOutcome::Aborted;
+                }
+                match classify_lease_poll_error(err.status, err.reauth_url.is_some()) {
+                    LeasePollErrorClass::Unauthorized => {
+                        return LeasePollOutcome::Unauthorized(err);
+                    }
+                    LeasePollErrorClass::MissingSession => {
+                        return LeasePollOutcome::MissingSession(err);
+                    }
+                    LeasePollErrorClass::Transient => {
+                        let delay = compute_retry_delay_ms(
+                            poll,
+                            err.retry_after.as_deref(),
+                            js_sys::Math::random(),
+                        );
+                        if !sleep_abortable(delay, &run.signal).await {
+                            return LeasePollOutcome::Aborted;
+                        }
+                    }
+                }
+            }
         }
     }
-    None
+    LeasePollOutcome::Transient
 }
 
 #[component]
 pub fn AttachmentsPanel(
     api: ConsoleApi,
     document_id: Uuid,
+    user_id: String,
     files: Signal<Vec<ContentFileView>>,
     can_write: bool,
     is_owner: bool,
     secrets_enabled: bool,
+    can_access_vault: Signal<bool>,
     uploads: UploadCapabilitiesView,
     on_preview: Callback<PreviewTarget>,
     on_reload_doc: Callback<()>,
@@ -286,12 +360,22 @@ pub fn AttachmentsPanel(
     let alive = AliveGuard::new();
     let hist_gen = GenCounter::new();
     let api_store = StoredValue::new(api);
+    let user_id_store = StoredValue::new(user_id.clone());
     let uploads_store = StoredValue::new(uploads.clone());
     let upload_mode = resolve_attachment_upload_mode(Some(&uploads));
-    let can_upload = can_write && upload_mode != AttachmentUploadMode::None;
+    let can_upload = move || {
+        uploads_store
+            .try_get_value()
+            .is_some_and(|u| can_upload_attachment(can_write, can_access_vault.get(), Some(&u)))
+    };
+    let can_upload_untracked = move || {
+        uploads_store.try_get_value().is_some_and(|u| {
+            can_upload_attachment(can_write, can_access_vault.get_untracked(), Some(&u))
+        })
+    };
 
     let initial_saved = if upload_mode == AttachmentUploadMode::Multipart {
-        list_stored_sessions_for_document(document_id)
+        list_stored_sessions_for_document(&user_id, document_id)
     } else {
         Vec::new()
     };
@@ -320,15 +404,20 @@ pub fn AttachmentsPanel(
 
     let refresh_saved_sessions = move || {
         let saved = if upload_mode == AttachmentUploadMode::Multipart {
-            list_stored_sessions_for_document(document_id)
+            user_id_store
+                .try_get_value()
+                .map(|uid| list_stored_sessions_for_document(&uid, document_id))
+                .unwrap_or_default()
         } else {
             Vec::new()
         };
         let _ = set_upload_state.try_update(|s| s.saved_sessions = saved);
     };
 
-    let stage_choice = move |file: web_sys::File, replace_target: Option<(Uuid, String, bool)>| {
-        if !can_upload || upload_state.get_untracked().phase.is_busy() {
+    let stage_choice = move |file: web_sys::File,
+                             replace_target: Option<(Uuid, String, bool)>,
+                             resume_target: Option<StoredMultipartSession>| {
+        if !can_upload_untracked() || upload_state.get_untracked().phase.is_busy() {
             return;
         }
         let filename = file.name();
@@ -359,6 +448,34 @@ pub fn AttachmentsPanel(
             });
             return;
         }
+        if let Some(saved) = resume_target {
+            let last_modified = file.last_modified() as i64;
+            if saved.filename != filename
+                || saved.size != size_bytes
+                || saved.last_modified != last_modified
+            {
+                let _ = on_flash.try_run(format!(
+                    "Selected file '{}' ({}) does not match unfinished upload '{}' ({}). Choose the exact original file to resume, or dismiss the unfinished upload first.",
+                    filename,
+                    format_bytes(size_bytes),
+                    saved.filename,
+                    format_bytes(saved.size)
+                ));
+                return;
+            }
+            pending_file_handle.set_value(Some(file));
+            set_pending_choice.set(Some(PendingChoiceMeta {
+                filename,
+                size_bytes,
+                replace_file_id: saved.replace_file_id,
+                replace_filename: saved.replace_filename,
+                is_secret: saved.is_secret,
+                description: saved.description,
+                resuming_session_id: Some(saved.upload_id),
+            }));
+            return;
+        }
+
         let (replace_file_id, replace_filename, is_secret) = match replace_target {
             Some((rid, rname, secret)) => (Some(rid), Some(rname), secret),
             None => (None, None, false),
@@ -371,6 +488,7 @@ pub fn AttachmentsPanel(
             replace_filename,
             is_secret,
             description: String::new(),
+            resuming_session_id: None,
         }));
         set_upload_state.update(|s| {
             if s.phase == UploadPhase::Error {
@@ -399,6 +517,7 @@ pub fn AttachmentsPanel(
         active_file_handle.set_value(Some(file.clone()));
         set_upload_state.update(|s| {
             s.phase = UploadPhase::Uploading;
+            s.pending_init_action = PendingInitAction::None;
             s.active_file = Some(meta.clone());
             s.active_session = None;
             s.uploaded_bytes = 0;
@@ -466,6 +585,9 @@ pub fn AttachmentsPanel(
             let Some(client) = api_store.try_get_value() else {
                 return;
             };
+            let Some(current_uid) = user_id_store.try_get_value() else {
+                return;
+            };
             let Some(caps) = uploads_store.try_get_value() else {
                 return;
             };
@@ -480,10 +602,16 @@ pub fn AttachmentsPanel(
                 return;
             };
 
+            // Atomically reset session and progress so a previous paused file's session can never
+            // bleed into a newly selected file.
             active_file_handle.set_value(Some(file.clone()));
             set_upload_state.update(|s| {
                 s.phase = UploadPhase::Initializing;
+                s.pending_init_action = PendingInitAction::None;
                 s.active_file = Some(meta.clone());
+                s.active_session = None;
+                s.uploaded_bytes = 0;
+                s.next_part_number = 1;
                 s.error_text = None;
                 s.status_note = None;
             });
@@ -492,6 +620,7 @@ pub fn AttachmentsPanel(
                 let enter_paused = |note: &str, err_text: Option<String>| {
                     let _ = set_upload_state.try_update(|s| {
                         s.phase = UploadPhase::Paused;
+                        s.pending_init_action = PendingInitAction::None;
                         s.status_note = Some(note.to_string());
                         if err_text.is_some() {
                             s.error_text = err_text;
@@ -502,9 +631,10 @@ pub fn AttachmentsPanel(
                     if let Some(uid) = clear_session {
                         remove_stored_session(uid);
                     }
-                    let saved = list_stored_sessions_for_document(document_id);
+                    let saved = list_stored_sessions_for_document(&current_uid, document_id);
                     let _ = set_upload_state.try_update(|s| {
                         s.phase = UploadPhase::Error;
+                        s.pending_init_action = PendingInitAction::None;
                         s.active_session = None;
                         s.status_note = None;
                         s.error_text = Some(msg);
@@ -513,21 +643,12 @@ pub fn AttachmentsPanel(
                 };
 
                 let is_chunked = should_use_chunked_multipart(Some(&caps), meta.size_bytes);
-                let mut session = manual_resume_session.or_else(|| {
-                    find_stored_session_for_file(
-                        document_id,
-                        &meta.filename,
-                        meta.size_bytes,
-                        meta.last_modified,
-                        meta.replace_file_id,
-                        meta.is_secret,
-                    )
-                });
-                if session.as_ref().is_some_and(|s| {
-                    s.is_secret != meta.is_secret || s.replace_file_id != meta.replace_file_id
-                }) {
-                    session = None;
-                }
+                let identity = meta.identity(&current_uid, document_id);
+                let mut session = resolve_resumable_session(
+                    manual_resume_session,
+                    &load_stored_sessions(),
+                    &identity,
+                );
 
                 let mut next_part_number: u32 = 1;
 
@@ -548,7 +669,8 @@ pub fn AttachmentsPanel(
                                 run.finish();
                                 remove_stored_session(existing.upload_id);
                                 active_file_handle.set_value(None);
-                                let saved = list_stored_sessions_for_document(document_id);
+                                let saved =
+                                    list_stored_sessions_for_document(&current_uid, document_id);
                                 let _ = set_upload_state.try_set(UploadUiState::idle(saved));
                                 let _ = on_flash.try_run(format!("Uploaded {}.", meta.filename));
                                 let _ = on_reload_doc.try_run(());
@@ -562,7 +684,8 @@ pub fn AttachmentsPanel(
                                 existing.total_parts = st.total_parts;
                                 save_stored_session(existing.clone());
                                 next_part_number = st.next_part_number;
-                                let saved = list_stored_sessions_for_document(document_id);
+                                let saved =
+                                    list_stored_sessions_for_document(&current_uid, document_id);
                                 let resume_note = (next_part_number > 1).then(|| {
                                     format!(
                                         "Resuming from part {} / {}",
@@ -591,6 +714,9 @@ pub fn AttachmentsPanel(
                                 if run.abort_reason() == Some(UploadAbortReason::Pause)
                                     && run.is_current()
                                 {
+                                    let _ = set_upload_state.try_update(|s| {
+                                        s.active_session = Some(existing);
+                                    });
                                     enter_paused("Upload paused. Click Resume to continue.", None);
                                 }
                                 run.finish();
@@ -622,6 +748,28 @@ pub fn AttachmentsPanel(
                             }
                         }
                     }
+
+                    // Respect any Pause/Cancel requested while status check was in flight.
+                    match run.take_deferred_init_action() {
+                        PendingInitAction::Pause => {
+                            enter_paused("Upload paused. Click Resume to continue.", None);
+                            run.finish();
+                            return;
+                        }
+                        PendingInitAction::Cancel => {
+                            if let Some(sess) = session.take() {
+                                remove_stored_session(sess.upload_id);
+                                let _ = client.multipart_abort(document_id, sess.upload_id).await;
+                            }
+                            active_file_handle.set_value(None);
+                            let saved =
+                                list_stored_sessions_for_document(&current_uid, document_id);
+                            let _ = set_upload_state.try_set(UploadUiState::idle(saved));
+                            run.finish();
+                            return;
+                        }
+                        PendingInitAction::None => {}
+                    }
                 }
 
                 let active_session = match session {
@@ -645,13 +793,31 @@ pub fn AttachmentsPanel(
                             replace_file_id: meta.replace_file_id,
                             reason: None,
                         };
-                        match client
-                            .multipart_init(document_id, &init_req, Some(&run.signal))
-                            .await
-                        {
+                        // Do not abort multipart_init on user Pause/Cancel so we receive the server's
+                        // upload_id and can either persist it (Pause) or cleanly DELETE it (Cancel)
+                        // without orphaning open upload quota.
+                        match client.multipart_init(document_id, &init_req, None).await {
                             Ok(init_resp) => {
-                                if !alive_tok.load(Ordering::Acquire) || !run.is_current() {
+                                let deferred = run.take_deferred_init_action();
+                                if !alive_tok.load(Ordering::Acquire)
+                                    || !run.is_current()
+                                    || deferred == PendingInitAction::Cancel
+                                {
                                     run.finish();
+                                    let _ = client
+                                        .multipart_abort(document_id, init_resp.upload_id)
+                                        .await;
+                                    if alive_tok.load(Ordering::Acquire)
+                                        && deferred == PendingInitAction::Cancel
+                                    {
+                                        active_file_handle.set_value(None);
+                                        let saved = list_stored_sessions_for_document(
+                                            &current_uid,
+                                            document_id,
+                                        );
+                                        let _ =
+                                            set_upload_state.try_set(UploadUiState::idle(saved));
+                                    }
                                     return;
                                 }
                                 if init_resp.part_size_bytes == 0 || init_resp.total_parts == 0 {
@@ -664,8 +830,11 @@ pub fn AttachmentsPanel(
                                     return;
                                 }
                                 let stored = StoredMultipartSession {
+                                    user_id: Some(current_uid.clone()),
                                     replace_file_id: meta.replace_file_id,
+                                    replace_filename: meta.replace_filename.clone(),
                                     is_secret: meta.is_secret,
+                                    description: meta.description.trim().to_string(),
                                     upload_id: init_resp.upload_id,
                                     document_id,
                                     filename: meta.filename.clone(),
@@ -675,7 +844,8 @@ pub fn AttachmentsPanel(
                                     total_parts: init_resp.total_parts,
                                 };
                                 save_stored_session(stored.clone());
-                                let saved = list_stored_sessions_for_document(document_id);
+                                let saved =
+                                    list_stored_sessions_for_document(&current_uid, document_id);
                                 next_part_number = 1;
                                 let _ = set_upload_state.try_update(|s| {
                                     s.active_session = Some(stored.clone());
@@ -683,20 +853,31 @@ pub fn AttachmentsPanel(
                                     s.uploaded_bytes = 0;
                                     s.saved_sessions = saved;
                                 });
+                                if deferred == PendingInitAction::Pause
+                                    || run.abort_reason() == Some(UploadAbortReason::Pause)
+                                {
+                                    enter_paused("Upload paused. Click Resume to continue.", None);
+                                    run.finish();
+                                    return;
+                                }
                                 stored
                             }
                             Err(err) => {
-                                if err.aborted
-                                    || !alive_tok.load(Ordering::Acquire)
+                                let deferred = run.take_deferred_init_action();
+                                if !alive_tok.load(Ordering::Acquire)
                                     || !run.is_current()
+                                    || deferred == PendingInitAction::Cancel
                                 {
-                                    if run.abort_reason() == Some(UploadAbortReason::Pause)
-                                        && run.is_current()
+                                    if alive_tok.load(Ordering::Acquire)
+                                        && deferred == PendingInitAction::Cancel
                                     {
-                                        enter_paused(
-                                            "Upload paused. Click Resume to continue.",
-                                            None,
+                                        active_file_handle.set_value(None);
+                                        let saved = list_stored_sessions_for_document(
+                                            &current_uid,
+                                            document_id,
                                         );
+                                        let _ =
+                                            set_upload_state.try_set(UploadUiState::idle(saved));
                                     }
                                     run.finish();
                                     return;
@@ -704,6 +885,14 @@ pub fn AttachmentsPanel(
                                 if err.is_unauthorized() || err.reauth_url.is_some() {
                                     run.finish();
                                     let _ = on_auth_err.try_run(err);
+                                    return;
+                                }
+                                if deferred == PendingInitAction::Pause {
+                                    enter_paused(
+                                        "Upload paused before initialization completed. Click Resume to retry.",
+                                        Some(err.message),
+                                    );
+                                    run.finish();
                                     return;
                                 }
                                 fail_terminal(err.message, None);
@@ -722,6 +911,7 @@ pub fn AttachmentsPanel(
 
                 let _ = set_upload_state.try_update(|s| {
                     s.phase = UploadPhase::Uploading;
+                    s.pending_init_action = PendingInitAction::None;
                     s.status_note = None;
                 });
 
@@ -857,8 +1047,8 @@ pub fn AttachmentsPanel(
                                         run.finish();
                                         return;
                                     }
-                                    if lease_retry
-                                        && let Some(synced) = poll_status_until_idle(
+                                    if lease_retry {
+                                        match poll_status_until_idle(
                                             &client,
                                             document_id,
                                             active_session.upload_id,
@@ -866,14 +1056,49 @@ pub fn AttachmentsPanel(
                                             set_upload_state,
                                         )
                                         .await
-                                        && synced.next_part_number > part_num
-                                    {
-                                        next_part_number = synced.next_part_number;
-                                        let _ = set_upload_state.try_update(|s| {
-                                            s.next_part_number = next_part_number;
-                                            s.uploaded_bytes = synced.uploaded_bytes;
-                                        });
-                                        break;
+                                        {
+                                            LeasePollOutcome::Idle(synced) => {
+                                                if synced.next_part_number > part_num {
+                                                    next_part_number = synced.next_part_number;
+                                                    let _ = set_upload_state.try_update(|s| {
+                                                        s.next_part_number = next_part_number;
+                                                        s.uploaded_bytes = synced.uploaded_bytes;
+                                                    });
+                                                    break;
+                                                }
+                                            }
+                                            LeasePollOutcome::Aborted => {
+                                                if run.abort_reason()
+                                                    == Some(UploadAbortReason::Pause)
+                                                    && run.is_current()
+                                                {
+                                                    enter_paused(
+                                                        "Upload paused. Click Resume to continue.",
+                                                        None,
+                                                    );
+                                                }
+                                                run.finish();
+                                                return;
+                                            }
+                                            LeasePollOutcome::Unauthorized(auth_err) => {
+                                                enter_paused(
+                                                    "Session expired. Re-verify sign-in, then resume upload.",
+                                                    Some(auth_err.message.clone()),
+                                                );
+                                                run.finish();
+                                                let _ = on_auth_err.try_run(auth_err);
+                                                return;
+                                            }
+                                            LeasePollOutcome::MissingSession(missing_err) => {
+                                                fail_terminal(
+                                                    missing_err.message,
+                                                    Some(active_session.upload_id),
+                                                );
+                                                run.finish();
+                                                return;
+                                            }
+                                            LeasePollOutcome::Transient => {}
+                                        }
                                     }
                                     continue;
                                 }
@@ -926,13 +1151,15 @@ pub fn AttachmentsPanel(
                         .await
                     {
                         Ok(completed) => {
+                            let current = run.is_current();
                             run.finish();
-                            if !alive_tok.load(Ordering::Acquire) {
+                            if !alive_tok.load(Ordering::Acquire) || !current {
                                 return;
                             }
                             remove_stored_session(active_session.upload_id);
                             active_file_handle.set_value(None);
-                            let saved = list_stored_sessions_for_document(document_id);
+                            let saved =
+                                list_stored_sessions_for_document(&current_uid, document_id);
                             let _ = set_upload_state.try_set(UploadUiState::idle(saved));
                             let _ = on_flash.try_run(format!("Attached {}.", completed.filename));
                             let _ = on_reload_doc.try_run(());
@@ -1030,11 +1257,17 @@ pub fn AttachmentsPanel(
             last_modified: file.last_modified() as i64,
             mime_type: file.type_(),
             replace_file_id: choice.replace_file_id,
+            replace_filename: choice.replace_filename,
             is_secret: choice.is_secret,
             description: choice.description,
         };
+        let explicit_session = choice.resuming_session_id.and_then(|uid| {
+            load_stored_sessions()
+                .into_iter()
+                .find(|s| s.upload_id == uid)
+        });
         match upload_mode {
-            AttachmentUploadMode::Multipart => run_multipart(file, meta, None),
+            AttachmentUploadMode::Multipart => run_multipart(file, meta, explicit_session),
             AttachmentUploadMode::SingleShot => run_single_shot(file, meta),
             AttachmentUploadMode::None => {
                 set_upload_state.update(|s| {
@@ -1046,7 +1279,21 @@ pub fn AttachmentsPanel(
     };
 
     let pause_upload = move |_| {
-        if !upload_state.get_untracked().phase.is_busy() {
+        let st = upload_state.get_untracked();
+        if !st
+            .phase
+            .can_pause(upload_mode == AttachmentUploadMode::SingleShot)
+        {
+            return;
+        }
+        if st.phase == UploadPhase::Initializing {
+            if let Some(tracker) = run_tracker.try_get_value() {
+                defer_init_action(&tracker, PendingInitAction::Pause);
+            }
+            set_upload_state.update(|s| {
+                s.pending_init_action = PendingInitAction::Pause;
+                s.status_note = Some("Pausing once initialization completes...".to_string());
+            });
             return;
         }
         if let Some(tracker) = run_tracker.try_get_value() {
@@ -1070,26 +1317,87 @@ pub fn AttachmentsPanel(
     };
 
     let cancel_upload = move |_| {
+        let st = upload_state.get_untracked();
+        if !st.phase.can_cancel() {
+            return;
+        }
+        if st.phase == UploadPhase::Initializing {
+            if let Some(tracker) = run_tracker.try_get_value() {
+                defer_init_action(&tracker, PendingInitAction::Cancel);
+            }
+            set_upload_state.update(|s| {
+                s.pending_init_action = PendingInitAction::Cancel;
+                s.status_note = Some("Cancelling once initialization settles...".to_string());
+            });
+            return;
+        }
+
         let was_single_shot = run_tracker
             .try_get_value()
             .is_some_and(|t| abort_run(&t, UploadAbortReason::Cancel));
-        let session_to_abort = upload_state.get_untracked().active_session;
+        let session_to_abort = st.active_session;
         active_file_handle.set_value(None);
 
         if let Some(session) = session_to_abort {
-            remove_stored_session(session.upload_id);
-            let saved = list_stored_sessions_for_document(document_id);
-            set_upload_state.set(UploadUiState::idle(saved));
             if let Some(client) = api_store.try_get_value() {
+                let Some(alive_tok) = alive.token() else {
+                    return;
+                };
+                let uid = user_id_store.try_get_value().unwrap_or_default();
+                set_upload_state.update(|s| {
+                    s.status_note = Some("Cancelling upload on server...".to_string());
+                });
                 spawn_local(async move {
-                    let _ = client.multipart_abort(document_id, session.upload_id).await;
+                    let res = client.multipart_abort(document_id, session.upload_id).await;
+                    if !alive_tok.load(Ordering::Acquire) {
+                        return;
+                    }
+                    match res {
+                        Ok(()) => {
+                            remove_stored_session(session.upload_id);
+                            let saved = list_stored_sessions_for_document(&uid, document_id);
+                            let _ = set_upload_state.try_set(UploadUiState::idle(saved));
+                        }
+                        Err(err) => {
+                            if err.is_unauthorized() || err.reauth_url.is_some() {
+                                let _ = on_auth_err.try_run(err);
+                                return;
+                            }
+                            if is_completion_abort_conflict(err.status, err.code.as_deref()) {
+                                remove_stored_session(session.upload_id);
+                                let saved = list_stored_sessions_for_document(&uid, document_id);
+                                let _ = set_upload_state.try_set(UploadUiState::idle(saved));
+                                let _ =
+                                    on_flash.try_run(COMPLETION_ABORT_CONFLICT_WARNING.to_string());
+                                let _ = on_reload_doc.try_run(());
+                                return;
+                            }
+                            if err.status == 404 || err.status == 410 {
+                                remove_stored_session(session.upload_id);
+                                let saved = list_stored_sessions_for_document(&uid, document_id);
+                                let _ = set_upload_state.try_set(UploadUiState::idle(saved));
+                                return;
+                            }
+                            let _ = set_upload_state.try_update(|s| {
+                                s.phase = UploadPhase::Paused;
+                                s.status_note = Some(
+                                    "Could not confirm cancellation on server; session retained."
+                                        .to_string(),
+                                );
+                                s.error_text = Some(err.message);
+                            });
+                        }
+                    }
                 });
             }
             return;
         }
 
         let saved = if upload_mode == AttachmentUploadMode::Multipart {
-            list_stored_sessions_for_document(document_id)
+            user_id_store
+                .try_get_value()
+                .map(|uid| list_stored_sessions_for_document(&uid, document_id))
+                .unwrap_or_default()
         } else {
             Vec::new()
         };
@@ -1167,7 +1475,7 @@ pub fn AttachmentsPanel(
                 <h3 style="margin:0;">"Attached files"</h3>
             </div>
 
-            {can_upload.then(|| view! {
+            <Show when=can_upload>
                 <div
                     class="dropzone"
                     class:over=move || drag_over.get()
@@ -1183,7 +1491,7 @@ pub fn AttachmentsPanel(
                             && let Some(list) = dt.files()
                             && let Some(file) = list.get(0)
                         {
-                            stage_choice(file, None);
+                            stage_choice(file, None, None);
                         }
                     }
                 >
@@ -1219,7 +1527,7 @@ pub fn AttachmentsPanel(
                                         && let Some(list) = input.files()
                                         && let Some(file) = list.get(0)
                                     {
-                                        stage_choice(file, None);
+                                        stage_choice(file, None, None);
                                         input.set_value("");
                                     }
                                 }
@@ -1234,13 +1542,16 @@ pub fn AttachmentsPanel(
                         }}
                     </div>
                 </div>
-            })}
+            </Show>
 
             {move || {
                 if let Some(choice) = pending_choice.get() {
                     let is_replace = choice.replace_file_id.is_some();
+                    let is_resuming = choice.resuming_session_id.is_some();
                     let is_secret = choice.is_secret;
-                    let confirm_label = if is_replace {
+                    let confirm_label = if is_resuming {
+                        "Resume upload"
+                    } else if is_replace {
                         "Replace file"
                     } else if is_secret {
                         "Upload secret file"
@@ -1253,7 +1564,11 @@ pub fn AttachmentsPanel(
                                 view! {
                                     <div>
                                         <strong class="mono">
-                                            {format!("Replace {old_name} with {}?", choice.filename)}
+                                            {format!(
+                                                "{}Replace {old_name} with {}?",
+                                                if is_resuming { "Resume: " } else { "" },
+                                                choice.filename
+                                            )}
                                         </strong>
                                         <div class="muted" style="margin-top:4px;">
                                             {if is_secret {
@@ -1271,11 +1586,18 @@ pub fn AttachmentsPanel(
                                         <span class="muted" style="margin-left:8px;">
                                             {format_bytes(choice.size_bytes)}
                                         </span>
+                                        {is_resuming.then(|| view! {
+                                            <span class="badge" style="margin-left:6px;">"Resuming saved upload"</span>
+                                        })}
+                                        {is_secret.then(|| view! {
+                                            <span class="badge badge-warn" style="margin-left:6px;">"Secret"</span>
+                                        })}
                                         <div class="inline-form" style="margin-top:8px;margin-bottom:0;">
                                             <input
                                                 type="text"
                                                 placeholder="Optional file description..."
                                                 class="text-input"
+                                                disabled=is_resuming
                                                 style="min-width:240px;"
                                                 prop:value=choice.description.clone()
                                                 on:input=move |ev| {
@@ -1291,6 +1613,7 @@ pub fn AttachmentsPanel(
                                                 <label class="checkbox-label">
                                                     <input
                                                         type="checkbox"
+                                                        disabled=is_resuming
                                                         prop:checked=is_secret
                                                         on:change=move |ev| {
                                                             if let Some(target) = ev.target()
@@ -1336,28 +1659,68 @@ pub fn AttachmentsPanel(
                 }
 
                 let st = upload_state.get();
-                if !is_single_shot && st.phase == UploadPhase::Idle && !st.saved_sessions.is_empty() {
+                if !is_single_shot && can_upload() && st.phase == UploadPhase::Idle && !st.saved_sessions.is_empty() {
                     return view! {
                         <div class="upload-resume-list">
                             {st.saved_sessions.into_iter().map(|saved| {
                                 let uid = saved.upload_id;
+                                let saved_for_resume = saved.clone();
+                                let replace_label = saved.replace_filename.clone().or_else(|| {
+                                    saved.replace_file_id.map(|_| "existing file".to_string())
+                                });
                                 view! {
                                     <div class="upload-resume-hint">
-                                        <span>
-                                            "Unfinished upload: "
-                                            <strong class="mono">{saved.filename}</strong>
-                                            {format!(" ({}). Re-select the same file to resume.", format_bytes(saved.size))}
-                                        </span>
-                                        <button
-                                            type="button"
-                                            class="btn btn-sm"
-                                            on:click=move |_| {
-                                                remove_stored_session(uid);
-                                                refresh_saved_sessions();
-                                            }
-                                        >
-                                            "Dismiss"
-                                        </button>
+                                        <div>
+                                            <span>
+                                                "Unfinished upload: "
+                                                <strong class="mono">{saved.filename}</strong>
+                                                {format!(" ({})", format_bytes(saved.size))}
+                                            </span>
+                                            {saved.is_secret.then(|| view! {
+                                                <span class="badge badge-warn" style="margin-left:6px;">"Secret"</span>
+                                            })}
+                                            {replace_label.map(|r| view! {
+                                                <span class="badge" style="margin-left:6px;">{format!("Replaces {r}")}</span>
+                                            })}
+                                            {(!saved.description.trim().is_empty()).then(|| view! {
+                                                <div class="muted" style="margin-top:2px;">
+                                                    {format!("Description: {}", saved.description)}
+                                                </div>
+                                            })}
+                                        </div>
+                                        <div class="pill-group">
+                                            <label class="btn btn-primary btn-sm">
+                                                <span>"Resume..."</span>
+                                                <input
+                                                    type="file"
+                                                    style="display:none;"
+                                                    on:change=move |ev: ev::Event| {
+                                                        if let Some(target) = ev.target()
+                                                            && let Ok(input) = target.dyn_into::<web_sys::HtmlInputElement>()
+                                                            && let Some(list) = input.files()
+                                                            && let Some(file) = list.get(0)
+                                                        {
+                                                            stage_choice(
+                                                                file,
+                                                                None,
+                                                                Some(saved_for_resume.clone()),
+                                                            );
+                                                            input.set_value("");
+                                                        }
+                                                    }
+                                                />
+                                            </label>
+                                            <button
+                                                type="button"
+                                                class="btn btn-sm"
+                                                on:click=move |_| {
+                                                    remove_stored_session(uid);
+                                                    refresh_saved_sessions();
+                                                }
+                                            >
+                                                "Dismiss"
+                                            </button>
+                                        </div>
                                     </div>
                                 }
                             }).collect_view()}
@@ -1389,12 +1752,13 @@ pub fn AttachmentsPanel(
                     .or_else(|| st.active_session.as_ref().map(|s| s.filename.clone()))
                     .unwrap_or_else(|| "Upload".to_string());
                 let size_only = st.active_file.as_ref().map(|f| format_bytes(f.size_bytes));
-                let can_pause = !is_single_shot
-                    && st.phase.is_busy()
-                    && st.phase != UploadPhase::Completing;
+                let can_pause = st.phase.can_pause(is_single_shot)
+                    && st.pending_init_action == PendingInitAction::None;
                 let can_resume = !is_single_shot
                     && st.phase == UploadPhase::Paused
                     && st.active_file.is_some();
+                let can_cancel = st.phase.can_cancel()
+                    && st.pending_init_action != PendingInitAction::Cancel;
                 let cancel_label = if st.phase == UploadPhase::Error {
                     "Dismiss"
                 } else {
@@ -1441,9 +1805,11 @@ pub fn AttachmentsPanel(
                                         "Resume"
                                     </button>
                                 })}
-                                <button type="button" class="btn btn-sm" on:click=cancel_upload>
-                                    {cancel_label}
-                                </button>
+                                {can_cancel.then(|| view! {
+                                    <button type="button" class="btn btn-sm" on:click=cancel_upload>
+                                        {cancel_label}
+                                    </button>
+                                })}
                             </div>
                         </div>
 
@@ -1482,6 +1848,7 @@ pub fn AttachmentsPanel(
                 if list.is_empty() {
                     return view! { <p class="muted">"No files attached to this document."</p> }.into_any();
                 }
+                let show_replace = can_upload();
                 view! {
                     <div class="table-card">
                         <table>
@@ -1584,7 +1951,7 @@ pub fn AttachmentsPanel(
                                                             {if is_secret { "Unprotect" } else { "Make secret" }}
                                                         </button>
                                                     })}
-                                                    {can_upload.then(|| {
+                                                    {show_replace.then(|| {
                                                         let old_name = fname_for_replace.clone();
                                                         view! {
                                                             <label class="btn btn-sm">
@@ -1602,6 +1969,7 @@ pub fn AttachmentsPanel(
                                                                             stage_choice(
                                                                                 file,
                                                                                 Some((fid, old_name.clone(), is_secret)),
+                                                                                None,
                                                                             );
                                                                             input.set_value("");
                                                                         }

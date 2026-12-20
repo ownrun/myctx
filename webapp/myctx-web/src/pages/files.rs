@@ -5,7 +5,7 @@ use leptos::ev;
 use leptos::prelude::*;
 use leptos::task::spawn_local;
 use myctx_http_client::upload::{
-    AttachmentUploadMode, SINGLE_SHOT_CANCEL_WARNING, resolve_attachment_upload_mode,
+    PrivateBatchOutcome, SINGLE_SHOT_CANCEL_WARNING, can_upload_private_file,
 };
 use myctx_http_client::{ApiClientError, ConsoleApi, build_file_download_url};
 use myctx_types::{
@@ -37,6 +37,7 @@ pub fn FilesView(
     space: Option<SpaceName>,
     query: Option<String>,
     secrets_enabled: bool,
+    can_access_vault: Signal<bool>,
     uploads: UploadCapabilitiesView,
     on_kind: Callback<FileKindFilter>,
     on_open_doc: impl Fn(Uuid) + Copy + Send + Sync + 'static,
@@ -45,7 +46,18 @@ pub fn FilesView(
 ) -> impl IntoView {
     let alive = AliveGuard::new();
     let files_gen = GenCounter::new();
-    let can_upload = resolve_attachment_upload_mode(Some(&uploads)) != AttachmentUploadMode::None;
+    let upload_gen = GenCounter::new();
+    let uploads_store = StoredValue::new(uploads.clone());
+    let can_upload = move || {
+        uploads_store
+            .try_get_value()
+            .is_some_and(|u| can_upload_private_file(can_access_vault.get(), Some(&u)))
+    };
+    let can_upload_untracked = move || {
+        uploads_store
+            .try_get_value()
+            .is_some_and(|u| can_upload_private_file(can_access_vault.get_untracked(), Some(&u)))
+    };
     let max_blob_bytes = uploads.max_blob_bytes;
     let upload_abort = StoredValue::new_local(Option::<web_sys::AbortController>::None);
 
@@ -122,17 +134,20 @@ pub fn FilesView(
     });
 
     on_cleanup(move || {
+        upload_gen.bump();
         if let Some(ctrl) = upload_abort.try_get_value().flatten() {
+            upload_abort.set_value(None);
             ctrl.abort();
             on_flash(SINGLE_SHOT_CANCEL_WARNING.to_string());
         }
     });
 
     let upload_and_inspect_files = move |list: web_sys::FileList| {
-        if !can_upload || uploading.get_untracked() {
+        if !can_upload_untracked() || uploading.get_untracked() {
             return;
         }
         let mut valid_files = Vec::new();
+        let mut preflight_warnings = Vec::new();
         for idx in 0..list.length() {
             let Some(file) = list.get(idx) else {
                 continue;
@@ -141,19 +156,19 @@ pub fn FilesView(
             let valid_name = match UploadFilename::try_new(raw_name.clone()) {
                 Ok(n) => n.into_inner(),
                 Err(err) => {
-                    on_flash(format!("Rejected filename '{raw_name}': {err}"));
+                    preflight_warnings.push(format!("Rejected filename '{raw_name}': {err}"));
                     continue;
                 }
             };
             let size_bytes = file.size() as u64;
             if size_bytes == 0 {
-                on_flash(format!(
+                preflight_warnings.push(format!(
                     "Skipped '{raw_name}': cannot upload an empty file."
                 ));
                 continue;
             }
             if max_blob_bytes > 0 && size_bytes > max_blob_bytes {
-                on_flash(format!(
+                preflight_warnings.push(format!(
                     "Skipped '{raw_name}': exceeds maximum size of {}.",
                     format_bytes(max_blob_bytes)
                 ));
@@ -166,6 +181,9 @@ pub fn FilesView(
         }
 
         if valid_files.is_empty() {
+            if !preflight_warnings.is_empty() {
+                on_flash(preflight_warnings.join(" "));
+            }
             return;
         }
 
@@ -173,6 +191,9 @@ pub fn FilesView(
             return;
         };
         let Some(alive_tok) = alive.token() else {
+            return;
+        };
+        let Some((req_gen, gen_arc)) = upload_gen.next_token() else {
             return;
         };
         let Ok(ctrl) = web_sys::AbortController::new() else {
@@ -185,9 +206,17 @@ pub fn FilesView(
         let desc = upload_desc.get_untracked();
         set_uploading.set(true);
         spawn_local(async move {
-            let mut uploaded_count = 0usize;
+            let mut outcome = PrivateBatchOutcome {
+                failures: preflight_warnings,
+                ..PrivateBatchOutcome::default()
+            };
             for (file, valid_name, declared_mime, size_bytes, head) in valid_files {
+                if !alive_tok.load(Ordering::Acquire) || gen_arc.load(Ordering::Acquire) != req_gen
+                {
+                    return;
+                }
                 if signal.aborted() {
+                    outcome.cancelled = true;
                     break;
                 }
                 let sniffed_mime = match head {
@@ -197,8 +226,13 @@ pub fn FilesView(
                     },
                     None => None,
                 };
-                if !alive_tok.load(Ordering::Acquire) || signal.aborted() {
+                if !alive_tok.load(Ordering::Acquire) || gen_arc.load(Ordering::Acquire) != req_gen
+                {
                     return;
+                }
+                if signal.aborted() {
+                    outcome.cancelled = true;
+                    break;
                 }
                 let inline_preview_candidate = sniffed_mime.is_some_and(is_inline_preview_allowed);
                 let _ = set_preflight.try_update(|all| {
@@ -226,45 +260,51 @@ pub fn FilesView(
                         Some(&signal),
                     )
                     .await;
-                if !alive_tok.load(Ordering::Acquire) {
+                if !alive_tok.load(Ordering::Acquire) || gen_arc.load(Ordering::Acquire) != req_gen
+                {
                     return;
                 }
                 match res {
-                    Ok(_) => uploaded_count += 1,
+                    Ok(_) => outcome.uploaded_count += 1,
                     Err(err) => {
                         if err.aborted {
+                            outcome.cancelled = true;
                             break;
                         }
                         if err.is_unauthorized() || err.reauth_url.is_some() {
                             upload_abort.set_value(None);
-                            on_auth_err(err);
                             let _ = set_uploading.try_set(false);
+                            on_auth_err(err);
                             return;
                         }
-                        let suffix = if err.ambiguous {
-                            " Reload files before retrying to avoid duplicates."
-                        } else {
-                            ""
-                        };
-                        on_flash(format!(
-                            "Upload failed for '{}': {}{suffix}",
+                        if err.ambiguous {
+                            outcome.ambiguous_failure = true;
+                        }
+                        outcome.failures.push(format!(
+                            "Upload failed for '{}': {}",
                             file.name(),
                             err.message
                         ));
                     }
                 }
             }
+            if gen_arc.load(Ordering::Acquire) != req_gen {
+                return;
+            }
             upload_abort.set_value(None);
             let _ = set_uploading.try_set(false);
-            if uploaded_count > 0 {
+            if outcome.uploaded_count > 0 {
                 let _ = set_upload_desc.try_set(String::new());
-                on_flash(format!("Uploaded {uploaded_count} private file(s)."));
                 fetch_page(None, false);
+            }
+            if let Some(msg) = outcome.summary_message() {
+                on_flash(msg);
             }
         });
     };
 
     let cancel_upload = move |_| {
+        upload_gen.bump();
         if let Some(ctrl) = upload_abort.try_get_value().flatten() {
             upload_abort.set_value(None);
             ctrl.abort();
@@ -297,7 +337,7 @@ pub fn FilesView(
             </div>
         </div>
 
-        {can_upload.then(|| view! {
+        <Show when=can_upload>
             <div
                 class="dropzone"
                 class:over=move || drag_over.get()
@@ -375,7 +415,7 @@ pub fn FilesView(
                     "Drop files here or choose from disk to upload into your personal space (preflighted locally, enforced by server)."
                 </div>
             </div>
-        })}
+        </Show>
 
         <Show when=move || !preflight.get().is_empty()>
             <div class="table-card" style="margin-bottom:16px;">

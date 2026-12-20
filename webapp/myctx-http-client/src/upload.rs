@@ -7,6 +7,7 @@ pub const MAX_STORED_SESSIONS: usize = 16;
 pub const MAX_PART_RETRIES: u32 = 5;
 
 pub const SINGLE_SHOT_CANCEL_WARNING: &str = "Upload cancelled. Cancelling an in-flight upload may not roll back an already-committed server write; reload to verify.";
+pub const COMPLETION_ABORT_CONFLICT_WARNING: &str = "Upload finalization is already in progress or committed on the server. Reloaded attachments to reflect current state.";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AttachmentUploadMode {
@@ -21,16 +22,61 @@ pub enum StatusFailureAction {
     Pause,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum UploadPhase {
+    Idle,
+    Initializing,
+    Uploading,
+    Completing,
+    Paused,
+    Error,
+}
+
+impl UploadPhase {
+    pub fn is_busy(self) -> bool {
+        matches!(
+            self,
+            Self::Initializing | Self::Uploading | Self::Completing
+        )
+    }
+
+    pub fn can_cancel(self) -> bool {
+        !matches!(self, Self::Idle | Self::Completing)
+    }
+
+    pub fn can_pause(self, is_single_shot: bool) -> bool {
+        !is_single_shot && matches!(self, Self::Initializing | Self::Uploading)
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum PendingInitAction {
+    #[default]
+    None,
+    Pause,
+    Cancel,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct StoredMultipartSession {
+    #[serde(default, skip_serializing_if = "Option::is_none", rename = "userId")]
+    pub user_id: Option<String>,
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
         rename = "replaceFileId"
     )]
     pub replace_file_id: Option<Uuid>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        rename = "replaceFilename"
+    )]
+    pub replace_filename: Option<String>,
     #[serde(default, rename = "isSecret")]
     pub is_secret: bool,
+    #[serde(default)]
+    pub description: String,
     pub upload_id: Uuid,
     pub document_id: Uuid,
     pub filename: String,
@@ -42,12 +88,60 @@ pub struct StoredMultipartSession {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SessionIdentity<'a> {
+    pub user_id: &'a str,
+    pub document_id: Uuid,
+    pub filename: &'a str,
+    pub size: u64,
+    pub last_modified: i64,
+    pub replace_file_id: Option<Uuid>,
+    pub is_secret: bool,
+    pub description: &'a str,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct UploadProgressSnapshot {
     pub percent: u8,
     pub uploaded_bytes: u64,
     pub total_bytes: u64,
     pub current_part: u32,
     pub total_parts: u32,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LeasePollErrorClass {
+    Unauthorized,
+    MissingSession,
+    Transient,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct PrivateBatchOutcome {
+    pub uploaded_count: usize,
+    pub cancelled: bool,
+    pub ambiguous_failure: bool,
+    pub failures: Vec<String>,
+}
+
+impl PrivateBatchOutcome {
+    /// Produce a single consolidated flash banner so a partial success never overwrites
+    /// cancellation or ambiguous-outcome warnings.
+    pub fn summary_message(&self) -> Option<String> {
+        let mut parts = Vec::new();
+        if self.uploaded_count > 0 {
+            parts.push(format!("Uploaded {} private file(s).", self.uploaded_count));
+        }
+        if self.cancelled {
+            parts.push(SINGLE_SHOT_CANCEL_WARNING.to_string());
+        }
+        if !self.failures.is_empty() {
+            parts.push(self.failures.join(" "));
+        }
+        if self.ambiguous_failure {
+            parts.push("Reload files before retrying to avoid duplicates.".to_string());
+        }
+        (!parts.is_empty()).then(|| parts.join(" "))
+    }
 }
 
 pub fn resolve_attachment_upload_mode(
@@ -63,6 +157,23 @@ pub fn resolve_attachment_upload_mode(
     } else {
         AttachmentUploadMode::None
     }
+}
+
+pub fn can_upload_attachment(
+    can_write: bool,
+    can_access_vault: bool,
+    uploads: Option<&UploadCapabilitiesView>,
+) -> bool {
+    can_write
+        && can_access_vault
+        && resolve_attachment_upload_mode(uploads) != AttachmentUploadMode::None
+}
+
+pub fn can_upload_private_file(
+    can_access_vault: bool,
+    uploads: Option<&UploadCapabilitiesView>,
+) -> bool {
+    can_access_vault && uploads.is_some_and(|u| u.single_shot_enabled)
 }
 
 pub fn should_use_chunked_multipart(
@@ -82,6 +193,20 @@ pub fn classify_status_failure(status: u16) -> StatusFailureAction {
     } else {
         StatusFailureAction::Pause
     }
+}
+
+pub fn classify_lease_poll_error(status: u16, has_reauth_url: bool) -> LeasePollErrorClass {
+    if status == 401 || has_reauth_url {
+        LeasePollErrorClass::Unauthorized
+    } else if status == 404 || status == 410 {
+        LeasePollErrorClass::MissingSession
+    } else {
+        LeasePollErrorClass::Transient
+    }
+}
+
+pub fn is_completion_abort_conflict(status: u16, code: Option<&str>) -> bool {
+    status == 409 && matches!(code, Some("COMPLETION_IN_PROGRESS" | "ALREADY_COMMITTED"))
 }
 
 pub fn is_lease_retry_code(status: u16, code: Option<&str>) -> bool {
@@ -162,6 +287,36 @@ pub fn calculate_upload_progress(
     }
 }
 
+pub fn session_matches_identity(
+    session: &StoredMultipartSession,
+    identity: &SessionIdentity<'_>,
+) -> bool {
+    session.user_id.as_deref() == Some(identity.user_id)
+        && session.document_id == identity.document_id
+        && session.replace_file_id == identity.replace_file_id
+        && session.is_secret == identity.is_secret
+        && session.description.trim() == identity.description.trim()
+        && session.filename == identity.filename
+        && session.size == identity.size
+        && session.last_modified == identity.last_modified
+}
+
+/// Validate an explicit manual-resume session candidate or fall back to a matching stored session.
+/// Rejects any session whose full identity (user, document, filename, size, last_modified,
+/// replacement target, secret flag, and description) does not match `identity`.
+pub fn resolve_resumable_session(
+    manual_candidate: Option<StoredMultipartSession>,
+    stored_sessions: &[StoredMultipartSession],
+    identity: &SessionIdentity<'_>,
+) -> Option<StoredMultipartSession> {
+    if let Some(candidate) = manual_candidate
+        && session_matches_identity(&candidate, identity)
+    {
+        return Some(candidate);
+    }
+    find_matching_session(stored_sessions, identity)
+}
+
 /// Parse stored multipart sessions JSON, upgrading legacy `item_id` keys to `document_id`
 /// and dropping invalid or malformed entries.
 pub fn parse_stored_sessions_json(raw: &str) -> (Vec<StoredMultipartSession>, bool) {
@@ -204,9 +359,11 @@ pub fn upsert_session(
 ) -> Vec<StoredMultipartSession> {
     sessions.retain(|s| {
         s.upload_id != session.upload_id
-            && !(s.document_id == session.document_id
+            && !(s.user_id == session.user_id
+                && s.document_id == session.document_id
                 && s.replace_file_id == session.replace_file_id
                 && s.is_secret == session.is_secret
+                && s.description.trim() == session.description.trim()
                 && s.filename == session.filename
                 && s.size == session.size
                 && s.last_modified == session.last_modified)
@@ -221,25 +378,24 @@ pub fn upsert_session(
 
 pub fn find_matching_session(
     sessions: &[StoredMultipartSession],
-    document_id: Uuid,
-    filename: &str,
-    size: u64,
-    last_modified: i64,
-    replace_file_id: Option<Uuid>,
-    is_secret: bool,
+    identity: &SessionIdentity<'_>,
 ) -> Option<StoredMultipartSession> {
     sessions
         .iter()
         .rev()
-        .find(|s| {
-            s.document_id == document_id
-                && s.replace_file_id == replace_file_id
-                && s.is_secret == is_secret
-                && s.filename == filename
-                && s.size == size
-                && s.last_modified == last_modified
-        })
+        .find(|s| session_matches_identity(s, identity))
         .cloned()
+}
+
+pub fn filter_sessions_for_user_document(
+    sessions: Vec<StoredMultipartSession>,
+    user_id: &str,
+    document_id: Uuid,
+) -> Vec<StoredMultipartSession> {
+    sessions
+        .into_iter()
+        .filter(|s| s.user_id.as_deref() == Some(user_id) && s.document_id == document_id)
+        .collect()
 }
 
 fn browser_session_storage() -> Option<web_sys::Storage> {
@@ -285,30 +441,23 @@ pub fn remove_stored_session(upload_id: Uuid) {
     write_stored_sessions(&sessions);
 }
 
-pub fn list_stored_sessions_for_document(document_id: Uuid) -> Vec<StoredMultipartSession> {
-    load_stored_sessions()
-        .into_iter()
-        .filter(|s| s.document_id == document_id)
-        .collect()
+pub fn clear_stored_sessions() {
+    if let Some(storage) = browser_session_storage() {
+        let _ = storage.remove_item(MULTIPART_STORAGE_KEY);
+    }
+}
+
+pub fn list_stored_sessions_for_document(
+    user_id: &str,
+    document_id: Uuid,
+) -> Vec<StoredMultipartSession> {
+    filter_sessions_for_user_document(load_stored_sessions(), user_id, document_id)
 }
 
 pub fn find_stored_session_for_file(
-    document_id: Uuid,
-    filename: &str,
-    size: u64,
-    last_modified: i64,
-    replace_file_id: Option<Uuid>,
-    is_secret: bool,
+    identity: &SessionIdentity<'_>,
 ) -> Option<StoredMultipartSession> {
-    find_matching_session(
-        &load_stored_sessions(),
-        document_id,
-        filename,
-        size,
-        last_modified,
-        replace_file_id,
-        is_secret,
-    )
+    find_matching_session(&load_stored_sessions(), identity)
 }
 
 #[cfg(test)]
@@ -324,17 +473,47 @@ mod tests {
         }
     }
 
+    fn sample_session(
+        user_id: Option<&str>,
+        doc_id: Uuid,
+        upload_id: Uuid,
+        filename: &str,
+        size: u64,
+        last_modified: i64,
+    ) -> StoredMultipartSession {
+        StoredMultipartSession {
+            user_id: user_id.map(str::to_owned),
+            replace_file_id: None,
+            replace_filename: None,
+            is_secret: false,
+            description: String::new(),
+            upload_id,
+            document_id: doc_id,
+            filename: filename.to_string(),
+            size,
+            last_modified,
+            part_size_bytes: 5 * 1024 * 1024,
+            total_parts: 2,
+        }
+    }
+
     #[test]
-    fn resolves_upload_modes_and_chunk_threshold() {
+    fn resolves_upload_modes_capabilities_and_chunk_threshold() {
         assert_eq!(
             resolve_attachment_upload_mode(None),
             AttachmentUploadMode::None
         );
         let both = sample_caps(true, true);
-        assert_eq!(
-            resolve_attachment_upload_mode(Some(&both)),
-            AttachmentUploadMode::Multipart
-        );
+        assert!(can_upload_attachment(true, true, Some(&both)));
+        assert!(!can_upload_attachment(true, false, Some(&both)));
+        assert!(!can_upload_attachment(false, true, Some(&both)));
+        assert!(can_upload_private_file(true, Some(&both)));
+        assert!(!can_upload_private_file(false, Some(&both)));
+
+        let multipart_only = sample_caps(true, false);
+        assert!(can_upload_attachment(true, true, Some(&multipart_only)));
+        assert!(!can_upload_private_file(true, Some(&multipart_only)));
+
         assert!(!should_use_chunked_multipart(Some(&both), 5 * 1024 * 1024));
         assert!(should_use_chunked_multipart(
             Some(&both),
@@ -346,6 +525,7 @@ mod tests {
             resolve_attachment_upload_mode(Some(&single_only)),
             AttachmentUploadMode::SingleShot
         );
+        assert!(can_upload_private_file(true, Some(&single_only)));
         assert!(!should_use_chunked_multipart(
             Some(&single_only),
             20 * 1024 * 1024
@@ -353,11 +533,144 @@ mod tests {
     }
 
     #[test]
-    fn classifies_retry_lease_and_terminal_statuses() {
+    fn phase_guards_forbid_cancel_during_completing_and_allow_deferred_init_pause() {
+        assert!(!UploadPhase::Idle.can_cancel());
+        assert!(UploadPhase::Initializing.can_cancel());
+        assert!(UploadPhase::Uploading.can_cancel());
+        assert!(!UploadPhase::Completing.can_cancel());
+        assert!(UploadPhase::Paused.can_cancel());
+        assert!(UploadPhase::Error.can_cancel());
+
+        assert!(UploadPhase::Initializing.can_pause(false));
+        assert!(UploadPhase::Uploading.can_pause(false));
+        assert!(!UploadPhase::Completing.can_pause(false));
+        assert!(!UploadPhase::Uploading.can_pause(true));
+    }
+
+    #[test]
+    fn manual_resume_rejects_mismatched_file_session_across_pause_switch() {
+        let doc_id = Uuid::from_u128(10);
+        let session_a = sample_session(
+            Some("user-1"),
+            doc_id,
+            Uuid::from_u128(1),
+            "file-a.bin",
+            10_000_000,
+            1000,
+        );
+        let identity_b = SessionIdentity {
+            user_id: "user-1",
+            document_id: doc_id,
+            filename: "file-b.bin",
+            size: 10_000_000,
+            last_modified: 2000,
+            replace_file_id: None,
+            is_secret: false,
+            description: "",
+        };
+        assert_eq!(
+            resolve_resumable_session(
+                Some(session_a.clone()),
+                std::slice::from_ref(&session_a),
+                &identity_b
+            ),
+            None
+        );
+
+        let identity_a_changed_desc = SessionIdentity {
+            user_id: "user-1",
+            document_id: doc_id,
+            filename: "file-a.bin",
+            size: 10_000_000,
+            last_modified: 1000,
+            replace_file_id: None,
+            is_secret: false,
+            description: "updated description",
+        };
+        assert_eq!(
+            resolve_resumable_session(
+                Some(session_a.clone()),
+                std::slice::from_ref(&session_a),
+                &identity_a_changed_desc
+            ),
+            None
+        );
+
+        let identity_a_exact = SessionIdentity {
+            user_id: "user-1",
+            document_id: doc_id,
+            filename: "file-a.bin",
+            size: 10_000_000,
+            last_modified: 1000,
+            replace_file_id: None,
+            is_secret: false,
+            description: "",
+        };
+        assert_eq!(
+            resolve_resumable_session(Some(session_a.clone()), &[], &identity_a_exact),
+            Some(session_a)
+        );
+    }
+
+    #[test]
+    fn scopes_stored_sessions_to_authenticated_user_and_isolates_legacy_entries() {
+        let doc_id = Uuid::from_u128(42);
+        let s1 = sample_session(
+            Some("user-alice"),
+            doc_id,
+            Uuid::from_u128(1),
+            "secret.pdf",
+            2048,
+            10,
+        );
+        let s2 = sample_session(
+            Some("user-bob"),
+            doc_id,
+            Uuid::from_u128(2),
+            "bob.pdf",
+            2048,
+            10,
+        );
+        let legacy = sample_session(None, doc_id, Uuid::from_u128(3), "legacy.pdf", 2048, 10);
+
+        let all = vec![s1.clone(), s2.clone(), legacy];
+        let alice_list = filter_sessions_for_user_document(all.clone(), "user-alice", doc_id);
+        assert_eq!(alice_list, vec![s1]);
+
+        let bob_list = filter_sessions_for_user_document(all, "user-bob", doc_id);
+        assert_eq!(bob_list, vec![s2]);
+    }
+
+    #[test]
+    fn classifies_retry_lease_abort_conflict_and_poll_errors() {
         assert_eq!(classify_status_failure(404), StatusFailureAction::Discard);
         assert_eq!(classify_status_failure(410), StatusFailureAction::Discard);
         assert_eq!(classify_status_failure(503), StatusFailureAction::Pause);
         assert_eq!(classify_status_failure(429), StatusFailureAction::Pause);
+
+        assert_eq!(
+            classify_lease_poll_error(401, false),
+            LeasePollErrorClass::Unauthorized
+        );
+        assert_eq!(
+            classify_lease_poll_error(403, true),
+            LeasePollErrorClass::Unauthorized
+        );
+        assert_eq!(
+            classify_lease_poll_error(404, false),
+            LeasePollErrorClass::MissingSession
+        );
+        assert_eq!(
+            classify_lease_poll_error(503, false),
+            LeasePollErrorClass::Transient
+        );
+
+        assert!(is_completion_abort_conflict(
+            409,
+            Some("COMPLETION_IN_PROGRESS")
+        ));
+        assert!(is_completion_abort_conflict(409, Some("ALREADY_COMMITTED")));
+        assert!(!is_completion_abort_conflict(409, Some("PART_IN_FLIGHT")));
 
         assert!(is_retryable_http_status(429));
         assert!(is_retryable_http_status(503));
@@ -375,6 +688,21 @@ mod tests {
         assert!(is_terminal_upload_http_status(413, None));
         assert!(is_terminal_upload_http_status(403, None));
         assert!(!is_terminal_upload_http_status(500, None));
+    }
+
+    #[test]
+    fn private_batch_summary_preserves_cancel_and_ambiguous_warnings_after_partial_success() {
+        let outcome = PrivateBatchOutcome {
+            uploaded_count: 1,
+            cancelled: true,
+            ambiguous_failure: true,
+            failures: vec!["Upload failed for 'b.pdf': Network error.".to_string()],
+        };
+        let msg = outcome.summary_message().unwrap_or_default();
+        assert!(msg.contains("Uploaded 1 private file(s)."));
+        assert!(msg.contains(SINGLE_SHOT_CANCEL_WARNING));
+        assert!(msg.contains("Upload failed for 'b.pdf'"));
+        assert!(msg.contains("Reload files before retrying"));
     }
 
     #[test]
@@ -402,14 +730,36 @@ mod tests {
         let upload_id = Uuid::nil();
         let doc_id = Uuid::from_u128(42);
         let raw = format!(
-            r#"[{{"item_id":"{doc_id}","upload_id":"{upload_id}","filename":"a.pdf","size":1024,"lastModified":99,"part_size_bytes":512,"total_parts":2}}]"#
+            r#"[{{"userId":"user-1","item_id":"{doc_id}","upload_id":"{upload_id}","filename":"a.pdf","size":1024,"lastModified":99,"part_size_bytes":512,"total_parts":2}}]"#
         );
         let (sessions, migrated) = parse_stored_sessions_json(&raw);
         assert!(migrated);
         assert_eq!(sessions.len(), 1);
         assert_eq!(sessions[0].document_id, doc_id);
+        assert_eq!(sessions[0].user_id.as_deref(), Some("user-1"));
 
-        assert!(find_matching_session(&sessions, doc_id, "a.pdf", 1024, 99, None, false).is_some());
-        assert!(find_matching_session(&sessions, doc_id, "a.pdf", 1024, 99, None, true).is_none());
+        let match_id = SessionIdentity {
+            user_id: "user-1",
+            document_id: doc_id,
+            filename: "a.pdf",
+            size: 1024,
+            last_modified: 99,
+            replace_file_id: None,
+            is_secret: false,
+            description: "",
+        };
+        assert!(find_matching_session(&sessions, &match_id).is_some());
+
+        let wrong_secret = SessionIdentity {
+            is_secret: true,
+            ..match_id
+        };
+        assert!(find_matching_session(&sessions, &wrong_secret).is_none());
+
+        let wrong_user = SessionIdentity {
+            user_id: "user-2",
+            ..match_id
+        };
+        assert!(find_matching_session(&sessions, &wrong_user).is_none());
     }
 }
