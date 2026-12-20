@@ -3,10 +3,9 @@ use std::sync::Arc;
 use myctx_blobs::{BlobStore, LocalFsBlobStore, test_helpers::TestTempDir};
 use myctx_core::config::{Config, RuntimeSecrets};
 use myctx_core::db::DbPools;
-use myctx_core::types::CapabilityStore;
 use sqlx::postgres::PgPoolOptions;
 
-use crate::{FilesState, InMemoryCapabilityStore};
+use crate::FilesState;
 
 pub struct LocalFiles {
     pub state: Arc<FilesState>,
@@ -49,11 +48,9 @@ max_concurrent_transfers = 1
     let file_pool =
         PgPoolOptions::new().connect_lazy("postgres://myctx_mcp:pw@127.0.0.1:5432/context")?;
     let pools = DbPools::from_pools(main_pool, file_pool, 10_000, 30_000);
-    let caps: Arc<dyn CapabilityStore> =
-        Arc::new(InMemoryCapabilityStore::from_config(&config.files));
     let local_blobs = Arc::new(LocalFsBlobStore::open(root.path().to_path_buf())?);
     let blobs: Arc<dyn BlobStore> = local_blobs.clone();
-    let state = Arc::new(FilesState::new(config, pools, caps, blobs));
+    let state = Arc::new(FilesState::new(config, pools, blobs));
     Ok(LocalFiles {
         state,
         blobs: local_blobs,

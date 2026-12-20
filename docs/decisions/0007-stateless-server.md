@@ -8,14 +8,14 @@
 
 ## 1. Context
 
-**Today**, an upload link issued by server A fails on server B. Only A
-knows the link. Restarting A clears links, retry counts, issuance history
-and setup drafts. The [MCP transport](../../server/myctx-mcp/src/lib.rs)
-already runs without server sessions.
+Previously, only server A could recognize an upload link it issued.
+Restarting A cleared links, retry counts, issuance history and setup
+drafts. The [MCP transport](../../server/myctx-mcp/src/lib.rs) already
+ran without server sessions.
 
 ## 2. Decision
 
-**Proposed.** Any healthy server can handle the next request, even if
+Any healthy server can handle the next request, even if
 the first server shuts down. All servers use the same configuration,
 keys, PostgreSQL database and blob storage.
 
@@ -80,10 +80,10 @@ Expiry must work even when cleanup stops.
 
 ### 2.2 Which links can I reuse?
 
-**Unchanged.** Ordinary downloads allow repeat reads with the latest
+Ordinary downloads allow repeat reads with the latest
 activation cookie and current access.
 
-**Proposed.** The steps with a double border consume the link in the
+The steps with a double border consume the link in the
 same transaction as the action shown.
 
 ```mermaid
@@ -98,7 +98,8 @@ flowchart LR
     M["Multipart upload"] --> MC[["Open upload session"]] --> MS["Resume same session"]
 ```
 
-**Single upload.** If staging fails, retry while the link is valid and
+**Single upload.** Start before the link expires. A transfer making
+progress can finish after expiry. If staging fails, retry while the link is valid and
 attempts remain. After a lost response, the server checks whether the
 file was already published before accepting a retry.
 
@@ -126,8 +127,10 @@ and permissions, publish the file and consume the link in one transaction.
 
 **Multipart upload.** Consume the link when the [durable session](../../server/myctx-files/src/multipart/session.rs)
 opens. After a lost response, look up the session by the link digest.
-If the session is open and the file declaration matches, return its ID.
-Otherwise report a conflict. Never start a second session. Later parts
+Return the open session's ID for a matching file declaration. A changed
+declaration conflicts. If opening rolled back, release the link and queue
+the storage upload for cleanup. Never start a second session for a link
+that already opened one. Later parts
 use the session's existing lease. Verify the recorded part identifiers
 against storage at completion. If a delayed write changed a part, fail the
 completion and reconcile it.
@@ -140,7 +143,7 @@ bytes separately. A database rollback cannot undo an object-store write.
 
 ### 2.3 How does indexing recover?
 
-**Today**, workers poll PostgreSQL for
+Workers poll PostgreSQL for
 [embedding jobs](0006-search-execution.md#25-when-changes-become-searchable).
 A local wakeup shortens the wait. A lease reserves a job for one worker.
 
@@ -186,21 +189,21 @@ text and rechecks the file revision before saving pages.
 
 ### 2.4 What changes for email search and sync?
 
-**Today**, past IMAP requests can change which messages appear in a
-thread. Cached headers can outlive a source removed on another server.
+Previously, past IMAP requests could change which messages appeared in a
+thread. Cached headers could outlive a source removed on another server.
 
-**Proposed.** For the same inputs, return the same threads with or
+For the same inputs, return the same threads with or
 without a cache. Check the selected sources and their configuration
 before reusing headers. Reject stale sync updates after a mailbox reset.
 
 <details>
 <summary>Search results, feed caches and mailbox synchronization</summary>
 
-| Current dependency | Required change |
+| Previous dependency | Decision |
 | --- | --- |
 | [IMAP search](../../server/myctx-sources/src/sync/feed.rs) can add thread members from a previous unfiltered request. | Build filtered groups from the same bounded query on cold and warm servers. Remove the sibling cache and its merge step. This may show fewer unrelated messages. |
 | [Feed summaries](../../server/myctx-sources/src/sync/cache.rs) are invalidated only on the replica that sees the change. | Read the current source selection and configuration revisions on each request. Include them and the owner in the cache key. Bypass the cache if a revision is unavailable. Keep import and dismissal checks live. |
-| [Source sync](../../server/myctx-sources/src/sync/scheduler.rs) can outlive its advisory lock connection. | Check the source revision in the same transaction as the write. Advance a folder cursor only if the previous mailbox generation and UID still match. Reject stale inserts after a reset. Stop on conflict. Existing external-key uniqueness prevents duplicate active documents. |
+| [Source sync](../../server/myctx-sources/src/sync/scheduler.rs) can outlive its advisory lock connection. | Reload the source after locking and skip superseded scheduled work. Check the source revision in the same transaction as the write. Advance a folder cursor only if the previous mailbox generation and UID still match. Reject stale inserts after a reset. Stop on conflict. Existing external-key uniqueness prevents duplicate active documents. |
 
 </details>
 

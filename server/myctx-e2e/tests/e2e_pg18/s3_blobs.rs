@@ -12,10 +12,10 @@ use myctx::blobs_cli::{
 };
 use myctx::config::{Config, RuntimeSecrets, S3Credentials, StoreSecrets};
 use myctx::doctor::check_blob_stores;
-use myctx::files::{FilesState, InMemoryCapabilityStore};
+use myctx::files::FilesState;
 use myctx::oauth::OAuthState;
 use myctx::server::{ServerComponents, build_app};
-use myctx::types::{BlobRef, CapabilityStore};
+use myctx::types::BlobRef;
 use myctx::validated::StoreName;
 use myctx_blobs::MockS3Server;
 use myctx_blobs::test_helpers::TestTempDir;
@@ -351,13 +351,10 @@ recipients = [{recipients_toml}]
     );
     let s3_config = Arc::new(s3_config_mut);
     let blobs: Arc<dyn BlobStore> = registry.clone();
-    let caps: Arc<dyn CapabilityStore> =
-        Arc::new(InMemoryCapabilityStore::from_config(&s3_config.files));
     let s3_oauth = Arc::new(OAuthState::new(s3_config.clone(), env.pools.clone())?);
     let s3_files = Arc::new(FilesState::new(
         s3_config.clone(),
         env.pools.clone(),
-        caps.clone(),
         blobs.clone(),
     ));
     let s3_app = build_app(ServerComponents {
@@ -365,7 +362,6 @@ recipients = [{recipients_toml}]
         pools: env.pools.clone(),
         oauth: s3_oauth.clone(),
         files: s3_files,
-        caps,
         blobs,
         sources: None,
     })?;

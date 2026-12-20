@@ -5,9 +5,7 @@ use myctx_core::error::{AppError, McpErrorCode};
 use myctx_core::types::{
     AuthUser, BlobRef, FileLinkInfo, FileStorageKind, MintUploadRequest, UploadTarget,
 };
-use myctx_core::validated::{
-    AuthScope, EffectiveScopes, McpAuditReason, ShortDescription, UploadFilename,
-};
+use myctx_core::validated::{AuthScope, McpAuditReason, ShortDescription, UploadFilename};
 use myctx_files::{
     DirectUploadRequest, resolve_file_size, store_direct_upload, store_direct_upload_with_registry,
 };
@@ -23,26 +21,6 @@ use crate::schema::files::{
     UploadFileOutput, decode_upload_content,
 };
 use crate::schema::{parse_opt_uuid, parse_uuid};
-
-pub fn download_cap_scopes(auth: &AuthUser) -> EffectiveScopes {
-    if auth.scopes.is_console_full() {
-        EffectiveScopes::console_full()
-    } else {
-        EffectiveScopes::from_scopes([AuthScope::VaultRead])
-            .map(|s| s.with_agent(auth.scopes.agent_id().map(str::to_owned)))
-            .unwrap_or_else(|_| auth.scopes.clone())
-    }
-}
-
-pub fn upload_cap_scopes(auth: &AuthUser) -> EffectiveScopes {
-    if auth.scopes.is_console_full() {
-        EffectiveScopes::console_full()
-    } else {
-        EffectiveScopes::from_scopes([AuthScope::VaultRead, AuthScope::VaultWrite])
-            .map(|s| s.with_agent(auth.scopes.agent_id().map(str::to_owned)))
-            .unwrap_or_else(|_| auth.scopes.clone())
-    }
-}
 
 pub async fn search_files(
     deps: &ToolDeps,
@@ -118,14 +96,16 @@ pub async fn get_file(
 
     let (download_url, download_expires_at) = match storage {
         FileStorageKind::Blob | FileStorageKind::Inline => {
-            let (tok, exp) = deps.caps.mint_download(
-                file_id,
-                auth.user_id,
-                auth.db_role.clone(),
-                auth.actor.clone(),
-                download_cap_scopes(auth),
-                None,
-            )?;
+            let (tok, exp) = myctx_files::FileLinks::new(&deps.pools, &deps.config.files)
+                .mint_download(
+                    file_id,
+                    auth.user_id,
+                    auth.db_role.clone(),
+                    auth.actor.clone(),
+                    auth.scopes.clone(),
+                    None,
+                )
+                .await?;
             let url = format!("{}/f/{tok}", deps.config.server.public_base_url_trimmed());
             (Some(url), Some(exp))
         }
@@ -391,25 +371,27 @@ pub async fn create_upload_link(
         })
         .await?;
 
-    let (token, expires_at) = deps.caps.mint_upload(MintUploadRequest {
-        document_id,
-        document_title: document_title.clone().unwrap_or_default(),
-        space: space.clone(),
-        user_id: auth.user_id,
-        db_role: auth.db_role.clone(),
-        actor: auth.actor.clone(),
-        scopes: upload_cap_scopes(auth),
-        description,
-        target: match replace_file_id {
-            Some(file_id) => UploadTarget::ReplaceExisting { file_id },
-            None => UploadTarget::AttachNew,
-        },
-        reason: if reason.is_empty() {
-            "mobile file upload".to_string()
-        } else {
-            reason
-        },
-    })?;
+    let (token, expires_at) = myctx_files::FileLinks::new(&deps.pools, &deps.config.files)
+        .mint_upload(MintUploadRequest {
+            document_id,
+            document_title: document_title.clone().unwrap_or_default(),
+            space: space.clone(),
+            user_id: auth.user_id,
+            db_role: auth.db_role.clone(),
+            actor: auth.actor.clone(),
+            scopes: auth.scopes.clone(),
+            description,
+            target: match replace_file_id {
+                Some(file_id) => UploadTarget::ReplaceExisting { file_id },
+                None => UploadTarget::AttachNew,
+            },
+            reason: if reason.is_empty() {
+                "mobile file upload".to_string()
+            } else {
+                reason
+            },
+        })
+        .await?;
 
     let output = CreateUploadLinkOutput {
         upload_url: format!("{}/u/{token}", deps.config.server.public_base_url_trimmed()),

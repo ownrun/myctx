@@ -10,18 +10,16 @@ use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 use super::SourceSyncEngine;
-use crate::draft::SourceDraftStore;
 use crate::email::EmailAttachmentMeta;
 use crate::imap::ImapMessageFetchRef;
 use crate::store::{SourceAuditActor, SourceKind};
 
 pub const MAX_THREAD_IMPORT_MESSAGES: usize = 25;
 
-/// Runtime handle to enabled external source services (sync engine and setup draft store).
+/// Runtime handle to enabled external source services (sync engine).
 #[derive(Clone)]
 pub struct SourcesHandle {
     pub sync: Arc<SourceSyncEngine>,
-    pub drafts: Arc<SourceDraftStore>,
 }
 
 /// Caller attribution passed to `SourceSyncEngine` for `ingest.audit_log`.

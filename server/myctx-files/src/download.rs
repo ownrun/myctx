@@ -164,20 +164,17 @@ impl FilesState {
 
     pub async fn redeem_secret_download(&self, tok: &str) -> Result<RedeemedFile, AppError> {
         let unavailable = || AppError::NotFound("Secret file unavailable.".into());
-        if !self.config.server.allow_secrets || !self.caps.has_secret_download(tok) {
+        if !self.config.server.allow_secrets {
             return Err(unavailable());
         }
-        // A busy gateway must leave the URL retryable. The atomic take below
-        // rechecks expiry and resolves any race with another POST while waiting.
-        let slot = self.transfers.acquire().await?;
         let cap = self
-            .caps
-            .take_secret_download(tok)
+            .links()
+            .secret_download(tok)
+            .await?
             .ok_or_else(unavailable)?;
         let approval = cap.approval.ok_or_else(unavailable)?;
-        if !self.is_cap_user_active(cap.user_id, cap.issued_at).await {
-            return Err(unavailable());
-        }
+        let digest = crate::hash_capability_token(tok);
+        let slot = self.transfers.acquire().await?;
         let mut ctx = TxContext::read_write(
             cap.user_id,
             cap.scopes,
@@ -191,19 +188,20 @@ impl FilesState {
             .pools
             .with_file_user_tx(&ctx, move |tx| {
                 Box::pin(async move {
+                    crate::capability::spend(tx, file_id, None, Some(digest)).await?;
                     sqlx::query(
-                "SELECT filename, mime_type, data, external_uri, external_size_bytes, checksum
-                 FROM vault.redeem_secret_file($1,$2)",
-                )
+                        "SELECT filename, mime_type, data, external_uri, external_size_bytes, checksum
+                         FROM vault.redeem_secret_file($1,$2)",
+                    )
                     .bind(file_id)
                     .bind(approval.grant)
                     .fetch_optional(&mut **tx)
                     .await
-                    .map_err(AppError::from_sqlx)
+                    .map_err(AppError::from_sqlx)?
+                    .ok_or_else(unavailable)
                 })
             })
-            .await?
-            .ok_or_else(unavailable)?;
+            .await?;
 
         Ok(RedeemedFile {
             file_id,

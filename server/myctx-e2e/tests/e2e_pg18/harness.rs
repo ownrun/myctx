@@ -14,11 +14,10 @@ use myctx::config::{
     Config, EmbeddingBackend, RuntimeSecrets, StoreSecrets, normalize_database_url,
 };
 use myctx::db::{DbPools, NewWebSession};
-use myctx::files::{FilesState, InMemoryCapabilityStore};
+use myctx::files::FilesState;
 use myctx::oauth::{OAuthState, generate_random_token, hash_token};
 use myctx::server::{ServerComponents, build_app};
-use myctx::sources::{SourceCipher, SourceDraftStore, SourceSyncEngine, SourcesHandle};
-use myctx::types::CapabilityStore;
+use myctx::sources::{SourceCipher, SourceSyncEngine, SourcesHandle};
 use myctx::validated::{StoreId, StoreName, UserId};
 use myctx_blobs::test_helpers::TestTempDir;
 use myctx_blobs::{BlobStore, LocalFsBlobStore, encode_hex_lower};
@@ -425,6 +424,7 @@ pub struct E2eEnv {
     pub base_url: String,
     pub config: Arc<Config>,
     pub pools: DbPools,
+    pub sync_engine: Arc<SourceSyncEngine>,
     embedding_work: Mutex<tokio::sync::watch::Receiver<()>>,
     pub oauth: Arc<OAuthState>,
     pub rauthy: MockRauthy,
@@ -583,13 +583,10 @@ max_initial_messages = 25
         config.verify_runtime_prereqs()?;
         let pools = DbPools::connect(&config).await?;
         let blobs: Arc<dyn BlobStore> = Arc::new(LocalFsBlobStore::open(blob_dir.clone())?);
-        let caps: Arc<dyn CapabilityStore> =
-            Arc::new(InMemoryCapabilityStore::from_config(&config.files));
         let oauth = Arc::new(OAuthState::new(config.clone(), pools.clone())?);
         let files = Arc::new(FilesState::new(
             config.clone(),
             pools.clone(),
-            caps.clone(),
             blobs.clone(),
         ));
         let cipher = Arc::new(SourceCipher::new(
@@ -611,11 +608,9 @@ max_initial_messages = 25
             pools: pools.clone(),
             oauth: oauth.clone(),
             files,
-            caps,
             blobs,
             sources: Some(SourcesHandle {
-                sync: sync_engine,
-                drafts: Arc::new(SourceDraftStore::new()),
+                sync: sync_engine.clone(),
             }),
         })?;
 
@@ -644,6 +639,7 @@ max_initial_messages = 25
             _blob_dir_guard: blob_dir_guard,
             base_url,
             config,
+            sync_engine,
             embedding_work: Mutex::new(pools.subscribe_embedding_work()),
             pools,
             oauth,
@@ -855,7 +851,6 @@ max_initial_messages = 25
         let mcp = myctx::mcp::streamable_http_service(
             self.config.clone(),
             self.pools.clone(),
-            Arc::new(InMemoryCapabilityStore::from_config(&self.config.files)),
             Arc::new(LocalFsBlobStore::open(self.blob_dir.clone())?),
             None,
         )?;

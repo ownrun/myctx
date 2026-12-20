@@ -19,9 +19,8 @@ use myctx::config::{Config, DbRole, resolve_config_path};
 use myctx::db::DbPools;
 use myctx::doctor::{format_zero_users_hint, run_doctor};
 use myctx::files::{
-    DEFAULT_MIGRATE_CONCURRENCY, FilesState, GcBlobsOptions, GcBlobsReport,
-    InMemoryCapabilityStore, MigrateBlobsOptions, open_registry_for_migrate_blobs,
-    run_gc_blobs_with_options, run_migrate_blobs,
+    DEFAULT_MIGRATE_CONCURRENCY, FilesState, GcBlobsOptions, GcBlobsReport, MigrateBlobsOptions,
+    open_registry_for_migrate_blobs, run_gc_blobs_with_options, run_migrate_blobs,
 };
 use myctx::oauth::OAuthState;
 use myctx::server::{ServerComponents, build_app};
@@ -29,9 +28,8 @@ use myctx::sources::store::{create_source_with_limit, list_user_sources, update_
 use myctx::sources::{
     CredentialUpdate, EndpointBinding, ImapCredentials, ImapSourceConfig, ImapTlsMode,
     ImapTransport as _, LiveImapTransport, SourceAuditActor, SourceAuditMeta, SourceCipher,
-    SourceConfig, SourceDraftStore, SourceSyncEngine, SourcesHandle, SyncMode,
+    SourceConfig, SourceSyncEngine, SourcesHandle, SyncMode,
 };
-use myctx::types::CapabilityStore;
 use myctx::validated::{BlobId, S3Prefix, SourceName, StoreId, StoreName, UserId};
 use myctx::{DatabaseUrlArg, OwnershipArgs, RevertArgs, SearchLanguagesArgs, UsersArgs};
 use myctx_blobs::{
@@ -611,8 +609,6 @@ async fn cmd_serve(startup: StartupArgs) -> Result<()> {
     // Drop and zeroize all raw age private identities immediately after eager boot validation.
     config.secrets.drop_store_identities();
     let config = Arc::new(config);
-    let caps: Arc<dyn CapabilityStore> =
-        Arc::new(InMemoryCapabilityStore::from_config(&config.files));
     let oauth = Arc::new(OAuthState::new(config.clone(), pools.clone())?);
     for (provider_id, issuer, res) in oauth.discover_all_oidc_providers().await {
         if let Err(err) = res {
@@ -627,7 +623,6 @@ async fn cmd_serve(startup: StartupArgs) -> Result<()> {
     let files = Arc::new(FilesState::with_registry(
         config.clone(),
         pools.clone(),
-        caps.clone(),
         store_registry.clone(),
     ));
     let transfers = files.transfers.clone();
@@ -649,8 +644,9 @@ async fn cmd_serve(startup: StartupArgs) -> Result<()> {
         pools.clone(),
         shutdown_rx.clone(),
     ));
-    let auth_prune_handle = tokio::spawn(run_auth_prune_loop(
+    let auth_prune_handle = tokio::spawn(run_prune_loop(
         oauth.clone(),
+        pools.main_pool().clone(),
         Duration::from_secs(60),
         shutdown_rx.clone(),
     ));
@@ -667,13 +663,7 @@ async fn cmd_serve(startup: StartupArgs) -> Result<()> {
                 .with_registry(store_registry),
         );
         let handle = tokio::spawn(sync_engine.clone().run_background_loop(shutdown_rx));
-        (
-            Some(SourcesHandle {
-                sync: sync_engine,
-                drafts: Arc::new(SourceDraftStore::new()),
-            }),
-            Some(handle),
-        )
+        (Some(SourcesHandle { sync: sync_engine }), Some(handle))
     } else {
         (None, None)
     };
@@ -683,7 +673,6 @@ async fn cmd_serve(startup: StartupArgs) -> Result<()> {
         pools: pools.clone(),
         oauth,
         files,
-        caps,
         blobs,
         sources,
     })?;
@@ -736,8 +725,9 @@ fn gc_blobs_report_has_failures(report: &GcBlobsReport) -> bool {
             .any(|s| s.tmp_orphans.as_ref().is_some_and(|t| t.failed > 0))
 }
 
-async fn run_auth_prune_loop(
+async fn run_prune_loop(
     oauth: Arc<OAuthState>,
+    pool: sqlx::PgPool,
     interval: Duration,
     mut shutdown_rx: tokio::sync::watch::Receiver<bool>,
 ) {
@@ -753,6 +743,9 @@ async fn run_auth_prune_loop(
             _ = ticker.tick() => {
                 if *shutdown_rx.borrow() {
                     break;
+                }
+                if let Err(err) = sqlx::query("SELECT mcp.prune_links()").execute(&pool).await {
+                    tracing::warn!(error = %err, "failed to prune expired links and drafts");
                 }
                 match oauth.run_prune_expired_auth_rows().await {
                     Ok(counts) if counts.total() > 0 => {

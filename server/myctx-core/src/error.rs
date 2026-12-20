@@ -256,6 +256,9 @@ impl AppError {
                 let msg_lower = db_err.message().to_ascii_lowercase();
 
                 match code.as_ref() {
+                    "57P01" | "57P02" | "57P03" | "53300" | "08006" | "08001" => {
+                        Self::ServiceUnavailable("Database unavailable. Please retry.".into())
+                    }
                     "LC429" => Self::quota_exceeded(detail),
                     // no_data_found (e.g. context.admin_update_user / revoke_user_sessions / admin_create_invite)
                     "P0002" => {
@@ -456,6 +459,9 @@ impl AppError {
                         Self::Database(err)
                     }
                 }
+            }
+            sqlx::Error::Io(_) | sqlx::Error::PoolClosed | sqlx::Error::Tls(_) => {
+                Self::ServiceUnavailable("Database unavailable. Please retry.".into())
             }
             sqlx::Error::PoolTimedOut => {
                 tracing::error!("database connection pool timed out");

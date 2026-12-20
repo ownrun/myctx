@@ -11,6 +11,7 @@ use myctx_files::capability::generate_nonce_128;
 use myctx_files::format_bytes;
 
 use super::{FilesState, apply_interstitial_headers, html_error_page, upload_error_response};
+use crate::error::HttpError as _;
 use crate::http_util::escape_html;
 
 const UPLOAD_PAGE_TEMPLATE: &str = include_str!("upload_page.html");
@@ -58,7 +59,10 @@ pub async fn get_upload_page(
     State(state): State<Arc<FilesState>>,
     Path(tok): Path<String>,
 ) -> Response {
-    let Some(cap) = state.caps.get_upload(&tok) else {
+    let Some(cap) = (match state.links().get_upload(&tok).await {
+        Ok(cap) => cap,
+        Err(e) => return e.into_response(),
+    }) else {
         return html_error_page(
             StatusCode::NOT_FOUND,
             "Upload link expired",
@@ -66,20 +70,29 @@ pub async fn get_upload_page(
         );
     };
 
-    if cap.state == UploadState::Consumed {
-        return html_error_page(
-            StatusCode::GONE,
-            "Already uploaded",
-            "This upload link has already been used. Ask your assistant for a new link to attach another file.",
-        );
-    }
-
-    if !state.is_cap_user_active(cap.user_id, cap.issued_at).await {
-        return html_error_page(
-            StatusCode::NOT_FOUND,
-            "Upload link expired",
-            "This upload link is invalid or has expired. Ask your assistant for a new link.",
-        );
+    match cap.state {
+        UploadState::Consumed => {
+            return html_error_page(
+                StatusCode::GONE,
+                "Already uploaded",
+                "This upload is complete. Ask your assistant for a new link to attach another file.",
+            );
+        }
+        UploadState::Multipart => {
+            return html_error_page(
+                StatusCode::GONE,
+                "Upload already started",
+                "This link already started a multipart upload. Resume it in the original client or request a new link.",
+            );
+        }
+        UploadState::Exhausted => {
+            return html_error_page(
+                StatusCode::GONE,
+                "Upload retry limit reached",
+                "This link has no retries left. Ask your assistant for a new link.",
+            );
+        }
+        UploadState::Idle { .. } | UploadState::InFlight { .. } => {}
     }
 
     // Check access again before rendering, without including document metadata in the page.

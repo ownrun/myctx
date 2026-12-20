@@ -4,7 +4,6 @@ use axum::http::{StatusCode, header};
 use myctx_core::config::Config;
 use myctx_core::error::AppError;
 use myctx_core::error::McpErrorCode;
-use myctx_sources::draft::SourceDraftStore;
 use myctx_sources::sync::SourceSyncEngine;
 use uuid::Uuid;
 
@@ -65,7 +64,6 @@ async fn email_routes_return_404_when_sources_disabled_and_401_when_signed_out()
             state.blobs.clone(),
             cipher,
         )),
-        drafts: Arc::new(SourceDraftStore::new()),
     });
     let enabled_app = router(Arc::new(state));
     for path in &paths {

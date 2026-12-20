@@ -23,11 +23,11 @@ PostgreSQL 18 and blob storage [hold all data](#where-data-lives). Outside the s
 - **PDF extractor and OCR** (optional): [isolated local helper](operations/search.md#index-pdf-text-and-scans).
 - **Embedding encoder** (optional): model for [semantic search](operations/search.md#optional-semantic-search).
 
-The MCP transport keeps no client session. Restarting the issuing process
-currently invalidates outstanding file links and connector setup drafts.
-Multipart sessions that already opened can resume from PostgreSQL.
-[Decision 0007](decisions/0007-stateless-server.md) proposes how to remove
-the dependency on the issuing process.
+Any replica can handle the next request. File links, multipart uploads
+and connector setup drafts survive a server restart. Replicas must share
+configuration, keys, PostgreSQL and blob storage. Use encrypted S3 across
+hosts. Local stores require the same persistent directory on one host.
+See [Decision 0007](decisions/0007-stateless-server.md) for recovery rules.
 
 <a name="2-request-path-and-two-lock-enforcement"></a>
 <a name="from-sign-in-to-a-database-transaction"></a>
@@ -155,6 +155,8 @@ and the [search quality research](research/search-quality.md).
 - **`mcp`**: identities, invites, sessions, auth audit.
 - **`ingest`**: sources, encrypted connector credentials, feed triage.
 - **Blob stores**: immutable files on local disk (plaintext or [encrypted](operations/storage.md#operate-encrypted-local-blob-stores)) or in [encrypted S3](operations/storage.md#operate-encrypted-s3-blob-stores).
+
+PostgreSQL tracks link and draft lifetimes, upload attempts and issuance limits. It stores digests of link tokens and activation cookies. Secret downloads spend the link and record the approved read together before streaming. If PostgreSQL is unavailable, the server returns HTTP 503. Retry after recovery.
 
 Uploads publish the blob first and commit the PostgreSQL reference second, so you can [back up PostgreSQL first and blobs second](operations/backup-and-restore.md#back-up-the-instance) without pausing uploads.
 

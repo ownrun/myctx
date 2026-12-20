@@ -12,7 +12,7 @@ use myctx_blobs::{BlobStore, StoreRegistry};
 use myctx_core::config::Config;
 use myctx_core::db::{DbPools, TxContext};
 use myctx_core::error::{AppError, McpErrorCode};
-use myctx_core::types::{AuthUser, CapabilityStore};
+use myctx_core::types::AuthUser;
 use myctx_core::validated::AuthScope;
 use myctx_sources::SourcesHandle;
 use rmcp::model::{CallToolResult, ContentBlock};
@@ -29,7 +29,6 @@ pub use self::sources::{
 pub struct ToolDeps {
     pub config: Arc<Config>,
     pub pools: DbPools,
-    pub caps: Arc<dyn CapabilityStore>,
     pub blobs: Arc<dyn BlobStore>,
     pub registry: Option<Arc<StoreRegistry>>,
     pub sources: Option<SourcesHandle>,

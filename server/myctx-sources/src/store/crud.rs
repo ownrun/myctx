@@ -724,12 +724,11 @@ pub fn compute_error_backoff_secs(base_poll_secs: u64, consecutive_errors: i16) 
 
 pub async fn record_sync_success(
     pool: &PgPool,
-    source_id: Uuid,
+    source: &SourceRecord,
     imported_count: u32,
-    poll_interval_secs: u64,
 ) -> Result<(), AppError> {
-    let interval_secs = poll_interval_secs.clamp(60, 86_400) as f64;
-    sqlx::query(
+    let interval_secs = source.config.poll_interval_secs().clamp(60, 86_400) as f64;
+    let updated = sqlx::query(
         "UPDATE ingest.sources
          SET last_sync_at = now(),
              last_success_at = now(),
@@ -738,42 +737,45 @@ pub async fn record_sync_success(
              consecutive_errors = 0,
              last_error = NULL,
              updated_at = now()
-         WHERE id = $1",
+         WHERE id = $1 AND enabled AND updated_at=$4",
     )
-    .bind(source_id)
+    .bind(source.id)
     .bind(i32::try_from(imported_count).unwrap_or(i32::MAX))
     .bind(interval_secs)
+    .bind(source.updated_at)
     .execute(pool)
     .await
     .map_err(AppError::from_sqlx)?;
-    Ok(())
+    require_current_source(updated.rows_affected() == 1)
 }
 
 pub async fn record_sync_error(
     pool: &PgPool,
-    source_id: Uuid,
-    base_poll_secs: u64,
-    prev_consecutive_errors: i16,
+    source: &SourceRecord,
     error_message: &str,
 ) -> Result<(), AppError> {
     let bounded: String = error_message.chars().take(500).collect();
-    let backoff_secs = compute_error_backoff_secs(base_poll_secs, prev_consecutive_errors) as f64;
-    sqlx::query(
+    let backoff_secs = compute_error_backoff_secs(
+        source.config.poll_interval_secs(),
+        source.consecutive_errors,
+    ) as f64;
+    let updated = sqlx::query(
         "UPDATE ingest.sources
          SET last_sync_at = now(),
              next_sync_at = now() + make_interval(secs => $3),
              consecutive_errors = LEAST(32767, consecutive_errors + 1)::smallint,
              last_error = $2,
              updated_at = now()
-         WHERE id = $1",
+         WHERE id = $1 AND enabled AND updated_at=$4",
     )
-    .bind(source_id)
+    .bind(source.id)
     .bind(bounded)
     .bind(backoff_secs)
+    .bind(source.updated_at)
     .execute(pool)
     .await
     .map_err(AppError::from_sqlx)?;
-    Ok(())
+    require_current_source(updated.rows_affected() == 1)
 }
 
 pub async fn get_imap_cursor(
@@ -792,44 +794,82 @@ pub async fn get_imap_cursor(
     .await
     .map_err(AppError::from_sqlx)?;
 
-    Ok(row.map(|r| {
-        let uv: i64 = r.get("uidvalidity");
-        let lu: i64 = r.get("last_uid");
-        ImapCursor {
-            source_id: r.get("source_id"),
-            folder: r.get("folder"),
-            uidvalidity: u32::try_from(uv).unwrap_or(0),
-            last_uid: u32::try_from(lu).unwrap_or(0),
-        }
-    }))
+    row.map(|r| {
+        let watermark = |column| -> Result<u32, AppError> {
+            let value: i64 = r.try_get(column)?;
+            u32::try_from(value).map_err(|e| AppError::Internal(e.into()))
+        };
+        Ok(ImapCursor {
+            source_id: r.try_get("source_id")?,
+            folder: r.try_get("folder")?,
+            uidvalidity: watermark("uidvalidity")?,
+            last_uid: watermark("last_uid")?,
+        })
+    })
+    .transpose()
 }
 
-pub async fn upsert_imap_cursor(
+fn require_current_source(current: bool) -> Result<(), AppError> {
+    if current {
+        Ok(())
+    } else {
+        Err(AppError::Conflict(
+            "Mailbox changed during sync. Reload the source.".into(),
+        ))
+    }
+}
+
+/// Serialize against source edits, including resets that delete all cursors.
+/// A worker with a lost advisory lock must still match the previous watermark.
+pub async fn advance_imap_cursor(
     pool: &PgPool,
-    source_id: Uuid,
+    source: &SourceRecord,
     folder: &str,
+    previous: Option<&ImapCursor>,
     uidvalidity: u32,
     last_uid: u32,
-) -> Result<(), AppError> {
-    sqlx::query(
-        "INSERT INTO ingest.imap_cursors (source_id, folder, uidvalidity, last_uid, updated_at)
-         VALUES ($1, $2, $3, $4, now())
-         ON CONFLICT (source_id, folder)
-         DO UPDATE SET
-           uidvalidity = EXCLUDED.uidvalidity,
-           last_uid = CASE
-             WHEN ingest.imap_cursors.uidvalidity = EXCLUDED.uidvalidity
-               THEN GREATEST(ingest.imap_cursors.last_uid, EXCLUDED.last_uid)
-             ELSE EXCLUDED.last_uid
-           END,
-           updated_at = now()",
+) -> Result<ImapCursor, AppError> {
+    let mut tx = pool.begin().await?;
+    let current = sqlx::query(
+        "SELECT 1 FROM ingest.sources WHERE id=$1 AND enabled AND updated_at=$2 FOR UPDATE",
     )
-    .bind(source_id)
-    .bind(folder)
-    .bind(i64::from(uidvalidity))
-    .bind(i64::from(last_uid))
-    .execute(pool)
-    .await
-    .map_err(AppError::from_sqlx)?;
-    Ok(())
+    .bind(source.id)
+    .bind(source.updated_at)
+    .fetch_optional(&mut *tx)
+    .await?;
+    require_current_source(current.is_some())?;
+    let result = if let Some(cursor) = previous {
+        sqlx::query(
+            "UPDATE ingest.imap_cursors SET uidvalidity=$3,last_uid=$4,updated_at=now()
+            WHERE source_id=$1 AND folder=$2 AND uidvalidity=$5 AND last_uid=$6
+              AND (uidvalidity<>$3 OR last_uid<=$4)",
+        )
+        .bind(source.id)
+        .bind(folder)
+        .bind(i64::from(uidvalidity))
+        .bind(i64::from(last_uid))
+        .bind(i64::from(cursor.uidvalidity))
+        .bind(i64::from(cursor.last_uid))
+        .execute(&mut *tx)
+        .await?
+    } else {
+        sqlx::query(
+            "INSERT INTO ingest.imap_cursors (source_id,folder,uidvalidity,last_uid)
+            VALUES ($1,$2,$3,$4) ON CONFLICT DO NOTHING",
+        )
+        .bind(source.id)
+        .bind(folder)
+        .bind(i64::from(uidvalidity))
+        .bind(i64::from(last_uid))
+        .execute(&mut *tx)
+        .await?
+    };
+    require_current_source(result.rows_affected() == 1)?;
+    tx.commit().await?;
+    Ok(ImapCursor {
+        source_id: source.id,
+        folder: folder.to_owned(),
+        uidvalidity,
+        last_uid,
+    })
 }

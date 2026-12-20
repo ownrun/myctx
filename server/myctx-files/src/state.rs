@@ -1,18 +1,19 @@
 use std::sync::Arc;
+use std::time::Duration;
 
-use chrono::{DateTime, Utc};
 use myctx_blobs::{BlobStore, StoreRegistry};
 use myctx_core::config::Config;
 use myctx_core::db::{DbPools, TxContext};
 use myctx_core::error::AppError;
-use myctx_core::types::{CapabilityStore, UploadCap};
-use myctx_core::validated::UserId;
-use serde::Deserialize;
+use myctx_core::types::{UploadCap, UploadState};
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+use uuid::Uuid;
 
 use crate::{
-    CommitUploadParams, FileTransfers, MultipartCaller, MultipartInitInput, MultipartInitResponse,
-    ReplaceMissingBehavior, StagedUpload, UploadDestination, UploadedFileResult,
-    commit_staged_upload, hash_capability_token,
+    CommitUploadParams, FileLinks, FileTransfers, MultipartCaller, MultipartInitInput,
+    MultipartInitResponse, ReplaceMissingBehavior, StagedUpload, UploadDestination,
+    UploadedFileResult, hash_capability_token,
 };
 
 /// File services shared by link redemption and uploads.
@@ -20,28 +21,13 @@ use crate::{
 pub struct FilesState {
     pub config: Arc<Config>,
     pub pools: DbPools,
-    pub caps: Arc<dyn CapabilityStore>,
     pub blobs: Arc<dyn BlobStore>,
     pub transfers: Arc<FileTransfers>,
 }
 
 impl FilesState {
-    /// Fail-closed check that `user_id` is still enabled in `mcp.users_ro` AND that the capability
-    /// was minted at or after `tokens_valid_after`, so emergency revocation or `logout-all`
-    /// immediately invalidates active `/f/*` and `/u/*` links.
-    pub async fn is_cap_user_active(&self, user_id: UserId, issued_at: DateTime<Utc>) -> bool {
-        let Ok(Some(user)) = self.pools.lookup_user_by_id(user_id).await else {
-            return false;
-        };
-        if !user.enabled {
-            return false;
-        }
-        if let Some(cutoff) = user.tokens_valid_after
-            && issued_at < cutoff
-        {
-            return false;
-        }
-        true
+    pub fn links(&self) -> FileLinks<'_> {
+        FileLinks::new(&self.pools, &self.config.files)
     }
 
     pub async fn preflight_upload_link(&self, cap: &UploadCap) -> Result<TxContext, AppError> {
@@ -62,17 +48,11 @@ impl FilesState {
         Ok(ctx)
     }
 
-    pub fn new(
-        config: Arc<Config>,
-        pools: DbPools,
-        caps: Arc<dyn CapabilityStore>,
-        blobs: Arc<dyn BlobStore>,
-    ) -> Self {
+    pub fn new(config: Arc<Config>, pools: DbPools, blobs: Arc<dyn BlobStore>) -> Self {
         let transfers = Arc::new(FileTransfers::new(config.clone(), pools.clone(), None));
         Self {
             config,
             pools,
-            caps,
             blobs,
             transfers,
         }
@@ -84,7 +64,6 @@ impl FilesState {
     pub fn with_registry(
         config: Arc<Config>,
         pools: DbPools,
-        caps: Arc<dyn CapabilityStore>,
         registry: Arc<StoreRegistry>,
     ) -> Self {
         let transfers = Arc::new(FileTransfers::new(
@@ -95,14 +74,13 @@ impl FilesState {
         Self {
             config,
             pools,
-            caps,
             blobs: registry,
             transfers,
         }
     }
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct LinkMultipartInput {
     filename: String,
@@ -118,19 +96,53 @@ pub struct LinkMultipartInput {
 /// An exclusive claim. Only successful publication or multipart initialization consumes it.
 pub struct ReservedUpload<'a> {
     state: &'a FilesState,
-    token: &'a str,
+    attempt: Uuid,
     cap: UploadCap,
-    completed: bool,
 }
 
 impl FilesState {
-    pub fn reserve_upload<'a>(&'a self, token: &'a str) -> Result<ReservedUpload<'a>, AppError> {
-        let cap = self.caps.try_begin_upload(token)?;
+    pub async fn reserve_upload(&self, token: &str) -> Result<ReservedUpload<'_>, AppError> {
+        let cap = self
+            .links()
+            .get_upload(token)
+            .await?
+            .ok_or_else(|| AppError::NotFound("Upload link is invalid or expired.".into()))?;
+        self.claim_upload(token, cap).await
+    }
+
+    async fn claim_upload(
+        &self,
+        token: &str,
+        cap: UploadCap,
+    ) -> Result<ReservedUpload<'_>, AppError> {
+        match cap.state {
+            UploadState::Consumed => {
+                return Err(AppError::Conflict(
+                    "This upload was already published.".into(),
+                ));
+            }
+            UploadState::Multipart => {
+                return Err(AppError::Conflict(
+                    "This link already started a multipart upload.".into(),
+                ));
+            }
+            UploadState::Exhausted => {
+                return Err(AppError::Conflict(
+                    "Upload retry limit reached. Request a new link.".into(),
+                ));
+            }
+            UploadState::Idle { .. } | UploadState::InFlight { .. } => {}
+        }
+        let attempt: Option<Uuid> = sqlx::query_scalar("SELECT mcp.claim_upload($1)")
+            .bind(hash_capability_token(token).as_slice())
+            .fetch_one(self.pools.main_pool())
+            .await?;
         Ok(ReservedUpload {
             state: self,
-            token,
+            attempt: attempt.ok_or_else(|| {
+                AppError::Conflict("Upload link is in use or already spent.".into())
+            })?,
             cap,
-            completed: false,
         })
     }
 
@@ -139,16 +151,20 @@ impl FilesState {
         token: &str,
         req: LinkMultipartInput,
     ) -> Result<MultipartInitResponse, AppError> {
-        let mut reservation = self.reserve_upload(token)?;
+        let declaration: [u8; 32] =
+            Sha256::digest(serde_json::to_vec(&req).map_err(|e| AppError::Internal(e.into()))?)
+                .into();
+        let reservation = match self.links().get_upload(token).await? {
+            None
+            | Some(UploadCap {
+                state: UploadState::Multipart,
+                ..
+            }) => {
+                return self.transfers.resume_link_init(token, declaration).await;
+            }
+            Some(cap) => self.claim_upload(token, cap).await?,
+        };
         let cap = reservation.cap();
-        if self.transfers.is_s3_default_store()
-            && !self.is_cap_user_active(cap.user_id, cap.issued_at).await
-        {
-            return Err(AppError::NotFound(
-                "Upload link is invalid or expired.".to_string(),
-            ));
-        }
-
         let caller = MultipartCaller {
             user_id: cap.user_id,
             username: cap.db_role.clone(),
@@ -161,9 +177,8 @@ impl FilesState {
             .description
             .unwrap_or_else(|| cap.description.as_str().to_owned());
 
-        let result = self
-            .transfers
-            .init_upload(
+        reservation
+            .run(self.transfers.init_claimed_upload(
                 &caller,
                 MultipartInitInput {
                     is_secret: false,
@@ -176,20 +191,78 @@ impl FilesState {
                     replace_file_id: cap.target.replace_file_id(),
                     reason,
                 },
-            )
-            .await?;
-        reservation.complete();
-        Ok(result)
+                Some((reservation.attempt, declaration)),
+            ))
+            .await
     }
 }
 
 impl ReservedUpload<'_> {
+    /// Cancellation leaves a bounded database lease. No asynchronous work in Drop.
+    pub async fn run<T>(
+        &self,
+        action: impl Future<Output = Result<T, AppError>>,
+    ) -> Result<T, AppError> {
+        self.run_with_progress(action, || false).await
+    }
+
+    pub async fn run_with_progress<T>(
+        &self,
+        action: impl Future<Output = Result<T, AppError>>,
+        mut made_progress: impl FnMut() -> bool,
+    ) -> Result<T, AppError> {
+        tokio::pin!(action);
+        let pool = self.state.pools.main_pool();
+        // A renewal can wait for the publication transaction to release the
+        // link row. Keep polling the action so it can actually commit.
+        let renew = async {
+            loop {
+                tokio::time::sleep(Duration::from_secs(20)).await;
+                if !made_progress() {
+                    continue;
+                }
+                let renewed: Option<bool> = sqlx::query_scalar("SELECT mcp.renew_upload($1)")
+                    .bind(self.attempt)
+                    .fetch_one(pool)
+                    .await?;
+                if renewed != Some(true) {
+                    return Ok::<(), AppError>(());
+                }
+            }
+        };
+        let result = tokio::select! {
+            result = &mut action => result,
+            renewal = renew => {
+                renewal?;
+                // Publication may already be committing. Its transactional
+                // check decides whether this attempt still owns the link.
+                action.await
+            }
+        };
+        if let Err(err) = &result {
+            let charge = matches!(
+                err,
+                AppError::BadRequest(_)
+                    | AppError::Validation(_)
+                    | AppError::PayloadTooLarge(_)
+                    | AppError::UnsupportedMediaType(_)
+                    | AppError::UnprocessableEntity(_)
+            );
+            sqlx::query("SELECT mcp.release_upload($1,$2)")
+                .bind(self.attempt)
+                .bind(charge)
+                .execute(pool)
+                .await?;
+        }
+        result
+    }
+
     pub fn cap(&self) -> &UploadCap {
         &self.cap
     }
 
     pub async fn publish(
-        mut self,
+        &self,
         filename: String,
         description: Option<String>,
         mime_type: String,
@@ -206,7 +279,7 @@ impl ReservedUpload<'_> {
             Some(cap.reason_or(default_reason)),
             state.pools.file_statement_timeout_ms(),
         );
-        let result = commit_staged_upload(
+        let result = crate::upload::commit_upload(
             &state.pools,
             &write_ctx,
             CommitUploadParams {
@@ -219,6 +292,7 @@ impl ReservedUpload<'_> {
                 replace_file_id: cap.target.replace_file_id(),
             },
             staged,
+            crate::upload::UploadOrigin::Link(self.attempt),
         )
         .await?;
         tracing::info!(
@@ -230,20 +304,6 @@ impl ReservedUpload<'_> {
             storage = ?result.storage,
             "uploaded file"
         );
-        self.complete();
         Ok(result)
-    }
-
-    fn complete(&mut self) {
-        self.completed = true;
-        self.state.caps.complete_upload(self.token);
-    }
-}
-
-impl Drop for ReservedUpload<'_> {
-    fn drop(&mut self) {
-        if !self.completed {
-            self.state.caps.revert_upload(self.token);
-        }
     }
 }

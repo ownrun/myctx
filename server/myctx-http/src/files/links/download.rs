@@ -36,21 +36,16 @@ pub async fn get_download_interstitial(
     State(state): State<Arc<FilesState>>,
     Path(tok): Path<String>,
 ) -> Response {
-    let Some(cap) = state.caps.get_download(&tok) else {
+    let Some(cap) = (match state.links().get_download(&tok).await {
+        Ok(cap) => cap,
+        Err(e) => return e.into_response(),
+    }) else {
         return html_error_page(
             StatusCode::NOT_FOUND,
             "Link expired",
             "This file link is invalid or has expired. Ask your assistant for a new link.",
         );
     };
-
-    if !state.is_cap_user_active(cap.user_id, cap.issued_at).await {
-        return html_error_page(
-            StatusCode::NOT_FOUND,
-            "Link expired",
-            "This file link is invalid or has expired. Ask your assistant for a new link.",
-        );
-    }
 
     // Non-destructive RLS verification via vault.active_files (omits BYTEA);
     // `run_user_tx` also atomically enforces `mcp.users_ro.enabled = TRUE` and `cap.scopes`.
@@ -133,20 +128,16 @@ pub async fn post_download_activate(
     }
 
     let nonce = generate_nonce_128();
-    let Ok(cap) = state.caps.activate_download(&tok, nonce.clone()) else {
+    let Some(_) = (match state.links().activate_download(&tok, &nonce).await {
+        Ok(cap) => cap,
+        Err(e) => return e.into_response(),
+    }) else {
         return html_error_page(
             StatusCode::NOT_FOUND,
             "Link expired",
             "This file link is invalid or has expired. Ask your assistant for a new link.",
         );
     };
-    if !state.is_cap_user_active(cap.user_id, cap.issued_at).await {
-        return html_error_page(
-            StatusCode::NOT_FOUND,
-            "File unavailable",
-            "This file is no longer available or you do not have access.",
-        );
-    }
 
     let force_dl = url::form_urlencoded::parse(&body)
         .find(|(k, _)| k == "dl")
@@ -265,14 +256,17 @@ async fn serve_download_raw(
     req_headers: HeaderMap,
     is_head: bool,
 ) -> Response {
-    let Some(cap) = state.caps.get_download(&tok) else {
+    let Some(cap) = (match state.links().get_download(&tok).await {
+        Ok(cap) => cap,
+        Err(e) => return e.into_response(),
+    }) else {
         return AppError::NotFound("Download link is invalid or expired.".to_string())
             .into_response();
     };
 
     // Constant-time verification of the browser activation cookie
     let DownloadState::Activated {
-        browser_nonce: ref expected_nonce,
+        nonce_digest: ref expected_nonce,
     } = cap.state
     else {
         return AppError::Forbidden(
@@ -283,17 +277,12 @@ async fn serve_download_raw(
     let Some(provided_nonce) = extract_cookie(&req_headers, DOWNLOAD_COOKIE_NAME) else {
         return AppError::Forbidden("Missing download session cookie.".to_string()).into_response();
     };
-    let nonce_ok: bool = provided_nonce
-        .as_bytes()
-        .ct_eq(expected_nonce.as_bytes())
+    let nonce_ok: bool = myctx_files::hash_capability_token(provided_nonce)
+        .as_slice()
+        .ct_eq(expected_nonce.as_slice())
         .into();
     if !nonce_ok {
         return AppError::Forbidden("Invalid download session cookie.".to_string()).into_response();
-    }
-
-    if !state.is_cap_user_active(cap.user_id, cap.issued_at).await {
-        return AppError::NotFound("Download link is invalid or expired.".to_string())
-            .into_response();
     }
 
     // Re-enforce RLS at download time (reads metadata only on main pool)

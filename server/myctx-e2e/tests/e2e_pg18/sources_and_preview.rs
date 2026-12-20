@@ -4,9 +4,8 @@ use std::time::Duration;
 use anyhow::{Context, Result};
 use axum::body::{Body, to_bytes};
 use http::{StatusCode, header};
-use myctx::files::{FilesState, InMemoryCapabilityStore};
+use myctx::files::FilesState;
 use myctx::server::{ServerComponents, build_app};
-use myctx::types::CapabilityStore;
 use myctx_blobs::{BlobStore, LocalFsBlobStore};
 use reqwest::Method;
 use serde_json::{Value, json};
@@ -290,6 +289,8 @@ pub async fn run_flow_9_sources_ui_and_sync(
     assert!(created_body["source"].get("password").is_none());
     let source_id = json_uuid(&created_body["source"], "id")?;
 
+    check_cursor_conflicts(env, source_id).await?;
+
     // GET /api/me shows username & source name but NEVER echoes the password
     let me2_text = alice_web.get("/api/me").await?.text().await?;
     assert!(me2_text.contains("Alice Private Inbox"));
@@ -318,6 +319,10 @@ pub async fn run_flow_9_sources_ui_and_sync(
         .await?;
     assert_eq!(test_body["folders"], json!(["INBOX", "School"]));
 
+    let queued =
+        myctx::sources::store::get_enabled_source_for_sync(env.pools.main_pool(), source_id)
+            .await?
+            .context("mailbox before sync")?;
     // Alice triggers Sync Now -> imports school email + PDF attachment into alice's userspace
     let sync_body = alice_web
         .post_json(
@@ -377,6 +382,13 @@ pub async fn run_flow_9_sources_ui_and_sync(
         )
         .await?;
     assert_eq!(json_arr(&bob_search_school, "documents")?.len(), 0);
+
+    // A request queued before the other server completed must re-read
+    // the current mailbox and cursor before it contacts IMAP.
+    let stale_retry = env.sync_engine.sync_source_record(&queued).await?;
+    assert_eq!(stale_retry.imported_documents, 0);
+    assert_eq!(stale_retry.fetched_messages, 0);
+    assert!(env.sync_engine.sync_due_sources().await?.is_empty());
 
     // Re-sync is incremental & idempotent
     let sync_again_body = alice_web
@@ -788,7 +800,10 @@ pub async fn run_flow_9_sources_ui_and_sync(
         let enc_key_id: Option<String> = sqlx::Row::get(row, "enc_key_id");
         let details_text: String = sqlx::Row::get(row, "details_text");
 
-        if actor == "sources-ui" {
+        if actor == myctx::sources::store::AUDIT_ACTOR_CLI {
+            assert_eq!(action, "source.synced");
+            assert!(auth_key_id.is_none() && session_jti.is_none());
+        } else if actor == "sources-ui" {
             assert!(
                 session_jti.as_deref().is_some_and(|s| !s.is_empty()),
                 "expected non-empty session_jti on sources-ui action {action}"
@@ -1094,14 +1109,17 @@ async fn verify_content_preview_api(
     let mut retry = args.clone();
     retry["request_id"] = pending["request_id"].clone();
     let download = env.tool_ok(alice_jwt, "get_secret", retry).await?;
-    let response = env
-        .http
-        .post(json_str(&download, "download_url")?)
-        .send()
-        .await?;
-    assert_eq!(response.status(), StatusCode::OK);
-    let pending = env.tool_ok(alice_jwt, "get_secret", args).await?;
+    let url_once = json_str(&download, "download_url")?;
+    let redeem = || env.http.post(url_once).send();
+    let (a, b) = tokio::try_join!(redeem(), redeem())?;
+    assert!(matches!(
+        (a.status(), b.status()),
+        (StatusCode::OK, StatusCode::NOT_FOUND) | (StatusCode::NOT_FOUND, StatusCode::OK)
+    ));
+    drop((a, b));
+    let pending = env.tool_ok(alice_jwt, "get_secret", args.clone()).await?;
     alice.decide_secret(&pending, "always").await?;
+    let granted = env.tool_ok(alice_jwt, "get_secret", args).await?;
     let approved = search().await?;
     assert_eq!(&approved["documents"][0]["matches"][0], page);
     assert!(!approved.to_string().contains("verificationphrase"));
@@ -1117,6 +1135,20 @@ async fn verify_content_preview_api(
         )
         .await?;
     assert_eq!(search().await?["documents"], json!([]));
+    let revoked = env
+        .http
+        .post(json_str(&granted, "download_url")?)
+        .send()
+        .await?;
+    assert_eq!(revoked.status(), StatusCode::NOT_FOUND);
+    let reads: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM mcp.auth_audit_log
+        WHERE action='secret.read' AND details->>'file_id'=$1",
+    )
+    .bind(file_id.to_string())
+    .fetch_one(&env.ephemeral_admin_pool)
+    .await?;
+    assert_eq!(reads, 1);
     assert!(json_arr(&alice.get_json(url).await?, "files")?.is_empty());
     let by_name = env
         .tool_ok(
@@ -2920,12 +2952,9 @@ async fn verify_preview_disabled_sources_and_triage_check(
     alice_cookie: &str,
 ) -> Result<()> {
     let blobs: Arc<dyn BlobStore> = Arc::new(LocalFsBlobStore::open(env.blob_dir.clone())?);
-    let caps: Arc<dyn CapabilityStore> =
-        Arc::new(InMemoryCapabilityStore::from_config(&env.config.files));
     let files = Arc::new(FilesState::new(
         env.config.clone(),
         env.pools.clone(),
-        caps.clone(),
         blobs.clone(),
     ));
     // Session verification uses the normal OAuth pool. A lazy console pool lets
@@ -2942,7 +2971,6 @@ async fn verify_preview_disabled_sources_and_triage_check(
         ),
         oauth: env.oauth.clone(),
         files,
-        caps,
         blobs,
         sources: None,
     })?;
@@ -3079,5 +3107,39 @@ async fn verify_preview_disabled_sources_and_triage_check(
         .execute(&env.ephemeral_admin_pool)
         .await?;
 
+    Ok(())
+}
+
+async fn check_cursor_conflicts(env: &E2eEnv, source_id: Uuid) -> Result<()> {
+    use myctx::sources::store::{advance_imap_cursor, get_imap_cursor, get_user_source};
+    let pool = env.pools.main_pool();
+    let source = get_user_source(pool, env.alice_id, source_id)
+        .await?
+        .context("new mailbox")?;
+    let folder = "test-folder";
+    let first = advance_imap_cursor(pool, &source, folder, None, 5, 17).await?;
+    let next = advance_imap_cursor(pool, &source, folder, Some(&first), 6, 1).await?;
+    assert!(
+        advance_imap_cursor(pool, &source, folder, Some(&first), 5, 18)
+            .await
+            .is_err()
+    );
+    assert_eq!(get_imap_cursor(pool, source_id, folder).await?, Some(next));
+    // Simulate a source reset on another replica, including losing the cursor.
+    sqlx::query("UPDATE ingest.sources SET config=config WHERE id=$1")
+        .bind(source_id)
+        .execute(&env.ephemeral_admin_pool)
+        .await?;
+    sqlx::query("DELETE FROM ingest.imap_cursors WHERE source_id=$1 AND folder=$2")
+        .bind(source_id)
+        .bind(folder)
+        .execute(&env.ephemeral_admin_pool)
+        .await?;
+    assert!(
+        advance_imap_cursor(pool, &source, folder, None, 5, 19)
+            .await
+            .is_err()
+    );
+    assert!(get_imap_cursor(pool, source_id, folder).await?.is_none());
     Ok(())
 }

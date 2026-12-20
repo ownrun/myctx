@@ -9,7 +9,7 @@ use myctx_blobs::{BlobStore, StoreRegistry};
 use myctx_core::config::Config;
 use myctx_core::db::DbPools;
 use myctx_core::error::AppError;
-use myctx_core::types::{AuthUser, CapabilityStore};
+use myctx_core::types::AuthUser;
 use myctx_sources::SourcesHandle;
 use rmcp::handler::server::router::tool::ToolRouter;
 use rmcp::handler::server::tool::Extension;
@@ -79,7 +79,6 @@ impl MyctxMcpServer {
     pub fn new(
         config: Arc<Config>,
         pools: DbPools,
-        caps: Arc<dyn CapabilityStore>,
         blobs: Arc<dyn BlobStore>,
         sources: Option<SourcesHandle>,
     ) -> Self {
@@ -97,7 +96,6 @@ impl MyctxMcpServer {
             deps: ToolDeps {
                 config,
                 pools,
-                caps,
                 blobs,
                 registry: None,
                 sources,
@@ -541,11 +539,10 @@ impl ServerHandler for MyctxMcpServer {
 pub fn streamable_http_service(
     config: Arc<Config>,
     pools: DbPools,
-    caps: Arc<dyn CapabilityStore>,
     blobs: Arc<dyn BlobStore>,
     sources: Option<SourcesHandle>,
 ) -> Result<StreamableHttpService<MyctxMcpServer, NeverSessionManager>> {
-    streamable_http_service_with_registry(config, pools, caps, blobs, None, sources)
+    streamable_http_service_with_registry(config, pools, blobs, None, sources)
 }
 
 /// Build the stateless JSON Streamable HTTP MCP service with an optional [`StoreRegistry`] for
@@ -553,7 +550,6 @@ pub fn streamable_http_service(
 pub fn streamable_http_service_with_registry(
     config: Arc<Config>,
     pools: DbPools,
-    caps: Arc<dyn CapabilityStore>,
     blobs: Arc<dyn BlobStore>,
     registry: Option<Arc<StoreRegistry>>,
     sources: Option<SourcesHandle>,
@@ -569,7 +565,7 @@ pub fn streamable_http_service_with_registry(
         .with_allowed_origins(rmcp_origins)
         .with_max_request_body_bytes(max_body);
 
-    let mut server = MyctxMcpServer::new(config, pools, caps, blobs, sources);
+    let mut server = MyctxMcpServer::new(config, pools, blobs, sources);
     if let Some(reg) = registry {
         server = server.with_registry(reg);
     }
@@ -885,16 +881,7 @@ required_scopes = ["context:read"]
         let blobs: Arc<dyn BlobStore> = Arc::new(myctx_blobs::LocalFsBlobStore::open(
             blob_dir.path().to_path_buf(),
         )?);
-        let caps: Arc<dyn CapabilityStore> = Arc::new(
-            myctx_files::InMemoryCapabilityStore::from_config(&config.files),
-        );
-        let server = MyctxMcpServer::new(
-            config.clone(),
-            pools.clone(),
-            caps.clone(),
-            blobs.clone(),
-            None,
-        );
+        let server = MyctxMcpServer::new(config.clone(), pools.clone(), blobs.clone(), None);
         assert_eq!(server.tool_router.list_all().len(), 13);
 
         let toml_no_secrets = format!(
@@ -942,15 +929,11 @@ enabled = true
             blobs.clone(),
             cipher,
         ));
-        let sources_handle = SourcesHandle {
-            sync,
-            drafts: Arc::new(myctx_sources::SourceDraftStore::new()),
-        };
+        let sources_handle = SourcesHandle { sync };
 
         let server_no_secrets = MyctxMcpServer::new(
             cfg_no_secrets.clone(),
             pools.clone(),
-            caps.clone(),
             blobs.clone(),
             Some(sources_handle.clone()),
         );
@@ -963,7 +946,7 @@ enabled = true
                 .any(|t| matches!(t.name.as_ref(), "get_secret" | "set_secret"))
         );
 
-        let server_all = MyctxMcpServer::new(config, pools, caps, blobs, Some(sources_handle));
+        let server_all = MyctxMcpServer::new(config, pools, blobs, Some(sources_handle));
         assert_eq!(server_all.tool_router.list_all().len(), 17);
 
         let info = server.get_info();

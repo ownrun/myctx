@@ -34,7 +34,6 @@ use crate::http::{self as myctx_http, ConsoleState};
 use crate::mcp;
 use crate::oauth::OAuthState;
 use crate::sources::SourcesHandle;
-use crate::types::CapabilityStore;
 
 const HEADER_REQUEST_ID: &str = "x-request-id";
 const HEADER_MCP_PROTOCOL_VERSION: HeaderName = HeaderName::from_static("mcp-protocol-version");
@@ -53,7 +52,6 @@ pub struct ServerComponents {
     pub pools: DbPools,
     pub oauth: Arc<OAuthState>,
     pub files: Arc<FilesState>,
-    pub caps: Arc<dyn CapabilityStore>,
     pub blobs: Arc<dyn BlobStore>,
     pub sources: Option<SourcesHandle>,
 }
@@ -88,7 +86,6 @@ pub fn build_app(components: ServerComponents) -> Result<Router> {
         pools,
         oauth,
         files,
-        caps,
         blobs,
         sources,
     } = components;
@@ -121,7 +118,6 @@ pub fn build_app(components: ServerComponents) -> Result<Router> {
     let mcp_service = mcp::streamable_http_service_with_registry(
         config.clone(),
         pools.clone(),
-        caps,
         blobs.clone(),
         registry.clone(),
         sources.clone(),
@@ -468,7 +464,6 @@ mod tests {
     use super::*;
     use crate::config::{Config, RuntimeSecrets};
     use crate::db::DbPools;
-    use crate::files::InMemoryCapabilityStore;
     use crate::http::oauth::www_authenticate_header;
     use crate::oauth::OAuthState;
 
@@ -525,13 +520,10 @@ blob_dir = "{}"
         let pools = DbPools::from_pools(main_pool, file_pool, 10_000, 30_000);
         let blobs: Arc<dyn BlobStore> =
             Arc::new(LocalFsBlobStore::open(blob_dir.path().to_path_buf())?);
-        let caps: Arc<dyn CapabilityStore> =
-            Arc::new(InMemoryCapabilityStore::from_config(&config.files));
         let oauth = Arc::new(OAuthState::new(config.clone(), pools.clone())?);
         let files = Arc::new(FilesState::new(
             config.clone(),
             pools.clone(),
-            caps.clone(),
             blobs.clone(),
         ));
 
@@ -540,7 +532,6 @@ blob_dir = "{}"
             pools,
             oauth,
             files,
-            caps,
             blobs,
             sources: None,
         })?;
@@ -1173,13 +1164,10 @@ recipients = ["{pub_rec}"]
             .acquire_timeout(Duration::from_millis(200))
             .connect_lazy("postgres://myctx_mcp:pw@127.0.0.1:1/context")?;
         let pools = DbPools::from_pools(main_pool, file_pool, 10_000, 30_000);
-        let caps: Arc<dyn CapabilityStore> =
-            Arc::new(InMemoryCapabilityStore::from_config(&config.files));
         let oauth = Arc::new(OAuthState::new(config.clone(), pools.clone())?);
         let files = Arc::new(FilesState::with_registry(
             config.clone(),
             pools.clone(),
-            caps.clone(),
             registry.clone(),
         ));
 
@@ -1188,7 +1176,6 @@ recipients = ["{pub_rec}"]
             pools,
             oauth,
             files,
-            caps,
             blobs,
             sources: None,
         })?;

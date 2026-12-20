@@ -16,6 +16,7 @@ pub const FEED_CACHE_MAX_PER_OWNER: usize = 16;
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct FeedCacheKey {
+    pub revisions: Vec<(Uuid, DateTime<Utc>)>,
     pub owner_user_id: UserId,
     pub source_id: Option<Uuid>,
     pub kind: Option<SourceKind>,
@@ -120,20 +121,6 @@ impl RawFeedHit {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
-struct SourceContextCacheKey {
-    pub owner_user_id: UserId,
-    pub source_id: Uuid,
-    pub folder: String,
-}
-
-struct CachedSourceContext {
-    pub uidvalidity: u32,
-    hits: Vec<RawImapMember>,
-    inserted_at: Instant,
-    last_used_seq: u64,
-}
-
 #[derive(Debug, Clone)]
 pub struct CachedFeedPayload {
     pub sources: Vec<EmailFeedSourceStatus>,
@@ -157,7 +144,6 @@ pub struct FeedHeaderCache {
     max_per_owner: usize,
     seq: u64,
     entries: HashMap<FeedCacheKey, CachedFeedEntry>,
-    source_contexts: HashMap<SourceContextCacheKey, CachedSourceContext>,
 }
 
 fn evict_lru_caps<K, V>(
@@ -201,7 +187,6 @@ impl FeedHeaderCache {
             max_per_owner: max_per_owner.max(1),
             seq: 0,
             entries: HashMap::new(),
-            source_contexts: HashMap::new(),
         }
     }
 
@@ -213,8 +198,6 @@ impl FeedHeaderCache {
     fn purge_expired(&mut self, now: Instant) {
         let ttl = self.ttl;
         self.entries
-            .retain(|_, entry| now.saturating_duration_since(entry.inserted_at) < ttl);
-        self.source_contexts
             .retain(|_, entry| now.saturating_duration_since(entry.inserted_at) < ttl);
     }
 
@@ -263,81 +246,6 @@ impl FeedHeaderCache {
         );
     }
 
-    pub fn get_source_context(
-        &mut self,
-        owner_user_id: UserId,
-        source_id: Uuid,
-        folder: &str,
-        uidvalidity: u32,
-        now: Instant,
-    ) -> Option<Vec<RawImapMember>> {
-        let key = SourceContextCacheKey {
-            owner_user_id,
-            source_id,
-            folder: folder.to_string(),
-        };
-        let is_fresh = self
-            .source_contexts
-            .get(&key)
-            .is_some_and(|e| now.saturating_duration_since(e.inserted_at) < self.ttl);
-        if !is_fresh {
-            self.source_contexts.remove(&key);
-            return None;
-        }
-        let next_seq = self.next_seq();
-        let entry = self.source_contexts.get_mut(&key)?;
-        if uidvalidity > 0 && entry.uidvalidity != uidvalidity {
-            return None;
-        }
-        entry.last_used_seq = next_seq;
-        Some(entry.hits.clone())
-    }
-
-    pub fn insert_source_context(
-        &mut self,
-        owner_user_id: UserId,
-        source_id: Uuid,
-        folder: &str,
-        uidvalidity: u32,
-        hits: Vec<RawImapMember>,
-        now: Instant,
-    ) {
-        self.purge_expired(now);
-        let next_seq = self.next_seq();
-        let key = SourceContextCacheKey {
-            owner_user_id,
-            source_id,
-            folder: folder.to_string(),
-        };
-
-        if let Some(existing) = self.source_contexts.get_mut(&key) {
-            existing.uidvalidity = uidvalidity;
-            existing.hits = hits;
-            existing.inserted_at = now;
-            existing.last_used_seq = next_seq;
-            return;
-        }
-
-        evict_lru_caps(
-            &mut self.source_contexts,
-            key.owner_user_id,
-            self.max_per_owner,
-            self.max_global,
-            |k| k.owner_user_id,
-            |e| e.last_used_seq,
-        );
-
-        self.source_contexts.insert(
-            key,
-            CachedSourceContext {
-                uidvalidity,
-                hits,
-                inserted_at: now,
-                last_used_seq: next_seq,
-            },
-        );
-    }
-
     #[cfg(test)]
     pub fn len(&self) -> usize {
         self.entries.len()
@@ -345,7 +253,5 @@ impl FeedHeaderCache {
 
     pub fn invalidate_owner(&mut self, owner_user_id: UserId) {
         self.entries.retain(|k, _| k.owner_user_id != owner_user_id);
-        self.source_contexts
-            .retain(|k, _| k.owner_user_id != owner_user_id);
     }
 }

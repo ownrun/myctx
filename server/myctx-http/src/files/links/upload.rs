@@ -1,8 +1,9 @@
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use axum::Json;
 use axum::body::Body;
-use axum::extract::{Multipart, Path, Query, State};
+use axum::extract::{FromRequest, Multipart, Path, Query, Request, State};
 use axum::http::{HeaderMap, StatusCode, header};
 use axum::response::{Html, IntoResponse, Response};
 use bytes::Bytes;
@@ -62,14 +63,31 @@ pub async fn parse_and_stage_gateway_multipart(
     parse_and_stage_multipart_upload(opts, multipart).await
 }
 
+// Both form and raw uploads renew only while the request body is advancing.
+// This flag is private to this request. PostgreSQL decides who owns the claim.
+fn track_progress(body: Body) -> (Body, impl FnMut() -> bool) {
+    let progress = Arc::new(AtomicBool::new(false));
+    let flag = progress.clone();
+    let stream = body.into_data_stream().inspect(move |chunk| {
+        if chunk.as_ref().is_ok_and(|bytes| !bytes.is_empty()) {
+            flag.store(true, Ordering::Relaxed);
+        }
+    });
+    (Body::from_stream(stream), move || {
+        progress.swap(false, Ordering::Relaxed)
+    })
+}
+
 /// `POST /u/{tok}`: 2-phase locked streaming multipart upload (1 file max, O(1) RAM for `blob_dir`).
 pub async fn post_upload_file(
     State(state): State<Arc<FilesState>>,
     Path(tok): Path<String>,
-    headers: HeaderMap,
-    multipart: Multipart,
+    request: Request,
 ) -> Response {
-    if !verify_same_origin(&headers, state.config.server.public_base_url_trimmed()) {
+    if !verify_same_origin(
+        request.headers(),
+        state.config.server.public_base_url_trimmed(),
+    ) {
         return html_error_page(
             StatusCode::FORBIDDEN,
             "Cross-origin upload blocked",
@@ -77,9 +95,15 @@ pub async fn post_upload_file(
         );
     }
 
+    let (parts, body) = request.into_parts();
+    let (body, progress) = track_progress(body);
+    let multipart = match Multipart::from_request(Request::from_parts(parts, body), &state).await {
+        Ok(form) => form,
+        Err(err) => return err.into_response(),
+    };
     // Validate and atomically lock the upload token BEFORE acquiring `transfer_semaphore`
     // so unauthenticated bogus-token floods can never starve legitimate transfers.
-    let reservation = match state.reserve_upload(&tok) {
+    let reservation = match state.reserve_upload(&tok).await {
         Ok(c) => c,
         Err(AppError::NotFound(msg)) => {
             return html_error_page(StatusCode::NOT_FOUND, "Link expired", &msg);
@@ -90,28 +114,17 @@ pub async fn post_upload_file(
         Err(err) => return err.into_response(),
     };
 
-    let _permit = match state.transfers.acquire().await {
-        Ok(permit) => permit,
-        Err(err) => {
-            return html_error_page(
-                StatusCode::SERVICE_UNAVAILABLE,
-                "Server busy",
-                &err.to_string(),
-            );
-        }
-    };
-
-    let cap = reservation.cap();
-    if !state.is_cap_user_active(cap.user_id, cap.issued_at).await {
-        return html_error_page(
-            StatusCode::NOT_FOUND,
-            "Upload link expired",
-            "This upload link is invalid or has expired. Ask your assistant for a new link.",
-        );
-    }
-
-    let document_title = cap.document_title.clone();
-    let result = match upload_from_link(&state, reservation, LinkBody::Form(multipart)).await {
+    let document_title = reservation.cap().document_title.clone();
+    let result = match reservation
+        .run_with_progress(
+            async {
+                let _permit = state.transfers.acquire().await?;
+                upload_from_link(&state, &reservation, LinkBody::Form(multipart)).await
+            },
+            progress,
+        )
+        .await
+    {
         Ok(result) => result,
         Err(err) => return upload_error_response(err),
     };
@@ -198,17 +211,14 @@ async fn raw_upload(
         ));
     }
 
+    let (body, progress) = track_progress(body);
     let input = LinkBody::raw(&headers, query, body)?;
     let _permit = state.transfers.acquire().await?;
-    let reservation = state.reserve_upload(tok)?;
-    let cap = reservation.cap();
-    if !state.is_cap_user_active(cap.user_id, cap.issued_at).await {
-        return Err(AppError::NotFound(
-            "Upload link is invalid or expired.".to_string(),
-        ));
-    }
+    let reservation = state.reserve_upload(tok).await?;
 
-    let result = upload_from_link(state, reservation, input).await?;
+    let result = reservation
+        .run_with_progress(upload_from_link(state, &reservation, input), progress)
+        .await?;
     let mut resp = (StatusCode::CREATED, Json(result)).into_response();
     apply_json_security_headers(resp.headers_mut());
     Ok(resp)
@@ -286,7 +296,7 @@ impl LinkBody {
 /// storage lock through publication. Only a committed upload consumes the link.
 async fn upload_from_link(
     state: &FilesState,
-    reservation: ReservedUpload<'_>,
+    reservation: &ReservedUpload<'_>,
     input: LinkBody,
 ) -> Result<UploadedFileResult, AppError> {
     let ctx = state.preflight_upload_link(reservation.cap()).await?;

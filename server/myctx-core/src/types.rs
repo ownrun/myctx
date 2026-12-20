@@ -12,7 +12,6 @@ use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 use crate::config::DbRole;
-use crate::error::AppError;
 use crate::validated::{AuditReason, EffectiveScopes, ShortDescription, UserId, Username};
 
 /// Authenticated caller extracted from a verified external-AS Bearer JWT on `/mcp`.
@@ -198,7 +197,7 @@ pub struct FileLinkInfo {
     pub created_at: DateTime<Utc>,
 }
 
-/// Kept only in the gateway. Never expose the grant or sign-in binding in a URL.
+/// Stored with the link. Never expose the grant or sign-in binding in a URL.
 #[derive(Debug, Clone)]
 pub struct ApprovedDownload {
     pub grant: Uuid,
@@ -211,7 +210,7 @@ pub enum DownloadState {
     /// Minted and awaiting human `POST /f/<tok>` confirmation.
     Pending,
     /// Bound to a 128-bit browser cookie nonce (`lc_dl`).
-    Activated { browser_nonce: String },
+    Activated { nonce_digest: Vec<u8> },
 }
 
 /// Short-lived download capability bound to a specific file, user UUID, and scopes (`/f/<tok>`).
@@ -234,10 +233,12 @@ pub enum UploadState {
     Idle { failed_attempts: u8 },
     InFlight { failed_attempts: u8 },
     Consumed,
+    Multipart,
+    Exhausted,
 }
 
 /// Whether an upload link attaches a new file or replaces an existing attachment.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum UploadTarget {
     AttachNew,
     ReplaceExisting { file_id: Uuid },
@@ -267,7 +268,7 @@ pub struct MintUploadRequest {
     pub reason: String,
 }
 
-/// Active upload capability stored in memory (`/u/<tok>`).
+/// Active upload capability stored in PostgreSQL (`/u/<tok>`).
 #[derive(Debug, Clone)]
 pub struct UploadCap {
     pub document_id: Uuid,
@@ -293,51 +294,6 @@ impl UploadCap {
             .map_or(default, AuditReason::as_str)
             .to_owned()
     }
-}
-
-/// Bounded in-memory CSPRNG capability store for `/f/<tok>` and `/u/<tok>`.
-pub trait CapabilityStore: Send + Sync {
-    /// Mint a 256-bit base64url download token (`15m` default TTL) carrying caller scopes.
-    fn mint_download(
-        &self,
-        file_id: Uuid,
-        user_id: UserId,
-        db_role: DbRole,
-        actor: String,
-        scopes: EffectiveScopes,
-        approval: Option<ApprovedDownload>,
-    ) -> Result<(String, DateTime<Utc>), AppError>;
-
-    /// Check eligibility before waiting for capacity. This never authorizes a read.
-    fn has_secret_download(&self, token: &str) -> bool;
-
-    /// Consume the short-lived URL even for a remembered grant.
-    fn take_secret_download(&self, token: &str) -> Option<DownloadCap>;
-
-    /// Look up an unexpired download capability.
-    fn get_download(&self, token: &str) -> Option<DownloadCap>;
-
-    /// Bind a random browser cookie nonce (`lc_dl`) upon human `POST /f/<tok>` confirmation.
-    fn activate_download(&self, token: &str, nonce: String) -> Result<DownloadCap, AppError>;
-
-    /// Mint a 256-bit base64url upload token (`10m` default TTL, enforcing per-user 10/min rate limit).
-    fn mint_upload(&self, req: MintUploadRequest) -> Result<(String, DateTime<Utc>), AppError>;
-
-    /// Look up an unexpired upload capability (for rendering `GET /u/<tok>`).
-    fn get_upload(&self, token: &str) -> Option<UploadCap>;
-
-    /// Atomically transition `Idle -> InFlight` on `POST /u/<tok>`, `PUT /u/<tok>/raw`,
-    /// or `POST /u/<tok>/multipart/init` to reserve the single-use upload capability.
-    fn try_begin_upload(&self, token: &str) -> Result<UploadCap, AppError>;
-
-    /// Revert `InFlight -> Idle` (bounded retry budget) if single-shot validation fails
-    /// (`413`/`415`), a stream drops mid-flight, or `POST /u/<tok>/multipart/init` fails
-    /// before transitioning `mcp.blob_uploads` to `open`.
-    fn revert_upload(&self, token: &str);
-
-    /// Mark `InFlight -> Consumed` after a single-shot PostgreSQL transaction commits or
-    /// after `POST /u/<tok>/multipart/init` durably transitions `mcp.blob_uploads` to `open`.
-    fn complete_upload(&self, token: &str);
 }
 
 /// Maximum character length for full-text search queries across MCP and Console APIs.

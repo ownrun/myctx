@@ -5,12 +5,11 @@ use myctx_blobs::BlobStore;
 use myctx_core::config::{Config, DbRole, RuntimeSecrets};
 use myctx_core::db::DbPools;
 use myctx_core::error::{AppError, McpErrorCode};
-use myctx_core::types::{AuthUser, CapabilityStore};
+use myctx_core::types::AuthUser;
 use myctx_core::validated::{AuthScope, EffectiveScopes, UserId};
 use sqlx::postgres::PgPoolOptions;
 use uuid::Uuid;
 
-use super::files::{download_cap_scopes, upload_cap_scopes};
 use super::*;
 use crate::schema::documents::{
     GetDocumentInput, ManageDocumentAction, ManageDocumentInput, OrientInput, SaveDocumentInput,
@@ -60,14 +59,10 @@ blob_dir = "{}"
     let blobs: Arc<dyn BlobStore> = Arc::new(myctx_blobs::LocalFsBlobStore::open(
         blob_dir.path().to_path_buf(),
     )?);
-    let caps: Arc<dyn CapabilityStore> = Arc::new(
-        myctx_files::InMemoryCapabilityStore::from_config(&config.files),
-    );
     Ok((
         ToolDeps {
             config,
             pools,
-            caps,
             blobs,
             registry: None,
             sources: None,
@@ -457,25 +452,6 @@ async fn tool_handlers_enforce_exact_scope_matrix_before_db_access() -> anyhow::
     .err()
     .context("a source-only client cannot request a record field")?;
     assert_insufficient_scope(err, &["context:read"])?;
-
-    // Capability scope narrowing
-    let dl_scopes = download_cap_scopes(&auth_with_scopes(&[
-        AuthScope::ContextRead,
-        AuthScope::VaultRead,
-        AuthScope::VaultWrite,
-    ])?);
-    assert!(dl_scopes.has(AuthScope::VaultRead));
-    assert!(!dl_scopes.has(AuthScope::VaultWrite));
-    assert!(!dl_scopes.has(AuthScope::ContextRead));
-
-    let ul_scopes = upload_cap_scopes(&auth_with_scopes(&[
-        AuthScope::ContextRead,
-        AuthScope::VaultRead,
-        AuthScope::VaultWrite,
-    ])?);
-    assert!(ul_scopes.has(AuthScope::VaultRead));
-    assert!(ul_scopes.has(AuthScope::VaultWrite));
-    assert!(!ul_scopes.has(AuthScope::ContextRead));
 
     Ok(())
 }

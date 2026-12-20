@@ -14,8 +14,8 @@ use super::cache::{
 };
 use super::feed::{
     annotate_feed_payload, classify_email_status, compute_feed_pagination, group_email_threads,
-    group_source_imap_members, merge_feed_hits_with_fair_quota, merge_matched_and_context_members,
-    resolve_search_folder, sanitize_feed_source_error, truncate_preview_body,
+    group_source_imap_members, merge_feed_hits_with_fair_quota, resolve_search_folder,
+    sanitize_feed_source_error, truncate_preview_body,
 };
 use super::import::{normalize_attachment_indices, parse_email_for_import};
 use super::locks::{InFlightGuard, advisory_lock_key};
@@ -180,6 +180,7 @@ fn test_owner_id(tag: u128) -> UserId {
 
 fn feed_key(owner: UserId, query: Option<&str>, limit: usize) -> FeedCacheKey {
     FeedCacheKey {
+        revisions: vec![],
         owner_user_id: owner,
         source_id: None,
         kind: None,
@@ -212,6 +213,13 @@ fn feed_header_cache_enforces_tenant_isolation_ttl_caps_and_invalidation() -> Re
     let bob_k = feed_key(bob, Some("invoice"), 30);
     cache.insert(alice_k.clone(), dummy_cached_payload("alice-src"), t0);
     cache.insert(bob_k.clone(), dummy_cached_payload("bob-src"), t0);
+
+    let mut edited = alice_k.clone();
+    edited.revisions.push((Uuid::new_v4(), Utc::now()));
+    assert!(cache.get(&edited, t0).is_none());
+    cache.insert(edited.clone(), dummy_cached_payload("new mailbox"), t0);
+    edited.revisions[0].1 += chrono::Duration::seconds(1);
+    assert!(cache.get(&edited, t0).is_none());
 
     let alice_cached = cache
         .get(&alice_k, t0 + Duration::from_secs(10))
@@ -1176,8 +1184,7 @@ fn search_as_chains_keeps_sibling_context_with_matched_flags() -> Result<()> {
         .collect();
     assert_eq!(match_flags, vec![(1, false), (2, true), (3, false)]);
 
-    // 2. Live IMAP body-match merged with cached recent siblings:
-    //    IMAP returns ONLY uid=2 (`matched = true`), cached context supplies uid=1 and uid=3.
+    // A body match is retained even if no header matches the query.
     let body_matched = vec![RawImapMember {
         folder: "INBOX".to_string(),
         uidvalidity: 9001,
@@ -1197,72 +1204,12 @@ fn search_as_chains_keeps_sibling_context_with_matched_flags() -> Result<()> {
         external_key: compute_external_key_from_message_id(src_id, "visit-2@example.com"),
         matched: true,
     }];
-    let cached_siblings = vec![
-        RawImapMember {
-            folder: "INBOX".to_string(),
-            uidvalidity: 9001,
-            hit: ImapSearchHit {
-                uid: 1,
-                from: "Dr. Elena Rossi <elena@clinic.example>".to_string(),
-                to: "lee@example.com".to_string(),
-                subject: "Annual Pediatric Well-Visit".to_string(),
-                date: Some(
-                    DateTime::parse_from_rfc3339("2026-12-10T09:00:00Z")?.with_timezone(&Utc),
-                ),
-                message_id: Some("visit-1@clinic.example".to_string()),
-                in_reply_to: None,
-                references: vec![],
-                size_bytes: 512,
-                unseen: false,
-                has_attachments: false,
-            },
-            external_key: compute_external_key_from_message_id(src_id, "visit-1@clinic.example"),
-            matched: false,
-        },
-        RawImapMember {
-            folder: "INBOX".to_string(),
-            uidvalidity: 9001,
-            hit: ImapSearchHit {
-                uid: 3,
-                from: "Dr. Elena Rossi <elena@clinic.example>".to_string(),
-                to: "lee@example.com".to_string(),
-                subject: "Re: Annual Pediatric Well-Visit".to_string(),
-                date: Some(
-                    DateTime::parse_from_rfc3339("2026-12-12T11:00:00Z")?.with_timezone(&Utc),
-                ),
-                message_id: Some("visit-3@clinic.example".to_string()),
-                in_reply_to: Some("visit-2@example.com".to_string()),
-                references: vec![
-                    "visit-1@clinic.example".to_string(),
-                    "visit-2@example.com".to_string(),
-                ],
-                size_bytes: 512,
-                unseen: false,
-                has_attachments: false,
-            },
-            external_key: compute_external_key_from_message_id(src_id, "visit-3@clinic.example"),
-            matched: false,
-        },
-    ];
-
-    let merged_members = merge_matched_and_context_members(body_matched, Some(cached_siblings));
-    let body_grouped = group_source_imap_members(
-        src_id,
-        "Gmail",
-        merged_members,
-        Some("body-only-term"),
-        true,
-    );
+    let body_grouped =
+        group_source_imap_members(src_id, "Gmail", body_matched, Some("body-only-term"), true);
     let (_, _, body_hits) =
         annotate_feed_payload(vec![], body_grouped, &HashMap::new(), &HashSet::new());
     assert_eq!(body_hits.len(), 1);
-    assert_eq!(body_hits[0].thread_count, 3);
-    let body_flags: Vec<(u32, bool)> = body_hits[0]
-        .thread_messages
-        .iter()
-        .map(|m| (m.uid, m.matched))
-        .collect();
-    assert_eq!(body_flags, vec![(1, false), (2, true), (3, false)]);
+    assert_eq!(body_hits[0].thread_count, 1);
     Ok(())
 }
 
