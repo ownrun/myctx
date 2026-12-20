@@ -1,6 +1,6 @@
 # Deploy myctx without a checkout
 
-Start with empty volumes. Choose a **dedicated VM** for bundled sign-in and automatic HTTPS, or use an **existing OIDC provider** on a VM or managed platform. Use a published image that includes `myctx bootstrap` and inline configuration support. Marketplace publication is separate.
+Start with empty volumes. Choose a **dedicated VM** for bundled sign-in and automatic HTTPS, or use an **existing OIDC provider** on a VM or managed platform. Use a published image that includes `myctx db bootstrap` and inline configuration support. Marketplace publication is separate.
 
 Follow [host and DNS preparation](../../../docs/setup.md#prepare-the-host-and-dns) up to the Git step. For existing sign-in, complete [OIDC registration](../../../docs/setup.md#register-the-oidc-client) with a public client and the group and scopes in the linked configuration. For bundled sign-in, point a second name at the same host. Replace the example names and email throughout.
 

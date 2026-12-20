@@ -35,7 +35,7 @@ server=$!
 kill -0 "$server"
 env -i PGHOST=127.0.0.1 PGPORT="${pg##*:}" POSTGRES_PASSWORD="$POSTGRES_PASSWORD" \
     CONTEXT_OWNER_PASSWORD="$OWNER_PASSWORD" MYCTX_MCP_PASSWORD="$RUNTIME_PASSWORD" \
-    "$binary" bootstrap >/dev/null
+    "$binary" db bootstrap >/dev/null
 curl -fsS --retry 30 --retry-all-errors --retry-delay 1 --max-time 5 "http://127.0.0.1:$port/readyz"
 env -i MYCTX_CONFIG_TOML="$config" "$binary" healthcheck
 test "$(curl -sS -o /dev/null -w '%{http_code}' -H 'X-Forwarded-Proto: https' "http://127.0.0.1:$port/readyz")" = 404

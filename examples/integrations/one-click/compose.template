@@ -37,7 +37,7 @@ services:
     depends_on:
       postgres:
         condition: service_healthy
-    command: ["bootstrap"]
+    command: ["db", "bootstrap"]
     healthcheck:
       disable: true
     environment:

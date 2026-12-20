@@ -28,7 +28,7 @@ bash tests/verify_railway.sh target/debug/myctx
 
 ## 3. Prepare a Railway draft
 
-For maintainers only. Wait for a published myctx image with inline configuration, `myctx bootstrap` and the database wait option in `serve --help`. [railway.ts](railway.ts) is a Railway infrastructure definition for authoring a project. It is not a marketplace ID.
+For maintainers only. Wait for a published myctx image with inline configuration, `myctx db bootstrap` and the database wait option in `serve --help`. [railway.ts](railway.ts) is a Railway infrastructure definition for authoring a project. It is not a marketplace ID.
 
 ### 3.1 Use the template editor without provisioning a server
 

@@ -19,7 +19,7 @@ test("only the app needs a public HTTP domain and each volume belongs to one ser
   }
   assert.equal(bootstrap.deploy.restartPolicyType, "ON_FAILURE");
   assert.equal(bootstrap.volumeAttachments, undefined);
-  assert.equal(bootstrap.deploy.startCommand, "/usr/local/bin/myctx bootstrap");
+  assert.equal(bootstrap.deploy.startCommand, "/usr/local/bin/myctx db bootstrap");
   assert.deepEqual(Object.keys(services).sort(), ["bootstrap", "myctx", "postgres"]);
 });
 

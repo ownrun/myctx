@@ -20,7 +20,7 @@ export default defineRailway(() => {
 
   const bootstrap = service("bootstrap", {
     source: myctx,
-    start: "/usr/local/bin/myctx bootstrap",
+    start: "/usr/local/bin/myctx db bootstrap",
     deploy: once,
     env: {
       PGHOST: db.env.RAILWAY_PRIVATE_DOMAIN,

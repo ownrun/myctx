@@ -36,7 +36,7 @@ import json, sys
 services = json.load(sys.stdin)["services"]
 app = services["myctx"]
 assert app["image"] == services["bootstrap"]["image"]
-assert services["bootstrap"]["command"] == ["bootstrap"]
+assert services["bootstrap"]["command"] == ["db", "bootstrap"]
 assert "migrate" not in services
 assert set(app["environment"]) == {"MYCTX_DB_URL", "MYCTX_CONFIG_TOML"}
 import tomllib
