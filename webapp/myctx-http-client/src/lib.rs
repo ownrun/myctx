@@ -9,7 +9,15 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use myctx_wire::OkResponse;
-use myctx_wire::auth::{AuthInfoResponse, LogoutResponse, MeResponse};
+use myctx_wire::agents::{
+    AgentDocumentsPage, AgentDocumentsQuery, AgentLimitsRequest, AgentView, InactiveAgentView,
+    SecretApprovalView,
+};
+use myctx_wire::auth::{
+    AuthActivityResponse, AuthIdentitiesResponse, AuthInfoResponse, AuthProvidersResponse,
+    AuthSessionsResponse, LinkIdentityPayload, LinkIdentityResponse, LogoutAllResponse,
+    LogoutResponse, MeResponse,
+};
 use myctx_wire::circles::{
     AddDocumentMemberRequest, CircleEnvelope, CirclesListResponse, CreateCircleRequest,
     DocumentAclMutationResponse, InviteCircleMemberRequest, LinkDocumentCircleRequest,
@@ -17,16 +25,17 @@ use myctx_wire::circles::{
     RemoveCircleMemberResponse, SetCircleAccessRequest, SetRoleRequest, UpdateCircleRequest,
 };
 use myctx_wire::content::{
-    ContentBulkArchiveRequest, ContentBulkArchiveResponse, ContentDocumentDetailResponse,
-    ContentDocumentLinkMutationResponse, ContentDocumentMutationRequest,
-    ContentDocumentMutationResponse, ContentDocumentRelationsResponse,
-    ContentDocumentVersionsResponse, ContentDocumentsResponse, ContentFileTextResponse,
-    ContentOverviewResponse, ContentVersionDetailResponse, CreateDocumentLinkRequest,
-    DeleteDocumentLinkRequest, DeleteDocumentLinkResponse, DocumentDetailQuery, DocumentsQuery,
-    FileProtectionRequest, FileVersionsResponse, FilesQuery, FilesResponse, MultipartInitRequest,
-    MultipartInitResponse, MultipartPartResponse, MultipartStatusResponse, PutSecretRequest,
-    PutSecretResponse, RestoreFileVersionResponse, SecretRevealRequest, SecretRevealResponse,
-    SecretVersionsResponse, UpdateContentDocumentRequest, UploadedFileView, VersionDetailQuery,
+    AgentNameRequest, ApprovalDecisionRequest, ContentBulkArchiveRequest,
+    ContentBulkArchiveResponse, ContentDocumentDetailResponse, ContentDocumentLinkMutationResponse,
+    ContentDocumentMutationRequest, ContentDocumentMutationResponse,
+    ContentDocumentRelationsResponse, ContentDocumentVersionsResponse, ContentDocumentsResponse,
+    ContentFileTextResponse, ContentOverviewResponse, ContentVersionDetailResponse,
+    CreateDocumentLinkRequest, DeleteDocumentLinkRequest, DeleteDocumentLinkResponse,
+    DocumentDetailQuery, DocumentsQuery, FileProtectionRequest, FileVersionsResponse, FilesQuery,
+    FilesResponse, MultipartInitRequest, MultipartInitResponse, MultipartPartResponse,
+    MultipartStatusResponse, PutSecretRequest, PutSecretResponse, RestoreFileVersionResponse,
+    SecretRevealRequest, SecretRevealResponse, SecretVersionsResponse,
+    UpdateContentDocumentRequest, UploadedFileView, VersionDetailQuery,
 };
 use url::form_urlencoded;
 use uuid::Uuid;
@@ -814,8 +823,102 @@ impl ConsoleApi {
         self.call(ApiRequest::get("/api/auth"))
     }
 
+    pub fn auth_providers(&self) -> ApiCall<AuthProvidersResponse> {
+        self.call(ApiRequest::get("/api/auth/providers"))
+    }
+
+    pub fn auth_sessions(&self) -> ApiCall<AuthSessionsResponse> {
+        self.call(ApiRequest::get("/api/auth/sessions"))
+    }
+
+    pub fn revoke_auth_session(&self, session_id: Uuid) -> ApiCall<OkResponse> {
+        self.call(ApiRequest::delete(format!(
+            "/api/auth/sessions/{session_id}"
+        )))
+    }
+
+    pub fn logout_all_sessions(&self) -> ApiCall<LogoutAllResponse> {
+        self.call(ApiRequest::post("/api/auth/logout-all"))
+    }
+
+    pub fn auth_identities(&self) -> ApiCall<AuthIdentitiesResponse> {
+        self.call(ApiRequest::get("/api/auth/identities"))
+    }
+
+    pub fn link_auth_identity(&self, provider_id: &str) -> ApiCall<LinkIdentityResponse> {
+        self.call(
+            ApiRequest::post("/api/auth/identities/link").json(&LinkIdentityPayload {
+                provider_id: provider_id.to_string(),
+            }),
+        )
+    }
+
+    pub fn unlink_auth_identity(&self, identity_id: &str) -> ApiCall<OkResponse> {
+        let encoded = encode_path_segment(identity_id);
+        self.call(ApiRequest::delete(format!(
+            "/api/auth/identities/{encoded}"
+        )))
+    }
+
+    pub fn auth_activity(&self) -> ApiCall<AuthActivityResponse> {
+        self.call(ApiRequest::get("/api/auth/activity"))
+    }
+
     pub fn logout(&self) -> ApiCall<LogoutResponse> {
         self.call(ApiRequest::post("/api/auth/logout"))
+    }
+
+    pub fn agents(&self) -> ApiCall<Vec<AgentView>> {
+        self.call(ApiRequest::get("/api/agents"))
+    }
+
+    pub fn agent_documents(
+        &self,
+        agent_id: &str,
+        query: &AgentDocumentsQuery,
+    ) -> ApiCall<AgentDocumentsPage> {
+        self.call(ApiRequest::get(build_agent_documents_path(agent_id, query)))
+    }
+
+    pub fn update_agent_access(
+        &self,
+        agent_id: &str,
+        req: &AgentLimitsRequest,
+    ) -> ApiCall<OkResponse> {
+        let encoded = encode_path_segment(agent_id);
+        self.call(ApiRequest::put(format!("/api/agents/{encoded}")).json(req))
+    }
+
+    pub fn rename_agent(&self, agent_id: &str, name: &str) -> ApiCall<OkResponse> {
+        let encoded = encode_path_segment(agent_id);
+        self.call(
+            ApiRequest::put(format!("/api/agents/{encoded}/name")).json(&AgentNameRequest {
+                name: name.to_string(),
+            }),
+        )
+    }
+
+    pub fn inactive_agents(&self) -> ApiCall<Vec<InactiveAgentView>> {
+        self.call(ApiRequest::get("/api/secret-agents/inactive"))
+    }
+
+    pub fn forget_agent(&self, agent_id: &str) -> ApiCall<OkResponse> {
+        let encoded = encode_path_segment(agent_id);
+        self.call(ApiRequest::post(format!(
+            "/api/secret-agents/{encoded}/forget"
+        )))
+    }
+
+    pub fn secret_approvals(&self, document_id: Option<Uuid>) -> ApiCall<Vec<SecretApprovalView>> {
+        self.call(ApiRequest::get(build_secret_approvals_path(document_id)))
+    }
+
+    pub fn decide_secret_approval(
+        &self,
+        id: Uuid,
+        req: &ApprovalDecisionRequest,
+    ) -> ApiCall<OkResponse> {
+        self.call(ApiRequest::post(format!("/api/secret-approvals/{id}")).json(req))
     }
 }
 
@@ -958,6 +1061,22 @@ pub fn build_circles_path(include_archived: bool) -> String {
         "/api/circles?include_archived=1".to_string()
     } else {
         "/api/circles".to_string()
+    }
+}
+
+pub fn build_agent_documents_path(agent_id: &str, query: &AgentDocumentsQuery) -> String {
+    let encoded = encode_path_segment(agent_id);
+    let mut ser = form_urlencoded::Serializer::new(String::new());
+    ser.append_pair("q", &query.q);
+    ser.append_pair("offset", &query.offset.to_string());
+    ser.append_pair("edit", if query.edit { "true" } else { "false" });
+    format!("/api/agents/{encoded}?{}", ser.finish())
+}
+
+pub fn build_secret_approvals_path(document_id: Option<Uuid>) -> String {
+    match document_id {
+        Some(id) => format!("/api/secret-approvals?document_id={id}"),
+        None => "/api/secret-approvals".to_string(),
     }
 }
 
@@ -1114,6 +1233,34 @@ mod tests {
         assert_eq!(abort_call.request().method(), HttpMethod::Delete);
         assert_eq!(abort_call.request().group(), RouteGroup::File);
         assert!(abort_call.request().json_body().is_none());
+
+        let agent_docs_call = api.agent_documents(
+            "agent/1",
+            &AgentDocumentsQuery {
+                q: "tax 2026".to_string(),
+                offset: 50,
+                edit: true,
+            },
+        );
+        assert_eq!(
+            agent_docs_call.request().path(),
+            "/api/agents/agent%2F1?q=tax+2026&offset=50&edit=true"
+        );
+        assert_eq!(agent_docs_call.request().effect_kind(), Effect::Read);
+
+        let approval_call = api.secret_approvals(Some(doc_id));
+        assert_eq!(
+            approval_call.request().path(),
+            format!("/api/secret-approvals?document_id={doc_id}")
+        );
+
+        let unlink_call = api.unlink_auth_identity("id/abc");
+        assert_eq!(unlink_call.request().method(), HttpMethod::Delete);
+        assert_eq!(
+            unlink_call.request().path(),
+            "/api/auth/identities/id%2Fabc"
+        );
+        assert!(unlink_call.request().requires_csrf());
     }
 
     #[test]
