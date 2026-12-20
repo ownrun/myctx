@@ -31,6 +31,8 @@ pub async fn run(env: &E2eEnv) -> Result<()> {
         .await?;
     tx.commit().await?;
 
+    keyword_search(env).await?;
+
     // Same documents, files and top hits, with eight times as many chunks.
     let short = rank(env, 1, None, None).await?;
     let long = rank(env, 8, None, None).await?;
@@ -38,6 +40,52 @@ pub async fn run(env: &E2eEnv) -> Result<()> {
     let filtered = rank(env, 8, None, Some(vec!["needle".to_string()])).await?;
     assert_eq!(filtered, serde_json::json!([long[1]]));
     assert_eq!(rank(env, 8, Some(&space), None).await?, long);
+    Ok(())
+}
+
+// All titles and filenames match. The scalar access level is only needed
+// for the small result window, even on a cached query plan.
+async fn keyword_search(env: &E2eEnv) -> Result<()> {
+    let mut tx = env.begin_vault_tx(env.alice_id).await?;
+    tx.execute("RESET ROLE").await?;
+    tx.execute("SET LOCAL track_functions = 'all'").await?;
+    tx.execute("SET LOCAL plan_cache_mode = force_generic_plan")
+        .await?;
+    let before = checks(&mut tx).await?;
+    tx.execute("SET LOCAL ROLE myctx_vault").await?;
+    tx.execute("SET LOCAL myctx.keyword_search = 'on'").await?;
+    let limit = 10_i32;
+    let levels: Vec<i16> = sqlx::query_scalar(concat!(
+        "SELECT my_access_level FROM (",
+        include_str!("../../../myctx-store/src/search_documents.sql"),
+        " ORDER BY i.exact_title DESC, i.title_rank DESC, least(i.ordinality, i.target_rank),
+                   i.target_rank NULLS LAST, i.updated_at DESC, i.id LIMIT $5) results"
+    ))
+    .bind("review")
+    .bind(None::<&str>)
+    .bind(None::<Vec<String>>)
+    .bind(false)
+    .bind(limit)
+    .bind(None::<i32>)
+    .bind(false)
+    .bind(false)
+    .bind(None::<&str>)
+    .bind(None::<&str>)
+    .bind(true)
+    .bind(FILE_EXTRACTOR_VERSION)
+    .bind(true)
+    .fetch_all(&mut *tx)
+    .await?;
+    tx.execute("RESET ROLE").await?;
+    let after = checks(&mut tx).await?;
+    tx.rollback().await?;
+    assert_eq!(levels.len(), limit as usize);
+    assert!(levels.iter().all(|level| *level >= 1));
+    let grants = after.4 - before.4;
+    assert!(
+        grants <= 2 * i64::from(limit),
+        "{grants} scalar grant lookups"
+    );
     Ok(())
 }
 

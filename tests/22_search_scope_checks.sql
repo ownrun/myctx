@@ -42,16 +42,17 @@ BEGIN
   -- key for the name and one for all allowed passages, even when called
   -- directly. Document readers see protected names without their text.
   FOR request IN SELECT * FROM (VALUES
-    (owner_id,'console:full',           ARRAY[1,2,1,10,4]),
-    (owner_id,'context:read',           ARRAY[1,0,1,1,1]),
-    (owner_id,'context:read,vault:read',ARRAY[1,1,1,6,3]),
-    (owner_id,'vault:read',             ARRAY[0,1,0,0,0]),
-    (other_id,'console:full',           ARRAY[0,0,0,0,0]),
-    (owner_id,'console:full',           ARRAY[1,2,1,10,4])
+    (owner_id,'console:full',           ARRAY[1,2,1,10,4,4,1]),
+    (owner_id,'context:read',           ARRAY[1,0,1,1,1,0,1]),
+    (owner_id,'context:read,vault:read',ARRAY[1,1,1,6,3,2,1]),
+    (owner_id,'vault:read',             ARRAY[0,1,0,0,0,2,0]),
+    (other_id,'console:full',           ARRAY[0,0,0,0,0,0,0]),
+    (owner_id,'console:full',           ARRAY[1,2,1,10,4,4,1])
   ) AS cases(uid,scopes,expected)
-  CROSS JOIN (VALUES (false),(true)) AS modes(ranking) LOOP
-    -- Exercise both point reads and batched ranking with the same cached plan.
-    PERFORM set_config('myctx.embedding_search',CASE WHEN request.ranking THEN filters::text ELSE '' END,true);
+  CROSS JOIN (VALUES ('point'),('embedding'),('keyword')) AS modes(mode) LOOP
+    -- Exercise point reads and both search paths with the same cached plan.
+    PERFORM set_config('myctx.embedding_search',CASE WHEN request.mode='embedding' THEN filters::text ELSE '' END,true);
+    PERFORM set_config('myctx.keyword_search',CASE WHEN request.mode='keyword' THEN 'on' ELSE '' END,true);
     PERFORM set_config('myctx.user_id',request.uid::text,true);
     PERFORM set_config('myctx.scopes',request.scopes,true);
     SELECT ARRAY[
@@ -59,11 +60,13 @@ BEGIN
       (SELECT count(*) FROM vault.files WHERE document_id=doc),
       (SELECT count(*) FROM context.document_embeddings WHERE document_id=doc),
       (SELECT count(*) FROM context.target_embeddings WHERE document_id=doc),
-      (SELECT count(*) FROM context.visible_embedding_targets())
+      (SELECT count(*) FROM context.visible_embedding_targets()),
+      (SELECT count(*) FROM vault.file_pages),
+      (SELECT count(*) FROM context.search_readable_documents())
     ] INTO counts;
     IF counts IS DISTINCT FROM request.expected THEN
-      RAISE EXCEPTION 'wrong search visibility for % with %: % instead of %',
-        request.uid,request.scopes,counts,request.expected;
+      RAISE EXCEPTION 'wrong % visibility for % with %: % instead of %',
+        request.mode,request.uid,request.scopes,counts,request.expected;
     END IF;
   END LOOP;
   PERFORM set_config('myctx.user_id',owner_id::text,true);

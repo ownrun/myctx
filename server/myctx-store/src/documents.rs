@@ -365,6 +365,13 @@ async fn query_lexical(
     include_secrets: bool,
     plain: bool,
 ) -> Result<Vec<DocumentListRow>, AppError> {
+    // This transaction only runs the keyword query. Use set-based read
+    // policies for its scans without changing point reads on pooled sessions.
+    sqlx::query("SET LOCAL myctx.keyword_search = 'on'")
+        .execute(&mut **tx)
+        .await
+        .map_err(AppError::from_sqlx)?;
+
     let (expiring_days, include_overdue, console_window) = match q.expiring {
         None => (None, false, false),
         Some(ExpiringSearchFilter::ConsoleWindow { days }) => (Some(days), true, true),
