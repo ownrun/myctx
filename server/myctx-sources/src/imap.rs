@@ -1468,8 +1468,9 @@ fn is_disallowed_ipv6(ip: Ipv6Addr) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
     use rstest::rstest;
+
+    use super::*;
 
     #[rstest]
     // Private / loopback / link-local IPv4
@@ -1567,8 +1568,9 @@ mod tests {
 
     #[test]
     fn check_imap_greeting_rejects_eof_and_bye_and_accepts_ok() -> anyhow::Result<()> {
-        use async_imap::imap_proto::{Outcome, Response, Status};
         use std::borrow::Cow;
+
+        use async_imap::imap_proto::{Outcome, Response, Status};
 
         assert!(check_imap_greeting(None, "IMAP greeting").is_err());
 

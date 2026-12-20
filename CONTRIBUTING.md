@@ -17,7 +17,7 @@ For substantial changes, outline the problem, alternatives, trade-offs and open 
 <a name="rust"></a>
 <a name="21-rust"></a>
 
-Build with stable Rust. The console assets are included.
+Build with stable Rust. The console assets are included. For formatting, run `./scripts/fmt.sh`. It installs the pinned nightly formatter through rustup on first use and leaves the default toolchain unchanged.
 
 ```sh
 cargo build --locked -p myctx

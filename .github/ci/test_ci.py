@@ -23,6 +23,10 @@ class Routing(unittest.TestCase):
         server = changes.SERVER
         for path, expected in [
             ("docs/setup.md", set()),
+            ("rustfmt.toml", {"format"}),
+            ("scripts/fmt.sh", {"format"}),
+            ("server/myctx/src/main.rs", server | {"format"}),
+            ("webapp/src/main.rs", {"format", "webapp"}),
             ("scripts/docs.py", set()),
             ("scripts/check.py", changes.SUITES),
             (".github/ci/changes.py", changes.SUITES),
@@ -44,13 +48,13 @@ class Routing(unittest.TestCase):
             ("examples/demo/Dockerfile", {"demo"}),
             ("migrations/new.up.sql", server | {"demo", "package"}),
             ("tests/permissions.sql", {"sql"}),
-            ("server/myctx-e2e/tests/e2e_pg18.rs", {"rust", "e2e"}),
+            ("server/myctx-e2e/tests/e2e_pg18.rs", {"format", "rust", "e2e"}),
             ("tests/verify_migrations.sh", {"sql"}),
             ("webapp/style.css", {"webapp"}),
             ("webapp/Trunk.toml", {"webapp"}),
-            ("domain/myctx-types/src/lib.rs", server | {"webapp"}),
+            ("domain/myctx-types/src/lib.rs", server | {"format", "webapp"}),
             ("Cargo.toml", changes.SUITES),
-            ("webapp/Cargo.toml", server | {"dependencies", "package", "webapp"}),
+            ("webapp/Cargo.toml", server | {"format", "dependencies", "package", "webapp"}),
         ]:
             with self.subTest(path=path):
                 self.assertEqual(changes.classify([path]), expected)
@@ -60,7 +64,7 @@ class Routing(unittest.TestCase):
         self.assertEqual(changes.plan("workflow_dispatch", "[]"), changes.SUITES)
         self.assertEqual(changes.plan("push", ""), changes.SUITES)
         self.assertEqual(changes.plan("push", "[]"), changes.SUITES)
-        self.assertEqual(changes.plan("pull_request", '["server/old.rs", "docs/new.md"]'), changes.SERVER)
+        self.assertEqual(changes.plan("pull_request", '["server/old.rs", "docs/new.md"]'), changes.SERVER | {"format"})
         self.assertEqual(changes.plan("pull_request", '["tests/example file.sql"]'), {"sql"})
 
     @patch("release.notes")
@@ -130,11 +134,8 @@ class RepositoryChecks(unittest.TestCase):
                 errors = check.check_licenses({"node_modules/sample": info})
                 self.assertEqual(bool(errors), license_id != "MIT")
 
-    def test_import_and_character_rules(self):
+    def test_character_rule(self):
         errors = []
-        check.check_imports("example.rs", ["use crate::a;", "use std::fs;"], errors)
-        self.assertTrue(errors)
-        errors.clear()
         check.check_characters("example.md", "example\u2014text", errors)
         self.assertTrue(errors)
 

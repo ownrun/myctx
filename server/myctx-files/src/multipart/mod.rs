@@ -63,14 +63,13 @@ use tokio::sync::OwnedMutexGuard;
 use uuid::Uuid;
 use zeroize::Zeroizing;
 
-use self::types::{UploadSessionRow, VerifiedSessionStore, release_fenced_lease_on_pool};
-use crate::FileTransfers;
-
 pub use self::types::{
     MultipartCaller, MultipartFraming, MultipartInitInput, MultipartInitResponse,
     MultipartPartResponse, MultipartStatusResponse, MultipartSweepStats, compute_multipart_framing,
     hash_capability_token, multipart_error_response,
 };
+use self::types::{UploadSessionRow, VerifiedSessionStore, release_fenced_lease_on_pool};
+use crate::FileTransfers;
 
 impl FileTransfers {
     /// Returns `true` when the active `default_store` is a writable S3 store capable of
