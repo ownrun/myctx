@@ -6,11 +6,16 @@ use leptos::task::spawn_local;
 use myctx_http_client::upload::clear_stored_sessions;
 use myctx_http_client::{ApiClientError, ConsoleApi};
 use myctx_ui::{AliveGuard, ConfirmDialogSpec, ConfirmModal, GenCounter};
-use myctx_wire::auth::{AuthInfoResponse, AuthProviderView, WebSessionView};
+use myctx_wire::auth::{
+    AuthAuditEntryView, AuthInfoResponse, AuthProviderView, UserIdentityView, WebSessionView,
+};
 use uuid::Uuid;
+use wasm_bindgen_futures::JsFuture;
 
 use crate::app::AppOverlayState;
-use crate::routes::{ThemeMode, is_safe_redirect_url, safe_redirect_href};
+use crate::routes::{
+    AuditFilter, SettingsRoute, ThemeMode, is_auth_redirect_error, is_safe_external_nav_url,
+};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum PendingAccountAction {
@@ -58,9 +63,42 @@ fn identity_display_label(provider_id: Option<&str>, email: &str, subject: &str)
     }
 }
 
+/// Filter configured OIDC providers down to ones not already linked to this account.
+fn linkable_providers(
+    providers: &[AuthProviderView],
+    identities: &[UserIdentityView],
+) -> Vec<AuthProviderView> {
+    let linked: HashSet<&str> = identities
+        .iter()
+        .filter_map(|i| i.provider_id.as_deref())
+        .collect();
+    providers
+        .iter()
+        .filter(|p| !linked.contains(p.id.as_str()))
+        .cloned()
+        .collect()
+}
+
+fn audit_entry_matches_filter(entry: &AuthAuditEntryView, filter: AuditFilter) -> bool {
+    let action = entry.action.to_ascii_lowercase();
+    match filter {
+        AuditFilter::All => true,
+        AuditFilter::Sessions => {
+            action.contains("session")
+                || action.contains("login")
+                || action.contains("logout")
+                || action.contains("reauth")
+                || action.contains("auth")
+        }
+        AuditFilter::Identities => action.contains("identit") || action.contains("link"),
+    }
+}
+
 #[component]
 pub fn AccountSettingsView(
     api: ConsoleApi,
+    route: Signal<SettingsRoute>,
+    on_select_route: Callback<SettingsRoute>,
     theme: ReadSignal<ThemeMode>,
     set_theme: WriteSignal<ThemeMode>,
     on_signed_out: Callback<()>,
@@ -69,16 +107,18 @@ pub fn AccountSettingsView(
 ) -> impl IntoView {
     let alive = AliveGuard::new();
     let load_gen = GenCounter::new();
+    let link_gen = GenCounter::new();
     let api_store = StoredValue::new(api);
     let overlay_state = use_context::<AppOverlayState>();
 
     let (auth_info, set_auth_info) = signal(Option::<AuthInfoResponse>::None);
     let (providers, set_providers) = signal(Vec::<AuthProviderView>::new());
+    let (providers_error, set_providers_error) = signal(Option::<String>::None);
     let (load_error, set_load_error) = signal(Option::<ApiClientError>::None);
     let (loading, set_loading) = signal(true);
 
     let (busy_sessions, set_busy_sessions) = signal(HashSet::<Uuid>::new());
-    let (busy_identities, set_busy_identities) = signal(HashSet::<String>::new());
+    let (unlinking_identity, set_unlinking_identity) = signal(Option::<String>::None);
     let (linking_provider, set_linking_provider) = signal(Option::<String>::None);
     let (logging_out, set_logging_out) = signal(false);
     let (logging_out_all, set_logging_out_all) = signal(false);
@@ -109,20 +149,33 @@ pub fn AccountSettingsView(
             if !alive_tok.load(Ordering::Acquire) || gen_arc.load(Ordering::Acquire) != req_gen {
                 return;
             }
-            if let Ok(prov) = providers_res {
-                let _ = set_providers.try_set(prov.providers);
-            }
             match auth_res {
                 Ok(info) => {
                     let _ = set_load_error.try_set(None);
                     let _ = set_auth_info.try_set(Some(info));
                 }
                 Err(err) => {
-                    if err.is_unauthorized() || err.reauth_url.is_some() {
+                    if is_auth_redirect_error(&err) {
                         on_auth_err(err);
-                    } else {
-                        let _ = set_load_error.try_set(Some(err));
+                        let _ = set_loading.try_set(false);
+                        return;
                     }
+                    let _ = set_load_error.try_set(Some(err));
+                }
+            }
+            match providers_res {
+                Ok(prov) => {
+                    let _ = set_providers_error.try_set(None);
+                    let _ = set_providers.try_set(prov.providers);
+                }
+                Err(err) => {
+                    if is_auth_redirect_error(&err) {
+                        on_auth_err(err);
+                        let _ = set_loading.try_set(false);
+                        return;
+                    }
+                    let _ = set_providers.try_set(Vec::new());
+                    let _ = set_providers_error.try_set(Some(err.message));
                 }
             }
             let _ = set_loading.try_set(false);
@@ -134,7 +187,7 @@ pub fn AccountSettingsView(
     });
 
     let do_logout = move |_| {
-        if logging_out.get_untracked() {
+        if logging_out.get_untracked() || logging_out_all.get_untracked() {
             return;
         }
         let Some(client) = api_store.try_get_value() else {
@@ -150,7 +203,7 @@ pub fn AccountSettingsView(
                 Ok(resp) => {
                     clear_stored_sessions();
                     if let Some(url) = resp.logout_url.as_deref()
-                        && is_safe_redirect_url(url)
+                        && is_safe_external_nav_url(url)
                         && let Some(window) = web_sys::window()
                     {
                         let _ = window.location().assign(url.trim());
@@ -160,7 +213,9 @@ pub fn AccountSettingsView(
                     on_flash("Signed out.".to_string());
                 }
                 Err(err) => {
-                    if alive_tok.load(Ordering::Acquire) {
+                    if is_auth_redirect_error(&err) {
+                        on_auth_err(err);
+                    } else if alive_tok.load(Ordering::Acquire) {
                         let _ = set_logging_out.try_set(false);
                         on_flash(err.message);
                     }
@@ -170,7 +225,10 @@ pub fn AccountSettingsView(
     };
 
     let execute_revoke_session = move |session_id: Uuid, is_current: bool| {
-        if busy_sessions.with_untracked(|s| s.contains(&session_id)) {
+        if logging_out_all.get_untracked()
+            || logging_out.get_untracked()
+            || busy_sessions.with_untracked(|s| s.contains(&session_id))
+        {
             return;
         }
         let Some(client) = api_store.try_get_value() else {
@@ -209,7 +267,7 @@ pub fn AccountSettingsView(
                     }
                 }
                 Err(err) => {
-                    if err.is_unauthorized() || err.reauth_url.is_some() {
+                    if is_auth_redirect_error(&err) {
                         on_auth_err(err);
                     } else {
                         if err.ambiguous && alive_tok.load(Ordering::Acquire) {
@@ -223,7 +281,10 @@ pub fn AccountSettingsView(
     };
 
     let execute_logout_all = move || {
-        if logging_out_all.get_untracked() {
+        if logging_out_all.get_untracked()
+            || logging_out.get_untracked()
+            || unlinking_identity.get_untracked().is_some()
+        {
             return;
         }
         let Some(client) = api_store.try_get_value() else {
@@ -249,7 +310,7 @@ pub fn AccountSettingsView(
                     ));
                 }
                 Err(err) => {
-                    if err.is_unauthorized() || err.reauth_url.is_some() {
+                    if is_auth_redirect_error(&err) {
                         on_auth_err(err);
                     } else {
                         if err.ambiguous && alive_tok.load(Ordering::Acquire) {
@@ -263,7 +324,11 @@ pub fn AccountSettingsView(
     };
 
     let execute_link_provider = move |provider_id: String| {
-        if linking_provider.get_untracked().is_some() {
+        if linking_provider.get_untracked().is_some()
+            || unlinking_identity.get_untracked().is_some()
+            || logging_out_all.get_untracked()
+            || logging_out.get_untracked()
+        {
             return;
         }
         let Some(client) = api_store.try_get_value() else {
@@ -272,26 +337,33 @@ pub fn AccountSettingsView(
         let Some(alive_tok) = alive.token() else {
             return;
         };
+        let Some((req_gen, gen_arc)) = link_gen.next_token() else {
+            return;
+        };
         set_linking_provider.set(Some(provider_id.clone()));
         let call = client.link_auth_identity(&provider_id);
         spawn_local(async move {
             let res = call.await;
-            if alive_tok.load(Ordering::Acquire) {
+            let still_current =
+                alive_tok.load(Ordering::Acquire) && gen_arc.load(Ordering::Acquire) == req_gen;
+            if alive_tok.load(Ordering::Acquire) && gen_arc.load(Ordering::Acquire) == req_gen {
                 let _ = set_linking_provider.try_set(None);
+            }
+            if !still_current {
+                return;
             }
             match res {
                 Ok(resp) => {
-                    if is_safe_redirect_url(&resp.authorize_url)
+                    if is_safe_external_nav_url(&resp.authorize_url)
                         && let Some(window) = web_sys::window()
                     {
-                        let target = safe_redirect_href(Some(&resp.authorize_url), "/?tab=auth");
-                        let _ = window.location().assign(&target);
+                        let _ = window.location().assign(resp.authorize_url.trim());
                     } else {
                         on_flash("Server returned an invalid provider redirect URL.".to_string());
                     }
                 }
                 Err(err) => {
-                    if err.is_unauthorized() || err.reauth_url.is_some() {
+                    if is_auth_redirect_error(&err) {
                         on_auth_err(err);
                     } else {
                         on_flash(format!("Failed to start provider link: {}", err.message));
@@ -302,7 +374,18 @@ pub fn AccountSettingsView(
     };
 
     let execute_unlink_identity = move |identity_id: String, label: String| {
-        if busy_identities.with_untracked(|s| s.contains(&identity_id)) {
+        // Serialize unlink mutations and recheck the remaining identity count right before dispatch.
+        if unlinking_identity.get_untracked().is_some()
+            || logging_out_all.get_untracked()
+            || logging_out.get_untracked()
+            || linking_provider.get_untracked().is_some()
+        {
+            return;
+        }
+        let remaining_count =
+            auth_info.with_untracked(|slot| slot.as_ref().map_or(0, |info| info.identities.len()));
+        if remaining_count <= 1 {
+            on_flash("At least one sign-in identity is required.".to_string());
             return;
         }
         let Some(client) = api_store.try_get_value() else {
@@ -311,16 +394,12 @@ pub fn AccountSettingsView(
         let Some(alive_tok) = alive.token() else {
             return;
         };
-        set_busy_identities.update(|s| {
-            s.insert(identity_id.clone());
-        });
+        set_unlinking_identity.set(Some(identity_id.clone()));
         let call = client.unlink_auth_identity(&identity_id);
         spawn_local(async move {
             let res = call.await;
             if alive_tok.load(Ordering::Acquire) {
-                let _ = set_busy_identities.try_update(|s| {
-                    s.remove(&identity_id);
-                });
+                let _ = set_unlinking_identity.try_set(None);
             }
             match res {
                 Ok(_) => {
@@ -335,7 +414,7 @@ pub fn AccountSettingsView(
                     on_flash(format!("Unlinked identity {label}."));
                 }
                 Err(err) => {
-                    if err.is_unauthorized() || err.reauth_url.is_some() {
+                    if is_auth_redirect_error(&err) {
                         on_auth_err(err);
                     } else {
                         if err.ambiguous && alive_tok.load(Ordering::Acquire) {
@@ -363,6 +442,8 @@ pub fn AccountSettingsView(
         }
     };
 
+    let active_audit_filter = Signal::derive(move || route.get().audit_filter);
+
     view! {
         <div>
             <div class="sheet-header">
@@ -382,7 +463,7 @@ pub fn AccountSettingsView(
                     <button
                         type="button"
                         class="btn btn-sm"
-                        disabled=move || logging_out.get()
+                        disabled=move || logging_out.get() || logging_out_all.get()
                         on:click=do_logout
                     >
                         {move || if logging_out.get() { "Signing out..." } else { "Sign out" }}
@@ -433,7 +514,15 @@ pub fn AccountSettingsView(
                     let session_count = info.sessions.len();
                     let identity_count = info.identities.len();
                     let can_unlink = identity_count > 1;
-                    let provider_list = providers.get();
+                    let provider_list = linkable_providers(&providers.get(), &info.identities);
+                    let prov_err = providers_error.get();
+                    let cur_filter = active_audit_filter.get();
+                    let total_audit = info.audit_log.len();
+                    let filtered_audit: Vec<AuthAuditEntryView> = info
+                        .audit_log
+                        .into_iter()
+                        .filter(|entry| audit_entry_matches_filter(entry, cur_filter))
+                        .collect();
 
                     view! {
                         <div>
@@ -458,11 +547,25 @@ pub fn AccountSettingsView(
                                         type="button"
                                         class="btn btn-sm"
                                         on:click=move |_| {
-                                            if let Some(window) = web_sys::window() {
-                                                let clipboard = window.navigator().clipboard();
-                                                let _ = clipboard.write_text(&mcp_url_copy);
-                                                on_flash("Copied MCP endpoint URL.".to_string());
-                                            }
+                                            let url = mcp_url_copy.clone();
+                                            let Some(alive_tok) = alive.token() else {
+                                                return;
+                                            };
+                                            let Some(window) = web_sys::window() else {
+                                                on_flash("Clipboard is unavailable in this browser.".to_string());
+                                                return;
+                                            };
+                                            let promise = window.navigator().clipboard().write_text(&url);
+                                            spawn_local(async move {
+                                                let result = JsFuture::from(promise).await;
+                                                if !alive_tok.load(Ordering::Acquire) {
+                                                    return;
+                                                }
+                                                match result {
+                                                    Ok(_) => on_flash("Copied MCP endpoint URL.".to_string()),
+                                                    Err(_) => on_flash("Could not copy MCP endpoint URL to clipboard.".to_string()),
+                                                }
+                                            });
                                         }
                                     >
                                         "Copy URL"
@@ -490,7 +593,12 @@ pub fn AccountSettingsView(
                                     <button
                                         type="button"
                                         class="btn btn-sm btn-danger"
-                                        disabled=move || logging_out_all.get()
+                                        disabled=move || {
+                                            logging_out_all.get()
+                                                || logging_out.get()
+                                                || unlinking_identity.get().is_some()
+                                                || busy_sessions.with(|s| !s.is_empty())
+                                        }
                                         on:click=move |_| {
                                             open_confirm(PendingAccountConfirm {
                                                 spec: ConfirmDialogSpec {
@@ -543,7 +651,11 @@ pub fn AccountSettingsView(
                                                             type="button"
                                                             class="btn btn-sm"
                                                             class:btn-danger=is_current
-                                                            disabled=move || busy_sessions.with(|set| set.contains(&sid))
+                                                            disabled=move || {
+                                                                logging_out_all.get()
+                                                                    || logging_out.get()
+                                                                    || busy_sessions.with(|set| set.contains(&sid))
+                                                            }
                                                             on:click=move |_| {
                                                                 if is_current {
                                                                     open_confirm(PendingAccountConfirm {
@@ -583,7 +695,6 @@ pub fn AccountSettingsView(
                                         <div>
                                             {info.identities.into_iter().map(|ident| {
                                                 let ident_id = ident.id.clone();
-                                                let ident_id_busy = ident.id.clone();
                                                 let ident_id_label = ident.id.clone();
                                                 let label = identity_display_label(
                                                     ident.provider_id.as_deref(),
@@ -615,7 +726,14 @@ pub fn AccountSettingsView(
                                                         <button
                                                             type="button"
                                                             class="btn btn-sm btn-danger"
-                                                            disabled=move || !can_unlink || busy_identities.with(|set| set.contains(&ident_id_busy))
+                                                            disabled=move || {
+                                                                !can_unlink
+                                                                    || loading.get()
+                                                                    || unlinking_identity.get().is_some()
+                                                                    || linking_provider.get().is_some()
+                                                                    || logging_out_all.get()
+                                                                    || logging_out.get()
+                                                            }
                                                             title=if can_unlink { "Unlink sign-in identity" } else { "At least one sign-in identity is required" }
                                                             on:click=move |_| {
                                                                 open_confirm(PendingAccountConfirm {
@@ -632,7 +750,7 @@ pub fn AccountSettingsView(
                                                                 });
                                                             }
                                                         >
-                                                            {move || if busy_identities.with(|set| set.contains(&ident_id_label)) {
+                                                            {move || if unlinking_identity.get().as_deref() == Some(ident_id_label.as_str()) {
                                                                 "Unlinking..."
                                                             } else {
                                                                 "Unlink"
@@ -644,6 +762,20 @@ pub fn AccountSettingsView(
                                         </div>
                                     }.into_any()
                                 }}
+
+                                {prov_err.map(|msg| view! {
+                                    <div class="banner banner-warn" style="margin-top:12px;">
+                                        <span>{format!("Could not load sign-in providers: {msg}")}</span>
+                                        <button
+                                            type="button"
+                                            class="btn btn-sm"
+                                            disabled=move || loading.get()
+                                            on:click=move |_| load_auth()
+                                        >
+                                            "Retry"
+                                        </button>
+                                    </div>
+                                })}
 
                                 {(!provider_list.is_empty()).then(|| view! {
                                     <div style="margin-top:14px;padding-top:12px;border-top:1px solid var(--border);">
@@ -660,7 +792,12 @@ pub fn AccountSettingsView(
                                                     <button
                                                         type="button"
                                                         class="btn btn-sm"
-                                                        disabled=move || linking_provider.get().is_some()
+                                                        disabled=move || {
+                                                            linking_provider.get().is_some()
+                                                                || unlinking_identity.get().is_some()
+                                                                || logging_out_all.get()
+                                                                || logging_out.get()
+                                                        }
                                                         on:click=move |_| execute_link_provider(pid.clone())
                                                     >
                                                         {move || if linking_provider.get().as_deref() == Some(pid_busy.as_str()) {
@@ -677,11 +814,37 @@ pub fn AccountSettingsView(
                             </section>
 
                             <section class="section-card" aria-label="Recent security activity">
-                                <h3 style="margin-top:0;">
-                                    {format!("Recent security activity ({})", info.audit_log.len())}
-                                </h3>
-                                {if info.audit_log.is_empty() {
-                                    view! { <p class="muted">"No recent security events recorded."</p> }.into_any()
+                                <div class="filter-bar" style="margin-bottom:10px;">
+                                    <h3 style="margin:0;">
+                                        {format!("Recent security activity ({total_audit})")}
+                                    </h3>
+                                    {(total_audit > 0).then(|| view! {
+                                        <div class="pill-group" role="group" aria-label="Filter security activity">
+                                            {AuditFilter::ALL.into_iter().map(|filter| view! {
+                                                <button
+                                                    type="button"
+                                                    class="btn btn-sm"
+                                                    class:btn-primary=move || active_audit_filter.get() == filter
+                                                    on:click=move |_| {
+                                                        let _ = on_select_route.try_run(SettingsRoute::account_with_audit(filter));
+                                                    }
+                                                >
+                                                    {filter.label()}
+                                                </button>
+                                            }).collect_view()}
+                                        </div>
+                                    })}
+                                </div>
+                                {if filtered_audit.is_empty() {
+                                    view! {
+                                        <p class="muted">
+                                            {if total_audit == 0 {
+                                                "No recent security events recorded."
+                                            } else {
+                                                "No activity matches this filter."
+                                            }}
+                                        </p>
+                                    }.into_any()
                                 } else {
                                     view! {
                                         <div class="table-card">
@@ -691,17 +854,30 @@ pub fn AccountSettingsView(
                                                         <th>"Time"</th>
                                                         <th>"Action"</th>
                                                         <th>"Actor"</th>
+                                                        <th>"Provider / Session"</th>
                                                         <th>"Details"</th>
                                                     </tr>
                                                 </thead>
                                                 <tbody>
-                                                    {info.audit_log.into_iter().map(|entry| {
+                                                    {filtered_audit.into_iter().map(|entry| {
                                                         let summary = format_audit_details(&entry.details);
+                                                        let session_short = entry.session_id.map(|id| {
+                                                            let full = id.to_string();
+                                                            full.chars().take(8).collect::<String>()
+                                                        });
                                                         view! {
                                                             <tr>
                                                                 <td class="mono muted" style="white-space:nowrap;">{entry.occurred_at}</td>
                                                                 <td><span class="badge">{entry.action}</span></td>
                                                                 <td class="mono">{entry.actor}</td>
+                                                                <td class="mono muted" style="white-space:nowrap;">
+                                                                    {entry.provider_id.map(|p| view! {
+                                                                        <span class="badge" style="margin-right:4px;">{p}</span>
+                                                                    })}
+                                                                    {session_short.map(|short| view! {
+                                                                        <span>{format!("sid:{short}")}</span>
+                                                                    })}
+                                                                </td>
                                                                 <td class="muted" style="overflow-wrap:anywhere;">
                                                                     {if summary.is_empty() { "-".to_string() } else { summary }}
                                                                 </td>
@@ -755,5 +931,70 @@ mod tests {
             "dex (alice@example.com)"
         );
         assert_eq!(identity_display_label(None, "   ", "sub-1"), "oidc (sub-1)");
+    }
+
+    #[test]
+    fn filters_linkable_providers_and_audit_entries() {
+        let providers = vec![
+            AuthProviderView {
+                id: "dex".to_string(),
+                display_name: "Demo".to_string(),
+                registration: "open".to_string(),
+            },
+            AuthProviderView {
+                id: "github".to_string(),
+                display_name: "GitHub".to_string(),
+                registration: "open".to_string(),
+            },
+        ];
+        let identities = vec![UserIdentityView {
+            id: "id-1".to_string(),
+            provider_id: Some("dex".to_string()),
+            issuer: "https://idp.example.com".to_string(),
+            subject: "sub-1".to_string(),
+            email: "alice@example.com".to_string(),
+            email_verified: true,
+            created_at: "2026-12-20T00:00:00Z".to_string(),
+            last_login_at: None,
+        }];
+        let linkable = linkable_providers(&providers, &identities);
+        assert_eq!(linkable.len(), 1);
+        assert_eq!(linkable[0].id, "github");
+
+        let login_entry = AuthAuditEntryView {
+            id: 1,
+            occurred_at: "2026-12-20T00:00:00Z".to_string(),
+            action: "session_revoked".to_string(),
+            actor: "alice".to_string(),
+            provider_id: Some("dex".to_string()),
+            session_id: Some(Uuid::from_u128(1)),
+            details: serde_json::json!({}),
+        };
+        let link_entry = AuthAuditEntryView {
+            id: 2,
+            occurred_at: "2026-12-20T00:00:00Z".to_string(),
+            action: "identity_linked".to_string(),
+            actor: "alice".to_string(),
+            provider_id: Some("github".to_string()),
+            session_id: None,
+            details: serde_json::json!({}),
+        };
+        assert!(audit_entry_matches_filter(&login_entry, AuditFilter::All));
+        assert!(audit_entry_matches_filter(
+            &login_entry,
+            AuditFilter::Sessions
+        ));
+        assert!(!audit_entry_matches_filter(
+            &login_entry,
+            AuditFilter::Identities
+        ));
+        assert!(audit_entry_matches_filter(
+            &link_entry,
+            AuditFilter::Identities
+        ));
+        assert!(!audit_entry_matches_filter(
+            &link_entry,
+            AuditFilter::Sessions
+        ));
     }
 }

@@ -17,7 +17,7 @@ use crate::pages::files::FilesView;
 use crate::pages::settings::SettingsView;
 use crate::routes::{
     CircleRouteTarget, ConsoleRoute, FileKindFilter, SettingsRoute, SettingsTab, ThemeMode,
-    build_login_href, safe_redirect_href,
+    build_login_href, build_safe_reauth_href, is_auth_redirect_error,
 };
 
 /// Shared read-only signal for coordinating overlays across the app shell.
@@ -79,6 +79,18 @@ fn push_browser_route(route: &ConsoleRoute) {
     {
         let _ =
             history.push_state_with_url(&wasm_bindgen::JsValue::NULL, "", Some(&route.to_href()));
+    }
+}
+
+fn replace_browser_route(route: &ConsoleRoute) {
+    if let Some(window) = web_sys::window()
+        && let Ok(history) = window.history()
+    {
+        let _ = history.replace_state_with_url(
+            &wasm_bindgen::JsValue::NULL,
+            "",
+            Some(&route.to_href()),
+        );
     }
 }
 
@@ -254,13 +266,19 @@ pub fn App() -> impl IntoView {
         });
     });
 
-    let popstate_handle = window_event_listener(ev::popstate, move |_| {
+    let sync_from_browser_location = move || {
         let next = read_browser_route();
         let prev = route.get_untracked();
         if ActivePage::from_route(&next) != ActivePage::from_route(&prev) {
             set_editor_unsaved.set(false);
         }
         set_route.set(next);
+    };
+    let popstate_handle = window_event_listener(ev::popstate, move |_| {
+        sync_from_browser_location();
+    });
+    let hashchange_handle = window_event_listener(ev::hashchange, move |_| {
+        sync_from_browser_location();
     });
     let keydown_handle = window_event_listener(ev::keydown, move |ev| {
         if search_open.get_untracked() || has_blocking_dialog() {
@@ -277,6 +295,7 @@ pub fn App() -> impl IntoView {
     });
     on_cleanup(move || {
         popstate_handle.remove();
+        hashchange_handle.remove();
         keydown_handle.remove();
     });
 
@@ -291,8 +310,16 @@ pub fn App() -> impl IntoView {
         set_route.set(next);
     };
 
+    let replace_route = move |next: ConsoleRoute| {
+        if editor_unsaved.get_untracked() {
+            return;
+        }
+        replace_browser_route(&next);
+        set_route.set(next);
+    };
+
     let handle_auth_error = move |err: ApiClientError| {
-        if err.is_unauthorized() || err.reauth_url.is_some() {
+        if is_auth_redirect_error(&err) {
             set_editor_unsaved.set(false);
             set_me.set(Some(Err(err)));
         }
@@ -307,13 +334,16 @@ pub fn App() -> impl IntoView {
                 </div>
             }.into_any(),
             Some(Err(err)) => {
-                let fallback_login = build_login_href(&route.get());
-                let login_href = safe_redirect_href(err.reauth_url.as_deref(), &fallback_login);
-                let action_label = if err.reauth_url.is_some() {
+                let cur_route = route.get();
+                let return_to = cur_route.to_href();
+                let fallback_login = build_login_href(&cur_route);
+                let safe_reauth = build_safe_reauth_href(err.reauth_url.as_deref(), &return_to);
+                let action_label = if safe_reauth.is_some() {
                     "Re-verify sign-in"
                 } else {
                     "Sign in"
                 };
+                let login_href = safe_reauth.unwrap_or(fallback_login);
                 view! {
                     <div class="auth-card">
                         <h2 style="margin-top:0;">"myctx"</h2>
@@ -655,6 +685,9 @@ pub fn App() -> impl IntoView {
                                                 secrets_enabled=allow_secrets
                                                 route=settings_route
                                                 on_select_route=on_select_settings
+                                                on_replace_route=Callback::new(move |next: SettingsRoute| {
+                                                    replace_route(ConsoleRoute::Settings(next));
+                                                })
                                                 on_open_doc=Callback::new(move |id| navigate(ConsoleRoute::Document { id }))
                                                 on_signed_out=on_signed_out
                                                 theme=theme

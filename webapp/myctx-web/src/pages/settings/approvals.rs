@@ -1,6 +1,7 @@
 use std::collections::HashMap;
 use std::sync::atomic::Ordering;
 
+use leptos::ev;
 use leptos::prelude::*;
 use leptos::task::spawn_local;
 use myctx_http_client::{ApiClientError, ConsoleApi, build_file_download_url};
@@ -8,18 +9,94 @@ use myctx_ui::{AliveGuard, ConfirmDialogSpec, ConfirmModal, GenCounter};
 use myctx_wire::agents::SecretApprovalView;
 use myctx_wire::content::ApprovalDecisionRequest;
 use uuid::Uuid;
+use wasm_bindgen::closure::Closure;
+use wasm_bindgen::{JsCast, JsValue};
 
 use crate::app::AppOverlayState;
-use crate::routes::{SettingsRoute, SettingsTab};
+use crate::routes::{SettingsRoute, SettingsTab, is_auth_redirect_error};
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ApprovalGroup {
-    pub id: String,
-    pub label: String,
-    pub first: SecretApprovalView,
-    pub rows: Vec<SecretApprovalView>,
-    pub pending: usize,
-    pub granted: usize,
+/// Shared approval collection owned by `AgentsSettingsView` and passed into an embedded
+/// `SecretApprovalsView` so both stay synchronized without duplicate fetches.
+#[derive(Clone, Copy)]
+pub struct SharedApprovals {
+    pub rows: ReadSignal<Vec<SecretApprovalView>>,
+    pub loaded: ReadSignal<bool>,
+    pub loading: ReadSignal<bool>,
+    pub error: ReadSignal<Option<ApiClientError>>,
+    pub now_ms: ReadSignal<f64>,
+    pub refresh: Callback<()>,
+}
+
+/// Lifecycle-safe browser `setTimeout` guard preserving the opaque JS timer handle so
+/// >32-bit synthetic clock IDs (such as Playwright `page.clock`) are never truncated.
+pub(super) struct TimeoutHandle {
+    handle: Option<JsValue>,
+    _callback: Option<Closure<dyn FnMut()>>,
+}
+
+impl TimeoutHandle {
+    pub(super) fn schedule(delay_ms: u32, callback: impl FnOnce() + 'static) -> Option<Self> {
+        let window = web_sys::window()?;
+        let set_timeout = js_sys::Reflect::get(&window, &JsValue::from_str("setTimeout")).ok()?;
+        let set_fn = set_timeout.dyn_into::<js_sys::Function>().ok()?;
+        let mut cb_opt = Some(callback);
+        let closure = Closure::wrap(Box::new(move || {
+            if let Some(cb) = cb_opt.take() {
+                cb();
+            }
+        }) as Box<dyn FnMut()>);
+        let handle = set_fn
+            .call2(
+                &window,
+                closure.as_ref().unchecked_ref(),
+                &JsValue::from_f64(f64::from(delay_ms)),
+            )
+            .ok()?;
+        Some(Self {
+            handle: Some(handle),
+            _callback: Some(closure),
+        })
+    }
+
+    pub(super) fn cancel(&mut self) {
+        if let Some(handle) = self.handle.take()
+            && let Some(window) = web_sys::window()
+            && let Ok(clear_val) = js_sys::Reflect::get(&window, &JsValue::from_str("clearTimeout"))
+            && let Ok(clear_fn) = clear_val.dyn_into::<js_sys::Function>()
+        {
+            let _ = clear_fn.call1(&window, &handle);
+        }
+        self._callback = None;
+    }
+}
+
+impl Drop for TimeoutHandle {
+    fn drop(&mut self) {
+        self.cancel();
+    }
+}
+
+/// Compute the delay in milliseconds until the next clock update given future expiry timestamps
+/// (in ms since epoch) and `now_ms`. Returns `None` when no future expiry exists.
+pub(super) fn next_deadline_delay_ms(
+    deadlines_ms: impl IntoIterator<Item = f64>,
+    now_ms: f64,
+    max_interval_ms: u32,
+) -> Option<u32> {
+    let mut soonest: Option<f64> = None;
+    for target in deadlines_ms {
+        if target.is_finite() && target > now_ms {
+            let delta = target - now_ms;
+            soonest = Some(match soonest {
+                Some(prev) => prev.min(delta),
+                None => delta,
+            });
+        }
+    }
+    let delta = soonest?;
+    // Add 50ms cushion so `Date::now()` is strictly past the deadline when the timer fires.
+    let target_delay = (delta.ceil() + 50.0).clamp(50.0, f64::from(max_interval_ms));
+    Some(target_delay as u32)
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -30,89 +107,111 @@ struct PendingRevokeAll {
     expected_ids: Vec<Uuid>,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ApprovalGroup {
+    pub id: String,
+    pub label: String,
+    pub first: SecretApprovalView,
+    pub rows: Vec<SecretApprovalView>,
+    pub related: Vec<SecretApprovalView>,
+    pub granted: usize,
+    pub pending: usize,
+}
+
 pub fn access_agent_id(row: &SecretApprovalView) -> &str {
-    row.access_agent_id.as_deref().unwrap_or(&row.agent_id)
+    row.access_agent_id
+        .as_deref()
+        .filter(|s| !s.is_empty())
+        .unwrap_or(&row.agent_id)
 }
 
 pub fn mapped_reported_name(row: &SecretApprovalView) -> Option<&str> {
-    let raw = row.reported_name.as_deref()?;
-    match raw.to_ascii_lowercase().as_str() {
-        "pi" => Some("Pi"),
-        "codex-mcp-client" => Some("Codex"),
-        _ => Some(raw),
+    let reported = row.reported_name.as_deref()?.trim();
+    if reported.is_empty() {
+        return None;
     }
+    let default = row.default_name.as_deref().unwrap_or("").trim();
+    if !default.is_empty() && reported.eq_ignore_ascii_case(default) {
+        return None;
+    }
+    Some(reported)
 }
 
 pub fn agent_label(row: &SecretApprovalView) -> String {
-    if let Some(custom) = row.custom_name.as_deref().filter(|s| !s.is_empty()) {
+    if let Some(custom) = row
+        .custom_name
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
         return custom.to_string();
     }
-    if let Some(default_name) = row.default_name.as_deref().filter(|s| !s.is_empty()) {
-        return default_name.to_string();
+    if let Some(default) = row
+        .default_name
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        return match mapped_reported_name(row) {
+            Some(reported) => format!("{default} ({reported})"),
+            None => default.to_string(),
+        };
     }
-    if let Some(reported) = mapped_reported_name(row).filter(|s| !s.is_empty()) {
+    if let Some(reported) = row
+        .reported_name
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
         return reported.to_string();
     }
-    if row.client_id == "external-as" {
-        return "Unknown app".to_string();
+    if row.can_remember {
+        row.client_id.clone()
+    } else {
+        "Unidentified app".to_string()
     }
-    if row.client_id.starts_with("dyn$") {
-        return "Registered app".to_string();
-    }
-    row.client_id.clone()
 }
 
 pub fn field_label(key: &str) -> String {
-    let simple = !key.is_empty()
-        && key
-            .chars()
-            .all(|c| c.is_alphanumeric() || matches!(c, '_' | '.' | '-'));
-    if simple {
-        key.to_string()
+    if let Some(rest) = key.strip_prefix("secret.") {
+        rest.to_string()
     } else {
-        serde_json::to_string(key).unwrap_or_else(|_| key.to_string())
+        key.to_string()
     }
 }
 
 pub fn secret_label(row: &SecretApprovalView) -> String {
     if row.file_id.is_some() {
-        format!("File: {}", field_label(&row.key))
+        row.key.clone()
     } else {
         field_label(&row.key)
     }
 }
 
-pub fn approval_matches_query(row: &SecretApprovalView, raw_query: &str) -> bool {
-    let query = raw_query.trim().to_ascii_lowercase();
-    if query.is_empty() {
+pub fn approval_matches_query(row: &SecretApprovalView, query: &str) -> bool {
+    let needle = query.trim().to_ascii_lowercase();
+    if needle.is_empty() {
         return true;
     }
-    let label = agent_label(row).to_ascii_lowercase();
-    let doc_id = row.document_id.to_string();
-    let candidates = [
-        row.title.as_deref(),
-        row.space.as_deref(),
-        Some(row.key.as_str()),
-        Some(row.issuer.as_str()),
-        row.reported_name.as_deref(),
-        Some(row.client_id.as_str()),
-        row.default_name.as_deref(),
-        Some(label.as_str()),
-        Some(doc_id.as_str()),
+    let fields = [
+        agent_label(row),
+        secret_label(row),
+        row.title.clone().unwrap_or_default(),
+        row.space.clone().unwrap_or_default(),
+        row.issuer.clone(),
+        row.client_id.clone(),
+        row.reported_name.clone().unwrap_or_default(),
     ];
-    candidates
-        .into_iter()
-        .flatten()
-        .any(|v| v.to_ascii_lowercase().contains(&query))
+    fields
+        .iter()
+        .any(|f| f.to_ascii_lowercase().contains(&needle))
 }
 
 pub fn group_approvals(rows: &[SecretApprovalView], by_agent: bool) -> Vec<ApprovalGroup> {
     let mut order: Vec<String> = Vec::new();
     let mut buckets: HashMap<String, Vec<SecretApprovalView>> = HashMap::new();
+
     for row in rows {
-        if !by_agent && row.decision == "pending" {
-            continue;
-        }
         let key = if by_agent {
             access_agent_id(row).to_string()
         } else {
@@ -124,56 +223,72 @@ pub fn group_approvals(rows: &[SecretApprovalView], by_agent: bool) -> Vec<Appro
         buckets.entry(key).or_default().push(row.clone());
     }
 
-    let mut groups = Vec::with_capacity(order.len());
-    for id in order {
-        let Some(members) = buckets.remove(&id) else {
+    let mut out = Vec::new();
+    for key in order {
+        let Some(group_rows) = buckets.remove(&key) else {
             continue;
         };
-        let Some(first) = members.first().cloned() else {
+        let Some(first) = group_rows.first().cloned() else {
             continue;
         };
-        let pending = members.iter().filter(|r| r.decision == "pending").count();
-        let granted = members.len().saturating_sub(pending);
+        let mut granted = 0usize;
+        let mut pending = 0usize;
+        let mut related: Vec<SecretApprovalView> = Vec::new();
+        let mut seen_related: Vec<String> = Vec::new();
+
+        for row in &group_rows {
+            if row.decision == "pending" {
+                pending += 1;
+            } else {
+                granted += 1;
+                let rel_key = if by_agent {
+                    row.field_id.clone()
+                } else {
+                    access_agent_id(row).to_string()
+                };
+                if !seen_related.contains(&rel_key) {
+                    seen_related.push(rel_key);
+                    related.push(row.clone());
+                }
+            }
+        }
+        if !by_agent && granted == 0 {
+            continue;
+        }
         let label = if by_agent {
             agent_label(&first)
         } else {
             secret_label(&first)
         };
-        groups.push(ApprovalGroup {
-            id,
+        out.push(ApprovalGroup {
+            id: key,
             label,
             first,
-            rows: members,
-            pending,
+            rows: group_rows,
+            related,
             granted,
+            pending,
         });
     }
-    groups
+    out
 }
 
-/// Round up the smallest displayed unit so remaining access time is never understated.
-pub fn format_time_left_ms(remaining_ms: f64) -> Option<String> {
-    if !remaining_ms.is_finite() || remaining_ms <= 0.0 {
+pub fn format_time_left_ms(delta_ms: f64) -> Option<String> {
+    if !delta_ms.is_finite() || delta_ms <= 0.0 {
         return None;
     }
-    if remaining_ms < 60_000.0 {
-        return Some("less than a minute".to_string());
+    let total_minutes = (delta_ms / 60_000.0).ceil() as u64;
+    if total_minutes <= 1 {
+        return Some("<1 min".to_string());
     }
-    let minutes = (remaining_ms / 60_000.0).ceil() as u64;
-    if minutes < 60 {
-        let unit = if minutes == 1 { "minute" } else { "minutes" };
-        return Some(format!("{minutes} {unit}"));
+    if total_minutes < 60 {
+        return Some(format!("{total_minutes} min"));
     }
-    if minutes < 1_440 {
-        let hours = minutes / 60;
-        let rem = minutes % 60;
-        let unit = if hours == 1 { "hour" } else { "hours" };
-        if rem > 0 {
-            return Some(format!("{hours} {unit} {rem} min"));
-        }
+    let hours = total_minutes.div_ceil(60);
+    if hours < 24 {
+        let unit = if hours == 1 { "hr" } else { "hrs" };
         return Some(format!("{hours} {unit}"));
     }
-    let hours = minutes.div_ceil(60);
     let days = hours / 24;
     let rem = hours % 24;
     let unit = if days == 1 { "day" } else { "days" };
@@ -184,12 +299,7 @@ pub fn format_time_left_ms(remaining_ms: f64) -> Option<String> {
     }
 }
 
-fn time_left_iso(expires_at: &str, now_ms: f64) -> Option<String> {
-    let target_ms = js_sys::Date::parse(expires_at);
-    format_time_left_ms(target_ms - now_ms)
-}
-
-fn is_expired_iso(expires_at: Option<&str>, now_ms: f64) -> bool {
+pub(super) fn is_expired_iso(expires_at: Option<&str>, now_ms: f64) -> bool {
     let Some(ts) = expires_at else {
         return false;
     };
@@ -197,12 +307,68 @@ fn is_expired_iso(expires_at: Option<&str>, now_ms: f64) -> bool {
     target_ms.is_finite() && target_ms <= now_ms
 }
 
+fn time_left_iso(expires_at: &str, now_ms: f64) -> Option<String> {
+    let target_ms = js_sys::Date::parse(expires_at);
+    format_time_left_ms(target_ms - now_ms)
+}
+
+/// Build the exact action name and confirmation copy for bulk secret-grant revocation.
+fn build_revoke_all_spec(
+    is_embedded: bool,
+    has_connection: bool,
+    target: &SecretApprovalView,
+    active_count: usize,
+    visible_count: usize,
+) -> (&'static str, ConfirmDialogSpec) {
+    let action = if !is_embedded {
+        "revoke_field"
+    } else if has_connection {
+        "revoke_connection"
+    } else {
+        "revoke_agent"
+    };
+    let name = agent_label(target);
+    let hidden = active_count.saturating_sub(visible_count);
+    let hidden_note = if hidden > 0 {
+        format!(" This includes {hidden} hidden by search.")
+    } else {
+        String::new()
+    };
+    let grant_word = if active_count == 1 { "grant" } else { "grants" };
+    let title = if is_embedded {
+        format!("Revoke secret access for {name}?")
+    } else {
+        "Stop sharing this secret?".to_string()
+    };
+    let scope = if !is_embedded {
+        let doc_title = target.title.as_deref().unwrap_or("this document");
+        format!("to \"{}\" on {doc_title}", secret_label(target))
+    } else if has_connection {
+        format!("for {name} requested with this token")
+    } else {
+        format!("for {name} on all devices using this account")
+    };
+    (
+        action,
+        ConfirmDialogSpec {
+            title,
+            body: format!(
+                "Remove {active_count} {grant_word} {scope}.{hidden_note} Pending requests stay unchanged."
+            ),
+            confirm_label: "Revoke all".to_string(),
+            danger: true,
+        },
+    )
+}
+
 #[component]
 pub fn SecretApprovalsView(
     api: ConsoleApi,
     route: Signal<SettingsRoute>,
-    embedded_agent_id: Option<String>,
+    embedded_agent_id: Signal<Option<String>>,
+    #[prop(optional)] shared: Option<SharedApprovals>,
     on_select_route: Callback<SettingsRoute>,
+    on_replace_route: Callback<SettingsRoute>,
     on_open_doc: Callback<Uuid>,
     on_flash: impl Fn(String) + Copy + Send + Sync + 'static,
     on_auth_err: impl Fn(ApiClientError) + Copy + Send + Sync + 'static,
@@ -211,19 +377,42 @@ pub fn SecretApprovalsView(
     let load_gen = GenCounter::new();
     let api_store = StoredValue::new(api);
     let overlay_state = use_context::<AppOverlayState>();
-    let embedded_store = StoredValue::new(embedded_agent_id);
+    let is_embedded = shared.is_some() || embedded_agent_id.get_untracked().is_some();
 
-    let (rows, set_rows) = signal(Vec::<SecretApprovalView>::new());
-    let (loaded, set_loaded) = signal(false);
-    let (loading, set_loading) = signal(true);
-    let (load_error, set_load_error) = signal(Option::<ApiClientError>::None);
+    let (own_rows, set_own_rows) = signal(Vec::<SecretApprovalView>::new());
+    let (own_loaded, set_own_loaded) = signal(false);
+    let (own_loading, set_own_loading) = signal(!is_embedded);
+    let (own_error, set_own_error) = signal(Option::<ApiClientError>::None);
+    let (own_now_ms, set_own_now_ms) = signal(js_sys::Date::now());
+
     let (busy, set_busy) = signal(false);
     let (search, set_search) = signal(String::new());
     let (confirm_revoke, set_confirm_revoke) = signal(Option::<PendingRevokeAll>::None);
+    let (expired_focus_id, set_expired_focus_id) = signal(Option::<Uuid>::None);
 
-    let is_embedded = embedded_store.try_get_value().flatten().is_some();
+    let rows: ReadSignal<Vec<SecretApprovalView>> = shared.map_or(own_rows, |s| s.rows);
+    let loaded: ReadSignal<bool> = shared.map_or(own_loaded, |s| s.loaded);
+    let loading: ReadSignal<bool> = shared.map_or(own_loading, |s| s.loading);
+    let load_error: ReadSignal<Option<ApiClientError>> = shared.map_or(own_error, |s| s.error);
+    let now_ms: ReadSignal<f64> = shared.map_or(own_now_ms, |s| s.now_ms);
 
-    let load_approvals = move || {
+    // Clear filter text when switching between agents or fields.
+    let last_scope = StoredValue::new((
+        embedded_agent_id.get_untracked(),
+        route.get_untracked().selected,
+    ));
+    Effect::new(move || {
+        let next_scope = (embedded_agent_id.get(), route.get().selected);
+        if last_scope
+            .try_get_value()
+            .is_none_or(|prev| prev != next_scope)
+        {
+            last_scope.set_value(next_scope);
+            set_search.set(String::new());
+        }
+    });
+
+    let load_own_approvals = move || {
         let Some(client) = api_store.try_get_value() else {
             return;
         };
@@ -233,34 +422,162 @@ pub fn SecretApprovalsView(
         let Some((req_gen, gen_arc)) = load_gen.next_token() else {
             return;
         };
-        set_loading.set(true);
+        set_own_loading.set(true);
         let call = client.secret_approvals(None);
         spawn_local(async move {
             let res = call.await;
             if !alive_tok.load(Ordering::Acquire) || gen_arc.load(Ordering::Acquire) != req_gen {
                 return;
             }
+            let _ = set_own_now_ms.try_set(js_sys::Date::now());
             match res {
                 Ok(list) => {
-                    let _ = set_load_error.try_set(None);
-                    let _ = set_rows.try_set(list);
+                    let _ = set_own_error.try_set(None);
+                    let _ = set_own_rows.try_set(list);
                 }
                 Err(err) => {
-                    if err.is_unauthorized() || err.reauth_url.is_some() {
+                    if is_auth_redirect_error(&err) {
                         on_auth_err(err);
                     } else {
-                        let _ = set_load_error.try_set(Some(err));
+                        let _ = set_own_error.try_set(Some(err));
                     }
                 }
             }
-            let _ = set_loaded.try_set(true);
-            let _ = set_loading.try_set(false);
+            let _ = set_own_loaded.try_set(true);
+            let _ = set_own_loading.try_set(false);
         });
     };
 
-    Effect::new(move || {
-        load_approvals();
-    });
+    let trigger_refresh = move || {
+        if let Some(s) = shared {
+            let _ = s.refresh.try_run(());
+        } else {
+            load_own_approvals();
+        }
+    };
+
+    // Standalone mount: initial load, window focus refresh, and reactive expiry clock.
+    if shared.is_none() {
+        Effect::new(move || {
+            load_own_approvals();
+        });
+
+        let focus_handle = window_event_listener(ev::focus, move |_| {
+            if !busy.get_untracked() && !own_loading.get_untracked() {
+                load_own_approvals();
+            }
+        });
+        on_cleanup(move || focus_handle.remove());
+
+        // Schedule nearest-expiry / 10s countdown timer whenever any approval has `expires_at`.
+        let timer_slot = StoredValue::new_local(Option::<TimeoutHandle>::None);
+        Effect::new(move || {
+            let cur_now = own_now_ms.get();
+            let list = own_rows.get();
+            timer_slot.update_value(|slot| {
+                *slot = None;
+            });
+            let deadlines: Vec<f64> = list
+                .iter()
+                .filter_map(|r| r.expires_at.as_deref())
+                .map(js_sys::Date::parse)
+                .collect();
+            if let Some(delay) = next_deadline_delay_ms(deadlines, cur_now, 10_000) {
+                let handle = TimeoutHandle::schedule(delay, move || {
+                    let next_now = js_sys::Date::now();
+                    // Check if a currently focused approval just expired.
+                    if let Some(fid) = route.get_untracked().focus_approval {
+                        let had_live = own_rows.with_untracked(|rs| {
+                            rs.iter().any(|r| {
+                                r.id == fid && !is_expired_iso(r.expires_at.as_deref(), cur_now)
+                            })
+                        });
+                        let still_live = own_rows.with_untracked(|rs| {
+                            rs.iter().any(|r| {
+                                r.id == fid && !is_expired_iso(r.expires_at.as_deref(), next_now)
+                            })
+                        });
+                        if had_live && !still_live {
+                            let _ = set_expired_focus_id.try_set(Some(fid));
+                        }
+                    }
+                    let _ = set_own_now_ms.try_set(next_now);
+                });
+                timer_slot.update_value(|slot| {
+                    *slot = handle;
+                });
+            }
+        });
+        on_cleanup(move || {
+            timer_slot.update_value(|slot| {
+                *slot = None;
+            });
+        });
+
+        // Reload when `focus_approval` changes (e.g. via `#approval-<uuid>` hashchange) and the
+        // target approval is not yet in our cached collection.
+        let last_focus = StoredValue::new(route.get_untracked().focus_approval);
+        Effect::new(move || {
+            let next_focus = route.get().focus_approval;
+            let changed = last_focus
+                .try_get_value()
+                .is_none_or(|prev| prev != next_focus);
+            if changed {
+                last_focus.set_value(next_focus);
+                set_search.set(String::new());
+                set_expired_focus_id.set(None);
+                if let Some(fid) = next_focus
+                    && own_loaded.get_untracked()
+                {
+                    let cur_now = js_sys::Date::now();
+                    let found = own_rows.with_untracked(|rs| {
+                        rs.iter().any(|r| {
+                            r.id == fid && !is_expired_iso(r.expires_at.as_deref(), cur_now)
+                        })
+                    });
+                    if !found {
+                        load_own_approvals();
+                    }
+                }
+            }
+        });
+
+        // Resolve `#shared-<uuid>` links into `?tab=secrets&field=<field_id>` once approvals load.
+        let resolved_shared = StoredValue::new(Option::<Uuid>::None);
+        Effect::new(move || {
+            let target = route.get().shared_grant;
+            if !own_loaded.get() {
+                return;
+            }
+            let Some(grant_id) = target else {
+                resolved_shared.set_value(None);
+                return;
+            };
+            if resolved_shared.try_get_value().flatten() == Some(grant_id) {
+                return;
+            }
+            resolved_shared.set_value(Some(grant_id));
+            let cur_now = own_now_ms.get_untracked();
+            let found_field = own_rows.with_untracked(|rs| {
+                rs.iter()
+                    .find(|r| {
+                        r.id == grant_id
+                            && r.decision != "pending"
+                            && !is_expired_iso(r.expires_at.as_deref(), cur_now)
+                    })
+                    .map(|r| r.field_id.clone())
+            });
+            match found_field {
+                Some(field_id) => {
+                    let _ = on_replace_route.try_run(SettingsRoute::secrets(Some(field_id), None));
+                }
+                None => {
+                    on_flash("This grant is no longer available.".to_string());
+                    let _ = on_replace_route.try_run(SettingsRoute::secrets(None, None));
+                }
+            }
+        });
+    }
 
     let decide = move |row_id: Uuid, action: &'static str| {
         if busy.get_untracked() {
@@ -294,15 +611,15 @@ pub fn SecretApprovalsView(
                     };
                     on_flash(msg.to_string());
                     if alive_tok.load(Ordering::Acquire) {
-                        load_approvals();
+                        trigger_refresh();
                     }
                 }
                 Err(err) => {
-                    if err.is_unauthorized() || err.reauth_url.is_some() {
+                    if is_auth_redirect_error(&err) {
                         on_auth_err(err);
                     } else {
                         if err.ambiguous && alive_tok.load(Ordering::Acquire) {
-                            load_approvals();
+                            trigger_refresh();
                         }
                         on_flash(format!("Unable to update secret access: {}", err.message));
                     }
@@ -342,16 +659,16 @@ pub fn SecretApprovalsView(
                 Ok(_) => {
                     if alive_tok.load(Ordering::Acquire) {
                         let _ = set_search.try_set(String::new());
-                        load_approvals();
+                        trigger_refresh();
                     }
                     on_flash("Secret access revoked.".to_string());
                 }
                 Err(err) => {
-                    if err.is_unauthorized() || err.reauth_url.is_some() {
+                    if is_auth_redirect_error(&err) {
                         on_auth_err(err);
                     } else {
                         if err.ambiguous && alive_tok.load(Ordering::Acquire) {
-                            load_approvals();
+                            trigger_refresh();
                         }
                         on_flash(format!("Unable to revoke secret access: {}", err.message));
                     }
@@ -381,7 +698,7 @@ pub fn SecretApprovalsView(
                         type="button"
                         class="btn btn-sm"
                         disabled=move || loading.get() || busy.get()
-                        on:click=move |_| load_approvals()
+                        on:click=move |_| trigger_refresh()
                     >
                         {move || if loading.get() { "Refreshing..." } else { "Refresh" }}
                     </button>
@@ -395,7 +712,7 @@ pub fn SecretApprovalsView(
                         type="button"
                         class="btn btn-sm"
                         disabled=move || loading.get()
-                        on:click=move |_| load_approvals()
+                        on:click=move |_| trigger_refresh()
                     >
                         "Retry"
                     </button>
@@ -404,35 +721,47 @@ pub fn SecretApprovalsView(
 
             {move || {
                 let cur_route = route.get();
-                let embedded_id = embedded_store.try_get_value().flatten();
-                let now_ms = js_sys::Date::now();
+                let embedded_id = embedded_agent_id.get();
+                let cur_now = now_ms.get();
                 let all_rows: Vec<SecretApprovalView> = rows
                     .get()
                     .into_iter()
-                    .filter(|r| !is_expired_iso(r.expires_at.as_deref(), now_ms))
+                    .filter(|r| !is_expired_iso(r.expires_at.as_deref(), cur_now))
                     .collect();
-                let connection_filter = cur_route.connection.as_deref();
+                let connection_filter = if embedded_id.is_some() {
+                    cur_route.connection.clone()
+                } else {
+                    None
+                };
                 let scoped_rows: Vec<SecretApprovalView> = match embedded_id.as_deref() {
                     Some(agent_id) => all_rows
-                        .into_iter()
+                        .iter()
                         .filter(|r| access_agent_id(r) == agent_id || r.agent_id == agent_id)
                         .filter(|r| {
-                            connection_filter.is_none_or(|conn| r.connection_id == conn)
+                            connection_filter
+                                .as_deref()
+                                .is_none_or(|conn| r.connection_id == conn)
                         })
+                        .cloned()
                         .collect(),
-                    None => all_rows,
+                    None => all_rows.clone(),
                 };
 
                 if !loaded.get() && scoped_rows.is_empty() {
                     return view! { <p class="muted">"Loading secret access..."</p> }.into_any();
                 }
 
-                // Focused approval review card (`?tab=secrets&approval=<uuid>` or `#approval-<uuid>`)
+                // Focused approval review card (`?tab=secrets#approval-<uuid>`)
                 if embedded_id.is_none()
                     && cur_route.tab == SettingsTab::Secrets
                     && let Some(focus_id) = cur_route.focus_approval
                 {
-                    let Some(row) = scoped_rows.into_iter().find(|r| r.id == focus_id) else {
+                    let Some(row) = all_rows.iter().find(|r| r.id == focus_id).cloned() else {
+                        let expired_msg = if expired_focus_id.get() == Some(focus_id) {
+                            "This request or approval expired."
+                        } else {
+                            "This request expired, was already handled, or belongs to another account."
+                        };
                         return view! {
                             <div class="section-card">
                                 <button
@@ -445,7 +774,7 @@ pub fn SecretApprovalsView(
                                 >
                                     "All secret access"
                                 </button>
-                                <p class="muted">"This request expired, was already handled, or belongs to another account."</p>
+                                <p class="muted">{expired_msg}</p>
                             </div>
                         }.into_any();
                     };
@@ -454,17 +783,25 @@ pub fn SecretApprovalsView(
                     let row_id = row.id;
                     let doc_id = row.document_id;
                     let agent_id_link = access_agent_id(&row).to_string();
+                    let field_id_link = row.field_id.clone();
+                    let conn_agent_link = access_agent_id(&row).to_string();
+                    let conn_id_link = row.connection_id.clone();
                     let label = agent_label(&row);
-                    let key_label = field_label(&row.key);
+                    let key_label = secret_label(&row);
                     let remaining = row
                         .expires_at
                         .as_deref()
-                        .and_then(|ts| time_left_iso(ts, now_ms));
+                        .and_then(|ts| time_left_iso(ts, cur_now));
                     let download_href = row
                         .file_id
                         .map(|fid| build_file_download_url(fid, false, None));
                     let file_download_name = row.key.clone();
                     let is_nested = row.nested.unwrap_or(false);
+                    let has_same_token_siblings = all_rows.iter().any(|r| {
+                        r.id != row.id
+                            && r.connection_id == row.connection_id
+                            && r.agent_id == row.agent_id
+                    });
 
                     return view! {
                         <div class="section-card">
@@ -503,7 +840,24 @@ pub fn SecretApprovalsView(
                                 } else {
                                     " can read "
                                 }}
-                                <code class="mono">{key_label}</code>
+                                {if pending_read {
+                                    view! { <code class="mono">{key_label}</code> }.into_any()
+                                } else {
+                                    view! {
+                                        <button
+                                            type="button"
+                                            class="btn btn-sm mono"
+                                            on:click=move |_| {
+                                                let _ = on_select_route.try_run(SettingsRoute::secrets(
+                                                    Some(field_id_link.clone()),
+                                                    None,
+                                                ));
+                                            }
+                                        >
+                                            {key_label}
+                                        </button>
+                                    }.into_any()
+                                }}
                             </p>
 
                             <div class="muted" style="margin-bottom:12px;font-size:13px;">
@@ -601,21 +955,69 @@ pub fn SecretApprovalsView(
                                     "Always allow applies to this agent across devices on this account. It ends if you revoke it, the secret changes, or you lose document access."
                                 </p>
                             })}
+
+                            <details style="margin-top:12px;">
+                                <summary class="muted" style="cursor:pointer;font-size:13px;">"Details"</summary>
+                                <div class="muted" style="margin-top:8px;font-size:12px;display:flex;flex-direction:column;gap:4px;">
+                                    {row.expires_at.clone().map(|exp| view! {
+                                        <div>
+                                            {if pending_read { "Request expires: " } else { "Access expires: " }}
+                                            <span class="mono">{exp}</span>
+                                        </div>
+                                    })}
+                                    {(pending_read && row.available && !row.can_remember).then(|| view! {
+                                        <div>"Only one read is available because the provider did not identify a unique OAuth client."</div>
+                                    })}
+                                    {row.reported_name.clone().filter(|s| !s.trim().is_empty()).map(|rep| view! {
+                                        <div>"Reported name: "<span class="mono">{rep}</span></div>
+                                    })}
+                                    {row.can_remember.then(|| view! {
+                                        <div>"Client ID: "<span class="mono">{row.client_id.clone()}</span></div>
+                                    })}
+                                    <div>"Provider: "<span class="mono">{row.issuer.clone()}</span></div>
+                                    {row.granted_at.clone().map(|g| view! {
+                                        <div>"Approved: "<span class="mono">{g}</span></div>
+                                    })}
+                                    <div>"Requested: "<span class="mono">{row.requested_at.clone()}</span></div>
+                                    {has_same_token_siblings.then(|| view! {
+                                        <div style="margin-top:4px;">
+                                            <button
+                                                type="button"
+                                                class="btn btn-sm"
+                                                on:click=move |_| {
+                                                    let _ = on_select_route.try_run(SettingsRoute::agents_connection(
+                                                        conn_agent_link.clone(),
+                                                        conn_id_link.clone(),
+                                                    ));
+                                                }
+                                            >
+                                                "View requests from the same token"
+                                            </button>
+                                        </div>
+                                    })}
+                                </div>
+                            </details>
                         </div>
                     }.into_any();
                 }
-
-                let pending_rows: Vec<SecretApprovalView> = scoped_rows
-                    .iter()
-                    .filter(|r| r.decision == "pending")
-                    .cloned()
-                    .collect();
 
                 let selected_field = if embedded_id.is_none() {
                     cur_route.selected.clone()
                 } else {
                     None
                 };
+
+                // Scope pending rows consistently with the active agent/connection or selected field.
+                let pending_rows: Vec<SecretApprovalView> = scoped_rows
+                    .iter()
+                    .filter(|r| r.decision == "pending")
+                    .filter(|r| {
+                        selected_field
+                            .as_deref()
+                            .is_none_or(|fid| r.field_id == fid)
+                    })
+                    .cloned()
+                    .collect();
 
                 // Embedded agent secret list OR selected secret field grants detail
                 if embedded_id.is_some() || selected_field.is_some() {
@@ -641,16 +1043,16 @@ pub fn SecretApprovalsView(
                     let can_revoke_all = active_grants.len() > 1 && (embedded_id.is_none() || same_agent);
                     let revoke_target = active_grants.first().cloned();
                     let revoke_ids: Vec<Uuid> = active_grants.iter().map(|r| r.id).collect();
-                    let hidden_count = active_grants.len().saturating_sub(visible_grants.len());
-                    let revoke_action = if embedded_id.is_some() {
-                        if connection_filter.is_some() {
-                            "revoke_connection"
-                        } else {
-                            "revoke_agent"
-                        }
-                    } else {
-                        "revoke_field"
-                    };
+                    let active_count = active_grants.len();
+                    let visible_count = visible_grants.len();
+                    let has_connection = connection_filter.is_some();
+                    let clear_conn_agent = embedded_id.clone();
+
+                    // Precompute duplicate agent labels on field detail so identical names are disambiguated.
+                    let disambiguate_source: Vec<(String, String)> = active_grants
+                        .iter()
+                        .map(|r| (r.agent_id.clone(), agent_label(r)))
+                        .collect();
 
                     return view! {
                         <div>
@@ -667,6 +1069,24 @@ pub fn SecretApprovalsView(
                                         "All secrets"
                                     </button>
                                 </div>
+                            })}
+
+                            {(is_embedded && has_connection).then(|| {
+                                let aid = clear_conn_agent.clone();
+                                view! {
+                                    <div class="banner banner-warn" style="margin-bottom:12px;">
+                                        <span>"Showing requests from the same token. Remembered approvals apply across devices on this account."</span>
+                                        <button
+                                            type="button"
+                                            class="btn btn-sm"
+                                            on:click=move |_| {
+                                                let _ = on_select_route.try_run(SettingsRoute::agents(aid.clone()));
+                                            }
+                                        >
+                                            "All approvals for this agent"
+                                        </button>
+                                    </div>
+                                }
                             })}
 
                             {(!pending_rows.is_empty()).then(|| view! {
@@ -702,7 +1122,7 @@ pub fn SecretApprovalsView(
                                 <div class="filter-bar">
                                     <h3 style="margin:0;">
                                         {if is_embedded {
-                                            format!("Approved secret access ({})", active_grants.len())
+                                            format!("Approved secret access ({active_count})")
                                         } else {
                                             revoke_target
                                                 .as_ref()
@@ -711,7 +1131,7 @@ pub fn SecretApprovalsView(
                                         }}
                                     </h3>
                                     <div class="pill-group">
-                                        {(active_grants.len() > 1 || !query.is_empty()).then(|| view! {
+                                        {(active_count > 1 || !query.is_empty()).then(|| view! {
                                             <input
                                                 type="search"
                                                 class="text-input"
@@ -723,7 +1143,6 @@ pub fn SecretApprovalsView(
                                         {(can_revoke_all && revoke_target.is_some()).then(|| {
                                             let target = revoke_target.clone();
                                             let ids = revoke_ids.clone();
-                                            let count = ids.len();
                                             view! {
                                                 <button
                                                     type="button"
@@ -731,27 +1150,17 @@ pub fn SecretApprovalsView(
                                                     disabled=move || busy.get()
                                                     on:click=move |_| {
                                                         let Some(ref first) = target else { return; };
-                                                        let hidden_note = if hidden_count > 0 {
-                                                            format!(" This includes {hidden_count} hidden by search.")
-                                                        } else {
-                                                            String::new()
-                                                        };
-                                                        let title = if is_embedded {
-                                                            format!("Revoke all secret access for {}?", agent_label(first))
-                                                        } else {
-                                                            format!("Stop sharing {}?", secret_label(first))
-                                                        };
+                                                        let (action, spec) = build_revoke_all_spec(
+                                                            is_embedded,
+                                                            has_connection,
+                                                            first,
+                                                            active_count,
+                                                            visible_count,
+                                                        );
                                                         open_revoke_all(PendingRevokeAll {
-                                                            spec: ConfirmDialogSpec {
-                                                                title,
-                                                                body: format!(
-                                                                    "Remove {count} secret grants.{hidden_note} Pending requests stay unchanged."
-                                                                ),
-                                                                confirm_label: "Revoke all".to_string(),
-                                                                danger: true,
-                                                            },
+                                                            spec,
                                                             target_id: first.id,
-                                                            action: revoke_action,
+                                                            action,
                                                             expected_ids: ids.clone(),
                                                         });
                                                     }
@@ -766,7 +1175,7 @@ pub fn SecretApprovalsView(
                                 {if visible_grants.is_empty() {
                                     view! {
                                         <p class="muted">
-                                            {if active_grants.is_empty() {
+                                            {if active_count == 0 {
                                                 "No approved secret grants."
                                             } else {
                                                 "No matching grants."
@@ -780,10 +1189,11 @@ pub fn SecretApprovalsView(
                                                 let gid = g.id;
                                                 let doc_id = g.document_id;
                                                 let agent_id_link = access_agent_id(&g).to_string();
+                                                let field_id_link = g.field_id.clone();
                                                 let left = g
                                                     .expires_at
                                                     .as_deref()
-                                                    .and_then(|ts| time_left_iso(ts, now_ms));
+                                                    .and_then(|ts| time_left_iso(ts, cur_now));
                                                 let has_title = g.title.is_some();
                                                 let doc_title = g
                                                     .title
@@ -793,12 +1203,36 @@ pub fn SecretApprovalsView(
                                                 let ag_label = agent_label(&g);
                                                 let is_once = g.decision == "once";
                                                 let is_available = g.available;
+                                                let dup_disambiguator = (!is_embedded
+                                                    && disambiguate_source
+                                                        .iter()
+                                                        .any(|(aid, lbl)| aid != &g.agent_id && lbl == &ag_label))
+                                                    .then(|| {
+                                                        if g.can_remember {
+                                                            g.client_id.clone()
+                                                        } else {
+                                                            g.issuer.clone()
+                                                        }
+                                                    });
                                                 view! {
                                                     <div class="list-row">
                                                         <div>
                                                             <div class="pill-group" style="align-items:center;">
                                                                 {if is_embedded {
-                                                                    view! { <strong class="mono">{sec_label}</strong> }.into_any()
+                                                                    view! {
+                                                                        <button
+                                                                            type="button"
+                                                                            class="btn btn-sm mono"
+                                                                            on:click=move |_| {
+                                                                                let _ = on_select_route.try_run(SettingsRoute::secrets(
+                                                                                    Some(field_id_link.clone()),
+                                                                                    None,
+                                                                                ));
+                                                                            }
+                                                                        >
+                                                                            {sec_label}
+                                                                        </button>
+                                                                    }.into_any()
                                                                 } else {
                                                                     view! {
                                                                         <button
@@ -812,13 +1246,22 @@ pub fn SecretApprovalsView(
                                                                         </button>
                                                                     }.into_any()
                                                                 }}
-                                                                <span class="badge">
-                                                                    {if is_once { "Once" } else { "Always" }}
-                                                                </span>
+                                                                <button
+                                                                    type="button"
+                                                                    class="btn btn-sm"
+                                                                    on:click=move |_| {
+                                                                        let _ = on_select_route.try_run(SettingsRoute::secrets(None, Some(gid)));
+                                                                    }
+                                                                >
+                                                                    {if is_once { "One read" } else { "Always" }}
+                                                                </button>
                                                                 {(!is_available).then(|| view! {
                                                                     <span class="badge badge-warn">"Unavailable"</span>
                                                                 })}
                                                             </div>
+                                                            {dup_disambiguator.map(|id| view! {
+                                                                <div class="muted mono" style="font-size:11px;">{id}</div>
+                                                            })}
                                                             <div class="muted" style="font-size:12px;">
                                                                 {doc_title}
                                                                 {left.map(|l| format!(" - {l} left")).unwrap_or_default()}
@@ -896,10 +1339,10 @@ pub fn SecretApprovalsView(
                             </section>
                         })}
 
-                        <section class="section-card" aria-label="Secrets shared with agents">
+                        <section class="section-card" aria-label="Shared secrets directory">
                             <div class="filter-bar">
                                 <h3 style="margin:0;">"Secrets shared with your agents"</h3>
-                                {(!groups.is_empty()).then(|| view! {
+                                {(!groups.is_empty() || !query.is_empty()).then(|| view! {
                                     <input
                                         type="search"
                                         class="text-input"
@@ -911,15 +1354,13 @@ pub fn SecretApprovalsView(
                                 })}
                             </div>
 
-                            {if matched_groups.is_empty() {
+                            {if groups.is_empty() {
                                 view! {
-                                    <p class="muted">
-                                        {if groups.is_empty() {
-                                            "None of your agents have approved access to a secret."
-                                        } else {
-                                            "No matching secrets."
-                                        }}
-                                    </p>
+                                    <p class="muted">"None of your agents have approved access to a secret."</p>
+                                }.into_any()
+                            } else if matched_groups.is_empty() {
+                                view! {
+                                    <p class="muted">"No shared secrets match your filter."</p>
                                 }.into_any()
                             } else {
                                 view! {
@@ -930,21 +1371,32 @@ pub fn SecretApprovalsView(
                                                     <th>"Secret"</th>
                                                     <th>"Document"</th>
                                                     <th>"Agents"</th>
-                                                    <th>"Actions"</th>
+                                                    <th>"Action"</th>
                                                 </tr>
                                             </thead>
                                             <tbody>
-                                                {matched_groups.into_iter().map(|group| {
-                                                    let field_id = group.id.clone();
-                                                    let doc_id = group.first.document_id;
-                                                    let doc_title = group.first.title.clone();
-                                                    let agents_count = group.granted;
+                                                {matched_groups.into_iter().map(|g| {
+                                                    let field_id = g.id.clone();
+                                                    let doc_id = g.first.document_id;
+                                                    let doc_title = g.first.title.clone();
+                                                    let agent_names: Vec<String> = g
+                                                        .related
+                                                        .iter()
+                                                        .take(3)
+                                                        .map(agent_label)
+                                                        .collect();
+                                                    let extra = g.related.len().saturating_sub(3);
                                                     view! {
                                                         <tr>
-                                                            <td class="mono"><strong>{group.label}</strong></td>
+                                                            <td>
+                                                                <strong class="mono">{g.label}</strong>
+                                                                {g.first.file_id.is_some().then(|| view! {
+                                                                    <span class="badge" style="margin-left:6px;">"File"</span>
+                                                                })}
+                                                            </td>
                                                             <td>
                                                                 {match doc_title {
-                                                                    Some(title) => view! {
+                                                                    Some(t) => view! {
                                                                         <button
                                                                             type="button"
                                                                             class="btn btn-sm"
@@ -952,20 +1404,29 @@ pub fn SecretApprovalsView(
                                                                                 let _ = on_open_doc.try_run(doc_id);
                                                                             }
                                                                         >
-                                                                            {title}
+                                                                            {t}
                                                                         </button>
                                                                     }.into_any(),
                                                                     None => view! { <span class="muted">"Unavailable"</span> }.into_any(),
                                                                 }}
                                                             </td>
-                                                            <td class="muted">{format!("{agents_count} granted")}</td>
+                                                            <td class="muted">
+                                                                {if extra > 0 {
+                                                                    format!("{}, +{extra} more", agent_names.join(", "))
+                                                                } else {
+                                                                    agent_names.join(", ")
+                                                                }}
+                                                            </td>
                                                             <td>
                                                                 <button
                                                                     type="button"
                                                                     class="btn btn-sm"
                                                                     on:click=move |_| {
                                                                         set_search.set(String::new());
-                                                                        let _ = on_select_route.try_run(SettingsRoute::secrets(Some(field_id.clone()), None));
+                                                                        let _ = on_select_route.try_run(SettingsRoute::secrets(
+                                                                            Some(field_id.clone()),
+                                                                            None,
+                                                                        ));
                                                                     }
                                                                 >
                                                                     "View access"
@@ -1000,27 +1461,27 @@ pub fn SecretApprovalsView(
 mod tests {
     use super::*;
 
-    fn sample_approval(decision: &str, key: &str, agent_id: &str) -> SecretApprovalView {
+    fn sample_approval(id: u128, decision: &str, field_id: &str) -> SecretApprovalView {
         SecretApprovalView {
-            id: Uuid::now_v7(),
-            document_id: Uuid::from_u128(10),
-            title: Some("Bank Login".to_string()),
-            space: Some("personal".to_string()),
-            key: key.to_string(),
+            id: Uuid::from_u128(id),
+            document_id: Uuid::from_u128(100),
+            title: Some("Home Network".to_string()),
+            space: Some("family".to_string()),
+            key: "secret.wifi_password".to_string(),
             file_id: None,
             issuer: "https://idp.example.com".to_string(),
             client_id: "dyn$abc".to_string(),
             connection_id: "conn-1".to_string(),
-            agent_id: agent_id.to_string(),
-            access_agent_id: None,
-            default_name: None,
+            agent_id: "agent-1".to_string(),
+            access_agent_id: Some("access-1".to_string()),
+            default_name: Some("Assistant".to_string()),
             custom_name: None,
-            reported_name: Some("codex-mcp-client".to_string()),
-            field_id: format!("field-{key}"),
+            reported_name: Some("Claude Desktop".to_string()),
+            field_id: field_id.to_string(),
             can_remember: true,
             decision: decision.to_string(),
             requested_at: "2026-12-20T00:00:00Z".to_string(),
-            granted_at: (decision != "pending").then(|| "2026-12-20T00:01:00Z".to_string()),
+            granted_at: None,
             expires_at: None,
             available: true,
             nested: Some(false),
@@ -1029,45 +1490,68 @@ mod tests {
 
     #[test]
     fn formats_agent_and_field_labels_and_groups_approvals() {
-        let mut r1 = sample_approval("always", "api_key", "agent-1");
-        assert_eq!(agent_label(&r1), "Codex");
-        r1.custom_name = Some("Work Laptop".to_string());
-        assert_eq!(agent_label(&r1), "Work Laptop");
+        let mut row = sample_approval(1, "always", "f1");
+        assert_eq!(agent_label(&row), "Assistant (Claude Desktop)");
+        assert_eq!(secret_label(&row), "wifi_password");
+        assert_eq!(access_agent_id(&row), "access-1");
 
-        let mut r2 = sample_approval("pending", "pin code", "agent-2");
-        r2.reported_name = None;
-        assert_eq!(agent_label(&r2), "Registered app");
-        assert_eq!(field_label("api_key"), "api_key");
-        assert_eq!(field_label("pin code"), "\"pin code\"");
-        r2.file_id = Some(Uuid::from_u128(5));
-        assert_eq!(secret_label(&r2), "File: \"pin code\"");
+        row.custom_name = Some("Work Laptop".to_string());
+        assert_eq!(agent_label(&row), "Work Laptop");
 
-        // Field directory skips pending rows; agent directory includes both pending and granted.
-        let field_groups = group_approvals(&[r1.clone(), r2.clone()], false);
+        let pending = sample_approval(2, "pending", "f2");
+        let field_groups = group_approvals(&[row.clone(), pending.clone()], false);
         assert_eq!(field_groups.len(), 1);
+        assert_eq!(field_groups[0].id, "f1");
         assert_eq!(field_groups[0].granted, 1);
 
-        let agent_groups = group_approvals(&[r1, r2], true);
-        assert_eq!(agent_groups.len(), 2);
-        assert_eq!(agent_groups[1].pending, 1);
+        let agent_groups = group_approvals(&[row, pending], true);
+        assert_eq!(agent_groups.len(), 1);
+        assert_eq!(agent_groups[0].granted, 1);
+        assert_eq!(agent_groups[0].pending, 1);
     }
 
     #[test]
-    fn rounds_up_remaining_approval_time() {
+    fn rounds_up_remaining_approval_time_and_schedules_nearest_deadline() {
         assert_eq!(format_time_left_ms(-1.0), None);
         assert_eq!(format_time_left_ms(0.0), None);
-        assert_eq!(
-            format_time_left_ms(12_000.0).as_deref(),
-            Some("less than a minute")
-        );
-        assert_eq!(format_time_left_ms(61_000.0).as_deref(), Some("2 minutes"));
-        assert_eq!(
-            format_time_left_ms(5_400_000.0).as_deref(),
-            Some("1 hour 30 min")
-        );
+        assert_eq!(format_time_left_ms(30_000.0).as_deref(), Some("<1 min"));
+        assert_eq!(format_time_left_ms(90_000.0).as_deref(), Some("2 min"));
+        assert_eq!(format_time_left_ms(3_600_000.0).as_deref(), Some("1 hr"));
         assert_eq!(
             format_time_left_ms(90_000_000.0).as_deref(),
             Some("1 day 1 hr")
         );
+
+        assert_eq!(next_deadline_delay_ms([], 1_000.0, 10_000), None);
+        assert_eq!(
+            next_deadline_delay_ms([500.0, 1_000.0], 1_000.0, 10_000),
+            None
+        );
+        assert_eq!(
+            next_deadline_delay_ms([4_000.0, 50_000.0], 1_000.0, 10_000),
+            Some(3_050)
+        );
+        assert_eq!(
+            next_deadline_delay_ms([50_000.0], 1_000.0, 10_000),
+            Some(10_000)
+        );
+    }
+
+    #[test]
+    fn builds_explicit_bulk_revoke_scope_and_actions() {
+        let row = sample_approval(1, "always", "f1");
+        let (action, spec) = build_revoke_all_spec(false, false, &row, 3, 2);
+        assert_eq!(action, "revoke_field");
+        assert!(spec.body.contains("wifi_password"));
+        assert!(spec.body.contains("Home Network"));
+        assert!(spec.body.contains("1 hidden by search"));
+
+        let (action, spec) = build_revoke_all_spec(true, true, &row, 2, 2);
+        assert_eq!(action, "revoke_connection");
+        assert!(spec.body.contains("requested with this token"));
+
+        let (action, spec) = build_revoke_all_spec(true, false, &row, 2, 2);
+        assert_eq!(action, "revoke_agent");
+        assert!(spec.body.contains("on all devices using this account"));
     }
 }

@@ -17,6 +17,7 @@ pub fn SettingsView(
     secrets_enabled: bool,
     route: Signal<SettingsRoute>,
     on_select_route: Callback<SettingsRoute>,
+    on_replace_route: Callback<SettingsRoute>,
     on_open_doc: Callback<Uuid>,
     on_signed_out: Callback<()>,
     theme: ReadSignal<ThemeMode>,
@@ -25,6 +26,7 @@ pub fn SettingsView(
     on_auth_err: impl Fn(ApiClientError) + Copy + Send + Sync + 'static,
 ) -> impl IntoView {
     let active_tab = Memo::new(move |_| route.get().tab);
+    let no_embedded_agent = Signal::derive(|| Option::<String>::None);
 
     view! {
         <div class="sheet">
@@ -75,6 +77,8 @@ pub fn SettingsView(
                 SettingsTab::Account => view! {
                     <AccountSettingsView
                         api=api.clone()
+                        route=route
+                        on_select_route=on_select_route
                         theme=theme
                         set_theme=set_theme
                         on_signed_out=on_signed_out
@@ -88,6 +92,7 @@ pub fn SettingsView(
                         secrets_enabled=secrets_enabled
                         route=route
                         on_select_route=on_select_route
+                        on_replace_route=on_replace_route
                         on_open_doc=on_open_doc
                         on_flash=on_flash
                         on_auth_err=on_auth_err
@@ -115,8 +120,9 @@ pub fn SettingsView(
                         <SecretApprovalsView
                             api=api.clone()
                             route=route
-                            embedded_agent_id=None
+                            embedded_agent_id=no_embedded_agent
                             on_select_route=on_select_route
+                            on_replace_route=on_replace_route
                             on_open_doc=on_open_doc
                             on_flash=on_flash
                             on_auth_err=on_auth_err

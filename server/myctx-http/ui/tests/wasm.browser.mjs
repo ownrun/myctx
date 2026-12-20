@@ -243,7 +243,12 @@ const SIGNED_IN_SECRETS_ME = {
   allow_secrets: true,
 };
 
-test('settings account tab renders sessions, identities, activity, and supports session revoke', async (t) => {
+const AGENT_1 = '0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef';
+const AGENT_2 = '1111111111111111111111111111111111111111111111111111111111111111';
+const FIELD_1 = 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa';
+const CONN_1 = 'fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210';
+
+test('settings account tab filters linked providers, handles ordinary 403 vs fresh_auth_required, and revokes sessions', async (t) => {
   const page = await browserPage(t);
   await page.route('**/api/me', (route) => route.fulfill({ json: SIGNED_IN_SECRETS_ME }));
   await page.route('**/api/content/overview*', (route) => route.fulfill({ json: EMPTY_OVERVIEW }));
@@ -274,7 +279,7 @@ test('settings account tab renders sessions, identities, activity, and supports 
       is_current: false,
     },
   ];
-  let revokedId = null;
+  let revokeAttempts = 0;
 
   await page.route('**/api/auth', (route) => route.fulfill({
     json: {
@@ -319,6 +324,15 @@ test('settings account tab renders sessions, identities, activity, and supports 
           session_id: currentSessionId,
           details: { provider: 'dex' },
         },
+        {
+          id: 43,
+          occurred_at: '2026-12-20T12:05:00Z',
+          action: 'identity_linked',
+          actor: 'alice',
+          provider_id: 'backup',
+          session_id: null,
+          details: { provider: 'backup' },
+        },
       ],
     },
   }));
@@ -332,32 +346,73 @@ test('settings account tab renders sessions, identities, activity, and supports 
   }));
   await page.route(`**/api/auth/sessions/${otherSessionId}`, (route) => {
     assert.equal(route.request().method(), 'DELETE');
-    revokedId = otherSessionId;
+    assert.equal(route.request().headers()['x-csrf-token'], 'fixture');
+    revokeAttempts += 1;
+    if (revokeAttempts === 1) {
+      // Ordinary 403 (e.g. CSRF error) must NOT kick user out to sign-in screen.
+      return route.fulfill({
+        status: 403,
+        json: { error: { message: 'CSRF token mismatch', code: 'csrf_invalid' } },
+      });
+    }
     sessions = sessions.filter((s) => s.id !== otherSessionId);
     return route.fulfill({ json: { ok: true } });
+  });
+  await page.route('**/api/auth/logout-all', (route) => {
+    assert.equal(route.request().method(), 'POST');
+    assert.equal(route.request().headers()['x-csrf-token'], 'fixture');
+    return route.fulfill({
+      status: 403,
+      json: {
+        error: {
+          message: 'Please re-verify your sign-in.',
+          code: 'fresh_auth_required',
+          reauth_url: '/login?provider=dex&fresh=1',
+        },
+      },
+    });
   });
 
   await page.goto('http://127.0.0.1:4175/?tab=auth');
   await page.getByRole('heading', { name: 'Account & Security' }).waitFor();
   await page.getByText('Mobile Browser').waitFor();
   await page.getByText('alice@example.com').waitFor();
-  await page.getByRole('button', { name: 'Link GitHub' }).waitFor();
+  // Already-linked `dex` must be filtered out; unlinked `github` is offered.
+  await page.getByRole('button', { name: 'Link GitHub (github)' }).waitFor();
+  assert.equal(await page.getByRole('button', { name: /Link Demo/ }).count(), 0);
 
+  // Activity filter updates URL and filters table rows.
+  await page.getByRole('button', { name: 'Identities', exact: true }).click();
+  await page.getByText('identity_linked').waitFor();
+  assert.equal(new URL(page.url()).searchParams.get('audit'), 'identities');
+
+  // Ordinary 403 stays in-page with a flash banner; retry succeeds.
   const otherRow = page.locator('.list-row', { hasText: 'Mobile Browser' });
   await otherRow.getByRole('button', { name: 'Sign out' }).click();
+  await page.getByText(/CSRF token mismatch/).waitFor();
+  await otherRow.getByRole('button', { name: 'Sign out' }).click();
   await page.getByText('Mobile Browser').waitFor({ state: 'detached' });
-  assert.equal(revokedId, otherSessionId);
+
+  // 403 fresh_auth_required transitions to Re-verify sign-in preserving Settings return_to.
+  await page.getByRole('button', { name: 'Sign out all sessions' }).click();
+  await page.getByRole('dialog').getByRole('button', { name: 'Sign out all' }).click();
+  const reauthLink = page.getByRole('link', { name: 'Re-verify sign-in' });
+  await reauthLink.waitFor();
+  const reauthHref = await reauthLink.getAttribute('href');
+  assert.match(reauthHref, /^\/login\?provider=dex&fresh=1&return_to=/);
+  assert.ok(decodeURIComponent(reauthHref).includes('/?tab=auth&audit=identities'));
 });
 
-test('settings agents tab edits access limits and submits optimistic revision', async (t) => {
+test('settings agents tab edits access limits, enforces optimistic revision, and keeps direct vs circle inclusion independent', async (t) => {
   const page = await browserPage(t);
   await page.route('**/api/me', (route) => route.fulfill({ json: SIGNED_IN_SECRETS_ME }));
   await page.route('**/api/content/overview*', (route) => route.fulfill({ json: EMPTY_OVERVIEW }));
 
-  const docId = '44444444-4444-4444-8444-444444444444';
+  const docInCircle = '44444444-4444-4444-8444-444444444444';
+  const docExcluded = '77777777-7777-4777-8777-777777777777';
   const futureExpiry = new Date(Date.now() + 3_600_000).toISOString();
   let agent = {
-    id: 'agent-1',
+    id: AGENT_1,
     name: 'Research Bot',
     client: 'dyn$bot',
     issuer: 'https://idp.example.com',
@@ -370,32 +425,50 @@ test('settings agents tab edits access limits and submits optimistic revision', 
     tokens: [{ until: futureExpiry, scopes: ['context:read', 'context:write'] }],
   };
   let savedPayload = null;
+  let forceBrowseMismatch = false;
 
   await page.route('**/api/secret-agents/inactive', (route) => route.fulfill({ json: [] }));
   await page.route('**/api/secret-approvals*', (route) => route.fulfill({ json: [] }));
-  await page.route('**/api/agents/agent-1*', async (route) => {
+  await page.route(`**/api/agents/${AGENT_1}*`, async (route) => {
     if (route.request().method() === 'GET') {
+      const params = new URL(route.request().url()).searchParams;
+      const editMode = params.get('edit') === 'true';
+      const docs = [
+        {
+          id: docInCircle,
+          title: 'Tax Return',
+          space: 'alice',
+          role: 'owner',
+          archived: false,
+          has_secret: false,
+          files: [],
+          circles: ['family'],
+        },
+      ];
+      if (editMode) {
+        docs.push({
+          id: docExcluded,
+          title: 'Private Diary',
+          space: 'alice',
+          role: 'owner',
+          archived: false,
+          has_secret: false,
+          files: [],
+          circles: [],
+        });
+      }
       return route.fulfill({
         json: {
-          revision: agent.revision,
+          revision: forceBrowseMismatch ? agent.revision + 5 : agent.revision,
           circles: ['family'],
-          documents: [
-            {
-              id: docId,
-              title: 'Tax Return',
-              space: 'alice',
-              role: 'owner',
-              archived: false,
-              has_secret: false,
-              files: [],
-              circles: [],
-            },
-          ],
+          documents: docs,
         },
       });
     }
     assert.equal(route.request().method(), 'PUT');
+    assert.equal(route.request().headers()['x-csrf-token'], 'fixture');
     savedPayload = route.request().postDataJSON();
+    assert.equal(savedPayload.revision, agent.revision);
     agent = {
       ...agent,
       revision: agent.revision + 1,
@@ -411,11 +484,24 @@ test('settings agents tab edits access limits and submits optimistic revision', 
   await page.goto('http://127.0.0.1:4175/?tab=agents');
   await page.getByRole('heading', { name: 'Agent access' }).waitFor();
   await page.locator('tr', { hasText: 'Research Bot' }).getByRole('button', { name: 'Manage' }).click();
+  // Svelte canonical permalink uses `agent=<digest>`.
+  assert.equal(new URL(page.url()).searchParams.get('agent'), AGENT_1);
   await page.getByRole('button', { name: 'Tax Return' }).waitFor();
+  assert.equal(await page.getByRole('button', { name: 'Private Diary' }).count(), 0);
 
   await page.getByRole('button', { name: 'Edit access' }).click();
+  await page.getByRole('button', { name: 'Private Diary' }).waitFor();
   await page.getByRole('button', { name: 'Selected documents & circles' }).click();
-  await page.getByLabel('Include Tax Return').check();
+
+  // Circle selection must NOT disable or auto-check the direct document checkbox.
+  await page.getByLabel('family').check();
+  const taxCheckbox = page.getByLabel('Include Tax Return');
+  assert.equal(await taxCheckbox.isDisabled(), false);
+  assert.equal(await taxCheckbox.isChecked(), false);
+  await page.locator('tr', { hasText: 'Tax Return' }).getByText('family').waitFor();
+
+  await taxCheckbox.check();
+  await page.locator('tr', { hasText: 'Tax Return' }).getByText('family, Direct').waitFor();
   await page.getByRole('button', { name: 'Save access' }).click();
 
   await page.getByText('Agent access updated.').waitFor();
@@ -423,24 +509,167 @@ test('settings agents tab edits access limits and submits optimistic revision', 
     revision: 3,
     selected: true,
     files: true,
-    documents: [docId],
-    circles: [],
+    documents: [docInCircle],
+    circles: ['family'],
   });
+
+  // Browse revision mismatch must discard the `edit=true` page and never leak `Private Diary`.
+  forceBrowseMismatch = true;
+  await page.getByRole('button', { name: 'Edit access' }).click();
+  await page.getByText(/Access changed in another session/).waitFor();
+  assert.equal(await page.getByRole('button', { name: 'Private Diary' }).count(), 0);
 });
 
-test('settings secrets tab resolves approval hash deep-link and submits allow once', async (t) => {
+test('settings agents tab disables edit during delayed refresh, clears browse loading on disconnected switch, and shares approvals without duplicate GETs', async (t) => {
   const page = await browserPage(t);
   await page.route('**/api/me', (route) => route.fulfill({ json: SIGNED_IN_SECRETS_ME }));
   await page.route('**/api/content/overview*', (route) => route.fulfill({ json: EMPTY_OVERVIEW }));
 
+  const approvalId = '88888888-8888-4888-8888-888888888888';
+  const docId = '99999999-9999-4999-8999-999999999999';
+  const futureExpiry = new Date(Date.now() + 3_600_000).toISOString();
+  let approvalsGetCount = 0;
+  let agentsGetCount = 0;
+  let approvalsList = [
+    {
+      id: approvalId,
+      document_id: docId,
+      title: 'Vault Key',
+      space: 'alice',
+      key: 'secret.api_key',
+      file_id: null,
+      issuer: 'https://idp.example.com',
+      client_id: 'dyn$bot',
+      connection_id: CONN_1,
+      agent_id: AGENT_1,
+      access_agent_id: AGENT_1,
+      default_name: 'Connected Bot',
+      custom_name: null,
+      reported_name: null,
+      field_id: FIELD_1,
+      can_remember: true,
+      decision: 'always',
+      requested_at: '2026-12-20T12:00:00Z',
+      granted_at: '2026-12-20T12:01:00Z',
+      expires_at: null,
+      available: true,
+      nested: false,
+    },
+  ];
+
+  let releaseStalledBrowse;
+  const stalledBrowse = new Promise((resolve) => {
+    releaseStalledBrowse = resolve;
+  });
+  let releaseDelayedRefresh;
+  const delayedRefresh = new Promise((resolve) => {
+    releaseDelayedRefresh = resolve;
+  });
+  t.after(() => {
+    releaseStalledBrowse?.();
+    releaseDelayedRefresh?.();
+  });
+
+  await page.route('**/api/secret-agents/inactive', (route) => route.fulfill({ json: [] }));
+  await page.route(`**/api/secret-approvals/${approvalId}`, (route) => {
+    assert.equal(route.request().method(), 'POST');
+    assert.equal(route.request().headers()['x-csrf-token'], 'fixture');
+    approvalsList = [];
+    return route.fulfill({ json: { ok: true } });
+  });
+  await page.route('**/api/secret-approvals*', (route) => {
+    approvalsGetCount += 1;
+    return route.fulfill({ json: approvalsList });
+  });
+  await page.route(`**/api/agents/${AGENT_1}*`, async (route) => {
+    await stalledBrowse;
+    return route.fulfill({ json: { revision: 1, circles: [], documents: [] } });
+  });
+  await page.route('**/api/agents', async (route) => {
+    agentsGetCount += 1;
+    if (agentsGetCount === 2) {
+      await delayedRefresh;
+    }
+    return route.fulfill({
+      json: [
+        {
+          id: AGENT_1,
+          name: 'Connected Bot',
+          client: 'dyn$bot',
+          issuer: 'https://idp.example.com',
+          seen: '2026-12-20T12:00:00Z',
+          revision: agentsGetCount >= 2 ? 2 : 1,
+          selected: false,
+          files: true,
+          documents: [],
+          circles: [],
+          tokens: [{ until: futureExpiry, scopes: ['context:read'] }],
+        },
+        {
+          id: AGENT_2,
+          name: 'Offline Bot',
+          client: 'dyn$offline',
+          issuer: 'https://idp.example.com',
+          seen: '2026-12-19T12:00:00Z',
+          revision: 1,
+          selected: false,
+          files: true,
+          documents: [],
+          circles: [],
+          tokens: [],
+        },
+      ],
+    });
+  });
+
+  // Load Connected Bot directly (browse GET is stalled).
+  await page.goto(`http://127.0.0.1:4175/?tab=agents&agent=${AGENT_1}`);
+  await page.getByRole('heading', { name: 'Connected Bot' }).waitFor();
+  await page.getByText('Approved secret access (1)').waitFor();
+  // Embedded SecretApprovalsView shares parent state: only ONE GET /api/secret-approvals!
+  assert.equal(approvalsGetCount, 1);
+
+  // Revoke inside embedded view triggers exactly 1 shared refresh and updates count to 0.
+  await page.getByRole('button', { name: 'Revoke', exact: true }).click();
+  await page.getByText('Approved secret access (0)').waitFor();
+  assert.equal(approvalsGetCount, 2);
+
+  // Switch while Connected Bot's browse GET is STILL stalled to disconnected Offline Bot:
+  // `Edit access` on Offline Bot must NOT stay stranded disabled!
+  await page.getByRole('button', { name: 'All agents' }).click();
+  await page.locator('tr', { hasText: 'Offline Bot' }).getByRole('button', { name: 'Manage' }).click();
+  const editBtn = page.getByRole('button', { name: 'Edit access' });
+  await editBtn.waitFor();
+  assert.equal(await editBtn.isDisabled(), false);
+
+  // Delayed directory refresh must disable Edit access until refresh completes.
+  await page.getByRole('button', { name: 'Refresh' }).click();
+  assert.equal(await editBtn.isDisabled(), true);
+  releaseDelayedRefresh();
+  await page.waitForFunction(() => {
+    const btns = Array.from(document.querySelectorAll('button'));
+    const edit = btns.find((b) => b.textContent?.trim() === 'Edit access');
+    return Boolean(edit && !edit.disabled);
+  });
+});
+
+test('settings secrets tab resolves approval hash deep-link, details, reactive expiry, and #shared- redirect', async (t) => {
+  const page = await browserPage(t);
+  await page.clock.install();
+  await page.route('**/api/me', (route) => route.fulfill({ json: SIGNED_IN_SECRETS_ME }));
+  await page.route('**/api/content/overview*', (route) => route.fulfill({ json: EMPTY_OVERVIEW }));
+
   const approvalId = '55555555-5555-4555-8555-555555555555';
+  const sharedGrantId = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
   const docId = '66666666-6666-4666-8666-666666666666';
-  const futureExpiry = new Date(Date.now() + 600_000).toISOString();
+  const now = await page.evaluate(() => Date.now());
+  const shortExpiry = new Date(now + 4_000).toISOString();
   let decision = 'pending';
   let postedBody = null;
 
   await page.route(`**/api/secret-approvals/${approvalId}`, (route) => {
     assert.equal(route.request().method(), 'POST');
+    assert.equal(route.request().headers()['x-csrf-token'], 'fixture');
     postedBody = route.request().postDataJSON();
     decision = postedBody.action;
     return route.fulfill({ json: { ok: true } });
@@ -456,28 +685,69 @@ test('settings secrets tab resolves approval hash deep-link and submits allow on
         file_id: null,
         issuer: 'https://idp.example.com',
         client_id: 'dyn$bot',
-        connection_id: 'conn-1',
-        agent_id: 'agent-1',
-        access_agent_id: 'agent-1',
+        connection_id: CONN_1,
+        agent_id: AGENT_1,
+        access_agent_id: AGENT_1,
         default_name: 'Research Bot',
         custom_name: null,
-        reported_name: null,
-        field_id: 'field-wifi',
+        reported_name: 'Desktop Client',
+        field_id: FIELD_1,
         can_remember: true,
         decision,
         requested_at: '2026-12-20T12:00:00Z',
         granted_at: decision === 'pending' ? null : '2026-12-20T12:01:00Z',
-        expires_at: futureExpiry,
+        expires_at: shortExpiry,
         available: true,
         nested: true,
+      },
+      {
+        id: sharedGrantId,
+        document_id: docId,
+        title: 'Router Credentials',
+        space: 'alice',
+        key: 'wifi_password',
+        file_id: null,
+        issuer: 'https://idp.example.com',
+        client_id: 'dyn$bot',
+        connection_id: CONN_1,
+        agent_id: AGENT_1,
+        access_agent_id: AGENT_1,
+        default_name: 'Research Bot',
+        custom_name: null,
+        reported_name: null,
+        field_id: FIELD_1,
+        can_remember: true,
+        decision: 'always',
+        requested_at: '2026-12-20T11:00:00Z',
+        granted_at: '2026-12-20T11:01:00Z',
+        expires_at: null,
+        available: true,
+        nested: false,
       },
     ],
   }));
 
   await page.goto(`http://127.0.0.1:4175/?tab=secrets#approval-${approvalId}`);
   await page.getByText('This includes all nested values inside the selected field.').waitFor();
-  await page.getByRole('button', { name: 'Allow once' }).click();
+  // Disambiguation details include provider, client ID, reported name, and same-token link.
+  await page.locator('summary', { hasText: 'Details' }).click();
+  await page.getByText('dyn$bot', { exact: true }).waitFor();
+  await page.getByText('Desktop Client', { exact: true }).waitFor();
+  await page.getByRole('button', { name: 'View requests from the same token' }).waitFor();
 
+  await page.getByRole('button', { name: 'Allow once' }).click();
   await page.getByText('Approved. Go back to the chat and retry the request.').waitFor();
   assert.deepEqual(postedBody, { action: 'once', expected_ids: null });
+
+  // Advance clock past `shortExpiry`: focused one-time grant expires reactively!
+  await page.clock.runFor(5_000);
+  await page.getByText('This request or approval expired.').waitFor();
+
+  // `#shared-<uuid>` hashchange resolves and replaces route to `?tab=secrets&field=<FIELD_1>`.
+  await page.evaluate((id) => {
+    window.location.hash = `#shared-${id}`;
+  }, sharedGrantId);
+  await page.waitForFunction((field) => {
+    return new URL(window.location.href).searchParams.get('field') === field;
+  }, FIELD_1);
 });
