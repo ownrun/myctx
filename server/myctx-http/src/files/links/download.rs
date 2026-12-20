@@ -11,18 +11,17 @@ use cookie::{Cookie, SameSite};
 use myctx_core::db::TxContext;
 use myctx_core::error::AppError;
 use myctx_core::types::{BlobRef, DownloadState};
+use myctx_files::capability::generate_nonce_128;
+use myctx_files::{download::load_legacy_inline_file_bytes, is_inline_preview_allowed};
 use serde::Deserialize;
-use sqlx::Row;
 use subtle::ConstantTimeEq;
 use uuid::Uuid;
 
-use super::{FilesState, apply_interstitial_headers, html_error_page, is_cap_user_active};
-use crate::capability::generate_nonce_128;
-use crate::download::{Download, ManagedBlob, load_legacy_inline_file_bytes};
-use crate::security::{
-    build_content_disposition, escape_html, extract_cookie, is_inline_preview_allowed,
-    verify_same_origin,
-};
+use super::{FilesState, apply_interstitial_headers, html_error_page};
+use crate::error::HttpError;
+use crate::files::download::{Download, ManagedBlob};
+use crate::files::headers::{build_content_disposition, verify_same_origin};
+use crate::http_util::{escape_html, extract_cookie};
 
 /// Browser cookie name holding the 128-bit download activation nonce.
 const DOWNLOAD_COOKIE_NAME: &str = "lc_dl";
@@ -45,7 +44,7 @@ pub async fn get_download_interstitial(
         );
     };
 
-    if !is_cap_user_active(&state.pools, cap.user_id, cap.issued_at).await {
+    if !state.is_cap_user_active(cap.user_id, cap.issued_at).await {
         return html_error_page(
             StatusCode::NOT_FOUND,
             "Link expired",
@@ -62,20 +61,7 @@ pub async fn get_download_interstitial(
         state.pools.default_statement_timeout_ms(),
     );
     let file_id = cap.file_id;
-    let exists_res = state
-        .pools
-        .with_user_tx(&tx_ctx, move |tx| {
-            Box::pin(async move {
-                let row = sqlx::query("SELECT 1 FROM vault.active_files WHERE id = $1")
-                    .bind(file_id)
-                    .fetch_optional(&mut **tx)
-                    .await
-                    .map_err(AppError::from_sqlx)?;
-                Ok(row.is_some())
-            })
-        })
-        .await;
-
+    let exists_res = state.active_file_exists(&tx_ctx, file_id).await;
     match exists_res {
         Ok(true) => {}
         _ => {
@@ -154,7 +140,7 @@ pub async fn post_download_activate(
             "This file link is invalid or has expired. Ask your assistant for a new link.",
         );
     };
-    if !is_cap_user_active(&state.pools, cap.user_id, cap.issued_at).await {
+    if !state.is_cap_user_active(cap.user_id, cap.issued_at).await {
         return html_error_page(
             StatusCode::NOT_FOUND,
             "File unavailable",
@@ -225,86 +211,47 @@ pub async fn head_download_raw(
     serve_download_raw(state, tok, query, headers, true).await
 }
 
-struct FileMetaRow {
-    filename: String,
-    mime_type: String,
-    external_uri: Option<String>,
-    has_data: bool,
-    size_bytes: Option<i64>,
-    external_size_bytes: Option<i64>,
-    checksum: String,
-}
-
 /// Only explicit POST may consume this URL. Never serve previews or ranges.
-pub(super) async fn post_secret_download(
+pub async fn post_secret_download(
     State(state): State<Arc<FilesState>>,
     Path(tok): Path<String>,
-) -> Result<Response, AppError> {
-    let unavailable = || AppError::NotFound("Secret file unavailable.".into());
-    if !state.config.server.allow_secrets || !state.caps.has_secret_download(&tok) {
-        return Err(unavailable());
-    }
-    // A busy gateway must leave the URL retryable. The atomic take below
-    // rechecks expiry and resolves any race with another POST while waiting.
-    let headers = HeaderMap::new();
-    let request = Download::get(&state.transfers, &headers, false).await?;
-    let cap = state
-        .caps
-        .take_secret_download(&tok)
-        .ok_or_else(unavailable)?;
-    let approval = cap.approval.ok_or_else(unavailable)?;
-    if !is_cap_user_active(&state.pools, cap.user_id, cap.issued_at).await {
-        return Err(unavailable());
-    }
-    let mut ctx = TxContext::read_write(
-        cap.user_id,
-        cap.scopes,
-        cap.actor,
-        Some("Approved file download".into()),
-        state.pools.file_statement_timeout_ms(),
-    );
-    ctx.secret_client = Some(approval.client);
-    let file_id = cap.file_id;
-    let row = state
-        .pools
-        .with_file_user_tx(&ctx, move |tx| {
-            Box::pin(async move {
-                sqlx::query("SELECT * FROM vault.redeem_secret_file($1,$2)")
-                    .bind(file_id)
-                    .bind(approval.grant)
-                    .fetch_optional(&mut **tx)
-                    .await
-                    .map_err(AppError::from_sqlx)
-            })
-        })
-        .await?
-        .ok_or_else(unavailable)?;
-    let filename: &str = row.get("filename");
-    let mime: &str = row.get("mime_type");
-    if let Some(data) = row.get::<Option<Vec<u8>>, _>("data") {
+) -> Response {
+    secret_download(&state, &tok)
+        .await
+        .unwrap_or_else(HttpError::into_response)
+}
+
+async fn secret_download(state: &FilesState, tok: &str) -> Result<Response, AppError> {
+    let file = state.redeem_secret_download(tok).await?;
+    let filename = file.filename.as_str();
+    let mime = file.mime_type.as_str();
+    if let Some(data) = file.data {
         let len = data.len() as u64;
         let mut resp = Body::from(data).into_response();
         apply_file_download_headers(resp.headers_mut(), filename, mime, false, len, false);
         return Ok(resp);
     }
-    let blob = row
-        .get::<Option<&str>, _>("external_uri")
+    let blob = file
+        .external_uri
+        .as_deref()
         .and_then(BlobRef::parse_uri)
-        .ok_or_else(unavailable)?;
+        .ok_or_else(|| AppError::NotFound("Secret file unavailable.".into()))?;
     let blob = ManagedBlob::new(
         state.blobs.as_ref(),
         &blob,
-        row.get("external_size_bytes"),
-        row.get("checksum"),
+        file.external_size_bytes,
+        &file.checksum,
     );
+    let headers = HeaderMap::new();
+    let request = Download::reserved(file.slot, &headers, false);
     let mut resp = gateway_download(
         blob,
         request,
         filename,
         mime,
         false,
-        file_id,
-        cap.db_role.as_str(),
+        file.file_id,
+        file.db_role.as_str(),
     )
     .await;
     resp.headers_mut().remove(header::ACCEPT_RANGES);
@@ -344,7 +291,7 @@ async fn serve_download_raw(
         return AppError::Forbidden("Invalid download session cookie.".to_string()).into_response();
     }
 
-    if !is_cap_user_active(&state.pools, cap.user_id, cap.issued_at).await {
+    if !state.is_cap_user_active(cap.user_id, cap.issued_at).await {
         return AppError::NotFound("Download link is invalid or expired.".to_string())
             .into_response();
     }
@@ -357,43 +304,7 @@ async fn serve_download_raw(
         state.pools.default_statement_timeout_ms(),
     );
     let file_id = cap.file_id;
-    let meta_res = state
-        .pools
-        .with_user_tx(&tx_ctx, move |tx| {
-            Box::pin(async move {
-                let row = sqlx::query(
-                    "SELECT
-                       filename,
-                       mime_type,
-                       external_uri,
-                       (data IS NOT NULL) AS has_data,
-                       size_bytes::BIGINT AS size_bytes,
-                       external_size_bytes,
-                       checksum
-                     FROM vault.files
-                     WHERE id = $1 AND archived_at IS NULL",
-                )
-                .bind(file_id)
-                .fetch_optional(&mut **tx)
-                .await
-                .map_err(AppError::from_sqlx)?;
-
-                let Some(r) = row else {
-                    return Ok(None);
-                };
-                Ok(Some(FileMetaRow {
-                    filename: r.get("filename"),
-                    mime_type: r.get("mime_type"),
-                    external_uri: r.get("external_uri"),
-                    has_data: r.get("has_data"),
-                    size_bytes: r.get("size_bytes"),
-                    external_size_bytes: r.get("external_size_bytes"),
-                    checksum: r.get("checksum"),
-                }))
-            })
-        })
-        .await;
-
+    let meta_res = state.download_metadata(&tx_ctx, file_id).await;
     let file_meta = match meta_res {
         Ok(Some(m)) => m,
         // Never leak cross-space existence or privilege details on download

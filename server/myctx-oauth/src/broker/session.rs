@@ -1,6 +1,4 @@
 use anyhow::{Context, Result, anyhow};
-use axum::http::StatusCode;
-use axum::response::Response;
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use chrono::{DateTime, Duration, Utc};
@@ -17,10 +15,22 @@ use url::Url;
 use uuid::Uuid;
 
 use super::OAuthState;
-use super::handlers::{
-    error_html_response, provider_chooser_html_response, sanitize_web_return_to,
-};
 use super::oidc::{OidcProviderRuntime, discover_oidc_provider};
+
+const MAX_WEB_RETURN_TO_LEN: usize = 1024;
+pub fn sanitize_web_return_to(raw: &str) -> String {
+    let trimmed = raw.trim();
+    if trimmed.is_empty()
+        || trimmed.len() > MAX_WEB_RETURN_TO_LEN
+        || !trimmed.starts_with('/')
+        || trimmed.starts_with("//")
+        || trimmed.starts_with("/\\")
+        || trimmed.chars().any(char::is_control)
+    {
+        return "/".to_string();
+    }
+    trimmed.to_string()
+}
 
 pub const WEB_SESSION_COOKIE_NAME: &str = "lc_session";
 pub const AUTH_TX_COOKIE_NAME: &str = "lc_tx";
@@ -308,42 +318,6 @@ impl OAuthState {
             false,
         )
         .await
-    }
-
-    /// Render the self-contained HTML provider-chooser page for `/login` when multiple
-    /// OIDC providers are configured and `?provider=` was omitted.
-    pub fn render_web_provider_chooser_response(&self, return_to: &str, fresh: bool) -> Response {
-        let safe_return = sanitize_web_return_to(return_to);
-        let options: Vec<(String, String)> = self
-            .providers
-            .iter()
-            .map(|p| {
-                let mut ser = url::form_urlencoded::Serializer::new(String::new());
-                ser.append_pair("provider", p.config.id_str());
-                if safe_return != "/" {
-                    ser.append_pair("return_to", &safe_return);
-                }
-                if fresh {
-                    ser.append_pair("fresh", "1");
-                }
-                let href = format!("/login?{}", ser.finish());
-                (p.config.display_name.clone(), href)
-            })
-            .collect();
-        provider_chooser_html_response(
-            "Sign in to myctx",
-            "Choose an identity provider to sign in to the myctx console.",
-            &options,
-        )
-    }
-
-    /// Render an HTTP 400 HTML error page for an unknown `?provider=` query parameter.
-    pub fn render_unknown_provider_response(&self) -> Response {
-        error_html_response(
-            StatusCode::BAD_REQUEST,
-            "Unknown identity provider",
-            "The requested identity provider is not configured on this server.",
-        )
     }
 
     /// Verify an opaque Console BFF session cookie (`lc_ws_...`), enforce idle/absolute expiry,

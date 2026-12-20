@@ -1,6 +1,10 @@
 mod circles;
 mod content;
+mod error;
+mod files;
 mod http;
+mod http_util;
+pub mod oauth;
 mod routes;
 mod session;
 #[cfg(test)]
@@ -8,6 +12,7 @@ mod test_support;
 
 use std::sync::Arc;
 
+pub use files::links as file_links;
 use myctx_blobs::BlobStore;
 use myctx_core::audit::AUDIT_ACTOR_UI;
 use myctx_core::config::Config;

@@ -11,25 +11,30 @@ use myctx_blobs::BlobStore;
 use myctx_blobs::registry::StoreRegistry;
 use myctx_core::db::{TxContext, UploadBudget, UploadTarget};
 use myctx_core::error::AppError;
-use myctx_core::http_util::apply_json_security_headers;
 use myctx_core::types::UploadCap;
 use myctx_core::validated::{ShortDescription, UploadFilename};
+use myctx_files::UploadLockGuard;
+use myctx_files::upload::{
+    CommitUploadParams, MAX_INLINE_BYTEA_BYTES, StagedUpload, UploadDestination,
+    UploadedFileResult, commit_staged_upload,
+};
+use myctx_files::{
+    extract_and_validate_filename, format_bytes, normalize_and_validate_mime_type,
+    resolve_upload_mime,
+};
 use serde::Deserialize;
 use tokio_util::io::StreamReader;
 
-use super::{
-    FilesState, UploadLockGuard, apply_interstitial_headers, html_error_page, is_cap_user_active,
-    upload_error_response,
+use super::{FilesState, apply_interstitial_headers, html_error_page, upload_error_response};
+use crate::error::HttpError;
+use crate::files::form::{
+    MAX_DESCRIPTION_BYTES, MultipartUploadOpts, ParsedUpload, UploadMimePolicy,
+    parse_and_stage_multipart_upload,
 };
-use crate::security::{
-    decode_header_filename, escape_html, extract_and_validate_filename, format_bytes,
-    normalize_and_validate_mime_type, resolve_upload_mime, verify_same_origin,
-};
-use crate::upload::{
-    CommitUploadParams, MAX_DESCRIPTION_BYTES, MAX_INLINE_BYTEA_BYTES, MultipartUploadOpts,
-    ParsedUpload, StagedUpload, UploadDestination, UploadMimePolicy, UploadedFileResult,
-    commit_staged_upload, parse_and_stage_multipart_upload,
-};
+use crate::files::headers::decode_header_filename;
+use crate::files::headers::verify_same_origin;
+use crate::http_util::apply_json_security_headers;
+use crate::http_util::escape_html;
 
 #[derive(Debug, Deserialize, Default)]
 pub struct RawUploadQuery {
@@ -100,7 +105,7 @@ pub async fn post_upload_file(
         }
     };
 
-    if !is_cap_user_active(&state.pools, cap.user_id, cap.issued_at).await {
+    if !state.is_cap_user_active(cap.user_id, cap.issued_at).await {
         return html_error_page(
             StatusCode::NOT_FOUND,
             "Upload link expired",
@@ -176,6 +181,18 @@ pub async fn put_upload_raw(
     Query(query): Query<RawUploadQuery>,
     headers: HeaderMap,
     body: Body,
+) -> Response {
+    raw_upload(&state, &tok, query, headers, body)
+        .await
+        .unwrap_or_else(HttpError::into_response)
+}
+
+async fn raw_upload(
+    state: &FilesState,
+    tok: &str,
+    query: RawUploadQuery,
+    headers: HeaderMap,
+    body: Body,
 ) -> Result<Response, AppError> {
     if headers.contains_key(header::ORIGIN) {
         return Err(AppError::Forbidden(
@@ -185,14 +202,14 @@ pub async fn put_upload_raw(
 
     let input = LinkBody::raw(&headers, query, body)?;
     let _permit = state.transfers.acquire().await?;
-    let (cap, guard) = UploadLockGuard::begin(&state, &tok)?;
-    if !is_cap_user_active(&state.pools, cap.user_id, cap.issued_at).await {
+    let (cap, guard) = UploadLockGuard::begin(state, tok)?;
+    if !state.is_cap_user_active(cap.user_id, cap.issued_at).await {
         return Err(AppError::NotFound(
             "Upload link is invalid or expired.".to_string(),
         ));
     }
 
-    let result = upload_from_link(&state, &cap, guard, input).await?;
+    let result = upload_from_link(state, &cap, guard, input).await?;
     let mut resp = (StatusCode::CREATED, Json(result)).into_response();
     apply_json_security_headers(resp.headers_mut());
     Ok(resp)

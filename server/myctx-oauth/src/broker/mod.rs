@@ -1,4 +1,6 @@
-mod handlers;
+mod callback;
+mod invite;
+mod logout;
 mod oidc;
 mod repo;
 mod session;
@@ -10,24 +12,29 @@ use std::time::Duration as StdDuration;
 use anyhow::{Context, Result, bail};
 use myctx_core::config::Config;
 use myctx_core::db::DbPools;
-#[cfg(test)]
+#[cfg(any(test, feature = "test-util"))]
 use myctx_core::db::UserIdentity;
 use tokio::sync::{Mutex, RwLock};
 
-pub use self::handlers::{bearer_auth_middleware, invite_router, router, www_authenticate_header};
+pub use self::callback::{CallbackError, CallbackQuery, SignIn, complete_callback};
+pub use self::invite::{InviteError, PendingInvite};
+pub use self::logout::{Backchannel, LogoutError};
+pub use self::oidc::{AccessTokenVerifyError, verify_access_token_detailed};
 use self::oidc::{DiscoveryCache, JwksCache, OidcProviderRuntime};
 pub use self::oidc::{
     OidcDiscoveryDoc, OidcProbeSummary, probe_oidc_discovery_and_jwks,
     probe_oidc_provider_discovery_and_jwks,
 };
-#[cfg(test)]
+#[cfg(any(test, feature = "test-util"))]
 pub use self::oidc::{
     find_matching_jwk_for_algorithm, rewrite_oidc_backend_url_for_provider,
     validate_jwk_for_algorithm, validate_oidc_endpoint_url,
 };
 use self::repo::AuthRepo;
-#[cfg(test)]
+pub use self::repo::InviteSummary;
+#[cfg(any(test, feature = "test-util"))]
 pub use self::repo::{TestAuthStore, TestInvite};
+pub use self::session::sanitize_web_return_to;
 pub use self::session::{
     AUTH_TX_COOKIE_NAME, AuthCookie, AuthPruneCounts, ConsoleSessionError, WEB_SESSION_COOKIE_NAME,
     WebSessionUser, compute_pkce_s256, decode_identity_id, encode_identity_id,
@@ -86,7 +93,7 @@ impl OAuthState {
         })
     }
 
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-util"))]
     pub fn with_test_users(
         config: Arc<Config>,
         _pools: DbPools,
@@ -97,17 +104,17 @@ impl OAuthState {
         Self::with_repo(config, AuthRepo::in_memory(users))
     }
 
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-util"))]
     pub async fn set_test_invites(&self, invites: Vec<TestInvite>) {
         self.repo.set_test_invites(invites).await;
     }
 
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-util"))]
     pub async fn test_store_snapshot(&self) -> TestAuthStore {
         self.repo.test_store_snapshot().await
     }
 
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-util"))]
     pub async fn mutate_test_store<F>(&self, f: F)
     where
         F: FnOnce(&mut TestAuthStore),
@@ -115,7 +122,7 @@ impl OAuthState {
         self.repo.mutate_test_store(f).await;
     }
 
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-util"))]
     pub async fn clear_oidc_refresh_cooldowns_for_test(&self) {
         for provider in &self.providers {
             provider.discovery.write().await.last_refresh_attempt = None;
@@ -125,6 +132,17 @@ impl OAuthState {
 
     pub fn config(&self) -> &Config {
         &self.config
+    }
+
+    /// RFC 8414 section 3.3 requires the exact issuer from discovery.
+    pub async fn authorization_server_issuer(&self) -> Result<Option<String>> {
+        let id = self.config.auth.external_as.provider_id.as_str();
+        let Some(provider) = self.resolve_provider(id) else {
+            return Ok(None);
+        };
+        Ok(Some(
+            oidc::discover_oidc_provider(self, &provider).await?.issuer,
+        ))
     }
 
     pub fn has_multiple_providers(&self) -> bool {
@@ -191,11 +209,11 @@ impl OAuthState {
         AuthCookie::AuthTx.build_clear(self.is_https())
     }
 
-    fn build_invite_csrf_cookie(&self, csrf_token: &str) -> String {
+    pub fn build_invite_csrf_cookie(&self, csrf_token: &str) -> String {
         AuthCookie::InviteCsrf.build_set(self.is_https(), csrf_token, INVITE_CSRF_TTL_SECS)
     }
 
-    fn build_clear_invite_csrf_cookie(&self) -> String {
+    pub fn build_clear_invite_csrf_cookie(&self) -> String {
         AuthCookie::InviteCsrf.build_clear(self.is_https())
     }
 }

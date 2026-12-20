@@ -864,7 +864,7 @@ max_initial_messages = 25
                 .route_service("/mcp", mcp)
                 .route_layer(middleware::from_fn_with_state(
                     oauth,
-                    myctx::oauth::bearer_auth_middleware,
+                    myctx::http::oauth::bearer_auth_middleware,
                 ));
         let request = http::Request::post("/mcp")
             .header(header::HOST, self.config.server.public_host()?)

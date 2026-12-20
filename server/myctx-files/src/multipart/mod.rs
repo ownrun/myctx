@@ -57,7 +57,7 @@ use std::sync::{Arc, Weak};
 use myctx_blobs::crypto::verify_gen_kek_commitment;
 use myctx_blobs::s3_store::S3BlobStore;
 use myctx_core::config::RecipientPolicy;
-use myctx_core::error::AppError;
+use myctx_core::error::{AppError, UploadErrorCode};
 use myctx_core::validated::{GenerationCommitment, StoreName};
 use tokio::sync::OwnedMutexGuard;
 use uuid::Uuid;
@@ -66,7 +66,7 @@ use zeroize::Zeroizing;
 pub use self::types::{
     MultipartCaller, MultipartFraming, MultipartInitInput, MultipartInitResponse,
     MultipartPartResponse, MultipartStatusResponse, MultipartSweepStats, compute_multipart_framing,
-    hash_capability_token, multipart_error_response,
+    hash_capability_token,
 };
 use self::types::{UploadSessionRow, VerifiedSessionStore, release_fenced_lease_on_pool};
 use crate::FileTransfers;
@@ -103,20 +103,20 @@ impl FileTransfers {
         require_writable_policy: bool,
     ) -> Result<VerifiedSessionStore, AppError> {
         let Some(ref registry) = self.registry else {
-            return Err(AppError::conflict_code(
-                "GENERATION_REVOKED",
+            return Err(AppError::upload(
+                UploadErrorCode::GenerationRevoked,
                 "S3 store registry is not available for this upload session.",
             ));
         };
         let store_name = StoreName::try_new(&session.store_name).map_err(|_| {
-            AppError::conflict_code(
-                "GENERATION_REVOKED",
+            AppError::upload(
+                UploadErrorCode::GenerationRevoked,
                 "Upload store name is invalid or no longer configured.",
             )
         })?;
         let Some(s3_store) = registry.s3_store(&store_name) else {
-            return Err(AppError::conflict_code(
-                "GENERATION_REVOKED",
+            return Err(AppError::upload(
+                UploadErrorCode::GenerationRevoked,
                 "Upload store is no longer configured on this server.",
             ));
         };
@@ -124,8 +124,8 @@ impl FileTransfers {
             && s3_store.store_config().encryption.recipient_policy
                 == RecipientPolicy::LegacyReadOnly
         {
-            return Err(AppError::conflict_code(
-                "GENERATION_REVOKED",
+            return Err(AppError::upload(
+                UploadErrorCode::GenerationRevoked,
                 "Upload store is read-only and cannot accept multipart writes.",
             ));
         }
@@ -133,30 +133,33 @@ impl FileTransfers {
         let runtime = s3_store.key_runtime();
         let store_id = runtime.store_id();
         if store_id.as_uuid() != session.store_id {
-            return Err(AppError::conflict_code(
-                "GENERATION_REVOKED",
+            return Err(AppError::upload(
+                UploadErrorCode::GenerationRevoked,
                 "Upload store_id no longer matches live store configuration.",
             ));
         }
         let gen_id = u32::try_from(session.gen_id).map_err(|_| {
-            AppError::conflict_code("GENERATION_REVOKED", "Upload generation id is invalid.")
+            AppError::upload(
+                UploadErrorCode::GenerationRevoked,
+                "Upload generation id is invalid.",
+            )
         })?;
         let Some(gen_kek) = runtime.gen_kek(gen_id) else {
-            return Err(AppError::conflict_code(
-                "GENERATION_REVOKED",
+            return Err(AppError::upload(
+                UploadErrorCode::GenerationRevoked,
                 "Upload encryption generation has been revoked.",
             ));
         };
         let expected_commitment =
             GenerationCommitment::try_new(&session.gen_commitment).map_err(|_| {
-                AppError::conflict_code(
-                    "GENERATION_REVOKED",
+                AppError::upload(
+                    UploadErrorCode::GenerationRevoked,
                     "Upload generation commitment is invalid.",
                 )
             })?;
         if !verify_gen_kek_commitment(store_id, gen_id, gen_kek, &expected_commitment) {
-            return Err(AppError::conflict_code(
-                "GENERATION_REVOKED",
+            return Err(AppError::upload(
+                UploadErrorCode::GenerationRevoked,
                 "Upload encryption generation commitment no longer matches live runtime.",
             ));
         }
@@ -194,4 +197,11 @@ impl FileTransfers {
         release_fenced_lease_on_pool(self.pools.main_pool(), upload_id, attempt_id, lease_epoch)
             .await;
     }
+}
+
+/// Whether completion published this file or found an earlier successful commit.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum UploadCompletion {
+    Created,
+    AlreadyPublished,
 }

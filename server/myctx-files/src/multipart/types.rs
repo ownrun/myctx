@@ -1,12 +1,10 @@
 use std::sync::Arc;
 
-use axum::http::{HeaderValue, StatusCode, header};
-use axum::response::{IntoResponse, Response};
 use chrono::{DateTime, Utc};
 use myctx_blobs::s3::{CompletedPart, S3Error};
 use myctx_blobs::s3_store::S3BlobStore;
 use myctx_core::config::{FilesConfig, S3StoreConfig};
-use myctx_core::error::{AppError, McpErrorCode};
+use myctx_core::error::{AppError, McpErrorCode, UploadErrorCode};
 use myctx_core::types::{
     LCB2_CHUNK_BYTES, LCB2_FOOTER_BYTES, LCB2_FULL_RECORD_BYTES, LCB2_MAX_PLAINTEXT_BYTES,
     LCB2_RECORD_OVERHEAD_BYTES, lcb2_ciphertext_len,
@@ -31,9 +29,6 @@ pub const MAX_S3_MULTIPART_PARTS: u64 = 10_000;
 
 /// Plaintext byte interval between fenced lease heartbeat extensions during streaming part uploads.
 pub const LEASE_HEARTBEAT_INTERVAL_BYTES: u64 = 4 * 1024 * 1024;
-
-/// Additional framing slack above `max_proxied_plaintext_part_bytes` for the hard raw-body cap.
-pub const PART_BODY_LIMIT_SLACK_BYTES: u64 = 64 * 1024;
 
 /// Returns `true` ONLY for definite S3 `CompleteMultipartUpload` rejections (`400..=499`,
 /// excluding `404`/`NoSuchUpload` which triggers footer reconciliation and `429` which is transient).
@@ -297,17 +292,6 @@ pub struct MultipartSweepStats {
 /// Compute exact SHA-256 digest of a `/u/{tok}` capability token for `mcp.blob_uploads.capability_token_hash`.
 pub fn hash_capability_token(tok: &str) -> [u8; 32] {
     Sha256::digest(tok.as_bytes()).into()
-}
-
-/// Convert an `AppError` into an HTTP `Response` for multipart endpoints, appending
-/// `Retry-After: 5` on `503 Service Unavailable` responses so clients back off cleanly.
-pub fn multipart_error_response(err: AppError) -> Response {
-    let mut resp = err.into_response();
-    if resp.status() == StatusCode::SERVICE_UNAVAILABLE {
-        resp.headers_mut()
-            .insert(header::RETRY_AFTER, HeaderValue::from_static("5"));
-    }
-    resp
 }
 
 /// Compute and validate the R2-compliant `LCB2` multipart framing plan (RFC 0006 Section 4.1).
@@ -635,8 +619,8 @@ pub fn parse_completed_parts(
 
 pub fn map_s3_upload_part_error(err: S3Error) -> AppError {
     if err.is_no_such_upload() {
-        AppError::conflict_code(
-            "UPLOAD_ABORTED",
+        AppError::upload(
+            UploadErrorCode::UploadAborted,
             "Underlying S3 multipart upload no longer exists.",
         )
     } else {
@@ -644,23 +628,6 @@ pub fn map_s3_upload_part_error(err: S3Error) -> AppError {
             "Object storage error while uploading part; please retry this part.".to_string(),
         )
     }
-}
-
-pub fn map_part_body_error(err: axum::Error, max_part_bytes: u64) -> AppError {
-    let mut cur: Option<&(dyn std::error::Error + 'static)> = Some(&err);
-    while let Some(e) = cur {
-        if e.to_string()
-            .to_ascii_lowercase()
-            .contains("length limit exceeded")
-        {
-            return AppError::PayloadTooLarge(format!(
-                "Part exceeds maximum allowed size of {}.",
-                format_bytes(max_part_bytes)
-            ));
-        }
-        cur = e.source();
-    }
-    AppError::BadRequest(format!("Part upload stream interrupted: {err}"))
 }
 
 /// Classify whether a `commit_staged_upload_with_file_id` error is a definite business rejection
@@ -678,8 +645,8 @@ pub fn is_definite_business_rejection(err: &AppError) -> bool {
         | AppError::Conflict(_)
         | AppError::PayloadTooLarge(_)
         | AppError::UnsupportedMediaType(_)
-        | AppError::UnprocessableEntity(_) => true,
-        AppError::Coded { status, .. } => status.is_client_error(),
+        | AppError::UnprocessableEntity(_)
+        | AppError::Upload { .. } => true,
         AppError::Tool { code, .. } => !matches!(
             code,
             McpErrorCode::QueryTimeout | McpErrorCode::LockTimeout | McpErrorCode::InternalError

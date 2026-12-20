@@ -2,7 +2,6 @@ use std::net::{Ipv4Addr, Ipv6Addr};
 use std::time::{Duration as StdDuration, Instant};
 
 use anyhow::{Context, Result, anyhow, bail};
-use axum::http::header;
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
 use hmac::{Hmac, KeyInit, Mac};
@@ -22,6 +21,7 @@ use myctx_core::validated::{
     AllowedEmailError, AuthScope, DisplayName, DisplayNameError, EffectiveScopes,
     InvalidScopeCombination, OidcEmail, Username, is_loopback_url,
 };
+use reqwest::header;
 use secrecy::{ExposeSecret, SecretString};
 use serde::Deserialize;
 use sha2::{Digest as _, Sha256};

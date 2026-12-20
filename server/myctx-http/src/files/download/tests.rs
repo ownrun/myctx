@@ -1,31 +1,28 @@
-use std::sync::Arc;
-
-use tokio::sync::Semaphore;
+use futures_util::FutureExt as _;
+use myctx_files::test_support::local_files;
 
 use super::*;
 
-// The three tests below drive the response body directly with a paused clock: they test the pump
-// in `streaming_blob_response`, not hyper.
-fn pump_response(sem: &Arc<Semaphore>, chunks: usize) -> anyhow::Result<Response> {
+async fn pump_response(transfers: &FileTransfers, chunks: usize) -> anyhow::Result<Response> {
     let reader = std::io::Cursor::new(vec![7u8; chunks * DOWNLOAD_CHUNK_BYTES]);
-    let permit = sem.clone().try_acquire_owned()?;
     Ok(streaming_blob_response(
         StatusCode::OK,
         reader,
-        permit,
+        transfers.acquire().await?,
         None,
     ))
 }
 
 #[tokio::test(start_paused = true)]
 async fn stalled_download_releases_permit_and_fails_body() -> anyhow::Result<()> {
-    let sem = Arc::new(Semaphore::new(1));
-    let resp = pump_response(&sem, 3)?;
+    let fixture = local_files()?;
+    let transfers = &fixture.state.transfers;
+    let resp = pump_response(transfers, 3).await?;
 
     tokio::time::sleep(DOWNLOAD_IDLE_TIMEOUT - Duration::from_secs(1)).await;
-    assert_eq!(sem.available_permits(), 0);
+    assert!(transfers.acquire().now_or_never().is_none());
     tokio::time::sleep(Duration::from_secs(2)).await;
-    assert_eq!(sem.available_permits(), 1);
+    assert!(matches!(transfers.acquire().now_or_never(), Some(Ok(_))));
 
     // A client that reads again gets an error, not a clean end of stream.
     assert!(
@@ -40,9 +37,13 @@ async fn stalled_download_releases_permit_and_fails_body() -> anyhow::Result<()>
 async fn slow_but_progressing_download_completes() -> anyhow::Result<()> {
     use futures_util::StreamExt as _;
 
-    let sem = Arc::new(Semaphore::new(1));
+    let fixture = local_files()?;
+    let transfers = &fixture.state.transfers;
     let started = tokio::time::Instant::now();
-    let mut body = pump_response(&sem, 4)?.into_body().into_data_stream();
+    let mut body = pump_response(transfers, 4)
+        .await?
+        .into_body()
+        .into_data_stream();
 
     let mut total = 0;
     while let Some(frame) = body.next().await {
@@ -51,16 +52,17 @@ async fn slow_but_progressing_download_completes() -> anyhow::Result<()> {
     }
     assert_eq!(total, 4 * DOWNLOAD_CHUNK_BYTES);
     assert!(started.elapsed() > 2 * DOWNLOAD_IDLE_TIMEOUT);
-    assert_eq!(sem.available_permits(), 1);
+    assert!(matches!(transfers.acquire().now_or_never(), Some(Ok(_))));
     Ok(())
 }
 
 #[tokio::test(start_paused = true)]
 async fn dropped_download_body_releases_permit() -> anyhow::Result<()> {
-    let sem = Arc::new(Semaphore::new(1));
+    let fixture = local_files()?;
+    let transfers = &fixture.state.transfers;
     // The blob read never yields, so only the disconnect arm of the pump can free the permit.
     let (reader, _writer) = tokio::io::duplex(1);
-    let permit = sem.clone().try_acquire_owned()?;
+    let permit = transfers.acquire().await?;
     drop(streaming_blob_response(
         StatusCode::OK,
         reader,
@@ -69,7 +71,7 @@ async fn dropped_download_body_releases_permit() -> anyhow::Result<()> {
     ));
 
     tokio::time::sleep(Duration::from_millis(1)).await;
-    assert_eq!(sem.available_permits(), 1);
+    assert!(matches!(transfers.acquire().now_or_never(), Some(Ok(_))));
     Ok(())
 }
 
@@ -109,7 +111,7 @@ async fn previews_read_the_file_prefix_and_return_exact_requested_bytes() -> any
         blob.preview(4).await?,
         Some((b"%PDF".to_vec(), payload.len() as u64))
     );
-    let fixture = crate::test_support::local_files()?;
+    let fixture = myctx_files::test_support::local_files()?;
     for (range, expected) in [
         (None, &payload[..]),
         (Some("bytes=0-17"), &payload[..18]),
@@ -141,7 +143,7 @@ async fn previews_read_the_file_prefix_and_return_exact_requested_bytes() -> any
 
 #[tokio::test(start_paused = true)]
 async fn only_head_with_a_known_size_can_skip_a_busy_transfer_queue() -> anyhow::Result<()> {
-    let fixture = crate::test_support::local_files()?;
+    let fixture = myctx_files::test_support::local_files()?;
     let transfers = &fixture.state.transfers;
     let put = fixture
         .blobs

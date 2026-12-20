@@ -12,9 +12,9 @@
 
 One Rust binary serves:
 
-- **HTTP API & Web console** ([`server/myctx-http/`](../server/myctx-http/)): `/api/*` HTTP layer and embedded Svelte UI.
+- **HTTP API & Web console** ([`server/myctx-http/`](../server/myctx-http/)): console API, authentication routes, file links and embedded Svelte UI.
 - **MCP endpoint** ([`server/myctx-mcp/`](../server/myctx-mcp/)): stateless Streamable HTTP `/mcp` tools.
-- **File gateway** ([`server/myctx-files/`](../server/myctx-files/)): streaming uploads, downloads, and short-lived capability links.
+- **File services** ([`server/myctx-files/`](../server/myctx-files/)): file storage, transfer limits and redemption of short-lived capabilities.
 
 PostgreSQL 18 and blob storage [hold all data](#where-data-lives). Outside the server:
 

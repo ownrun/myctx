@@ -7,7 +7,6 @@ use axum::http::{HeaderName, HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use axum::{Json, Router};
 use myctx_core::error::{AppError, BlobError, McpErrorCode};
-use myctx_core::http_util::{apply_json_security_headers, redirect_with_status};
 use myctx_core::validated::AuditReason;
 use myctx_wire::{ApiErrorBody, ApiErrorEnvelope};
 use serde::Serialize;
@@ -17,6 +16,8 @@ use tower_http::timeout::TimeoutLayer;
 use uuid::Uuid;
 
 use crate::ConsoleState;
+use crate::error::HttpError as _;
+use crate::http_util::{apply_json_security_headers, redirect_with_status};
 
 pub type ConsoleRouter = Router<Arc<ConsoleState>>;
 

@@ -5,11 +5,12 @@ use axum::http::request::Parts;
 use axum::http::{HeaderMap, Method, StatusCode};
 use axum::middleware::{self, Next};
 use axum::response::Response;
-use myctx_files::security::{extract_cookie, verify_same_origin};
 use myctx_oauth::{ConsoleSessionError, WebSessionUser};
 
 use crate::ConsoleState;
+use crate::files::headers::verify_same_origin;
 use crate::http::{ConsoleRouter, api_error, api_reauth_error};
+use crate::http_util::extract_cookie;
 
 pub fn protected(routes: ConsoleRouter, state: &Arc<ConsoleState>) -> ConsoleRouter {
     routes.route_layer(middleware::from_fn_with_state(state.clone(), authenticate))

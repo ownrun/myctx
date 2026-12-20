@@ -9,6 +9,8 @@ use myctx_blobs::BlobStore;
 use myctx_core::error::AppError;
 use myctx_core::types::{UploadState, UploadTarget};
 use myctx_core::validated::{UploadFilename, UserId};
+use myctx_files::StagedUpload;
+use myctx_files::test_support::local_files;
 use uuid::Uuid;
 
 use super::download::gateway_download;
@@ -16,9 +18,9 @@ use super::multipart::verify_capability_multipart_origin;
 use super::page::{UploadPageRenderParams, render_upload_page};
 use super::upload::{parse_and_stage_gateway_multipart, stage_raw_body_stream};
 use super::*;
-use crate::download::{Download, ManagedBlob};
-use crate::test_support::local_files;
-use crate::upload::{MAX_DESCRIPTION_BYTES, StagedUpload, read_bounded_multipart_text_field};
+use crate::error::HttpError as _;
+use crate::files::download::{Download, ManagedBlob};
+use crate::files::form::{MAX_DESCRIPTION_BYTES, read_bounded_multipart_text_field};
 
 async fn extract_first_field_text(
     body_value: &str,

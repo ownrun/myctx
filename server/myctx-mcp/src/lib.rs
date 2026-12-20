@@ -844,7 +844,7 @@ mod tests {
         let Err(err) = MyctxMcpServer::extract_auth(&parts) else {
             anyhow::bail!("expected UNAUTHORIZED error");
         };
-        assert_eq!(err.status_code(), http::StatusCode::UNAUTHORIZED);
+        assert!(matches!(err, AppError::Unauthorized(_)));
         Ok(())
     }
 
