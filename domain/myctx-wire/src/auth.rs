@@ -1,0 +1,152 @@
+use myctx_types::UserId;
+use serde::{Deserialize, Serialize};
+use uuid::Uuid;
+
+use crate::sources::{SourceDefaultsView, SourceView};
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LoginQuery {
+    #[serde(default)]
+    pub return_to: Option<String>,
+    #[serde(default)]
+    pub next: Option<String>,
+    #[serde(default)]
+    pub provider: Option<String>,
+    #[serde(default)]
+    pub fresh: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WebSessionView {
+    pub id: Uuid,
+    pub provider_id: String,
+    pub issuer: String,
+    pub user_agent: String,
+    pub created_at: String,
+    pub last_seen_at: String,
+    pub idle_expires_at: String,
+    pub absolute_expires_at: String,
+    pub is_current: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UserIdentityView {
+    pub id: String,
+    pub provider_id: Option<String>,
+    pub issuer: String,
+    pub subject: String,
+    pub email: String,
+    pub email_verified: bool,
+    pub created_at: String,
+    pub last_login_at: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct AuthAuditEntryView {
+    pub id: i64,
+    pub occurred_at: String,
+    pub action: String,
+    pub actor: String,
+    pub provider_id: Option<String>,
+    pub session_id: Option<Uuid>,
+    pub details: serde_json::Value,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct AuthInfoResponse {
+    pub user: String,
+    pub user_id: UserId,
+    pub target_space: String,
+    pub mcp_url: String,
+    pub external_as_issuer: String,
+    pub current_session_id: Uuid,
+    pub authenticated_at: String,
+    pub fresh_auth_until: String,
+    pub sessions: Vec<WebSessionView>,
+    pub identities: Vec<UserIdentityView>,
+    pub audit_log: Vec<AuthAuditEntryView>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AuthSessionsResponse {
+    pub current_session_id: Uuid,
+    pub sessions: Vec<WebSessionView>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AuthIdentitiesResponse {
+    pub identities: Vec<UserIdentityView>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct AuthActivityResponse {
+    pub entries: Vec<AuthAuditEntryView>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct LinkIdentityPayload {
+    pub provider_id: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LinkIdentityResponse {
+    pub authorize_url: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LogoutResponse {
+    pub ok: bool,
+    pub logout_url: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LogoutAllResponse {
+    pub ok: bool,
+    pub revoked_count: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AuthProviderView {
+    pub id: String,
+    pub display_name: String,
+    pub registration: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AuthProvidersResponse {
+    pub providers: Vec<AuthProviderView>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UploadCapabilitiesView {
+    pub multipart_enabled: bool,
+    pub single_shot_enabled: bool,
+    pub upload_cutoff_bytes: u64,
+    pub max_blob_bytes: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum MeResponse {
+    SignedIn {
+        authenticated: bool,
+        sources_enabled: bool,
+        allow_secrets: bool,
+        user_id: UserId,
+        user: String,
+        display_name: String,
+        target_space: String,
+        csrf_token: String,
+        oidc_display_name: String,
+        uploads: UploadCapabilitiesView,
+        defaults: Option<SourceDefaultsView>,
+        sources: Vec<SourceView>,
+    },
+    SignedOut {
+        authenticated: bool,
+        sources_enabled: bool,
+        allow_secrets: bool,
+        oidc_display_name: String,
+    },
+}

@@ -17,13 +17,16 @@ use myctx_store::secrets::{
     UpsertSecretParams,
 };
 use myctx_store::{format_opt_ts, format_ts};
+use myctx_wire::OkResponse;
 use uuid::Uuid;
 
 use super::dto::{
-    ContentBulkArchiveRequest, ContentBulkArchiveResponse, ContentDocumentLinkMutationResponse,
+    AgentNameRequest, ApprovalDecisionRequest, ApprovalFilter, ContentBulkArchiveRequest,
+    ContentBulkArchiveResponse, ContentDocumentLinkMutationResponse,
     ContentDocumentMutationRequest, ContentDocumentMutationResponse, CreateDocumentLinkRequest,
-    DeleteDocumentLinkRequest, DeleteDocumentLinkResponse, PutSecretRequest, PutSecretResponse,
-    SecretRevealRequest, SecretRevealResponse, SecretVersionSummary, SecretVersionsResponse,
+    DeleteDocumentLinkRequest, DeleteDocumentLinkResponse, FileProtectionRequest, PutSecretRequest,
+    PutSecretResponse, RestoreFileVersionResponse, SecretRevealRequest, SecretRevealResponse,
+    SecretVersionSummary, SecretVersionsResponse,
 };
 use super::parsing::validate_mutation_reason;
 use crate::ConsoleState;
@@ -535,12 +538,6 @@ async fn delete_api_content_document_link(
     ))
 }
 
-#[derive(serde::Deserialize)]
-#[serde(deny_unknown_fields)]
-struct ApprovalFilter {
-    document_id: Option<Uuid>,
-}
-
 async fn get_agents(
     State(state): State<Arc<ConsoleState>>,
     Session(session): Session,
@@ -569,13 +566,7 @@ async fn put_agent_access(
 ) -> ApiResult {
     let ctx = state.write_tx(session.user_id, "Update agent access".into());
     agents::save(&state.pools, &ctx, agent, parse_json(payload)?).await?;
-    Ok(no_cache_json(&serde_json::json!({"ok":true})))
-}
-
-#[derive(serde::Deserialize)]
-#[serde(deny_unknown_fields)]
-struct FileProtection {
-    is_secret: bool,
+    Ok(no_cache_json(&OkResponse::OK))
 }
 
 async fn restore_file_version(
@@ -591,14 +582,14 @@ async fn restore_file_version(
         })
         .await?;
     state.pools.wake_file_indexing();
-    Ok(no_cache_json(&serde_json::json!({"file_id":id})))
+    Ok(no_cache_json(&RestoreFileVersionResponse { file_id: id }))
 }
 
 async fn put_file_protection(
     State(state): State<Arc<ConsoleState>>,
     Path(raw): Path<String>,
     Session(session): Session,
-    payload: Result<Json<FileProtection>, JsonRejection>,
+    payload: Result<Json<FileProtectionRequest>, JsonRejection>,
 ) -> ApiResult {
     let id = parse_document_id(&raw)?;
     let secret = parse_json(payload)?.is_secret;
@@ -612,7 +603,7 @@ async fn put_file_protection(
         .into(),
     );
     secrets_domain::protect_file(&state.pools, &ctx, id, secret).await?;
-    Ok(no_cache_json(&serde_json::json!({"ok":true})))
+    Ok(no_cache_json(&OkResponse::OK))
 }
 
 async fn get_approvals(
@@ -624,12 +615,6 @@ async fn get_approvals(
     let tx = state.read_tx(session.user_id);
     let rows = secrets_domain::approvals(&state.pools, &tx, filter.document_id).await?;
     Ok(no_cache_json(&rows))
-}
-
-#[derive(serde::Deserialize)]
-#[serde(deny_unknown_fields)]
-struct AgentName {
-    name: String,
 }
 
 async fn get_inactive_agents(
@@ -651,14 +636,14 @@ async fn forget_agent(
     require_secrets_enabled(&state, "Secrets are disabled.")?;
     let tx = state.write_tx(session.user_id, "Forget inactive agent".into());
     secrets_domain::forget_agent(&state.pools, &tx, agent).await?;
-    Ok(no_cache_json(&serde_json::json!({"ok":true})))
+    Ok(no_cache_json(&OkResponse::OK))
 }
 
 async fn put_agent_name(
     State(state): State<Arc<ConsoleState>>,
     Path(agent): Path<String>,
     Session(session): Session,
-    payload: Result<Json<AgentName>, JsonRejection>,
+    payload: Result<Json<AgentNameRequest>, JsonRejection>,
 ) -> ApiResult {
     let payload = parse_json(payload)?;
     let name = payload.name.trim();
@@ -667,21 +652,14 @@ async fn put_agent_name(
     }
     let tx = state.write_tx(session.user_id, "Rename agent".into());
     secrets_domain::name_agent(&state.pools, &tx, agent, name.to_owned()).await?;
-    Ok(no_cache_json(&serde_json::json!({"ok":true})))
-}
-
-#[derive(serde::Deserialize)]
-#[serde(deny_unknown_fields)]
-struct ApprovalDecision {
-    action: String,
-    expected_ids: Option<Vec<Uuid>>,
+    Ok(no_cache_json(&OkResponse::OK))
 }
 
 async fn decide_approval(
     State(state): State<Arc<ConsoleState>>,
     Path(raw_id): Path<String>,
     Session(session): Session,
-    payload: Result<Json<ApprovalDecision>, JsonRejection>,
+    payload: Result<Json<ApprovalDecisionRequest>, JsonRejection>,
 ) -> ApiResult {
     require_secrets_enabled(&state, "Secrets are disabled.")?;
     let id = parse_document_id(&raw_id)?;
@@ -705,7 +683,7 @@ async fn decide_approval(
             "This request is unavailable or the decision is not allowed.",
         ));
     }
-    Ok(no_cache_json(&serde_json::json!({"ok":true})))
+    Ok(no_cache_json(&OkResponse::OK))
 }
 
 fn require_secrets_enabled(state: &ConsoleState, msg: &'static str) -> Result<(), ApiErr> {

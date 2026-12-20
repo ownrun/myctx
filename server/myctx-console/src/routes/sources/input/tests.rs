@@ -2,7 +2,6 @@ use anyhow::Context as _;
 use axum::http::StatusCode;
 use chrono::NaiveDate;
 use myctx_sources::store::{ImapSourceConfig, ImapTlsMode, SourceKind, SyncMode};
-use myctx_sources::sync::ImportThreadMessageInput;
 use uuid::Uuid;
 
 use super::*;
@@ -706,7 +705,7 @@ fn parse_email_thread_import_payload_validates_bounds_dedup_and_fields() -> anyh
     // > 25 messages rejected with 400
     let over = EmailThreadImportPayload {
         messages: (1..=26)
-            .map(|uid| ImportThreadMessageInput {
+            .map(|uid| ThreadMessageInput {
                 folder: "INBOX".to_string(),
                 uid,
                 uidvalidity: 9001,

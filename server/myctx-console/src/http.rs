@@ -8,6 +8,7 @@ use axum::response::{IntoResponse, Response};
 use axum::{Json, Router};
 use myctx_core::error::{AppError, BlobError, McpErrorCode};
 use myctx_core::http_util::{apply_json_security_headers, redirect_with_status};
+use myctx_wire::{ApiErrorBody, ApiErrorEnvelope};
 use serde::Serialize;
 use tower::limit::GlobalConcurrencyLimitLayer;
 use tower_http::set_header::SetResponseHeaderLayer;
@@ -117,24 +118,6 @@ pub fn no_cache_json<T: Serialize>(body: &T) -> Response {
     resp
 }
 
-#[derive(Debug, Serialize)]
-struct ApiErrorEnvelope {
-    error: ApiErrorBody,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    code: Option<&'static str>,
-}
-
-#[derive(Debug, Serialize)]
-struct ApiErrorBody {
-    message: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    code: Option<&'static str>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    reauth_url: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    details: Option<serde_json::Value>,
-}
-
 // ============================================================================
 // Response helpers
 // ============================================================================
@@ -165,16 +148,17 @@ pub fn api_error_with_code(
     code: &'static str,
     message: impl Into<String>,
 ) -> Response {
+    let code_str = code.to_string();
     api_json(
         status,
         &ApiErrorEnvelope {
             error: ApiErrorBody {
                 message: message.into(),
-                code: Some(code),
+                code: Some(code_str.clone()),
                 reauth_url: None,
                 details: None,
             },
-            code: Some(code),
+            code: Some(code_str),
         },
     )
 }
@@ -185,16 +169,17 @@ pub fn api_reauth_error(
     message: impl Into<String>,
     reauth_url: &str,
 ) -> Response {
+    let code_str = code.to_string();
     api_json(
         status,
         &ApiErrorEnvelope {
             error: ApiErrorBody {
                 message: message.into(),
-                code: Some(code),
+                code: Some(code_str.clone()),
                 reauth_url: Some(reauth_url.to_string()),
                 details: None,
             },
-            code: Some(code),
+            code: Some(code_str),
         },
     )
 }
@@ -234,8 +219,10 @@ fn mcp_error_code_slug(code: McpErrorCode) -> &'static str {
 pub fn app_error_response(err: AppError) -> Response {
     let status = err.status_code();
     let code = match &err {
-        AppError::Tool { code, .. } => Some(mcp_error_code_slug(*code)),
-        AppError::Validation(_) => Some(mcp_error_code_slug(McpErrorCode::InvalidInput)),
+        AppError::Tool { code, .. } => Some(mcp_error_code_slug(*code).to_string()),
+        AppError::Validation(_) => {
+            Some(mcp_error_code_slug(McpErrorCode::InvalidInput).to_string())
+        }
         _ => None,
     };
     let payload = err.mcp_error_payload();
@@ -247,7 +234,7 @@ pub fn app_error_response(err: AppError) -> Response {
         &ApiErrorEnvelope {
             error: ApiErrorBody {
                 message: payload.error.message,
-                code,
+                code: code.clone(),
                 reauth_url: None,
                 details: payload.error.details,
             },

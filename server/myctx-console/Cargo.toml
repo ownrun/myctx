@@ -15,6 +15,7 @@ myctx-files = { workspace = true }
 myctx-oauth = { workspace = true }
 myctx-sources = { workspace = true }
 myctx-store = { workspace = true }
+myctx-wire = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 sqlx = { workspace = true, features = ["uuid", "chrono", "json"] }
@@ -25,7 +26,6 @@ tower-http = { workspace = true }
 tracing = { workspace = true }
 url = { workspace = true }
 uuid = { workspace = true }
-zeroize = { workspace = true }
 
 [dev-dependencies]
 anyhow = { workspace = true }

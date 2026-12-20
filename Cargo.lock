@@ -2354,6 +2354,7 @@ dependencies = [
  "myctx-oauth",
  "myctx-sources",
  "myctx-store",
+ "myctx-wire",
  "rstest",
  "secrecy",
  "serde",
@@ -2366,7 +2367,6 @@ dependencies = [
  "tracing",
  "url",
  "uuid",
- "zeroize",
 ]
 
 [[package]]
@@ -2579,6 +2579,17 @@ dependencies = [
  "thiserror 2.0.21",
  "url",
  "uuid",
+]
+
+[[package]]
+name = "myctx-wire"
+version = "0.1.0-rc.4"
+dependencies = [
+ "myctx-types",
+ "serde",
+ "serde_json",
+ "uuid",
+ "zeroize",
 ]
 
 [[package]]

@@ -7,11 +7,14 @@ use axum::http::{HeaderValue, StatusCode, header};
 use axum::routing::{delete, get, post};
 use myctx_core::audit::list_user_auth_audit_log;
 use myctx_core::error::AppError;
+use myctx_wire::OkResponse;
+use myctx_wire::auth::{LinkIdentityResponse, LogoutAllResponse};
 
 use super::invalidate_feed_cache;
 use super::{
     AuthActivityResponse, AuthIdentitiesResponse, AuthSessionsResponse, LinkIdentityPayload,
-    UserIdentityView, WebSessionView, attach_session_clear_headers, require_fresh_auth,
+    attach_session_clear_headers, auth_audit_entry_view, require_fresh_auth, user_identity_view,
+    web_session_view,
 };
 use crate::ConsoleState;
 use crate::http::ConsoleRouter;
@@ -52,7 +55,7 @@ async fn get_api_auth_sessions(
         })?;
     let sessions = raw_sessions
         .into_iter()
-        .map(|rec| WebSessionView::from_record(rec, session.session_id, &state.config))
+        .map(|rec| web_session_view(rec, session.session_id, &state.config))
         .collect();
     Ok(api_json(
         StatusCode::OK,
@@ -78,7 +81,7 @@ async fn delete_api_auth_session(
     if !revoked {
         return Err(api_error(StatusCode::NOT_FOUND, "Session not found.").into());
     }
-    let resp = api_json(StatusCode::OK, &serde_json::json!({ "ok": true }));
+    let resp = api_json(StatusCode::OK, &OkResponse::OK);
     if target_id != session.session_id {
         return Ok(resp);
     }
@@ -101,7 +104,10 @@ async fn post_api_auth_logout_all(
 
     let resp = api_json(
         StatusCode::OK,
-        &serde_json::json!({ "ok": true, "revoked_count": revoked_count }),
+        &LogoutAllResponse {
+            ok: true,
+            revoked_count,
+        },
     );
     Ok(attach_session_clear_headers(&state, resp))
 }
@@ -123,7 +129,7 @@ async fn get_api_auth_identities(
         })?;
     let identities = raw_identities
         .into_iter()
-        .map(|rec| UserIdentityView::from_record(rec, &state.config))
+        .map(|rec| user_identity_view(rec, &state.config))
         .collect();
     Ok(api_json(
         StatusCode::OK,
@@ -155,10 +161,7 @@ async fn post_api_auth_link_identity(
                 "Unable to start provider link flow. Please retry.",
             )
         })?;
-    let mut resp = api_json(
-        StatusCode::OK,
-        &serde_json::json!({ "authorize_url": authorize_url }),
-    );
+    let mut resp = api_json(StatusCode::OK, &LinkIdentityResponse { authorize_url });
     if let Ok(val) = HeaderValue::from_str(&set_tx_cookie) {
         resp.headers_mut().append(header::SET_COOKIE, val);
     }
@@ -173,7 +176,7 @@ async fn delete_api_auth_identity(
     require_fresh_auth(&state, &session)?;
 
     state.oauth.unlink_identity(&session, &identity_id).await?;
-    Ok(api_json(StatusCode::OK, &serde_json::json!({ "ok": true })))
+    Ok(api_json(StatusCode::OK, &OkResponse::OK))
 }
 
 async fn get_api_auth_activity(
@@ -189,6 +192,6 @@ async fn get_api_auth_activity(
                 "Failed loading recent security activity.",
             )
         })?;
-    let entries = rows.into_iter().map(Into::into).collect();
+    let entries = rows.into_iter().map(auth_audit_entry_view).collect();
     Ok(api_json(StatusCode::OK, &AuthActivityResponse { entries }))
 }

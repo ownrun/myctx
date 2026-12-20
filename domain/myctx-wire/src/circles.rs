@@ -1,0 +1,157 @@
+use serde::{Deserialize, Serialize};
+use uuid::Uuid;
+
+use crate::{DocumentCircleView, DocumentMemberView};
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CirclesListQuery {
+    #[serde(default)]
+    pub include_archived: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CirclesListResponse {
+    pub circles: Vec<CircleView>,
+    pub known_users: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CircleEnvelope {
+    pub circle: CircleView,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CircleMemberView {
+    pub member: String,
+    pub role: String,
+    pub joined_at: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CircleView {
+    pub name: String,
+    pub description: String,
+    pub auto_co_own: bool,
+    pub my_role: String,
+    pub document_count: i64,
+    pub members: Vec<CircleMemberView>,
+    pub created_at: String,
+    pub archived_at: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CreateCircleRequest {
+    pub name: String,
+    #[serde(default)]
+    pub description: Option<String>,
+    #[serde(default)]
+    pub auto_co_own: Option<bool>,
+    #[serde(default)]
+    pub reason: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct UpdateCircleRequest {
+    #[serde(default)]
+    pub description: Option<String>,
+    #[serde(default)]
+    pub auto_co_own: Option<bool>,
+    #[serde(default)]
+    pub reason: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct OptionalReasonRequest {
+    #[serde(default)]
+    pub reason: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct InviteCircleMemberRequest {
+    pub member: String,
+    pub role: String,
+    #[serde(default)]
+    pub reason: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SetRoleRequest {
+    pub role: String,
+    #[serde(default)]
+    pub reason: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RemoveCircleMemberResponse {
+    pub removed: bool,
+    pub detached_document_count: i64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub circle: Option<CircleView>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AddDocumentMemberRequest {
+    pub member: String,
+    pub role: String,
+    #[serde(default)]
+    pub confirm_share_secret: Option<bool>,
+    #[serde(default)]
+    pub reason: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct LinkDocumentCircleRequest {
+    pub circle: String,
+    #[serde(default)]
+    pub access: Option<String>,
+    #[serde(default)]
+    pub confirm_share_secret: Option<bool>,
+    #[serde(default)]
+    pub reason: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SetCircleAccessRequest {
+    pub access: String,
+    #[serde(default)]
+    pub reason: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DocumentAclMutationResponse {
+    pub document_id: Uuid,
+    pub my_access: Option<String>,
+    pub members: Vec<DocumentMemberView>,
+    pub circles: Vec<DocumentCircleView>,
+    pub has_secret: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct MoveDocumentSpaceRequest {
+    pub space: String,
+    #[serde(default)]
+    pub confirm_share_secret: Option<bool>,
+    #[serde(default)]
+    pub reason: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MoveDocumentSpaceResponse {
+    pub document_id: Uuid,
+    pub space: String,
+    pub version: i32,
+    pub updated_at: String,
+    pub my_access: Option<String>,
+    pub members: Vec<DocumentMemberView>,
+    pub circles: Vec<DocumentCircleView>,
+    pub has_secret: bool,
+}

@@ -1,5 +1,3 @@
-use std::fmt;
-
 use chrono::NaiveDate;
 use myctx_core::config::Config;
 use myctx_core::error::AppError;
@@ -17,96 +15,14 @@ use myctx_sources::sync::{
     EmailFeedRequest, ImportEmailRequest, ImportEmailThreadRequest, ImportLink, ImportOptions,
     ImportPaperlessRequest, ImportThreadMessageInput, ThreadMessages,
 };
-use serde::{Deserialize, Deserializer};
+#[cfg(test)]
+pub use myctx_wire::sources::ThreadMessageInput;
+pub use myctx_wire::sources::{
+    EmailFeedPayload, EmailImportPayload, EmailPreviewPayload, EmailSearchPayload,
+    EmailThreadImportPayload, EmailTriagePayload, PaperlessImportPayload, PaperlessPreviewPayload,
+    PaperlessTriagePayload, SourcePayload,
+};
 use uuid::Uuid;
-use zeroize::{Zeroize, ZeroizeOnDrop};
-
-#[derive(Deserialize, Zeroize, ZeroizeOnDrop)]
-pub struct SourcePayload {
-    #[serde(default)]
-    kind: Option<String>,
-    name: String,
-    #[serde(default)]
-    host: String,
-    #[serde(default = "default_imap_port")]
-    port: u16,
-    #[serde(default)]
-    tls_mode: String,
-    #[serde(default)]
-    pub username: String,
-    #[serde(default)]
-    password: String,
-    #[serde(default)]
-    folders: Vec<String>,
-    #[serde(default)]
-    default_tags: Vec<String>,
-    #[serde(default)]
-    sender_rules_text: String,
-    #[serde(default)]
-    only_matching_rules: bool,
-    #[serde(default = "default_true")]
-    save_attachments: bool,
-    #[serde(default)]
-    max_initial_messages: Option<u32>,
-    #[serde(default)]
-    poll_interval_secs: Option<u64>,
-    #[serde(default)]
-    pub sync_mode: Option<String>,
-    #[serde(default = "default_true")]
-    enabled: bool,
-    #[serde(default)]
-    base_url: String,
-    #[serde(default)]
-    api_token: String,
-    #[serde(default)]
-    include_tags: Vec<String>,
-    #[serde(default)]
-    save_pdf: bool,
-}
-
-impl fmt::Debug for SourcePayload {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("SourcePayload")
-            .field("kind", &self.kind)
-            .field("name", &self.name)
-            .field("host", &self.host)
-            .field("port", &self.port)
-            .field("tls_mode", &self.tls_mode)
-            .field("username", &self.username)
-            .field("password", &"[REDACTED]")
-            .field("base_url", &self.base_url)
-            .field("api_token", &"[REDACTED]")
-            .field("include_tags", &self.include_tags)
-            .field("save_pdf", &self.save_pdf)
-            .field("folders", &self.folders)
-            .field("default_tags", &self.default_tags)
-            .field("sender_rules_text", &self.sender_rules_text)
-            .field("only_matching_rules", &self.only_matching_rules)
-            .field("save_attachments", &self.save_attachments)
-            .field("max_initial_messages", &self.max_initial_messages)
-            .field("poll_interval_secs", &self.poll_interval_secs)
-            .field("sync_mode", &self.sync_mode)
-            .field("enabled", &self.enabled)
-            .finish()
-    }
-}
-
-fn default_imap_port() -> u16 {
-    993
-}
-
-fn default_true() -> bool {
-    true
-}
-
-fn deserialize_null_default<'de, D, T>(deserializer: D) -> Result<T, D::Error>
-where
-    T: Default + Deserialize<'de>,
-    D: Deserializer<'de>,
-{
-    let opt = Option::deserialize(deserializer)?;
-    Ok(opt.unwrap_or_default())
-}
 
 const MAX_EMAIL_SEARCH_TERM_CHARS: usize = 200;
 const DEFAULT_EMAIL_SEARCH_LIMIT: usize = 20;
@@ -119,175 +35,6 @@ const MAX_EMAIL_PREVIEW_BODY_CHARS: usize = 50_000;
 const MAX_EMAIL_IMPORT_ATTACHMENT_INDICES: usize = 64;
 const DEFAULT_EMAIL_IMPORT_REASON: &str = "Selective email import via web console";
 const DEFAULT_EMAIL_THREAD_IMPORT_REASON: &str = "Email thread import via web console";
-
-#[derive(Deserialize, Default)]
-#[serde(deny_unknown_fields)]
-pub struct EmailSearchPayload {
-    #[serde(default)]
-    folder: Option<String>,
-    #[serde(default)]
-    query: Option<String>,
-    #[serde(default)]
-    from: Option<String>,
-    #[serde(default)]
-    subject: Option<String>,
-    #[serde(default)]
-    since: Option<String>,
-    #[serde(default)]
-    before: Option<String>,
-    #[serde(default, deserialize_with = "deserialize_null_default")]
-    unseen_only: bool,
-    #[serde(default)]
-    limit: Option<usize>,
-}
-
-impl fmt::Debug for EmailSearchPayload {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("EmailSearchPayload")
-            .field("folder", &self.folder)
-            .field("query", &self.query.as_ref().map(|_| "[REDACTED]"))
-            .field("from", &self.from.as_ref().map(|_| "[REDACTED]"))
-            .field("subject", &self.subject.as_ref().map(|_| "[REDACTED]"))
-            .field("since", &self.since)
-            .field("before", &self.before)
-            .field("unseen_only", &self.unseen_only)
-            .field("limit", &self.limit)
-            .finish()
-    }
-}
-
-#[derive(Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct EmailPreviewPayload {
-    folder: String,
-    uid: u32,
-    uidvalidity: u32,
-    #[serde(default)]
-    max_body_chars: Option<usize>,
-}
-
-#[derive(Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct EmailImportPayload {
-    folder: String,
-    uid: u32,
-    uidvalidity: u32,
-    #[serde(default)]
-    space: Option<String>,
-    #[serde(default)]
-    title: Option<String>,
-    #[serde(default, deserialize_with = "deserialize_null_default")]
-    tags: Vec<String>,
-    #[serde(default)]
-    save_attachments: Option<bool>,
-    #[serde(default)]
-    attachment_indices: Option<Vec<usize>>,
-    #[serde(default)]
-    link_to_id: Option<Uuid>,
-    #[serde(default)]
-    link_relation: Option<String>,
-    #[serde(default)]
-    link_note: Option<String>,
-    #[serde(default)]
-    reason: Option<String>,
-}
-
-#[derive(Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct EmailThreadImportPayload {
-    messages: Vec<ImportThreadMessageInput>,
-    #[serde(default)]
-    space: Option<String>,
-    #[serde(default)]
-    title: Option<String>,
-    #[serde(default, deserialize_with = "deserialize_null_default")]
-    tags: Vec<String>,
-    #[serde(default)]
-    save_attachments: Option<bool>,
-    #[serde(default)]
-    link_to_id: Option<Uuid>,
-    #[serde(default)]
-    link_relation: Option<String>,
-    #[serde(default)]
-    link_note: Option<String>,
-    #[serde(default)]
-    reason: Option<String>,
-}
-
-#[derive(Deserialize, Default)]
-#[serde(deny_unknown_fields)]
-pub struct EmailFeedPayload {
-    #[serde(default)]
-    source_id: Option<Uuid>,
-    #[serde(default)]
-    kind: Option<String>,
-    #[serde(default)]
-    folder: Option<String>,
-    #[serde(default)]
-    query: Option<String>,
-    #[serde(default)]
-    before: Option<String>,
-    #[serde(default)]
-    limit: Option<usize>,
-    #[serde(default, deserialize_with = "deserialize_null_default")]
-    refresh: bool,
-}
-
-impl fmt::Debug for EmailFeedPayload {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("EmailFeedPayload")
-            .field("source_id", &self.source_id)
-            .field("kind", &self.kind)
-            .field("folder", &self.folder)
-            .field("query", &self.query.as_ref().map(|_| "[REDACTED]"))
-            .field("before", &self.before)
-            .field("limit", &self.limit)
-            .field("refresh", &self.refresh)
-            .finish()
-    }
-}
-
-#[derive(Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct PaperlessPreviewPayload {
-    doc_id: u64,
-    #[serde(default)]
-    max_body_chars: Option<usize>,
-}
-
-#[derive(Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct PaperlessImportPayload {
-    doc_id: u64,
-    #[serde(default)]
-    space: Option<String>,
-    #[serde(default)]
-    title: Option<String>,
-    #[serde(default, deserialize_with = "deserialize_null_default")]
-    tags: Vec<String>,
-    #[serde(default)]
-    save_pdf: Option<bool>,
-    #[serde(default)]
-    link_to_id: Option<Uuid>,
-    #[serde(default)]
-    link_relation: Option<String>,
-    #[serde(default)]
-    link_note: Option<String>,
-    #[serde(default)]
-    reason: Option<String>,
-}
-
-#[derive(Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct PaperlessTriagePayload {
-    pub doc_id: u64,
-}
-
-#[derive(Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct EmailTriagePayload {
-    pub external_key: String,
-}
 
 fn validate_email_folder(raw: &str) -> Result<String, AppError> {
     ImapFolder::try_new(raw)
@@ -484,7 +231,16 @@ pub fn parse_email_thread_import_payload(
     source_id: Uuid,
     payload: &EmailThreadImportPayload,
 ) -> Result<ImportEmailThreadRequest, AppError> {
-    let messages = ThreadMessages::parse(&payload.messages)?;
+    let message_inputs: Vec<ImportThreadMessageInput> = payload
+        .messages
+        .iter()
+        .map(|m| ImportThreadMessageInput {
+            folder: m.folder.clone(),
+            uid: m.uid,
+            uidvalidity: m.uidvalidity,
+        })
+        .collect();
+    let messages = ThreadMessages::parse(&message_inputs)?;
 
     let options = parse_import_options(
         payload.space.as_deref(),

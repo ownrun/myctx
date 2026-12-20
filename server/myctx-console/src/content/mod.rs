@@ -12,6 +12,7 @@ use std::time::Duration;
 use myctx_store::{RawFileRow, format_ts};
 
 use self::dto::ContentFileView;
+pub(crate) use self::dto::{document_circle_view, document_member_view};
 use self::parsing::{classify_file_for_ui, classify_preview_kind};
 use crate::ConsoleState;
 use crate::http::{ConsoleRouter, limited};
@@ -30,7 +31,7 @@ pub fn transfers(state: &Arc<ConsoleState>) -> ConsoleRouter {
 
 fn file_view(f: RawFileRow, size_bytes: Option<u64>) -> ContentFileView {
     let (downloadable, _, public_uri) = classify_file_for_ui(f.has_data, f.external_uri.as_deref());
-    let preview_kind = classify_preview_kind(downloadable, &f.mime_type);
+    let preview_kind = classify_preview_kind(downloadable, &f.mime_type).map(str::to_owned);
     ContentFileView {
         revision: f.revision,
         is_secret: f.is_secret,

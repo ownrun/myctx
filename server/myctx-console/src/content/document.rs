@@ -21,7 +21,7 @@ use uuid::Uuid;
 
 use super::dto::{
     ContentDocumentDetailResponse, ContentFileView, DocumentDetailQuery,
-    UpdateContentDocumentRequest,
+    UpdateContentDocumentRequest, document_circle_view, document_member_view,
 };
 use super::file_view;
 use super::parsing::parse_detail_params;
@@ -128,9 +128,9 @@ async fn render_detail(
         secret_version: raw.secret_version,
         can_reveal_secret,
         can_manage_secret,
-        my_access: access_level_str(raw.my_access_level),
-        members: raw.members,
-        circles: raw.circles,
+        my_access: access_level_str(raw.my_access_level).to_string(),
+        members: raw.members.into_iter().map(document_member_view).collect(),
+        circles: raw.circles.into_iter().map(document_circle_view).collect(),
         files,
     }
 }

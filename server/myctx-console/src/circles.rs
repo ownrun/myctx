@@ -13,11 +13,17 @@ use myctx_store::circles::{
     self as circles_domain, AddDocumentMemberParams, CircleDetail, CircleDetailOptions,
     DocumentAclResult, LinkDocumentCircleParams, MoveDocumentSpaceParams,
 };
-use myctx_store::{DocumentCircleRow, DocumentMemberRow, MemberOrder, format_opt_ts, format_ts};
-use serde::{Deserialize, Serialize};
-use uuid::Uuid;
+use myctx_store::{MemberOrder, format_opt_ts, format_ts};
+use myctx_wire::circles::{
+    AddDocumentMemberRequest, CircleEnvelope, CircleMemberView, CircleView, CirclesListQuery,
+    CirclesListResponse, CreateCircleRequest, DocumentAclMutationResponse,
+    InviteCircleMemberRequest, LinkDocumentCircleRequest, MoveDocumentSpaceRequest,
+    MoveDocumentSpaceResponse, OptionalReasonRequest, RemoveCircleMemberResponse,
+    SetCircleAccessRequest, SetRoleRequest, UpdateCircleRequest,
+};
 
 use crate::ConsoleState;
+use crate::content::{document_circle_view, document_member_view};
 use crate::http::{
     ApiErr, ApiResult, ConsoleRouter, bad_request, parse_document_id, parse_json, parse_query,
 };
@@ -63,204 +69,43 @@ pub fn router() -> ConsoleRouter {
         )
 }
 
-// ============================================================================
-// Request & Response Schemas
-// ============================================================================
-
-#[derive(Debug, Deserialize, Default)]
-struct CirclesListQuery {
-    #[serde(default)]
-    include_archived: Option<String>,
-}
-
-#[derive(Debug, Serialize)]
-struct CirclesListResponse {
-    circles: Vec<CircleView>,
-    known_users: Vec<String>,
-}
-
-#[derive(Debug, Serialize)]
-struct CircleEnvelope {
-    circle: CircleView,
-}
-
-#[derive(Debug, Clone, Serialize)]
-struct CircleMemberView {
-    member: String,
-    role: String,
-    joined_at: String,
-}
-
-#[derive(Debug, Clone, Serialize)]
-struct CircleView {
-    name: String,
-    description: String,
-    auto_co_own: bool,
-    my_role: String,
-    document_count: i64,
-    members: Vec<CircleMemberView>,
-    created_at: String,
-    archived_at: Option<String>,
-}
-
 const CONSOLE_CIRCLE_DETAIL: CircleDetailOptions =
     CircleDetailOptions::new(MemberOrder::RoleThenUsername, true);
 
-impl From<CircleDetail> for CircleView {
-    fn from(c: CircleDetail) -> Self {
-        Self {
-            name: c.name,
-            description: c.description,
-            auto_co_own: c.auto_co_own,
-            my_role: c.my_role.unwrap_or_default(),
-            document_count: c.document_count.unwrap_or(0),
-            members: c
-                .members
-                .into_iter()
-                .map(|m| CircleMemberView {
-                    member: m.member,
-                    role: m.role,
-                    joined_at: format_ts(m.joined_at),
-                })
-                .collect(),
-            created_at: format_ts(c.created_at),
-            archived_at: format_opt_ts(c.archived_at),
-        }
+fn circle_view(c: CircleDetail) -> CircleView {
+    CircleView {
+        name: c.name,
+        description: c.description,
+        auto_co_own: c.auto_co_own,
+        my_role: c.my_role.unwrap_or_default(),
+        document_count: c.document_count.unwrap_or(0),
+        members: c
+            .members
+            .into_iter()
+            .map(|m| CircleMemberView {
+                member: m.member,
+                role: m.role,
+                joined_at: format_ts(m.joined_at),
+            })
+            .collect(),
+        created_at: format_ts(c.created_at),
+        archived_at: format_opt_ts(c.archived_at),
     }
 }
 
-#[derive(Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
-struct CreateCircleRequest {
-    name: String,
-    #[serde(default)]
-    description: Option<String>,
-    #[serde(default)]
-    auto_co_own: Option<bool>,
-    #[serde(default)]
-    reason: Option<String>,
-}
-
-#[derive(Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
-struct UpdateCircleRequest {
-    #[serde(default)]
-    description: Option<String>,
-    #[serde(default)]
-    auto_co_own: Option<bool>,
-    #[serde(default)]
-    reason: Option<String>,
-}
-
-#[derive(Debug, Default, Deserialize)]
-#[serde(deny_unknown_fields)]
-struct OptionalReasonRequest {
-    #[serde(default)]
-    reason: Option<String>,
-}
-
-#[derive(Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
-struct InviteCircleMemberRequest {
-    member: String,
-    role: String,
-    #[serde(default)]
-    reason: Option<String>,
-}
-
-#[derive(Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
-struct SetRoleRequest {
-    role: String,
-    #[serde(default)]
-    reason: Option<String>,
-}
-
-#[derive(Debug, Serialize)]
-struct RemoveCircleMemberResponse {
-    removed: bool,
-    detached_document_count: i64,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    circle: Option<CircleView>,
-}
-
-#[derive(Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
-struct AddDocumentMemberRequest {
-    member: String,
-    role: String,
-    #[serde(default)]
-    confirm_share_secret: Option<bool>,
-    #[serde(default)]
-    reason: Option<String>,
-}
-
-#[derive(Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
-struct LinkDocumentCircleRequest {
-    circle: String,
-    #[serde(default)]
-    access: Option<String>,
-    #[serde(default)]
-    confirm_share_secret: Option<bool>,
-    #[serde(default)]
-    reason: Option<String>,
-}
-
-#[derive(Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
-struct SetCircleAccessRequest {
-    access: String,
-    #[serde(default)]
-    reason: Option<String>,
-}
-
-#[derive(Debug, Serialize)]
-struct DocumentAclMutationResponse {
-    document_id: Uuid,
-    my_access: Option<String>,
-    members: Vec<DocumentMemberRow>,
-    circles: Vec<DocumentCircleRow>,
-    has_secret: bool,
-}
-
-impl From<DocumentAclResult> for DocumentAclMutationResponse {
-    fn from(r: DocumentAclResult) -> Self {
-        let has_secret = if r.my_access.is_some() {
-            r.has_attached_secret.unwrap_or(false)
-        } else {
-            false
-        };
-        Self {
-            document_id: r.document_id,
-            my_access: r.my_access,
-            members: r.members,
-            circles: r.circles,
-            has_secret,
-        }
+fn acl_mutation_response(r: DocumentAclResult) -> DocumentAclMutationResponse {
+    let has_secret = if r.my_access.is_some() {
+        r.has_attached_secret.unwrap_or(false)
+    } else {
+        false
+    };
+    DocumentAclMutationResponse {
+        document_id: r.document_id,
+        my_access: r.my_access,
+        members: r.members.into_iter().map(document_member_view).collect(),
+        circles: r.circles.into_iter().map(document_circle_view).collect(),
+        has_secret,
     }
-}
-
-#[derive(Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
-struct MoveDocumentSpaceRequest {
-    space: String,
-    #[serde(default)]
-    confirm_share_secret: Option<bool>,
-    #[serde(default)]
-    reason: Option<String>,
-}
-
-#[derive(Debug, Serialize)]
-struct MoveDocumentSpaceResponse {
-    document_id: Uuid,
-    space: String,
-    version: i32,
-    updated_at: String,
-    my_access: Option<String>,
-    members: Vec<DocumentMemberRow>,
-    circles: Vec<DocumentCircleRow>,
-    has_secret: bool,
 }
 
 fn parse_opt_bool(raw: Option<&str>, name: &str) -> Result<bool, String> {
@@ -374,7 +219,7 @@ async fn get_api_circles(
     Ok(api_json(
         StatusCode::OK,
         &CirclesListResponse {
-            circles: circles.into_iter().map(CircleView::from).collect(),
+            circles: circles.into_iter().map(circle_view).collect(),
             known_users,
         },
     ))
@@ -403,7 +248,7 @@ async fn post_api_create_circle(
     Ok(api_json(
         StatusCode::CREATED,
         &CircleEnvelope {
-            circle: circle.into(),
+            circle: circle_view(circle),
         },
     ))
 }
@@ -440,7 +285,7 @@ async fn put_api_update_circle(
     Ok(api_json(
         StatusCode::OK,
         &CircleEnvelope {
-            circle: circle.into(),
+            circle: circle_view(circle),
         },
     ))
 }
@@ -490,7 +335,7 @@ async fn mutate_circle_archive_state(
     Ok(api_json(
         StatusCode::OK,
         &CircleEnvelope {
-            circle: circle.into(),
+            circle: circle_view(circle),
         },
     ))
 }
@@ -524,7 +369,7 @@ async fn post_api_invite_circle_member(
     Ok(api_json(
         StatusCode::CREATED,
         &CircleEnvelope {
-            circle: circle.into(),
+            circle: circle_view(circle),
         },
     ))
 }
@@ -558,7 +403,7 @@ async fn put_api_set_circle_member_role(
     Ok(api_json(
         StatusCode::OK,
         &CircleEnvelope {
-            circle: circle.into(),
+            circle: circle_view(circle),
         },
     ))
 }
@@ -602,7 +447,7 @@ async fn delete_api_remove_circle_member(
         RemoveCircleMemberResponse {
             removed: true,
             detached_document_count: removed.detached_document_count,
-            circle: Some(removed.circle.into()),
+            circle: Some(circle_view(removed.circle)),
         }
     };
     Ok(api_json(StatusCode::OK, &resp))
@@ -637,10 +482,7 @@ async fn post_api_add_document_member(
         },
     )
     .await?;
-    Ok(api_json(
-        StatusCode::CREATED,
-        &DocumentAclMutationResponse::from(acl),
-    ))
+    Ok(api_json(StatusCode::CREATED, &acl_mutation_response(acl)))
 }
 
 async fn put_api_set_document_member_role(
@@ -668,10 +510,7 @@ async fn put_api_set_document_member_role(
         MemberOrder::RoleThenUsername,
     )
     .await?;
-    Ok(api_json(
-        StatusCode::OK,
-        &DocumentAclMutationResponse::from(acl),
-    ))
+    Ok(api_json(StatusCode::OK, &acl_mutation_response(acl)))
 }
 
 async fn delete_api_remove_document_member(
@@ -708,10 +547,7 @@ async fn delete_api_remove_document_member(
         )
         .await?
     };
-    Ok(api_json(
-        StatusCode::OK,
-        &DocumentAclMutationResponse::from(acl),
-    ))
+    Ok(api_json(StatusCode::OK, &acl_mutation_response(acl)))
 }
 
 async fn post_api_link_document_circle(
@@ -746,10 +582,7 @@ async fn post_api_link_document_circle(
         },
     )
     .await?;
-    Ok(api_json(
-        StatusCode::CREATED,
-        &DocumentAclMutationResponse::from(acl),
-    ))
+    Ok(api_json(StatusCode::CREATED, &acl_mutation_response(acl)))
 }
 
 async fn put_api_set_document_circle_access(
@@ -776,10 +609,7 @@ async fn put_api_set_document_circle_access(
         MemberOrder::RoleThenUsername,
     )
     .await?;
-    Ok(api_json(
-        StatusCode::OK,
-        &DocumentAclMutationResponse::from(acl),
-    ))
+    Ok(api_json(StatusCode::OK, &acl_mutation_response(acl)))
 }
 
 async fn delete_api_unlink_document_circle(
@@ -801,10 +631,7 @@ async fn delete_api_unlink_document_circle(
         MemberOrder::RoleThenUsername,
     )
     .await?;
-    Ok(api_json(
-        StatusCode::OK,
-        &DocumentAclMutationResponse::from(acl),
-    ))
+    Ok(api_json(StatusCode::OK, &acl_mutation_response(acl)))
 }
 
 async fn put_api_move_document_space(
@@ -849,8 +676,16 @@ async fn put_api_move_document_space(
             version: moved.version,
             updated_at: format_ts(moved.updated_at),
             my_access: moved.my_access,
-            members: moved.members,
-            circles: moved.circles,
+            members: moved
+                .members
+                .into_iter()
+                .map(document_member_view)
+                .collect(),
+            circles: moved
+                .circles
+                .into_iter()
+                .map(document_circle_view)
+                .collect(),
             has_secret,
         },
     ))

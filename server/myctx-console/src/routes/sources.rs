@@ -24,7 +24,13 @@ use myctx_sources::store::{
     update_source_tx_with_options, validate_email_external_key,
 };
 use myctx_sources::sync::{EmailImportStatus, SourceSyncEngine, SyncAuditContext, SyncOutcome};
-use serde::Serialize;
+use myctx_wire::DeletedResponse;
+use myctx_wire::sources::{
+    DraftEnvelope, EmailImportStatusWire, EmailTriageResponse, ImapTestResponse, ImapTlsModeWire,
+    PaperlessTestResponse, SourceDraftView, SourceEnvelope, SourceKindWire, SourceToggleResponse,
+    SourcesListEnvelope, SyncModeWire, SyncOutcomeView, SyncResponse,
+};
+pub use myctx_wire::sources::{SourceDefaultsView, SourceView};
 use uuid::Uuid;
 
 use self::input::{
@@ -124,166 +130,139 @@ pub fn router(state: &Arc<ConsoleState>) -> ConsoleRouter {
     ))
 }
 
-#[derive(Debug, Serialize)]
-struct EmailTriageResponse {
-    source_id: Uuid,
-    external_key: String,
-    import_status: EmailImportStatus,
-}
-
-#[derive(Debug, Serialize)]
-pub struct SourceDefaultsView {
-    pub max_initial_messages: u32,
-    pub poll_interval_secs: u64,
-}
-
-#[derive(Debug, Serialize)]
-pub struct SourceView {
-    id: Uuid,
-    kind: String,
-    name: String,
-    host: String,
-    port: u16,
-    tls_mode: ImapTlsMode,
-    username: String,
-    folders: Vec<String>,
-    default_tags: Vec<String>,
-    sender_rules_text: String,
-    only_matching_rules: bool,
-    save_attachments: bool,
-    max_initial_messages: u32,
-    poll_interval_secs: u64,
-    sync_mode: SyncMode,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    base_url: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    include_tags: Option<Vec<String>>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    save_pdf: Option<bool>,
-    enabled: bool,
-    last_sync_at: Option<String>,
-    last_success_at: Option<String>,
-    next_sync_at: Option<String>,
-    last_sync_count: i32,
-    consecutive_errors: i16,
-    last_error: Option<String>,
-}
-
-impl SourceView {
-    fn from_record(src: &SourceRecord, username: String) -> Self {
-        let last_sync_at = src
-            .last_sync_at
-            .map(|ts| ts.to_rfc3339_opts(SecondsFormat::Secs, true));
-        let last_success_at = src
-            .last_success_at
-            .map(|ts| ts.to_rfc3339_opts(SecondsFormat::Secs, true));
-        let next_sync_at = src
-            .next_sync_at
-            .map(|ts| ts.to_rfc3339_opts(SecondsFormat::Secs, true));
-
-        match &src.config {
-            SourceConfig::Imap(cfg) => Self {
-                id: src.id,
-                kind: src.kind.as_str().to_string(),
-                name: src.name.clone(),
-                host: cfg.host.clone(),
-                port: cfg.port,
-                tls_mode: cfg.tls_mode,
-                username,
-                folders: cfg.folders.clone(),
-                default_tags: cfg.default_tags.clone(),
-                sender_rules_text: cfg.format_rules_lines(),
-                only_matching_rules: cfg.only_matching_rules,
-                save_attachments: cfg.save_attachments,
-                max_initial_messages: cfg.max_initial_messages,
-                poll_interval_secs: cfg.poll_interval_secs,
-                sync_mode: cfg.sync_mode,
-                base_url: None,
-                include_tags: None,
-                save_pdf: None,
-                enabled: src.enabled,
-                last_sync_at,
-                last_success_at,
-                next_sync_at,
-                last_sync_count: src.last_sync_count,
-                consecutive_errors: src.consecutive_errors,
-                last_error: src.last_error.clone(),
-            },
-            SourceConfig::Paperless(cfg) => Self {
-                id: src.id,
-                kind: src.kind.as_str().to_string(),
-                name: src.name.clone(),
-                host: String::new(),
-                port: 0,
-                tls_mode: ImapTlsMode::Implicit,
-                username: String::new(),
-                folders: Vec::new(),
-                default_tags: cfg.default_tags.clone(),
-                sender_rules_text: String::new(),
-                only_matching_rules: false,
-                save_attachments: cfg.save_pdf,
-                max_initial_messages: 0,
-                poll_interval_secs: 0,
-                sync_mode: cfg.sync_mode,
-                base_url: Some(cfg.base_url.clone()),
-                include_tags: Some(cfg.include_tags.clone()),
-                save_pdf: Some(cfg.save_pdf),
-                enabled: src.enabled,
-                last_sync_at,
-                last_success_at,
-                next_sync_at,
-                last_sync_count: src.last_sync_count,
-                consecutive_errors: src.consecutive_errors,
-                last_error: src.last_error.clone(),
-            },
-        }
+fn source_kind_wire(kind: SourceKind) -> SourceKindWire {
+    match kind {
+        SourceKind::Imap => SourceKindWire::Imap,
+        SourceKind::Paperless => SourceKindWire::Paperless,
     }
 }
 
-#[derive(Debug, Serialize)]
-struct SourcesListEnvelope {
-    sources: Vec<SourceView>,
-}
-
-#[derive(Debug, Serialize)]
-struct DraftEnvelope {
-    draft: SourceDraft,
-}
-
-#[derive(Debug, Serialize)]
-struct SourceEnvelope {
-    source: SourceView,
-}
-
-#[derive(Debug, Serialize)]
-struct SyncOutcomeView {
-    source_name: String,
-    owner_role: String,
-    fetched_messages: u32,
-    imported_documents: u32,
-    attached_files: u32,
-    skipped_filtered: u32,
-    skipped_oversized: u32,
-}
-
-impl From<&SyncOutcome> for SyncOutcomeView {
-    fn from(o: &SyncOutcome) -> Self {
-        Self {
-            source_name: o.source_name.clone(),
-            owner_role: o.owner_role.clone(),
-            fetched_messages: o.fetched_messages,
-            imported_documents: o.imported_documents,
-            attached_files: o.attached_files,
-            skipped_filtered: o.skipped_filtered,
-            skipped_oversized: o.skipped_oversized,
-        }
+fn imap_tls_mode_wire(mode: ImapTlsMode) -> ImapTlsModeWire {
+    match mode {
+        ImapTlsMode::Implicit => ImapTlsModeWire::Implicit,
+        ImapTlsMode::StartTls => ImapTlsModeWire::StartTls,
     }
 }
 
-#[derive(Debug, Serialize)]
-struct SyncResponse {
-    outcome: SyncOutcomeView,
-    source: SourceView,
+fn sync_mode_wire(mode: SyncMode) -> SyncModeWire {
+    match mode {
+        SyncMode::Manual => SyncModeWire::Manual,
+        SyncMode::Auto => SyncModeWire::Auto,
+    }
+}
+
+fn email_import_status_wire(status: EmailImportStatus) -> EmailImportStatusWire {
+    match status {
+        EmailImportStatus::New => EmailImportStatusWire::New,
+        EmailImportStatus::Imported => EmailImportStatusWire::Imported,
+        EmailImportStatus::Archived => EmailImportStatusWire::Archived,
+        EmailImportStatus::Dismissed => EmailImportStatusWire::Dismissed,
+    }
+}
+
+fn source_view(src: &SourceRecord, username: String) -> SourceView {
+    let last_sync_at = src
+        .last_sync_at
+        .map(|ts| ts.to_rfc3339_opts(SecondsFormat::Secs, true));
+    let last_success_at = src
+        .last_success_at
+        .map(|ts| ts.to_rfc3339_opts(SecondsFormat::Secs, true));
+    let next_sync_at = src
+        .next_sync_at
+        .map(|ts| ts.to_rfc3339_opts(SecondsFormat::Secs, true));
+
+    match &src.config {
+        SourceConfig::Imap(cfg) => SourceView {
+            id: src.id,
+            kind: src.kind.as_str().to_string(),
+            name: src.name.clone(),
+            host: cfg.host.clone(),
+            port: cfg.port,
+            tls_mode: imap_tls_mode_wire(cfg.tls_mode),
+            username,
+            folders: cfg.folders.clone(),
+            default_tags: cfg.default_tags.clone(),
+            sender_rules_text: cfg.format_rules_lines(),
+            only_matching_rules: cfg.only_matching_rules,
+            save_attachments: cfg.save_attachments,
+            max_initial_messages: cfg.max_initial_messages,
+            poll_interval_secs: cfg.poll_interval_secs,
+            sync_mode: sync_mode_wire(cfg.sync_mode),
+            base_url: None,
+            include_tags: None,
+            save_pdf: None,
+            enabled: src.enabled,
+            last_sync_at,
+            last_success_at,
+            next_sync_at,
+            last_sync_count: src.last_sync_count,
+            consecutive_errors: src.consecutive_errors,
+            last_error: src.last_error.clone(),
+        },
+        SourceConfig::Paperless(cfg) => SourceView {
+            id: src.id,
+            kind: src.kind.as_str().to_string(),
+            name: src.name.clone(),
+            host: String::new(),
+            port: 0,
+            tls_mode: ImapTlsModeWire::Implicit,
+            username: String::new(),
+            folders: Vec::new(),
+            default_tags: cfg.default_tags.clone(),
+            sender_rules_text: String::new(),
+            only_matching_rules: false,
+            save_attachments: cfg.save_pdf,
+            max_initial_messages: 0,
+            poll_interval_secs: 0,
+            sync_mode: sync_mode_wire(cfg.sync_mode),
+            base_url: Some(cfg.base_url.clone()),
+            include_tags: Some(cfg.include_tags.clone()),
+            save_pdf: Some(cfg.save_pdf),
+            enabled: src.enabled,
+            last_sync_at,
+            last_success_at,
+            next_sync_at,
+            last_sync_count: src.last_sync_count,
+            consecutive_errors: src.consecutive_errors,
+            last_error: src.last_error.clone(),
+        },
+    }
+}
+
+fn source_draft_view(draft: SourceDraft) -> SourceDraftView {
+    SourceDraftView {
+        source_id: draft.source_id,
+        kind: draft.kind.map(source_kind_wire),
+        name: draft.name,
+        base_url: draft.base_url,
+        include_tags: draft.include_tags,
+        save_pdf: draft.save_pdf,
+        host: draft.host,
+        port: draft.port,
+        tls_mode: draft.tls_mode.map(imap_tls_mode_wire),
+        username: draft.username,
+        folders: draft.folders,
+        default_tags: draft.default_tags,
+        sender_rules_text: draft.sender_rules_text,
+        only_matching_rules: draft.only_matching_rules,
+        save_attachments: draft.save_attachments,
+        max_initial_messages: draft.max_initial_messages,
+        poll_interval_secs: draft.poll_interval_secs,
+        sync_mode: draft.sync_mode.map(sync_mode_wire),
+        enabled: draft.enabled,
+    }
+}
+
+fn sync_outcome_view(o: &SyncOutcome) -> SyncOutcomeView {
+    SyncOutcomeView {
+        source_name: o.source_name.clone(),
+        owner_role: o.owner_role.clone(),
+        fetched_messages: o.fetched_messages,
+        imported_documents: o.imported_documents,
+        attached_files: o.attached_files,
+        skipped_filtered: o.skipped_filtered,
+        skipped_oversized: o.skipped_oversized,
+    }
 }
 
 fn decrypt_source_username(sync: &SourceSyncEngine, src: &SourceRecord) -> String {
@@ -345,7 +324,12 @@ async fn get_api_draft(
         .ok_or_else(sources_disabled_response)?;
 
     match drafts.consume(session.user_id, &tok) {
-        Some(draft) => Ok(api_json(StatusCode::OK, &DraftEnvelope { draft })),
+        Some(draft) => Ok(api_json(
+            StatusCode::OK,
+            &DraftEnvelope {
+                draft: source_draft_view(draft),
+            },
+        )),
         None => Err(api_error(
             StatusCode::NOT_FOUND,
             "Setup link expired, already used, or belongs to a different account.",
@@ -373,7 +357,7 @@ pub async fn load_source_views(
         .iter()
         .map(|src| {
             let username = decrypt_source_username(sync, src);
-            SourceView::from_record(src, username)
+            source_view(src, username)
         })
         .collect())
 }
@@ -480,7 +464,7 @@ async fn post_api_create_source(
     if created.kind == SourceKind::Imap && created.config.sync_mode() == SyncMode::Auto {
         sync.wake_scheduler();
     }
-    let view = SourceView::from_record(&created, username_for_view);
+    let view = source_view(&created, username_for_view);
     Ok(api_json(
         StatusCode::CREATED,
         &SourceEnvelope { source: view },
@@ -543,7 +527,7 @@ async fn put_api_update_source(
     if updated.kind == SourceKind::Imap && updated.config.sync_mode() == SyncMode::Auto {
         sync.wake_scheduler();
     }
-    let view = SourceView::from_record(&updated, final_username);
+    let view = source_view(&updated, final_username);
     Ok(api_json(StatusCode::OK, &SourceEnvelope { source: view }))
 }
 
@@ -578,10 +562,7 @@ async fn post_api_toggle_source(
     if enabled {
         sync.wake_scheduler();
     }
-    Ok(api_json(
-        StatusCode::OK,
-        &serde_json::json!({ "enabled": enabled }),
-    ))
+    Ok(api_json(StatusCode::OK, &SourceToggleResponse { enabled }))
 }
 
 async fn post_api_test_source(
@@ -636,10 +617,7 @@ async fn post_api_test_source(
                         },
                     )
                     .await;
-                    Ok(api_json(
-                        StatusCode::OK,
-                        &serde_json::json!({ "folders": folders }),
-                    ))
+                    Ok(api_json(StatusCode::OK, &ImapTestResponse { folders }))
                 }
                 Err(err) => {
                     insert_audit_event(
@@ -707,11 +685,11 @@ async fn post_api_test_source(
                     .await;
                     Ok(api_json(
                         StatusCode::OK,
-                        &serde_json::json!({
-                            "ok": true,
-                            "document_count": res.document_count,
-                            "tags": res.tags,
-                        }),
+                        &PaperlessTestResponse {
+                            ok: true,
+                            document_count: res.document_count,
+                            tags: res.tags,
+                        },
                     ))
                 }
                 Err(err) => {
@@ -773,11 +751,11 @@ async fn post_api_sync_source(
         .flatten()
         .unwrap_or(src);
     let username = decrypt_source_username(sync, &refreshed);
-    let view = SourceView::from_record(&refreshed, username);
+    let view = source_view(&refreshed, username);
     Ok(api_json(
         StatusCode::OK,
         &SyncResponse {
-            outcome: SyncOutcomeView::from(&outcome),
+            outcome: sync_outcome_view(&outcome),
             source: view,
         },
     ))
@@ -1069,7 +1047,7 @@ async fn handle_email_triage_mutation(
         &EmailTriageResponse {
             source_id,
             external_key: payload.external_key,
-            import_status,
+            import_status: email_import_status_wire(import_status),
         },
     ))
 }
@@ -1101,10 +1079,7 @@ async fn delete_api_source(
         return Err(source_not_found());
     }
     invalidate_feed_cache(&state, session.user_id);
-    Ok(api_json(
-        StatusCode::OK,
-        &serde_json::json!({ "deleted": true }),
-    ))
+    Ok(api_json(StatusCode::OK, &DeletedResponse { deleted: true }))
 }
 
 fn web_session_auth_user(session: &WebSessionUser) -> AuthUser {

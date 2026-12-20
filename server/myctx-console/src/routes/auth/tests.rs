@@ -18,7 +18,7 @@ use crate::test_support::*;
 #[test]
 fn activity_uses_document_keys_for_old_and_current_events() {
     let details = |action: &str, details| {
-        AuthAuditEntryView::from(AuthAuditRow {
+        auth_audit_entry_view(AuthAuditRow {
             id: 1,
             occurred_at: Utc::now(),
             user_id: None,

@@ -46,7 +46,7 @@ fn source_view_serializes_expected_fields_without_credentials() -> anyhow::Resul
         created_at: Utc::now(),
         updated_at: Utc::now(),
     };
-    let view = SourceView::from_record(&src, "alice@gmail.com".to_string());
+    let view = source_view(&src, "alice@gmail.com".to_string());
     let json = serde_json::to_value(&view)?;
     assert_eq!(json["name"], "Personal Gmail");
     assert_eq!(json["host"], "imap.gmail.com");
@@ -172,7 +172,7 @@ fn paperless_source_view_hides_credentials() -> anyhow::Result<()> {
         created_at: Utc::now(),
         updated_at: Utc::now(),
     };
-    let view = SourceView::from_record(&pl_src, String::new());
+    let view = source_view(&pl_src, String::new());
     let view_json = serde_json::to_value(&view)?;
     assert_eq!(view_json["kind"], "paperless");
     assert_eq!(view_json["base_url"], "https://paperless.example.com");

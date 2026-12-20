@@ -4,7 +4,8 @@ Repo conventions and verification gates for contributors and coding agents worki
 
 ## Layout
 
-- `domain/myctx-types/` - leaf domain value types, validated newtypes, blob primitives, and pure MIME/filename helpers (also tested with `--no-default-features`).
+- `domain/myctx-types/` - leaf domain value types, validated newtypes, blob primitives, and pure MIME/filename helpers (also tested with `--no-default-features` and compiled standalone for `wasm32-unknown-unknown`).
+- `domain/myctx-wire/` - portable JSON request, response, and error wire contracts shared between the server and web console (zero server/browser framework deps; compiled standalone for `wasm32-unknown-unknown`).
 - `server/myctx/` - unified `myctx` binary (`myctx --help`) and embedded role bootstrap (`sql/roles.sql`).
 - `server/myctx-e2e/` - end-to-end PostgreSQL 18 integration test crate (`tests/e2e_pg18.rs`, `publish = false`).
 - `server/myctx-config/` - configuration parsing, validation, and runtime prerequisite checks (zero `axum`/`sqlx`/`tokio`).
@@ -60,6 +61,9 @@ Repo conventions and verification gates for contributors and coding agents worki
 CARGO_INCREMENTAL=0 cargo fmt --all -- --check
 CARGO_INCREMENTAL=0 cargo clippy --workspace --all-targets --locked -- -D warnings
 CARGO_INCREMENTAL=0 cargo clippy -p myctx-types --no-default-features --all-targets --locked -- -D warnings
+CARGO_INCREMENTAL=0 cargo clippy -p myctx-wire --all-targets --locked -- -D warnings
+CARGO_INCREMENTAL=0 cargo clippy -p myctx-types --no-default-features --target wasm32-unknown-unknown --locked -- -D warnings
+CARGO_INCREMENTAL=0 cargo clippy -p myctx-wire --target wasm32-unknown-unknown --locked -- -D warnings
 CARGO_INCREMENTAL=0 cargo clippy -p myctx-config --all-targets --locked -- -D warnings
 CARGO_INCREMENTAL=0 cargo clippy -p myctx-blobs --all-targets --locked -- -D warnings
 CARGO_INCREMENTAL=0 cargo test --workspace --exclude myctx-e2e --locked

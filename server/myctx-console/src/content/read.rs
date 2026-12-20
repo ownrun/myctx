@@ -17,7 +17,8 @@ use uuid::Uuid;
 
 use super::dto::{
     ContentDocumentSummary, ContentDocumentsResponse, ContentVersionDetailResponse, DocumentsQuery,
-    FileListEntry, FilesQuery, FilesResponse, OverviewQuery, VersionDetailQuery,
+    FileListEntry, FileVersionsResponse, FilesQuery, FilesResponse, ListingMode, OverviewQuery,
+    TagSummary, VersionDetailQuery,
 };
 use super::file_view;
 use super::parsing::{
@@ -99,7 +100,7 @@ fn document_list_row_to_summary(
         archived_at: format_opt_ts(row.archived_at),
         file_count: counts.file_counts.get(&row.id).copied().unwrap_or(0),
         has_secret: counts.secret_ids.contains(&row.id),
-        my_access: access_level_str(row.my_access_level),
+        my_access: access_level_str(row.my_access_level).to_string(),
         score: row.score,
         match_type: row.match_type,
         matches: row.matches,
@@ -129,13 +130,26 @@ async fn get_api_content_documents(
         })
         .collect();
     let has_more = page.has_more && next_offset <= MAX_DOCUMENTS_OFFSET;
+    let mode = match page.mode {
+        catalog::ListingMode::Browse => ListingMode::Browse,
+        catalog::ListingMode::Expiring => ListingMode::Expiring,
+        catalog::ListingMode::Search => ListingMode::Search,
+    };
+    let related_tags = page
+        .related_tags
+        .into_iter()
+        .map(|t| TagSummary {
+            tag: t.tag,
+            document_count: t.document_count,
+        })
+        .collect();
     Ok(api_json(
         StatusCode::OK,
         &ContentDocumentsResponse {
-            mode: page.mode,
+            mode,
             sort: page.sort.as_str().to_string(),
             documents,
-            related_tags: page.related_tags,
+            related_tags,
             has_more,
             next_offset: has_more.then_some(next_offset),
         },
@@ -172,9 +186,10 @@ async fn get_file_history(
             file_view(f, size)
         })
         .collect();
-    Ok(crate::http::no_cache_json(
-        &serde_json::json!({"versions":versions,"more":more}),
-    ))
+    Ok(crate::http::no_cache_json(&FileVersionsResponse {
+        versions,
+        more,
+    }))
 }
 
 async fn get_api_content_files(

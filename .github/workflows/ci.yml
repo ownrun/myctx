@@ -238,7 +238,7 @@ jobs:
           print("UI npm licenses OK (no copyleft/unlicensed packages).")
           PY
 
-      - name: Check forbidden transitive dependencies (types, config, blobs)
+      - name: Check forbidden transitive dependencies (types, wire, config, blobs)
         if: steps.changes.outputs.build_needed == 'true'
         run: |
           set -euo pipefail
@@ -254,6 +254,7 @@ jobs:
             fi
           }
           check_forbidden myctx-types '(^| )(axum|sqlx|tokio|toml|serde_json)(-| )'
+          check_forbidden myctx-wire '(^| )(axum|sqlx|tokio|toml|myctx-core|myctx-store|myctx-sources|leptos|web-sys)(-| )'
           check_forbidden myctx-config '(^| )(axum|sqlx|tokio)(-| )'
           check_forbidden myctx-blobs '(^| )(axum|sqlx)(-| )'
           echo "Forbidden transitive dependency checks passed."
@@ -389,8 +390,12 @@ jobs:
           set -euo pipefail
           cargo clippy --workspace --all-targets --locked -- -D warnings
           cargo clippy -p myctx-types --no-default-features --all-targets --locked -- -D warnings
+          cargo clippy -p myctx-wire --all-targets --locked -- -D warnings
           cargo clippy -p myctx-config --all-targets --locked -- -D warnings
           cargo clippy -p myctx-blobs --all-targets --locked -- -D warnings
+          rustup target add wasm32-unknown-unknown
+          cargo clippy -p myctx-types --no-default-features --target wasm32-unknown-unknown --locked -- -D warnings
+          cargo clippy -p myctx-wire --target wasm32-unknown-unknown --locked -- -D warnings
 
       - name: Run Rust workspace and no-default-features tests
         if: matrix.suite == 'rust-tests'
