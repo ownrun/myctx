@@ -6,4 +6,5 @@ toolchain=nightly-2026-12-19
 if ! rustup which --toolchain "$toolchain" rustfmt >/dev/null 2>&1; then
   rustup toolchain install "$toolchain" --profile minimal --component rustfmt --no-self-update
 fi
+cargo "+$toolchain" fmt --manifest-path ci/Cargo.toml --all "$@"
 exec cargo "+$toolchain" fmt --all "$@"

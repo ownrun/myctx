@@ -207,6 +207,11 @@ def publish(tag, repo, sha, digests):
 
 
 def main(command):
+    if command == "candidate":
+        full = os.environ["FULL"] == "true"
+        candidate = ci_preflight(os.environ["GITHUB_EVENT_NAME"], os.environ["GITHUB_REF"], full)
+        print(f"candidate={str(candidate).lower()}")
+        return
     if command == "upgrade":
         for tag, digest in upgrade_assets(sys.argv[2]):
             print(tag, digest)

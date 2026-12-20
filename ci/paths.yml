@@ -7,7 +7,8 @@ full:
   - .dockerignore
   - .github/actionlint.yaml
   - .github/workflows/ci.yml
-  - ci/{changes.py,paths.yml,check.py}
+  - ci/{Cargo.toml,Cargo.lock,paths.yml}
+  - ci/src/**
   - postgres/history.py
 
 # Unknown paths retain backend coverage. Narrower rules below are additive.
@@ -20,6 +21,7 @@ server:
   - '!release/**'
   - '!postgres/{tests,benchmarks}/**'
   - '!postgres/*.sh'
+  - '!postgres/test_history.py'
   - '!.github/actions/**'
   - '!ci/**'
   - '!.github/workflows/{demo,release,package,publish-mcp,providers}.yml'

@@ -7,3 +7,5 @@ server/myctx-http/ui/tests
 examples/integrations/docker/secrets
 examples/integrations/docker/config.toml
 examples/integrations/docker/Caddyfile
+
+ci/target

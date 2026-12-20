@@ -31,7 +31,7 @@ jobs:
       actions: read
     outputs:
       run: ${{ steps.changes.outputs.run }}
-      candidate: ${{ steps.changes.outputs.candidate }}
+      candidate: ${{ steps.release.outputs.candidate }}
       postgres_image: ${{ steps.database.outputs.image }}
 
     steps:
@@ -66,12 +66,24 @@ jobs:
           predicate-quantifier: some-with-excludes
           filters: ci/paths.yml
 
-      - name: Select suites and check release eligibility
+      - name: Set up Rust for CI tooling
+        uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
+        with:
+          toolchain: stable
+          components: clippy
+
+      - name: Select suites
         id: changes
         env:
           MATCHED_FILTERS: ${{ steps.diff.outputs.changes }}
+        run: cargo run --locked --manifest-path ci/Cargo.toml -- plan >> "$GITHUB_OUTPUT"
+
+      - name: Check release eligibility
+        id: release
+        env:
+          FULL: ${{ steps.changes.outputs.full }}
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
-        run: python3 -B -m ci.changes >> "$GITHUB_OUTPUT"
+        run: python3 release/release.py candidate >> "$GITHUB_OUTPUT"
 
       - name: Resolve the PostgreSQL image
         id: database
@@ -86,7 +98,7 @@ jobs:
         run: python3 -B -m postgres.history
 
       - name: Prepare an isolated Git diff for routing tests
-        run: python3 -B -m ci.tests.test_routing --fixtures "$RUNNER_TEMP/path-tests"
+        run: bash ci/tests/fixtures.sh "$RUNNER_TEMP/path-tests"
 
       - name: Exercise the real path filters on test files
         id: fixtures
@@ -99,10 +111,15 @@ jobs:
           filters: ${{ github.workspace }}/ci/paths.yml
           list-files: json
 
-      - name: Test workflow decisions and release guardrails
+      - name: Test CI tooling
         env:
           FILTER_RESULTS: ${{ toJSON(steps.fixtures.outputs) }}
-        run: python3 -B -m unittest ci/tests/test_*.py release/tests/test_*.py
+        run: |
+          cargo clippy --locked --manifest-path ci/Cargo.toml --all-targets -- -D warnings
+          cargo test --locked --manifest-path ci/Cargo.toml -- --include-ignored
+
+      - name: Test migration and release guardrails
+        run: python3 -B -m unittest postgres.test_history release/tests/test_*.py
 
       - name: Check workflows and packaging scripts
         run: |
@@ -110,11 +127,11 @@ jobs:
           echo "8aca8db96f1b94770f1b0d72b6dddcb1ebb8123cb3712530b08cc387b349a3d8  $RUNNER_TEMP/actionlint.tar.gz" | sha256sum -c -
           tar xzf "$RUNNER_TEMP/actionlint.tar.gz" -C "$RUNNER_TEMP" actionlint
           "$RUNNER_TEMP/actionlint"
-          shellcheck ci/*.sh postgres/*.sh release/docker/*.sh release/tests/*.sh \
+          shellcheck ci/*.sh ci/tests/*.sh postgres/*.sh release/docker/*.sh release/tests/*.sh \
             examples/demo/compose.sh server/myctx-e2e/tests/restore.sh
 
       - name: Check printable characters
-        run: python3 ci/check.py
+        run: cargo run --locked --manifest-path ci/Cargo.toml -- characters
 
       - name: Check documentation structure and offline links
         run: |
@@ -136,13 +153,14 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Setup Rust toolchain
+      - &stable_rust
+        name: Setup Rust toolchain
         uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
         with:
           toolchain: stable
 
       - name: Check all licenses in the UI lockfile
-        run: python3 ci/check.py --npm
+        run: cargo run --locked --manifest-path ci/Cargo.toml -- npm
 
       - name: Check portable crate and webapp dependency boundaries
         run: bash ci/dependencies.sh
@@ -156,7 +174,9 @@ jobs:
         run: cargo machete --with-metadata
 
       - name: Check crate licenses, sources, and RustSec advisories
-        run: cargo deny check licenses sources advisories
+        run: |
+          cargo deny check licenses sources advisories
+          cargo deny --manifest-path ci/Cargo.toml --locked --config deny.toml check licenses sources advisories
 
       - name: Check UI dependencies for known vulnerabilities
         working-directory: server/myctx-http/ui
@@ -455,7 +475,8 @@ jobs:
       - uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1.8.3
         with:
           persist-credentials: false
+      - *stable_rust
       - name: Verify requested jobs ran successfully
         env:
           NEEDS: ${{ toJSON(needs) }}
-        run: python3 -B -m ci.changes --check
+        run: cargo run --locked --manifest-path ci/Cargo.toml -- gate

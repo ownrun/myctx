@@ -4,13 +4,12 @@ import subprocess
 import tempfile
 import unittest
 
-from ci import check
 from postgres import history
 
-ROOT = Path(__file__).resolve().parents[2]
+ROOT = Path(__file__).resolve().parents[1]
 
 
-class RepositoryChecks(unittest.TestCase):
+class MigrationChecks(unittest.TestCase):
     def test_migration_move_preserves_history(self):
         with tempfile.TemporaryDirectory() as directory, chdir(directory):
             subprocess.run(["git", "init", "-q"], check=True)
@@ -62,15 +61,3 @@ class RepositoryChecks(unittest.TestCase):
             (migration / "invalid.sql").unlink()
             up.unlink()
             self.assertNotEqual(verify(), 0)
-
-    def test_license_check_covers_uninstalled_platform_packages(self):
-        for license_id in ("MIT", "GPL-3.0-only", "MPL-2.0", None):
-            with self.subTest(license_id=license_id):
-                info = {"os": ["win32"], "optional": True, "license": license_id}
-                errors = check.check_licenses({"node_modules/sample": info})
-                self.assertEqual(bool(errors), license_id != "MIT")
-
-    def test_character_rule(self):
-        errors = []
-        check.check_characters("example.md", "example\u2014text", errors)
-        self.assertTrue(errors)

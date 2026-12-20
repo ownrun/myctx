@@ -15,7 +15,7 @@ Repo conventions and verification gates for contributors and coding agents worki
 - `webapp/` - Leptos CSR WebAssembly frontend split into `myctx-text` (pure Markdown AST + diff), `myctx-http-client` (typed `/api/*` fetch/upload client), `myctx-ui` (reusable Leptos widgets and hooks), and `myctx-web` (Trunk CSR binary using `domain/myctx-types` and `domain/myctx-wire`).
 - `postgres/` - run paired SQLx migrations in `postgres/migrations/` as the database owner `context`. Keep transactional suites in `postgres/tests/` and standalone benchmarks in `postgres/benchmarks/`.
 - `release/` - release automation, Docker tooling and verification of the shipped images and downloads.
-- `ci/` - workflow routing, repository checks, formatting and their regression tests.
+- `ci/` - independent Rust workspace for routing and repository checks. Run its commands from the repository root.
 - `docs/` - Markdown guides, [architecture decisions](docs/decisions/) and research. See [how to propose a design](CONTRIBUTING.md#propose-a-design).
 - `examples/` - CI-validated `config/config.toml` and integration templates.
 
@@ -82,12 +82,15 @@ bash ci/dependencies.sh
 cargo deny check licenses sources advisories
 
 # Repository checks (Python 3.11+ and lychee, see CI for the pinned version):
-python3 ci/check.py
-python3 ci/check.py --npm
+cargo clippy --manifest-path ci/Cargo.toml --locked --all-targets -- -D warnings
+cargo test --manifest-path ci/Cargo.toml --locked
+cargo deny --manifest-path ci/Cargo.toml --locked --config deny.toml check licenses sources advisories
+cargo run --manifest-path ci/Cargo.toml --locked -- characters
+cargo run --manifest-path ci/Cargo.toml --locked -- npm
 python3 docs/check.py
 bash postgres/migrations.sh --pairs-only
 BASE_SHA=origin/main python3 -B -m postgres.history
-python3 -B -m unittest ci/tests/test_*.py release/tests/test_*.py
+python3 -B -m unittest postgres.test_history release/tests/test_*.py
 
 # When UI source changes (the browser suite uses Google Chrome):
 (cd server/myctx-http/ui && npm run check && npm test && npm run build && npm run test:browser)
