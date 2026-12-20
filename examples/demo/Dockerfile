@@ -15,9 +15,10 @@ COPY webapp/myctx-web/Cargo.toml ./webapp/myctx-web/
 COPY webapp/myctx-web/src/main.rs ./webapp/myctx-web/src/
 COPY migrations ./migrations
 ENV CARGO_PROFILE_DEV_DEBUG=0 CARGO_INCREMENTAL=0
+# Strip only the copied binary so the cached target dir and its fingerprints stay warm.
 RUN --mount=type=cache,target=/usr/local/cargo/registry \
     --mount=type=cache,target=/src/target \
-    cargo build --locked -p myctx && cp target/debug/myctx /myctx && \
+    cargo build --locked -p myctx && install -s target/debug/myctx /myctx && \
     mkdir -p /var/lib/myctx/blobs/sha256 /var/lib/myctx/blobs/.tmp
 
 FROM gcr.io/distroless/cc-debian13:nonroot AS browser
