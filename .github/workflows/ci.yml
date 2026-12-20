@@ -144,7 +144,7 @@ jobs:
         run: cargo deny check licenses sources advisories
 
       - name: Check UI dependencies for known vulnerabilities
-        working-directory: server/myctx-console/ui
+        working-directory: server/myctx-http/ui
         run: npm audit --package-lock-only --include=dev --audit-level=high
 
   console:
@@ -160,7 +160,7 @@ jobs:
       - uses: ./.github/actions/browser
 
       - name: Check, test, and build Console UI
-        working-directory: server/myctx-console/ui
+        working-directory: server/myctx-http/ui
         run: |
           set -euo pipefail
           npm run check
@@ -168,14 +168,14 @@ jobs:
           npm run build
 
       - name: Check search requests in the built console
-        working-directory: server/myctx-console/ui
+        working-directory: server/myctx-http/ui
         run: npm run test:browser
 
       - name: Verify committed UI dist matches build output
         run: |
           set -euo pipefail
-          if [[ -n "$(git status --porcelain --untracked-files=all -- server/myctx-console/ui/dist)" ]]; then
-            echo "::error::server/myctx-console/ui/dist is out of date; run 'npm run build' in server/myctx-console/ui and commit the result."
+          if [[ -n "$(git status --porcelain --untracked-files=all -- server/myctx-http/ui/dist)" ]]; then
+            echo "::error::server/myctx-http/ui/dist is out of date; run 'npm run build' in server/myctx-http/ui and commit the result."
             exit 1
           fi
 
@@ -273,7 +273,7 @@ jobs:
           server=$!
           trap 'kill "$server"' EXIT
           curl -fsS --retry 5 --retry-delay 1 --retry-connrefused http://127.0.0.1:4175/ >/dev/null
-          node --test "$GITHUB_WORKSPACE/server/myctx-console/ui/tests/wasm.browser.mjs"
+          node --test "$GITHUB_WORKSPACE/server/myctx-http/ui/tests/wasm.browser.mjs"
 
   postgres:
     name: PostgreSQL
@@ -390,7 +390,7 @@ jobs:
           trap 'docker compose down -v' EXIT
           docker compose up -d --build --wait --wait-timeout 120
           curl -fsS http://127.0.0.1:8091/healthz
-          node --test ../../server/myctx-console/ui/tests/demo.browser.mjs
+          node --test ../../server/myctx-http/ui/tests/demo.browser.mjs
       - name: Render the offline demo unless packaging already covers it
         if: needs.checks.outputs.preview == 'true' && needs.checks.outputs.package != 'true'
         run: bash examples/demo/preview/render.sh > "$RUNNER_TEMP/myctx-demo.html"

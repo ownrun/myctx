@@ -11,7 +11,7 @@ Repo conventions and verification gates for contributors and coding agents worki
 - `server/myctx-config/` - configuration parsing, validation, and runtime prerequisite checks (zero `axum`/`sqlx`/`tokio`).
 - `server/myctx-core/` - PostgreSQL pools (`with_user_tx`), audit, runtime types, and error mapping.
 - `server/myctx-mcp/` - Streamable HTTP `/mcp` protocol and tool handlers (library only).
-- `server/myctx-{oauth,blobs,files,sources,store,console}/` - OAuth 2.1/OIDC broker, PQ-encrypted blob storage engine, HTTP/DB file gateway, external source connectors, PostgreSQL RLS domain store, and embedded Svelte Web Console (`server/myctx-console/ui/`).
+- `server/myctx-{oauth,blobs,files,sources,store,http}/` - OAuth 2.1/OIDC broker, PQ-encrypted blob storage engine, HTTP/DB file gateway, external source connectors, PostgreSQL RLS domain store, and HTTP API layer with embedded Svelte Web Console (`server/myctx-http/ui/`).
 - `webapp/` - Leptos CSR WebAssembly frontend split into `myctx-text` (pure Markdown AST + diff), `myctx-http-client` (typed `/api/*` fetch/upload client), `myctx-ui` (reusable Leptos widgets and hooks), and `myctx-web` (Trunk CSR binary using `domain/myctx-types` and `domain/myctx-wire`).
 - `migrations/` - paired `sqlx` PostgreSQL 18 migrations (`<ts>_<desc>.up.sql` + `<ts>_<desc>.down.sql`; run as DB owner `context`).
 - `tests/` - transactional SQL suites (`tests/*.sql`) and migration/upgrade verification scripts (`tests/verify_*.sh`).
@@ -29,7 +29,7 @@ Repo conventions and verification gates for contributors and coding agents worki
 - **SQL & RLS invariants:** All `migrations/` files must be paired `<ts>_<desc>.up.sql` + `<ts>_<desc>.down.sql`; never modify already-applied `.up.sql` files. New migrations must pass CI `up -> down -> up` (genuinely irreversible data rewrites must fail closed in `.down.sql` with `ERRCODE = '0A000'`). Enforce all access control inside PostgreSQL RLS under `myctx_user` / `myctx_vault` via `with_user_tx` (never app-only checks, never grant `myctx_mcp` `USAGE` on `context` or `vault`).
 - **Standalone blob engine:** Keep `myctx-blobs` extractable as an independent OSS crate: preserve the design boundary documented in [`server/myctx-blobs/src/lib.rs`](server/myctx-blobs/src/lib.rs) (no `unsafe`, no `axum`/`sqlx`/DB/app coupling, app-agnostic public types and errors).
 - **Docs single source of truth:** Never duplicate volatile facts (role/tool/migration counts, CLI subcommand lists, vendor/client/directory inventories, SQL object lists, or numeric defaults) outside the file or code that owns them; link to the owning file or `--help` instead.
-- **Web Console UI:** Whenever editing `server/myctx-console/ui/src/`, run `npm run check && npm run build` and commit the updated `server/myctx-console/ui/dist/`.
+- **Web Console UI:** Whenever editing `server/myctx-http/ui/src/`, run `npm run check && npm run build` and commit the updated `server/myctx-http/ui/dist/`.
 - **Performance fixes:** Add a regression test that reproduces the unnecessary work. Count requests, database operations or concurrent tasks where possible. Keep elapsed times as diagnostics when runner load can affect them.
 
 ## Docs SSOT Ownership Map
@@ -90,12 +90,12 @@ BASE_SHA=origin/main python3 .github/ci/history.py
 python3 -B -m unittest discover -s .github/ci
 
 # When UI source changes (the browser suite uses Google Chrome):
-(cd server/myctx-console/ui && npm run check && npm test && npm run build && npm run test:browser)
+(cd server/myctx-http/ui && npm run check && npm test && npm run build && npm run test:browser)
 
 # With a fresh browser demo running, after npm ci in the console UI:
-node --test server/myctx-console/ui/tests/demo.browser.mjs
+node --test server/myctx-http/ui/tests/demo.browser.mjs
 # With webapp/dist served at the loopback address used by the webapp job:
-node --test server/myctx-console/ui/tests/wasm.browser.mjs
+node --test server/myctx-http/ui/tests/wasm.browser.mjs
 
 # SQL suites (PostgreSQL 18 with roles and migrations applied per CONTRIBUTING.md):
 for f in tests/*.sql; do psql -U postgres -d context -v ON_ERROR_STOP=1 < "$f"; done

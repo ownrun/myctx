@@ -1,9 +1,9 @@
 [package]
-name = "myctx-console"
+name = "myctx-http"
 version = { workspace = true }
 edition = { workspace = true }
 license = { workspace = true }
-description = "Web Console SPA, read-only DB Content Workspace API, and Sources/Auth HTTP routes for myctx"
+description = "HTTP API layer (/api/*), auth/session routes, and embedded web UI assets for myctx"
 
 [dependencies]
 axum = { workspace = true }
