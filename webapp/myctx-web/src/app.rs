@@ -11,7 +11,7 @@ use myctx_wire::content::ContentOverviewResponse;
 use uuid::Uuid;
 use wasm_bindgen::JsCast;
 
-use crate::pages::circles::CirclesView;
+use crate::pages::circles::{CirclesCoordinator, CirclesView};
 use crate::pages::documents::{DocumentReaderView, DocumentsView};
 use crate::pages::files::FilesView;
 use crate::pages::settings::SettingsView;
@@ -42,6 +42,25 @@ enum ActivePage {
     },
     Circles,
     Settings,
+}
+
+impl ActivePage {
+    fn from_route(route: &ConsoleRoute) -> Self {
+        match route {
+            ConsoleRoute::Documents { space, query } => Self::Documents {
+                space: space.clone(),
+                query: query.clone(),
+            },
+            ConsoleRoute::Document { id } => Self::Document { id: *id },
+            ConsoleRoute::Files { kind, space, query } => Self::Files {
+                kind: *kind,
+                space: space.clone(),
+                query: query.clone(),
+            },
+            ConsoleRoute::Circles { .. } => Self::Circles,
+            ConsoleRoute::Settings => Self::Settings,
+        }
+    }
 }
 
 fn read_browser_route() -> ConsoleRoute {
@@ -233,8 +252,12 @@ pub fn App() -> impl IntoView {
     });
 
     let popstate_handle = window_event_listener(ev::popstate, move |_| {
-        set_editor_unsaved.set(false);
-        set_route.set(read_browser_route());
+        let next = read_browser_route();
+        let prev = route.get_untracked();
+        if ActivePage::from_route(&next) != ActivePage::from_route(&prev) {
+            set_editor_unsaved.set(false);
+        }
+        set_route.set(next);
     });
     let keydown_handle = window_event_listener(ev::keydown, move |ev| {
         if search_open.get_untracked() || has_blocking_dialog() {
@@ -323,6 +346,7 @@ pub fn App() -> impl IntoView {
                 let current_username = user;
                 let api = ConsoleApi::new(csrf_token.clone());
                 let csrf_for_retry = csrf_token.clone();
+                let circles_coordinator = CirclesCoordinator::new();
                 let on_circles_mutated = Callback::new({
                     let token = csrf_token;
                     move |()| load_overview(token.clone())
@@ -334,13 +358,7 @@ pub fn App() -> impl IntoView {
                     ConsoleRoute::Circles { circle } => circle,
                     _ => None,
                 });
-                let active_page = Memo::new(move |_| match route.get() {
-                    ConsoleRoute::Documents { space, query } => ActivePage::Documents { space, query },
-                    ConsoleRoute::Document { id } => ActivePage::Document { id },
-                    ConsoleRoute::Files { kind, space, query } => ActivePage::Files { kind, space, query },
-                    ConsoleRoute::Circles { .. } => ActivePage::Circles,
-                    ConsoleRoute::Settings => ActivePage::Settings,
-                });
+                let active_page = Memo::new(move |_| ActivePage::from_route(&route.get()));
                 let api_for_views = api.clone();
                 let allowed_spaces = Signal::derive(move || {
                     overview
@@ -566,6 +584,7 @@ pub fn App() -> impl IntoView {
                                                 <CirclesView
                                                     api=api
                                                     current_user=uname
+                                                    coordinator=circles_coordinator
                                                     target=circle_target
                                                     on_select_target=on_select_circle_target
                                                     on_open_space=move |sp| navigate(ConsoleRoute::Documents {

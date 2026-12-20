@@ -75,24 +75,33 @@ pub fn ConfirmModal(
     });
     on_cleanup(move || {
         keydown_handle.remove();
-        let restored = previous_focus.try_get_value().flatten().is_some_and(|el| {
-            if el.is_connected() && !el.has_attribute("disabled") {
+        let prev = previous_focus.try_get_value().flatten();
+        request_animation_frame(move || {
+            let restored = prev.is_some_and(|el| {
+                if !el.is_connected() || el.has_attribute("disabled") {
+                    return false;
+                }
                 let _ = el.focus();
-                true
-            } else {
-                false
+                web_sys::window()
+                    .and_then(|w| w.document())
+                    .and_then(|d| d.active_element())
+                    .is_some_and(|active| {
+                        let a_js: &wasm_bindgen::JsValue = active.as_ref();
+                        let e_js: &wasm_bindgen::JsValue = el.as_ref();
+                        a_js == e_js
+                    })
+            });
+            if !restored
+                && let Some(doc) = web_sys::window().and_then(|w| w.document())
+                && let Ok(Some(fallback)) = doc.query_selector("main h2, main h1, main")
+                && let Ok(html_el) = fallback.dyn_into::<web_sys::HtmlElement>()
+            {
+                if !html_el.has_attribute("tabindex") {
+                    let _ = html_el.set_attribute("tabindex", "-1");
+                }
+                let _ = html_el.focus();
             }
         });
-        if !restored
-            && let Some(doc) = web_sys::window().and_then(|w| w.document())
-            && let Ok(Some(fallback)) = doc.query_selector("main h2, main h1, main")
-            && let Ok(html_el) = fallback.dyn_into::<web_sys::HtmlElement>()
-        {
-            if !html_el.has_attribute("tabindex") {
-                let _ = html_el.set_attribute("tabindex", "-1");
-            }
-            let _ = html_el.focus();
-        }
     });
 
     let confirm_class = if spec.danger {

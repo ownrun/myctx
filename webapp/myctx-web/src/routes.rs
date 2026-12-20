@@ -138,7 +138,7 @@ impl ConsoleRoute {
                 ser.append_pair("tab", "circles");
                 match circle {
                     Some(CircleRouteTarget::New) => {
-                        ser.append_pair("circle", "new");
+                        ser.append_pair("action", "new");
                     }
                     Some(CircleRouteTarget::Detail(name)) => {
                         ser.append_pair("circle", name.as_str());
@@ -167,6 +167,7 @@ impl ConsoleRoute {
         let mut query: Option<String> = None;
         let mut kind: Option<String> = None;
         let mut circle: Option<String> = None;
+        let mut action: Option<String> = None;
 
         for (k, v) in form_urlencoded::parse(raw.as_bytes()) {
             match k.as_ref() {
@@ -177,6 +178,7 @@ impl ConsoleRoute {
                 "q" => query = Some(v.into_owned()),
                 "kind" => kind = Some(v.into_owned()),
                 "circle" => circle = Some(v.into_owned()),
+                "action" => action = Some(v.into_owned()),
                 _ => {}
             }
         }
@@ -200,16 +202,19 @@ impl ConsoleRoute {
                 query: cleaned_query,
             },
             Some("circles") => {
-                let parsed_circle = circle.and_then(|raw| {
-                    let norm = raw.trim().to_ascii_lowercase();
-                    if norm == "new" {
-                        Some(CircleRouteTarget::New)
-                    } else {
+                let parsed_circle = if action
+                    .as_deref()
+                    .is_some_and(|a| a.trim().eq_ignore_ascii_case("new"))
+                {
+                    Some(CircleRouteTarget::New)
+                } else {
+                    circle.and_then(|raw| {
+                        let norm = raw.trim().to_ascii_lowercase();
                         CircleName::try_new(norm)
                             .ok()
                             .map(CircleRouteTarget::Detail)
-                    }
-                });
+                    })
+                };
                 Self::Circles {
                     circle: parsed_circle,
                 }
@@ -305,6 +310,9 @@ mod tests {
             ConsoleRoute::Circles { circle: None },
             ConsoleRoute::Circles {
                 circle: Some(CircleRouteTarget::New),
+            },
+            ConsoleRoute::Circles {
+                circle: Some(CircleRouteTarget::Detail(CircleName::try_new("new")?)),
             },
             ConsoleRoute::Circles {
                 circle: Some(CircleRouteTarget::Detail(CircleName::try_new(

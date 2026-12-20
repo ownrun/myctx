@@ -79,12 +79,14 @@ struct MemberControls {
 }
 
 /// Per-circle mutation coordinator preventing overlapping mutations on the same circle,
-/// stale envelope application, and unlocked edits during ambiguous-failure reconciliation.
+/// stale envelope application, stale GET overwrites, and unlocked edits during
+/// ambiguous-failure reconciliation.
 #[derive(Debug, Default, Clone)]
-struct CircleMutationState {
+pub struct CircleMutationState {
     locked: HashSet<String>,
-    epochs: HashMap<String, u64>,
-    reconciling: HashSet<String>,
+    active_epochs: HashMap<String, u64>,
+    applied_epochs: HashMap<String, u64>,
+    reconciling: HashMap<String, String>,
 }
 
 impl CircleMutationState {
@@ -93,54 +95,58 @@ impl CircleMutationState {
             return None;
         }
         self.locked.insert(circle.to_string());
-        let entry = self.epochs.entry(circle.to_string()).or_insert(0);
+        let entry = self.active_epochs.entry(circle.to_string()).or_insert(0);
         *entry += 1;
         Some(*entry)
-    }
-
-    fn bump_epoch(&mut self, circle: &str) {
-        let entry = self.epochs.entry(circle.to_string()).or_insert(0);
-        *entry += 1;
     }
 
     fn is_locked(&self, circle: &str) -> bool {
         self.locked.contains(circle)
     }
 
-    fn is_reconciling(&self, circle: &str) -> bool {
-        self.reconciling.contains(circle)
+    fn reconciling_note(&self, circle: &str) -> Option<&str> {
+        self.reconciling.get(circle).map(String::as_str)
     }
 
+    /// Complete a successful mutation. Advances `active_epochs` and `applied_epochs` so any
+    /// GET started before completion cannot overwrite the freshly applied authoritative envelope.
     fn finish_success(&mut self, circle: &str, epoch: u64) -> bool {
-        if self.epochs.get(circle).copied() != Some(epoch) {
+        if self.active_epochs.get(circle).copied() != Some(epoch) {
             return false;
         }
+        let next = epoch + 1;
+        self.active_epochs.insert(circle.to_string(), next);
+        self.applied_epochs.insert(circle.to_string(), next);
         self.locked.remove(circle);
         self.reconciling.remove(circle);
         true
     }
 
     fn finish_definitive_error(&mut self, circle: &str, epoch: u64) {
-        if self.epochs.get(circle).copied() == Some(epoch) {
+        if self.active_epochs.get(circle).copied() == Some(epoch) {
             self.locked.remove(circle);
             self.reconciling.remove(circle);
         }
     }
 
-    fn mark_ambiguous(&mut self, circle: &str, epoch: u64) {
-        if self.epochs.get(circle).copied() == Some(epoch) {
+    /// Keep the circle locked and advance `active_epochs` so only a GET started *after*
+    /// the ambiguous failure can reconcile and unlock it.
+    fn mark_ambiguous(&mut self, circle: &str, epoch: u64, note: String) {
+        if self.active_epochs.get(circle).copied() == Some(epoch) {
+            let next = epoch + 1;
+            self.active_epochs.insert(circle.to_string(), next);
             self.locked.insert(circle.to_string());
-            self.reconciling.insert(circle.to_string());
+            self.reconciling.insert(circle.to_string(), note);
         }
     }
 
     fn snapshot_epochs(&self) -> HashMap<String, u64> {
-        self.epochs.clone()
+        self.active_epochs.clone()
     }
 
-    /// Reconcile a fetched list against local per-circle epochs:
-    /// - Unlocks reconciling circles whose epoch did not advance after the GET started.
-    /// - Preserves newer local state for any circle whose epoch advanced after the GET started.
+    /// Reconcile a fetched list against per-circle mutation epochs:
+    /// - Unlocks reconciling circles whose active epoch did not advance after the GET started.
+    /// - Preserves newer local state for any circle whose `applied_epochs` advanced after the GET started.
     fn reconcile_fetched_list(
         &mut self,
         started_epochs: &HashMap<String, u64>,
@@ -149,9 +155,9 @@ impl CircleMutationState {
     ) -> CirclesListResponse {
         let reconciled: Vec<String> = self
             .reconciling
-            .iter()
+            .keys()
             .filter(|name| {
-                let cur = self.epochs.get(*name).copied().unwrap_or(0);
+                let cur = self.active_epochs.get(*name).copied().unwrap_or(0);
                 let started = started_epochs.get(*name).copied().unwrap_or(0);
                 cur == started
             })
@@ -168,9 +174,9 @@ impl CircleMutationState {
         let prev_by_name: HashMap<&str, &CircleView> =
             prev.circles.iter().map(|c| (c.name.as_str(), c)).collect();
 
-        for (name, &cur_epoch) in &self.epochs {
+        for (name, &applied_epoch) in &self.applied_epochs {
             let started_epoch = started_epochs.get(name).copied().unwrap_or(0);
-            if cur_epoch > started_epoch && !self.reconciling.contains(name) {
+            if applied_epoch > started_epoch && !self.reconciling.contains_key(name) {
                 fetched.circles.retain(|c| c.name != *name);
                 if let Some(local) = prev_by_name.get(name.as_str()) {
                     fetched.circles.push((*local).clone());
@@ -179,6 +185,55 @@ impl CircleMutationState {
         }
         fetched.circles.sort_by(|a, b| a.name.cmp(&b.name));
         fetched
+    }
+}
+
+/// Signed-in application-scoped coordinator for Circles state and mutations.
+/// Lives outside `CirclesView` so locks, snapshots, reconciliation notes, and invalidations
+/// survive navigating away from and back to the Circles tab.
+#[derive(Clone, Copy)]
+pub struct CirclesCoordinator {
+    pub state: RwSignal<CircleMutationState>,
+    pub list_data: RwSignal<Option<CirclesListResponse>>,
+    pub include_archived: RwSignal<bool>,
+    pub invalidation_rev: RwSignal<u64>,
+}
+
+impl CirclesCoordinator {
+    pub fn new() -> Self {
+        Self {
+            state: RwSignal::new(CircleMutationState::default()),
+            list_data: RwSignal::new(None),
+            include_archived: RwSignal::new(false),
+            invalidation_rev: RwSignal::new(0),
+        }
+    }
+
+    fn apply_circle_update(self, updated: CircleView) {
+        let with_archived = self.include_archived.get_untracked();
+        let _ = self.list_data.try_update(|slot| {
+            upsert_or_seed_circle_list(slot, updated, with_archived);
+        });
+    }
+
+    fn apply_circle_removal(self, circle_name: &str) {
+        let _ = self.list_data.try_update(|slot| {
+            if let Some(resp) = slot.as_mut() {
+                remove_circle_from_list(&mut resp.circles, circle_name);
+            }
+        });
+    }
+
+    fn notify_changed(self) {
+        let _ = self
+            .invalidation_rev
+            .try_update(|rev| *rev = rev.wrapping_add(1));
+    }
+}
+
+impl Default for CirclesCoordinator {
+    fn default() -> Self {
+        Self::new()
     }
 }
 
@@ -301,6 +356,21 @@ fn upsert_circle_in_list(
     }
 }
 
+fn upsert_or_seed_circle_list(
+    slot: &mut Option<CirclesListResponse>,
+    updated: CircleView,
+    include_archived: bool,
+) {
+    if let Some(resp) = slot.as_mut() {
+        upsert_circle_in_list(&mut resp.circles, updated, include_archived);
+    } else if updated.archived_at.is_none() || include_archived {
+        *slot = Some(CirclesListResponse {
+            circles: vec![updated],
+            known_users: Vec::new(),
+        });
+    }
+}
+
 fn remove_circle_from_list(circles: &mut Vec<CircleView>, name: &str) {
     circles.retain(|c| c.name != name);
 }
@@ -350,6 +420,7 @@ fn is_typing_target(target: Option<web_sys::EventTarget>) -> bool {
 pub fn CirclesView(
     api: ConsoleApi,
     current_user: String,
+    coordinator: CirclesCoordinator,
     target: Signal<Option<CircleRouteTarget>>,
     on_select_target: Callback<Option<CircleRouteTarget>>,
     on_open_space: impl Fn(SpaceName) + Copy + Send + Sync + 'static,
@@ -364,11 +435,8 @@ pub fn CirclesView(
     let current_user_store = StoredValue::new(current_user);
     let overlay_state = use_context::<AppOverlayState>();
 
-    let (list_data, set_list_data) = signal(Option::<CirclesListResponse>::None);
     let (load_error, set_load_error) = signal(Option::<ApiClientError>::None);
     let (loading, set_loading) = signal(true);
-    let (include_archived, set_include_archived) = signal(false);
-    let (mutations, set_mutations) = signal(CircleMutationState::default());
 
     let selection = Signal::derive(move || CircleSelection::from_target(target.get()));
 
@@ -435,27 +503,10 @@ pub fn CirclesView(
             return;
         }
         let cname = pending.action.circle_name();
-        if mutations.with_untracked(|m| m.is_locked(cname)) {
+        if coordinator.state.with_untracked(|m| m.is_locked(cname)) {
             return;
         }
         set_confirm_modal.set(Some(pending));
-    };
-
-    let apply_circle_update = move |updated: CircleView| {
-        let with_archived = include_archived.get_untracked();
-        let _ = set_list_data.try_update(|slot| {
-            if let Some(resp) = slot.as_mut() {
-                upsert_circle_in_list(&mut resp.circles, updated, with_archived);
-            }
-        });
-    };
-
-    let apply_circle_removal = move |circle_name: &str| {
-        let _ = set_list_data.try_update(|slot| {
-            if let Some(resp) = slot.as_mut() {
-                remove_circle_from_list(&mut resp.circles, circle_name);
-            }
-        });
     };
 
     let load_circles = move |with_archived: bool| {
@@ -468,7 +519,9 @@ pub fn CirclesView(
         let Some((req_gen, gen_arc)) = load_gen.next_token() else {
             return;
         };
-        let started_epochs = mutations.with_untracked(CircleMutationState::snapshot_epochs);
+        let started_epochs = coordinator
+            .state
+            .with_untracked(CircleMutationState::snapshot_epochs);
         set_loading.set(true);
         spawn_local(async move {
             let res = client.circles(with_archived).await;
@@ -478,14 +531,14 @@ pub fn CirclesView(
             match res {
                 Ok(resp) => {
                     let _ = set_load_error.try_set(None);
-                    let current = list_data.get_untracked();
+                    let current = coordinator.list_data.get_untracked();
                     let mut merged = None;
-                    let _ = set_mutations.try_update(|m| {
+                    let _ = coordinator.state.try_update(|m| {
                         merged =
                             Some(m.reconcile_fetched_list(&started_epochs, resp, current.as_ref()));
                     });
                     if let Some(next) = merged {
-                        let _ = set_list_data.try_set(Some(next));
+                        let _ = coordinator.list_data.try_set(Some(next));
                     }
                 }
                 Err(err) => {
@@ -501,14 +554,17 @@ pub fn CirclesView(
     };
 
     Effect::new(move || {
-        load_circles(include_archived.get());
+        let with_archived = coordinator.include_archived.get();
+        let _rev = coordinator.invalidation_rev.get();
+        load_circles(with_archived);
     });
 
     let selected_circle = Signal::derive(move || {
         let CircleSelection::Detail(name) = selection.get() else {
             return None;
         };
-        list_data
+        coordinator
+            .list_data
             .get()
             .and_then(|resp| resp.circles.into_iter().find(|c| c.name == name))
     });
@@ -534,7 +590,11 @@ pub fn CirclesView(
         let Some(circle) = selected_circle.get() else {
             return;
         };
-        let known_users = list_data.get().map(|d| d.known_users).unwrap_or_default();
+        let known_users = coordinator
+            .list_data
+            .get()
+            .map(|d| d.known_users)
+            .unwrap_or_default();
         let available = available_invitees(&circle, &known_users);
         let current = invite_member.get_untracked();
         let reconciled = reconcile_invitee_selection(&current, &available, &known_users);
@@ -545,42 +605,43 @@ pub fn CirclesView(
 
     let try_lock_circle = move |circle_name: &str| -> Option<u64> {
         let mut locked_epoch = None;
-        let _ = set_mutations.try_update(|m| {
+        let _ = coordinator.state.try_update(|m| {
             locked_epoch = m.try_lock(circle_name);
         });
-        if locked_epoch.is_some() {
-            load_gen.bump();
-        }
         locked_epoch
     };
 
     let handle_mutation_error = move |circle_name: &str,
                                       epoch: u64,
                                       err: ApiClientError,
+                                      is_alive: bool,
                                       same_selection: bool,
                                       inline_error: WriteSignal<Option<String>>,
                                       context_label: &str| {
         if err.is_unauthorized() || err.reauth_url.is_some() {
-            let _ = set_mutations.try_update(|m| m.finish_definitive_error(circle_name, epoch));
+            let _ = coordinator
+                .state
+                .try_update(|m| m.finish_definitive_error(circle_name, epoch));
             on_auth_err(err);
             return;
         }
         if err.ambiguous {
-            let _ = set_mutations.try_update(|m| m.mark_ambiguous(circle_name, epoch));
             let msg = format!(
-                "{context_label} outcome is uncertain ({}). Refreshing circle state...",
+                "{context_label} outcome is uncertain ({}). Verifying authoritative circle state...",
                 err.message
             );
-            if same_selection {
-                let _ = inline_error.try_set(Some(msg.clone()));
-            }
-            on_flash(msg);
+            let _ = coordinator
+                .state
+                .try_update(|m| m.mark_ambiguous(circle_name, epoch, msg.clone()));
             let _ = on_mutated.try_run(());
-            load_circles(include_archived.get_untracked());
+            coordinator.notify_changed();
+            on_flash(msg);
             return;
         }
-        let _ = set_mutations.try_update(|m| m.finish_definitive_error(circle_name, epoch));
-        if same_selection {
+        let _ = coordinator
+            .state
+            .try_update(|m| m.finish_definitive_error(circle_name, epoch));
+        if is_alive && same_selection {
             let _ = inline_error.try_set(Some(err.message));
         } else {
             on_flash(format!("{context_label} failed: {}", err.message));
@@ -612,27 +673,23 @@ pub fn CirclesView(
                     },
                 )
                 .await;
-            if res.is_ok() || res.as_ref().is_err_and(|e| e.ambiguous) {
-                let _ = on_mutated.try_run(());
-            }
-            if !alive_tok.load(Ordering::Acquire) {
-                return;
-            }
-            let same_selection = sel_arc.load(Ordering::Acquire) == sel_gen;
+            let is_alive = alive_tok.load(Ordering::Acquire);
+            let same_selection = is_alive && sel_arc.load(Ordering::Acquire) == sel_gen;
             match res {
                 Ok(env) => {
                     let mut should_apply = false;
-                    let _ = set_mutations.try_update(|m| {
+                    let _ = coordinator.state.try_update(|m| {
                         should_apply = m.finish_success(&circle_name, epoch);
                     });
                     if should_apply {
-                        apply_circle_update(env.circle);
+                        coordinator.apply_circle_update(env.circle);
                     }
+                    let _ = on_mutated.try_run(());
+                    coordinator.notify_changed();
                     if same_selection {
                         let _ = set_invite_member.try_set(String::new());
                         let _ = set_invite_role.try_set("write".to_string());
                     }
-                    load_circles(include_archived.get_untracked());
                     on_flash(format!("Added {member} to \"{circle_name}\" as {role}."));
                 }
                 Err(err) => {
@@ -640,6 +697,7 @@ pub fn CirclesView(
                         &circle_name,
                         epoch,
                         err,
+                        is_alive,
                         same_selection,
                         set_member_error,
                         &format!("Inviting {member} to \"{circle_name}\""),
@@ -674,23 +732,19 @@ pub fn CirclesView(
                     },
                 )
                 .await;
-            if res.is_ok() || res.as_ref().is_err_and(|e| e.ambiguous) {
-                let _ = on_mutated.try_run(());
-            }
-            if !alive_tok.load(Ordering::Acquire) {
-                return;
-            }
-            let same_selection = sel_arc.load(Ordering::Acquire) == sel_gen;
+            let is_alive = alive_tok.load(Ordering::Acquire);
+            let same_selection = is_alive && sel_arc.load(Ordering::Acquire) == sel_gen;
             match res {
                 Ok(env) => {
                     let mut should_apply = false;
-                    let _ = set_mutations.try_update(|m| {
+                    let _ = coordinator.state.try_update(|m| {
                         should_apply = m.finish_success(&circle_name, epoch);
                     });
                     if should_apply {
-                        apply_circle_update(env.circle);
+                        coordinator.apply_circle_update(env.circle);
                     }
-                    load_circles(include_archived.get_untracked());
+                    let _ = on_mutated.try_run(());
+                    coordinator.notify_changed();
                     on_flash(format!(
                         "Updated {member}'s role in \"{circle_name}\" to {next_role}."
                     ));
@@ -700,6 +754,7 @@ pub fn CirclesView(
                         &circle_name,
                         epoch,
                         err,
+                        is_alive,
                         same_selection,
                         set_member_error,
                         &format!("Updating {member}'s role in \"{circle_name}\""),
@@ -727,29 +782,25 @@ pub fn CirclesView(
             let res = client
                 .remove_circle_member(&circle_name, &member, None)
                 .await;
-            if res.is_ok() || res.as_ref().is_err_and(|e| e.ambiguous) {
-                let _ = on_mutated.try_run(());
-            }
-            if !alive_tok.load(Ordering::Acquire) {
-                return;
-            }
-            let same_selection = sel_arc.load(Ordering::Acquire) == sel_gen;
+            let is_alive = alive_tok.load(Ordering::Acquire);
+            let same_selection = is_alive && sel_arc.load(Ordering::Acquire) == sel_gen;
             match res {
                 Ok(resp) => {
                     let mut should_apply = false;
-                    let _ = set_mutations.try_update(|m| {
+                    let _ = coordinator.state.try_update(|m| {
                         should_apply = m.finish_success(&circle_name, epoch);
                     });
                     if should_apply {
                         if is_self {
-                            apply_circle_removal(&circle_name);
+                            coordinator.apply_circle_removal(&circle_name);
                         } else if let Some(updated) = resp.circle {
-                            apply_circle_update(updated);
+                            coordinator.apply_circle_update(updated);
                         } else {
-                            apply_circle_removal(&circle_name);
+                            coordinator.apply_circle_removal(&circle_name);
                         }
                     }
-                    load_circles(include_archived.get_untracked());
+                    let _ = on_mutated.try_run(());
+                    coordinator.notify_changed();
                     if is_self {
                         if same_selection {
                             navigate_target(None);
@@ -782,6 +833,7 @@ pub fn CirclesView(
                         &circle_name,
                         epoch,
                         err,
+                        is_alive,
                         same_selection,
                         set_member_error,
                         &label,
@@ -811,24 +863,20 @@ pub fn CirclesView(
             } else {
                 client.restore_circle(&circle_name, None).await
             };
-            if res.is_ok() || res.as_ref().is_err_and(|e| e.ambiguous) {
-                let _ = on_mutated.try_run(());
-            }
-            if !alive_tok.load(Ordering::Acquire) {
-                return;
-            }
-            let same_selection = sel_arc.load(Ordering::Acquire) == sel_gen;
+            let is_alive = alive_tok.load(Ordering::Acquire);
+            let same_selection = is_alive && sel_arc.load(Ordering::Acquire) == sel_gen;
             match res {
                 Ok(env) => {
                     let mut should_apply = false;
-                    let _ = set_mutations.try_update(|m| {
+                    let _ = coordinator.state.try_update(|m| {
                         should_apply = m.finish_success(&circle_name, epoch);
                     });
                     if should_apply {
-                        apply_circle_update(env.circle);
+                        coordinator.apply_circle_update(env.circle);
                     }
-                    load_circles(include_archived.get_untracked());
-                    if archive && !include_archived.get_untracked() && same_selection {
+                    let _ = on_mutated.try_run(());
+                    coordinator.notify_changed();
+                    if archive && !coordinator.include_archived.get_untracked() && same_selection {
                         navigate_target(None);
                     }
                     on_flash(if archive {
@@ -843,6 +891,7 @@ pub fn CirclesView(
                         &circle_name,
                         epoch,
                         err,
+                        is_alive,
                         same_selection,
                         set_member_error,
                         &format!("{verb} circle \"{circle_name}\""),
@@ -906,63 +955,64 @@ pub fn CirclesView(
         let Some((sel_gen, sel_arc)) = selection_gen.current_token() else {
             return;
         };
+        let Some(epoch) = try_lock_circle(&name) else {
+            set_create_error.set(Some(format!(
+                "An operation for circle \"{name}\" is already in progress."
+            )));
+            return;
+        };
         let auto_co_own = create_auto_co_own.get_untracked();
         set_creating.set(true);
         set_create_error.set(None);
-        load_gen.bump();
         spawn_local(async move {
             let res = client
                 .create_circle(&CreateCircleRequest {
-                    name,
+                    name: name.clone(),
                     description: Some(description),
                     auto_co_own: Some(auto_co_own),
                     reason: None,
                 })
                 .await;
-            if res.is_ok() || res.as_ref().is_err_and(|e| e.ambiguous) {
-                let _ = on_mutated.try_run(());
+            let is_alive = alive_tok.load(Ordering::Acquire);
+            let same_selection = is_alive && sel_arc.load(Ordering::Acquire) == sel_gen;
+            if is_alive {
+                let _ = set_creating.try_set(false);
             }
-            if !alive_tok.load(Ordering::Acquire) {
-                return;
-            }
-            let same_selection = sel_arc.load(Ordering::Acquire) == sel_gen;
             match res {
                 Ok(env) => {
                     let created_name = env.circle.name.clone();
-                    let _ = set_mutations.try_update(|m| m.bump_epoch(&created_name));
-                    apply_circle_update(env.circle);
-                    let _ = set_creating.try_set(false);
-                    let _ = set_create_name.try_set(String::new());
-                    let _ = set_create_desc.try_set(String::new());
-                    let _ = set_create_auto_co_own.try_set(false);
-                    if same_selection {
-                        let next_target = CircleName::try_new(created_name.clone())
-                            .ok()
-                            .map(CircleRouteTarget::Detail);
-                        navigate_target(next_target);
+                    let mut should_apply = false;
+                    let _ = coordinator.state.try_update(|m| {
+                        should_apply = m.finish_success(&name, epoch);
+                    });
+                    if should_apply {
+                        coordinator.apply_circle_update(env.circle);
                     }
-                    load_circles(include_archived.get_untracked());
+                    let _ = on_mutated.try_run(());
+                    coordinator.notify_changed();
+                    if is_alive {
+                        let _ = set_create_name.try_set(String::new());
+                        let _ = set_create_desc.try_set(String::new());
+                        let _ = set_create_auto_co_own.try_set(false);
+                        if same_selection {
+                            let next_target = CircleName::try_new(created_name.clone())
+                                .ok()
+                                .map(CircleRouteTarget::Detail);
+                            navigate_target(next_target);
+                        }
+                    }
                     on_flash(format!("Created circle \"{created_name}\"."));
                 }
                 Err(err) => {
-                    let _ = set_creating.try_set(false);
-                    if err.is_unauthorized() || err.reauth_url.is_some() {
-                        on_auth_err(err);
-                    } else if err.ambiguous {
-                        let msg = format!(
-                            "Circle creation outcome is uncertain ({}). Refreshing circles...",
-                            err.message
-                        );
-                        if same_selection {
-                            let _ = set_create_error.try_set(Some(msg.clone()));
-                        }
-                        on_flash(msg);
-                        load_circles(include_archived.get_untracked());
-                    } else if same_selection {
-                        let _ = set_create_error.try_set(Some(err.message));
-                    } else {
-                        on_flash(format!("Failed to create circle: {}", err.message));
-                    }
+                    handle_mutation_error(
+                        &name,
+                        epoch,
+                        err,
+                        is_alive,
+                        same_selection,
+                        set_create_error,
+                        &format!("Creating circle \"{name}\""),
+                    );
                 }
             }
         });
@@ -1009,23 +1059,19 @@ pub fn CirclesView(
         set_settings_error.set(None);
         spawn_local(async move {
             let res = client.update_circle(&cname, &req).await;
-            if res.is_ok() || res.as_ref().is_err_and(|e| e.ambiguous) {
-                let _ = on_mutated.try_run(());
-            }
-            if !alive_tok.load(Ordering::Acquire) {
-                return;
-            }
-            let same_selection = sel_arc.load(Ordering::Acquire) == sel_gen;
+            let is_alive = alive_tok.load(Ordering::Acquire);
+            let same_selection = is_alive && sel_arc.load(Ordering::Acquire) == sel_gen;
             match res {
                 Ok(env) => {
                     let mut should_apply = false;
-                    let _ = set_mutations.try_update(|m| {
+                    let _ = coordinator.state.try_update(|m| {
                         should_apply = m.finish_success(&cname, epoch);
                     });
                     if should_apply {
-                        apply_circle_update(env.circle);
+                        coordinator.apply_circle_update(env.circle);
                     }
-                    load_circles(include_archived.get_untracked());
+                    let _ = on_mutated.try_run(());
+                    coordinator.notify_changed();
                     on_flash(format!("Saved settings for \"{cname}\"."));
                 }
                 Err(err) => {
@@ -1033,6 +1079,7 @@ pub fn CirclesView(
                         &cname,
                         epoch,
                         err,
+                        is_alive,
                         same_selection,
                         set_settings_error,
                         &format!("Saving settings for \"{cname}\""),
@@ -1049,7 +1096,9 @@ pub fn CirclesView(
         };
         if circle.my_role != "owner"
             || circle.archived_at.is_some()
-            || mutations.with_untracked(|m| m.is_locked(&circle.name))
+            || coordinator
+                .state
+                .with_untracked(|m| m.is_locked(&circle.name))
         {
             return;
         }
@@ -1098,7 +1147,7 @@ pub fn CirclesView(
                         type="button"
                         class="btn btn-sm"
                         disabled=move || loading.get()
-                        on:click=move |_| load_circles(include_archived.get_untracked())
+                        on:click=move |_| load_circles(coordinator.include_archived.get_untracked())
                     >
                         "Retry"
                     </button>
@@ -1222,11 +1271,11 @@ pub fn CirclesView(
                                     format!("Circle \"{target_name}\" is not visible in the current list.")
                                 }}
                             </p>
-                            <Show when=move || !loading.get() && !include_archived.get()>
+                            <Show when=move || !loading.get() && !coordinator.include_archived.get()>
                                 <button
                                     type="button"
                                     class="btn btn-sm"
-                                    on:click=move |_| set_include_archived.set(true)
+                                    on:click=move |_| coordinator.include_archived.set(true)
                                 >
                                     "Show archived circles"
                                 </button>
@@ -1241,7 +1290,8 @@ pub fn CirclesView(
                 let can_edit_settings = is_owner && !is_archived;
                 let owner_count = circle.members.iter().filter(|m| m.role == "owner").count();
                 let cannot_leave = is_owner && owner_count <= 1;
-                let known_users = list_data
+                let known_users = coordinator
+                    .list_data
                     .get()
                     .map(|d| d.known_users)
                     .unwrap_or_default();
@@ -1265,11 +1315,13 @@ pub fn CirclesView(
 
                 let cname_locked = circle.name.clone();
                 let is_circle_busy = Signal::derive(move || {
-                    mutations.with(|m| m.is_locked(&cname_locked))
+                    coordinator.state.with(|m| m.is_locked(&cname_locked))
                 });
                 let cname_reconciling = circle.name.clone();
-                let is_circle_reconciling = Signal::derive(move || {
-                    mutations.with(|m| m.is_reconciling(&cname_reconciling))
+                let reconciling_note = Signal::derive(move || {
+                    coordinator
+                        .state
+                        .with(|m| m.reconciling_note(&cname_reconciling).map(str::to_string))
                 });
 
                 view! {
@@ -1304,19 +1356,19 @@ pub fn CirclesView(
 
                         {render_refresh_error}
 
-                        <Show when=move || is_circle_reconciling.get()>
+                        {move || reconciling_note.get().map(|note| view! {
                             <div class="banner banner-warn">
-                                <span>"Verifying circle state after an uncertain response. Controls are paused until refresh succeeds."</span>
+                                <span>{note}</span>
                                 <button
                                     type="button"
                                     class="btn btn-sm"
                                     disabled=move || loading.get()
-                                    on:click=move |_| load_circles(include_archived.get_untracked())
+                                    on:click=move |_| load_circles(coordinator.include_archived.get_untracked())
                                 >
                                     "Refresh now"
                                 </button>
                             </div>
-                        </Show>
+                        })}
 
                         {move || member_error.get().map(|err| view! {
                             <div class="banner banner-err"><span>{err}</span></div>
@@ -1754,9 +1806,9 @@ pub fn CirclesView(
                                 type="button"
                                 class="btn btn-sm"
                                 disabled=move || loading.get()
-                                on:click=move |_| set_include_archived.update(|v| *v = !*v)
+                                on:click=move |_| coordinator.include_archived.update(|v| *v = !*v)
                             >
-                                {move || if include_archived.get() { "Hide archived" } else { "Show archived" }}
+                                {move || if coordinator.include_archived.get() { "Hide archived" } else { "Show archived" }}
                             </button>
                             <button
                                 type="button"
@@ -1770,7 +1822,7 @@ pub fn CirclesView(
 
                     {render_refresh_error}
 
-                    {move || match list_data.get() {
+                    {move || match coordinator.list_data.get() {
                         None => {
                             if load_error.get().is_some() {
                                 view! { <p class="muted">"Could not load circles."</p> }.into_any()
@@ -2024,8 +2076,16 @@ mod tests {
     }
 
     #[test]
-    fn reconciles_circle_list_and_invitee_selection() {
-        let mut list = vec![sample_circle(&[("alice", "owner")], false)];
+    fn reconciles_circle_list_seeds_empty_snapshot_and_reconciles_invitees() {
+        let mut slot = None;
+        upsert_or_seed_circle_list(
+            &mut slot,
+            sample_circle(&[("alice", "owner")], false),
+            false,
+        );
+        assert_eq!(slot.as_ref().map(|r| r.circles.len()), Some(1));
+
+        let mut list = slot.map(|r| r.circles).unwrap_or_default();
         let mut updated = sample_circle(&[("alice", "owner"), ("bob", "write")], true);
         upsert_circle_in_list(&mut list, updated.clone(), false);
         assert_eq!(list.len(), 1);
@@ -2054,10 +2114,10 @@ mod tests {
     }
 
     #[test]
-    fn mutation_state_serializes_per_circle_and_rejects_stale_envelopes_and_gets() {
+    fn mutation_state_serializes_per_circle_and_rejects_stale_envelopes_and_in_flight_gets() {
         let mut state = CircleMutationState::default();
 
-        // Locking circle A prevents any second concurrent mutation on A,
+        // Locking circle A prevents any second concurrent mutation (including creation) on A,
         // while circle B can still mutate independently without overwriting A's lock.
         let epoch_a1 = state.try_lock("family");
         assert_eq!(epoch_a1, Some(1));
@@ -2068,13 +2128,9 @@ mod tests {
         assert!(state.is_locked("family"));
         assert!(state.is_locked("cabin"));
 
-        // Finishing B leaves A locked.
-        assert!(state.finish_success("cabin", 1));
-        assert!(!state.is_locked("cabin"));
-        assert!(state.is_locked("family"));
-
-        // A stale GET started before family mutated must not overwrite family's newer local state.
-        let stale_get_epochs = HashMap::new();
+        // A GET started *while* family is in flight (started epoch == 1) must NOT overwrite
+        // family's newly applied state after family succeeds (applied epoch == 2).
+        let mid_mutation_get_epochs = state.snapshot_epochs();
         assert!(state.finish_success("family", 1));
         let local_after_mutation = CirclesListResponse {
             circles: vec![sample_circle(
@@ -2088,35 +2144,45 @@ mod tests {
             known_users: vec!["alice".to_string(), "bob".to_string()],
         };
         let merged = state.reconcile_fetched_list(
-            &stale_get_epochs,
+            &mid_mutation_get_epochs,
             stale_fetched,
             Some(&local_after_mutation),
         );
         assert_eq!(merged.circles[0].members[1].role, "write");
 
-        // A stale completion with an older epoch is ignored.
+        // A definitive error on cabin unlocks cabin without preventing a concurrent GET from updating it.
+        let pre_error_get_epochs = HashMap::new();
+        state.finish_definitive_error("cabin", 1);
+        assert!(!state.is_locked("cabin"));
+        let fresh_cabin = CirclesListResponse {
+            circles: vec![sample_circle_named("cabin", &[("alice", "owner")], true)],
+            known_users: vec!["alice".to_string()],
+        };
+        let merged_cabin = state.reconcile_fetched_list(&pre_error_get_epochs, fresh_cabin, None);
+        assert!(merged_cabin.circles[0].auto_co_own);
+
+        // A stale completion with an older epoch is ignored without unlocking the active epoch.
         let epoch_a2 = state.try_lock("family");
-        assert_eq!(epoch_a2, Some(2));
+        assert_eq!(epoch_a2, Some(3));
         assert!(!state.finish_success("family", 1));
         assert!(state.is_locked("family"));
-        assert!(state.finish_success("family", 2));
+        assert!(state.finish_success("family", 3));
         assert!(!state.is_locked("family"));
     }
 
     #[test]
     fn ambiguous_failure_locks_circle_until_post_failure_refresh_reconciles() {
         let mut state = CircleMutationState::default();
-        let pre_failure_epochs = state.snapshot_epochs();
         let epoch = state.try_lock("family");
         assert_eq!(epoch, Some(1));
+        // Even a GET started *while* the request was in flight must not unlock after mark_ambiguous.
+        let in_flight_epochs = state.snapshot_epochs();
 
-        state.mark_ambiguous("family", 1);
+        state.mark_ambiguous("family", 1, "Outcome uncertain".to_string());
         assert!(state.is_locked("family"));
-        assert!(state.is_reconciling("family"));
-        // Conflicting mutations stay blocked until reconciled.
+        assert_eq!(state.reconciling_note("family"), Some("Outcome uncertain"));
         assert!(state.try_lock("family").is_none());
 
-        // A GET started before the failure must NOT unlock reconciliation.
         let authoritative = CirclesListResponse {
             circles: vec![sample_circle(
                 &[("alice", "owner"), ("bob", "owner")],
@@ -2124,15 +2190,15 @@ mod tests {
             )],
             known_users: vec!["alice".to_string(), "bob".to_string()],
         };
-        let _ = state.reconcile_fetched_list(&pre_failure_epochs, authoritative.clone(), None);
+        let _ = state.reconcile_fetched_list(&in_flight_epochs, authoritative.clone(), None);
         assert!(state.is_locked("family"));
-        assert!(state.is_reconciling("family"));
+        assert!(state.reconciling_note("family").is_some());
 
-        // A GET started AFTER mark_ambiguous reconciles and unlocks the circle.
+        // A GET started AFTER mark_ambiguous reconciles, unlocks, and clears the uncertainty note.
         let post_failure_epochs = state.snapshot_epochs();
         let merged = state.reconcile_fetched_list(&post_failure_epochs, authoritative, None);
         assert!(!state.is_locked("family"));
-        assert!(!state.is_reconciling("family"));
+        assert!(state.reconciling_note("family").is_none());
         assert_eq!(merged.circles[0].members[1].role, "owner");
     }
 
