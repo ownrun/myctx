@@ -201,6 +201,60 @@ client. The worker's permissions never transfer to the caller.
    passages independently. Checking only the winners would let hidden
    matches displace readable ones.
 
+#### Changing the embedding model
+
+Each model defines its own coordinate system. Two vectors of the same
+length can mean different things. PostgreSQL keeps vectors for several
+models side by side. A search picks the active model once, before the
+readiness check, and uses that identity for both encoding and scoring.
+A switch during inference affects the next request. If the configured
+encoder does not match the active identity, use keywords alone.
+
+**What does a model accept?** Today the only input modality is text.
+A photo of a receipt can match its filename or words extracted by OCR.
+Its appearance contributes nothing to similarity. Raw images, audio and
+video never go to the embedding provider. A model that also supports
+images still receives only text here. Cross-modal search would require
+explicit media inputs, permission and enrollment rules for those inputs,
+and an encoder that maps them into the same space as the query.
+
+The deployment supplies encoder endpoints, credentials and local trust.
+The database records a name, the versioned vector identity, dimensions,
+input modality and trust designation. A name identifies one deployment
+profile. Change the served model identifier when weights or preprocessing
+change. Changing the passage format requires a new identity too.
+Existing single-provider installations keep working until registration.
+
+| State | Fill missing vectors after edits | Serve new searches |
+| --- | --- | --- |
+| Indexing | Yes | No |
+| Active | Yes | Yes |
+| Standby | Yes | No |
+| Retired | No | No |
+
+```mermaid
+flowchart LR
+    A[Current model active] --> B[Current active + new indexing]
+    B -->|Coverage complete| C[Current standby + new active]
+    C -->|Rollback| D[Current active + new standby]
+    C -->|End rollback window| E[Current retired + new active]
+    E -->|Purge retired vectors| F[New active]
+```
+
+Register the existing provider first to keep serving its vectors. The
+worker fills each new model in the background. Edits invalidate affected
+vectors across models. Each encoder must independently qualify for the
+source, including protected text. Maintaining extra models consumes
+additional inference budget and storage.
+
+Coverage counts eligible sources with vectors, once per document,
+filename, extracted page or field key. It measures indexing progress,
+not relevance or any one caller's access. Activation checks for missing
+sources and switches the active and standby states in one transaction.
+Later edits can temporarily lower coverage again. A standby can return
+to service through the same check. Retirement stops new work and retains
+vectors. Purging deletes only that retired model's vectors.
+
 ### 2.4 How matches become results
 
 **Rank each list independently.** Keyword search weighs title matches,
