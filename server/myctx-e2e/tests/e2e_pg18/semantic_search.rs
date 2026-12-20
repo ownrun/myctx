@@ -10,12 +10,13 @@ use myctx::config::{EmbeddingBackend, EmbeddingMode};
 use myctx::db::{DbPools, TxContext};
 use myctx::pdf::Extractor;
 use myctx::store::documents::{DocumentSortOrder, SearchDocumentsQuery, query_search_documents};
-use myctx::store::embeddings::run_indexer;
+use myctx::store::embeddings::{model_identity, run_indexer};
+use myctx::types::{FILE_EXTRACTOR_VERSION, IMPORTED_OCR_VERSION};
 use myctx::validated::EffectiveScopes;
 use myctx::{ModelAction, run_models};
 use myctx_blobs::LocalFsBlobStore;
 use serde_json::{Value, json};
-use sqlx::Executor as _;
+use sqlx::{Connection as _, Executor as _, PgConnection};
 use tokio::net::TcpListener;
 use tokio::sync::{Mutex, Notify, watch};
 use tracing::instrument::WithSubscriber;
@@ -680,6 +681,56 @@ async fn check_search_timing(
     Ok(())
 }
 
+// The extractor signalled only its own process. Abandon a committed claim
+// on a second connection, then let a fresh indexer discover the work by polling.
+async fn recover_indexing(env: &E2eEnv, doc: Uuid, backend: EmbeddingBackend) -> Result<()> {
+    let mut worker = PgConnection::connect(&env.proxy_url).await?;
+    let (model, _) = model_identity(&backend);
+    let claim = || {
+        sqlx::query_scalar::<_, Uuid>(
+            "SELECT ticket FROM mcp.claim_embedding_work('default',$1,false,false,$2)",
+        )
+        .bind(&model)
+        .bind([FILE_EXTRACTOR_VERSION, IMPORTED_OCR_VERSION])
+    };
+    let ticket = claim().fetch_one(&mut worker).await?;
+    worker.close().await?;
+
+    let replacement = DbPools::connect(&env.config).await?;
+    assert!(
+        claim()
+            .fetch_optional(replacement.main_pool())
+            .await?
+            .is_none()
+    );
+    // Expire just this claim without waiting for the production timeout.
+    let expired = sqlx::query(
+        "UPDATE context.embedding_work SET ready_at='-infinity' WHERE lease=$1 AND document_id=$2",
+    )
+    .bind(ticket)
+    .bind(doc)
+    .execute(&env.ephemeral_admin_pool)
+    .await?;
+    assert_eq!(expired.rows_affected(), 1);
+
+    let (_shutdown, stop) = watch::channel(false);
+    run_until(
+        env,
+        run_indexer(
+            [("default".into(), backend)].into(),
+            true,
+            replacement.clone(),
+            stop,
+        ),
+        "SELECT count(*) FROM context.target_embeddings
+         WHERE NOT EXISTS (SELECT FROM context.embedding_work)",
+        2,
+    )
+    .await?;
+    replacement.close().await;
+    Ok(())
+}
+
 async fn exercise(env: &E2eEnv, inputs: &Mutex<Vec<String>>) -> Result<()> {
     enroll(env).await?;
     let mut tx = env.begin_vault_tx(env.alice_id).await?;
@@ -745,7 +796,7 @@ async fn exercise(env: &E2eEnv, inputs: &Mutex<Vec<String>>) -> Result<()> {
         )
     };
     let targets = "SELECT count(*) FROM context.target_embeddings";
-    run_until(env, index(ordinary), targets, 2).await?;
+    recover_indexing(env, doc, ordinary).await?;
     assert_eq!(
         take_inputs(inputs).await,
         ["Records", "public.txt", "purchase receipt"]

@@ -205,21 +205,6 @@ BEGIN
 END;
 $$;
 
--- Lock the job after the input rows, in the same order as edit triggers.
--- Even an unchanged document can have a new worker after a lease timeout.
-CREATE FUNCTION context.lock_embedding_claim(ticket uuid, parent uuid)
-RETURNS boolean LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $$
-BEGIN
-    IF context.embedding_work_document(ticket) IS DISTINCT FROM parent THEN RETURN false; END IF;
-    -- ready_at permits takeover. Only a replacement ticket or an edit
-    -- invalidates the existing worker, even when inference ran slowly.
-    PERFORM FROM context.embedding_work w
-        WHERE w.document_id=parent AND w.lease=ticket
-            AND w.writer=context._acting_enabled_user_id() FOR UPDATE;
-    RETURN FOUND;
-END;
-$$;
-
 CREATE FUNCTION mcp.prune_links()
 RETURNS void LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $$
 BEGIN
@@ -239,7 +224,7 @@ REVOKE ALL ON FUNCTION mcp.issue_file_link(bytea,uuid,text,uuid,jsonb,bigint,big
     mcp.claim_upload(bytea), mcp.renew_upload(uuid), mcp.release_upload(uuid,boolean),
     mcp.spend_multipart_link(bytea,uuid,uuid), mcp.prune_links(),
     context.lock_sync_source(uuid,timestamptz,text,bigint,bigint),
-    context.lock_embedding_claim(uuid,uuid), context.spend_file_link(uuid,uuid,bytea) FROM PUBLIC;
+    context.spend_file_link(uuid,uuid,bytea) FROM PUBLIC;
 
 ALTER FUNCTION context.grant_static_roles() RENAME TO grant_roles_before_stateless;
 CREATE FUNCTION context.grant_static_roles() RETURNS void LANGUAGE plpgsql SECURITY DEFINER
@@ -255,11 +240,11 @@ BEGIN
     END IF;
     IF to_regrole('myctx_vault') IS NOT NULL THEN
         GRANT EXECUTE ON FUNCTION context.lock_sync_source(uuid,timestamptz,text,bigint,bigint),
-            context.lock_embedding_claim(uuid,uuid), context.spend_file_link(uuid,uuid,bytea) TO myctx_vault;
+            context.spend_file_link(uuid,uuid,bytea) TO myctx_vault;
     END IF;
     IF to_regrole('myctx_user') IS NOT NULL THEN
         GRANT EXECUTE ON FUNCTION context.lock_sync_source(uuid,timestamptz,text,bigint,bigint),
-            context.lock_embedding_claim(uuid,uuid), context.spend_file_link(uuid,uuid,bytea) TO myctx_user;
+            context.spend_file_link(uuid,uuid,bytea) TO myctx_user;
     END IF;
 END;
 $$;

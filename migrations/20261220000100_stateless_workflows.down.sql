@@ -6,7 +6,7 @@ DROP FUNCTION mcp.issue_file_link(bytea,uuid,text,uuid,jsonb,bigint,bigint),
     mcp.claim_upload(bytea), mcp.renew_upload(uuid), mcp.release_upload(uuid,boolean),
     mcp.spend_multipart_link(bytea,uuid,uuid), mcp.prune_links(),
     context.lock_sync_source(uuid,timestamptz,text,bigint,bigint),
-    context.lock_embedding_claim(uuid,uuid), context.spend_file_link(uuid,uuid,bytea);
+    context.spend_file_link(uuid,uuid,bytea);
 ALTER TABLE mcp.blob_uploads DROP COLUMN declaration_digest;
 DROP TABLE mcp.file_links,mcp.setup_drafts,mcp.link_issues;
 DROP TRIGGER bump_source_revision ON ingest.sources;

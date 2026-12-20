@@ -144,3 +144,12 @@ async fn e2e_filtered_search() -> Result<()> {
 async fn e2e_stateless_workflows() -> Result<()> {
     run_e2e_test("e2e_stateless_workflows", suite::stateless::run).await
 }
+
+#[tokio::test]
+async fn e2e_embedding_publication() -> Result<()> {
+    run_e2e_test(
+        "e2e_embedding_publication",
+        suite::embedding_lease::publication,
+    )
+    .await
+}
