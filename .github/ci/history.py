@@ -27,6 +27,6 @@ def check_history(old, current):
 if __name__ == "__main__":
     tag = release.stable_tag(subprocess.check_output(["git", "tag"], text=True).splitlines())
     current = migrations("HEAD")
-    for ref in filter(None, (os.environ.get("BASE_SHA"), tag)):
-        if ref != "0" * 40:
+    for ref in dict.fromkeys((os.environ.get("BASE_SHA"), os.environ.get("CI_BASE_SHA"), tag)):
+        if ref and ref != "0" * 40:
             check_history(migrations(ref), current)

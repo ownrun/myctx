@@ -1,4 +1,5 @@
 """Regression tests for CI routing, packaging work and release retries."""
+from contextlib import chdir
 import gzip
 import json
 import os
@@ -100,6 +101,47 @@ def fixtures(root):
 
 
 class Routing(unittest.TestCase):
+    @patch.dict(os.environ, GITHUB_REPOSITORY="example/myctx")
+    @patch("release.api")
+    def test_push_includes_changes_from_superseded_runs(self, api):
+        with tempfile.TemporaryDirectory() as root, chdir(root):
+            subprocess.run(["git", "init", "-q"], check=True)
+
+            def commit(name):
+                Path(name).touch()
+                subprocess.run(["git", "add", name], check=True)
+                subprocess.run(["git", "-c", "user.name=alice", "-c", "user.email=alice@example.com",
+                                "-c", "commit.gpgsign=false", "commit", "-qm", name], check=True)
+                return subprocess.check_output(["git", "rev-parse", "HEAD"], text=True).strip()
+
+            base = commit("README.md")
+            skipped = commit("Cargo.toml")
+            head = commit("CHANGELOG.md")
+            run = dict(event="push", head_branch="main", head_sha=skipped,
+                       head_repository={"full_name": "example/myctx"}, conclusion="success")
+            api.return_value = {"workflow_runs": [
+                dict(run, head_sha=head), dict(run, head_sha="0" * 40),
+                dict(run, conclusion="cancelled"), dict(run, conclusion="failure"),
+                dict(run, event="pull_request"), dict(run, head_branch="other"),
+                dict(run, head_repository={"full_name": "other/myctx"}),
+                dict(run, head_sha=base),
+            ]}
+            start = changes.push_base()
+            self.assertEqual(start, base)
+            paths = subprocess.check_output(["git", "diff", "--name-only", start, head], text=True)
+            self.assertEqual(set(paths.splitlines()), {"Cargo.toml", "CHANGELOG.md"})
+            for event in ("push", "schedule", "workflow_dispatch"):
+                api.return_value = {"workflow_runs": [dict(run, event=event), dict(run, head_sha=base)]}
+                self.assertEqual(changes.push_base(), skipped)
+
+    @patch("release.api")
+    def test_push_without_history_runs_every_suite(self, api):
+        api.return_value = {"workflow_runs": []}
+        self.assertEqual(changes.push_base(), "")
+        api.side_effect = subprocess.CalledProcessError(1, "gh")
+        self.assertEqual(changes.push_base(), "")
+        self.assertEqual(changes.plan("push", ""), changes.SUITES)
+
     @unittest.skipUnless("FILTER_RESULTS" in os.environ, "requires the paths-filter fixture step")
     def test_paths(self):
         outputs = json.loads(os.environ["FILTER_RESULTS"])
