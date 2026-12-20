@@ -1,7 +1,5 @@
 use axum::body::Bytes;
-use myctx_core::validated::{
-    MAX_LINK_RELATION_CHARS, MAX_SECRET_KEY_CHARS, MAX_SHORT_DESCRIPTION_CHARS,
-};
+use myctx_core::validated::{MAX_LINK_RELATION_CHARS, MAX_SECRET_KEY_CHARS};
 use myctx_store::access_level_str;
 use myctx_store::secrets::{MAX_SECRET_DATA_BYTES, MAX_SECRET_KEYS};
 use rstest::rstest;
@@ -19,24 +17,23 @@ fn content_mutation_validation_and_access_level_mapping() -> anyhow::Result<()> 
 
     // Reason defaults, trims, enforces 500-char limit and blocks control chars
     assert_eq!(
-        validate_mutation_reason(None, "Archived from web console")
-            .map_err(|e| anyhow::anyhow!("{e}"))?,
+        validate_reason(None, "Archived from web console").map_err(|e| anyhow::anyhow!("{e}"))?,
         "Archived from web console"
     );
     assert_eq!(
-        validate_mutation_reason(Some("   "), "Restored from web console")
+        validate_reason(Some("   "), "Restored from web console")
             .map_err(|e| anyhow::anyhow!("{e}"))?,
         "Restored from web console"
     );
     assert_eq!(
-        validate_mutation_reason(Some("  Superseded by 2026 scan  "), "default")
+        validate_reason(Some("  Superseded by 2026 scan  "), "default")
             .map_err(|e| anyhow::anyhow!("{e}"))?,
         "Superseded by 2026 scan"
     );
-    assert!(validate_mutation_reason(Some(&"a".repeat(500)), "d").is_ok());
-    assert!(validate_mutation_reason(Some(&"a".repeat(501)), "d").is_err());
-    assert!(validate_mutation_reason(Some("bad\nnewline"), "d").is_err());
-    assert!(validate_mutation_reason(Some("bad\0nul"), "d").is_err());
+    assert!(validate_reason(Some(&"a".repeat(500)), "d").is_ok());
+    assert!(validate_reason(Some(&"a".repeat(501)), "d").is_err());
+    assert!(validate_reason(Some("bad\nnewline"), "d").is_err());
+    assert!(validate_reason(Some("bad\0nul"), "d").is_err());
 
     // Bulk archive IDs validation: 1..=100, deduplicates preserving order
     assert!(validate_bulk_archive_ids(&[]).is_err());
@@ -327,9 +324,9 @@ fn document_link_create_and_delete_validation() -> anyhow::Result<()> {
             .map_err(|e| anyhow::anyhow!("{e}"))?,
         "Joint lease exhibit A"
     );
-    assert!(validate_document_link_note(Some(&"n".repeat(MAX_SHORT_DESCRIPTION_CHARS))).is_ok());
+    assert!(validate_document_link_note(Some(&"n".repeat(ShortDescription::MAX_CHARS))).is_ok());
     assert!(
-        validate_document_link_note(Some(&"n".repeat(MAX_SHORT_DESCRIPTION_CHARS + 1))).is_err()
+        validate_document_link_note(Some(&"n".repeat(ShortDescription::MAX_CHARS + 1))).is_err()
     );
     assert!(validate_document_link_note(Some("bad\nnewline")).is_err());
     assert!(validate_document_link_note(Some("bad\0nul")).is_err());

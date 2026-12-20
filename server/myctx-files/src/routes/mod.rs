@@ -21,7 +21,6 @@ use myctx_core::db::DbPools;
 use myctx_core::error::AppError;
 use myctx_core::types::CapabilityStore;
 use myctx_core::validated::UserId;
-use tokio::sync::Semaphore;
 
 use self::download::{
     get_download_interstitial, get_download_raw, head_download_raw, post_download_activate,
@@ -32,14 +31,8 @@ use self::multipart::{
 };
 use self::page::get_upload_page;
 use self::upload::{post_upload_file, put_upload_raw};
-use crate::multipart::MultipartUploadService;
+use crate::FileTransfers;
 use crate::security::escape_html;
-
-pub use self::download::{
-    DOWNLOAD_CHUNK_BYTES, DOWNLOAD_IDLE_TIMEOUT, TRANSFER_SEMAPHORE_WAIT, acquire_transfer_permit,
-    apply_file_download_headers, build_range_not_satisfiable_response,
-    load_legacy_inline_file_bytes, resolve_blob_total_size, streaming_blob_response,
-};
 
 /// Multipart framing & form field overhead added on top of `files.max_blob_bytes` (`1 MiB`).
 const MULTIPART_OVERHEAD_BYTES: usize = 1_048_576;
@@ -51,9 +44,7 @@ pub struct FilesState {
     pub pools: DbPools,
     pub caps: Arc<dyn CapabilityStore>,
     pub blobs: Arc<dyn BlobStore>,
-    pub registry: Option<Arc<StoreRegistry>>,
-    pub transfer_semaphore: Arc<Semaphore>,
-    pub multipart: Arc<MultipartUploadService>,
+    pub transfers: Arc<FileTransfers>,
 }
 
 impl FilesState {
@@ -63,22 +54,13 @@ impl FilesState {
         caps: Arc<dyn CapabilityStore>,
         blobs: Arc<dyn BlobStore>,
     ) -> Self {
-        let concurrency = config.files.max_concurrent_transfers.max(1);
-        let transfer_semaphore = Arc::new(Semaphore::new(concurrency));
-        let multipart = Arc::new(MultipartUploadService::new(
-            config.clone(),
-            pools.clone(),
-            None,
-            transfer_semaphore.clone(),
-        ));
+        let transfers = Arc::new(FileTransfers::new(config.clone(), pools.clone(), None));
         Self {
             config,
             pools,
             caps,
             blobs,
-            registry: None,
-            transfer_semaphore,
-            multipart,
+            transfers,
         }
     }
 
@@ -91,46 +73,17 @@ impl FilesState {
         caps: Arc<dyn CapabilityStore>,
         registry: Arc<StoreRegistry>,
     ) -> Self {
-        let concurrency = config.files.max_concurrent_transfers.max(1);
-        let transfer_semaphore = Arc::new(Semaphore::new(concurrency));
-        let multipart = Arc::new(MultipartUploadService::new(
+        let transfers = Arc::new(FileTransfers::new(
             config.clone(),
             pools.clone(),
             Some(registry.clone()),
-            transfer_semaphore.clone(),
         ));
-        let blobs: Arc<dyn BlobStore> = registry.clone();
         Self {
             config,
             pools,
             caps,
-            blobs,
-            registry: Some(registry),
-            transfer_semaphore,
-            multipart,
-        }
-    }
-
-    /// Construct `FilesState` reusing a shared [`MultipartUploadService`] (sharing the same
-    /// transfer semaphore, store registry write locks, and in-process upload locks with Console
-    /// multipart routes and sweeper).
-    pub fn with_multipart(
-        config: Arc<Config>,
-        pools: DbPools,
-        caps: Arc<dyn CapabilityStore>,
-        blobs: Arc<dyn BlobStore>,
-        multipart: Arc<MultipartUploadService>,
-    ) -> Self {
-        let transfer_semaphore = multipart.transfer_semaphore().clone();
-        let registry = multipart.registry().cloned();
-        Self {
-            config,
-            pools,
-            caps,
-            blobs,
-            registry,
-            transfer_semaphore,
-            multipart,
+            blobs: registry,
+            transfers,
         }
     }
 }
@@ -141,7 +94,7 @@ impl FilesState {
 /// - `GET` / `HEAD /f/{tok}/raw`: streaming delivery (`Range`/`206` for `blob_dir`; `200` no-`Range` for legacy `BYTEA`)
 /// - `GET /u/{tok}`: HTML-escaped 1-file upload page with per-request nonce-CSP JS (progressive multipart for S3)
 /// - `POST /u/{tok}`: 2-phase locked streaming multipart upload (bounded `DefaultBodyLimit::max(max_blob_bytes + 1 MiB)`)
-/// - `PUT /u/{tok}/raw`: 2-phase locked programmatic raw streaming upload (bounded `DefaultBodyLimit::max(max_blob_bytes + 64 KiB)`, no `Origin`)
+/// - `PUT /u/{tok}/raw`: programmatic upload capped by the streaming reader (no `Origin`)
 /// - `/u/{tok}/multipart/*`: 5 resumable S3 multipart upload endpoints (init, parts, status, complete, abort)
 pub fn router(state: Arc<FilesState>) -> Router {
     let (standard, multipart_part) = split_routers(state);
@@ -152,17 +105,13 @@ pub fn router(state: Arc<FilesState>) -> Router {
 /// `server.rs` can attach an extended timeout (`>= max(file_request_timeout_secs, 360)`) to
 /// `PUT /u/{tok}/multipart/{upload_id}/parts/{part_number}` without extending non-part routes.
 pub fn split_routers(state: Arc<FilesState>) -> (Router, Router) {
-    let max_raw_body_bytes =
-        usize::try_from(state.config.files.max_blob_bytes).unwrap_or(usize::MAX);
-    let max_body_bytes = max_raw_body_bytes.saturating_add(MULTIPART_OVERHEAD_BYTES);
+    let max_body_bytes = usize::try_from(state.config.files.max_blob_bytes)
+        .unwrap_or(usize::MAX)
+        .saturating_add(MULTIPART_OVERHEAD_BYTES);
     let upload_post = post_upload_file.layer(DefaultBodyLimit::max(max_body_bytes));
-    // Give DefaultBodyLimit 64 KiB headroom above `max_blob_bytes` so `stage_raw_body_stream` /
-    // `blobs.put(..., max_bytes)` always observes byte `max_bytes + 1` cleanly and returns 413
-    // with zero partial orphan blobs.
-    let upload_put_raw = put_upload_raw.layer(DefaultBodyLimit::max(
-        max_raw_body_bytes.saturating_add(DOWNLOAD_CHUNK_BYTES),
-    ));
 
+    // Raw Body streams enforce file limits as they read. Only the multipart
+    // extractor needs a separate allowance for framing and text fields.
     let standard = Router::new()
         .route(
             "/f/{tok}",
@@ -174,7 +123,7 @@ pub fn split_routers(state: Arc<FilesState>) -> (Router, Router) {
         )
         .route("/f/{tok}/secret", post(download::post_secret_download))
         .route("/u/{tok}", get(get_upload_page).post(upload_post))
-        .route("/u/{tok}/raw", put(upload_put_raw))
+        .route("/u/{tok}/raw", put(put_upload_raw))
         .route("/u/{tok}/multipart/init", post(post_cap_multipart_init))
         .route(
             "/u/{tok}/multipart/{upload_id}/status",
@@ -191,7 +140,7 @@ pub fn split_routers(state: Arc<FilesState>) -> (Router, Router) {
         .with_state(state.clone());
 
     // Raw-body size ceiling (`max_proxied_plaintext_part_bytes() + 64 KiB`) is enforced directly
-    // inside `MultipartUploadService::upload_part` (Axum 0.8 `DefaultBodyLimit` does not wrap `Body`).
+    // inside `FileTransfers::upload_part` (Axum 0.8 `DefaultBodyLimit` does not wrap `Body`).
     let multipart_part = Router::new()
         .route(
             "/u/{tok}/multipart/{upload_id}/parts/{part_number}",

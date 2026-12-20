@@ -1,5 +1,4 @@
 use std::sync::Arc;
-use std::time::Duration;
 
 use anyhow::Context as _;
 use axum::body::Body;
@@ -8,16 +7,17 @@ use axum::http::{HeaderMap, HeaderValue, Request, StatusCode, header};
 use bytes::Bytes;
 use myctx_blobs::BlobStore;
 use myctx_core::error::AppError;
-use myctx_core::types::{CapabilityStore, UploadState, UploadTarget};
+use myctx_core::types::{UploadState, UploadTarget};
 use myctx_core::validated::UserId;
-use tokio::sync::Semaphore;
 use uuid::Uuid;
 
-use super::download::serve_managed_blob_response;
+use super::download::gateway_download;
 use super::multipart::verify_capability_multipart_origin;
 use super::page::{UploadPageRenderParams, render_upload_page};
 use super::upload::{parse_and_stage_gateway_multipart, stage_raw_body_stream};
 use super::*;
+use crate::download::{Download, ManagedBlob};
+use crate::test_support::local_files;
 use crate::upload::{MAX_DESCRIPTION_BYTES, StagedUpload, read_bounded_multipart_text_field};
 
 async fn extract_first_field_text(
@@ -73,59 +73,48 @@ async fn upload_error_response_maps_read_only_forbidden_to_403_html() -> anyhow:
     Ok(())
 }
 
-type TestFilesRouter = (
-    Router,
-    Arc<dyn CapabilityStore>,
-    Arc<myctx_blobs::LocalFsBlobStore>,
-    myctx_blobs::test_helpers::TestTempDir,
-);
+#[tokio::test(start_paused = true)]
+async fn busy_secret_download_keeps_one_redemption_available() -> anyhow::Result<()> {
+    use myctx_core::config::DbRole;
+    use myctx_core::types::ApprovedDownload;
+    use myctx_core::validated::{AuthScope, EffectiveScopes};
+    use tower::ServiceExt as _;
 
-fn test_files_router() -> anyhow::Result<TestFilesRouter> {
-    use myctx_blobs::LocalFsBlobStore;
-    use myctx_blobs::test_helpers::TestTempDir;
-    use myctx_core::config::{Config, RuntimeSecrets};
-    use sqlx::postgres::PgPoolOptions;
-
-    use crate::InMemoryCapabilityStore;
-
-    let root = TestTempDir::uncreated("routes-test");
-    let toml = format!(
-        r#"
-[server]
-bind_addr = "127.0.0.1:8090"
-public_base_url = "https://ctx.example.com"
-
-[auth.provider]
-id = "rauthy"
-display_name = "Rauthy"
-issuer = "https://id.ts.example.com/auth/v1"
-client_id = "myctx-console"
-
-[auth.external_as]
-provider = "rauthy"
-scopes_supported = ["context:read", "context:write", "vault:read", "vault:write"]
-required_scopes = ["context:read"]
-
-[files]
-blob_dir = "{}"
-max_blob_bytes = 1048576
-"#,
-        root.path().display()
-    );
-    let secrets =
-        RuntimeSecrets::empty_for_db_url("postgres://myctx_mcp:pw@127.0.0.1:5432/context");
-    let config = Arc::new(Config::from_toml_and_secrets(&toml, secrets)?);
-    let main_pool =
-        PgPoolOptions::new().connect_lazy("postgres://myctx_mcp:pw@127.0.0.1:5432/context")?;
-    let file_pool =
-        PgPoolOptions::new().connect_lazy("postgres://myctx_mcp:pw@127.0.0.1:5432/context")?;
-    let pools = DbPools::from_pools(main_pool, file_pool, 10_000, 30_000);
-    let caps: Arc<dyn CapabilityStore> =
-        Arc::new(InMemoryCapabilityStore::from_config(&config.files));
-    let local_blobs = Arc::new(LocalFsBlobStore::open(root.path().to_path_buf())?);
-    let blobs: Arc<dyn BlobStore> = local_blobs.clone();
-    let state = Arc::new(FilesState::new(config, pools, caps.clone(), blobs));
-    Ok((router(state), caps, local_blobs, root))
+    let fixture = local_files()?;
+    let caps = &fixture.state.caps;
+    let grant = Uuid::now_v7();
+    let (token, _) = caps.mint_download(
+        Uuid::now_v7(),
+        UserId::from_non_nil(Uuid::now_v7())?,
+        DbRole::parse("alice")?,
+        "test".into(),
+        EffectiveScopes::from_scopes([AuthScope::VaultRead])?,
+        Some(ApprovedDownload {
+            grant,
+            client: "test-client".to_string().into(),
+        }),
+    )?;
+    let held = fixture.state.transfers.acquire().await?;
+    let app = router(fixture.state.clone());
+    for (tok, status) in [
+        ("missing", StatusCode::NOT_FOUND),
+        (token.as_str(), StatusCode::SERVICE_UNAVAILABLE),
+    ] {
+        let response = app
+            .clone()
+            .oneshot(Request::post(format!("/f/{tok}/secret")).body(Body::empty())?)
+            .await?;
+        assert_eq!(response.status(), status);
+    }
+    drop(held);
+    let approval = caps
+        .take_secret_download(&token)
+        .and_then(|cap| cap.approval)
+        .context("busy POST consumed the URL")?;
+    assert_eq!(approval.grant, grant);
+    assert!(!caps.has_secret_download(&token));
+    assert!(caps.take_secret_download(&token).is_none());
+    Ok(())
 }
 
 #[tokio::test]
@@ -135,7 +124,10 @@ async fn put_upload_raw_enforces_origin_headers_and_token_checks() -> anyhow::Re
     use myctx_core::types::MintUploadRequest;
     use tower::ServiceExt as _;
 
-    let (app, caps, blobs, _root) = test_files_router()?;
+    let fixture = local_files()?;
+    let app = router(fixture.state.clone());
+    let caps = &fixture.state.caps;
+    let blobs = &fixture.blobs;
     let (tok, _) = caps.mint_upload(MintUploadRequest {
         document_id: Uuid::now_v7(),
         document_title: "Passport".to_string(),
@@ -231,6 +223,27 @@ async fn put_upload_raw_enforces_origin_headers_and_token_checks() -> anyhow::Re
         )
         .await?;
     assert_eq!(resp_desc.status(), StatusCode::PAYLOAD_TOO_LARGE);
+
+    // The raw endpoint must use the same bounded slot as downloads.
+    tokio::time::pause();
+    let held = fixture.state.transfers.acquire().await?;
+    let busy = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::PUT)
+                .uri(format!("/u/{tok}/raw"))
+                .header("x-filename", "scan.pdf")
+                .body(Body::from("hello"))?,
+        )
+        .await?;
+    assert_eq!(busy.status(), StatusCode::SERVICE_UNAVAILABLE);
+    assert_eq!(
+        caps.get_upload(&tok).context("cap missing")?.state,
+        UploadState::Idle { failed_attempts: 0 }
+    );
+    drop(held);
+    tokio::time::resume();
 
     // 6. Unknown token -> 404 Not Found
     let resp_unknown = app
@@ -328,20 +341,15 @@ async fn raw_put_oversized_and_broken_stream_return_413_400_with_zero_orphan_blo
     let blobs: Arc<dyn BlobStore> = local_blobs.clone();
     let max_blob_bytes: u64 = 1024;
 
-    // Route wired with the exact same DefaultBodyLimit headroom as `router()`.
-    let blobs_for_route = blobs.clone();
-    let handler = (move |body: Body| {
-        let blobs = blobs_for_route.clone();
+    let handler = move |body: Body| {
+        let blobs = blobs.clone();
         async move {
             match stage_raw_body_stream(&blobs, body, None, 0, max_blob_bytes).await {
                 Ok(_) => StatusCode::CREATED.into_response(),
                 Err(err) => err.into_response(),
             }
         }
-    })
-    .layer(DefaultBodyLimit::max(
-        (max_blob_bytes as usize).saturating_add(DOWNLOAD_CHUNK_BYTES),
-    ));
+    };
     let app = Router::new().route("/u/{tok}/raw", put(handler));
 
     // 1. max_blob_bytes + 1 streamed in multiple chunks -> 413 Payload Too Large, zero blobs
@@ -362,18 +370,15 @@ async fn raw_put_oversized_and_broken_stream_return_413_400_with_zero_orphan_blo
     assert_eq!(resp_plus_one.status(), StatusCode::PAYLOAD_TOO_LARGE);
     assert!(local_blobs.list_all_local().await?.is_empty());
 
-    // 2. Exceeds DefaultBodyLimit headroom itself -> still 413 Payload Too Large, zero blobs
-    let huge_chunks = futures_util::stream::iter(vec![
-        Ok::<Bytes, std::io::Error>(Bytes::from(vec![b'x'; 512])),
-        Ok(Bytes::from(vec![b'y'; DOWNLOAD_CHUNK_BYTES + 2048])),
-    ]);
+    // 2. A single oversized chunk must also fail before storing any bytes.
+    let huge_chunk = vec![b'y'; 2 * max_blob_bytes as usize];
     let resp_huge = app
         .clone()
         .oneshot(
             Request::builder()
                 .method(Method::PUT)
                 .uri("/u/test-tok/raw")
-                .body(Body::from_stream(huge_chunks))?,
+                .body(Body::from(huge_chunk))?,
         )
         .await?;
     assert_eq!(resp_huge.status(), StatusCode::PAYLOAD_TOO_LARGE);
@@ -388,6 +393,7 @@ async fn raw_put_oversized_and_broken_stream_return_413_400_with_zero_orphan_blo
         )),
     ]);
     let resp_broken = app
+        .clone()
         .oneshot(
             Request::builder()
                 .method(Method::PUT)
@@ -397,6 +403,18 @@ async fn raw_put_oversized_and_broken_stream_return_413_400_with_zero_orphan_blo
         .await?;
     assert_eq!(resp_broken.status(), StatusCode::BAD_REQUEST);
     assert!(local_blobs.list_all_local().await?.is_empty());
+
+    // Exactly the configured limit remains valid even when the last byte
+    // arrives in a separate chunk.
+    let exact = futures_util::stream::iter([
+        Ok::<_, std::io::Error>(Bytes::from(vec![b'x'; max_blob_bytes as usize - 1])),
+        Ok(Bytes::from_static(b"y")),
+    ]);
+    let resp = app
+        .oneshot(Request::put("/u/test-tok/raw").body(Body::from_stream(exact))?)
+        .await?;
+    assert_eq!(resp.status(), StatusCode::CREATED);
+    assert_eq!(local_blobs.list_all_local().await?.len(), 1);
 
     Ok(())
 }
@@ -472,7 +490,8 @@ async fn managed_blob_head_ignores_range_with_zero_s3_calls_and_handles_zero_byt
         .await?,
     );
     let blobs: Arc<dyn BlobStore> = s3;
-    let sem = Arc::new(Semaphore::new(4));
+    let fixture = local_files()?;
+    let transfers = &fixture.state.transfers;
 
     // Put non-empty PDF blob
     let payload = b"%PDF-1.7 test document bytes".to_vec();
@@ -485,17 +504,19 @@ async fn managed_blob_head_ignores_range_with_zero_s3_calls_and_handles_zero_byt
     mock.reset_request_count();
     let mut range_headers = HeaderMap::new();
     range_headers.insert(header::RANGE, HeaderValue::from_static("bytes=0-3"));
-    let head_resp = serve_managed_blob_response(
-        &blobs,
+    let blob = ManagedBlob::new(
+        blobs.as_ref(),
         &put.blob_ref,
+        Some(put.size_bytes.try_into()?),
+        &put.sha256_hex,
+    );
+    let request = blob.request(transfers, &range_headers, true, false).await?;
+    let head_resp = gateway_download(
+        blob,
+        request,
         "doc.pdf",
         "application/pdf",
         true,
-        Some(put.size_bytes),
-        Some(&put.sha256_hex),
-        &range_headers,
-        true,
-        sem.clone().acquire_owned().await?,
         Uuid::now_v7(),
         "alice",
     )
@@ -513,17 +534,17 @@ async fn managed_blob_head_ignores_range_with_zero_s3_calls_and_handles_zero_byt
     );
 
     // 2. Ranged GET -> 206 Partial Content with exact slice
-    let get_range_resp = serve_managed_blob_response(
-        &blobs,
-        &put.blob_ref,
+    let get_range_resp = gateway_download(
+        ManagedBlob::new(
+            blobs.as_ref(),
+            &put.blob_ref,
+            Some(put.size_bytes.try_into()?),
+            &put.sha256_hex,
+        ),
+        Download::get(transfers, &range_headers, false).await?,
         "doc.pdf",
         "application/pdf",
         true,
-        Some(put.size_bytes),
-        Some(&put.sha256_hex),
-        &range_headers,
-        false,
-        sem.clone().acquire_owned().await?,
         Uuid::now_v7(),
         "alice",
     )
@@ -539,6 +560,35 @@ async fn managed_blob_head_ignores_range_with_zero_s3_calls_and_handles_zero_byt
     let range_body = axum::body::to_bytes(get_range_resp.into_body(), 1024).await?;
     assert_eq!(&range_body[..], b"%PDF");
 
+    // Sniffing a leading range should cost exactly the same number of store
+    // requests as serving it directly, even with encrypted object framing.
+    range_headers.insert(header::RANGE, HeaderValue::from_static("bytes=0-17"));
+    let mut requests = Vec::new();
+    for sniff in [false, true] {
+        mock.reset_request_count();
+        let blob = ManagedBlob::new(
+            blobs.as_ref(),
+            &put.blob_ref,
+            Some(put.size_bytes.try_into()?),
+            &put.sha256_hex,
+        );
+        let response = blob
+            .serve(
+                Download::get(transfers, &range_headers, sniff).await?,
+                |_, _, prefix| assert_eq!(prefix, sniff.then_some(&payload[..16])),
+            )
+            .await?
+            .context("missing blob")?;
+        let bytes = axum::body::to_bytes(response.into_body(), 1024).await?;
+        assert_eq!(bytes.as_ref(), &payload[..18]);
+        requests.push(mock.request_count());
+    }
+    assert!(requests[0] > 0);
+    assert_eq!(
+        requests[0], requests[1],
+        "leading bytes should be fetched only once"
+    );
+
     // 3. 0-byte blob: nonzero suffix range -> authenticated empty 200 OK; bytes=0-0 -> 416
     let empty_put = blobs
         .put(Box::pin(std::io::Cursor::new(Vec::new())), 4096)
@@ -547,17 +597,17 @@ async fn managed_blob_head_ignores_range_with_zero_s3_calls_and_handles_zero_byt
 
     let mut suffix_hdrs = HeaderMap::new();
     suffix_hdrs.insert(header::RANGE, HeaderValue::from_static("bytes=-100"));
-    let resp_empty_suffix = serve_managed_blob_response(
-        &blobs,
-        &empty_put.blob_ref,
+    let resp_empty_suffix = gateway_download(
+        ManagedBlob::new(
+            blobs.as_ref(),
+            &empty_put.blob_ref,
+            Some(0),
+            &empty_put.sha256_hex,
+        ),
+        Download::get(transfers, &suffix_hdrs, false).await?,
         "empty.bin",
         "application/octet-stream",
         false,
-        Some(0),
-        Some(&empty_put.sha256_hex),
-        &suffix_hdrs,
-        false,
-        sem.clone().acquire_owned().await?,
         Uuid::now_v7(),
         "alice",
     )
@@ -570,17 +620,17 @@ async fn managed_blob_head_ignores_range_with_zero_s3_calls_and_handles_zero_byt
 
     let mut zero_explicit = HeaderMap::new();
     zero_explicit.insert(header::RANGE, HeaderValue::from_static("bytes=0-0"));
-    let resp_416 = serve_managed_blob_response(
-        &blobs,
-        &empty_put.blob_ref,
+    let resp_416 = gateway_download(
+        ManagedBlob::new(
+            blobs.as_ref(),
+            &empty_put.blob_ref,
+            Some(0),
+            &empty_put.sha256_hex,
+        ),
+        Download::get(transfers, &zero_explicit, false).await?,
         "empty.bin",
         "application/octet-stream",
         false,
-        Some(0),
-        Some(&empty_put.sha256_hex),
-        &zero_explicit,
-        false,
-        sem.clone().acquire_owned().await?,
         Uuid::now_v7(),
         "alice",
     )
@@ -590,75 +640,6 @@ async fn managed_blob_head_ignores_range_with_zero_s3_calls_and_handles_zero_byt
         resp_416.headers().get(header::CONTENT_RANGE),
         Some(&HeaderValue::from_static("bytes */0"))
     );
-    Ok(())
-}
-
-// The three tests below drive the response body directly with a paused clock: they test the pump
-// in `streaming_blob_response`, not hyper.
-fn pump_response(sem: &Arc<Semaphore>, chunks: usize) -> anyhow::Result<Response> {
-    let reader = std::io::Cursor::new(vec![7u8; chunks * DOWNLOAD_CHUNK_BYTES]);
-    let permit = sem.clone().try_acquire_owned()?;
-    Ok(streaming_blob_response(
-        StatusCode::OK,
-        reader,
-        permit,
-        None,
-    ))
-}
-
-#[tokio::test(start_paused = true)]
-async fn stalled_download_releases_permit_and_fails_body() -> anyhow::Result<()> {
-    let sem = Arc::new(Semaphore::new(1));
-    let resp = pump_response(&sem, 3)?;
-
-    tokio::time::sleep(DOWNLOAD_IDLE_TIMEOUT - Duration::from_secs(1)).await;
-    assert_eq!(sem.available_permits(), 0);
-    tokio::time::sleep(Duration::from_secs(2)).await;
-    assert_eq!(sem.available_permits(), 1);
-
-    // A client that reads again gets an error, not a clean end of stream.
-    assert!(
-        axum::body::to_bytes(resp.into_body(), usize::MAX)
-            .await
-            .is_err()
-    );
-    Ok(())
-}
-
-#[tokio::test(start_paused = true)]
-async fn slow_but_progressing_download_completes() -> anyhow::Result<()> {
-    use futures_util::StreamExt as _;
-
-    let sem = Arc::new(Semaphore::new(1));
-    let started = tokio::time::Instant::now();
-    let mut body = pump_response(&sem, 4)?.into_body().into_data_stream();
-
-    let mut total = 0;
-    while let Some(frame) = body.next().await {
-        total += frame?.len();
-        tokio::time::sleep(DOWNLOAD_IDLE_TIMEOUT - Duration::from_secs(1)).await;
-    }
-    assert_eq!(total, 4 * DOWNLOAD_CHUNK_BYTES);
-    assert!(started.elapsed() > 2 * DOWNLOAD_IDLE_TIMEOUT);
-    assert_eq!(sem.available_permits(), 1);
-    Ok(())
-}
-
-#[tokio::test(start_paused = true)]
-async fn dropped_download_body_releases_permit() -> anyhow::Result<()> {
-    let sem = Arc::new(Semaphore::new(1));
-    // The blob read never yields, so only the disconnect arm of the pump can free the permit.
-    let (reader, _writer) = tokio::io::duplex(1);
-    let permit = sem.clone().try_acquire_owned()?;
-    drop(streaming_blob_response(
-        StatusCode::OK,
-        reader,
-        permit,
-        None,
-    ));
-
-    tokio::time::sleep(Duration::from_millis(1)).await;
-    assert_eq!(sem.available_permits(), 1);
     Ok(())
 }
 
@@ -706,7 +687,9 @@ async fn cap_multipart_init_route_enforces_csrf_schema_and_reverts_cap_on_local_
     use myctx_core::types::MintUploadRequest;
     use tower::ServiceExt as _;
 
-    let (app, caps, _blobs, _root) = test_files_router()?;
+    let fixture = local_files()?;
+    let app = router(fixture.state.clone());
+    let caps = &fixture.state.caps;
     let (tok, _) = caps.mint_upload(MintUploadRequest {
         document_id: Uuid::now_v7(),
         document_title: "Video".to_string(),
@@ -810,8 +793,8 @@ async fn gateway_multipart_next_field_preserves_413_on_framing_limit_and_400_on_
     use axum::http::Method;
     use tower::ServiceExt as _;
 
-    let (_unused_app, _caps, local_blobs, _root) = test_files_router()?;
-    let blobs: Arc<dyn BlobStore> = local_blobs;
+    let fixture = local_files()?;
+    let blobs: Arc<dyn BlobStore> = fixture.blobs.clone();
     let max_bytes: u64 = 128;
 
     let app = Router::new().route(
@@ -897,6 +880,10 @@ fn render_upload_page_interpolates_all_placeholders_without_leftovers() {
     assert!(!html.contains("}}"));
     assert!(html.contains(r#"action="/u/tok123""#));
     assert!(html.contains(r#"<script nonce="nonceXYZ">"#));
+    assert!(html.contains(&format!(
+        r#"maxlength="{}""#,
+        myctx_core::validated::ShortDescription::MAX_CHARS
+    )));
     assert!(html.contains("var maxBytes = 26214400;"));
     assert!(html.contains("var multipartEnabled = true;"));
     assert!(html.contains("var uploadCutoffBytes = 5242880;"));

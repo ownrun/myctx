@@ -7,7 +7,7 @@ use axum::extract::{Path, Query, State};
 use axum::http::StatusCode;
 use axum::routing::{get, post, put};
 use myctx_core::error::{AppError, McpErrorCode};
-use myctx_core::validated::{AuditReason, CircleName, ShortDescription, SpaceName, Username};
+use myctx_core::validated::{CircleName, ShortDescription, SpaceName, Username};
 use myctx_oauth::WebSessionUser;
 use myctx_store::circles::{
     self as circles_domain, AddDocumentMemberParams, CircleDetail, CircleDetailOptions,
@@ -25,7 +25,8 @@ use myctx_wire::circles::{
 use crate::ConsoleState;
 use crate::content::{document_circle_view, document_member_view};
 use crate::http::{
-    ApiErr, ApiResult, ConsoleRouter, bad_request, parse_document_id, parse_json, parse_query,
+    ApiErr, ApiResult, ConsoleRouter, bad_request, parse_document_id, parse_json, parse_opt_bool,
+    parse_query, validate_reason,
 };
 use crate::http::{api_error, api_json};
 use crate::session::Session;
@@ -108,15 +109,6 @@ fn acl_mutation_response(r: DocumentAclResult) -> DocumentAclMutationResponse {
     }
 }
 
-fn parse_opt_bool(raw: Option<&str>, name: &str) -> Result<bool, String> {
-    match raw.map(str::trim) {
-        None | Some("") => Ok(false),
-        Some("1" | "true" | "TRUE" | "yes") => Ok(true),
-        Some("0" | "false" | "FALSE" | "no") => Ok(false),
-        Some(_) => Err(format!("Invalid boolean for `{name}`.")),
-    }
-}
-
 fn normalize_circle_name(raw: &str) -> Result<String, AppError> {
     CircleName::try_new(raw)
         .map(CircleName::into_inner)
@@ -161,12 +153,6 @@ fn parse_circle_access(raw: &str) -> Result<&'static str, AppError> {
 fn validate_description(raw: Option<&str>) -> Result<Option<String>, AppError> {
     raw.map(|s| ShortDescription::try_new(s).map(ShortDescription::into_inner))
         .transpose()
-        .map_err(AppError::from)
-}
-
-fn validate_reason(raw: Option<&str>, default: &'static str) -> Result<String, AppError> {
-    AuditReason::parse_or_default(raw, default)
-        .map(AuditReason::into_inner)
         .map_err(AppError::from)
 }
 

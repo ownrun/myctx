@@ -519,7 +519,7 @@ pub struct ImportPaperlessOutcome {
     pub link_added: bool,
 }
 
-/// Result returned by `SourceSyncEngine::dismiss_paperless_document` / `undismiss_paperless_document`.
+/// Paperless triage response including the original document ID.
 #[derive(Debug, Clone, Serialize)]
 pub struct PaperlessTriageOutcome {
     pub source_id: Uuid,

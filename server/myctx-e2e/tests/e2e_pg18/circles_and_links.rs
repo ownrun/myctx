@@ -2,7 +2,7 @@ use anyhow::{Context, Result};
 use base64::Engine as _;
 use base64::engine::general_purpose::{STANDARD as B64_STD, URL_SAFE_NO_PAD as B64_URL};
 use http::{StatusCode, header};
-use myctx::validated::UserId;
+use myctx::validated::{ShortDescription, UserId};
 use serde_json::json;
 use sqlx::PgPool;
 use uuid::Uuid;
@@ -1205,11 +1205,12 @@ pub async fn run_flow_11_mcp_uploads(
         "PUT /u/{{tok}}/raw with Origin header must return 403"
     );
 
+    let description = "x".repeat(ShortDescription::MAX_CHARS);
     let ok_raw_put = env
         .http
         .put(&raw_put_url)
         .header("x-filename", "raw-scan.pdf")
-        .header("x-description", "CLI streamed PDF scan")
+        .header("x-description", format!("{description}extra"))
         .header(header::CONTENT_TYPE, "application/octet-stream")
         .body(raw_pdf_bytes.as_slice())
         .send()
@@ -1224,7 +1225,7 @@ pub async fn run_flow_11_mcp_uploads(
     assert_eq!(raw_put_json["document_id"], up_document_id);
     assert_eq!(raw_put_json["space"], env.alice_space);
     assert_eq!(raw_put_json["filename"], "raw-scan.pdf");
-    assert_eq!(raw_put_json["description"], "CLI streamed PDF scan");
+    assert_eq!(raw_put_json["description"], description);
     assert_eq!(raw_put_json["mime_type"], "application/pdf");
     assert_eq!(raw_put_json["size_bytes"], raw_pdf_bytes.len() as u64);
     let raw_put_sha = json_str(&raw_put_json, "checksum")?;

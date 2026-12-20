@@ -21,8 +21,8 @@ use myctx::db::DbPools;
 use myctx::doctor::{format_zero_users_hint, run_doctor};
 use myctx::files::{
     DEFAULT_MIGRATE_CONCURRENCY, FilesState, GcBlobsOptions, GcBlobsReport,
-    InMemoryCapabilityStore, MigrateBlobsOptions, MultipartUploadService,
-    open_registry_for_migrate_blobs, run_gc_blobs_with_options, run_migrate_blobs,
+    InMemoryCapabilityStore, MigrateBlobsOptions, open_registry_for_migrate_blobs,
+    run_gc_blobs_with_options, run_migrate_blobs,
 };
 use myctx::oauth::OAuthState;
 use myctx::server::{ServerComponents, build_app};
@@ -546,23 +546,13 @@ async fn cmd_serve() -> Result<()> {
             );
         }
     }
-    let transfer_semaphore = Arc::new(tokio::sync::Semaphore::new(
-        config.files.max_concurrent_transfers,
-    ));
-    let multipart = Arc::new(MultipartUploadService::new(
-        config.clone(),
-        pools.clone(),
-        Some(store_registry.clone()),
-        transfer_semaphore,
-    ));
-    let files = Arc::new(FilesState::with_multipart(
+    let files = Arc::new(FilesState::with_registry(
         config.clone(),
         pools.clone(),
         caps.clone(),
-        blobs.clone(),
-        multipart.clone(),
+        store_registry.clone(),
     ));
-
+    let transfers = files.transfers.clone();
     let (shutdown_tx, shutdown_rx) = tokio::sync::watch::channel(false);
     let pdf_handle = myctx::pdf::Extractor::configured(
         config.server.allow_secrets,
@@ -587,9 +577,7 @@ async fn cmd_serve() -> Result<()> {
         shutdown_rx.clone(),
     ));
     let sweeper_handle = tokio::spawn(
-        multipart
-            .clone()
-            .run_background_sweeper(Duration::from_secs(3600), shutdown_rx.clone()),
+        transfers.run_background_sweeper(Duration::from_secs(3600), shutdown_rx.clone()),
     );
     let (sources, sync_handle) = if config.sources.enabled {
         let key = config.secrets.parse_sources_key()?.context(

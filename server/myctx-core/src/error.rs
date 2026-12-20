@@ -119,6 +119,9 @@ pub enum AppError {
     #[error("{0}")]
     ServiceUnavailable(String),
 
+    #[error("{0}")]
+    BadGateway(String),
+
     #[error("database error")]
     Database(#[source] sqlx::Error),
 
@@ -480,7 +483,9 @@ impl AppError {
                 (McpErrorCode::InvalidInput, msg.clone(), None)
             }
             Self::TooManyRequests(msg) => (McpErrorCode::LockTimeout, msg.clone(), None),
-            Self::ServiceUnavailable(msg) => (McpErrorCode::QueryTimeout, msg.clone(), None),
+            Self::BadGateway(msg) | Self::ServiceUnavailable(msg) => {
+                (McpErrorCode::QueryTimeout, msg.clone(), None)
+            }
             Self::Database(_) | Self::Io(_) | Self::Internal(_) => (
                 McpErrorCode::InternalError,
                 "An internal server error occurred.".to_string(),
@@ -548,6 +553,7 @@ impl AppError {
             Self::UnsupportedMediaType(_) => StatusCode::UNSUPPORTED_MEDIA_TYPE,
             Self::UnprocessableEntity(_) => StatusCode::UNPROCESSABLE_ENTITY,
             Self::TooManyRequests(_) => StatusCode::TOO_MANY_REQUESTS,
+            Self::BadGateway(_) => StatusCode::BAD_GATEWAY,
             Self::ServiceUnavailable(_) => StatusCode::SERVICE_UNAVAILABLE,
             Self::Database(_) | Self::Io(_) | Self::Internal(_) => {
                 StatusCode::INTERNAL_SERVER_ERROR

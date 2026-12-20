@@ -1,4 +1,3 @@
-use anyhow::anyhow;
 use chrono::{DateTime, Utc};
 use myctx_core::error::{AppError, McpErrorCode};
 use myctx_core::types::{AuthUser, IMPORTED_OCR_VERSION};
@@ -12,28 +11,16 @@ use super::import::{
 };
 use super::types::{
     ImportEmailStatus, ImportLink, ImportOptions, ImportPaperlessOutcome, ImportPaperlessRequest,
-    PaperlessPreviewOutcome, PaperlessTriageOutcome, SyncAuditContext,
+    PaperlessPreviewOutcome, SyncAuditContext,
 };
 use crate::crypto::PaperlessCredentials;
-use crate::paperless::{PaperlessTestResult, prepare_paperless_document_for_import};
+use crate::paperless::prepare_paperless_document_for_import;
 use crate::store::{
-    PaperlessSourceConfig, SourceAuditAction, SourceAuditMeta, SourceKind, SourceRecord,
-    dismiss_triage_key_with_audit, format_paperless_external_key, format_paperless_external_uri,
-    undismiss_triage_key_with_audit, validate_paperless_doc_id,
+    PaperlessSourceConfig, SourceAuditAction, SourceKind, SourceRecord,
+    format_paperless_external_key, format_paperless_external_uri, validate_paperless_doc_id,
 };
 
 impl SourceSyncEngine {
-    /// Test Paperless-ngx API connectivity and return document count + tags.
-    pub async fn test_paperless_connection(
-        &self,
-        cfg: &PaperlessSourceConfig,
-        creds: &PaperlessCredentials,
-    ) -> Result<PaperlessTestResult, AppError> {
-        self.paperless
-            .test_connection(cfg, creds, &self.config.sources.allowed_private_hosts)
-            .await
-    }
-
     async fn load_enabled_paperless_source(
         &self,
         auth: &AuthUser,
@@ -57,21 +44,7 @@ impl SourceSyncEngine {
                 "Source is not a Paperless-ngx connector.",
             ));
         };
-        let binding = source
-            .paperless_endpoint_binding()
-            .ok_or_else(|| AppError::Internal(anyhow!("missing Paperless endpoint binding")))?;
-        let creds = self
-            .cipher
-            .decrypt_paperless_for_endpoint(
-                &binding,
-                source.key_version,
-                &source.credentials_enc,
-                &source.credentials_nonce,
-            )
-            .map_err(|e| {
-                tracing::error!(error = %e, source_id = %source.id, "failed decrypting Paperless credentials");
-                AppError::Internal(anyhow!("Failed decrypting Paperless credentials."))
-            })?;
+        let creds = self.paperless_credentials(&source)?;
         Ok((source, pl_cfg, creds))
     }
 
@@ -303,86 +276,6 @@ impl SourceSyncEngine {
                 Ok(outcome)
             }
         }
-    }
-
-    /// Dismiss a Paperless-ngx document in `ingest.email_triage` and return its effective status.
-    pub async fn dismiss_paperless_document(
-        &self,
-        auth: &AuthUser,
-        source_id: Uuid,
-        doc_id: u64,
-        audit_meta: SourceAuditMeta<'_>,
-    ) -> Result<PaperlessTriageOutcome, AppError> {
-        self.mutate_paperless_triage(auth, source_id, doc_id, audit_meta, true)
-            .await
-    }
-
-    /// Remove a dismissed Paperless-ngx document from `ingest.email_triage` and return its effective status.
-    pub async fn undismiss_paperless_document(
-        &self,
-        auth: &AuthUser,
-        source_id: Uuid,
-        doc_id: u64,
-        audit_meta: SourceAuditMeta<'_>,
-    ) -> Result<PaperlessTriageOutcome, AppError> {
-        self.mutate_paperless_triage(auth, source_id, doc_id, audit_meta, false)
-            .await
-    }
-
-    async fn mutate_paperless_triage(
-        &self,
-        auth: &AuthUser,
-        source_id: Uuid,
-        doc_id: u64,
-        audit_meta: SourceAuditMeta<'_>,
-        dismiss: bool,
-    ) -> Result<PaperlessTriageOutcome, AppError> {
-        // Verify source ownership BEFORE validating doc_id so cross-user probes return uniform 404.
-        let _src = self
-            .load_user_source_of_kind(
-                auth,
-                source_id,
-                SourceKind::Paperless,
-                "Paperless source not found.",
-                "Source is not a Paperless-ngx connector.",
-                None,
-            )
-            .await?;
-        validate_paperless_doc_id(doc_id)?;
-        let external_key = format_paperless_external_key(source_id, doc_id);
-
-        if dismiss {
-            dismiss_triage_key_with_audit(
-                self.pools.main_pool(),
-                auth.user_id,
-                auth.db_role.as_str(),
-                source_id,
-                &external_key,
-                audit_meta,
-            )
-            .await?;
-        } else {
-            let _ = undismiss_triage_key_with_audit(
-                self.pools.main_pool(),
-                auth.user_id,
-                auth.db_role.as_str(),
-                source_id,
-                &external_key,
-                audit_meta,
-            )
-            .await?;
-        }
-
-        let import_status = self
-            .resolve_single_email_status(auth, &external_key)
-            .await?;
-
-        Ok(PaperlessTriageOutcome {
-            source_id,
-            doc_id,
-            external_key,
-            import_status,
-        })
     }
 }
 

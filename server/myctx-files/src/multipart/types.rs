@@ -279,7 +279,7 @@ impl MultipartFraming {
     }
 }
 
-/// Counters reported by a single execution of [`MultipartUploadService::run_sweeper_once`].
+/// Counters reported by a single execution of [`crate::FileTransfers::run_sweeper_once`].
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct MultipartSweepStats {
     pub initializing_aborted: u64,
@@ -685,6 +685,7 @@ pub fn is_definite_business_rejection(err: &AppError) -> bool {
             McpErrorCode::QueryTimeout | McpErrorCode::LockTimeout | McpErrorCode::InternalError
         ),
         AppError::TooManyRequests(_)
+        | AppError::BadGateway(_)
         | AppError::ServiceUnavailable(_)
         | AppError::Database(_)
         | AppError::Io(_)

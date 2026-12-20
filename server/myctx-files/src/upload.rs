@@ -15,7 +15,7 @@ use myctx_core::config::FilesConfig;
 use myctx_core::db::{DbPools, TxContext, UploadBudget};
 use myctx_core::error::{AppError, McpErrorCode};
 use myctx_core::types::{AuthUser, BlobRef, FileLinkInfo, FileStorageKind};
-use myctx_core::validated::{MAX_AUDIT_REASON_CHARS, MAX_SHORT_DESCRIPTION_CHARS};
+use myctx_core::validated::{MAX_AUDIT_REASON_CHARS, ShortDescription};
 use serde::Serialize;
 use sqlx::Row;
 use tokio::io::{AsyncRead, ReadBuf};
@@ -586,12 +586,7 @@ async fn store_direct_upload_inner(
     let filename = extract_and_validate_filename(&req.filename)?;
     let mime_type = resolve_upload_mime(req.mime_type.as_deref(), &req.bytes, req.is_text)?;
     let filename = enforce_mime_extension(&filename, &mime_type);
-    let description: String = req
-        .description
-        .trim()
-        .chars()
-        .take(MAX_SHORT_DESCRIPTION_CHARS)
-        .collect();
+    let description = ShortDescription::truncate(&req.description);
     let reason = if req.reason.trim().is_empty() {
         "MCP file upload".to_string()
     } else {
@@ -1044,7 +1039,7 @@ async fn read_unique_text_field(
     slot: &mut Option<String>,
     field: Field<'_>,
     field_name: &str,
-    max_chars: usize,
+    normalize: fn(&str) -> String,
     max_body_bytes: u64,
 ) -> Result<(), AppError> {
     if slot.is_some() {
@@ -1055,7 +1050,7 @@ async fn read_unique_text_field(
     let text =
         read_bounded_multipart_text_field(field, field_name, MAX_DESCRIPTION_BYTES, max_body_bytes)
             .await?;
-    *slot = Some(text.trim().chars().take(max_chars).collect());
+    *slot = Some(normalize(&text));
     Ok(())
 }
 
@@ -1138,7 +1133,7 @@ pub async fn parse_and_stage_multipart_upload(
                         &mut description,
                         next_field,
                         "description",
-                        MAX_SHORT_DESCRIPTION_CHARS,
+                        ShortDescription::truncate,
                         max_bytes,
                     )
                     .await?;
@@ -1148,7 +1143,7 @@ pub async fn parse_and_stage_multipart_upload(
                         &mut reason,
                         next_field,
                         "reason",
-                        MAX_AUDIT_REASON_CHARS,
+                        |text| text.trim().chars().take(MAX_AUDIT_REASON_CHARS).collect(),
                         max_bytes,
                     )
                     .await?;

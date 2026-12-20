@@ -2,6 +2,7 @@ mod cache;
 mod feed;
 mod import;
 mod locks;
+mod management;
 mod paperless;
 mod scheduler;
 #[cfg(test)]
@@ -25,7 +26,7 @@ use self::cache::{
     FEED_CACHE_MAX_GLOBAL, FEED_CACHE_MAX_PER_OWNER, FEED_CACHE_TTL, FeedHeaderCache,
 };
 use self::import::upsert_document_link_in_tx;
-use crate::crypto::{ImapCredentials, SourceCipher};
+use crate::crypto::{ImapCredentials, PaperlessCredentials, SourceCipher};
 use crate::imap::{ImapTransport, LiveImapTransport};
 use crate::paperless::{LivePaperlessTransport, PaperlessTransport};
 use crate::store::{
@@ -34,6 +35,7 @@ use crate::store::{
 };
 
 pub use import::query_source_import_stats;
+pub use management::{ConnectionTest, SourceChange};
 pub use types::{
     EmailFeedCounts, EmailFeedHit, EmailFeedOutcome, EmailFeedRequest, EmailFeedSourceStatus,
     EmailImportStatus, EmailThreadMember, GetEmailOutcome, ImportEmailOutcome, ImportEmailRequest,
@@ -59,6 +61,45 @@ pub struct SourceSyncEngine {
 }
 
 impl SourceSyncEngine {
+    fn paperless_credentials(
+        &self,
+        source: &SourceRecord,
+    ) -> Result<PaperlessCredentials, AppError> {
+        let binding = source
+            .paperless_endpoint_binding()
+            .ok_or_else(|| AppError::Internal(anyhow!("missing Paperless endpoint binding")))?;
+        self
+            .cipher
+            .decrypt_paperless_for_endpoint(
+                &binding,
+                source.key_version,
+                &source.credentials_enc,
+                &source.credentials_nonce,
+            )
+            .map_err(|e| {
+                tracing::error!(error = %e, source_id = %source.id, "failed decrypting Paperless credentials");
+                AppError::Internal(anyhow!("Failed decrypting Paperless credentials."))
+            })
+    }
+
+    fn imap_credentials(&self, source: &SourceRecord) -> Result<ImapCredentials, AppError> {
+        let binding = source
+            .endpoint_binding()
+            .ok_or_else(|| AppError::Internal(anyhow!("missing IMAP endpoint binding")))?;
+        self
+            .cipher
+            .decrypt_for_endpoint(
+                &binding,
+                source.key_version,
+                &source.credentials_enc,
+                &source.credentials_nonce,
+            )
+            .map_err(|e| {
+                tracing::error!(error = %e, source_id = %source.id, "failed decrypting source credentials");
+                AppError::Internal(anyhow!("Failed decrypting source credentials."))
+            })
+    }
+
     fn wake_after_import(&self, has_files: bool) {
         if has_files {
             self.pools.wake_file_indexing();
@@ -264,17 +305,6 @@ impl SourceSyncEngine {
         }
     }
 
-    /// Test IMAP credentials and return discovered folder names (without persisting anything).
-    pub async fn test_connection(
-        &self,
-        cfg: &store::ImapSourceConfig,
-        creds: &crate::crypto::ImapCredentials,
-    ) -> Result<Vec<String>> {
-        self.transport
-            .test_and_list_folders(cfg, creds, &self.config.sources.allowed_private_hosts)
-            .await
-    }
-
     async fn load_user_source_of_kind(
         &self,
         auth: &AuthUser,
@@ -320,21 +350,7 @@ impl SourceSyncEngine {
                 "Source is not an IMAP email connector.",
             ));
         };
-        let binding = source
-            .endpoint_binding()
-            .ok_or_else(|| AppError::Internal(anyhow!("missing IMAP endpoint binding")))?;
-        let creds = self
-            .cipher
-            .decrypt_for_endpoint(
-                &binding,
-                source.key_version,
-                &source.credentials_enc,
-                &source.credentials_nonce,
-            )
-            .map_err(|e| {
-                tracing::error!(error = %e, source_id = %source.id, "failed decrypting source credentials");
-                AppError::Internal(anyhow!("Failed decrypting source credentials."))
-            })?;
+        let creds = self.imap_credentials(&source)?;
         Ok((source, imap_cfg, creds))
     }
 }

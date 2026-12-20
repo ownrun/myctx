@@ -25,12 +25,11 @@ use super::dto::{
 };
 use super::file_view;
 use super::parsing::parse_detail_params;
-use super::parsing::validate_mutation_reason;
 use crate::ConsoleState;
 use crate::http::ConsoleRouter;
 use crate::http::{
     ApiErr, ApiResult, api_error, api_error_with_code, api_json, bad_request, parse_document_id,
-    parse_query,
+    parse_query, validate_reason,
 };
 use crate::session::Session;
 
@@ -241,7 +240,8 @@ fn validate_update_document_request(
         .transpose()
         .map_err(|err| err.to_string())?;
 
-    let reason = validate_mutation_reason(req.reason.as_deref(), "Edited in web console")?;
+    let reason = validate_reason(req.reason.as_deref(), "Edited in web console")
+        .map_err(|e| e.to_string())?;
 
     Ok(ValidatedUpdateDocument {
         expected_version: req.expected_version,

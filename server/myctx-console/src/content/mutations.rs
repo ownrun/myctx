@@ -28,12 +28,12 @@ use super::dto::{
     PutSecretResponse, RestoreFileVersionResponse, SecretRevealRequest, SecretRevealResponse,
     SecretVersionSummary, SecretVersionsResponse,
 };
-use super::parsing::validate_mutation_reason;
 use crate::ConsoleState;
 use crate::http::ConsoleRouter;
 use crate::http::no_cache_json;
 use crate::http::{
     ApiErr, ApiResult, api_error_with_code, api_json, bad_request, parse_document_id, parse_json,
+    validate_reason,
 };
 use crate::session::Session;
 
@@ -151,8 +151,8 @@ async fn mutate_document_archive_state(
     } else {
         "Restored from web console"
     };
-    let reason =
-        validate_mutation_reason(req.reason.as_deref(), default_reason).map_err(bad_request)?;
+    let reason = validate_reason(req.reason.as_deref(), default_reason)
+        .map_err(|e| bad_request(e.to_string()))?;
     let tx_ctx = state.write_tx(session.user_id, reason);
 
     let res = documents_domain::set_document_archived(
@@ -182,8 +182,8 @@ async fn post_api_content_bulk_archive(
 ) -> ApiResult {
     let req = parse_json(payload)?;
     let dedup_ids = validate_bulk_archive_ids(&req.ids).map_err(bad_request)?;
-    let reason = validate_mutation_reason(req.reason.as_deref(), "Bulk archived from web console")
-        .map_err(bad_request)?;
+    let reason = validate_reason(req.reason.as_deref(), "Bulk archived from web console")
+        .map_err(|e| bad_request(e.to_string()))?;
     let tx_ctx = state.write_tx(session.user_id, reason);
 
     let res =
@@ -214,7 +214,8 @@ fn parse_secret_reveal_body(body: &Bytes) -> Result<(Option<i32>, String), Strin
     {
         return Err("version must be >= 1.".to_string());
     }
-    let reason = validate_mutation_reason(req.reason.as_deref(), "Revealed secret in web console")?;
+    let reason = validate_reason(req.reason.as_deref(), "Revealed secret in web console")
+        .map_err(|e| e.to_string())?;
     Ok((req.version, reason))
 }
 
@@ -275,7 +276,8 @@ fn validate_put_secret_payload(
     {
         return Err("expected_version must be >= 0.".to_string());
     }
-    let reason = validate_mutation_reason(req.reason.as_deref(), "Updated secret in web console")?;
+    let reason = validate_reason(req.reason.as_deref(), "Updated secret in web console")
+        .map_err(|e| e.to_string())?;
 
     let Some(map) = req.data.as_object() else {
         return Err("`data` must be a JSON object.".to_string());
@@ -432,7 +434,8 @@ fn validate_create_document_link(
     }
     let relation = normalize_document_link_relation(&req.relation)?;
     let note = validate_document_link_note(req.note.as_deref())?;
-    let reason = validate_mutation_reason(req.reason.as_deref(), "Linked document in web console")?;
+    let reason = validate_reason(req.reason.as_deref(), "Linked document in web console")
+        .map_err(|e| e.to_string())?;
     Ok(ValidatedCreateDocumentLink {
         from_id,
         to_id: req.to_id,
@@ -460,10 +463,11 @@ fn validate_delete_document_link(
     }
     let direction = parse_document_link_direction(req.direction.as_deref())?;
     let relation = normalize_document_link_relation(&req.relation)?;
-    let reason = validate_mutation_reason(
+    let reason = validate_reason(
         req.reason.as_deref(),
         "Removed document link in web console",
-    )?;
+    )
+    .map_err(|e| e.to_string())?;
     let (from_id, to_id) = match direction {
         DocumentLinkDirection::Outgoing => (document_id, req.to_id),
         DocumentLinkDirection::Incoming => (req.to_id, document_id),

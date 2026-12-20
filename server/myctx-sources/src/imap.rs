@@ -315,10 +315,8 @@ impl ImapTransport for LiveImapTransport {
             let supports_utf8_literal = if has_non_ascii {
                 let caps = timeout(IMAP_OP_TIMEOUT, session.capabilities())
                     .await
-                    .map_err(|_| AppError::ServiceUnavailable("IMAP CAPABILITY timed out.".into()))?
-                    .map_err(|e| {
-                        AppError::ServiceUnavailable(format!("IMAP CAPABILITY failed: {e}"))
-                    })?;
+                    .map_err(|_| AppError::BadGateway("IMAP CAPABILITY timed out.".into()))?
+                    .map_err(|e| AppError::BadGateway(format!("IMAP CAPABILITY failed: {e}")))?;
                 caps.has_str("LITERAL+") || caps.has_str("LITERAL-")
             } else {
                 false
@@ -343,10 +341,8 @@ impl ImapTransport for LiveImapTransport {
 
             let uid_set = timeout(IMAP_OP_TIMEOUT, session.uid_search(&search_query))
                 .await
-                .map_err(|_| AppError::ServiceUnavailable("IMAP UID SEARCH timed out.".into()))?
-                .map_err(|e| {
-                    AppError::ServiceUnavailable(format!("IMAP UID SEARCH failed: {e}"))
-                })?;
+                .map_err(|_| AppError::BadGateway("IMAP UID SEARCH timed out.".into()))?
+                .map_err(|e| AppError::BadGateway(format!("IMAP UID SEARCH failed: {e}")))?;
 
             let mut matched_uids: Vec<u32> = uid_set.into_iter().collect();
             matched_uids.sort_unstable();
@@ -496,7 +492,7 @@ async fn connect_and_login_app(
 ) -> Result<ImapSession, AppError> {
     connect_and_login(cfg, creds, allowed_private_hosts)
         .await
-        .map_err(|e| AppError::ServiceUnavailable(format!("IMAP connection failed: {e}")))
+        .map_err(|e| AppError::BadGateway(format!("IMAP connection failed: {e}")))
 }
 
 async fn examine_folder_app<S: AsyncRead + AsyncWrite + Unpin + Send + fmt::Debug>(
@@ -505,7 +501,7 @@ async fn examine_folder_app<S: AsyncRead + AsyncWrite + Unpin + Send + fmt::Debu
     session_deadline: TokioInstant,
 ) -> Result<async_imap::types::Mailbox, AppError> {
     if TokioInstant::now() >= session_deadline {
-        return Err(AppError::ServiceUnavailable(
+        return Err(AppError::BadGateway(
             "IMAP session exceeded overall deadline.".into(),
         ));
     }
@@ -524,12 +520,12 @@ async fn examine_folder_app<S: AsyncRead + AsyncWrite + Unpin + Send + fmt::Debu
         }
         Err(_) => {
             if TokioInstant::now() >= session_deadline {
-                return Err(AppError::ServiceUnavailable(
+                return Err(AppError::BadGateway(
                     "IMAP session exceeded overall deadline.".into(),
                 ));
             }
             logout_best_effort(session).await;
-            Err(AppError::ServiceUnavailable(format!(
+            Err(AppError::BadGateway(format!(
                 "IMAP EXAMINE {folder:?} timed out."
             )))
         }
@@ -598,7 +594,7 @@ async fn uid_fetch_bounded_app<S: AsyncRead + AsyncWrite + Unpin + Send + fmt::D
     session_deadline: TokioInstant,
 ) -> Result<Vec<async_imap::types::Fetch>, AppError> {
     if TokioInstant::now() >= session_deadline {
-        return Err(AppError::ServiceUnavailable(
+        return Err(AppError::BadGateway(
             "IMAP session exceeded overall deadline.".into(),
         ));
     }
@@ -611,20 +607,16 @@ async fn uid_fetch_bounded_app<S: AsyncRead + AsyncWrite + Unpin + Send + fmt::D
         Ok(Ok(v)) => Ok(v),
         Ok(Err(e)) => {
             logout_best_effort(session).await;
-            Err(AppError::ServiceUnavailable(format!(
-                "{op_label} failed: {e}"
-            )))
+            Err(AppError::BadGateway(format!("{op_label} failed: {e}")))
         }
         Err(_) => {
             if TokioInstant::now() >= session_deadline {
-                return Err(AppError::ServiceUnavailable(
+                return Err(AppError::BadGateway(
                     "IMAP session exceeded overall deadline.".into(),
                 ));
             }
             logout_best_effort(session).await;
-            Err(AppError::ServiceUnavailable(format!(
-                "{op_label} timed out."
-            )))
+            Err(AppError::BadGateway(format!("{op_label} timed out.")))
         }
     }
 }
@@ -863,7 +855,7 @@ async fn fetch_messages_by_uid_inner(
     })
     .await
     .map_err(|_| {
-        AppError::ServiceUnavailable(format!(
+        AppError::BadGateway(format!(
             "IMAP message fetch session exceeded {}s deadline.",
             IMAP_SESSION_TIMEOUT.as_secs()
         ))
@@ -894,7 +886,7 @@ async fn fetch_messages_by_uid_on_session<S: AsyncRead + AsyncWrite + Unpin + Se
 
             for chunk in uids.chunks(IMAP_FETCH_BATCH_SIZE) {
                 if TokioInstant::now() >= session_deadline {
-                    return Err(AppError::ServiceUnavailable(
+                    return Err(AppError::BadGateway(
                         "IMAP message fetch session exceeded overall deadline.".into(),
                     ));
                 }
@@ -998,7 +990,7 @@ async fn fetch_messages_by_uid_on_session<S: AsyncRead + AsyncWrite + Unpin + Se
     })
     .await
     .map_err(|_| {
-        AppError::ServiceUnavailable("IMAP message fetch session exceeded overall deadline.".into())
+        AppError::BadGateway("IMAP message fetch session exceeded overall deadline.".into())
     })?
 }
 
@@ -1856,7 +1848,7 @@ mod tests {
         server_task.abort();
 
         // 2. fetch_messages_by_uid_on_session: same tarpit across 25 UIDs must return
-        // ServiceUnavailable when the session deadline expires.
+        // BadGateway when the session deadline expires.
         let (mut session2, server_task2) =
             spawn_mock_imap_session(25, Duration::from_millis(60), None, None).await?;
         let started2 = TokioInstant::now();
@@ -1877,8 +1869,8 @@ mod tests {
             );
         };
         assert!(
-            matches!(err2, AppError::ServiceUnavailable(ref msg) if msg.contains("deadline")),
-            "expected ServiceUnavailable deadline error, got: {err2:?}"
+            matches!(err2, AppError::BadGateway(ref msg) if msg.contains("deadline")),
+            "expected BadGateway deadline error, got: {err2:?}"
         );
         assert!(
             started2.elapsed() < Duration::from_secs(2),

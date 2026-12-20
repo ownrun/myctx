@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased
+
+Rust callers of `myctx-console` should use `ConsoleState` in place of `SourcesState`. Pass optional source services through `Option<SourcesHandle>` in both the console and `ServerComponents`.
+
+Use `FilesState::with_registry` to build file services and pass `files.transfers.clone()` to `ConsoleState`. The shared `FileTransfers` replaces the separate multipart service and transfer semaphore. Raw uploads return HTTP 503 when no transfer slot becomes available within the shared wait limit.
+
+Use `ShortDescription::MAX_CHARS` in place of `MAX_SHORT_DESCRIPTION_CHARS`. Uploads use `ShortDescription::truncate` to trim and shorten free-form text. Strict fields continue to use `ShortDescription::try_new`.
+
 ## v0.1.0
 
 Initial public release of `myctx`.

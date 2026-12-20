@@ -1,7 +1,5 @@
 use anyhow::Context as _;
-use axum::http::StatusCode;
 use chrono::Utc;
-use myctx_core::error::AppError;
 use myctx_core::validated::UserId;
 use myctx_sources::store::{
     ImapSourceConfig, ImapTlsMode, PaperlessSourceConfig, SourceConfig, SourceKind, SourceRecord,
@@ -90,58 +88,6 @@ fn source_view_serializes_expected_fields_without_credentials() -> anyhow::Resul
     Ok(())
 }
 
-#[tokio::test]
-async fn email_api_error_response_maps_statuses_without_leaking_internals() -> anyhow::Result<()> {
-    use axum::body::to_bytes;
-    use myctx_core::error::McpErrorCode;
-
-    let cases = [
-        (
-            AppError::BadRequest("bad input".into()),
-            StatusCode::BAD_REQUEST,
-            "bad input",
-        ),
-        (
-            AppError::tool(McpErrorCode::NotFound, "Email source not found."),
-            StatusCode::NOT_FOUND,
-            "Email source not found.",
-        ),
-        (
-            AppError::Conflict("Mailbox UIDVALIDITY changed".into()),
-            StatusCode::CONFLICT,
-            "Mailbox UIDVALIDITY changed",
-        ),
-        (
-            AppError::tool(McpErrorCode::SpaceAccessDenied, "Space denied"),
-            StatusCode::FORBIDDEN,
-            "Space denied",
-        ),
-        (
-            AppError::ServiceUnavailable("IMAP connection failed: timed out".into()),
-            StatusCode::BAD_GATEWAY,
-            "IMAP connection failed: timed out",
-        ),
-        (
-            AppError::Io(std::io::Error::other("secret internal stack detail")),
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "An internal server error occurred.",
-        ),
-    ];
-
-    for (err, expected_status, expected_msg) in cases {
-        let resp = email_api_error_response(err);
-        assert_eq!(resp.status(), expected_status);
-        let bytes = to_bytes(resp.into_body(), 4096).await?;
-        let json: serde_json::Value = serde_json::from_slice(&bytes)?;
-        assert_eq!(json["error"]["message"], expected_msg);
-        let msg = json["error"]["message"]
-            .as_str()
-            .context("expected error message string")?;
-        assert!(!msg.contains("secret internal stack detail"));
-    }
-    Ok(())
-}
-
 #[test]
 fn paperless_source_view_hides_credentials() -> anyhow::Result<()> {
     let src_id = Uuid::now_v7();
@@ -181,13 +127,4 @@ fn paperless_source_view_hides_credentials() -> anyhow::Result<()> {
     assert!(view_json.get("api_token").is_none());
 
     Ok(())
-}
-
-#[test]
-fn paperless_upstream_errors_map_to_bad_gateway() {
-    // Upstream Paperless errors map to 502 Bad Gateway
-    let resp = email_api_error_response(AppError::ServiceUnavailable(
-        "Paperless-ngx rejected the API token (HTTP 401).".to_string(),
-    ));
-    assert_eq!(resp.status(), StatusCode::BAD_GATEWAY);
 }

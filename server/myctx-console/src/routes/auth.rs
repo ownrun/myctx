@@ -131,9 +131,9 @@ fn build_upload_capabilities(state: &ConsoleState) -> UploadCapabilitiesView {
         .default_store_config()
         .is_some_and(|s| s.is_writable());
     UploadCapabilitiesView {
-        multipart_enabled: state.multipart.is_s3_default_store(),
+        multipart_enabled: state.transfers.is_s3_default_store(),
         single_shot_enabled,
-        upload_cutoff_bytes: state.multipart.default_upload_cutoff_bytes(),
+        upload_cutoff_bytes: state.transfers.default_upload_cutoff_bytes(),
         max_blob_bytes: state.config.files.max_blob_bytes,
     }
 }
@@ -354,28 +354,8 @@ async fn get_api_me(State(state): State<Arc<ConsoleState>>, headers: HeaderMap) 
         },
     };
 
-    let db_user = match state.pools.lookup_user_by_id(session.user_id).await {
-        Ok(Some(u)) if u.enabled => u,
-        Ok(_) => {
-            return api_json(
-                StatusCode::OK,
-                &MeResponse::SignedOut {
-                    authenticated: false,
-                    sources_enabled,
-                    allow_secrets,
-                    oidc_display_name,
-                },
-            );
-        }
-        Err(err) => {
-            tracing::error!(error = %err, user_id = %session.user_id, db_role = %session.db_role, "failed loading user profile for /api/me");
-            return api_error(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "Failed loading your account profile from the database.",
-            );
-        }
-    };
-
+    // Session verification already loads the current enabled profile from PostgreSQL.
+    let username = session.username().as_str().to_owned();
     let (defaults, sources) = if let Some(services) = &state.sources {
         let views = match load_source_views(&state, &services.sync, &session).await {
             Ok(views) => views,
@@ -399,10 +379,10 @@ async fn get_api_me(State(state): State<Arc<ConsoleState>>, headers: HeaderMap) 
             authenticated: true,
             sources_enabled,
             allow_secrets,
-            user_id: db_user.user_id,
-            user: db_user.username.as_str().to_string(),
-            display_name: db_user.display_name,
-            target_space: db_user.username.as_str().to_string(),
+            user_id: session.user_id,
+            user: username.clone(),
+            display_name: session.display_name,
+            target_space: username,
             csrf_token: session.csrf_token,
             oidc_display_name,
             uploads: build_upload_capabilities(&state),

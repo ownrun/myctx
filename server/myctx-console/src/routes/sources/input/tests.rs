@@ -63,7 +63,7 @@ fn parse_source_payload_validates_fields_and_password_requirement() -> anyhow::R
     assert!(parsed_cfg.save_attachments);
     assert!(!parsed_cfg.only_matching_rules);
     assert!(parsed.enabled);
-    let Some(ParsedSourceCredentials::Imap(creds)) = parsed.credentials else {
+    let CredentialUpdate::Replace(creds) = parsed.credentials else {
         anyhow::bail!("expected IMAP credentials");
     };
     assert_eq!(creds.username, "alice@gmail.com");
@@ -84,7 +84,10 @@ fn parse_source_payload_validates_fields_and_password_requirement() -> anyhow::R
     blank_pw.password.clear();
     assert!(parse_source_payload(&blank_pw, &cfg, true, SyncMode::Manual).is_err());
     let edit_parsed = parse_source_payload(&blank_pw, &cfg, false, SyncMode::Manual)?;
-    assert!(edit_parsed.credentials.is_none());
+    assert!(matches!(
+        edit_parsed.credentials,
+        CredentialUpdate::KeepExisting { .. }
+    ));
 
     // Port 0 rejected
     let mut bad_port = sample_payload();
@@ -116,7 +119,7 @@ fn parse_source_payload_validates_fields_and_password_requirement() -> anyhow::R
     assert_eq!(pl_cfg.default_tags, vec!["paperless", "taxes"]);
     assert_eq!(pl_cfg.include_tags, vec!["important"]);
     assert!(pl_cfg.save_pdf);
-    let Some(ParsedSourceCredentials::Paperless(pl_creds)) = pl_parsed.credentials else {
+    let CredentialUpdate::ReplacePaperless(pl_creds) = pl_parsed.credentials else {
         anyhow::bail!("expected Paperless credentials");
     };
     assert_eq!(pl_creds.api_token, "tok-12345");
@@ -125,7 +128,10 @@ fn parse_source_payload_validates_fields_and_password_requirement() -> anyhow::R
     pl_no_tok.api_token.clear();
     assert!(parse_source_payload(&pl_no_tok, &cfg, true, SyncMode::Manual).is_err());
     let pl_edit = parse_source_payload(&pl_no_tok, &cfg, false, SyncMode::Manual)?;
-    assert!(pl_edit.credentials.is_none());
+    assert!(matches!(
+        pl_edit.credentials,
+        CredentialUpdate::KeepExistingPaperless
+    ));
     Ok(())
 }
 
