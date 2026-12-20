@@ -1,10 +1,12 @@
 use std::collections::HashMap;
+use std::hash::Hash;
 use std::sync::atomic::Ordering;
 
 use leptos::ev;
 use leptos::prelude::*;
 use leptos::task::spawn_local;
 use myctx_http_client::{ApiClientError, ConsoleApi, build_file_download_url};
+use myctx_types::{AgentId, SecretFieldId};
 use myctx_ui::{AliveGuard, ConfirmDialogSpec, ConfirmModal, GenCounter};
 use myctx_wire::agents::SecretApprovalView;
 use myctx_wire::content::ApprovalDecisionRequest;
@@ -108,8 +110,8 @@ struct PendingRevokeAll {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ApprovalGroup {
-    pub id: String,
+pub struct ApprovalGroup<Id> {
+    pub id: Id,
     pub label: String,
     pub first: SecretApprovalView,
     pub rows: Vec<SecretApprovalView>,
@@ -118,11 +120,8 @@ pub struct ApprovalGroup {
     pub pending: usize,
 }
 
-pub fn access_agent_id(row: &SecretApprovalView) -> &str {
-    row.access_agent_id
-        .as_deref()
-        .filter(|s| !s.is_empty())
-        .unwrap_or(&row.agent_id)
+pub fn access_agent_id(row: &SecretApprovalView) -> &AgentId {
+    row.access_agent_id.as_ref().unwrap_or(&row.agent_id)
 }
 
 pub fn mapped_reported_name(row: &SecretApprovalView) -> Option<&str> {
@@ -197,7 +196,10 @@ pub fn approval_matches_query(row: &SecretApprovalView, query: &str) -> bool {
         agent_label(row),
         secret_label(row),
         row.title.clone().unwrap_or_default(),
-        row.space.clone().unwrap_or_default(),
+        row.space
+            .as_ref()
+            .map(|s| s.as_str().to_string())
+            .unwrap_or_default(),
         row.issuer.clone(),
         row.client_id.clone(),
         row.reported_name.clone().unwrap_or_default(),
@@ -207,16 +209,22 @@ pub fn approval_matches_query(row: &SecretApprovalView, query: &str) -> bool {
         .any(|f| f.to_ascii_lowercase().contains(&needle))
 }
 
-pub fn group_approvals(rows: &[SecretApprovalView], by_agent: bool) -> Vec<ApprovalGroup> {
-    let mut order: Vec<String> = Vec::new();
-    let mut buckets: HashMap<String, Vec<SecretApprovalView>> = HashMap::new();
+fn build_approval_groups<Id, RelId>(
+    rows: &[SecretApprovalView],
+    include_pending_only: bool,
+    key_fn: impl Fn(&SecretApprovalView) -> Id,
+    rel_key_fn: impl Fn(&SecretApprovalView) -> RelId,
+    label_fn: impl Fn(&SecretApprovalView) -> String,
+) -> Vec<ApprovalGroup<Id>>
+where
+    Id: Clone + Eq + Hash,
+    RelId: PartialEq,
+{
+    let mut order: Vec<Id> = Vec::new();
+    let mut buckets: HashMap<Id, Vec<SecretApprovalView>> = HashMap::new();
 
     for row in rows {
-        let key = if by_agent {
-            access_agent_id(row).to_string()
-        } else {
-            row.field_id.clone()
-        };
+        let key = key_fn(row);
         if !buckets.contains_key(&key) {
             order.push(key.clone());
         }
@@ -234,35 +242,26 @@ pub fn group_approvals(rows: &[SecretApprovalView], by_agent: bool) -> Vec<Appro
         let mut granted = 0usize;
         let mut pending = 0usize;
         let mut related: Vec<SecretApprovalView> = Vec::new();
-        let mut seen_related: Vec<String> = Vec::new();
+        let mut seen_related: Vec<RelId> = Vec::new();
 
         for row in &group_rows {
             if row.decision == "pending" {
                 pending += 1;
             } else {
                 granted += 1;
-                let rel_key = if by_agent {
-                    row.field_id.clone()
-                } else {
-                    access_agent_id(row).to_string()
-                };
+                let rel_key = rel_key_fn(row);
                 if !seen_related.contains(&rel_key) {
                     seen_related.push(rel_key);
                     related.push(row.clone());
                 }
             }
         }
-        if !by_agent && granted == 0 {
+        if !include_pending_only && granted == 0 {
             continue;
         }
-        let label = if by_agent {
-            agent_label(&first)
-        } else {
-            secret_label(&first)
-        };
         out.push(ApprovalGroup {
             id: key,
-            label,
+            label: label_fn(&first),
             first,
             rows: group_rows,
             related,
@@ -271,6 +270,26 @@ pub fn group_approvals(rows: &[SecretApprovalView], by_agent: bool) -> Vec<Appro
         });
     }
     out
+}
+
+pub fn group_approvals_by_agent(rows: &[SecretApprovalView]) -> Vec<ApprovalGroup<AgentId>> {
+    build_approval_groups(
+        rows,
+        true,
+        |r| access_agent_id(r).clone(),
+        |r| r.field_id.clone(),
+        agent_label,
+    )
+}
+
+pub fn group_approvals_by_field(rows: &[SecretApprovalView]) -> Vec<ApprovalGroup<SecretFieldId>> {
+    build_approval_groups(
+        rows,
+        false,
+        |r| r.field_id.clone(),
+        |r| access_agent_id(r).clone(),
+        secret_label,
+    )
 }
 
 pub fn format_time_left_ms(delta_ms: f64) -> Option<String> {
@@ -365,7 +384,7 @@ fn build_revoke_all_spec(
 pub fn SecretApprovalsView(
     api: ConsoleApi,
     route: Signal<SettingsRoute>,
-    embedded_agent_id: Signal<Option<String>>,
+    embedded_agent_id: Signal<Option<AgentId>>,
     #[prop(optional)] shared: Option<SharedApprovals>,
     on_select_route: Callback<SettingsRoute>,
     on_replace_route: Callback<SettingsRoute>,
@@ -399,10 +418,10 @@ pub fn SecretApprovalsView(
     // Clear filter text when switching between agents or fields.
     let last_scope = StoredValue::new((
         embedded_agent_id.get_untracked(),
-        route.get_untracked().selected,
+        route.get_untracked().field,
     ));
     Effect::new(move || {
-        let next_scope = (embedded_agent_id.get(), route.get().selected);
+        let next_scope = (embedded_agent_id.get(), route.get().field);
         if last_scope
             .try_get_value()
             .is_none_or(|prev| prev != next_scope)
@@ -733,14 +752,14 @@ pub fn SecretApprovalsView(
                 } else {
                     None
                 };
-                let scoped_rows: Vec<SecretApprovalView> = match embedded_id.as_deref() {
+                let scoped_rows: Vec<SecretApprovalView> = match embedded_id.as_ref() {
                     Some(agent_id) => all_rows
                         .iter()
-                        .filter(|r| access_agent_id(r) == agent_id || r.agent_id == agent_id)
+                        .filter(|r| access_agent_id(r) == agent_id || &r.agent_id == agent_id)
                         .filter(|r| {
                             connection_filter
-                                .as_deref()
-                                .is_none_or(|conn| r.connection_id == conn)
+                                .as_ref()
+                                .is_none_or(|conn| &r.connection_id == conn)
                         })
                         .cloned()
                         .collect(),
@@ -782,9 +801,9 @@ pub fn SecretApprovalsView(
                     let pending_read = row.decision == "pending";
                     let row_id = row.id;
                     let doc_id = row.document_id;
-                    let agent_id_link = access_agent_id(&row).to_string();
+                    let agent_id_link = access_agent_id(&row).clone();
                     let field_id_link = row.field_id.clone();
-                    let conn_agent_link = access_agent_id(&row).to_string();
+                    let conn_agent_link = access_agent_id(&row).clone();
                     let conn_id_link = row.connection_id.clone();
                     let label = agent_label(&row);
                     let key_label = secret_label(&row);
@@ -1002,7 +1021,7 @@ pub fn SecretApprovalsView(
                 }
 
                 let selected_field = if embedded_id.is_none() {
-                    cur_route.selected.clone()
+                    cur_route.field.clone()
                 } else {
                     None
                 };
@@ -1013,8 +1032,8 @@ pub fn SecretApprovalsView(
                     .filter(|r| r.decision == "pending")
                     .filter(|r| {
                         selected_field
-                            .as_deref()
-                            .is_none_or(|fid| r.field_id == fid)
+                            .as_ref()
+                            .is_none_or(|fid| &r.field_id == fid)
                     })
                     .cloned()
                     .collect();
@@ -1026,8 +1045,8 @@ pub fn SecretApprovalsView(
                         .filter(|r| r.decision != "pending")
                         .filter(|r| {
                             selected_field
-                                .as_deref()
-                                .is_none_or(|fid| r.field_id == fid)
+                                .as_ref()
+                                .is_none_or(|fid| &r.field_id == fid)
                         })
                         .cloned()
                         .collect();
@@ -1049,7 +1068,7 @@ pub fn SecretApprovalsView(
                     let clear_conn_agent = embedded_id.clone();
 
                     // Precompute duplicate agent labels on field detail so identical names are disambiguated.
-                    let disambiguate_source: Vec<(String, String)> = active_grants
+                    let disambiguate_source: Vec<(AgentId, String)> = active_grants
                         .iter()
                         .map(|r| (r.agent_id.clone(), agent_label(r)))
                         .collect();
@@ -1188,7 +1207,7 @@ pub fn SecretApprovalsView(
                                             {visible_grants.into_iter().map(|g| {
                                                 let gid = g.id;
                                                 let doc_id = g.document_id;
-                                                let agent_id_link = access_agent_id(&g).to_string();
+                                                let agent_id_link = access_agent_id(&g).clone();
                                                 let field_id_link = g.field_id.clone();
                                                 let left = g
                                                     .expires_at
@@ -1300,9 +1319,9 @@ pub fn SecretApprovalsView(
                 }
 
                 // Top-level Secrets directory (`?tab=secrets`)
-                let groups = group_approvals(&scoped_rows, false);
+                let groups = group_approvals_by_field(&scoped_rows);
                 let query = search.get();
-                let matched_groups: Vec<ApprovalGroup> = groups
+                let matched_groups: Vec<ApprovalGroup<SecretFieldId>> = groups
                     .iter()
                     .filter(|g| g.rows.iter().any(|r| approval_matches_query(r, &query)))
                     .cloned()
@@ -1459,25 +1478,37 @@ pub fn SecretApprovalsView(
 
 #[cfg(test)]
 mod tests {
+    use myctx_types::{ConnectionId, SpaceName};
+
     use super::*;
 
-    fn sample_approval(id: u128, decision: &str, field_id: &str) -> SecretApprovalView {
-        SecretApprovalView {
+    const AGENT_A: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+    const ACCESS_A: &str = "1111111111111111111111111111111111111111111111111111111111111111";
+    const CONN_A: &str = "fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210";
+    const FIELD_1: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+    const FIELD_2: &str = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+
+    fn sample_approval(
+        id: u128,
+        decision: &str,
+        field_id: &str,
+    ) -> Result<SecretApprovalView, Box<dyn std::error::Error>> {
+        Ok(SecretApprovalView {
             id: Uuid::from_u128(id),
             document_id: Uuid::from_u128(100),
             title: Some("Home Network".to_string()),
-            space: Some("family".to_string()),
+            space: Some(SpaceName::try_new("family")?),
             key: "secret.wifi_password".to_string(),
             file_id: None,
             issuer: "https://idp.example.com".to_string(),
             client_id: "dyn$abc".to_string(),
-            connection_id: "conn-1".to_string(),
-            agent_id: "agent-1".to_string(),
-            access_agent_id: Some("access-1".to_string()),
+            connection_id: ConnectionId::try_new(CONN_A)?,
+            agent_id: AgentId::try_new(AGENT_A)?,
+            access_agent_id: Some(AgentId::try_new(ACCESS_A)?),
             default_name: Some("Assistant".to_string()),
             custom_name: None,
             reported_name: Some("Claude Desktop".to_string()),
-            field_id: field_id.to_string(),
+            field_id: SecretFieldId::try_new(field_id)?,
             can_remember: true,
             decision: decision.to_string(),
             requested_at: "2026-12-20T00:00:00Z".to_string(),
@@ -1485,29 +1516,31 @@ mod tests {
             expires_at: None,
             available: true,
             nested: Some(false),
-        }
+        })
     }
 
     #[test]
-    fn formats_agent_and_field_labels_and_groups_approvals() {
-        let mut row = sample_approval(1, "always", "f1");
+    fn formats_agent_and_field_labels_and_groups_approvals()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let mut row = sample_approval(1, "always", FIELD_1)?;
         assert_eq!(agent_label(&row), "Assistant (Claude Desktop)");
         assert_eq!(secret_label(&row), "wifi_password");
-        assert_eq!(access_agent_id(&row), "access-1");
+        assert_eq!(access_agent_id(&row).as_str(), ACCESS_A);
 
         row.custom_name = Some("Work Laptop".to_string());
         assert_eq!(agent_label(&row), "Work Laptop");
 
-        let pending = sample_approval(2, "pending", "f2");
-        let field_groups = group_approvals(&[row.clone(), pending.clone()], false);
+        let pending = sample_approval(2, "pending", FIELD_2)?;
+        let field_groups = group_approvals_by_field(&[row.clone(), pending.clone()]);
         assert_eq!(field_groups.len(), 1);
-        assert_eq!(field_groups[0].id, "f1");
+        assert_eq!(field_groups[0].id.as_str(), FIELD_1);
         assert_eq!(field_groups[0].granted, 1);
 
-        let agent_groups = group_approvals(&[row, pending], true);
+        let agent_groups = group_approvals_by_agent(&[row, pending]);
         assert_eq!(agent_groups.len(), 1);
         assert_eq!(agent_groups[0].granted, 1);
         assert_eq!(agent_groups[0].pending, 1);
+        Ok(())
     }
 
     #[test]
@@ -1538,8 +1571,8 @@ mod tests {
     }
 
     #[test]
-    fn builds_explicit_bulk_revoke_scope_and_actions() {
-        let row = sample_approval(1, "always", "f1");
+    fn builds_explicit_bulk_revoke_scope_and_actions() -> Result<(), Box<dyn std::error::Error>> {
+        let row = sample_approval(1, "always", FIELD_1)?;
         let (action, spec) = build_revoke_all_spec(false, false, &row, 3, 2);
         assert_eq!(action, "revoke_field");
         assert!(spec.body.contains("wifi_password"));
@@ -1553,5 +1586,6 @@ mod tests {
         let (action, spec) = build_revoke_all_spec(true, false, &row, 2, 2);
         assert_eq!(action, "revoke_agent");
         assert!(spec.body.contains("on all devices using this account"));
+        Ok(())
     }
 }

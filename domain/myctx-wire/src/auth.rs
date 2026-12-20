@@ -1,4 +1,4 @@
-use myctx_types::UserId;
+use myctx_types::{OidcProviderId, UserId, Username};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
@@ -54,7 +54,7 @@ pub struct AuthAuditEntryView {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct AuthInfoResponse {
-    pub user: String,
+    pub user: Username,
     pub user_id: UserId,
     pub target_space: String,
     pub mcp_url: String,
@@ -86,7 +86,7 @@ pub struct AuthActivityResponse {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct LinkIdentityPayload {
-    pub provider_id: String,
+    pub provider_id: OidcProviderId,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -108,7 +108,7 @@ pub struct LogoutAllResponse {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AuthProviderView {
-    pub id: String,
+    pub id: OidcProviderId,
     pub display_name: String,
     pub registration: String,
 }
@@ -134,7 +134,7 @@ pub enum MeResponse {
         sources_enabled: bool,
         allow_secrets: bool,
         user_id: UserId,
-        user: String,
+        user: Username,
         display_name: String,
         target_space: String,
         csrf_token: String,

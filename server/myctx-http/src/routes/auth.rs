@@ -233,7 +233,7 @@ async fn get_api_auth_providers(State(state): State<Arc<ConsoleState>>) -> Respo
         .providers()
         .iter()
         .map(|p| AuthProviderView {
-            id: p.id.as_str().to_string(),
+            id: p.id.clone(),
             display_name: p.display_name.clone(),
             registration: registration_mode_str(p.registration).to_string(),
         })
@@ -296,7 +296,7 @@ async fn get_api_auth(
     Ok(api_json(
         StatusCode::OK,
         &AuthInfoResponse {
-            user: session.db_role.as_str().to_string(),
+            user: session.db_role.clone(),
             user_id: session.user_id,
             target_space: session.db_role.as_str().to_string(),
             mcp_url: state.config.server.mcp_resource_uri(),
@@ -355,7 +355,8 @@ async fn get_api_me(State(state): State<Arc<ConsoleState>>, headers: HeaderMap) 
     };
 
     // Session verification already loads the current enabled profile from PostgreSQL.
-    let username = session.username().as_str().to_owned();
+    let username = session.username().clone();
+    let target_space = username.as_str().to_owned();
     let (defaults, sources) = if let Some(services) = &state.sources {
         let views = match load_source_views(&state, &services.sync, &session).await {
             Ok(views) => views,
@@ -380,9 +381,9 @@ async fn get_api_me(State(state): State<Arc<ConsoleState>>, headers: HeaderMap) 
             sources_enabled,
             allow_secrets,
             user_id: session.user_id,
-            user: username.clone(),
+            user: username,
             display_name: session.display_name,
-            target_space: username,
+            target_space,
             csrf_token: session.csrf_token,
             oidc_display_name,
             uploads: build_upload_capabilities(&state),

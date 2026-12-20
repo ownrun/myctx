@@ -1,3 +1,4 @@
+use myctx_types::{CircleName, ShortDescription, SpaceName};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
@@ -42,9 +43,9 @@ pub struct CircleView {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct CreateCircleRequest {
-    pub name: String,
+    pub name: CircleName,
     #[serde(default)]
-    pub description: Option<String>,
+    pub description: Option<ShortDescription>,
     #[serde(default)]
     pub auto_co_own: Option<bool>,
     #[serde(default)]
@@ -55,7 +56,7 @@ pub struct CreateCircleRequest {
 #[serde(deny_unknown_fields)]
 pub struct UpdateCircleRequest {
     #[serde(default)]
-    pub description: Option<String>,
+    pub description: Option<ShortDescription>,
     #[serde(default)]
     pub auto_co_own: Option<bool>,
     #[serde(default)]
@@ -108,7 +109,7 @@ pub struct AddDocumentMemberRequest {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct LinkDocumentCircleRequest {
-    pub circle: String,
+    pub circle: CircleName,
     #[serde(default)]
     pub access: Option<String>,
     #[serde(default)]
@@ -137,7 +138,7 @@ pub struct DocumentAclMutationResponse {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct MoveDocumentSpaceRequest {
-    pub space: String,
+    pub space: SpaceName,
     #[serde(default)]
     pub confirm_share_secret: Option<bool>,
     #[serde(default)]

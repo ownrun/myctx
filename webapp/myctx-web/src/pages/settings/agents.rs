@@ -5,6 +5,7 @@ use leptos::ev;
 use leptos::prelude::*;
 use leptos::task::spawn_local;
 use myctx_http_client::{ApiClientError, ConsoleApi};
+use myctx_types::{AgentId, AgentName, CircleName};
 use myctx_ui::{AliveGuard, ConfirmDialogSpec, ConfirmModal, GenCounter};
 use myctx_wire::agents::{
     AgentDocumentView, AgentDocumentsPage, AgentDocumentsQuery, AgentLimitsRequest, AgentView,
@@ -15,7 +16,7 @@ use wasm_bindgen::JsCast;
 
 use super::approvals::{
     SecretApprovalsView, SharedApprovals, TimeoutHandle, access_agent_id, agent_label,
-    group_approvals, is_expired_iso, next_deadline_delay_ms,
+    group_approvals_by_agent, is_expired_iso, next_deadline_delay_ms,
 };
 use crate::app::AppOverlayState;
 use crate::routes::{SettingsRoute, is_auth_redirect_error};
@@ -25,7 +26,7 @@ const AGENTS_PER_PAGE: u32 = 50;
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct PendingForget {
     spec: ConfirmDialogSpec,
-    agent_id: String,
+    agent_id: AgentId,
     label: String,
 }
 
@@ -33,23 +34,15 @@ struct PendingForget {
 /// bind an older draft to a newer server revision.
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct AgentEditSnapshot {
-    agent_id: String,
+    agent_id: AgentId,
     revision: i64,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct DirectoryEntry {
-    id: String,
+    id: AgentId,
     name: String,
     agent: Option<AgentView>,
-}
-
-fn validate_agent_name(raw: &str) -> Result<String, String> {
-    let trimmed = raw.trim();
-    if trimmed.is_empty() || trimmed.chars().count() > 80 || trimmed.chars().any(char::is_control) {
-        return Err("Use 1 to 80 characters on one line.".to_string());
-    }
-    Ok(trimmed.to_string())
 }
 
 fn toggle_item<T: PartialEq>(list: &mut Vec<T>, item: T) {
@@ -83,7 +76,7 @@ fn validate_edit_save(
     current_agent: Option<&AgentView>,
     page: Option<&AgentDocumentsPage>,
     has_browse_error: bool,
-) -> Result<(String, i64), &'static str> {
+) -> Result<(AgentId, i64), &'static str> {
     let Some(snap) = snapshot else {
         return Err("Not currently editing agent access.");
     };
@@ -109,14 +102,14 @@ fn validate_edit_save(
 /// selection), keeping direct selection distinct from circle membership.
 fn format_edit_inclusion(
     doc_id: Uuid,
-    doc_circles: &[String],
+    doc_circles: &[CircleName],
     selected_docs: &[Uuid],
-    selected_circles: &[String],
+    selected_circles: &[CircleName],
 ) -> String {
     let mut parts: Vec<String> = doc_circles
         .iter()
         .filter(|c| selected_circles.contains(c))
-        .cloned()
+        .map(|c| c.as_str().to_string())
         .collect();
     if selected_docs.contains(&doc_id) {
         parts.push("Direct".to_string());
@@ -132,7 +125,7 @@ fn merge_directory_entries(
     agents: &[AgentView],
     live_approvals: &[SecretApprovalView],
 ) -> Vec<DirectoryEntry> {
-    let existing: HashSet<&str> = agents.iter().map(|a| a.id.as_str()).collect();
+    let existing: HashSet<&AgentId> = agents.iter().map(|a| &a.id).collect();
     let mut list: Vec<DirectoryEntry> = agents
         .iter()
         .map(|a| DirectoryEntry {
@@ -141,8 +134,8 @@ fn merge_directory_entries(
             agent: Some(a.clone()),
         })
         .collect();
-    for group in group_approvals(live_approvals, true) {
-        if !existing.contains(group.id.as_str()) {
+    for group in group_approvals_by_agent(live_approvals) {
+        if !existing.contains(&group.id) {
             list.push(DirectoryEntry {
                 id: group.id,
                 name: group.label,
@@ -248,7 +241,7 @@ pub fn AgentsSettingsView(
     let (edit_selected_only, set_edit_selected_only) = signal(false);
     let (edit_files, set_edit_files) = signal(true);
     let (edit_documents, set_edit_documents) = signal(Vec::<Uuid>::new());
-    let (edit_circles, set_edit_circles) = signal(Vec::<String>::new());
+    let (edit_circles, set_edit_circles) = signal(Vec::<CircleName>::new());
 
     let (renaming, set_renaming) = signal(false);
     let (rename_value, set_rename_value) = signal(String::new());
@@ -256,7 +249,7 @@ pub fn AgentsSettingsView(
     let (action_error, set_action_error) = signal(Option::<String>::None);
     let (confirm_forget, set_confirm_forget) = signal(Option::<PendingForget>::None);
 
-    let selected_agent_id = Signal::derive(move || route.get().selected);
+    let selected_agent_id = Signal::derive(move || route.get().agent);
     let editing = Signal::derive(move || edit_snapshot.get().is_some());
 
     // Centralized browse cancellation and reset so `browse_loading` can never stay stranded.
@@ -270,7 +263,7 @@ pub fn AgentsSettingsView(
     };
 
     let browse_agent_docs =
-        move |agent_id: String, expected_rev: i64, q: String, offset: u32, edit_mode: bool| {
+        move |agent_id: AgentId, expected_rev: i64, q: String, offset: u32, edit_mode: bool| {
             let Some(client) = api_store.try_get_value() else {
                 return;
             };
@@ -483,9 +476,9 @@ pub fn AgentsSettingsView(
                     }
                     let sel = selected_agent_id.get_untracked();
                     let should_browse = if edit_snapshot.get_untracked().is_none() {
-                        sel.as_deref().and_then(|id| {
+                        sel.as_ref().and_then(|id| {
                             list.iter()
-                                .find(|a| a.id == id && is_agent_connected(a, cur_now))
+                                .find(|a| &a.id == id && is_agent_connected(a, cur_now))
                                 .map(|a| (a.id.clone(), a.revision))
                         })
                     } else {
@@ -596,10 +589,10 @@ pub fn AgentsSettingsView(
         let Some(agent_id) = selected_agent_id.get_untracked() else {
             return;
         };
-        let next_name = match validate_agent_name(&rename_value.get_untracked()) {
+        let next_name = match AgentName::try_new(rename_value.get_untracked()) {
             Ok(n) => n,
-            Err(msg) => {
-                set_action_error.set(Some(msg));
+            Err(err) => {
+                set_action_error.set(Some(err.to_string()));
                 return;
             }
         };
@@ -760,7 +753,7 @@ pub fn AgentsSettingsView(
         });
     };
 
-    let open_forget = move |agent_id: String, label: String| {
+    let open_forget = move |agent_id: AgentId, label: String| {
         if overlay_state.is_some_and(|o| o.search_open.get_untracked()) || saving.get_untracked() {
             return;
         }
@@ -800,7 +793,7 @@ pub fn AgentsSettingsView(
         approvals.with(|list| {
             list.iter().any(|r| {
                 !is_expired_iso(r.expires_at.as_deref(), cur_now)
-                    && (access_agent_id(r) == sel_id || r.agent_id == sel_id)
+                    && (access_agent_id(r) == &sel_id || r.agent_id == sel_id)
             })
         })
     });
@@ -880,11 +873,11 @@ pub fn AgentsSettingsView(
                     .collect();
                 let all_inactive = inactive.get();
                 let has_approvals_error = approvals_error.get().is_some();
-                let by_agent: HashMap<String, _> = group_approvals(&live_approvals, true)
+                let by_agent: HashMap<AgentId, _> = group_approvals_by_agent(&live_approvals)
                     .into_iter()
                     .map(|g| (g.id.clone(), g))
                     .collect();
-                let inactive_ids: HashSet<String> =
+                let inactive_ids: HashSet<AgentId> =
                     all_inactive.iter().map(|i| i.agent_id.clone()).collect();
 
                 // Agent detail view
@@ -963,7 +956,7 @@ pub fn AgentsSettingsView(
                     let approved_doc_ids: HashSet<Uuid> = live_approvals
                         .iter()
                         .filter(|r| {
-                            (access_agent_id(r) == agent.id || r.agent_id == agent.id)
+                            (access_agent_id(r) == &agent.id || r.agent_id == agent.id)
                                 && r.available
                                 && r.decision != "pending"
                         })
@@ -1164,6 +1157,7 @@ pub fn AgentsSettingsView(
                                                                 {available_circles.clone().into_iter().map(|cname| {
                                                                     let c_check = cname.clone();
                                                                     let c_toggle = cname.clone();
+                                                                    let c_label = cname.as_str().to_string();
                                                                     view! {
                                                                         <label class="checkbox-label">
                                                                             <input
@@ -1174,7 +1168,7 @@ pub fn AgentsSettingsView(
                                                                                     set_edit_circles.update(|list| toggle_item(list, c_toggle.clone()));
                                                                                 }
                                                                             />
-                                                                            <span>{cname}</span>
+                                                                            <span>{c_label}</span>
                                                                         </label>
                                                                     }
                                                                 }).collect_view()}
@@ -1378,7 +1372,7 @@ pub fn AgentsSettingsView(
                                                                                     {row.title}
                                                                                 </button>
                                                                             </td>
-                                                                            <td><span class="badge">{row.space}</span></td>
+                                                                            <td><span class="badge">{row.space.as_str().to_string()}</span></td>
                                                                             <td class="muted">
                                                                                 {if is_edit {
                                                                                     let circles_for_cell = row_circles.clone();
@@ -1486,10 +1480,10 @@ pub fn AgentsSettingsView(
                     .cloned()
                     .collect();
 
-                let dir_ids: HashSet<&str> = directory.iter().map(|e| e.id.as_str()).collect();
+                let dir_ids: HashSet<&AgentId> = directory.iter().map(|e| &e.id).collect();
                 let older_inactive: Vec<InactiveAgentView> = all_inactive
                     .into_iter()
-                    .filter(|row| !dir_ids.contains(row.agent_id.as_str()))
+                    .filter(|row| !dir_ids.contains(&row.agent_id))
                     .collect();
 
                 view! {
@@ -1669,11 +1663,15 @@ pub fn AgentsSettingsView(
 
 #[cfg(test)]
 mod tests {
+    use myctx_types::{ConnectionId, SecretFieldId, SpaceName};
+
     use super::*;
 
-    fn sample_agent(selected: bool) -> AgentView {
-        AgentView {
-            id: "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef".to_string(),
+    fn sample_agent(selected: bool) -> Result<AgentView, Box<dyn std::error::Error>> {
+        Ok(AgentView {
+            id: AgentId::try_new(
+                "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+            )?,
             name: "Assistant".to_string(),
             client: "dyn$123".to_string(),
             issuer: "https://idp.example.com".to_string(),
@@ -1684,42 +1682,49 @@ mod tests {
             documents: Vec::new(),
             circles: Vec::new(),
             tokens: Vec::new(),
-        }
+        })
     }
 
-    fn sample_doc(role: &str, has_secret: bool) -> AgentDocumentView {
-        AgentDocumentView {
+    fn sample_doc(
+        role: &str,
+        has_secret: bool,
+    ) -> Result<AgentDocumentView, Box<dyn std::error::Error>> {
+        Ok(AgentDocumentView {
             id: Uuid::from_u128(1),
             title: "Taxes".to_string(),
-            space: "personal".to_string(),
+            space: SpaceName::try_new("personal")?,
             role: role.to_string(),
             archived: false,
             has_secret,
             files: vec!["form.pdf".to_string()],
             circles: Vec::new(),
-        }
+        })
     }
 
     #[test]
-    fn validates_agent_names_and_toggles_selection_items() {
+    fn validates_agent_names_and_toggles_selection_items() -> Result<(), Box<dyn std::error::Error>>
+    {
         assert_eq!(
-            validate_agent_name("  My Assistant  "),
-            Ok("My Assistant".to_string())
+            AgentName::try_new("  My Assistant  ")?.as_str(),
+            "My Assistant"
         );
-        assert!(validate_agent_name("   ").is_err());
-        assert!(validate_agent_name("line1\nline2").is_err());
-        assert!(validate_agent_name(&"a".repeat(81)).is_err());
+        assert!(AgentName::try_new("   ").is_err());
+        assert!(AgentName::try_new("line1\nline2").is_err());
+        assert!(AgentName::try_new("a".repeat(81)).is_err());
 
-        let mut list = vec!["family".to_string()];
-        toggle_item(&mut list, "cabin".to_string());
-        assert_eq!(list, vec!["family", "cabin"]);
-        toggle_item(&mut list, "family".to_string());
-        assert_eq!(list, vec!["cabin"]);
+        let family = CircleName::try_new("family")?;
+        let cabin = CircleName::try_new("cabin")?;
+        let mut list = vec![family.clone()];
+        toggle_item(&mut list, cabin.clone());
+        assert_eq!(list, vec![family.clone(), cabin.clone()]);
+        toggle_item(&mut list, family);
+        assert_eq!(list, vec![cabin]);
+        Ok(())
     }
 
     #[test]
-    fn computes_effective_document_access_summary() {
-        let agent = sample_agent(false);
+    fn computes_effective_document_access_summary() -> Result<(), Box<dyn std::error::Error>> {
+        let agent = sample_agent(false)?;
         let scopes: HashSet<String> = [
             "context:read",
             "context:write",
@@ -1730,7 +1735,7 @@ mod tests {
         .into_iter()
         .map(str::to_string)
         .collect();
-        let doc = sample_doc("owner", true);
+        let doc = sample_doc("owner", true)?;
 
         assert_eq!(
             format_document_access(&agent, &scopes, &doc, true, false, true),
@@ -1744,23 +1749,25 @@ mod tests {
             format_document_access(&agent, &scopes, &doc, true, true, false),
             "Disconnected"
         );
-        let empty_selected = sample_agent(true);
+        let empty_selected = sample_agent(true)?;
         assert_eq!(
             format_document_access(&empty_selected, &scopes, &doc, true, true, true),
             "No access"
         );
+        Ok(())
     }
 
     #[test]
-    fn validates_edit_snapshot_optimistic_lock_and_browse_page_consistency() {
-        let agent = sample_agent(false);
+    fn validates_edit_snapshot_optimistic_lock_and_browse_page_consistency()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let agent = sample_agent(false)?;
         let snap = AgentEditSnapshot {
             agent_id: agent.id.clone(),
             revision: 2,
         };
         let matching_page = AgentDocumentsPage {
             revision: 2,
-            circles: vec!["family".to_string()],
+            circles: vec![CircleName::try_new("family")?],
             documents: Vec::new(),
         };
         assert_eq!(
@@ -1785,18 +1792,27 @@ mod tests {
             documents: Vec::new(),
         };
         assert!(validate_edit_save(Some(&snap), Some(&agent), Some(&stale_page), false).is_err());
+        Ok(())
     }
 
     #[test]
-    fn formats_independent_direct_and_circle_inclusion_and_merges_approval_only_agents() {
+    fn formats_independent_direct_and_circle_inclusion_and_merges_approval_only_agents()
+    -> Result<(), Box<dyn std::error::Error>> {
         let doc_id = Uuid::from_u128(7);
-        let doc_circles = vec!["family".to_string(), "cabin".to_string()];
+        let family = CircleName::try_new("family")?;
+        let cabin = CircleName::try_new("cabin")?;
+        let doc_circles = vec![family.clone(), cabin];
         assert_eq!(
-            format_edit_inclusion(doc_id, &doc_circles, &[doc_id], &["family".to_string()]),
+            format_edit_inclusion(
+                doc_id,
+                &doc_circles,
+                &[doc_id],
+                std::slice::from_ref(&family)
+            ),
             "family, Direct"
         );
         assert_eq!(
-            format_edit_inclusion(doc_id, &doc_circles, &[], &["family".to_string()]),
+            format_edit_inclusion(doc_id, &doc_circles, &[], std::slice::from_ref(&family)),
             "family"
         );
         assert_eq!(
@@ -1808,26 +1824,29 @@ mod tests {
             "Excluded"
         );
 
-        let agent = sample_agent(false);
+        let agent = sample_agent(false)?;
         let approval_only = SecretApprovalView {
             id: Uuid::from_u128(10),
             document_id: doc_id,
             title: Some("Doc".to_string()),
-            space: Some("alice".to_string()),
+            space: Some(SpaceName::try_new("alice")?),
             key: "secret.pin".to_string(),
             file_id: None,
             issuer: "https://idp.example.com".to_string(),
             client_id: "dyn$old".to_string(),
-            connection_id: "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
-                .to_string(),
-            agent_id: "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
-                .to_string(),
+            connection_id: ConnectionId::try_new(
+                "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+            )?,
+            agent_id: AgentId::try_new(
+                "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+            )?,
             access_agent_id: None,
             default_name: Some("Historical Bot".to_string()),
             custom_name: None,
             reported_name: None,
-            field_id: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
-                .to_string(),
+            field_id: SecretFieldId::try_new(
+                "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            )?,
             can_remember: true,
             decision: "always".to_string(),
             requested_at: "2026-12-20T00:00:00Z".to_string(),
@@ -1841,5 +1860,6 @@ mod tests {
         assert!(merged[0].agent.is_some());
         assert!(merged[1].agent.is_none());
         assert_eq!(merged[1].name, "Historical Bot");
+        Ok(())
     }
 }

@@ -4,6 +4,7 @@ mod approvals;
 
 use leptos::prelude::*;
 use myctx_http_client::{ApiClientError, ConsoleApi};
+use myctx_types::AgentId;
 use uuid::Uuid;
 
 use self::account::AccountSettingsView;
@@ -26,7 +27,7 @@ pub fn SettingsView(
     on_auth_err: impl Fn(ApiClientError) + Copy + Send + Sync + 'static,
 ) -> impl IntoView {
     let active_tab = Memo::new(move |_| route.get().tab);
-    let no_embedded_agent = Signal::derive(|| Option::<String>::None);
+    let no_embedded_agent = Signal::derive(|| Option::<AgentId>::None);
 
     view! {
         <div class="sheet">

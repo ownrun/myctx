@@ -8,7 +8,9 @@ use axum::extract::rejection::JsonRejection;
 use axum::extract::{Path, Query, State};
 use axum::http::StatusCode;
 use axum::routing::{get, post, put};
-use myctx_core::validated::{LinkRelation, SecretFieldKey, ShortDescription};
+use myctx_core::validated::SecretFieldKey;
+#[cfg(test)]
+use myctx_core::validated::{LinkRelation, ShortDescription};
 use myctx_oauth::WebSessionUser;
 use myctx_store::agents;
 use myctx_store::documents as documents_domain;
@@ -390,12 +392,14 @@ enum DocumentLinkDirection {
     Incoming,
 }
 
+#[cfg(test)]
 fn normalize_document_link_relation(raw: &str) -> Result<String, String> {
     LinkRelation::try_new(raw)
         .map(LinkRelation::into_inner)
         .map_err(|e| e.to_string())
 }
 
+#[cfg(test)]
 fn validate_document_link_note(raw: Option<&str>) -> Result<String, String> {
     match raw {
         None => Ok(String::new()),
@@ -432,8 +436,12 @@ fn validate_create_document_link(
     if req.to_id == from_id {
         return Err("Cannot link a document to itself.".to_string());
     }
-    let relation = normalize_document_link_relation(&req.relation)?;
-    let note = validate_document_link_note(req.note.as_deref())?;
+    let relation = req.relation.as_str().to_string();
+    let note = req
+        .note
+        .as_ref()
+        .map(|n| n.as_str().to_string())
+        .unwrap_or_default();
     let reason = validate_reason(req.reason.as_deref(), "Linked document in web console")
         .map_err(|e| e.to_string())?;
     Ok(ValidatedCreateDocumentLink {
@@ -462,7 +470,7 @@ fn validate_delete_document_link(
         return Err("Cannot unlink a document from itself.".to_string());
     }
     let direction = parse_document_link_direction(req.direction.as_deref())?;
-    let relation = normalize_document_link_relation(&req.relation)?;
+    let relation = req.relation.as_str().to_string();
     let reason = validate_reason(
         req.reason.as_deref(),
         "Removed document link in web console",
@@ -650,12 +658,8 @@ async fn put_agent_name(
     payload: Result<Json<AgentNameRequest>, JsonRejection>,
 ) -> ApiResult {
     let payload = parse_json(payload)?;
-    let name = payload.name.trim();
-    if name.is_empty() || name.chars().count() > 80 || name.chars().any(char::is_control) {
-        return Err(bad_request("Use 1 to 80 characters on one line."));
-    }
     let tx = state.write_tx(session.user_id, "Rename agent".into());
-    secrets_domain::name_agent(&state.pools, &tx, agent, name.to_owned()).await?;
+    secrets_domain::name_agent(&state.pools, &tx, agent, payload.name.into_inner()).await?;
     Ok(no_cache_json(&OkResponse::OK))
 }
 

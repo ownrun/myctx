@@ -310,24 +310,22 @@ fn available_invitees(circle: &CircleView, known_users: &[String]) -> Vec<String
         .collect()
 }
 
-fn validate_create_inputs(raw_name: &str, raw_desc: &str) -> Result<(String, String), String> {
-    let normalized = raw_name.trim().to_ascii_lowercase();
-    let name = CircleName::try_new(normalized)
-        .map(CircleName::into_inner)
-        .map_err(|e| e.to_string())?;
-    let desc = ShortDescription::try_new(raw_desc)
-        .map(ShortDescription::into_inner)
-        .map_err(|e| e.to_string())?;
+fn validate_create_inputs(
+    raw_name: &str,
+    raw_desc: &str,
+) -> Result<(CircleName, ShortDescription), String> {
+    let name = CircleName::try_new(raw_name).map_err(|e| e.to_string())?;
+    let desc = ShortDescription::try_new(raw_desc).map_err(|e| e.to_string())?;
     Ok((name, desc))
 }
 
 fn build_circle_update_request(
     orig_desc: &str,
     orig_auto_co_own: bool,
-    next_desc: &str,
+    next_desc: &ShortDescription,
     next_auto_co_own: bool,
 ) -> Option<UpdateCircleRequest> {
-    let description = (next_desc.trim() != orig_desc.trim()).then(|| next_desc.to_string());
+    let description = (next_desc.as_str() != orig_desc.trim()).then(|| next_desc.clone());
     let auto_co_own = (next_auto_co_own != orig_auto_co_own).then_some(next_auto_co_own);
     if description.is_none() && auto_co_own.is_none() {
         return None;
@@ -955,7 +953,7 @@ pub fn CirclesView(
         let Some((sel_gen, sel_arc)) = selection_gen.current_token() else {
             return;
         };
-        let Some(epoch) = try_lock_circle(&name) else {
+        let Some(epoch) = try_lock_circle(name.as_str()) else {
             set_create_error.set(Some(format!(
                 "An operation for circle \"{name}\" is already in progress."
             )));
@@ -983,7 +981,7 @@ pub fn CirclesView(
                     let created_name = env.circle.name.clone();
                     let mut should_apply = false;
                     let _ = coordinator.state.try_update(|m| {
-                        should_apply = m.finish_success(&name, epoch);
+                        should_apply = m.finish_success(name.as_str(), epoch);
                     });
                     if should_apply {
                         coordinator.apply_circle_update(env.circle);
@@ -1005,7 +1003,7 @@ pub fn CirclesView(
                 }
                 Err(err) => {
                     handle_mutation_error(
-                        &name,
+                        name.as_str(),
                         epoch,
                         err,
                         is_alive,
@@ -1028,7 +1026,7 @@ pub fn CirclesView(
         }
         let raw_desc = edit_desc.get_untracked();
         let desc = match ShortDescription::try_new(&raw_desc) {
-            Ok(d) => d.into_inner(),
+            Ok(d) => d,
             Err(err) => {
                 set_settings_error.set(Some(err.to_string()));
                 return;
@@ -2037,42 +2035,50 @@ mod tests {
         ];
         assert_eq!(available_invitees(&c, &known), vec!["mom", "dad"]);
 
-        let (name, desc) =
-            validate_create_inputs(" Tax-2026 ", "Household taxes").unwrap_or_default();
-        assert_eq!(name, "tax-2026");
-        assert_eq!(desc, "Household taxes");
+        let Ok((name, desc)) = validate_create_inputs(" Tax-2026 ", "Household taxes") else {
+            panic!("valid circle inputs");
+        };
+        assert_eq!(name.as_str(), "tax-2026");
+        assert_eq!(desc.as_str(), "Household taxes");
         assert!(validate_create_inputs("1invalid", "").is_err());
         assert!(validate_create_inputs("family", "line1\nline2").is_err());
     }
 
     #[test]
-    fn builds_partial_circle_update_requests() {
+    fn builds_partial_circle_update_requests() -> Result<(), Box<dyn std::error::Error>> {
+        let shared = ShortDescription::try_new("Shared")?;
+        let updated = ShortDescription::try_new("Updated")?;
+
         // No-op returns None.
-        assert!(build_circle_update_request("Shared", false, "Shared", false).is_none());
+        assert!(build_circle_update_request("Shared", false, &shared, false).is_none());
 
         // Changing description alone omits auto_co_own so concurrent toggles are preserved.
-        let desc_only = build_circle_update_request("Shared", false, "Updated", false);
+        let desc_only = build_circle_update_request("Shared", false, &updated, false);
         assert_eq!(
-            desc_only.as_ref().and_then(|r| r.description.as_deref()),
+            desc_only
+                .as_ref()
+                .and_then(|r| r.description.as_ref().map(ShortDescription::as_str)),
             Some("Updated")
         );
         assert_eq!(desc_only.as_ref().and_then(|r| r.auto_co_own), None);
 
         // Changing auto_co_own alone omits description.
-        let co_own_only = build_circle_update_request("Shared", false, "Shared", true);
+        let co_own_only = build_circle_update_request("Shared", false, &shared, true);
         assert_eq!(
-            co_own_only.as_ref().and_then(|r| r.description.as_deref()),
+            co_own_only.as_ref().and_then(|r| r.description.as_ref()),
             None
         );
         assert_eq!(co_own_only.as_ref().and_then(|r| r.auto_co_own), Some(true));
 
         // Changing both sends both.
-        let both = build_circle_update_request("Shared", false, "Updated", true);
+        let both = build_circle_update_request("Shared", false, &updated, true);
         assert_eq!(
-            both.as_ref().and_then(|r| r.description.as_deref()),
+            both.as_ref()
+                .and_then(|r| r.description.as_ref().map(ShortDescription::as_str)),
             Some("Updated")
         );
         assert_eq!(both.as_ref().and_then(|r| r.auto_co_own), Some(true));
+        Ok(())
     }
 
     #[test]

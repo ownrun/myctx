@@ -8,6 +8,7 @@ use std::pin::Pin;
 use std::sync::Arc;
 use std::time::Duration;
 
+use myctx_types::{AgentId, AgentName, OidcProviderId};
 use myctx_wire::OkResponse;
 use myctx_wire::agents::{
     AgentDocumentsPage, AgentDocumentsQuery, AgentLimitsRequest, AgentView, InactiveAgentView,
@@ -845,10 +846,13 @@ impl ConsoleApi {
         self.call(ApiRequest::get("/api/auth/identities"))
     }
 
-    pub fn link_auth_identity(&self, provider_id: &str) -> ApiCall<LinkIdentityResponse> {
+    pub fn link_auth_identity(
+        &self,
+        provider_id: &OidcProviderId,
+    ) -> ApiCall<LinkIdentityResponse> {
         self.call(
             ApiRequest::post("/api/auth/identities/link").json(&LinkIdentityPayload {
-                provider_id: provider_id.to_string(),
+                provider_id: provider_id.clone(),
             }),
         )
     }
@@ -874,7 +878,7 @@ impl ConsoleApi {
 
     pub fn agent_documents(
         &self,
-        agent_id: &str,
+        agent_id: &AgentId,
         query: &AgentDocumentsQuery,
     ) -> ApiCall<AgentDocumentsPage> {
         self.call(ApiRequest::get(build_agent_documents_path(agent_id, query)))
@@ -882,19 +886,18 @@ impl ConsoleApi {
 
     pub fn update_agent_access(
         &self,
-        agent_id: &str,
+        agent_id: &AgentId,
         req: &AgentLimitsRequest,
     ) -> ApiCall<OkResponse> {
-        let encoded = encode_path_segment(agent_id);
+        let encoded = encode_path_segment(agent_id.as_str());
         self.call(ApiRequest::put(format!("/api/agents/{encoded}")).json(req))
     }
 
-    pub fn rename_agent(&self, agent_id: &str, name: &str) -> ApiCall<OkResponse> {
-        let encoded = encode_path_segment(agent_id);
+    pub fn rename_agent(&self, agent_id: &AgentId, name: &AgentName) -> ApiCall<OkResponse> {
+        let encoded = encode_path_segment(agent_id.as_str());
         self.call(
-            ApiRequest::put(format!("/api/agents/{encoded}/name")).json(&AgentNameRequest {
-                name: name.to_string(),
-            }),
+            ApiRequest::put(format!("/api/agents/{encoded}/name"))
+                .json(&AgentNameRequest { name: name.clone() }),
         )
     }
 
@@ -902,8 +905,8 @@ impl ConsoleApi {
         self.call(ApiRequest::get("/api/secret-agents/inactive"))
     }
 
-    pub fn forget_agent(&self, agent_id: &str) -> ApiCall<OkResponse> {
-        let encoded = encode_path_segment(agent_id);
+    pub fn forget_agent(&self, agent_id: &AgentId) -> ApiCall<OkResponse> {
+        let encoded = encode_path_segment(agent_id.as_str());
         self.call(ApiRequest::post(format!(
             "/api/secret-agents/{encoded}/forget"
         )))
@@ -1064,8 +1067,8 @@ pub fn build_circles_path(include_archived: bool) -> String {
     }
 }
 
-pub fn build_agent_documents_path(agent_id: &str, query: &AgentDocumentsQuery) -> String {
-    let encoded = encode_path_segment(agent_id);
+pub fn build_agent_documents_path(agent_id: &AgentId, query: &AgentDocumentsQuery) -> String {
+    let encoded = encode_path_segment(agent_id.as_str());
     let mut ser = form_urlencoded::Serializer::new(String::new());
     ser.append_pair("q", &query.q);
     ser.append_pair("offset", &query.offset.to_string());
@@ -1234,8 +1237,11 @@ mod tests {
         assert_eq!(abort_call.request().group(), RouteGroup::File);
         assert!(abort_call.request().json_body().is_none());
 
+        let Ok(agent_id) = AgentId::try_new("0123456789abcdef".repeat(4)) else {
+            panic!("valid digest");
+        };
         let agent_docs_call = api.agent_documents(
-            "agent/1",
+            &agent_id,
             &AgentDocumentsQuery {
                 q: "tax 2026".to_string(),
                 offset: 50,
@@ -1244,7 +1250,7 @@ mod tests {
         );
         assert_eq!(
             agent_docs_call.request().path(),
-            "/api/agents/agent%2F1?q=tax+2026&offset=50&edit=true"
+            format!("/api/agents/{agent_id}?q=tax+2026&offset=50&edit=true")
         );
         assert_eq!(agent_docs_call.request().effect_kind(), Effect::Read);
 

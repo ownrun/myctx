@@ -1,5 +1,6 @@
 use std::fmt;
 
+use myctx_types::{AgentName, LinkRelation, ShortDescription};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
@@ -258,9 +259,9 @@ pub struct ContentBulkArchiveResponse {
 #[serde(deny_unknown_fields)]
 pub struct CreateDocumentLinkRequest {
     pub to_id: Uuid,
-    pub relation: String,
+    pub relation: LinkRelation,
     #[serde(default)]
-    pub note: Option<String>,
+    pub note: Option<ShortDescription>,
     #[serde(default)]
     pub reason: Option<String>,
 }
@@ -279,7 +280,7 @@ pub struct ContentDocumentLinkMutationResponse {
 #[serde(deny_unknown_fields)]
 pub struct DeleteDocumentLinkRequest {
     pub to_id: Uuid,
-    pub relation: String,
+    pub relation: LinkRelation,
     #[serde(default)]
     pub direction: Option<String>,
     #[serde(default)]
@@ -421,7 +422,7 @@ pub struct FileProtectionRequest {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct AgentNameRequest {
-    pub name: String,
+    pub name: AgentName,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

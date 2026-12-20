@@ -145,8 +145,8 @@ async fn post_api_auth_link_identity(
     require_fresh_auth(&state, &session)?;
     let payload = parse_json(payload)?;
 
-    let provider_id = payload.provider_id.trim();
-    if provider_id.is_empty() || !state.oauth.has_provider(provider_id) {
+    let provider_id = payload.provider_id.as_str();
+    if !state.oauth.has_provider(provider_id) {
         return Err(bad_request("Unknown identity provider."));
     }
 

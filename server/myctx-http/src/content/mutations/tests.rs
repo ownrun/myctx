@@ -352,8 +352,8 @@ fn document_link_create_and_delete_validation() -> anyhow::Result<()> {
         a,
         &CreateDocumentLinkRequest {
             to_id: b,
-            relation: " Evidence_For ".to_string(),
-            note: Some("  Exhibit A ".to_string()),
+            relation: LinkRelation::try_new(" Evidence_For ")?,
+            note: Some(ShortDescription::try_new("  Exhibit A ")?),
             reason: None,
         },
     )
@@ -369,7 +369,7 @@ fn document_link_create_and_delete_validation() -> anyhow::Result<()> {
             a,
             &CreateDocumentLinkRequest {
                 to_id: a,
-                relation: "related_to".to_string(),
+                relation: LinkRelation::try_new("related_to")?,
                 note: None,
                 reason: None,
             },
@@ -388,7 +388,7 @@ fn document_link_create_and_delete_validation() -> anyhow::Result<()> {
         a,
         &DeleteDocumentLinkRequest {
             to_id: b,
-            relation: "Part_Of".to_string(),
+            relation: LinkRelation::try_new("Part_Of")?,
             direction: None,
             reason: None,
         },
@@ -404,7 +404,7 @@ fn document_link_create_and_delete_validation() -> anyhow::Result<()> {
         a,
         &DeleteDocumentLinkRequest {
             to_id: b,
-            relation: "evidence_for".to_string(),
+            relation: LinkRelation::try_new("evidence_for")?,
             direction: Some("incoming".to_string()),
             reason: Some("  Cleanup duplicate link ".to_string()),
         },
@@ -421,7 +421,7 @@ fn document_link_create_and_delete_validation() -> anyhow::Result<()> {
             a,
             &DeleteDocumentLinkRequest {
                 to_id: a,
-                relation: "part_of".to_string(),
+                relation: LinkRelation::try_new("part_of")?,
                 direction: None,
                 reason: None,
             },

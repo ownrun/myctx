@@ -4,6 +4,7 @@ use leptos::ev;
 use leptos::prelude::*;
 use leptos::task::spawn_local;
 use myctx_http_client::{ApiClientError, ConsoleApi};
+use myctx_types::{CircleName, SpaceName};
 use myctx_ui::AliveGuard;
 use myctx_wire::circles::{
     AddDocumentMemberRequest, LinkDocumentCircleRequest, MoveDocumentSpaceRequest,
@@ -36,10 +37,13 @@ pub fn AccessPanel(
 
     let move_space = move |ev: ev::SubmitEvent| {
         ev.prevent_default();
-        let sp = target_space.get().trim().to_string();
-        if sp.is_empty() {
-            return;
-        }
+        let sp = match SpaceName::try_new(target_space.get()) {
+            Ok(sp) => sp,
+            Err(err) => {
+                let _ = on_flash.try_run(err.to_string());
+                return;
+            }
+        };
         let Some(client) = api_store.try_get_value() else {
             return;
         };
@@ -132,10 +136,13 @@ pub fn AccessPanel(
 
     let link_circle = move |ev: ev::SubmitEvent| {
         ev.prevent_default();
-        let circle = circle_name.get().trim().to_string();
-        if circle.is_empty() {
-            return;
-        }
+        let circle = match CircleName::try_new(circle_name.get()) {
+            Ok(c) => c,
+            Err(err) => {
+                let _ = on_flash.try_run(err.to_string());
+                return;
+            }
+        };
         let Some(client) = api_store.try_get_value() else {
             return;
         };

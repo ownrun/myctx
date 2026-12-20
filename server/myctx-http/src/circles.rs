@@ -7,7 +7,9 @@ use axum::extract::{Path, Query, State};
 use axum::http::StatusCode;
 use axum::routing::{get, post, put};
 use myctx_core::error::{AppError, McpErrorCode};
-use myctx_core::validated::{CircleName, ShortDescription, SpaceName, Username};
+#[cfg(test)]
+use myctx_core::validated::SpaceName;
+use myctx_core::validated::{CircleName, ShortDescription, Username};
 use myctx_oauth::WebSessionUser;
 use myctx_store::circles::{
     self as circles_domain, AddDocumentMemberParams, CircleDetail, CircleDetailOptions,
@@ -115,6 +117,7 @@ fn normalize_circle_name(raw: &str) -> Result<String, AppError> {
         .map_err(AppError::from)
 }
 
+#[cfg(test)]
 fn normalize_space_slug(raw: &str) -> Result<String, AppError> {
     SpaceName::try_new(raw)
         .map(SpaceName::into_inner)
@@ -150,6 +153,7 @@ fn parse_circle_access(raw: &str) -> Result<&'static str, AppError> {
     }
 }
 
+#[cfg(test)]
 fn validate_description(raw: Option<&str>) -> Result<Option<String>, AppError> {
     raw.map(|s| ShortDescription::try_new(s).map(ShortDescription::into_inner))
         .transpose()
@@ -217,8 +221,11 @@ async fn post_api_create_circle(
     payload: Result<Json<CreateCircleRequest>, JsonRejection>,
 ) -> ApiResult {
     let req = parse_json(payload)?;
-    let name = normalize_circle_name(&req.name)?;
-    let description = validate_description(req.description.as_deref())?.unwrap_or_default();
+    let name = req.name.into_inner();
+    let description = req
+        .description
+        .map(ShortDescription::into_inner)
+        .unwrap_or_default();
     let reason = validate_reason(req.reason.as_deref(), "Created circle from web console")?;
     let tx_ctx = state.write_tx(session.user_id, reason);
     let circle = circles_domain::create_circle(
@@ -247,7 +254,7 @@ async fn put_api_update_circle(
 ) -> ApiResult {
     let req = parse_json(payload)?;
     let name = normalize_circle_name(&raw_name)?;
-    let description = validate_description(req.description.as_deref())?;
+    let description = req.description.map(ShortDescription::into_inner);
     if description.is_none() && req.auto_co_own.is_none() {
         return Err(AppError::tool(
             McpErrorCode::InvalidInput,
@@ -544,7 +551,7 @@ async fn post_api_link_document_circle(
 ) -> ApiResult {
     let document_id = parse_document_id(&raw_id)?;
     let req = parse_json(payload)?;
-    let circle = normalize_circle_name(&req.circle)?;
+    let circle = req.circle.into_inner();
     let access = match req.access.as_deref() {
         Some(raw) => parse_circle_access(raw)?,
         None => "write",
@@ -628,7 +635,7 @@ async fn put_api_move_document_space(
 ) -> ApiResult {
     let document_id = parse_document_id(&raw_id)?;
     let req = parse_json(payload)?;
-    let space = normalize_space_slug(&req.space)?;
+    let space = req.space.into_inner();
     let reason = validate_reason(req.reason.as_deref(), "Moved document space in web console")?;
     let tx_ctx = state.write_tx(session.user_id, reason);
 
@@ -781,13 +788,13 @@ mod tests {
             r#"{"space":"family","confirm_share_secret":true,"reason":"Promote to family"}"#,
         )
         .unwrap();
-        assert_eq!(parsed.space, "family");
+        assert_eq!(parsed.space.as_str(), "family");
         assert_eq!(parsed.confirm_share_secret, Some(true));
         assert_eq!(parsed.reason.as_deref(), Some("Promote to family"));
 
         let minimal: MoveDocumentSpaceRequest =
             serde_json::from_str(r#"{"space":"alice"}"#).unwrap();
-        assert_eq!(minimal.space, "alice");
+        assert_eq!(minimal.space.as_str(), "alice");
         assert_eq!(minimal.confirm_share_secret, None);
         assert_eq!(minimal.reason, None);
 

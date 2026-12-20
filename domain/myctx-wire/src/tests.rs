@@ -1,8 +1,15 @@
+use myctx_types::{
+    AgentId, CircleName, ConnectionId, SecretFieldId, ShortDescription, SpaceName, UserId, Username,
+};
 use uuid::Uuid;
 
-use crate::agents::{AgentDocumentsQuery, AgentLimitsRequest};
-use crate::auth::{MeResponse, UploadCapabilitiesView};
-use crate::content::{PutSecretRequest, SecretRevealResponse, UpdateContentDocumentRequest};
+use crate::agents::{AgentDocumentsQuery, AgentLimitsRequest, AgentView, SecretApprovalView};
+use crate::auth::{LinkIdentityPayload, MeResponse, UploadCapabilitiesView};
+use crate::circles::{CreateCircleRequest, MoveDocumentSpaceRequest};
+use crate::content::{
+    AgentNameRequest, CreateDocumentLinkRequest, PutSecretRequest, SecretRevealResponse,
+    UpdateContentDocumentRequest,
+};
 use crate::sources::{EmailImportStatusWire, ImapTlsModeWire, SourcePayload, SyncModeWire};
 use crate::{ApiErrorBody, ApiErrorEnvelope, DeletedResponse, OkResponse};
 
@@ -103,8 +110,8 @@ fn me_response_distinguishes_signed_in_and_signed_out() -> TestResult {
         authenticated: true,
         sources_enabled: true,
         allow_secrets: true,
-        user_id: myctx_types::UserId::from_non_nil(Uuid::now_v7())?,
-        user: "alice".to_string(),
+        user_id: UserId::from_non_nil(Uuid::now_v7())?,
+        user: Username::try_new("alice")?,
         display_name: "Alice".to_string(),
         target_space: "personal".to_string(),
         csrf_token: "tok".to_string(),
@@ -140,5 +147,89 @@ fn source_wire_enums_match_expected_json_values() -> TestResult {
         serde_json::to_string(&DeletedResponse { deleted: true })?,
         "{\"deleted\":true}"
     );
+    Ok(())
+}
+
+#[test]
+fn wire_nutype_fields_sanitize_and_reject_invalid_values() -> TestResult {
+    let circle: CreateCircleRequest = serde_json::from_value(serde_json::json!({
+        "name": "  Family-Home ",
+        "description": "  Shared docs  "
+    }))?;
+    assert_eq!(circle.name, CircleName::try_new("family-home")?);
+    assert_eq!(
+        circle.description.as_ref().map(ShortDescription::as_str),
+        Some("Shared docs")
+    );
+    assert!(
+        serde_json::from_value::<CreateCircleRequest>(serde_json::json!({ "name": "BAD SPACE" }))
+            .is_err()
+    );
+
+    let moved: MoveDocumentSpaceRequest = serde_json::from_value(serde_json::json!({
+        "space": "  Family "
+    }))?;
+    assert_eq!(moved.space, SpaceName::try_new("family")?);
+
+    let renamed: AgentNameRequest = serde_json::from_value(serde_json::json!({
+        "name": "  Work Bot  "
+    }))?;
+    assert_eq!(renamed.name.as_str(), "Work Bot");
+    assert!(
+        serde_json::from_value::<AgentNameRequest>(serde_json::json!({ "name": "a\nb" })).is_err()
+    );
+
+    let link: CreateDocumentLinkRequest = serde_json::from_value(serde_json::json!({
+        "to_id": Uuid::now_v7(),
+        "relation": " Evidence_For ",
+        "note": "  Exhibit A  "
+    }))?;
+    assert_eq!(link.relation.as_str(), "evidence_for");
+    assert_eq!(
+        link.note.as_ref().map(ShortDescription::as_str),
+        Some("Exhibit A")
+    );
+
+    let link_id: LinkIdentityPayload = serde_json::from_value(serde_json::json!({
+        "provider_id": "  Dex "
+    }))?;
+    assert_eq!(link_id.provider_id.as_str(), "dex");
+
+    let digest = "0123456789abcdef".repeat(4);
+    let agent: AgentView = serde_json::from_value(serde_json::json!({
+        "id": digest,
+        "name": "Bot",
+        "client": "dyn$1",
+        "issuer": "https://idp.example.com",
+        "seen": "2026-12-20T00:00:00Z",
+        "revision": 1,
+        "selected": false,
+        "files": true,
+        "documents": [],
+        "circles": ["family"],
+        "tokens": []
+    }))?;
+    assert_eq!(agent.id, AgentId::try_new(&digest)?);
+
+    let approval: SecretApprovalView = serde_json::from_value(serde_json::json!({
+        "id": Uuid::now_v7(),
+        "document_id": Uuid::now_v7(),
+        "title": "Doc",
+        "space": "family",
+        "key": "secret.pin",
+        "issuer": "https://idp.example.com",
+        "client_id": "dyn$1",
+        "connection_id": digest,
+        "agent_id": digest,
+        "field_id": digest,
+        "can_remember": true,
+        "decision": "pending",
+        "requested_at": "2026-12-20T00:00:00Z",
+        "granted_at": null,
+        "expires_at": null,
+        "available": true
+    }))?;
+    assert_eq!(approval.connection_id, ConnectionId::try_new(&digest)?);
+    assert_eq!(approval.field_id, SecretFieldId::try_new(&digest)?);
     Ok(())
 }
