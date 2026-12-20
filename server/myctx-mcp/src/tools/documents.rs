@@ -371,6 +371,7 @@ pub async fn search_documents(
                 source_prefix: None,
                 sort: DocumentSortOrder::Relevance,
             },
+            0..limit as usize,
         )
         .await?
     };

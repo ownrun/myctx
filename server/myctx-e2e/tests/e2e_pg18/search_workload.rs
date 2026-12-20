@@ -1,6 +1,8 @@
 //! Measure work in the caller's transaction. Wall time is diagnostic only.
 use anyhow::Result;
-use myctx::store::documents::{DocumentSortOrder, SearchDocumentsQuery, query_lexical_in_tx};
+use myctx::store::documents::{
+    DocumentSortOrder, SearchDocumentsQuery, load_search_previews, query_lexical_in_tx,
+};
 use myctx::types::{FILE_EXTRACTOR_VERSION, IMPORTED_OCR_VERSION};
 use serde_json::Value;
 use sqlx::Executor as _;
@@ -70,11 +72,33 @@ async fn keyword_search(env: &E2eEnv) -> Result<()> {
         source_prefix: None,
         sort: DocumentSortOrder::Relevance,
     };
-    let hits = query_lexical_in_tx(&mut tx, &query, true, true).await?;
+    let mut hits = query_lexical_in_tx(&mut tx, &query, true, true).await?;
+    assert_eq!(hits.len(), query.sql_limit as usize);
+    assert!(hits.iter().all(|hit| hit.snippet.is_none()));
+    let calls = "SELECT coalesce(pg_stat_get_xact_function_calls(
+         'context.search_headline(text,tsquery,regconfig[])'::regprocedure),0)";
+    let rendered: i64 = sqlx::query_scalar(calls).fetch_one(&mut *tx).await?;
+    assert_eq!(rendered, 0, "ranking must not render headlines");
+
+    // Only the selected page should render, even with a cached plan.
+    load_search_previews(&mut tx, &mut hits[3..5]).await?;
+    for (pos, hit) in hits.iter().enumerate() {
+        assert_eq!(
+            hit.snippet.as_deref(),
+            (3..5).contains(&pos).then_some("abcdefgh")
+        );
+    }
+    // A changed version or narrower read scope must suppress the second read.
+    hits[5].version -= 1;
+    load_search_previews(&mut tx, &mut hits[5..6]).await?;
+    tx.execute("SET LOCAL myctx.scopes = 'vault:read'").await?;
+    load_search_previews(&mut tx, &mut hits[6..7]).await?;
+    assert!(hits[5].snippet.is_none() && hits[6].snippet.is_none());
+    let rendered: i64 = sqlx::query_scalar(calls).fetch_one(&mut *tx).await?;
+    assert_eq!(rendered, 2, "render one headline per visible page row");
     tx.execute("RESET ROLE").await?;
     let after = checks(&mut tx).await?;
     tx.rollback().await?;
-    assert_eq!(hits.len(), query.sql_limit as usize);
     for hit in &hits {
         assert!(hit.my_access_level >= 1);
         assert_eq!(hit.match_type.as_deref(), Some("title+fts"));

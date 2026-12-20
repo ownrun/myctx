@@ -73,14 +73,15 @@ queries, filters and permissions. An agent can see fewer results than its user.
 ```mermaid
 flowchart TD
     accTitle: From a single query to document results
-    accDescr: Both clients use the same search rules. Each retrieval path checks access before ranking. Matches are grouped by document before the result limit applies.
+    accDescr: Both clients check access before ranking. After selecting the page, a single read rechecks permissions and versions before rendering document previews.
     C["Console"] --> Q["Query and caller"]
     M["MCP agent"] --> Q
     Q --> K["Keyword search of permitted sources"]
     Q -->|When eligible| S["Similarity over permitted vectors"]
     K --> R["Group matches and rank documents"]
     S --> R
-    R --> P["Apply the result limit and include match details"]
+    R --> P["Select the requested page"]
+    P --> H["Recheck access and versions for document previews"]
 ```
 
 ### 2.1 What can match
@@ -217,6 +218,19 @@ the result limit. A document that matches by both title and attachment
 appears once, with the attachment still visible. The [ranking rules](../architecture.md#semantic-search)
 define how to combine ranks and choose snippets and page numbers.
 
+**Generate document previews after selecting the page.** A search for
+`repo review` and one for `deployment` can point to different paragraphs
+in the same document. At write time, index the words. At search time,
+carry the [expanded keyword terms](../../migrations/20261220000030_search_previews.up.sql)
+or semantic passage offsets through ranking. Neither branch needs a
+rendered snippet to decide which documents win.
+
+For the selected documents, [one batch read](../../server/myctx-store/src/search_previews.sql)
+checks current access and requires the same document version. If either
+check fails, omit that preview. Rows used only for tag counts or to detect
+another page get no preview. Attachment excerpts still come from the
+first matching page lookup.
+
 ### 2.5 When changes become searchable
 
 A committed title or filename can match immediately. Extracted text
@@ -311,6 +325,10 @@ builds excerpts under RLS.
   and reconcile duplicate documents themselves.
 - **One vector for a file and its name** could let protected text change
   the ranking of a name that an agent may discover.
+- **A fixed preview on save** misses hits deep in the body. In a
+  [passage experiment](../research/search-previews.md), precomputed word
+  indexes per passage reduced rendering time further, but add write cost
+  and can split phrases. Keep whole-document highlighting for now.
 - **Full-text search on pages** would lose literal fragments such as part
   of a reference number.
 - **Scanning every file in page order** makes rare matches and misses expensive.
@@ -323,6 +341,11 @@ The keyword and semantic branches can observe different committed
 changes. Query text can reach the configured encoder, including
 a remote provider. Keep secrets out of queries and discoverable names.
 See the [trust boundaries](../architecture.md#trust-boundaries).
+
+Rendering the selected page adds a database round trip when document
+previews are needed. Measure end-to-end latency as well as the number
+of headlines rendered. The extra read may outweigh the savings when
+every candidate fits on one page.
 
 Exact similarity work grows with the number of eligible vectors, even
 for a short result list. Revisit the [choice of exact search](0004-search-architecture.md)

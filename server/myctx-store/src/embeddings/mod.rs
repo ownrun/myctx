@@ -9,11 +9,14 @@ use std::time::Duration;
 use myctx_core::config::Config;
 use myctx_core::db::{DbPools, TxContext};
 use myctx_core::error::AppError;
+use sqlx::Row;
 use tokio::sync::Semaphore;
 
 pub use self::index::run_indexer;
 use self::provider::EmbeddingProvider;
-use crate::documents::{DocumentListRow, SearchDocumentsQuery, map_document_list_row};
+use crate::documents::{
+    DocumentListRow, SearchDocumentsQuery, SearchPreview, map_document_list_row,
+};
 
 const QUERY_TIMEOUT: Duration = Duration::from_millis(900);
 static QUERY_SLOTS: Semaphore = Semaphore::const_new(4);
@@ -141,15 +144,26 @@ async fn try_search(
         .ok()?;
     Some(
         rows.into_iter()
-            .map(|r| map_document_list_row(r, true))
+            .map(|r| {
+                let start: Option<i32> = r.get("start_char");
+                let end: Option<i32> = r.get("end_char");
+                let mut row = map_document_list_row(r, true);
+                row.preview = start
+                    .zip(end)
+                    .map(|(start_char, end_char)| SearchPreview::Passage {
+                        start_char,
+                        end_char,
+                    });
+                row
+            })
             .collect(),
     )
 }
 
 // A document can match keywords in its body and semantics on an attachment.
 fn merge_matches(hit: &mut DocumentListRow, other: DocumentListRow) {
-    if hit.snippet.is_none() {
-        hit.snippet = other.snippet;
+    if hit.preview.is_none() && hit.version == other.version {
+        hit.preview = other.preview;
     }
     let Some(serde_json::Value::Array(extra)) = other.matches else {
         return;
@@ -243,7 +257,10 @@ mod tests {
             id: uuid::Uuid::from_u128(id),
             space: "example".into(),
             title: "example".into(),
-            snippet: Some(source.into()),
+            snippet: None,
+            preview: Some(SearchPreview::Headline {
+                terms: source.into(),
+            }),
             tags: vec![],
             external_key: None,
             starts_on: None,
@@ -270,7 +287,9 @@ mod tests {
         );
         let ids: Vec<_> = result.iter().map(|r| r.id.as_u128()).collect();
         assert_eq!(ids, [2, 1, 3]);
-        assert_eq!(result[0].snippet.as_deref(), Some("fts"));
+        assert!(
+            matches!(&result[0].preview, Some(SearchPreview::Headline { terms }) if terms == "fts")
+        );
         assert_eq!(fuse(vec![hit(1, "fts")], vec![], 1)[0].score, Some(0.7));
     }
 
