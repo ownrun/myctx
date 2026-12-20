@@ -46,4 +46,10 @@ Open a focused pull request against `main`. Include regression tests and updated
 
 **Keep personal context out of the repository.** Never include real names, handles, email addresses, domains, hostnames, IP addresses, account IDs, encryption recipients/keys, or excerpts from live records in code, tests, docs, examples, screenshots, commit messages, or PR descriptions. Reuse the fictional [demo cast](examples/demo/dex.yaml) (`Mom`, `Dad`, `Lee`, `Harvey`) or `alice`/`bob` with reserved domains (`example.com`, `*.example`). Check `git diff` before pushing; if personal data enters a branch, rewrite it out before merging rather than hiding it in a later commit.
 
-The [release workflow](.github/workflows/release.yml) uses the workspace version in `Cargo.toml`. A version such as `0.1.0-rc.1` produces a GitHub prerelease and a versioned image without updating `latest`.
+## 4. Publish a release
+
+Merge the workspace version bump, lockfile and matching `## vX.Y.Z` section in [the changelog](CHANGELOG.md). Wait for [CI](.github/workflows/ci.yml) on `main`, then run [Release](.github/workflows/release.yml) on that commit from GitHub Actions. Release creates the tag. Prereleases leave `latest` unchanged.
+
+[Package](.github/workflows/package.yml) builds and tests the downloads in CI. If the current commit has no bundle or it expired, manually run CI on `main` first. Release uses the successful run's artifacts without rebuilding them.
+
+Restrict the GitHub `release` environment to `main`. On the first public release, check the GHCR package visibility after staging. If anonymous pulls fail, make the package public and rerun the failed release job. Reuse the original run for retries. The workflow checks existing asset digests and refuses to replace conflicting versions.

@@ -33,3 +33,11 @@ updates:
       actions:
         patterns:
           - "*"
+
+  - package-ecosystem: "docker"
+    directory: "/examples/integrations/docker"
+    schedule:
+      interval: "weekly"
+    groups:
+      runtime-images:
+        patterns: ["*"]

@@ -1,0 +1,23 @@
+name: Setup Grype
+description: Share a daily database snapshot and check for updates before scanning.
+runs:
+  using: composite
+  steps:
+    - id: grype
+      uses: anchore/scan-action/download-grype@11983a512817154c80a9db660c1a184be7513ed6 # v7.4.3
+      with:
+        grype-version: v0.124.0
+    - id: date
+      shell: bash
+      run: echo "day=$(date -u +%F)" >> "$GITHUB_OUTPUT"
+    - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: ~/.cache/grype/db
+        key: grype-${{ runner.os }}-${{ hashFiles('.github/actions/setup-grype/action.yml') }}-${{ steps.date.outputs.day }}
+    - shell: bash
+      env:
+        GRYPE: ${{ steps.grype.outputs.cmd }}
+      run: |
+        "$GRYPE" db update
+        echo "GRYPE=$GRYPE" >> "$GITHUB_ENV"
+        echo "GRYPE_DB_AUTO_UPDATE=false" >> "$GITHUB_ENV"

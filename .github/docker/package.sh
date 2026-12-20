@@ -1,16 +1,22 @@
 #!/usr/bin/env bash
-# Export both release targets for anonymous downloads, even without a GHCR login.
+# Produce the only images used for smoke tests, scanning, downloads and GHCR.
 set -euo pipefail
 tag=${1:?image tag required}
 scratch=$(mktemp -d)
+trap 'rm -rf "$scratch"' EXIT
 for arch in amd64 arm64; do
-  docker buildx build --platform "linux/$arch" --file .github/docker/Dockerfile.release \
-    --tag "myctx:$tag" --output "type=docker,dest=$scratch/$arch.tar" .
-  gzip -n "$scratch/$arch.tar"
-  mv "$scratch/$arch.tar.gz" "dist/myctx-image-linux-$arch.tar.gz"
-  gzip -t "dist/myctx-image-linux-$arch.tar.gz"
+  case "$arch" in
+    amd64) asset=myctx-linux-x86_64 ;;
+    arm64) asset=myctx-linux-arm64 ;;
+  esac
+  mkdir -p "$scratch/dist/$arch"
+  install -m 0755 "dist/$asset" "$scratch/dist/$arch/myctx"
+  docker buildx build --platform "linux/$arch" --provenance=false \
+    --file examples/integrations/docker/Dockerfile --build-arg BINARY_SOURCE=prebuilt \
+    --label "org.opencontainers.image.source=https://github.com/$GITHUB_REPOSITORY" \
+    --label "org.opencontainers.image.revision=$GITHUB_SHA" \
+    --label "org.opencontainers.image.version=$tag" \
+    --label org.opencontainers.image.licenses=Apache-2.0 \
+    --tag "myctx:$tag" --output "type=docker,dest=$scratch/$arch.tar" "$scratch"
+  gzip -n -c "$scratch/$arch.tar" > "dist/myctx-image-linux-$arch.tar.gz"
 done
-rmdir "$scratch"
-docker load --input dist/myctx-image-linux-amd64.tar.gz
-docker run --pull=never --rm "myctx:$tag" --help > /dev/null
-docker run --pull=never --rm "myctx:$tag" roles-sql | grep "myctx_mcp" > /dev/null
