@@ -4,7 +4,9 @@ use chrono::{DateTime, SecondsFormat, Utc};
 use myctx_core::db::TxContext;
 use myctx_core::error::{AppError, McpErrorCode};
 use myctx_core::types::{AuthUser, FileLinkInfo, MAX_QUERY_CHARS};
-use myctx_core::validated::{AuthScope, DocumentTitle, MAX_DOCUMENT_TAGS, Tag};
+use myctx_core::validated::{
+    AuthScope, DocumentTitle, ExternalKey, McpAuditReason, SpaceName, Tag,
+};
 use myctx_files::resolve_file_size;
 use myctx_sources::query_source_import_stats;
 use myctx_sources::store::list_user_sources;
@@ -38,10 +40,7 @@ use crate::schema::documents::{
     validate_body_offset,
 };
 use crate::schema::sharing::{CircleLinkAccess, CircleMemberSummary, CircleSummary};
-use crate::schema::{
-    normalize_member_role, normalize_opt_space, normalize_space, parse_opt_timestamp,
-    parse_opt_uuid, parse_uuid, validate_external_key, validate_reason,
-};
+use crate::schema::{normalize_member_role, parse_opt_timestamp, parse_opt_uuid, parse_uuid};
 
 // ============================================================================
 // 1. orient
@@ -53,7 +52,7 @@ pub async fn orient(
     input: OrientInput,
 ) -> Result<CallToolResult, AppError> {
     require_scopes(auth, &[AuthScope::ContextRead])?;
-    let space = normalize_opt_space(input.space.as_deref())?;
+    let space = SpaceName::try_optional(input.space.as_deref())?.map(SpaceName::into_inner);
     let recent_limit = input.recent_limit.unwrap_or(10);
     reject_if(
         recent_limit > 20,
@@ -293,7 +292,7 @@ pub async fn search_documents(
         ));
     }
 
-    let space = normalize_opt_space(input.space.as_deref())?;
+    let space = SpaceName::try_optional(input.space.as_deref())?.map(SpaceName::into_inner);
     let tags = match input.tags.as_deref() {
         None => None,
         Some(raw) => {
@@ -441,8 +440,8 @@ pub async fn get_document(
                 ));
             }
             DocumentLookup::ByExternalKey {
-                space: normalize_space(sp)?,
-                external_key: validate_external_key(ext)?,
+                space: SpaceName::try_new(sp)?.into_inner(),
+                external_key: ExternalKey::try_new(ext)?.into_inner(),
             }
         }
         _ => {
@@ -627,7 +626,7 @@ pub async fn save_document(
     mut input: SaveDocumentInput,
 ) -> Result<CallToolResult, AppError> {
     require_scopes(auth, &[AuthScope::ContextRead, AuthScope::ContextWrite])?;
-    let reason = validate_reason(&input.reason)?;
+    let reason = McpAuditReason::try_new(&input.reason)?.into_inner();
 
     if let Some(ref body) = input.body
         && body.chars().count() > MAX_BODY_CHARS
@@ -644,11 +643,11 @@ pub async fn save_document(
         ends_on: parse_opt_timestamp(input.ends_on.as_deref(), "ends_on")?,
         external_key: match input.external_key.as_deref() {
             None => None,
-            Some(raw) => Some(validate_external_key(raw)?),
+            Some(raw) => Some(ExternalKey::try_new(raw)?.into_inner()),
         },
         tags: match input.tags.as_deref() {
             None => None,
-            Some(raw) => Some(Tag::normalize_list(raw, MAX_DOCUMENT_TAGS)?),
+            Some(raw) => Some(Tag::normalize_document_tags(raw)?),
         },
         aliases: input
             .search_aliases
@@ -895,7 +894,7 @@ fn parse_create_circles(
     let mut seen = HashSet::with_capacity(raw.len());
     let mut out = Vec::with_capacity(raw.len());
     for link in raw {
-        let circle_name = normalize_space(&link.circle)?;
+        let circle_name = SpaceName::try_new(&link.circle)?.into_inner();
         if !seen.insert(circle_name.clone()) {
             return Err(AppError::tool(
                 McpErrorCode::InvalidInput,
@@ -1003,7 +1002,7 @@ async fn create_or_upsert_document(
     }
 
     let space = match input.space.as_deref() {
-        Some(s) => normalize_space(s)?,
+        Some(s) => SpaceName::try_new(s)?.into_inner(),
         None => auth.db_role.as_str().to_string(),
     };
 
@@ -1193,8 +1192,8 @@ async fn move_document_space(
             "`expected_version` must be >= 1.",
         ));
     }
-    let target_space = normalize_space(&input.target_space)?;
-    let reason = validate_reason(&input.reason)?;
+    let target_space = SpaceName::try_new(&input.target_space)?.into_inner();
+    let reason = McpAuditReason::try_new(&input.reason)?.into_inner();
     let confirm_share_secret = input.confirm_share_secret.unwrap_or(false);
     let document_id = parse_uuid(&input.id, "id")?;
 
@@ -1236,7 +1235,7 @@ async fn archive_document(
     auth: &AuthUser,
     input: ArchiveDocumentInput,
 ) -> Result<CallToolResult, AppError> {
-    let reason = validate_reason(&input.reason)?;
+    let reason = McpAuditReason::try_new(&input.reason)?.into_inner();
 
     let ctx = rw_ctx(deps, auth, reason);
 
@@ -1418,7 +1417,7 @@ async fn restore_document(
     auth: &AuthUser,
     input: RestoreDocumentInput,
 ) -> Result<CallToolResult, AppError> {
-    let reason = validate_reason(&input.reason)?;
+    let reason = McpAuditReason::try_new(&input.reason)?.into_inner();
     let opt_document_id = parse_opt_uuid(input.id.as_deref(), "id")?;
     let opt_file_id = parse_opt_uuid(input.file_id.as_deref(), "file_id")?;
 

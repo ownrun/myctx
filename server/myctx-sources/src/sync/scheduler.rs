@@ -423,7 +423,7 @@ impl SourceSyncEngine {
                         folder,
                         imap_cfg,
                         parsed,
-                    ) {
+                    )? {
                         let upsert = self
                             .upsert_email_document(source, owner_username, folder, prepared)
                             .await

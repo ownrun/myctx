@@ -116,7 +116,7 @@ impl SourceSyncEngine {
             parsed,
             title,
             &tags,
-        );
+        )?;
 
         let preflight = preflight_import(
             self,
@@ -283,7 +283,7 @@ impl SourceSyncEngine {
             sorted_messages,
             title,
             &tags,
-        );
+        )?;
 
         let preflight = preflight_import(
             self,

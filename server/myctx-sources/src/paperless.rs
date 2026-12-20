@@ -5,7 +5,7 @@ use std::time::Duration;
 use chrono::{DateTime, NaiveDate, NaiveDateTime, Utc};
 use myctx_core::error::AppError;
 use myctx_core::types::BoxFuture;
-use myctx_types::validated::{DocumentTitle, MAX_DOCUMENT_TAGS, MAX_DOCUMENT_TITLE_CHARS};
+use myctx_types::validated::{DocumentTitle, Tag};
 use reqwest::header::{ACCEPT, AUTHORIZATION, CONTENT_DISPOSITION, HeaderValue};
 use serde::{Deserialize, Serialize};
 use tokio::time::timeout;
@@ -16,7 +16,7 @@ use crate::crypto::PaperlessCredentials;
 use crate::imap::{install_default_crypto_provider, is_disallowed_ip};
 use crate::store::{
     PaperlessSourceConfig, format_paperless_external_key, format_paperless_external_uri,
-    normalize_tag_list, validate_paperless_doc_id,
+    validate_paperless_doc_id,
 };
 
 const PAPERLESS_CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
@@ -289,7 +289,7 @@ impl PaperlessTransport for LivePaperlessTransport {
             let doc_url = format!("{base}/api/documents/{doc_id}/");
             let (doc_bytes_res, tags_res, corr_res, types_res) = tokio::join!(
                 fetch_json_bytes(&client, &doc_url, &auth),
-                fetch_named_map(&client, &base, "tags", &auth),
+                fetch_named_page(&client, &base, "tags", &auth, 1),
                 fetch_named_map(&client, &base, "correspondents", &auth),
                 fetch_named_map(&client, &base, "document_types", &auth),
             );
@@ -301,7 +301,16 @@ impl PaperlessTransport for LivePaperlessTransport {
                 )
             })?;
 
-            let tags_map = tags_res.unwrap_or_default();
+            let tags_map = if raw.tags.is_empty() {
+                HashMap::new()
+            } else {
+                timeout(
+                    PAPERLESS_TOTAL_TIMEOUT,
+                    resolve_document_tags(&client, &base, &auth, &raw.tags, tags_res?),
+                )
+                .await
+                .map_err(|_| AppError::BadGateway("Paperless-ngx tag lookup timed out.".into()))??
+            };
             let corr_map = corr_res.unwrap_or_default();
             let types_map = types_res.unwrap_or_default();
 
@@ -597,21 +606,61 @@ async fn fetch_named_map(
     resource: &str,
     auth: &HeaderValue,
 ) -> Result<HashMap<u64, String>, AppError> {
-    let url = format!("{base_url}/api/{resource}/?page_size=100");
+    let page = fetch_named_page(client, base_url, resource, auth, 1).await?;
+    Ok(page.names().collect())
+}
+
+async fn fetch_named_page(
+    client: &reqwest::Client,
+    base_url: &str,
+    resource: &str,
+    auth: &HeaderValue,
+    page: usize,
+) -> Result<PaperlessPage<RawNamedObject>, AppError> {
+    let url = format!("{base_url}/api/{resource}/?page_size=100&page={page}");
     let bytes = fetch_json_bytes(client, &url, auth).await?;
-    let page: PaperlessPage<RawNamedObject> = serde_json::from_slice(&bytes).map_err(|_| {
+    serde_json::from_slice(&bytes).map_err(|_| {
         AppError::BadGateway(format!(
             "Paperless-ngx returned an unexpected {resource} response."
         ))
-    })?;
-    let mut map = HashMap::with_capacity(page.results.len());
-    for obj in page.results {
-        let name = obj.name.trim();
-        if !name.is_empty() {
-            map.insert(obj.id, name.to_string());
-        }
+    })
+}
+
+impl PaperlessPage<RawNamedObject> {
+    fn names(self) -> impl Iterator<Item = (u64, String)> {
+        self.results
+            .into_iter()
+            .filter_map(|obj| clean_opt_string(Some(obj.name)).map(|name| (obj.id, name)))
     }
-    Ok(map)
+}
+
+async fn resolve_document_tags(
+    client: &reqwest::Client,
+    base: &str,
+    auth: &HeaderValue,
+    ids: &[u64],
+    mut page: PaperlessPage<RawNamedObject>,
+) -> Result<HashMap<u64, String>, AppError> {
+    let mut missing: BTreeSet<_> = ids.iter().copied().collect();
+    let mut names = HashMap::new();
+    let mut page_number = 1;
+    let mut seen = 0;
+    loop {
+        seen += page.results.len() as u64;
+        let has_more = page.next.is_some() && !page.results.is_empty() && seen < page.count;
+        names.extend(page.names().filter(|(id, _)| missing.remove(id)));
+        if missing.is_empty() {
+            return Ok(names);
+        }
+        if !has_more {
+            return Err(AppError::BadGateway(
+                "Paperless-ngx did not return all tags for this document.".into(),
+            ));
+        }
+        // Keep requests on the configured server, regardless of the URL in `next`.
+        page_number += 1;
+        page = fetch_named_page(client, base, "tags", auth, page_number).await?;
+    }
 }
 
 #[derive(Debug, Deserialize)]
@@ -793,45 +842,30 @@ pub fn prepare_paperless_document_for_import(
     doc: &PaperlessDocumentDetail,
     title_override: Option<DocumentTitle>,
     extra_tags: &[String],
-) -> PreparedPaperlessDocument {
+) -> Result<PreparedPaperlessDocument, AppError> {
     let external_key = format_paperless_external_key(source_id, doc.doc_id);
     let external_uri = format_paperless_external_uri(doc.doc_id);
 
-    let title = title_override
-        .map(DocumentTitle::into_inner)
-        .unwrap_or_else(|| {
-            let title: String = doc
-                .title
-                .chars()
-                .filter(|c| !c.is_control())
-                .take(MAX_DOCUMENT_TITLE_CHARS)
-                .collect();
-            if title.trim().is_empty() {
+    let title = match title_override {
+        Some(title) => title.into_inner(),
+        None => {
+            let cleaned: String = doc.title.chars().filter(|ch| !ch.is_control()).collect();
+            if cleaned.trim().is_empty() {
                 format!("Paperless document #{}", doc.doc_id)
             } else {
-                title.trim().to_string()
+                DocumentTitle::try_truncated(cleaned)?.into_inner()
             }
-        });
-
-    // Merge source default tags + "paperless" + document tags + caller-supplied tags.
-    let mut all_tags = Vec::new();
-    all_tags.push("paperless".to_string());
-    all_tags.extend(cfg.default_tags.iter().cloned());
-    all_tags.extend(doc.tags.iter().cloned());
-    all_tags.extend(extra_tags.iter().cloned());
-    let tags = normalize_tag_list(&all_tags, MAX_DOCUMENT_TAGS).unwrap_or_else(|_| {
-        let mut fallback: Vec<String> = all_tags
-            .into_iter()
-            .map(|t| t.trim().to_lowercase())
-            .filter(|t| {
-                !t.is_empty() && t.chars().count() <= 64 && !t.chars().any(char::is_control)
-            })
-            .collect();
-        fallback.sort();
-        fallback.dedup();
-        fallback.truncate(MAX_DOCUMENT_TAGS);
-        fallback
-    });
+        }
+    };
+    let tags = Tag::merge_list(
+        cfg.default_tags
+            .iter()
+            .chain(&doc.tags)
+            .chain(extra_tags)
+            .map(String::as_str)
+            .chain(["paperless"]),
+        Tag::MAX_PER_DOCUMENT,
+    )?;
 
     // Build crisp 1-2 line summary + structured metadata.
     let mut summary_parts = vec![format!("Paperless-ngx document ({external_uri})")];
@@ -877,7 +911,7 @@ pub fn prepare_paperless_document_for_import(
 
     let filename = sanitize_pdf_filename(doc.original_file_name.as_deref(), doc.doc_id);
 
-    PreparedPaperlessDocument {
+    Ok(PreparedPaperlessDocument {
         ocr,
         title,
         body,
@@ -886,12 +920,13 @@ pub fn prepare_paperless_document_for_import(
         external_key,
         external_uri,
         filename,
-    }
+    })
 }
 
 #[cfg(test)]
 mod tests {
     use anyhow::Context as _;
+    use myctx_types::validated::{TagError, ValidationError};
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     use tokio::net::TcpListener;
 
@@ -968,6 +1003,44 @@ mod tests {
     }
 
     #[test]
+    fn paperless_rejects_invalid_or_excess_tags_instead_of_dropping_them() -> anyhow::Result<()> {
+        let cfg: PaperlessSourceConfig =
+            serde_json::from_str(r#"{"base_url":"https://paperless.example.com"}"#)?;
+        let mut doc = PaperlessDocumentDetail {
+            doc_id: 1,
+            title: "Trip".into(),
+            correspondent: None,
+            document_type: None,
+            tags: vec!["bad\ntag".into()],
+            created: None,
+            archive_serial_number: None,
+            original_file_name: None,
+            content: String::new(),
+        };
+        let prepare = |doc: &PaperlessDocumentDetail, extra: &[String]| {
+            prepare_paperless_document_for_import(Uuid::nil(), "Docs", &cfg, doc, None, extra)
+        };
+        assert!(matches!(
+            prepare(&doc, &[]),
+            Err(AppError::Validation(ValidationError::Tag(
+                TagError::ControlCharacters
+            )))
+        ));
+        doc.tags = (1..Tag::MAX_PER_DOCUMENT)
+            .map(|i| format!("tag{i}"))
+            .collect();
+        assert_eq!(
+            prepare(&doc, &[" Paperless ".into()])?.tags.len(),
+            Tag::MAX_PER_DOCUMENT
+        );
+        assert!(matches!(
+            prepare(&doc, &["extra".into()]),
+            Err(AppError::Validation(ValidationError::TooManyTags { .. }))
+        ));
+        Ok(())
+    }
+
+    #[test]
     fn parse_paperless_datetime_handles_rfc3339_and_date_only() -> anyhow::Result<()> {
         let dt1 = parse_paperless_datetime("2026-03-15T14:30:00Z").context("rfc3339")?;
         assert_eq!(dt1.format("%Y-%m-%d %H:%M").to_string(), "2026-03-15 14:30");
@@ -1039,6 +1112,62 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn tagged_document_requires_complete_tag_lookup() -> anyhow::Result<()> {
+        let base_url = spawn_mock_paperless_server(|path, _| {
+            let body = if path.starts_with("/api/documents/1/") {
+                r#"{"id":1,"tags":[1,2]}"#
+            } else if path.starts_with("/api/documents/2/") {
+                r#"{"id":2,"tags":[3]}"#
+            } else if path.starts_with("/api/tags/") && path.contains("page=2") {
+                r#"{"count":2,"results":[{"id":2,"name":"Trip"}]}"#
+            } else if path.starts_with("/api/tags/") {
+                r#"{"count":2,"next":"https://example.com/ignored","results":[{"id":1,"name":"Travel"}]}"#
+            } else {
+                r#"{"results":[]}"#
+            };
+            (200, "application/json", body.as_bytes().to_vec())
+        }).await?;
+        let mut cfg: PaperlessSourceConfig =
+            serde_json::from_value(serde_json::json!({ "base_url": base_url }))?;
+        let creds = PaperlessCredentials {
+            api_token: "example-token".into(),
+        };
+        let allow = ["127.0.0.1".to_string()];
+        let transport = LivePaperlessTransport;
+        let doc = transport.get_document(&cfg, &creds, 1, &allow).await?;
+        assert_eq!(doc.tags, ["Travel", "Trip"]);
+        assert!(matches!(
+            transport.get_document(&cfg, &creds, 2, &allow).await,
+            Err(AppError::BadGateway(_))
+        ));
+
+        cfg.base_url = spawn_mock_paperless_server(|path, _| {
+            if path.starts_with("/api/tags/") {
+                return (503, "application/json", vec![]);
+            }
+            let body = if path.starts_with("/api/documents/1/") {
+                r#"{"id":1,"tags":[1]}"#
+            } else {
+                r#"{"id":2,"tags":[]}"#
+            };
+            (200, "application/json", body.as_bytes().to_vec())
+        })
+        .await?;
+        assert!(matches!(
+            transport.get_document(&cfg, &creds, 1, &allow).await,
+            Err(AppError::BadGateway(msg)) if msg.contains("503")
+        ));
+        assert!(
+            transport
+                .get_document(&cfg, &creds, 2, &allow)
+                .await?
+                .tags
+                .is_empty()
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
     async fn live_transport_tests_lists_previews_and_downloads_pdf() -> anyhow::Result<()> {
         let base_url = spawn_mock_paperless_server(|path, auth| {
             if auth != "Token secret-paperless-tok" {
@@ -1107,10 +1236,31 @@ mod tests {
         assert_eq!(detail.content, "Form 1040 OCR text body");
 
         let prepared =
-            prepare_paperless_document_for_import(Uuid::nil(), "test", &cfg, &detail, None, &[]);
+            prepare_paperless_document_for_import(Uuid::nil(), "test", &cfg, &detail, None, &[])?;
+        assert_eq!(prepared.title, detail.title);
         assert_eq!(prepared.ocr, detail.content);
         assert!(!prepared.body.contains("OCR text"));
         assert!(!prepared.body.contains("2025_form_1040.pdf"));
+
+        let mut imported = detail.clone();
+        let full = "界".repeat(DocumentTitle::MAX_CHARS);
+        imported.title = format!("  \n{full}\textra");
+        let prepared =
+            prepare_paperless_document_for_import(Uuid::nil(), "test", &cfg, &imported, None, &[])?;
+        assert_eq!(prepared.title, full);
+
+        let blank = PaperlessDocumentDetail {
+            title: " \n\t ".into(),
+            ..detail
+        };
+        let prepare = |title| {
+            prepare_paperless_document_for_import(Uuid::nil(), "test", &cfg, &blank, title, &[])
+        };
+        assert_eq!(prepare(None)?.title, "Paperless document #418");
+        assert_eq!(
+            prepare(Some(DocumentTitle::try_new("Custom title")?))?.title,
+            "Custom title"
+        );
 
         // 4. download_document_pdf accepts valid %PDF- and rejects non-PDF
         let pdf = transport

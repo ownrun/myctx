@@ -6,16 +6,7 @@ use nutype::nutype;
 use serde::{Deserialize, Deserializer, Serialize};
 use uuid::Uuid;
 
-use super::{SHA256_HEX_LEN, to_ascii_lowercase_string};
-
-pub const MAX_STORE_NAME_LEN: usize = 32;
-pub const MIN_S3_BUCKET_LEN: usize = 3;
-pub const MAX_S3_BUCKET_LEN: usize = 63;
-pub const MAX_S3_PREFIX_BYTES: usize = 256;
-pub const MAX_S3_REGION_LEN: usize = 64;
-
-/// Reserved store names forbidden in `[files.stores.<name>]` and `store:<name>/v1/<uuidv7>`.
-pub const RESERVED_STORE_NAMES: &[&str] = &["sha256", "inline"];
+use super::{Sha256Hex, Sha256HexError, to_ascii_lowercase_string};
 
 // ============================================================================
 // 16. S3 Blob Store & Encryption Primitives (RFC 0006)
@@ -35,38 +26,11 @@ pub enum StoreNameError {
     Reserved(String),
 }
 
-fn validate_store_name(s: &str) -> Result<(), StoreNameError> {
-    if s.is_empty() {
-        return Err(StoreNameError::Empty);
-    }
-    let mut chars = s.chars();
-    let Some(first) = chars.next() else {
-        return Err(StoreNameError::Empty);
-    };
-    if !first.is_ascii_lowercase() {
-        return Err(StoreNameError::InvalidStart);
-    }
-    if !chars.all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_') {
-        return Err(StoreNameError::InvalidCharacters);
-    }
-    let len = s.chars().count();
-    if len > MAX_STORE_NAME_LEN {
-        return Err(StoreNameError::TooLong {
-            max: MAX_STORE_NAME_LEN,
-            actual: len,
-        });
-    }
-    if RESERVED_STORE_NAMES.contains(&s) {
-        return Err(StoreNameError::Reserved(s.to_string()));
-    }
-    Ok(())
-}
-
 /// Validated named blob store identifier (`^[a-z][a-z0-9_]{0,31}$`, trimmed and ASCII-lowercased,
 /// hyphens banned to keep `MYCTX_STORE_<UPPER_NAME>_*` injective).
 #[nutype(
     sanitize(trim, with = to_ascii_lowercase_string),
-    validate(with = validate_store_name, error = StoreNameError),
+    validate(with = StoreName::validate, error = StoreNameError),
     derive(
         Debug,
         Clone,
@@ -87,9 +51,41 @@ fn validate_store_name(s: &str) -> Result<(), StoreNameError> {
 pub struct StoreName(String);
 
 impl StoreName {
+    const MAX_CHARS: usize = 32;
+
+    fn validate(s: &str) -> Result<(), StoreNameError> {
+        if s.is_empty() {
+            return Err(StoreNameError::Empty);
+        }
+        let mut chars = s.chars();
+        let Some(first) = chars.next() else {
+            return Err(StoreNameError::Empty);
+        };
+        if !first.is_ascii_lowercase() {
+            return Err(StoreNameError::InvalidStart);
+        }
+        if !chars.all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_') {
+            return Err(StoreNameError::InvalidCharacters);
+        }
+        let len = s.chars().count();
+        if len > Self::MAX_CHARS {
+            return Err(StoreNameError::TooLong {
+                max: Self::MAX_CHARS,
+                actual: len,
+            });
+        }
+        if Self::RESERVED.contains(&s) {
+            return Err(StoreNameError::Reserved(s.to_string()));
+        }
+        Ok(())
+    }
+
+    /// Reserved store names forbidden in `[files.stores.<name>]` and `store:<name>/v1/<uuidv7>`.
+    const RESERVED: &[&str] = &["sha256", "inline"];
+
     /// Strictly validate a canonical lowercase store name without trimming or lowercasing.
     pub fn parse_strict(raw: &str) -> Result<Self, StoreNameError> {
-        validate_store_name(raw)?;
+        Self::validate(raw)?;
         Self::try_new(raw)
     }
 
@@ -525,43 +521,10 @@ pub enum S3BucketError {
     DisallowedPattern,
 }
 
-fn validate_s3_bucket(s: &str) -> Result<(), S3BucketError> {
-    if s.is_empty() {
-        return Err(S3BucketError::Empty);
-    }
-    if !s
-        .bytes()
-        .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'.' | b'-'))
-    {
-        return Err(S3BucketError::InvalidCharacters);
-    }
-    let len = s.len();
-    if !(MIN_S3_BUCKET_LEN..=MAX_S3_BUCKET_LEN).contains(&len) {
-        return Err(S3BucketError::InvalidLength {
-            min: MIN_S3_BUCKET_LEN,
-            max: MAX_S3_BUCKET_LEN,
-            actual: len,
-        });
-    }
-    let bytes = s.as_bytes();
-    let valid_edge = |b: u8| b.is_ascii_lowercase() || b.is_ascii_digit();
-    if !valid_edge(bytes[0]) || !valid_edge(bytes[len - 1]) {
-        return Err(S3BucketError::DisallowedPattern);
-    }
-    if s.contains("..")
-        || s.contains(".-")
-        || s.contains("-.")
-        || s.parse::<std::net::Ipv4Addr>().is_ok()
-    {
-        return Err(S3BucketError::DisallowedPattern);
-    }
-    Ok(())
-}
-
 /// Validated S3 bucket name (`3..=63` chars, `^[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]$`, no `..` or IPv4).
 #[nutype(
     sanitize(trim),
-    validate(with = validate_s3_bucket, error = S3BucketError),
+    validate(with = S3Bucket::validate, error = S3BucketError),
     derive(
         Debug,
         Clone,
@@ -582,6 +545,43 @@ fn validate_s3_bucket(s: &str) -> Result<(), S3BucketError> {
 pub struct S3Bucket(String);
 
 impl S3Bucket {
+    const MAX_CHARS: usize = 63;
+
+    const MIN_CHARS: usize = 3;
+
+    fn validate(s: &str) -> Result<(), S3BucketError> {
+        if s.is_empty() {
+            return Err(S3BucketError::Empty);
+        }
+        if !s
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'.' | b'-'))
+        {
+            return Err(S3BucketError::InvalidCharacters);
+        }
+        let len = s.len();
+        if !(Self::MIN_CHARS..=Self::MAX_CHARS).contains(&len) {
+            return Err(S3BucketError::InvalidLength {
+                min: Self::MIN_CHARS,
+                max: Self::MAX_CHARS,
+                actual: len,
+            });
+        }
+        let bytes = s.as_bytes();
+        let valid_edge = |b: u8| b.is_ascii_lowercase() || b.is_ascii_digit();
+        if !valid_edge(bytes[0]) || !valid_edge(bytes[len - 1]) {
+            return Err(S3BucketError::DisallowedPattern);
+        }
+        if s.contains("..")
+            || s.contains(".-")
+            || s.contains("-.")
+            || s.parse::<std::net::Ipv4Addr>().is_ok()
+        {
+            return Err(S3BucketError::DisallowedPattern);
+        }
+        Ok(())
+    }
+
     pub fn as_str(&self) -> &str {
         self.as_ref()
     }
@@ -597,37 +597,10 @@ pub enum S3PrefixError {
     PathTraversal,
 }
 
-fn sanitize_s3_prefix(s: String) -> String {
-    let mut trimmed = s.trim();
-    if !trimmed.starts_with("//") {
-        trimmed = trimmed.strip_prefix('/').unwrap_or(trimmed);
-    }
-    if !trimmed.ends_with("//") {
-        trimmed = trimmed.strip_suffix('/').unwrap_or(trimmed);
-    }
-    trimmed.to_string()
-}
-
-fn validate_s3_prefix(s: &str) -> Result<(), S3PrefixError> {
-    if s.len() > MAX_S3_PREFIX_BYTES {
-        return Err(S3PrefixError::TooLong {
-            max: MAX_S3_PREFIX_BYTES,
-            actual: s.len(),
-        });
-    }
-    if s.chars().any(char::is_control) || s.contains(['\\', '?', '#']) || s.contains("//") {
-        return Err(S3PrefixError::InvalidCharacters);
-    }
-    if s.contains("..") || s.split('/').any(|seg| seg == ".") {
-        return Err(S3PrefixError::PathTraversal);
-    }
-    Ok(())
-}
-
 /// Validated S3 key prefix (`0..=256` UTF-8 bytes, leading/trailing `/` stripped, no traversal or control chars).
 #[nutype(
-    sanitize(with = sanitize_s3_prefix),
-    validate(with = validate_s3_prefix, error = S3PrefixError),
+    sanitize(with = S3Prefix::sanitize),
+    validate(with = S3Prefix::validate, error = S3PrefixError),
     default = "",
     derive(
         Debug,
@@ -650,6 +623,35 @@ fn validate_s3_prefix(s: &str) -> Result<(), S3PrefixError> {
 pub struct S3Prefix(String);
 
 impl S3Prefix {
+    const MAX_BYTES: usize = 256;
+
+    fn validate(s: &str) -> Result<(), S3PrefixError> {
+        if s.len() > Self::MAX_BYTES {
+            return Err(S3PrefixError::TooLong {
+                max: Self::MAX_BYTES,
+                actual: s.len(),
+            });
+        }
+        if s.chars().any(char::is_control) || s.contains(['\\', '?', '#']) || s.contains("//") {
+            return Err(S3PrefixError::InvalidCharacters);
+        }
+        if s.contains("..") || s.split('/').any(|seg| seg == ".") {
+            return Err(S3PrefixError::PathTraversal);
+        }
+        Ok(())
+    }
+
+    fn sanitize(s: String) -> String {
+        let mut trimmed = s.trim();
+        if !trimmed.starts_with("//") {
+            trimmed = trimmed.strip_prefix('/').unwrap_or(trimmed);
+        }
+        if !trimmed.ends_with("//") {
+            trimmed = trimmed.strip_suffix('/').unwrap_or(trimmed);
+        }
+        trimmed.to_string()
+    }
+
     pub fn as_str(&self) -> &str {
         self.as_ref()
     }
@@ -679,34 +681,10 @@ pub enum S3RegionError {
     InvalidCharacters,
 }
 
-fn validate_s3_region(s: &str) -> Result<(), S3RegionError> {
-    if s.is_empty() {
-        return Err(S3RegionError::Empty);
-    }
-    let len = s.chars().count();
-    if len > MAX_S3_REGION_LEN {
-        return Err(S3RegionError::TooLong {
-            max: MAX_S3_REGION_LEN,
-            actual: len,
-        });
-    }
-    let bytes = s.as_bytes();
-    if !(bytes[0].is_ascii_lowercase() || bytes[0].is_ascii_digit()) {
-        return Err(S3RegionError::InvalidCharacters);
-    }
-    if !bytes
-        .iter()
-        .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || *b == b'-')
-    {
-        return Err(S3RegionError::InvalidCharacters);
-    }
-    Ok(())
-}
-
 /// Validated S3 signing region (`^[a-z0-9][a-z0-9-]{0,63}$`, e.g. `auto`, `us-west-004`, `us-east-1`).
 #[nutype(
     sanitize(trim, with = to_ascii_lowercase_string),
-    validate(with = validate_s3_region, error = S3RegionError),
+    validate(with = S3Region::validate, error = S3RegionError),
     derive(
         Debug,
         Clone,
@@ -727,6 +705,32 @@ fn validate_s3_region(s: &str) -> Result<(), S3RegionError> {
 pub struct S3Region(String);
 
 impl S3Region {
+    const MAX_CHARS: usize = 64;
+
+    fn validate(s: &str) -> Result<(), S3RegionError> {
+        if s.is_empty() {
+            return Err(S3RegionError::Empty);
+        }
+        let len = s.chars().count();
+        if len > Self::MAX_CHARS {
+            return Err(S3RegionError::TooLong {
+                max: Self::MAX_CHARS,
+                actual: len,
+            });
+        }
+        let bytes = s.as_bytes();
+        if !(bytes[0].is_ascii_lowercase() || bytes[0].is_ascii_digit()) {
+            return Err(S3RegionError::InvalidCharacters);
+        }
+        if !bytes
+            .iter()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || *b == b'-')
+        {
+            return Err(S3RegionError::InvalidCharacters);
+        }
+        Ok(())
+    }
+
     pub fn as_str(&self) -> &str {
         self.as_ref()
     }
@@ -740,23 +744,9 @@ pub enum GenerationCommitmentError {
     InvalidHex,
 }
 
-fn validate_generation_commitment(s: &str) -> Result<(), GenerationCommitmentError> {
-    if !s.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')) {
-        return Err(GenerationCommitmentError::InvalidHex);
-    }
-    let len = s.len();
-    if len != SHA256_HEX_LEN {
-        return Err(GenerationCommitmentError::InvalidLength {
-            expected: SHA256_HEX_LEN,
-            actual: len,
-        });
-    }
-    Ok(())
-}
-
 /// Trusted 64-character lowercase hex SHA-256 KEK commitment pinned in `mcp.toml` (`[0-9a-f]{64}`).
 #[nutype(
-    validate(with = validate_generation_commitment, error = GenerationCommitmentError),
+    validate(with = GenerationCommitment::validate, error = GenerationCommitmentError),
     derive(
         Debug,
         Clone,
@@ -777,6 +767,15 @@ fn validate_generation_commitment(s: &str) -> Result<(), GenerationCommitmentErr
 pub struct GenerationCommitment(String);
 
 impl GenerationCommitment {
+    fn validate(s: &str) -> Result<(), GenerationCommitmentError> {
+        Sha256Hex::validate(s).map_err(|err| match err {
+            Sha256HexError::InvalidHexCharacters => GenerationCommitmentError::InvalidHex,
+            Sha256HexError::InvalidLength { expected, actual } => {
+                GenerationCommitmentError::InvalidLength { expected, actual }
+            }
+        })
+    }
+
     pub fn as_str(&self) -> &str {
         self.as_ref()
     }
@@ -820,9 +819,6 @@ pub enum AgeRecipientError {
     InvalidRecipient,
 }
 
-const AGE_PQ_PUBLIC_KEY_BYTES: usize = 1216;
-const AGE_X25519_PUBLIC_KEY_BYTES: usize = 32;
-
 /// BIP-173 Bech32 checksum without the 90/1023-char Bitcoin cap, matching `age` v1 & `age 0.13` PQ.
 #[derive(Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 enum Bech32Long {}
@@ -838,44 +834,11 @@ impl bech32::Checksum for Bech32Long {
     const TARGET_RESIDUE: u32 = bech32::Bech32::TARGET_RESIDUE;
 }
 
-/// Validates a strictly lowercase BIP-173 Bech32 `age` recipient string and returns `(hrp, payload_bytes)`.
-fn decode_age_bech32_len(s: &str) -> Option<(bech32::Hrp, usize)> {
-    if s.bytes()
-        .any(|b| b.is_ascii_uppercase() || b <= 0x20 || b >= 0x7f)
-    {
-        return None;
-    }
-    let parsed = CheckedHrpstring::new::<Bech32Long>(s).ok()?;
-    parsed.validate_segwit_padding().ok()?;
-    Some((parsed.hrp(), parsed.byte_iter().count()))
-}
-
-fn validate_age_recipient(s: &str) -> Result<(), AgeRecipientError> {
-    if s.is_empty() {
-        return Err(AgeRecipientError::Empty);
-    }
-    if s.as_bytes()
-        .get(..15)
-        .is_some_and(|prefix| prefix.eq_ignore_ascii_case(b"AGE-SECRET-KEY-"))
-    {
-        return Err(AgeRecipientError::SecretKeyInConfig);
-    }
-    match decode_age_bech32_len(s) {
-        Some((hrp, len))
-            if (hrp.as_str() == "age1pq" && len == AGE_PQ_PUBLIC_KEY_BYTES)
-                || (hrp.as_str() == "age" && len == AGE_X25519_PUBLIC_KEY_BYTES) =>
-        {
-            Ok(())
-        }
-        _ => Err(AgeRecipientError::InvalidRecipient),
-    }
-}
-
 /// Validated `age` public recipient (`age1pq1...` hybrid ML-KEM-768+X25519 or classical `age1...`),
 /// strictly rejecting `AGE-SECRET-KEY-...` private identities so secret keys can never enter TOML.
 #[nutype(
     sanitize(trim),
-    validate(with = validate_age_recipient, error = AgeRecipientError),
+    validate(with = AgeRecipient::validate, error = AgeRecipientError),
     derive(
         Debug,
         Clone,
@@ -896,6 +859,43 @@ fn validate_age_recipient(s: &str) -> Result<(), AgeRecipientError> {
 pub struct AgeRecipient(String);
 
 impl AgeRecipient {
+    fn validate(s: &str) -> Result<(), AgeRecipientError> {
+        if s.is_empty() {
+            return Err(AgeRecipientError::Empty);
+        }
+        if s.as_bytes()
+            .get(..15)
+            .is_some_and(|prefix| prefix.eq_ignore_ascii_case(b"AGE-SECRET-KEY-"))
+        {
+            return Err(AgeRecipientError::SecretKeyInConfig);
+        }
+        match Self::decode_len(s) {
+            Some((hrp, len))
+                if (hrp.as_str() == "age1pq" && len == AgeRecipient::PQ_PUBLIC_KEY_BYTES)
+                    || (hrp.as_str() == "age" && len == AgeRecipient::X25519_PUBLIC_KEY_BYTES) =>
+            {
+                Ok(())
+            }
+            _ => Err(AgeRecipientError::InvalidRecipient),
+        }
+    }
+
+    const X25519_PUBLIC_KEY_BYTES: usize = 32;
+
+    const PQ_PUBLIC_KEY_BYTES: usize = 1216;
+
+    /// Validates a strictly lowercase BIP-173 Bech32 `age` recipient string and returns `(hrp, payload_bytes)`.
+    fn decode_len(s: &str) -> Option<(bech32::Hrp, usize)> {
+        if s.bytes()
+            .any(|b| b.is_ascii_uppercase() || b <= 0x20 || b >= 0x7f)
+        {
+            return None;
+        }
+        let parsed = CheckedHrpstring::new::<Bech32Long>(s).ok()?;
+        parsed.validate_segwit_padding().ok()?;
+        Some((parsed.hrp(), parsed.byte_iter().count()))
+    }
+
     pub fn as_str(&self) -> &str {
         self.as_ref()
     }
@@ -941,7 +941,7 @@ pub fn test_encode_bech32(hrp: &str, payload: &[u8]) -> String {
 
 #[cfg(any(test, feature = "test-util"))]
 pub fn test_pq_age_recipient(seed: u8) -> String {
-    let mut payload = [0u8; AGE_PQ_PUBLIC_KEY_BYTES];
+    let mut payload = [0u8; AgeRecipient::PQ_PUBLIC_KEY_BYTES];
     for (i, b) in payload.iter_mut().enumerate() {
         *b = seed.wrapping_add((i % 251) as u8);
     }
@@ -950,9 +950,12 @@ pub fn test_pq_age_recipient(seed: u8) -> String {
 
 #[cfg(any(test, feature = "test-util"))]
 pub fn test_classical_age_recipient(seed: u8) -> String {
-    let mut payload = [0u8; AGE_X25519_PUBLIC_KEY_BYTES];
+    let mut payload = [0u8; AgeRecipient::X25519_PUBLIC_KEY_BYTES];
     for (i, b) in payload.iter_mut().enumerate() {
         *b = seed.wrapping_add(i as u8);
     }
     test_encode_bech32("age", &payload)
 }
+
+#[cfg(test)]
+mod tests;

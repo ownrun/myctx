@@ -8,42 +8,12 @@ mod tests;
 
 use chrono::{DateTime, NaiveDate, TimeZone, Utc};
 use myctx_core::error::{AppError, McpErrorCode};
-use myctx_core::validated::{ExternalKey, LinkRelation, McpAuditReason, SpaceName, Username};
+use myctx_core::validated::Username;
 use uuid::Uuid;
 
 // ============================================================================
 // Shared Validation & Normalization Helpers
 // ============================================================================
-
-/// Validate and normalize a space name (`^[a-z][a-z0-9_-]*$`, max 63 chars).
-pub fn normalize_space(raw: &str) -> Result<String, AppError> {
-    SpaceName::try_new(raw)
-        .map(SpaceName::into_inner)
-        .map_err(AppError::from)
-}
-
-/// Normalize optional space filter.
-pub fn normalize_opt_space(raw: Option<&str>) -> Result<Option<String>, AppError> {
-    Ok(SpaceName::try_optional(raw)?.map(SpaceName::into_inner))
-}
-
-/// Validate a required non-empty audit reason (`1..=200` chars).
-pub fn validate_reason(raw: &str) -> Result<String, AppError> {
-    McpAuditReason::try_new(raw)
-        .map(McpAuditReason::into_inner)
-        .map_err(AppError::from)
-}
-
-/// Validate an optional audit reason (`<= 200` chars).
-pub fn validate_opt_reason(raw: Option<&str>) -> Result<String, AppError> {
-    match raw {
-        None => Ok(String::new()),
-        Some(s) if s.trim().is_empty() => Ok(String::new()),
-        Some(s) => McpAuditReason::try_new(s)
-            .map(McpAuditReason::into_inner)
-            .map_err(AppError::from),
-    }
-}
 
 /// Parse ISO-8601 date (`YYYY-MM-DD` -> UTC midnight `00:00:00Z`) or RFC 3339 timestamp.
 pub fn parse_iso_timestamp(raw: &str, field_name: &str) -> Result<DateTime<Utc>, AppError> {
@@ -78,12 +48,6 @@ pub fn parse_opt_timestamp(
     }
 }
 
-pub fn validate_external_key(raw: &str) -> Result<String, AppError> {
-    ExternalKey::try_new(raw)
-        .map(ExternalKey::into_inner)
-        .map_err(AppError::from)
-}
-
 pub fn parse_uuid(raw: &str, field_name: &str) -> Result<Uuid, AppError> {
     Uuid::parse_str(raw.trim()).map_err(|_| {
         AppError::tool(
@@ -110,11 +74,4 @@ pub fn normalize_member_role(raw: &str, field_name: &str) -> Result<String, AppE
                 format!("Invalid `{field_name}`: {err}."),
             )
         })
-}
-
-/// Normalize and validate a typed document-link relation slug (`^[a-z][a-z0-9_]{0,31}$`).
-pub fn normalize_link_relation(raw: &str) -> Result<String, AppError> {
-    LinkRelation::try_new(raw)
-        .map(LinkRelation::into_inner)
-        .map_err(AppError::from)
 }

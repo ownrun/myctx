@@ -5,20 +5,6 @@ use nutype::nutype;
 use serde::{Deserialize, Deserializer, Serialize};
 use uuid::Uuid;
 
-pub const MAX_USERNAME_LEN: usize = 63;
-pub const MAX_DISPLAY_NAME_CHARS: usize = 120;
-
-/// Reserved PostgreSQL and myctx static/system role names forbidden as usernames.
-pub const FORBIDDEN_USERNAMES: &[&str] = &[
-    "postgres",
-    "context",
-    "myctx_mcp",
-    "myctx_user",
-    "myctx_vault",
-    "myctx_app",
-    "public",
-];
-
 // ============================================================================
 // 0. UserId (immutable non-nil UUIDv7 primary key in context.users.id)
 // ============================================================================
@@ -151,37 +137,10 @@ pub enum UsernameError {
     Reserved(String),
 }
 
-fn validate_username(s: &str) -> Result<(), UsernameError> {
-    if s.is_empty() {
-        return Err(UsernameError::Empty);
-    }
-    let mut chars = s.chars();
-    let Some(first) = chars.next() else {
-        return Err(UsernameError::Empty);
-    };
-    if !first.is_ascii_lowercase() {
-        return Err(UsernameError::InvalidStart);
-    }
-    if !chars.all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_') {
-        return Err(UsernameError::InvalidCharacters);
-    }
-    let len = s.chars().count();
-    if len > MAX_USERNAME_LEN {
-        return Err(UsernameError::TooLong {
-            max: MAX_USERNAME_LEN,
-            actual: len,
-        });
-    }
-    if FORBIDDEN_USERNAMES.contains(&s) || s.starts_with("space_") || s.starts_with("pg_") {
-        return Err(UsernameError::Reserved(s.to_string()));
-    }
-    Ok(())
-}
-
 /// Validated renameable unique SQL username / logical actor slug (`^[a-z][a-z0-9_]{0,62}$`, never reserved).
 #[nutype(
     sanitize(trim),
-    validate(with = validate_username, error = UsernameError),
+    validate(with = Username::validate, error = UsernameError),
     derive(
         Debug,
         Clone,
@@ -205,6 +164,117 @@ pub struct Username(String);
 pub type DbRole = Username;
 
 impl Username {
+    const MAX_CHARS: usize = 63;
+
+    fn validate(s: &str) -> Result<(), UsernameError> {
+        if s.is_empty() {
+            return Err(UsernameError::Empty);
+        }
+        let mut chars = s.chars();
+        let Some(first) = chars.next() else {
+            return Err(UsernameError::Empty);
+        };
+        if !first.is_ascii_lowercase() {
+            return Err(UsernameError::InvalidStart);
+        }
+        if !chars.all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_') {
+            return Err(UsernameError::InvalidCharacters);
+        }
+        let len = s.chars().count();
+        if len > Self::MAX_CHARS {
+            return Err(UsernameError::TooLong {
+                max: Self::MAX_CHARS,
+                actual: len,
+            });
+        }
+        if Self::is_reserved(s) {
+            return Err(UsernameError::Reserved(s.to_string()));
+        }
+        Ok(())
+    }
+
+    /// Reserved PostgreSQL and myctx static/system role names forbidden as usernames.
+    const RESERVED: &[&str] = &[
+        "postgres",
+        "context",
+        "myctx_mcp",
+        "myctx_user",
+        "myctx_vault",
+        "myctx_app",
+        "public",
+    ];
+
+    fn is_reserved(s: &str) -> bool {
+        Self::RESERVED.contains(&s) || s.starts_with("space_") || s.starts_with("pg_")
+    }
+
+    fn sanitize_fragment(raw: &str) -> String {
+        let mut out = String::with_capacity(raw.len());
+        let mut prev_underscore = false;
+        for ch in raw.chars() {
+            let mapped = if ch.is_ascii_alphanumeric() {
+                ch.to_ascii_lowercase()
+            } else {
+                '_'
+            };
+            if mapped == '_' {
+                if !prev_underscore && !out.is_empty() {
+                    out.push('_');
+                    prev_underscore = true;
+                }
+            } else {
+                out.push(mapped);
+                prev_underscore = false;
+            }
+        }
+        while out.ends_with('_') {
+            out.pop();
+        }
+        out
+    }
+
+    /// Derive a valid, non-reserved candidate SQL username slug from OIDC profile claims.
+    /// Prefers `preferred_username` (local part if email-shaped), then `email` local part,
+    /// then `name`, falling back to `"u_user"`. Always satisfies `Username::parse`.
+    pub fn derive_candidate(
+        preferred_username: Option<&str>,
+        email: Option<&str>,
+        name: Option<&str>,
+    ) -> String {
+        let pref_part = preferred_username.map(|raw| {
+            let trimmed = raw.trim();
+            match trimmed.split_once('@') {
+                Some((local, _)) if !local.trim().is_empty() => local.trim(),
+                _ => trimmed,
+            }
+        });
+        let email_part = email.map(|raw| {
+            let trimmed = raw.trim();
+            match trimmed.split_once('@') {
+                Some((local, _)) => local.trim(),
+                None => trimmed,
+            }
+        });
+        let name_part = name.map(str::trim);
+
+        let mut slug = [pref_part, email_part, name_part]
+            .into_iter()
+            .flatten()
+            .map(Self::sanitize_fragment)
+            .find(|s| !s.is_empty())
+            .unwrap_or_else(|| "u_user".to_string());
+
+        let starts_with_lower = slug.chars().next().is_some_and(|c| c.is_ascii_lowercase());
+        if !starts_with_lower || Self::is_reserved(&slug) {
+            slug = format!("u_{slug}");
+        }
+
+        if slug.len() > Self::MAX_CHARS {
+            slug.truncate(Self::MAX_CHARS);
+        }
+        slug
+    }
+
     /// Strictly validate a trimmed username without altering case (rejects uppercase).
     pub fn parse(raw: &str) -> Result<Self, UsernameError> {
         Self::try_new(raw)
@@ -232,24 +302,10 @@ pub enum DisplayNameError {
     ControlCharacters,
 }
 
-fn validate_display_name(s: &str) -> Result<(), DisplayNameError> {
-    let len = s.chars().count();
-    if len > MAX_DISPLAY_NAME_CHARS {
-        return Err(DisplayNameError::TooLong {
-            max: MAX_DISPLAY_NAME_CHARS,
-            actual: len,
-        });
-    }
-    if s.chars().any(char::is_control) {
-        return Err(DisplayNameError::ControlCharacters);
-    }
-    Ok(())
-}
-
 /// Human-friendly display name (`0..=120` Unicode scalar chars, trimmed, no control chars).
 #[nutype(
     sanitize(trim),
-    validate(with = validate_display_name, error = DisplayNameError),
+    validate(with = DisplayName::validate, error = DisplayNameError),
     default = "",
     derive(
         Debug,
@@ -272,128 +328,28 @@ fn validate_display_name(s: &str) -> Result<(), DisplayNameError> {
 pub struct DisplayName(String);
 
 impl DisplayName {
+    const MAX_CHARS: usize = 120;
+
+    fn validate(s: &str) -> Result<(), DisplayNameError> {
+        let len = s.chars().count();
+        if len > Self::MAX_CHARS {
+            return Err(DisplayNameError::TooLong {
+                max: Self::MAX_CHARS,
+                actual: len,
+            });
+        }
+        if s.chars().any(char::is_control) {
+            return Err(DisplayNameError::ControlCharacters);
+        }
+        Ok(())
+    }
+
+    truncated_text!(DisplayNameError);
+
     pub fn as_str(&self) -> &str {
         self.as_ref()
     }
 }
 
-// ============================================================================
-// OIDC JIT Provisioning Candidate Helpers
-// ============================================================================
-
-fn sanitize_username_fragment(raw: &str) -> String {
-    let mut out = String::with_capacity(raw.len());
-    let mut prev_underscore = false;
-    for ch in raw.chars() {
-        let mapped = if ch.is_ascii_alphanumeric() {
-            ch.to_ascii_lowercase()
-        } else {
-            '_'
-        };
-        if mapped == '_' {
-            if !prev_underscore && !out.is_empty() {
-                out.push('_');
-                prev_underscore = true;
-            }
-        } else {
-            out.push(mapped);
-            prev_underscore = false;
-        }
-    }
-    while out.ends_with('_') {
-        out.pop();
-    }
-    out
-}
-
-/// Derive a valid, non-reserved candidate SQL username slug from OIDC profile claims.
-/// Prefers `preferred_username` (local part if email-shaped), then `email` local part,
-/// then `name`, falling back to `"u_user"`. Always satisfies `Username::parse`.
-pub fn derive_username_candidate(
-    preferred_username: Option<&str>,
-    email: Option<&str>,
-    name: Option<&str>,
-) -> String {
-    let pref_part = preferred_username.map(|raw| {
-        let trimmed = raw.trim();
-        match trimmed.split_once('@') {
-            Some((local, _)) if !local.trim().is_empty() => local.trim(),
-            _ => trimmed,
-        }
-    });
-    let email_part = email.map(|raw| {
-        let trimmed = raw.trim();
-        match trimmed.split_once('@') {
-            Some((local, _)) => local.trim(),
-            None => trimmed,
-        }
-    });
-    let name_part = name.map(str::trim);
-
-    let mut slug = [pref_part, email_part, name_part]
-        .into_iter()
-        .flatten()
-        .map(sanitize_username_fragment)
-        .find(|s| !s.is_empty())
-        .unwrap_or_else(|| "u_user".to_string());
-
-    let starts_with_lower = slug.chars().next().is_some_and(|c| c.is_ascii_lowercase());
-    let is_reserved = FORBIDDEN_USERNAMES.contains(&slug.as_str())
-        || slug.starts_with("space_")
-        || slug.starts_with("pg_");
-
-    if !starts_with_lower || is_reserved {
-        slug = format!("u_{slug}");
-    }
-
-    if slug.len() > MAX_USERNAME_LEN {
-        slug.truncate(MAX_USERNAME_LEN);
-    }
-    slug
-}
-
-fn clean_display_candidate(raw: &str) -> Option<String> {
-    let mut out = String::with_capacity(raw.len().min(MAX_DISPLAY_NAME_CHARS));
-    let mut prev_space = true;
-    for ch in raw.chars() {
-        if ch.is_control() {
-            if matches!(ch, '\n' | '\r' | '\t') && !prev_space {
-                out.push(' ');
-                prev_space = true;
-            }
-            continue;
-        }
-        if ch.is_whitespace() {
-            if !prev_space {
-                out.push(' ');
-                prev_space = true;
-            }
-        } else {
-            out.push(ch);
-            prev_space = false;
-        }
-    }
-    let trimmed = out.trim();
-    if trimmed.is_empty() {
-        return None;
-    }
-    let bounded: String = trimmed.chars().take(MAX_DISPLAY_NAME_CHARS).collect();
-    let final_str = bounded.trim().to_string();
-    if final_str.is_empty() {
-        None
-    } else {
-        Some(final_str)
-    }
-}
-
-/// Sanitize OIDC `name` (falling back to `preferred_username`) into a valid `DisplayName`
-/// (`<= 120` chars, trimmed, control characters stripped).
-pub fn sanitize_display_name(name: Option<&str>, preferred_username: Option<&str>) -> DisplayName {
-    let cleaned = name
-        .and_then(clean_display_candidate)
-        .or_else(|| preferred_username.and_then(clean_display_candidate));
-    match cleaned {
-        Some(s) => DisplayName::try_new(s).unwrap_or_default(),
-        None => DisplayName::default(),
-    }
-}
+#[cfg(test)]
+mod tests;

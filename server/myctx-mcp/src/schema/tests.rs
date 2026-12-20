@@ -1,5 +1,5 @@
 use myctx_core::validated::{
-    MAX_DOCUMENT_TAGS, MAX_LINK_RELATION_CHARS, MAX_UPLOAD_FILENAME_CHARS, Tag,
+    ExternalKey, ImapFolder, LinkRelation, McpAuditReason, SpaceName, Tag, UploadFilename,
 };
 use myctx_store::secrets::SecretTarget;
 use rstest::rstest;
@@ -9,10 +9,7 @@ use super::documents::{
     GetDocumentInput, MAX_BODY_CHARS, ManageDocumentAction, ManageDocumentInput, OrientInput,
     SaveDocumentInput, SearchDocumentsInput, normalize_search_aliases, validate_body_offset,
 };
-use super::files::{
-    CreateUploadLinkInput, GetFileInput, UploadFileInput, decode_upload_content,
-    validate_upload_filename,
-};
+use super::files::{CreateUploadLinkInput, GetFileInput, UploadFileInput, decode_upload_content};
 use super::secrets::GetSecretInput;
 use super::sharing::{
     CircleLinkAccess, ManageCircleAction, ManageCircleInput, ManageDocumentAccessAction,
@@ -21,7 +18,7 @@ use super::sharing::{
 use super::sources::{
     EmailSearchThreadMember, GetSourceDocumentInput, ImportSourceDocumentInput, ManageSourceAction,
     ManageSourceInput, SearchSourcesInput, SourceSearchHit, parse_email_status_filter,
-    parse_imap_date_filter, validate_imap_folder, validate_imap_search_term,
+    parse_imap_date_filter, validate_imap_search_term,
 };
 use super::*;
 
@@ -55,7 +52,13 @@ fn parse_iso_timestamp_cases(
 #[case::rejects_empty("", None)]
 #[case::rejects_leading_dash("-bad", None)]
 fn normalize_space_cases(#[case] raw: &str, #[case] expected: Option<&str>) {
-    assert_eq!(normalize_space(raw).ok().as_deref(), expected);
+    assert_eq!(
+        SpaceName::try_new(raw)
+            .ok()
+            .as_ref()
+            .map(|value| value.as_str()),
+        expected
+    );
 }
 
 #[test]
@@ -74,30 +77,30 @@ fn search_aliases_are_bounded_multilingual_phrases() -> anyhow::Result<()> {
 
 #[test]
 fn normalize_tags_deduplicates_lowercases_and_sorts() -> anyhow::Result<()> {
-    let tags = Tag::normalize_list(
-        &[
-            "Travel".into(),
-            " italy ".into(),
-            "travel".into(),
-            "  ".into(),
-        ],
-        MAX_DOCUMENT_TAGS,
-    )?;
+    let tags = Tag::normalize_document_tags(&[
+        "Travel".into(),
+        " italy ".into(),
+        "travel".into(),
+        "  ".into(),
+    ])?;
     assert_eq!(tags, vec!["italy", "travel"]);
     Ok(())
 }
 
 #[test]
 fn reason_and_external_key_validation() -> anyhow::Result<()> {
-    assert_eq!(validate_reason("  updated hotel  ")?, "updated hotel");
-    assert!(validate_reason("   ").is_err());
-    assert!(
-        validate_reason(&"x".repeat(myctx_core::validated::MAX_MCP_AUDIT_REASON_CHARS + 1))
-            .is_err()
+    assert_eq!(
+        McpAuditReason::try_new("  updated hotel  ")?.as_str(),
+        "updated hotel"
     );
+    assert!(McpAuditReason::try_new("   ").is_err());
+    assert!(McpAuditReason::try_new("x".repeat(201)).is_err());
 
-    assert_eq!(validate_external_key(" google_doc:123 ")?, "google_doc:123");
-    assert!(validate_external_key(" ").is_err());
+    assert_eq!(
+        ExternalKey::try_new(" google_doc:123 ")?.as_str(),
+        "google_doc:123"
+    );
+    assert!(ExternalKey::try_new(" ").is_err());
     Ok(())
 }
 
@@ -294,9 +297,9 @@ fn decode_upload_content_validates_exclusivity_base64_variants_and_bounds() -> a
 
 #[test]
 fn validate_upload_filename_rejects_empty_and_overlong() -> anyhow::Result<()> {
-    assert_eq!(validate_upload_filename("  scan.pdf ")?, "scan.pdf");
-    assert!(validate_upload_filename("   ").is_err());
-    assert!(validate_upload_filename(&"a".repeat(MAX_UPLOAD_FILENAME_CHARS + 1)).is_err());
+    assert_eq!(UploadFilename::try_new("  scan.pdf ")?.as_str(), "scan.pdf");
+    assert!(UploadFilename::try_new("   ").is_err());
+    assert!(UploadFilename::try_new("a".repeat(256)).is_err());
     Ok(())
 }
 
@@ -308,13 +311,19 @@ fn validate_upload_filename_rejects_empty_and_overlong() -> anyhow::Result<()> {
 #[case::rejects_space("part of", None)]
 #[case::rejects_empty("  ", None)]
 fn normalize_link_relation_cases(#[case] raw: &str, #[case] expected: Option<&str>) {
-    assert_eq!(normalize_link_relation(raw).ok().as_deref(), expected);
+    assert_eq!(
+        LinkRelation::try_new(raw)
+            .ok()
+            .as_ref()
+            .map(|value| value.as_str()),
+        expected
+    );
 }
 
 #[test]
 fn normalize_link_relation_rejects_overlong() {
-    assert!(normalize_link_relation(&"a".repeat(MAX_LINK_RELATION_CHARS)).is_ok());
-    assert!(normalize_link_relation(&"a".repeat(MAX_LINK_RELATION_CHARS + 1)).is_err());
+    assert!(LinkRelation::try_new("a".repeat(32)).is_ok());
+    assert!(LinkRelation::try_new("a".repeat(33)).is_err());
 }
 
 #[test]
@@ -366,7 +375,7 @@ fn parse_imap_date_filter_cases(#[case] raw: &str, #[case] ok: bool) {
 #[case::rejects_crlf("INBOX\r\nLOGOUT", false)]
 #[case::rejects_nul("INBOX\0", false)]
 fn validate_imap_folder_cases(#[case] raw: &str, #[case] ok: bool) {
-    assert_eq!(validate_imap_folder(raw).is_ok(), ok, "raw={raw:?}");
+    assert_eq!(ImapFolder::try_new(raw).is_ok(), ok, "raw={raw:?}");
 }
 
 #[test]

@@ -224,6 +224,24 @@ async fn put_upload_raw_enforces_origin_headers_and_token_checks() -> anyhow::Re
         .await?;
     assert_eq!(resp_desc.status(), StatusCode::PAYLOAD_TOO_LARGE);
 
+    // Even a control character beyond the limit must fail before acquiring the link.
+    let invalid = format!(
+        "{}\tmore",
+        "a".repeat(myctx_core::validated::ShortDescription::MAX_CHARS)
+    );
+    let bad_desc = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::PUT)
+                .uri(format!("/u/{tok}/raw"))
+                .header("x-filename", "scan.pdf")
+                .header("x-description", invalid)
+                .body(Body::from("hello"))?,
+        )
+        .await?;
+    assert_eq!(bad_desc.status(), StatusCode::BAD_REQUEST);
+
     // The raw endpoint must use the same bounded slot as downloads.
     tokio::time::pause();
     let held = fixture.state.transfers.acquire().await?;

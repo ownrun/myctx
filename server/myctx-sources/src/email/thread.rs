@@ -1,15 +1,15 @@
 use std::collections::{BTreeSet, HashSet};
 
 use chrono::SecondsFormat;
-use myctx_types::validated::{DocumentTitle, MAX_DOCUMENT_TAGS};
+use myctx_types::validated::{DocumentTitle, ValidationError};
 use sha2::{Digest as _, Sha256};
 use uuid::Uuid;
 
 use super::html::clean_single_line;
 use super::parse::{
     EmailAttachment, MAX_TITLE_CHARS, ParsedEmail, PreparedEmailDocument,
-    append_address_meta_lines, append_attachments_line, append_extra_tags,
-    append_source_meta_lines, apply_sender_rules, compute_external_key, init_email_tags,
+    append_address_meta_lines, append_attachments_line, append_source_meta_lines,
+    compute_external_key, matching_rules, merge_email_tags,
 };
 use crate::store::ImapSourceConfig;
 
@@ -264,8 +264,11 @@ pub fn prepare_email_thread_document_for_import(
     messages_oldest_first: Vec<(String, u32, ParsedEmail)>,
     title_override: Option<DocumentTitle>,
     extra_tags: &[String],
-) -> PreparedEmailThreadDocument {
-    let mut tags = init_email_tags(config);
+) -> Result<PreparedEmailThreadDocument, ValidationError> {
+    let rules = messages_oldest_first
+        .iter()
+        .flat_map(|(_, _, parsed)| matching_rules(config, parsed));
+    let tags = merge_email_tags(config, rules, extra_tags)?;
 
     let member_external_keys: Vec<String> = messages_oldest_first
         .iter()
@@ -299,10 +302,7 @@ pub fn prepare_email_thread_document_for_import(
         if seen_folders.insert(folder.clone()) {
             folders.push(folder.clone());
         }
-        apply_sender_rules(config, parsed, &mut tags, MAX_DOCUMENT_TAGS);
     }
-
-    append_extra_tags(extra_tags, &mut tags, MAX_DOCUMENT_TAGS);
 
     let default_title = messages_oldest_first
         .last()
@@ -357,18 +357,18 @@ pub fn prepare_email_thread_document_for_import(
         &messages_oldest_first,
     );
 
-    PreparedEmailThreadDocument {
+    Ok(PreparedEmailThreadDocument {
         document: PreparedEmailDocument {
             external_key: thread_external_key,
             title,
             body,
-            tags: tags.into_iter().collect(),
+            tags,
             starts_on,
             attachments: deduped_attachments,
         },
         member_external_keys,
         message_count,
-    }
+    })
 }
 
 #[allow(clippy::too_many_arguments)]

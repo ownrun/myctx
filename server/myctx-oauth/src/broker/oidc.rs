@@ -19,8 +19,8 @@ use myctx_core::db::{IdentityLookupStatus, ProvisionOidcUserParams};
 use myctx_core::error::{AppError, McpErrorCode};
 use myctx_core::types::{AuthAuditAction, AuthUser};
 use myctx_core::validated::{
-    AuthScope, EffectiveScopes, InvalidScopeCombination, derive_username_candidate,
-    is_loopback_url, sanitize_display_name,
+    AuthScope, DisplayName, DisplayNameError, EffectiveScopes, InvalidScopeCombination, Username,
+    is_loopback_url,
 };
 use secrecy::{ExposeSecret, SecretString};
 use serde::Deserialize;
@@ -465,7 +465,8 @@ pub async fn verify_access_token_detailed(
                 claims.preferred_username.as_deref(),
                 (!truncated_email.is_empty()).then_some(truncated_email.as_str()),
                 claims.name.as_deref(),
-            );
+            )
+            .map_err(|err| AccessTokenVerifyError::InvalidToken(err.into()))?;
             let params = ProvisionOidcUserParams {
                 issuer: issuer_no_slash,
                 subject: sub,
@@ -992,13 +993,31 @@ pub fn extract_groups_from_claims(
         .collect()
 }
 
+/// Normalize whitespace and strip non-printing characters from an OIDC name claim.
+fn clean_display_claim(raw: &str) -> Option<String> {
+    let mut out = String::new();
+    let mut space = false;
+    for ch in raw.chars() {
+        if ch.is_whitespace() {
+            space = !out.is_empty();
+        } else if !ch.is_control() {
+            if space {
+                out.push(' ');
+                space = false;
+            }
+            out.push(ch);
+        }
+    }
+    (!out.is_empty()).then_some(out)
+}
+
 pub fn derive_jit_username_and_display(
     issuer: &str,
     sub: &str,
     preferred_username: Option<&str>,
     email: Option<&str>,
     name: Option<&str>,
-) -> (String, String) {
+) -> Result<(String, String), DisplayNameError> {
     let fallback_sub_slug = || {
         let mut hasher = Sha256::new();
         hasher.update(issuer.as_bytes());
@@ -1012,7 +1031,7 @@ pub fn derive_jit_username_and_display(
         .flatten()
         .any(|s| !s.trim().is_empty());
     let preferred = if has_hint {
-        let candidate = derive_username_candidate(preferred_username, email, name);
+        let candidate = Username::derive_candidate(preferred_username, email, name);
         if candidate == "u_user" {
             fallback_sub_slug()
         } else {
@@ -1021,11 +1040,13 @@ pub fn derive_jit_username_and_display(
     } else {
         fallback_sub_slug()
     };
-    let display = sanitize_display_name(
-        name,
-        preferred_username.or(email).or(Some(preferred.as_str())),
-    );
-    (preferred, display.into_inner())
+    let fallback = preferred_username.or(email).unwrap_or(&preferred);
+    let display = name
+        .and_then(clean_display_claim)
+        .or_else(|| clean_display_claim(fallback))
+        .unwrap_or_default();
+    let display = DisplayName::try_truncated(display)?;
+    Ok((preferred, display.into_inner()))
 }
 
 fn derive_external_as_actor(client_id: &str) -> String {
@@ -1503,4 +1524,31 @@ pub async fn probe_oidc_provider_discovery_and_jwks(
 /// Standalone OIDC Discovery & JWKS reachability probe for the configured external-AS provider.
 pub async fn probe_oidc_discovery_and_jwks(config: &Config) -> Result<OidcProbeSummary> {
     probe_oidc_provider_discovery_and_jwks(config.auth.external_as_provider()).await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn oidc_display_names_are_cleaned_before_shortening() -> Result<()> {
+        let derive = |name: &str| {
+            derive_jit_username_and_display(
+                "https://id.example.com",
+                "sub",
+                Some("alice"),
+                None,
+                Some(name),
+            )
+            .map(|(_, display)| display)
+        };
+        assert_eq!(derive("  Alice\n\tSmith\x07 ")?, "Alice Smith");
+        assert_eq!(derive("   ")?, "alice");
+        let long = "É".repeat(150);
+        assert_eq!(
+            derive(&format!("\n{long}"))?,
+            DisplayName::try_truncated(&long)?.as_str()
+        );
+        Ok(())
+    }
 }

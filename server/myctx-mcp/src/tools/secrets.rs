@@ -1,13 +1,13 @@
 use myctx_core::error::{AppError, McpErrorCode};
 use myctx_core::types::{ApprovedDownload, AuthUser};
-use myctx_core::validated::AuthScope;
+use myctx_core::validated::{AuthScope, McpAuditReason};
 use myctx_store::secrets::{ApprovedSecret, SecretReply, SecretTarget, request_target};
 use rmcp::model::CallToolResult;
 use serde_json::json;
 
 use super::{ToolDeps, json_success, require_scopes, rw_ctx};
 use crate::schema::secrets::GetSecretInput;
-use crate::schema::{parse_opt_uuid, parse_uuid, validate_opt_reason};
+use crate::schema::{parse_opt_uuid, parse_uuid};
 
 pub async fn get_secret(
     deps: &ToolDeps,
@@ -26,16 +26,10 @@ pub async fn get_secret(
     let document = parse_uuid(&input.id, "id")?;
     let request = parse_opt_uuid(input.request_id.as_deref(), "request_id")?;
     let target = input.target()?;
-    let reason = validate_opt_reason(input.reason.as_deref())?;
-    let mut ctx = rw_ctx(
-        deps,
-        auth,
-        if reason.is_empty() {
-            "mcp get_secret".into()
-        } else {
-            reason
-        },
-    );
+    let reason = McpAuditReason::try_optional(input.reason.as_deref())?
+        .map(McpAuditReason::into_inner)
+        .unwrap_or_else(|| "mcp get_secret".into());
+    let mut ctx = rw_ctx(deps, auth, reason);
     let client = auth.secret_client.clone().ok_or_else(|| {
         AppError::ServiceUnavailable(
             "Secret approvals are temporarily unavailable. Please retry.".into(),

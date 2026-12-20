@@ -142,7 +142,7 @@ fn update_document_request_validation_and_normalization() -> anyhow::Result<()> 
     assert!(
         validate_update_document_request(UpdateContentDocumentRequest {
             expected_version: 1,
-            title: Some("a".repeat(myctx_core::validated::MAX_DOCUMENT_TITLE_CHARS)),
+            title: Some("a".repeat(DocumentTitle::MAX_CHARS)),
             body: None,
             tags: None,
             reason: None,
@@ -152,7 +152,7 @@ fn update_document_request_validation_and_normalization() -> anyhow::Result<()> 
     for bad_title in [
         "".to_string(),
         "   \t ".to_string(),
-        "a".repeat(myctx_core::validated::MAX_DOCUMENT_TITLE_CHARS + 1),
+        "a".repeat(DocumentTitle::MAX_CHARS + 1),
         "Line 1\nLine 2".to_string(),
         "Tab\there".to_string(),
         "Null\0byte".to_string(),
@@ -202,7 +202,7 @@ fn update_document_request_validation_and_normalization() -> anyhow::Result<()> 
     );
 
     // Tags bounds: <= 50 tags, each <= 64 chars, no control chars.
-    let fifty_tags: Vec<String> = (0..myctx_core::validated::MAX_DOCUMENT_TAGS)
+    let fifty_tags: Vec<String> = (0..Tag::MAX_PER_DOCUMENT)
         .map(|i| format!("t{i}"))
         .collect();
     assert!(
@@ -215,7 +215,7 @@ fn update_document_request_validation_and_normalization() -> anyhow::Result<()> 
         })
         .is_ok()
     );
-    let fifty_one_tags: Vec<String> = (0..=myctx_core::validated::MAX_DOCUMENT_TAGS)
+    let fifty_one_tags: Vec<String> = (0..=Tag::MAX_PER_DOCUMENT)
         .map(|i| format!("t{i}"))
         .collect();
     assert!(
@@ -233,7 +233,7 @@ fn update_document_request_validation_and_normalization() -> anyhow::Result<()> 
             expected_version: 1,
             title: None,
             body: None,
-            tags: Some(vec!["a".repeat(myctx_core::validated::MAX_TAG_CHARS)]),
+            tags: Some(vec!["a".repeat(Tag::MAX_CHARS)]),
             reason: None,
         })
         .is_ok()
@@ -243,7 +243,7 @@ fn update_document_request_validation_and_normalization() -> anyhow::Result<()> 
             expected_version: 1,
             title: None,
             body: None,
-            tags: Some(vec!["a".repeat(myctx_core::validated::MAX_TAG_CHARS + 1)]),
+            tags: Some(vec!["a".repeat(Tag::MAX_CHARS + 1)]),
             reason: None,
         })
         .is_err()

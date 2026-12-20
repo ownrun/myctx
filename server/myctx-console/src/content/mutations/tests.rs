@@ -1,5 +1,4 @@
 use axum::body::Bytes;
-use myctx_core::validated::{MAX_LINK_RELATION_CHARS, MAX_SECRET_KEY_CHARS};
 use myctx_store::access_level_str;
 use myctx_store::secrets::{MAX_SECRET_DATA_BYTES, MAX_SECRET_KEYS};
 use rstest::rstest;
@@ -188,7 +187,7 @@ fn put_secret_request_validation_and_debug_redaction() -> anyhow::Result<()> {
     );
 
     // Key length & char checks: 128 accepted, 129 rejected, blank/control/duplicate rejected.
-    let ok_key = "a".repeat(MAX_SECRET_KEY_CHARS);
+    let ok_key = "a".repeat(128);
     let mut m_ok = serde_json::Map::new();
     m_ok.insert(ok_key, serde_json::json!("ok"));
     assert!(
@@ -202,7 +201,7 @@ fn put_secret_request_validation_and_debug_redaction() -> anyhow::Result<()> {
 
     for bad_key in [
         "   ".to_string(),
-        "a".repeat(MAX_SECRET_KEY_CHARS + 1),
+        "a".repeat(129),
         "bad\nkey".to_string(),
         "bad\0key".to_string(),
         "bad\tkey".to_string(),
@@ -307,8 +306,8 @@ fn document_link_create_and_delete_validation() -> anyhow::Result<()> {
     let b = Uuid::now_v7();
 
     // Relation max length boundary: 32 accepted, 33 rejected.
-    assert!(normalize_document_link_relation(&"a".repeat(MAX_LINK_RELATION_CHARS)).is_ok());
-    assert!(normalize_document_link_relation(&"a".repeat(MAX_LINK_RELATION_CHARS + 1)).is_err());
+    assert!(normalize_document_link_relation(&"a".repeat(32)).is_ok());
+    assert!(normalize_document_link_relation(&"a".repeat(33)).is_err());
 
     // Note validation: omitted/blank -> "", trims, enforces 500-char limit and rejects control chars.
     assert_eq!(

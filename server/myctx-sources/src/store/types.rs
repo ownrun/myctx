@@ -2,7 +2,7 @@ use std::collections::BTreeSet;
 
 use chrono::{DateTime, Utc};
 use myctx_core::error::AppError;
-use myctx_core::validated::{ImapFolder, SourceName, Tag, UserId};
+use myctx_core::validated::{ImapFolder, Tag, UserId};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
@@ -242,9 +242,13 @@ impl ImapSourceConfig {
         self.folders = clean_folders;
 
         // Ensure "email" is included BEFORE enforcing MAX_TAGS so default_tags never exceeds MAX_TAGS.
-        let mut default_tags_with_email = self.default_tags.clone();
-        default_tags_with_email.push("email".to_string());
-        self.default_tags = normalize_tag_list(&default_tags_with_email, MAX_TAGS)?;
+        self.default_tags = Tag::merge_list(
+            self.default_tags
+                .iter()
+                .map(String::as_str)
+                .chain(["email"]),
+            MAX_TAGS,
+        )?;
 
         if self.sender_rules.len() > MAX_SENDER_RULES {
             return Err(AppError::BadRequest(format!(
@@ -274,7 +278,7 @@ impl ImapSourceConfig {
                     "Subject rule matcher is invalid or too long.".to_string(),
                 ));
             }
-            let tags = normalize_tag_list(&rule.tags, MAX_TAGS)?;
+            let tags = Tag::merge_list(&rule.tags, MAX_TAGS)?;
             clean_rules.push(SenderRule {
                 from_contains: from,
                 subject_contains: subj,
@@ -348,28 +352,6 @@ pub fn parse_sender_rules_lines(raw: &str) -> Result<Vec<SenderRule>, AppError> 
     Ok(rules)
 }
 
-pub fn normalize_tag_list(raw: &[String], max_count: usize) -> Result<Vec<String>, AppError> {
-    let mut set = BTreeSet::new();
-    for tag in raw {
-        if tag.trim().is_empty() {
-            continue;
-        }
-        set.insert(Tag::try_new(tag)?.into_inner());
-    }
-    if set.len() > max_count {
-        return Err(AppError::BadRequest(format!(
-            "At most {max_count} tags are allowed."
-        )));
-    }
-    Ok(set.into_iter().collect())
-}
-
-pub fn validate_source_name(raw: &str) -> Result<String, AppError> {
-    SourceName::try_new(raw)
-        .map(SourceName::into_inner)
-        .map_err(AppError::from)
-}
-
 /// Non-secret configuration persisted in `ingest.sources.config` for a Paperless-ngx source.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PaperlessSourceConfig {
@@ -401,10 +383,14 @@ impl PaperlessSourceConfig {
     pub fn validate_and_normalize(&mut self) -> Result<(), AppError> {
         self.base_url = validate_and_normalize_base_url(&self.base_url)?;
 
-        let mut default_tags_with_paperless = self.default_tags.clone();
-        default_tags_with_paperless.push("paperless".to_string());
-        self.default_tags = normalize_tag_list(&default_tags_with_paperless, MAX_TAGS)?;
-        self.include_tags = normalize_tag_list(&self.include_tags, MAX_TAGS)?;
+        self.default_tags = Tag::merge_list(
+            self.default_tags
+                .iter()
+                .map(String::as_str)
+                .chain(["paperless"]),
+            MAX_TAGS,
+        )?;
+        self.include_tags = Tag::merge_list(&self.include_tags, MAX_TAGS)?;
         Ok(())
     }
 }

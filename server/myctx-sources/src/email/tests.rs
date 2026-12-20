@@ -1,4 +1,5 @@
 use anyhow::Context as _;
+use myctx_types::validated::{Tag, TagError, ValidationError};
 use uuid::Uuid;
 
 use super::parse::{MAX_ATTACHMENTS_PER_EMAIL, MAX_BODY_CHARS};
@@ -81,7 +82,7 @@ fn parses_plain_email_with_pdf_attachment_and_rules() -> anyhow::Result<()> {
         "INBOX",
         &cfg,
         parsed,
-    )
+    )?
     .context("expected prepared email document")?;
     assert!(document.tags.contains(&"school".to_string()));
     assert!(document.tags.contains(&"email".to_string()));
@@ -125,6 +126,85 @@ fn html_to_plain_text_strips_scripts_styles_and_decodes_entities() {
 }
 
 #[test]
+fn email_imports_reject_invalid_and_excess_merged_tags() -> anyhow::Result<()> {
+    let mut cfg: ImapSourceConfig = serde_json::from_str(r#"{"host":"imap.example.com"}"#)?;
+    let parsed =
+        parse_rfc5322(b"Subject: Trip\r\n\r\nItinerary", false, 1024).context("expected email")?;
+    let id = Uuid::nil();
+    let sync = |config: &ImapSourceConfig| {
+        prepare_email_document(id, "Inbox", "lee", "INBOX", config, parsed.clone())
+    };
+    // Several individually valid rules can exceed the document limit together.
+    let names: Vec<_> = (1..Tag::MAX_PER_DOCUMENT)
+        .map(|i| format!("tag{i}"))
+        .collect();
+    cfg.sender_rules = names
+        .chunks(10)
+        .map(|tags| SenderRule {
+            from_contains: String::new(),
+            subject_contains: Some("trip".into()),
+            tags: tags.to_vec(),
+        })
+        .collect();
+    cfg.validate_and_normalize(50)?;
+    let doc = sync(&cfg)?.context("matching email should be imported")?;
+    assert_eq!(doc.tags.len(), Tag::MAX_PER_DOCUMENT);
+
+    let import = |tags: &[String]| {
+        prepare_email_document_for_import(
+            id,
+            "Inbox",
+            "lee",
+            "INBOX",
+            &cfg,
+            parsed.clone(),
+            None,
+            tags,
+        )
+    };
+    assert_eq!(import(&[" EMAIL ".into()])?.tags, doc.tags);
+    assert!(matches!(
+        import(&["extra".into()]),
+        Err(ValidationError::TooManyTags { .. })
+    ));
+    assert!(matches!(
+        import(&["bad\ntag".into()]),
+        Err(ValidationError::Tag(TagError::ControlCharacters))
+    ));
+
+    let thread = |tags: &[String]| {
+        prepare_email_thread_document_for_import(
+            id,
+            "Inbox",
+            "lee",
+            &cfg,
+            vec![
+                ("INBOX".into(), 1, parsed.clone()),
+                ("INBOX".into(), 2, parsed.clone()),
+            ],
+            None,
+            tags,
+        )
+    };
+    assert_eq!(thread(&[])?.document.tags, doc.tags);
+    assert!(matches!(
+        thread(&["extra".into()]),
+        Err(ValidationError::TooManyTags { .. })
+    ));
+
+    cfg.sender_rules.push(SenderRule {
+        from_contains: String::new(),
+        subject_contains: Some("trip".into()),
+        tags: vec!["extra".into()],
+    });
+    assert!(matches!(
+        sync(&cfg),
+        Err(ValidationError::TooManyTags { .. })
+    ));
+    Ok(())
+}
+
+#[test]
 fn only_matching_rules_filters_out_non_matching_email() -> anyhow::Result<()> {
     let raw = concat!(
         "From: Promo <deals@shop.example>\r\n",
@@ -159,7 +239,7 @@ fn only_matching_rules_filters_out_non_matching_email() -> anyhow::Result<()> {
             "INBOX",
             &cfg,
             parsed
-        )
+        )?
         .is_none()
     );
     Ok(())
@@ -354,7 +434,7 @@ fn matches_subject_only_cyrillic_and_list_id_rules() -> anyhow::Result<()> {
         "INBOX",
         &cfg_subj,
         parsed_subj,
-    )
+    )?
     .context("subject-only rule should match")?;
     assert!(document_subj.tags.contains(&"finance".to_string()));
 
@@ -380,7 +460,7 @@ fn matches_subject_only_cyrillic_and_list_id_rules() -> anyhow::Result<()> {
         "INBOX",
         &cfg_cyr,
         parsed_cyr,
-    )
+    )?
     .context("Cyrillic rule should match case-insensitively")?;
     assert!(document_cyr.tags.contains(&"школа".to_string()));
 
@@ -407,7 +487,7 @@ fn matches_subject_only_cyrillic_and_list_id_rules() -> anyhow::Result<()> {
         "INBOX",
         &cfg_list,
         parsed_list,
-    )
+    )?
     .context("List-Id rule should match")?;
     assert!(document_list.tags.contains(&"pta".to_string()));
 
@@ -433,7 +513,7 @@ fn matches_subject_only_cyrillic_and_list_id_rules() -> anyhow::Result<()> {
             "INBOX",
             &cfg_spoof,
             parsed_spoof,
-        )
+        )?
         .is_none(),
         "display-name domain spoofing must not match domain rule"
     );
@@ -534,7 +614,7 @@ fn filters_oversized_disallowed_and_excess_attachments_and_truncates_80k_body() 
         "INBOX",
         &cfg,
         parsed_long,
-    )
+    )?
     .context("expected prepared long email document")?;
     assert!(document.body.ends_with("\n\n[... truncated ...]"));
     assert!(document.body.chars().count() <= MAX_BODY_CHARS);
@@ -956,7 +1036,7 @@ fn prepare_email_thread_composes_chronological_markdown_and_deduplicates_attachm
         ],
         None,
         &["pediatrics".to_string()],
-    );
+    )?;
 
     assert_eq!(prepared.message_count, 3);
     assert_eq!(prepared.member_external_keys.len(), 3);
@@ -1042,7 +1122,7 @@ fn prepare_email_thread_composes_chronological_markdown_and_deduplicates_attachm
         many_msgs,
         None,
         &[],
-    );
+    )?;
     assert_eq!(
         capped.document.attachments.len(),
         MAX_ATTACHMENTS_PER_THREAD

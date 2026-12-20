@@ -1,4 +1,4 @@
-use myctx_types::{DocumentTitle, MAX_DOCUMENT_TAGS, Tag};
+use myctx_types::{DocumentTitle, Tag};
 use myctx_wire::content::{ContentDocumentDetailResponse, UpdateContentDocumentRequest};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -117,8 +117,11 @@ impl EditorState {
     }
 
     pub fn add_tag(&mut self, raw: &str) -> Result<(), String> {
-        if self.draft_tags.len() >= MAX_DOCUMENT_TAGS {
-            return Err(format!("Maximum {MAX_DOCUMENT_TAGS} tags per document"));
+        if self.draft_tags.len() >= Tag::MAX_PER_DOCUMENT {
+            return Err(format!(
+                "Maximum {} tags per document",
+                Tag::MAX_PER_DOCUMENT
+            ));
         }
         let valid = Tag::try_new(raw).map_err(|e| e.to_string())?.into_inner();
         if !self.draft_tags.iter().any(|t| t == &valid) {

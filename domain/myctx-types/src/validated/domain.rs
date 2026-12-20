@@ -1,28 +1,18 @@
+use std::collections::BTreeSet;
+
 use nutype::nutype;
 
 use super::{ValidationError, to_ascii_lowercase_string};
 
-pub const MAX_SPACE_NAME_LEN: usize = 63;
-pub const MAX_DOCUMENT_TITLE_CHARS: usize = 300;
-pub const MAX_SECRET_KEY_CHARS: usize = 128;
-pub const MAX_DOCUMENT_TAGS: usize = 50;
-pub const MAX_TAG_CHARS: usize = 64;
-pub const MAX_EXTERNAL_KEY_CHARS: usize = 200;
-pub const MAX_AUDIT_REASON_CHARS: usize = 500;
-pub const MAX_MCP_AUDIT_REASON_CHARS: usize = 200;
-pub const MAX_LINK_RELATION_CHARS: usize = 32;
-pub const MAX_IMAP_FOLDER_CHARS: usize = 200;
-pub const MAX_SOURCE_NAME_CHARS: usize = 120;
-pub const MAX_UPLOAD_FILENAME_CHARS: usize = 255;
-pub const SHA256_HEX_LEN: usize = 64;
-
-fn sanitize_imap_folder(s: String) -> String {
-    let trimmed = s.trim();
-    if trimmed.eq_ignore_ascii_case("INBOX") {
-        "INBOX".to_string()
-    } else {
-        trimmed.to_string()
-    }
+macro_rules! optional_text {
+    ($error:ty) => {
+        /// Treat blank input as omitted. Apply normal validation to all other values.
+        pub fn try_optional(raw: Option<&str>) -> Result<Option<Self>, $error> {
+            raw.filter(|s| !s.trim().is_empty())
+                .map(Self::try_new)
+                .transpose()
+        }
+    };
 }
 
 // ============================================================================
@@ -41,20 +31,10 @@ pub enum CircleNameError {
     InvalidCharacters,
 }
 
-fn validate_circle_name(s: &str) -> Result<(), CircleNameError> {
-    // Every circle also names a space.
-    validate_space_name(s).map_err(|err| match err {
-        SpaceNameError::Empty => CircleNameError::Empty,
-        SpaceNameError::InvalidStart => CircleNameError::InvalidStart,
-        SpaceNameError::InvalidCharacters => CircleNameError::InvalidCharacters,
-        SpaceNameError::TooLong { max, actual } => CircleNameError::TooLong { max, actual },
-    })
-}
-
 /// Validated circle slug (`^[a-z][a-z0-9_-]{0,62}$`, trimmed and ASCII-lowercased).
 #[nutype(
     sanitize(trim, with = to_ascii_lowercase_string),
-    validate(with = validate_circle_name, error = CircleNameError),
+    validate(with = CircleName::validate, error = CircleNameError),
     derive(
         Debug,
         Clone,
@@ -75,6 +55,16 @@ fn validate_circle_name(s: &str) -> Result<(), CircleNameError> {
 pub struct CircleName(String);
 
 impl CircleName {
+    fn validate(s: &str) -> Result<(), CircleNameError> {
+        // Every circle also names a space.
+        SpaceName::validate(s).map_err(|err| match err {
+            SpaceNameError::Empty => CircleNameError::Empty,
+            SpaceNameError::InvalidStart => CircleNameError::InvalidStart,
+            SpaceNameError::InvalidCharacters => CircleNameError::InvalidCharacters,
+            SpaceNameError::TooLong { max, actual } => CircleNameError::TooLong { max, actual },
+        })
+    }
+
     pub fn as_str(&self) -> &str {
         self.as_ref()
     }
@@ -92,31 +82,10 @@ pub enum SpaceNameError {
     InvalidCharacters,
 }
 
-fn validate_space_name(s: &str) -> Result<(), SpaceNameError> {
-    let mut chars = s.chars();
-    let Some(first) = chars.next() else {
-        return Err(SpaceNameError::Empty);
-    };
-    if !first.is_ascii_lowercase() {
-        return Err(SpaceNameError::InvalidStart);
-    }
-    if !chars.all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || matches!(c, '_' | '-')) {
-        return Err(SpaceNameError::InvalidCharacters);
-    }
-    let len = s.chars().count();
-    if len > MAX_SPACE_NAME_LEN {
-        return Err(SpaceNameError::TooLong {
-            max: MAX_SPACE_NAME_LEN,
-            actual: len,
-        });
-    }
-    Ok(())
-}
-
 /// Validated space slug (`^[a-z][a-z0-9_-]{0,62}$`, trimmed and ASCII-lowercased).
 #[nutype(
     sanitize(trim, with = to_ascii_lowercase_string),
-    validate(with = validate_space_name, error = SpaceNameError),
+    validate(with = SpaceName::validate, error = SpaceNameError),
     derive(
         Debug,
         Clone,
@@ -137,12 +106,30 @@ fn validate_space_name(s: &str) -> Result<(), SpaceNameError> {
 pub struct SpaceName(String);
 
 impl SpaceName {
-    /// Blank form fields and omitted filters both mean no explicit space.
-    pub fn try_optional(raw: Option<&str>) -> Result<Option<Self>, SpaceNameError> {
-        raw.filter(|s| !s.trim().is_empty())
-            .map(Self::try_new)
-            .transpose()
+    const MAX_CHARS: usize = 63;
+
+    fn validate(s: &str) -> Result<(), SpaceNameError> {
+        let mut chars = s.chars();
+        let Some(first) = chars.next() else {
+            return Err(SpaceNameError::Empty);
+        };
+        if !first.is_ascii_lowercase() {
+            return Err(SpaceNameError::InvalidStart);
+        }
+        if !chars.all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || matches!(c, '_' | '-')) {
+            return Err(SpaceNameError::InvalidCharacters);
+        }
+        let len = s.chars().count();
+        if len > Self::MAX_CHARS {
+            return Err(SpaceNameError::TooLong {
+                max: Self::MAX_CHARS,
+                actual: len,
+            });
+        }
+        Ok(())
     }
+
+    optional_text!(SpaceNameError);
 
     pub fn as_str(&self) -> &str {
         self.as_ref()
@@ -153,12 +140,12 @@ impl SpaceName {
 // 6. Tag
 // ============================================================================
 
-single_line_validator!(validate_tag, TagError, "tag", MAX_TAG_CHARS);
+single_line_validator!(Tag, TagError, "tag");
 
 /// Normalized lowercase tag (`1..=64` Unicode scalar chars, trimmed, Unicode-lowercased, no control chars).
 #[nutype(
     sanitize(trim, lowercase),
-    validate(with = validate_tag, error = TagError),
+    validate(with = Tag::validate, error = TagError),
     derive(
         Debug,
         Clone,
@@ -179,6 +166,15 @@ single_line_validator!(validate_tag, TagError, "tag", MAX_TAG_CHARS);
 pub struct Tag(String);
 
 impl Tag {
+    pub const MAX_CHARS: usize = 64;
+
+    pub const MAX_PER_DOCUMENT: usize = 50;
+
+    /// Normalize document tags using the same limit for all writers.
+    pub fn normalize_document_tags(tags: &[String]) -> Result<Vec<String>, ValidationError> {
+        Self::normalize_list(tags, Self::MAX_PER_DOCUMENT)
+    }
+
     /// Count submitted entries before discarding blank and duplicate tags.
     pub fn normalize_list(
         tags: &[String],
@@ -187,15 +183,25 @@ impl Tag {
         if tags.len() > max_count {
             return Err(ValidationError::TooManyTags { max_count });
         }
-        let mut normalized = Vec::with_capacity(tags.len());
+        Self::merge_list(tags, max_count)
+    }
+
+    /// Merge independent tag sources. Only distinct normalized names count toward the limit.
+    pub fn merge_list(
+        tags: impl IntoIterator<Item = impl AsRef<str>>,
+        max_count: usize,
+    ) -> Result<Vec<String>, ValidationError> {
+        let mut unique = BTreeSet::new();
         for tag in tags {
-            if !tag.trim().is_empty() {
-                normalized.push(Self::try_new(tag)?.into_inner());
+            let raw = tag.as_ref();
+            if !raw.trim().is_empty() {
+                unique.insert(Self::try_new(raw)?.into_inner());
+                if unique.len() > max_count {
+                    return Err(ValidationError::TooManyTags { max_count });
+                }
             }
         }
-        normalized.sort_unstable();
-        normalized.dedup();
-        Ok(normalized)
+        Ok(unique.into_iter().collect())
     }
 
     pub fn as_str(&self) -> &str {
@@ -207,17 +213,12 @@ impl Tag {
 // 7. ExternalKey
 // ============================================================================
 
-single_line_validator!(
-    validate_external_key,
-    ExternalKeyError,
-    "external_key",
-    MAX_EXTERNAL_KEY_CHARS
-);
+single_line_validator!(ExternalKey, ExternalKeyError, "external_key");
 
 /// Stable idempotent document key (`1..=200` chars, trimmed, no control chars).
 #[nutype(
     sanitize(trim),
-    validate(with = validate_external_key, error = ExternalKeyError),
+    validate(with = ExternalKey::validate, error = ExternalKeyError),
     derive(
         Debug,
         Clone,
@@ -238,6 +239,8 @@ single_line_validator!(
 pub struct ExternalKey(String);
 
 impl ExternalKey {
+    const MAX_CHARS: usize = 200;
+
     pub fn as_str(&self) -> &str {
         self.as_ref()
     }
@@ -247,17 +250,12 @@ impl ExternalKey {
 // 8. AuditReason & McpAuditReason
 // ============================================================================
 
-single_line_validator!(
-    validate_audit_reason,
-    AuditReasonError,
-    "audit reason",
-    MAX_AUDIT_REASON_CHARS
-);
+single_line_validator!(AuditReason, AuditReasonError, "audit reason");
 
 /// Audit reason for console/admin/circle/content mutations (`1..=500` chars, trimmed, no control chars).
 #[nutype(
     sanitize(trim),
-    validate(with = validate_audit_reason, error = AuditReasonError),
+    validate(with = AuditReason::validate, error = AuditReasonError),
     derive(
         Debug,
         Clone,
@@ -278,33 +276,29 @@ single_line_validator!(
 pub struct AuditReason(String);
 
 impl AuditReason {
+    const MAX_CHARS: usize = 500;
+
     pub fn as_str(&self) -> &str {
         self.as_ref()
     }
 
-    /// Parse an optional user-supplied reason, falling back to `default` when absent or blank.
+    optional_text!(AuditReasonError);
+
+    /// Parse an optional user-supplied reason, falling back to the operation's default.
     pub fn parse_or_default(
         raw: Option<&str>,
         default: &'static str,
     ) -> Result<Self, AuditReasonError> {
-        match raw.map(str::trim) {
-            None | Some("") => Self::try_new(default),
-            Some(trimmed) => Self::try_new(trimmed),
-        }
+        Self::try_optional(raw)?.map_or_else(|| Self::try_new(default), Ok)
     }
 }
 
-single_line_validator!(
-    validate_mcp_audit_reason,
-    McpAuditReasonError,
-    "reason",
-    MAX_MCP_AUDIT_REASON_CHARS
-);
+single_line_validator!(McpAuditReason, McpAuditReasonError, "reason");
 
 /// Audit reason for MCP tool mutations (`1..=200` chars, trimmed, no control chars).
 #[nutype(
     sanitize(trim),
-    validate(with = validate_mcp_audit_reason, error = McpAuditReasonError),
+    validate(with = McpAuditReason::validate, error = McpAuditReasonError),
     derive(
         Debug,
         Clone,
@@ -325,6 +319,10 @@ single_line_validator!(
 pub struct McpAuditReason(String);
 
 impl McpAuditReason {
+    const MAX_CHARS: usize = 200;
+
+    optional_text!(McpAuditReasonError);
+
     pub fn as_str(&self) -> &str {
         self.as_ref()
     }
@@ -346,34 +344,10 @@ pub enum LinkRelationError {
     InvalidCharacters,
 }
 
-fn validate_link_relation(s: &str) -> Result<(), LinkRelationError> {
-    if s.is_empty() {
-        return Err(LinkRelationError::Empty);
-    }
-    let mut chars = s.chars();
-    let Some(first) = chars.next() else {
-        return Err(LinkRelationError::Empty);
-    };
-    if !first.is_ascii_lowercase() {
-        return Err(LinkRelationError::InvalidStart);
-    }
-    if !chars.all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_') {
-        return Err(LinkRelationError::InvalidCharacters);
-    }
-    let len = s.chars().count();
-    if len > MAX_LINK_RELATION_CHARS {
-        return Err(LinkRelationError::TooLong {
-            max: MAX_LINK_RELATION_CHARS,
-            actual: len,
-        });
-    }
-    Ok(())
-}
-
 /// Typed document-link relation slug (`^[a-z][a-z0-9_]{0,31}$`, trimmed and ASCII-lowercased).
 #[nutype(
     sanitize(trim, with = to_ascii_lowercase_string),
-    validate(with = validate_link_relation, error = LinkRelationError),
+    validate(with = LinkRelation::validate, error = LinkRelationError),
     derive(
         Debug,
         Clone,
@@ -394,6 +368,32 @@ fn validate_link_relation(s: &str) -> Result<(), LinkRelationError> {
 pub struct LinkRelation(String);
 
 impl LinkRelation {
+    const MAX_CHARS: usize = 32;
+
+    fn validate(s: &str) -> Result<(), LinkRelationError> {
+        if s.is_empty() {
+            return Err(LinkRelationError::Empty);
+        }
+        let mut chars = s.chars();
+        let Some(first) = chars.next() else {
+            return Err(LinkRelationError::Empty);
+        };
+        if !first.is_ascii_lowercase() {
+            return Err(LinkRelationError::InvalidStart);
+        }
+        if !chars.all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_') {
+            return Err(LinkRelationError::InvalidCharacters);
+        }
+        let len = s.chars().count();
+        if len > Self::MAX_CHARS {
+            return Err(LinkRelationError::TooLong {
+                max: Self::MAX_CHARS,
+                actual: len,
+            });
+        }
+        Ok(())
+    }
+
     pub fn as_str(&self) -> &str {
         self.as_ref()
     }
@@ -403,17 +403,12 @@ impl LinkRelation {
 // 10. ImapFolder
 // ============================================================================
 
-single_line_validator!(
-    validate_imap_folder,
-    ImapFolderError,
-    "IMAP folder name",
-    MAX_IMAP_FOLDER_CHARS
-);
+single_line_validator!(ImapFolder, ImapFolderError, "IMAP folder name");
 
 /// Validated IMAP folder name (`1..=200` printable chars, trimmed, RFC 3501 `INBOX` canonicalized).
 #[nutype(
-    sanitize(with = sanitize_imap_folder),
-    validate(with = validate_imap_folder, error = ImapFolderError),
+    sanitize(with = ImapFolder::sanitize),
+    validate(with = ImapFolder::validate, error = ImapFolderError),
     derive(
         Debug,
         Clone,
@@ -434,6 +429,19 @@ single_line_validator!(
 pub struct ImapFolder(String);
 
 impl ImapFolder {
+    const MAX_CHARS: usize = 200;
+
+    optional_text!(ImapFolderError);
+
+    fn sanitize(s: String) -> String {
+        let trimmed = s.trim();
+        if trimmed.eq_ignore_ascii_case("INBOX") {
+            "INBOX".to_string()
+        } else {
+            trimmed.to_string()
+        }
+    }
+
     pub fn as_str(&self) -> &str {
         self.as_ref()
     }
@@ -452,17 +460,12 @@ impl ImapFolder {
 // 11. SourceName
 // ============================================================================
 
-single_line_validator!(
-    validate_source_name,
-    SourceNameError,
-    "source name",
-    MAX_SOURCE_NAME_CHARS
-);
+single_line_validator!(SourceName, SourceNameError, "source name");
 
 /// Validated ingestion source display name (`1..=120` chars, trimmed, no control chars).
 #[nutype(
     sanitize(trim),
-    validate(with = validate_source_name, error = SourceNameError),
+    validate(with = SourceName::validate, error = SourceNameError),
     derive(
         Debug,
         Clone,
@@ -483,6 +486,10 @@ single_line_validator!(
 pub struct SourceName(String);
 
 impl SourceName {
+    const MAX_CHARS: usize = 120;
+
+    optional_text!(SourceNameError);
+
     pub fn as_str(&self) -> &str {
         self.as_ref()
     }
@@ -492,17 +499,12 @@ impl SourceName {
 // 12. UploadFilename
 // ============================================================================
 
-single_line_validator!(
-    validate_upload_filename,
-    UploadFilenameError,
-    "filename",
-    MAX_UPLOAD_FILENAME_CHARS
-);
+single_line_validator!(UploadFilename, UploadFilenameError, "filename");
 
 /// Validated attachment filename (`1..=255` chars, trimmed, no control chars).
 #[nutype(
     sanitize(trim),
-    validate(with = validate_upload_filename, error = UploadFilenameError),
+    validate(with = UploadFilename::validate, error = UploadFilenameError),
     derive(
         Debug,
         Clone,
@@ -523,6 +525,8 @@ single_line_validator!(
 pub struct UploadFilename(String);
 
 impl UploadFilename {
+    const MAX_CHARS: usize = 255;
+
     pub fn as_str(&self) -> &str {
         self.as_ref()
     }
@@ -540,24 +544,10 @@ pub enum ShortDescriptionError {
     ControlCharacters,
 }
 
-fn validate_short_description(s: &str) -> Result<(), ShortDescriptionError> {
-    let len = s.chars().count();
-    if len > ShortDescription::MAX_CHARS {
-        return Err(ShortDescriptionError::TooLong {
-            max: ShortDescription::MAX_CHARS,
-            actual: len,
-        });
-    }
-    if s.chars().any(char::is_control) {
-        return Err(ShortDescriptionError::ControlCharacters);
-    }
-    Ok(())
-}
-
 /// Validated short text annotation such as a circle description or link note.
 #[nutype(
     sanitize(trim),
-    validate(with = validate_short_description, error = ShortDescriptionError),
+    validate(with = ShortDescription::validate, error = ShortDescriptionError),
     default = "",
     derive(
         Debug,
@@ -582,11 +572,21 @@ pub struct ShortDescription(String);
 impl ShortDescription {
     pub const MAX_CHARS: usize = 500;
 
-    /// Bound free-form upload metadata without imposing single-line validation.
-    /// Use `try_new` for fields that must reject long or multiline input.
-    pub fn truncate(raw: &str) -> String {
-        raw.trim().chars().take(Self::MAX_CHARS).collect()
+    fn validate(s: &str) -> Result<(), ShortDescriptionError> {
+        let len = s.chars().count();
+        if len > Self::MAX_CHARS {
+            return Err(ShortDescriptionError::TooLong {
+                max: Self::MAX_CHARS,
+                actual: len,
+            });
+        }
+        if s.chars().any(char::is_control) {
+            return Err(ShortDescriptionError::ControlCharacters);
+        }
+        Ok(())
     }
+
+    truncated_text!(ShortDescriptionError);
 
     pub fn as_str(&self) -> &str {
         self.as_ref()
@@ -605,23 +605,9 @@ pub enum Sha256HexError {
     InvalidHexCharacters,
 }
 
-fn validate_sha256_hex(s: &str) -> Result<(), Sha256HexError> {
-    if !s.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')) {
-        return Err(Sha256HexError::InvalidHexCharacters);
-    }
-    let len = s.chars().count();
-    if len != SHA256_HEX_LEN {
-        return Err(Sha256HexError::InvalidLength {
-            expected: SHA256_HEX_LEN,
-            actual: len,
-        });
-    }
-    Ok(())
-}
-
 /// Strictly validated 64-character lowercase SHA-256 hex digest (`[0-9a-f]{64}`).
 #[nutype(
-    validate(with = validate_sha256_hex, error = Sha256HexError),
+    validate(with = Sha256Hex::validate, error = Sha256HexError),
     derive(
         Debug,
         Clone,
@@ -642,27 +628,45 @@ fn validate_sha256_hex(s: &str) -> Result<(), Sha256HexError> {
 pub struct Sha256Hex(String);
 
 impl Sha256Hex {
+    const LEN: usize = 64;
+
+    /// Check a borrowed digest without allocating an owned string.
+    pub fn validate(s: &str) -> Result<(), Sha256HexError> {
+        if !s.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')) {
+            return Err(Sha256HexError::InvalidHexCharacters);
+        }
+        let len = s.len();
+        if len != Self::LEN {
+            return Err(Sha256HexError::InvalidLength {
+                expected: Self::LEN,
+                actual: len,
+            });
+        }
+        Ok(())
+    }
+
     pub fn as_str(&self) -> &str {
         self.as_ref()
     }
 }
 
-single_line_validator!(
-    validate_document_title,
-    DocumentTitleError,
-    "Document title",
-    MAX_DOCUMENT_TITLE_CHARS
-);
+single_line_validator!(DocumentTitle, DocumentTitleError, "Document title");
 
 /// A user-supplied title for a document or import override.
 #[nutype(
     sanitize(trim),
-    validate(with = validate_document_title, error = DocumentTitleError),
+    validate(with = DocumentTitle::validate, error = DocumentTitleError),
     derive(Debug, Clone, PartialEq, Eq, AsRef, Deref, TryFrom, Serialize, Deserialize)
 )]
 pub struct DocumentTitle(String);
 
 impl DocumentTitle {
+    pub const MAX_CHARS: usize = 300;
+
+    optional_text!(DocumentTitleError);
+
+    truncated_text!(DocumentTitleError);
+
     pub fn as_str(&self) -> &str {
         self.as_ref()
     }
@@ -672,34 +676,42 @@ impl DocumentTitle {
 pub enum SecretFieldKeyError {
     #[error("Secret field keys must not be empty.")]
     Empty,
-    #[error("Secret field key exceeds maximum length of {MAX_SECRET_KEY_CHARS} characters.")]
+    #[error(
+        "Secret field key exceeds maximum length of {} characters.",
+        SecretFieldKey::MAX_CHARS
+    )]
     TooLong,
     #[error("Secret field keys must not contain control characters.")]
     ControlCharacters,
 }
 
-fn validate_secret_field_key(key: &str) -> Result<(), SecretFieldKeyError> {
-    if key.trim().is_empty() {
-        return Err(SecretFieldKeyError::Empty);
-    }
-    if key.chars().count() > MAX_SECRET_KEY_CHARS {
-        return Err(SecretFieldKeyError::TooLong);
-    }
-    if key.chars().any(char::is_control) {
-        return Err(SecretFieldKeyError::ControlCharacters);
-    }
-    Ok(())
-}
-
 /// Exact JSON key. Trimming here could redirect a read or approval to another field.
 #[nutype(
-    validate(with = validate_secret_field_key, error = SecretFieldKeyError),
+    validate(with = SecretFieldKey::validate, error = SecretFieldKeyError),
     derive(Debug, Clone, PartialEq, Eq, AsRef, Deref, TryFrom, Serialize, Deserialize)
 )]
 pub struct SecretFieldKey(String);
 
 impl SecretFieldKey {
+    const MAX_CHARS: usize = 128;
+
+    fn validate(key: &str) -> Result<(), SecretFieldKeyError> {
+        if key.trim().is_empty() {
+            return Err(SecretFieldKeyError::Empty);
+        }
+        if key.chars().count() > Self::MAX_CHARS {
+            return Err(SecretFieldKeyError::TooLong);
+        }
+        if key.chars().any(char::is_control) {
+            return Err(SecretFieldKeyError::ControlCharacters);
+        }
+        Ok(())
+    }
+
     pub fn as_str(&self) -> &str {
         self.as_ref()
     }
 }
+
+#[cfg(test)]
+mod tests;

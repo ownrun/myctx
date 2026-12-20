@@ -278,7 +278,7 @@ async fn single_shot_multipart_hygiene_limits_and_fragmented_prefix_replay() -> 
                 Some("application/octet-stream"),
                 &pdf_bytes,
             ),
-            ("reason", None, None, b"Upload from console"),
+            ("reason", None, None, b"  Upload from console  "),
         ],
     );
     let (mut writer, reader) = tokio::io::duplex(64);
@@ -351,6 +351,7 @@ async fn single_shot_multipart_hygiene_limits_and_fragmented_prefix_replay() -> 
 
     // 5. Strict field hygiene rejections (400 Bad Request, or 413 for oversized text fields).
     let oversize_text = vec![b'x'; MAX_DESCRIPTION_BYTES + 1];
+    let long_reason = "界".repeat(501);
     let bad_cases: Vec<(&str, StatusCode, Vec<u8>)> = vec![
         (
             "0-byte file",
@@ -404,6 +405,28 @@ async fn single_shot_multipart_hygiene_limits_and_fragmented_prefix_replay() -> 
                     ("description", None, None, b"one"),
                     ("description", None, None, b"two"),
                     ("file", Some("a.pdf"), None, &pdf_bytes),
+                ],
+            ),
+        ),
+        (
+            "reason over character limit before file",
+            StatusCode::BAD_REQUEST,
+            build_multipart_body(
+                boundary,
+                &[
+                    ("reason", None, None, long_reason.as_bytes()),
+                    ("file", Some("a.pdf"), None, &pdf_bytes),
+                ],
+            ),
+        ),
+        (
+            "multiline reason after file",
+            StatusCode::BAD_REQUEST,
+            build_multipart_body(
+                boundary,
+                &[
+                    ("file", Some("a.pdf"), None, &pdf_bytes),
+                    ("reason", None, None, b"bad\nreason"),
                 ],
             ),
         ),
@@ -581,6 +604,7 @@ async fn single_shot_encrypted_local_store_write_lock_and_inline_bypass() -> any
         .await
         .take()
         .context("expected parsed encrypted upload")?;
+    assert_eq!(parsed.reason, DEFAULT_SINGLE_SHOT_UPLOAD_REASON);
     assert_eq!(parsed.filename, "secret-doc.pdf");
     assert_eq!(parsed.mime_type, "application/pdf");
 
@@ -642,22 +666,27 @@ async fn single_shot_encrypted_local_store_write_lock_and_inline_bypass() -> any
         .context("exclusive lock must succeed once shared write lock drops")?;
     drop(lock_file);
 
-    // 2. Trailing unknown field after file must fail with 400 AND clean up the uncommitted
-    //    encrypted blob so no orphan ciphertext remains in blobs/.
-    let bad_trailing = build_multipart_body(
-        boundary,
-        &[
-            (
-                "file",
-                Some("orphan-check.pdf"),
-                Some("application/pdf"),
-                &pdf_bytes,
-            ),
-            ("unexpected", None, None, b"boom"),
-        ],
-    );
-    let bad_resp = post_multipart(&app, &ct, Body::from(bad_trailing)).await?;
-    assert_eq!(bad_resp.status(), StatusCode::BAD_REQUEST);
+    // 2. Reject bad metadata after staging and delete the uncommitted encrypted blob.
+    for (name, value) in [
+        ("unexpected", "boom"),
+        ("reason", "bad\nreason"),
+        ("description", "bad\ndescription"),
+    ] {
+        let bad_trailing = build_multipart_body(
+            boundary,
+            &[
+                (
+                    "file",
+                    Some("orphan-check.pdf"),
+                    Some("application/pdf"),
+                    &pdf_bytes,
+                ),
+                (name, None, None, value.as_bytes()),
+            ],
+        );
+        let bad_resp = post_multipart(&app, &ct, Body::from(bad_trailing)).await?;
+        assert_eq!(bad_resp.status(), StatusCode::BAD_REQUEST);
+    }
 
     // Only the 1 committed test blob from step 1 should exist under blobs/.
     let mut blob_files = 0usize;
