@@ -3,11 +3,10 @@ use std::sync::Arc;
 use myctx_blobs::BlobStore;
 use myctx_core::config::{Config, RuntimeSecrets};
 use myctx_core::db::DbPools;
-use myctx_files::multipart::MultipartUploadService;
+use myctx_files::FileTransfers;
 use myctx_oauth::OAuthState;
 use secrecy::SecretString;
 use sqlx::postgres::PgPoolOptions;
-use tokio::sync::Semaphore;
 
 use crate::ConsoleState;
 
@@ -16,20 +15,13 @@ pub fn test_state(config: Config) -> anyhow::Result<ConsoleState> {
     let config = Arc::new(config);
     let pool = PgPoolOptions::new().connect_lazy("postgres://myctx_mcp:pw@127.0.0.1/context")?;
     let pools = DbPools::from_pools(pool.clone(), pool, 5_000, 30_000);
-    let transfer_semaphore = Arc::new(Semaphore::new(4));
     Ok(ConsoleState {
         oauth: Arc::new(OAuthState::new(config.clone(), pools.clone())?),
         sources: None,
         blobs: Arc::new(TestBlobStore(|| async { None })),
-        multipart: Arc::new(MultipartUploadService::new(
-            config.clone(),
-            pools.clone(),
-            None,
-            transfer_semaphore.clone(),
-        )),
+        transfers: Arc::new(FileTransfers::new(config.clone(), pools.clone(), None)),
         config,
         pools,
-        transfer_semaphore,
     })
 }
 

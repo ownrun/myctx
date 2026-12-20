@@ -16,7 +16,6 @@ use myctx_core::validated::MAX_SHORT_DESCRIPTION_CHARS;
 use serde::Deserialize;
 use tokio_util::io::StreamReader;
 
-use super::download::{TRANSFER_SEMAPHORE_WAIT, acquire_transfer_permit};
 use super::{
     FilesState, UploadLockGuard, apply_interstitial_headers, html_error_page, is_cap_user_active,
     upload_error_response,
@@ -90,17 +89,16 @@ pub async fn post_upload_file(
     };
     let guard = UploadLockGuard::new(state.caps.clone(), tok.clone());
 
-    let _permit =
-        match acquire_transfer_permit(&state.transfer_semaphore, TRANSFER_SEMAPHORE_WAIT).await {
-            Ok(permit) => permit,
-            Err(err) => {
-                return html_error_page(
-                    StatusCode::SERVICE_UNAVAILABLE,
-                    "Server busy",
-                    &err.to_string(),
-                );
-            }
-        };
+    let _permit = match state.transfers.acquire().await {
+        Ok(permit) => permit,
+        Err(err) => {
+            return html_error_page(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "Server busy",
+                &err.to_string(),
+            );
+        }
+    };
 
     if !is_cap_user_active(&state.pools, cap.user_id, cap.issued_at).await {
         return html_error_page(
@@ -167,7 +165,7 @@ pub async fn post_upload_file(
         write_lock: _write_lock,
     } = match parse_and_stage_gateway_multipart(
         &state.blobs,
-        state.registry.as_ref(),
+        state.transfers.registry(),
         multipart,
         budget,
         maximum,
@@ -367,8 +365,9 @@ pub async fn put_upload_raw(
         None
     };
 
-    let Ok(_permit) = state.transfer_semaphore.clone().acquire_owned().await else {
-        return AppError::ServiceUnavailable("Server shutting down.".to_string()).into_response();
+    let _permit = match state.transfers.acquire().await {
+        Ok(permit) => permit,
+        Err(err) => return err.into_response(),
     };
 
     // Atomic 2-phase transition: Idle -> InFlight (auto-reverted on drop unless completed)
@@ -428,7 +427,7 @@ pub async fn put_upload_raw(
         .min(MAX_INLINE_BYTEA_BYTES)
         .min(budget.file_limit(maximum));
 
-    let _write_lock = match &state.registry {
+    let _write_lock = match state.transfers.registry() {
         Some(reg) => match reg.acquire_default_write_lock().await {
             Ok(g) => g,
             Err(err) => return AppError::from(err).into_response(),

@@ -1,5 +1,4 @@
 use std::sync::Arc;
-use std::time::Duration;
 
 use axum::body::Body;
 use axum::extract::{Path, Query, State};
@@ -9,166 +8,24 @@ use bytes::Bytes;
 use chrono::Utc;
 use cookie::time::Duration as CookieDuration;
 use cookie::{Cookie, SameSite};
-use futures_util::StreamExt as _;
-use myctx_blobs::BlobStore;
-use myctx_core::db::{DbPools, TxContext};
+use myctx_core::db::TxContext;
 use myctx_core::error::AppError;
 use myctx_core::types::{BlobRef, DownloadState};
 use serde::Deserialize;
 use sqlx::Row;
 use subtle::ConstantTimeEq;
-use tokio::io::AsyncRead;
-use tokio::sync::{OwnedSemaphorePermit, Semaphore};
-use tokio_util::io::ReaderStream;
-use tracing::Instrument as _;
 use uuid::Uuid;
 
 use super::{FilesState, apply_interstitial_headers, html_error_page, is_cap_user_active};
 use crate::capability::generate_nonce_128;
+use crate::download::{Download, ManagedBlob, load_legacy_inline_file_bytes};
 use crate::security::{
-    ParsedRange, build_content_disposition, escape_html, extract_cookie, is_inline_preview_allowed,
-    parse_byte_range, verify_same_origin,
+    build_content_disposition, escape_html, extract_cookie, is_inline_preview_allowed,
+    verify_same_origin,
 };
-
-/// Streaming chunk size for HTTP blob downloads (`64 KiB`).
-pub const DOWNLOAD_CHUNK_BYTES: usize = 64 * 1024;
-
-/// Maximum wait time when acquiring a slot from the shared transfer concurrency semaphore.
-pub const TRANSFER_SEMAPHORE_WAIT: Duration = Duration::from_secs(5);
-
-/// Longest a streaming download may go without the client accepting the next chunk before the
-/// blob reader and transfer permit are released.
-pub const DOWNLOAD_IDLE_TIMEOUT: Duration = Duration::from_secs(300);
 
 /// Browser cookie name holding the 128-bit download activation nonce.
 const DOWNLOAD_COOKIE_NAME: &str = "lc_dl";
-
-/// Acquire a bounded transfer concurrency semaphore permit, mapping shutdown and timeout
-/// deterministically to `503 Service Unavailable`.
-pub async fn acquire_transfer_permit(
-    semaphore: &Arc<Semaphore>,
-    wait: Duration,
-) -> Result<OwnedSemaphorePermit, AppError> {
-    match tokio::time::timeout(wait, semaphore.clone().acquire_owned()).await {
-        Ok(Ok(permit)) => Ok(permit),
-        Ok(Err(_)) => Err(AppError::ServiceUnavailable(
-            "Server is shutting down.".to_string(),
-        )),
-        Err(_) => Err(AppError::ServiceUnavailable(
-            "Too many concurrent file transfers; please retry shortly.".to_string(),
-        )),
-    }
-}
-
-/// Resolve a managed blob's total byte size from persisted PostgreSQL metadata when available,
-/// falling back to `BlobStore::stat` for legacy rows without `external_size_bytes`.
-pub async fn resolve_blob_total_size(
-    blobs: &Arc<dyn BlobStore>,
-    blob_ref: &BlobRef,
-    persisted_size: Option<u64>,
-) -> Result<Option<u64>, AppError> {
-    match persisted_size {
-        Some(size) => Ok(Some(size)),
-        None => Ok(blobs.stat(blob_ref).await?.map(|m| m.size_bytes)),
-    }
-}
-
-/// Read legacy inline `vault.files.data` bytes via the dedicated `file` pool under RLS.
-pub async fn load_legacy_inline_file_bytes(
-    pools: &DbPools,
-    tx_ctx: &TxContext,
-    file_id: Uuid,
-) -> Result<Option<Vec<u8>>, AppError> {
-    pools
-        .with_file_user_tx(tx_ctx, move |tx| {
-            Box::pin(async move {
-                sqlx::query_scalar::<_, Vec<u8>>(
-                    "SELECT data FROM vault.files WHERE id = $1 AND archived_at IS NULL AND data IS NOT NULL",
-                )
-                .bind(file_id)
-                .fetch_optional(&mut **tx)
-                .await
-                .map_err(AppError::from_sqlx)
-            })
-        })
-        .await
-}
-
-/// Build a base `416 Range Not Satisfiable` response with `Content-Range`, `Accept-Ranges`,
-/// and `Cache-Control: private, no-store`.
-pub fn build_range_not_satisfiable_response(total_size: u64) -> Response {
-    let mut resp = StatusCode::RANGE_NOT_SATISFIABLE.into_response();
-    if let Ok(cr) = HeaderValue::from_str(&format!("bytes */{total_size}")) {
-        resp.headers_mut().insert(header::CONTENT_RANGE, cr);
-    }
-    resp.headers_mut()
-        .insert(header::ACCEPT_RANGES, HeaderValue::from_static("bytes"));
-    resp.headers_mut().insert(
-        header::CACHE_CONTROL,
-        HeaderValue::from_static("private, no-store"),
-    );
-    resp
-}
-
-/// Wrap an async reader and transfer permit into an HTTP streaming response, attaching
-/// `Content-Range` when serving a partial `206` byte range. The reader and permit are released
-/// when the body ends, the client disconnects, or the client accepts no chunk for
-/// `DOWNLOAD_IDLE_TIMEOUT`.
-pub fn streaming_blob_response<R>(
-    status: StatusCode,
-    reader: R,
-    permit: OwnedSemaphorePermit,
-    content_range: Option<(u64, u64, u64)>,
-) -> Response
-where
-    R: AsyncRead + Send + Unpin + 'static,
-{
-    // hyper stops polling a body whose client stopped reading, so a timer inside the body never
-    // fires. The reader and permit live in this task instead; the body only drains the channel.
-    // shortcut: the stalled socket itself stays open, closing it needs a listener write timeout.
-    let (tx, mut rx) = tokio::sync::mpsc::channel::<std::io::Result<Bytes>>(1);
-    tokio::spawn(
-        async move {
-            let mut chunks = ReaderStream::with_capacity(reader, DOWNLOAD_CHUNK_BYTES);
-            let stalled = loop {
-                let next = tokio::select! {
-                    biased;
-                    () = tx.closed() => break false,
-                    next = chunks.next() => next,
-                };
-                let Some(chunk) = next else { break false };
-                match tokio::time::timeout(DOWNLOAD_IDLE_TIMEOUT, tx.send(chunk)).await {
-                    Ok(Ok(())) => {}
-                    Ok(Err(_)) => break false,
-                    Err(_) => break true,
-                }
-            };
-            drop(chunks);
-            drop(permit);
-            if stalled {
-                tracing::warn!("download stalled; blob reader and transfer permit released");
-                // Ends the body with an error if the client reads again, so a cut download is
-                // never taken for a complete file.
-                let _ = tx
-                    .send(Err(std::io::Error::new(
-                        std::io::ErrorKind::TimedOut,
-                        "download stalled",
-                    )))
-                    .await;
-            }
-        }
-        .in_current_span(),
-    );
-    let body_stream = futures_util::stream::poll_fn(move |cx| rx.poll_recv(cx));
-    let mut resp = (status, Body::from_stream(body_stream)).into_response();
-    if let Some((start, end_inclusive, total_size)) = content_range
-        && let Ok(cr) =
-            HeaderValue::from_str(&format!("bytes {start}-{end_inclusive}/{total_size}"))
-    {
-        resp.headers_mut().insert(header::CONTENT_RANGE, cr);
-    }
-    resp
-}
 
 #[derive(Debug, Deserialize, Default)]
 pub struct DownloadRawQuery {
@@ -394,8 +251,7 @@ pub(super) async fn post_secret_download(
     {
         return Err(unavailable());
     }
-    let permit =
-        acquire_transfer_permit(&state.transfer_semaphore, TRANSFER_SEMAPHORE_WAIT).await?;
+    let permit = state.transfers.acquire().await?;
     let mut ctx = TxContext::read_write(
         cap.user_id,
         cap.scopes,
@@ -431,21 +287,22 @@ pub(super) async fn post_secret_download(
         .get::<Option<&str>, _>("external_uri")
         .and_then(BlobRef::parse_uri)
         .ok_or_else(unavailable)?;
-    let size = row
-        .get::<Option<i64>, _>("external_size_bytes")
-        .and_then(|v| u64::try_from(v).ok());
-    let checksum: &str = row.get("checksum");
-    let mut resp = serve_managed_blob_response(
-        &state.blobs,
+    let blob = ManagedBlob::new(
+        state.blobs.as_ref(),
         &blob,
+        row.get("external_size_bytes"),
+        row.get("checksum"),
+    );
+    let mut resp = gateway_download(
+        blob,
+        Download::Get {
+            headers: &HeaderMap::new(),
+            permit,
+            sniff: false,
+        },
         filename,
         mime,
         false,
-        size,
-        (!checksum.is_empty()).then_some(checksum),
-        &HeaderMap::new(),
-        false,
-        permit,
         file_id,
         cap.db_role.as_str(),
     )
@@ -556,57 +413,25 @@ async fn serve_download_raw(
     if let Some(uri) = file_meta.external_uri.as_deref()
         && let Some(blob_ref) = BlobRef::parse_uri(uri)
     {
-        let persisted_size = file_meta
-            .external_size_bytes
-            .and_then(|v| u64::try_from(v).ok());
-
-        // Zero-call HEAD short-circuit BEFORE acquiring transfer semaphore:
-        // RFC 9110 Section 14.2 ignores Range on HEAD and answers from persisted PostgreSQL metadata.
-        if is_head && let Some(total_size) = persisted_size {
-            let mut resp = StatusCode::OK.into_response();
-            apply_file_download_headers(
-                resp.headers_mut(),
-                &file_meta.filename,
-                &file_meta.mime_type,
-                inline,
-                total_size,
-                true,
-            );
-            tracing::info!(
-                file_id = %file_id,
-                db_role = %cap.db_role,
-                mime_type = %file_meta.mime_type,
-                size_bytes = total_size,
-                storage = "blob",
-                status = 200,
-                "served file head"
-            );
-            return resp;
-        }
-
-        let permit =
-            match acquire_transfer_permit(&state.transfer_semaphore, TRANSFER_SEMAPHORE_WAIT).await
-            {
-                Ok(permit) => permit,
-                Err(err) => return err.into_response(),
-            };
-
-        let expected_sha256 = if file_meta.checksum.trim().is_empty() {
-            None
-        } else {
-            Some(file_meta.checksum.as_str())
-        };
-        return serve_managed_blob_response(
-            &state.blobs,
+        let blob = ManagedBlob::new(
+            state.blobs.as_ref(),
             &blob_ref,
+            file_meta.external_size_bytes,
+            &file_meta.checksum,
+        );
+        let request = match blob
+            .request(&state.transfers, &req_headers, is_head, false)
+            .await
+        {
+            Ok(req) => req,
+            Err(err) => return err.into_response(),
+        };
+        return gateway_download(
+            blob,
+            request,
             &file_meta.filename,
             &file_meta.mime_type,
             inline,
-            persisted_size,
-            expected_sha256,
-            &req_headers,
-            is_head,
-            permit,
             file_id,
             cap.db_role.as_str(),
         )
@@ -630,12 +455,10 @@ async fn serve_download_raw(
             return resp;
         }
 
-        let permit =
-            match acquire_transfer_permit(&state.transfer_semaphore, TRANSFER_SEMAPHORE_WAIT).await
-            {
-                Ok(permit) => permit,
-                Err(err) => return err.into_response(),
-            };
+        let permit = match state.transfers.acquire().await {
+            Ok(permit) => permit,
+            Err(err) => return err.into_response(),
+        };
 
         let file_tx_ctx = TxContext::read_only(
             cap.user_id,
@@ -677,140 +500,36 @@ async fn serve_download_raw(
     AppError::NotFound("File has no server-stored content.".to_string()).into_response()
 }
 
-/// Serve a managed blob (`GET` or `HEAD`) with RFC 9110 Section 14.2 compliance:
-/// - `HEAD` ignores any incoming `Range` header, answers from persisted `external_size_bytes`
-///   with zero blob-store calls when present (falling back to `stat` only on legacy rows), and
-///   always returns `200 OK` with `Content-Length: <total_size>` and `Accept-Ranges: bytes`.
-/// - `GET` evaluates `parse_byte_range`, returning `416` without payload calls when unsatisfiable,
-///   `206` with `Content-Range` for satisfiable ranges, and `200` for full reads (including
-///   authenticated empty `200` for nonzero suffix ranges on 0-byte resources).
-#[allow(clippy::too_many_arguments)]
-pub async fn serve_managed_blob_response(
-    blobs: &Arc<dyn BlobStore>,
-    blob_ref: &BlobRef,
+pub async fn gateway_download(
+    blob: ManagedBlob<'_>,
+    request: Download<'_>,
     filename: &str,
     mime_type: &str,
     inline: bool,
-    persisted_size: Option<u64>,
-    expected_sha256: Option<&str>,
-    req_headers: &HeaderMap,
-    is_head: bool,
-    permit: OwnedSemaphorePermit,
-    file_id: uuid::Uuid,
+    file_id: Uuid,
     db_role: &str,
 ) -> Response {
-    let total_size = match resolve_blob_total_size(blobs, blob_ref, persisted_size).await {
-        Ok(Some(size)) => size,
-        Ok(None) => {
-            return AppError::NotFound("File content not found.".to_string()).into_response();
-        }
-        Err(err) => return err.into_response(),
-    };
-
-    // RFC 9110 Section 14.2: HEAD ignores Range and returns 200 OK with full Content-Length.
-    if is_head {
-        drop(permit);
-        let mut resp = StatusCode::OK.into_response();
-        apply_file_download_headers(
-            resp.headers_mut(),
-            filename,
-            mime_type,
-            inline,
-            total_size,
-            true,
-        );
-        tracing::info!(
-            file_id = %file_id,
-            db_role = %db_role,
-            mime_type = %mime_type,
-            size_bytes = total_size,
-            storage = "blob",
-            status = 200,
-            "served file head"
-        );
-        return resp;
-    }
-
-    match parse_byte_range(req_headers, total_size) {
-        ParsedRange::Unsatisfiable => {
-            drop(permit);
-            build_range_not_satisfiable_response(total_size)
-        }
-        ParsedRange::Satisfiable {
-            start,
-            end_inclusive,
-        } => {
-            let content_len = end_inclusive - start + 1;
-            let stream = match blobs
-                .open_range(
-                    blob_ref,
-                    start,
-                    Some(end_inclusive),
-                    persisted_size,
-                    expected_sha256,
-                )
-                .await
-            {
-                Ok(s) => s,
-                Err(err) => return AppError::from(err).into_response(),
-            };
-            let mut resp = streaming_blob_response(
-                StatusCode::PARTIAL_CONTENT,
-                stream.reader,
-                permit,
-                Some((start, end_inclusive, total_size)),
-            );
-            apply_file_download_headers(
-                resp.headers_mut(),
-                filename,
-                mime_type,
-                inline,
-                content_len,
-                true,
-            );
+    match blob
+        .serve(request, |headers, len, _| {
+            apply_file_download_headers(headers, filename, mime_type, inline, len, true);
+        })
+        .await
+    {
+        Ok(Some(resp)) => {
             tracing::info!(
-                file_id = %file_id,
-                db_role = %db_role,
-                mime_type = %mime_type,
-                size_bytes = content_len,
+                %file_id, %db_role, %mime_type,
                 storage = "blob",
-                status = 206,
-                "served file range"
-            );
-            resp
-        }
-        ParsedRange::None => {
-            let stream = match blobs
-                .open_range(blob_ref, 0, None, persisted_size, expected_sha256)
-                .await
-            {
-                Ok(s) => s,
-                Err(err) => return AppError::from(err).into_response(),
-            };
-            let mut resp = streaming_blob_response(StatusCode::OK, stream.reader, permit, None);
-            apply_file_download_headers(
-                resp.headers_mut(),
-                filename,
-                mime_type,
-                inline,
-                total_size,
-                true,
-            );
-            tracing::info!(
-                file_id = %file_id,
-                db_role = %db_role,
-                mime_type = %mime_type,
-                size_bytes = total_size,
-                storage = "blob",
-                status = 200,
+                status = resp.status().as_u16(),
                 "served file"
             );
             resp
         }
+        Ok(None) => AppError::NotFound("File content not found.".to_string()).into_response(),
+        Err(err) => err.into_response(),
     }
 }
 
-pub fn apply_file_download_headers(
+fn apply_file_download_headers(
     headers: &mut HeaderMap,
     filename: &str,
     mime_type: &str,

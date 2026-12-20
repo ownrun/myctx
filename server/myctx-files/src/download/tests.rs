@@ -1,0 +1,175 @@
+use std::sync::Arc;
+
+use tokio::sync::Semaphore;
+
+use super::*;
+
+// The three tests below drive the response body directly with a paused clock: they test the pump
+// in `streaming_blob_response`, not hyper.
+fn pump_response(sem: &Arc<Semaphore>, chunks: usize) -> anyhow::Result<Response> {
+    let reader = std::io::Cursor::new(vec![7u8; chunks * TRANSFER_CHUNK_BYTES]);
+    let permit = sem.clone().try_acquire_owned()?;
+    Ok(streaming_blob_response(
+        StatusCode::OK,
+        reader,
+        permit,
+        None,
+    ))
+}
+
+#[tokio::test(start_paused = true)]
+async fn stalled_download_releases_permit_and_fails_body() -> anyhow::Result<()> {
+    let sem = Arc::new(Semaphore::new(1));
+    let resp = pump_response(&sem, 3)?;
+
+    tokio::time::sleep(DOWNLOAD_IDLE_TIMEOUT - Duration::from_secs(1)).await;
+    assert_eq!(sem.available_permits(), 0);
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    assert_eq!(sem.available_permits(), 1);
+
+    // A client that reads again gets an error, not a clean end of stream.
+    assert!(
+        axum::body::to_bytes(resp.into_body(), usize::MAX)
+            .await
+            .is_err()
+    );
+    Ok(())
+}
+
+#[tokio::test(start_paused = true)]
+async fn slow_but_progressing_download_completes() -> anyhow::Result<()> {
+    use futures_util::StreamExt as _;
+
+    let sem = Arc::new(Semaphore::new(1));
+    let started = tokio::time::Instant::now();
+    let mut body = pump_response(&sem, 4)?.into_body().into_data_stream();
+
+    let mut total = 0;
+    while let Some(frame) = body.next().await {
+        total += frame?.len();
+        tokio::time::sleep(DOWNLOAD_IDLE_TIMEOUT - Duration::from_secs(1)).await;
+    }
+    assert_eq!(total, 4 * TRANSFER_CHUNK_BYTES);
+    assert!(started.elapsed() > 2 * DOWNLOAD_IDLE_TIMEOUT);
+    assert_eq!(sem.available_permits(), 1);
+    Ok(())
+}
+
+#[tokio::test(start_paused = true)]
+async fn dropped_download_body_releases_permit() -> anyhow::Result<()> {
+    let sem = Arc::new(Semaphore::new(1));
+    // The blob read never yields, so only the disconnect arm of the pump can free the permit.
+    let (reader, _writer) = tokio::io::duplex(1);
+    let permit = sem.clone().try_acquire_owned()?;
+    drop(streaming_blob_response(
+        StatusCode::OK,
+        reader,
+        permit,
+        None,
+    ));
+
+    tokio::time::sleep(Duration::from_millis(1)).await;
+    assert_eq!(sem.available_permits(), 1);
+    Ok(())
+}
+
+#[tokio::test]
+async fn read_sniff_prefix_preserves_exact_stream_bytes_for_all_lengths() -> anyhow::Result<()> {
+    for payload in [
+        Vec::new(),
+        b"short".to_vec(),
+        b"0123456789abcdef".to_vec(),
+        b"%PDF-1.7\nfull payload longer than sixteen bytes!".to_vec(),
+    ] {
+        let mut reader = Cursor::new(payload.clone());
+        let prefix = read_sniff_prefix(&mut reader).await?;
+        assert_eq!(prefix.len(), payload.len().min(16));
+        let mut combined = Cursor::new(prefix).chain(reader);
+        let mut reconstructed = Vec::new();
+        combined.read_to_end(&mut reconstructed).await?;
+        assert_eq!(reconstructed, payload);
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn previews_read_the_file_prefix_and_return_exact_requested_bytes() -> anyhow::Result<()> {
+    use anyhow::Context as _;
+    use myctx_blobs::{LocalFsBlobStore, test_helpers::TestTempDir};
+
+    let root = TestTempDir::uncreated("preview-ranges");
+    let store = LocalFsBlobStore::open(root.path().to_path_buf())?;
+    let payload = b"%PDF-1.7 example content for a range";
+    let put = store
+        .put(Box::pin(Cursor::new(payload.to_vec())), 4096)
+        .await?;
+    // A legacy row without a persisted size must fall back to the blob store.
+    let blob = ManagedBlob::new(&store, &put.blob_ref, None, &put.sha256_hex);
+    assert_eq!(
+        blob.preview(4).await?,
+        Some((b"%PDF".to_vec(), payload.len() as u64))
+    );
+    let slots = Arc::new(Semaphore::new(1));
+    for (range, expected) in [
+        (None, &payload[..]),
+        (Some("bytes=0-17"), &payload[..18]),
+        (Some("bytes=0-1"), &payload[..2]),
+        (Some("bytes=5-20"), &payload[5..21]),
+    ] {
+        let mut headers = HeaderMap::new();
+        if let Some(value) = range {
+            headers.insert(header::RANGE, HeaderValue::from_static(value));
+        }
+        let resp = blob
+            .serve(
+                Download::Get {
+                    headers: &headers,
+                    permit: slots.clone().acquire_owned().await?,
+                    sniff: true,
+                },
+                |_, len, prefix| {
+                    assert_eq!(prefix, Some(&payload[..16]));
+                    assert_eq!(len, expected.len() as u64);
+                },
+            )
+            .await?
+            .context("missing file")?;
+        assert_eq!(
+            axum::body::to_bytes(resp.into_body(), 4096).await?.as_ref(),
+            expected
+        );
+    }
+    Ok(())
+}
+
+#[tokio::test(start_paused = true)]
+async fn only_head_with_a_known_size_can_skip_a_busy_transfer_queue() -> anyhow::Result<()> {
+    let fixture = crate::test_support::local_files()?;
+    let transfers = &fixture.state.transfers;
+    let put = fixture
+        .blobs
+        .put(Box::pin(Cursor::new(vec![1u8; 32])), 128)
+        .await?;
+    let headers = HeaderMap::new();
+    let blob =
+        |size| ManagedBlob::new(fixture.blobs.as_ref(), &put.blob_ref, size, &put.sha256_hex);
+    let held = transfers.acquire().await?;
+    let known = blob(Some(32));
+    let legacy = blob(None);
+    assert!(matches!(
+        known.request(transfers, &headers, true, false).await?,
+        Download::Head { permit: None }
+    ));
+    for (target, head) in [(&legacy, true), (&known, false)] {
+        assert!(matches!(
+            target.request(transfers, &headers, head, false).await,
+            Err(AppError::ServiceUnavailable(_))
+        ));
+    }
+    drop(held);
+    let request = legacy.request(transfers, &headers, true, false).await?;
+    assert!(transfers.acquire().await.is_err());
+    drop(request);
+    drop(transfers.acquire().await?);
+    Ok(())
+}

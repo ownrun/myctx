@@ -1,4 +1,3 @@
-use std::io::Cursor;
 use std::sync::Arc;
 
 use axum::body::Body;
@@ -12,22 +11,18 @@ use myctx_core::db::TxContext;
 use myctx_core::error::AppError;
 use myctx_core::types::{BlobRef, is_valid_sha256_hex};
 use myctx_core::validated::EffectiveScopes;
-use myctx_files::routes::{
-    TRANSFER_SEMAPHORE_WAIT, acquire_transfer_permit, build_range_not_satisfiable_response,
-    load_legacy_inline_file_bytes, resolve_blob_total_size, streaming_blob_response,
-};
-use myctx_files::security::{
-    ParsedRange, build_content_disposition, is_inline_preview_allowed, parse_byte_range, sniff_mime,
-};
+use myctx_files::download::{ManagedBlob, load_legacy_inline_file_bytes};
+use myctx_files::security::{build_content_disposition, is_inline_preview_allowed, sniff_mime};
 use myctx_store::{file_history, load_active_file_meta};
 use sqlx::Row;
-use tokio::io::AsyncReadExt as _;
 
 use super::dto::{ContentFileTextResponse, FileDownloadQuery};
-use super::parsing::{is_text_preview_allowed, parse_file_id, parse_opt_bool};
+use super::parsing::{is_text_preview_allowed, parse_file_id};
 use crate::ConsoleState;
 use crate::http::ConsoleRouter;
-use crate::http::{ApiErr, ApiResult, api_error, api_json, bad_request, parse_query};
+use crate::http::{
+    ApiErr, ApiResult, api_error, api_json, bad_request, parse_opt_bool, parse_query,
+};
 use crate::session::Session;
 
 pub fn router() -> ConsoleRouter {
@@ -156,22 +151,6 @@ fn apply_file_cache_headers(headers: &mut HeaderMap, etag: Option<&str>) {
     }
 }
 
-/// Read up to 16 leading plaintext bytes for magic-byte sniffing without failing on shorter files.
-async fn read_sniff_prefix<R: tokio::io::AsyncRead + Unpin>(
-    reader: &mut R,
-) -> std::io::Result<Vec<u8>> {
-    let mut buf = Vec::with_capacity(16);
-    let mut tmp = [0u8; 16];
-    while buf.len() < 16 {
-        let n = reader.read(&mut tmp[..16 - buf.len()]).await?;
-        if n == 0 {
-            break;
-        }
-        buf.extend_from_slice(&tmp[..n]);
-    }
-    Ok(buf)
-}
-
 /// Apply strict security & framing headers for `GET /api/content/files/{id}`.
 fn apply_content_file_headers(
     headers: &mut HeaderMap,
@@ -281,194 +260,51 @@ async fn get_api_content_file(
 
     // Path 1: Server-owned managed blob (`blob:sha256/<64-hex>` or `store:<name>/v1/<uuidv7>`)
     if let Some(blob_ref) = managed_blob_ref {
-        let persisted_size = file_meta
-            .external_size_bytes
-            .and_then(|v| u64::try_from(v).ok());
-        let expected_sha256 = if file_meta.checksum.trim().is_empty() {
-            None
-        } else {
-            Some(file_meta.checksum.as_str())
-        };
-
-        // Explicit metadata-only HEAD branch BEFORE `stat` + magic sniffing:
-        // - Makes 0 S3 calls whenever `external_size_bytes` is persisted in PostgreSQL.
-        // - Ignores `Range` per RFC 9110 Section 14.2 and returns 200 OK with full Content-Length.
-        // - Uses conservative `attachment` disposition since magic bytes are not sniffed on HEAD.
-        if is_head {
-            let Some(total_size) =
-                resolve_blob_total_size(&state.blobs, &blob_ref, persisted_size).await?
-            else {
-                return Err(ApiErr::from(api_error(
-                    StatusCode::NOT_FOUND,
-                    "File not found.",
-                )));
-            };
-            let mut resp = StatusCode::OK.into_response();
-            apply_content_file_headers(
-                resp.headers_mut(),
-                &file_meta.filename,
-                &file_meta.mime_type,
-                ContentFileDisposition::Attachment,
-                total_size,
-                true,
-                etag.as_deref(),
-            );
-            tracing::info!(
-                file_id = %file_id,
-                db_role = %session.db_role,
-                mime_type = %file_meta.mime_type,
-                inline_requested,
-                size_bytes = total_size,
-                storage = "blob",
-                status = 200,
-                "served content preview file head"
-            );
-            return Ok(resp);
-        }
-
-        let permit =
-            acquire_transfer_permit(&state.transfer_semaphore, TRANSFER_SEMAPHORE_WAIT).await?;
-
-        let Some(total_size) =
-            resolve_blob_total_size(&state.blobs, &blob_ref, persisted_size).await?
-        else {
-            return Err(ApiErr::from(api_error(
-                StatusCode::NOT_FOUND,
-                "File not found.",
-            )));
-        };
-
-        match parse_byte_range(&headers, total_size) {
-            ParsedRange::Unsatisfiable => {
-                let mut resp = build_range_not_satisfiable_response(total_size);
-                resp.headers_mut()
-                    .insert(header::PRAGMA, HeaderValue::from_static("no-cache"));
-                return Ok(resp);
-            }
-            ParsedRange::Satisfiable {
-                start,
-                end_inclusive,
-            } => {
-                // Mandatory magic-byte defense-in-depth before ANY inline range response.
-                let head_bytes =
-                    if inline_requested && is_inline_preview_allowed(&file_meta.mime_type) {
-                        if total_size == 0 {
-                            Some(Vec::new())
-                        } else {
-                            let sniff_end = 15u64.min(total_size - 1);
-                            let head_stream = state
-                                .blobs
-                                .open_range(
-                                    &blob_ref,
-                                    0,
-                                    Some(sniff_end),
-                                    persisted_size,
-                                    expected_sha256,
-                                )
-                                .await?;
-                            let mut buf = Vec::with_capacity(16);
-                            head_stream
-                                .reader
-                                .take(16)
-                                .read_to_end(&mut buf)
-                                .await
-                                .map_err(AppError::Io)?;
-                            Some(buf)
-                        }
-                    } else {
-                        None
-                    };
-                let (disposition, effective_mime) = resolve_content_file_mode(
-                    inline_requested,
+        let blob = ManagedBlob::new(
+            state.blobs.as_ref(),
+            &blob_ref,
+            file_meta.external_size_bytes,
+            &file_meta.checksum,
+        );
+        let request = blob
+            .request(
+                &state.transfers,
+                &headers,
+                is_head,
+                inline_requested && is_inline_preview_allowed(&file_meta.mime_type),
+            )
+            .await?;
+        let mut resp = blob
+            .serve(request, |headers, len, prefix| {
+                // Metadata-only HEAD cannot establish a safe inline disposition.
+                let (disposition, mime) = resolve_content_file_mode(
+                    !is_head && inline_requested,
                     &file_meta.mime_type,
-                    head_bytes.as_deref(),
-                );
-                let content_len = end_inclusive - start + 1;
-                let stream = state
-                    .blobs
-                    .open_range(
-                        &blob_ref,
-                        start,
-                        Some(end_inclusive),
-                        persisted_size,
-                        expected_sha256,
-                    )
-                    .await?;
-                let mut resp = streaming_blob_response(
-                    StatusCode::PARTIAL_CONTENT,
-                    stream.reader,
-                    permit,
-                    Some((start, end_inclusive, total_size)),
+                    prefix,
                 );
                 apply_content_file_headers(
-                    resp.headers_mut(),
+                    headers,
                     &file_meta.filename,
-                    &effective_mime,
+                    &mime,
                     disposition,
-                    content_len,
+                    len,
                     true,
                     etag.as_deref(),
                 );
-                tracing::info!(
-                    file_id = %file_id,
-                    db_role = %session.db_role,
-                    mime_type = %effective_mime,
-                    inline_requested,
-                    size_bytes = content_len,
-                    storage = "blob",
-                    status = 206,
-                    "served content preview file range"
-                );
-                return Ok(resp);
-            }
-            ParsedRange::None => {
-                // Single-pass verified full stream: sniff leading 16 bytes directly from the open
-                // stream instead of issuing a separate range fetch before the full download.
-                let mut stream = state
-                    .blobs
-                    .open_verified_full(&blob_ref, persisted_size, expected_sha256)
-                    .await?;
-                let head_bytes =
-                    if inline_requested && is_inline_preview_allowed(&file_meta.mime_type) {
-                        Some(
-                            read_sniff_prefix(&mut stream.reader)
-                                .await
-                                .map_err(AppError::Io)?,
-                        )
-                    } else {
-                        None
-                    };
-                let (disposition, effective_mime) = resolve_content_file_mode(
-                    inline_requested,
-                    &file_meta.mime_type,
-                    head_bytes.as_deref(),
-                );
-                let combined_reader =
-                    Cursor::new(head_bytes.unwrap_or_default()).chain(stream.reader);
-                let mut resp =
-                    streaming_blob_response(StatusCode::OK, combined_reader, permit, None);
-                apply_content_file_headers(
-                    resp.headers_mut(),
-                    &file_meta.filename,
-                    &effective_mime,
-                    disposition,
-                    total_size,
-                    true,
-                    etag.as_deref(),
-                );
-                tracing::info!(
-                    file_id = %file_id,
-                    db_role = %session.db_role,
-                    mime_type = %effective_mime,
-                    inline_requested,
-                    size_bytes = total_size,
-                    storage = "blob",
-                    status = 200,
-                    "served content preview file"
-                );
-                return Ok(resp);
-            }
+            })
+            .await?
+            .ok_or_else(|| api_error(StatusCode::NOT_FOUND, "File not found."))?;
+        if resp.status() == StatusCode::RANGE_NOT_SATISFIABLE {
+            resp.headers_mut()
+                .insert(header::PRAGMA, HeaderValue::from_static("no-cache"));
         }
+        tracing::info!(
+            %file_id, db_role = %session.db_role, inline_requested,
+            storage = "blob",
+            status = resp.status().as_u16(),
+            "served content preview file"
+        );
+        return Ok(resp);
     }
 
     // Path 2: Legacy inline `vault.files.data` (BYTEA <= 25 MiB) via dedicated `file` pool.
@@ -487,8 +323,7 @@ async fn get_api_content_file(
             );
             return Ok(resp);
         }
-        let permit =
-            acquire_transfer_permit(&state.transfer_semaphore, TRANSFER_SEMAPHORE_WAIT).await?;
+        let permit = state.transfers.acquire().await?;
 
         let file_tx_ctx = TxContext::read_only(
             session.user_id,
@@ -609,49 +444,18 @@ async fn get_api_content_file_text(
         )));
     }
 
-    let permit =
-        acquire_transfer_permit(&state.transfer_semaphore, TRANSFER_SEMAPHORE_WAIT).await?;
+    let permit = state.transfers.acquire().await?;
 
     let (raw_bytes, total_bytes) = if let Some(blob_ref) = blob_ref {
-        let persisted_size = file_meta
-            .external_size_bytes
-            .and_then(|v| u64::try_from(v).ok());
-        let expected_sha256 = if file_meta.checksum.trim().is_empty() {
-            None
-        } else {
-            Some(file_meta.checksum.as_str())
-        };
-        let total = match persisted_size {
-            Some(size) => size,
-            None => match state.blobs.stat(&blob_ref).await? {
-                Some(m) => m.size_bytes,
-                None => {
-                    return Err(ApiErr::from(api_error(
-                        StatusCode::NOT_FOUND,
-                        "File not found.",
-                    )));
-                }
-            },
-        };
-        if total == 0 {
-            (Vec::new(), 0)
-        } else {
-            let cap_end = ((MAX_TEXT_PREVIEW_BYTES as u64) - 1).min(total - 1);
-            let stream = state
-                .blobs
-                .open_range(&blob_ref, 0, Some(cap_end), persisted_size, expected_sha256)
-                .await?;
-            let mut buf = Vec::with_capacity(
-                usize::try_from(total.min(MAX_TEXT_PREVIEW_BYTES as u64)).unwrap_or(0),
-            );
-            stream
-                .reader
-                .take(MAX_TEXT_PREVIEW_BYTES as u64)
-                .read_to_end(&mut buf)
-                .await
-                .map_err(AppError::Io)?;
-            (buf, total)
-        }
+        ManagedBlob::new(
+            state.blobs.as_ref(),
+            &blob_ref,
+            file_meta.external_size_bytes,
+            &file_meta.checksum,
+        )
+        .preview(MAX_TEXT_PREVIEW_BYTES)
+        .await?
+        .ok_or_else(|| api_error(StatusCode::NOT_FOUND, "File not found."))?
     } else {
         let file_tx_ctx = TxContext::read_only(
             session.user_id,

@@ -128,8 +128,8 @@ pub async fn get_upload_page(
     let max_bytes = state.config.files.max_blob_bytes;
     let max_label = format_bytes(max_bytes);
     let remaining_mins = (cap.expires_at - Utc::now()).num_minutes().max(1);
-    let multipart_enabled = state.multipart.is_s3_default_store();
-    let upload_cutoff_bytes = state.multipart.default_upload_cutoff_bytes();
+    let multipart_enabled = state.transfers.is_s3_default_store();
+    let upload_cutoff_bytes = state.transfers.default_upload_cutoff_bytes();
     let strict_mime = state.config.files.multipart_strict_mime_allowlist;
 
     let escaped_tok = escape_html(&tok);

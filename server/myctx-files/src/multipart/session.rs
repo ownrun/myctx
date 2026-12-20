@@ -18,7 +18,7 @@ use subtle::ConstantTimeEq as _;
 use uuid::Uuid;
 use zeroize::Zeroizing;
 
-use super::MultipartUploadService;
+use super::FileTransfers;
 use super::types::{
     CompletePhaseAction, FooterReconcileOutcome, MultipartCaller, MultipartInitInput,
     MultipartInitResponse, MultipartStatusResponse, SessionAccessRow, UploadSessionRow,
@@ -32,7 +32,7 @@ use crate::upload::{
     commit_staged_upload_with_file_id, verify_upload_preflight,
 };
 
-impl MultipartUploadService {
+impl FileTransfers {
     /// Authenticate a `/u/{tok}/multipart/{upload_id}/*` request after `init`:
     /// hashes `tok` with SHA-256, compares constant-time against `capability_token_hash`,
     /// enforces `expires_at > now()`, and verifies the user is still enabled in `mcp.users_ro`.
@@ -1548,7 +1548,7 @@ impl MultipartUploadService {
 }
 
 pub async fn load_session_access(
-    service: &MultipartUploadService,
+    service: &FileTransfers,
     caller: &MultipartCaller,
     upload_id: Uuid,
 ) -> Result<SessionAccessRow, AppError> {
@@ -1556,7 +1556,7 @@ pub async fn load_session_access(
 }
 
 pub async fn verify_live_write_authz(
-    service: &MultipartUploadService,
+    service: &FileTransfers,
     caller: &MultipartCaller,
     document_id: Uuid,
     replace_file_id: Option<Uuid>,
@@ -1567,7 +1567,7 @@ pub async fn verify_live_write_authz(
 }
 
 pub async fn reconcile_completing_via_footer(
-    service: &MultipartUploadService,
+    service: &FileTransfers,
     session: &UploadSessionRow,
     s3_store: &S3BlobStore,
     expected_store_id: StoreId,

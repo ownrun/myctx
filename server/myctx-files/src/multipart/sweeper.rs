@@ -6,14 +6,14 @@ use myctx_core::validated::StoreName;
 use sqlx::Row as _;
 use uuid::Uuid;
 
-use super::MultipartUploadService;
+use super::FileTransfers;
 use super::session::reconcile_completing_via_footer;
 use super::types::{
     FooterReconcileOutcome, MultipartSweepStats, SWEEPER_BATCH_LIMIT, UploadSessionRow,
     VerifiedSessionStore, is_definite_complete_rejection, load_completed_parts, parse_session_row,
 };
 
-impl MultipartUploadService {
+impl FileTransfers {
     /// 6. Run one complete pass of the 6-state multipart upload sweeper / reconciler
     ///    (RFC 0006 Section 4.1 Step 4).
     pub async fn run_sweeper_once(&self) -> Result<MultipartSweepStats, AppError> {

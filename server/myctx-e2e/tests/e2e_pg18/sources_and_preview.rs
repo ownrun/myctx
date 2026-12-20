@@ -1337,7 +1337,7 @@ async fn verify_successive_edits(
 ) -> Result<()> {
     use myctx::console::{self, ConsoleState};
     use myctx::db::DbPools;
-    use myctx::files::MultipartUploadService;
+    use myctx::files::FileTransfers;
     use sqlx::postgres::PgPoolOptions;
     use tokio::sync::{Notify, Semaphore};
 
@@ -1361,20 +1361,13 @@ async fn verify_successive_edits(
         })
         .connect_lazy_with((*env.pools.main_pool().connect_options()).clone());
     let pools = DbPools::from_pools(pool.clone(), pool, 5_000, 30_000);
-    let transfer_semaphore = Arc::new(Semaphore::new(1));
     let app = console::router(Arc::new(ConsoleState {
         config: env.config.clone(),
         oauth: env.oauth.clone(),
         sources: None,
         blobs: Arc::new(LocalFsBlobStore::open(env.blob_dir.clone())?),
-        multipart: Arc::new(MultipartUploadService::new(
-            env.config.clone(),
-            pools.clone(),
-            None,
-            transfer_semaphore.clone(),
-        )),
+        transfers: Arc::new(FileTransfers::new(env.config.clone(), pools.clone(), None)),
         pools,
-        transfer_semaphore,
     }));
     let first = app.oneshot(
         http::Request::patch(path)
@@ -2935,9 +2928,18 @@ async fn verify_preview_disabled_sources_and_triage_check(
         caps.clone(),
         blobs.clone(),
     ));
+    // Session verification uses the normal OAuth pool. A lazy console pool lets
+    // us detect any additional profile lookup without relying on request timing.
+    let console_pool = sqlx::postgres::PgPoolOptions::new()
+        .connect_lazy_with((*env.pools.main_pool().connect_options()).clone());
     let disabled_app = build_app(ServerComponents {
         config: env.config.clone(),
-        pools: env.pools.clone(),
+        pools: myctx::db::DbPools::from_pools(
+            console_pool.clone(),
+            console_pool.clone(),
+            env.pools.default_statement_timeout_ms(),
+            env.pools.file_statement_timeout_ms(),
+        ),
         oauth: env.oauth.clone(),
         files,
         caps,
@@ -2967,6 +2969,11 @@ async fn verify_preview_disabled_sources_and_triage_check(
     assert_eq!(me_resp.status(), StatusCode::OK);
     let me_json: Value = serde_json::from_slice(&to_bytes(me_resp.into_body(), 16384).await?)?;
     assert_eq!(me_json["authenticated"], true);
+    assert_eq!(
+        console_pool.size(),
+        0,
+        "session already supplies the profile"
+    );
     assert_eq!(me_json["sources_enabled"], false);
     assert!(me_json["defaults"].is_null());
     assert_eq!(json_arr(&me_json, "sources")?.len(), 0);
@@ -2982,6 +2989,10 @@ async fn verify_preview_disabled_sources_and_triage_check(
 
     let ov_resp = oneshot_get("/api/content/overview".to_string(), true).await?;
     assert_eq!(ov_resp.status(), StatusCode::OK);
+    assert!(
+        console_pool.size() > 0,
+        "overview must exercise the console pool"
+    );
     let ov_json: Value = serde_json::from_slice(&to_bytes(ov_resp.into_body(), 16384).await?)?;
     assert!(
         ov_json["total_documents"]
