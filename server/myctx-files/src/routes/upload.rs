@@ -12,11 +12,10 @@ use myctx_blobs::registry::StoreRegistry;
 use myctx_core::db::{TxContext, UploadBudget, UploadTarget};
 use myctx_core::error::AppError;
 use myctx_core::http_util::apply_json_security_headers;
-use myctx_core::validated::MAX_SHORT_DESCRIPTION_CHARS;
+use myctx_core::validated::ShortDescription;
 use serde::Deserialize;
 use tokio_util::io::StreamReader;
 
-use super::download::{TRANSFER_SEMAPHORE_WAIT, acquire_transfer_permit};
 use super::{
     FilesState, UploadLockGuard, apply_interstitial_headers, html_error_page, is_cap_user_active,
     upload_error_response,
@@ -90,17 +89,16 @@ pub async fn post_upload_file(
     };
     let guard = UploadLockGuard::new(state.caps.clone(), tok.clone());
 
-    let _permit =
-        match acquire_transfer_permit(&state.transfer_semaphore, TRANSFER_SEMAPHORE_WAIT).await {
-            Ok(permit) => permit,
-            Err(err) => {
-                return html_error_page(
-                    StatusCode::SERVICE_UNAVAILABLE,
-                    "Server busy",
-                    &err.to_string(),
-                );
-            }
-        };
+    let _permit = match state.transfers.acquire().await {
+        Ok(permit) => permit,
+        Err(err) => {
+            return html_error_page(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "Server busy",
+                &err.to_string(),
+            );
+        }
+    };
 
     if !is_cap_user_active(&state.pools, cap.user_id, cap.issued_at).await {
         return html_error_page(
@@ -167,7 +165,7 @@ pub async fn post_upload_file(
         write_lock: _write_lock,
     } = match parse_and_stage_gateway_multipart(
         &state.blobs,
-        state.registry.as_ref(),
+        state.transfers.registry(),
         multipart,
         budget,
         maximum,
@@ -320,7 +318,7 @@ pub async fn put_upload_raw(
         Err(err) => return err.into_response(),
     };
 
-    // Parse optional `X-Description` header (bounded at 4 KiB bytes, trimmed & capped at 500 chars)
+    // Bound the header in bytes before decoding or applying the character limit.
     let description_override = if let Some(hv) = headers.get("x-description") {
         if hv.as_bytes().len() > MAX_DESCRIPTION_BYTES {
             return AppError::PayloadTooLarge(format!(
@@ -332,12 +330,7 @@ pub async fn put_upload_raw(
             return AppError::BadRequest("X-Description header must be valid UTF-8.".to_string())
                 .into_response();
         };
-        let trimmed: String = desc_str
-            .trim()
-            .chars()
-            .take(MAX_SHORT_DESCRIPTION_CHARS)
-            .collect();
-        Some(trimmed)
+        Some(desc_str)
     } else {
         None
     };
@@ -367,8 +360,9 @@ pub async fn put_upload_raw(
         None
     };
 
-    let Ok(_permit) = state.transfer_semaphore.clone().acquire_owned().await else {
-        return AppError::ServiceUnavailable("Server shutting down.".to_string()).into_response();
+    let _permit = match state.transfers.acquire().await {
+        Ok(permit) => permit,
+        Err(err) => return err.into_response(),
     };
 
     // Atomic 2-phase transition: Idle -> InFlight (auto-reverted on drop unless completed)
@@ -428,7 +422,7 @@ pub async fn put_upload_raw(
         .min(MAX_INLINE_BYTEA_BYTES)
         .min(budget.file_limit(maximum));
 
-    let _write_lock = match &state.registry {
+    let _write_lock = match state.transfers.registry() {
         Some(reg) => match reg.acquire_default_write_lock().await {
             Ok(g) => g,
             Err(err) => return AppError::from(err).into_response(),
@@ -449,13 +443,8 @@ pub async fn put_upload_raw(
         Err(err) => return budget.stream_error(maximum, err).into_response(),
     };
 
-    let final_description = description_override.unwrap_or_else(|| {
-        cap.description
-            .trim()
-            .chars()
-            .take(MAX_SHORT_DESCRIPTION_CHARS)
-            .collect()
-    });
+    let final_description =
+        ShortDescription::truncate(description_override.unwrap_or(&cap.description));
     let reason = if cap.reason.trim().is_empty() {
         "Programmatic file upload".to_string()
     } else {

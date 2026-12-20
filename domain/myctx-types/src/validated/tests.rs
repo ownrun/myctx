@@ -4,6 +4,17 @@ use uuid::Uuid;
 use super::*;
 
 #[test]
+fn short_description_truncates_upload_text_at_character_boundaries() {
+    let full = "界".repeat(ShortDescription::MAX_CHARS);
+    assert_eq!(ShortDescription::truncate("  "), "");
+    assert_eq!(ShortDescription::truncate("  one\ntwo  "), "one\ntwo");
+    assert_eq!(ShortDescription::truncate(&full), full);
+    let long = format!("  {full}é  ");
+    assert_eq!(ShortDescription::truncate(&long), full);
+    assert!(ShortDescription::try_new(long).is_err());
+}
+
+#[test]
 fn username_covers_all_variants_sanitization_and_serde() -> Result<(), Box<dyn std::error::Error>> {
     let u = Username::try_new("  alice_1  ")?;
     assert_eq!(u.as_str(), "alice_1");
@@ -506,10 +517,10 @@ fn link_relation_imap_folder_source_filename_description_sha256_cover_all_varian
     let desc = ShortDescription::try_new("  Lease exhibit A  ")?;
     assert_eq!(desc.as_str(), "Lease exhibit A");
     assert_eq!(
-        ShortDescription::try_new("d".repeat(MAX_SHORT_DESCRIPTION_CHARS + 1)),
+        ShortDescription::try_new("d".repeat(ShortDescription::MAX_CHARS + 1)),
         Err(ShortDescriptionError::TooLong {
-            max: MAX_SHORT_DESCRIPTION_CHARS,
-            actual: MAX_SHORT_DESCRIPTION_CHARS + 1
+            max: ShortDescription::MAX_CHARS,
+            actual: ShortDescription::MAX_CHARS + 1
         })
     );
     assert_eq!(

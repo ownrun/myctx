@@ -10,8 +10,8 @@ use myctx::config::{Config, RuntimeSecrets, S3Credentials, StoreSecrets};
 use myctx::db::TxContext;
 use myctx::error::AppError;
 use myctx::files::{
-    CommitUploadParams, FilesState, InMemoryCapabilityStore, MultipartCaller,
-    MultipartUploadService, StagedUpload, commit_staged_upload_with_file_id, hash_capability_token,
+    CommitUploadParams, FileTransfers, FilesState, InMemoryCapabilityStore, MultipartCaller,
+    StagedUpload, commit_staged_upload_with_file_id, hash_capability_token,
 };
 use myctx::oauth::OAuthState;
 use myctx::server::{ServerComponents, build_app};
@@ -24,7 +24,6 @@ use serde_json::{Value, json};
 use sqlx::Row as _;
 use sqlx::postgres::PgPoolOptions;
 use tokio::net::TcpListener;
-use tokio::sync::Semaphore;
 use tokio::task::JoinHandle;
 use uuid::Uuid;
 
@@ -54,7 +53,7 @@ fn make_pdf_payload(len: usize, seed: u8) -> Vec<u8> {
 struct LiveS3Server {
     base_url: String,
     registry: Arc<StoreRegistry>,
-    multipart: Arc<MultipartUploadService>,
+    transfers: Arc<FileTransfers>,
     task: JoinHandle<()>,
 }
 
@@ -182,20 +181,13 @@ recipients = ["{pub1}", "{pub_recovery}"]
     let caps: Arc<dyn CapabilityStore> =
         Arc::new(InMemoryCapabilityStore::from_config(&config.files));
     let oauth = Arc::new(OAuthState::new(config.clone(), env.pools.clone())?);
-    let transfer_semaphore = Arc::new(Semaphore::new(config.files.max_concurrent_transfers));
-    let multipart = Arc::new(MultipartUploadService::new(
-        config.clone(),
-        env.pools.clone(),
-        Some(registry.clone()),
-        transfer_semaphore.clone(),
-    ));
-    let files = Arc::new(FilesState::with_multipart(
+    let files = Arc::new(FilesState::with_registry(
         config.clone(),
         env.pools.clone(),
         caps.clone(),
-        blobs.clone(),
-        multipart.clone(),
+        registry.clone(),
     ));
+    let transfers = files.transfers.clone();
     let app = build_app(ServerComponents {
         config: config.clone(),
         pools: env.pools.clone(),
@@ -213,7 +205,7 @@ recipients = ["{pub1}", "{pub_recovery}"]
     Ok(LiveS3Server {
         base_url,
         registry,
-        multipart,
+        transfers,
         task,
     })
 }
@@ -1108,7 +1100,7 @@ recipients = ["{pub1}", "{pub_recovery}"]
     assert_eq!(p1_r_cap.status(), StatusCode::OK);
 
     // Shut down Server #1 and construct Server #2 (brand-new InMemoryCapabilityStore,
-    // StoreRegistry, MultipartUploadService, and Axum app).
+    // StoreRegistry, FileTransfers, and Axum app).
     drop(srv);
     let srv2 = start_s3_server(env, &mock_s3, &server_opts).await?;
 
@@ -1510,7 +1502,7 @@ recipients = ["{pub1}", "{pub_recovery}"]
         .execute(&env.ephemeral_admin_pool)
         .await?;
 
-    let sweep_5a = srv2.multipart.run_sweeper_once().await?;
+    let sweep_5a = srv2.transfers.run_sweeper_once().await?;
     assert!(
         sweep_5a.object_committed_published >= 1,
         "sweeper must reconcile RLS-hidden published file via mcp.check_file_published: {sweep_5a:?}"
@@ -1614,7 +1606,7 @@ recipients = ["{pub1}", "{pub_recovery}"]
         "pause delete to test late publisher",
     );
 
-    let sweep_5b_1 = srv2.multipart.run_sweeper_once().await?;
+    let sweep_5b_1 = srv2.transfers.run_sweeper_once().await?;
     assert!(sweep_5b_1.object_committed_expired_to_abort >= 1);
     assert!(sweep_5b_1.abort_requested_deferred >= 1);
     let status_5b: String = sqlx::query_scalar("SELECT status FROM mcp.blob_uploads WHERE id = $1")
@@ -1666,7 +1658,7 @@ recipients = ["{pub1}", "{pub_recovery}"]
     assert_eq!(vf_count_5b, 0, "rolled-back INSERT must leave 0 rows");
 
     // Pass 2 of sweeper deletes the unreferenced S3 object cleanly and transitions to `aborted`.
-    let sweep_5b_2 = srv2.multipart.run_sweeper_once().await?;
+    let sweep_5b_2 = srv2.transfers.run_sweeper_once().await?;
     assert!(sweep_5b_2.abort_requested_finalized >= 1);
     let row_5b_final = sqlx::query(
         "SELECT status, encrypted_dek IS NULL AS dek_cleared FROM mcp.blob_uploads WHERE id = $1",
@@ -2022,7 +2014,7 @@ recipients = ["{pub1}", "{pub_recovery}"]
     .execute(&env.ephemeral_admin_pool)
     .await?;
 
-    let sweep_7 = srv2.multipart.run_sweeper_once().await?;
+    let sweep_7 = srv2.transfers.run_sweeper_once().await?;
     assert!(
         sweep_7.completing_reconciled_committed >= 1,
         "sweeper must reconcile NoSuchUpload via authenticated 160B footer: {sweep_7:?}"
@@ -2287,7 +2279,7 @@ recipients = ["{pub1}", "{pub_recovery}"]
         .await?;
     let up_r2 = Uuid::parse_str(init_r2["upload_id"].as_str().context("up_r2")?)?;
     mock_s3.delay_next_upload_part(Duration::from_millis(800));
-    let mp_clone = srv2.multipart.clone();
+    let mp_clone = srv2.transfers.clone();
     let alice_caller = MultipartCaller {
         user_id: env.alice_id,
         username: myctx::validated::Username::parse(&env.alice_role)?,

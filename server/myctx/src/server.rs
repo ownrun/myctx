@@ -113,7 +113,7 @@ pub fn build_app(components: ServerComponents) -> Result<Router> {
             Duration::from_secs(30),
         ));
 
-    let registry = files.registry.clone();
+    let registry = files.transfers.registry().cloned();
 
     // 2. /mcp Streamable HTTP service (Bearer auth -> concurrency/timeout -> security headers -> strict CORS).
     let mcp_service = mcp::streamable_http_service_with_registry(
@@ -154,8 +154,7 @@ pub fn build_app(components: ServerComponents) -> Result<Router> {
     // 3. Mobile file gateway routes (concurrency limit + route-scoped timeouts: standard routes keep
     // `file_request_timeout_secs`, while `PUT /u/{tok}/multipart/{upload_id}/parts/{part_number}`
     // receives at least 360s so slow uplinks can stream 16-64 MiB parts cleanly).
-    let transfer_semaphore = files.transfer_semaphore.clone();
-    let multipart = files.multipart.clone();
+    let transfers = files.transfers.clone();
     let part_timeout = Duration::from_secs(config.server.file_request_timeout_secs.max(360));
     let (file_standard, file_multipart_part) = file_routes::split_routers(files);
     let file_router = file_standard
@@ -197,8 +196,7 @@ pub fn build_app(components: ServerComponents) -> Result<Router> {
         oauth,
         sources,
         blobs,
-        transfer_semaphore,
-        multipart,
+        transfers,
     });
     let console_routes = console::router(console_state);
 

@@ -243,6 +243,18 @@ jobs:
           shared-key: ci-debug-${{ github.job }}
           cache-on-failure: true
 
+      - name: Check the webapp dependency boundary on the host and Wasm
+        run: |
+          forbidden='(^| )(axum|sqlx|tokio|myctx-core|myctx-store|myctx-sources|myctx-console|myctx-mcp|myctx-oauth|myctx-files|myctx-blobs|myctx-config)(-| )'
+          host=$(rustc -vV | awk '/^host:/ {print $2}')
+          for target in "$host" wasm32-unknown-unknown; do
+            tree=$(cargo tree -p myctx-webapp --target "$target" --locked -e normal,build)
+            if grep -E "$forbidden" <<< "$tree"; then
+              echo "::error::myctx-webapp ($target) pulled a forbidden server dependency"
+              exit 1
+            fi
+          done
+
       - name: Check Wasm and run host tests
         run: |
           cargo fmt -p myctx-webapp -- --check

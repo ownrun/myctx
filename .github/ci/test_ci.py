@@ -27,6 +27,7 @@ class Routing(unittest.TestCase):
             ("scripts/check.py", changes.SUITES),
             (".github/ci/changes.py", changes.SUITES),
             ("deny.toml", {"dependencies"}),
+            ("server.json", {"package"}),
             ("server/myctx/assets/icon.svg", server),
             ("server/myctx-console/ui/src/App.svelte", {"console"}),
             ("server/myctx-console/ui/dist/index.html", server | {"console"}),
@@ -142,11 +143,13 @@ class Packaging(unittest.TestCase):
     def test_one_build_per_platform(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
+            (root / "server.json").write_text('{"name":"com.example/myctx"}')
             docker = root / "docker"
             docker.write_text("""#!/usr/bin/env bash
 set -eu
 test "$1 $2" = "buildx build"
 test "$3" = "--platform"
+[[ "$*" == *"io.modelcontextprotocol.server.name=com.example/myctx"* ]]
 echo "$4" >> builds
 echo "$4"
 """)

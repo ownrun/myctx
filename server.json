@@ -1,0 +1,21 @@
+{
+  "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
+  "name": "io.github.ownrun/myctx",
+  "title": "myctx",
+  "description": "Self-hosted MCP server for shared notes, encrypted files, and approval-gated vault secrets.",
+  "version": "0.1.0",
+  "websiteUrl": "https://ownrun.github.io/myctx/",
+  "repository": {
+    "url": "https://github.com/ownrun/myctx",
+    "source": "github"
+  },
+  "icons": [
+    {
+      "src": "https://raw.githubusercontent.com/ownrun/myctx/main/server/myctx/assets/icon.svg",
+      "mimeType": "image/svg+xml",
+      "sizes": [
+        "any"
+      ]
+    }
+  ]
+}

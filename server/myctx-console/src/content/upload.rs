@@ -21,7 +21,6 @@ use myctx_core::error::AppError;
 use myctx_core::http_util::apply_json_security_headers;
 use myctx_core::validated::EffectiveScopes;
 use myctx_files::multipart::{MultipartCaller, MultipartInitInput, multipart_error_response};
-use myctx_files::routes::{TRANSFER_SEMAPHORE_WAIT, acquire_transfer_permit};
 use myctx_files::upload::{
     CommitUploadParams, MultipartUploadOpts, ReplaceMissingBehavior, StagedUpload,
     UploadDestination, UploadMimePolicy, UploadedFileResult, commit_staged_upload,
@@ -157,7 +156,7 @@ async fn post_api_content_document_file_multipart_init(
         .to_string();
 
     match state
-        .multipart
+        .transfers
         .init_upload(
             &caller,
             MultipartInitInput {
@@ -190,7 +189,7 @@ async fn resolve_console_multipart_upload(
     let caller = console_multipart_caller(session);
 
     if let Err(err) = state
-        .multipart
+        .transfers
         .assert_upload_belongs_to_document(&caller, upload_id, document_id)
         .await
     {
@@ -209,7 +208,7 @@ async fn put_api_content_document_file_multipart_part(
         resolve_console_multipart_upload(&state, &session, &raw_id, &raw_upload_id).await?;
 
     match state
-        .multipart
+        .transfers
         .upload_part(&caller, upload_id, part_number, body)
         .await
     {
@@ -228,7 +227,7 @@ async fn get_api_content_document_file_multipart_status(
     let (caller, upload_id) =
         resolve_console_multipart_upload(&state, &session, &raw_id, &raw_upload_id).await?;
 
-    match state.multipart.get_status(&caller, upload_id).await {
+    match state.transfers.get_status(&caller, upload_id).await {
         Ok(status_resp) => Ok(api_json(StatusCode::OK, &status_resp)),
         Err(err) => Ok(console_multipart_err(err)),
     }
@@ -244,7 +243,7 @@ async fn post_api_content_document_file_multipart_complete(
     let (caller, upload_id) =
         resolve_console_multipart_upload(&state, &session, &raw_id, &raw_upload_id).await?;
 
-    match state.multipart.complete_upload(&caller, upload_id).await {
+    match state.transfers.complete_upload(&caller, upload_id).await {
         Ok((status, result)) => Ok(api_json(status, &result)),
         Err(err) => Ok(console_multipart_err(err)),
     }
@@ -260,7 +259,7 @@ async fn delete_api_content_document_file_multipart_abort(
     let (caller, upload_id) =
         resolve_console_multipart_upload(&state, &session, &raw_id, &raw_upload_id).await?;
 
-    match state.multipart.abort_upload(&caller, upload_id).await {
+    match state.transfers.abort_upload(&caller, upload_id).await {
         Ok(status) => {
             let mut resp = status.into_response();
             apply_json_security_headers(resp.headers_mut());
@@ -544,15 +543,14 @@ async fn upload_to(
         }
     };
 
-    let _permit =
-        match acquire_transfer_permit(&state.transfer_semaphore, TRANSFER_SEMAPHORE_WAIT).await {
-            Ok(permit) => permit,
-            Err(err) => return Ok(console_multipart_err(err)),
-        };
+    let _permit = match state.transfers.acquire().await {
+        Ok(permit) => permit,
+        Err(err) => return Ok(console_multipart_err(err)),
+    };
 
     let parsed = match parse_and_stage_single_shot_multipart(
         &state.blobs,
-        state.multipart.registry(),
+        state.transfers.registry(),
         state.config.files.multipart_strict_mime_allowlist,
         multipart,
         budget,

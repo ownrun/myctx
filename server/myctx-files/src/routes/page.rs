@@ -7,7 +7,7 @@ use chrono::Utc;
 use myctx_core::db::TxContext;
 use myctx_core::error::AppError;
 use myctx_core::types::{UploadState, UploadTarget};
-use myctx_core::validated::MAX_SHORT_DESCRIPTION_CHARS;
+use myctx_core::validated::ShortDescription;
 
 use super::{
     FilesState, apply_interstitial_headers, html_error_page, is_cap_user_active,
@@ -43,7 +43,7 @@ pub fn render_upload_page(params: &UploadPageRenderParams<'_>) -> String {
         .replace("{{ACCEPT_ATTR}}", params.accept_attr)
         .replace(
             "{{MAX_DESCRIPTION_CHARS}}",
-            &MAX_SHORT_DESCRIPTION_CHARS.to_string(),
+            &ShortDescription::MAX_CHARS.to_string(),
         )
         .replace("{{SCRIPT_NONCE}}", params.script_nonce)
         .replace("{{MAX_BYTES}}", &params.max_bytes.to_string())
@@ -128,8 +128,8 @@ pub async fn get_upload_page(
     let max_bytes = state.config.files.max_blob_bytes;
     let max_label = format_bytes(max_bytes);
     let remaining_mins = (cap.expires_at - Utc::now()).num_minutes().max(1);
-    let multipart_enabled = state.multipart.is_s3_default_store();
-    let upload_cutoff_bytes = state.multipart.default_upload_cutoff_bytes();
+    let multipart_enabled = state.transfers.is_s3_default_store();
+    let upload_cutoff_bytes = state.transfers.default_upload_cutoff_bytes();
     let strict_mime = state.config.files.multipart_strict_mime_allowlist;
 
     let escaped_tok = escape_html(&tok);

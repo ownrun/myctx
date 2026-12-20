@@ -6,10 +6,8 @@ use myctx_core::validated::{
 };
 use myctx_sources::store::{
     AuditEvent, CredentialUpdate, SourceAuditAction, SourceAuditActor, SourceAuditMeta,
-    SourceConfig, SourceKind, SyncMode, dismiss_triage_key_with_audit, get_user_source,
-    insert_audit_event, undismiss_triage_key_with_audit, update_source_tx_with_options,
-    validate_email_external_key, validate_paperless_doc_id, validate_paperless_external_key,
-    validate_source_name,
+    SourceConfig, SourceKind, SyncMode, TriageTarget, get_user_source, insert_audit_event,
+    update_source_tx_with_options, validate_paperless_doc_id, validate_source_name,
 };
 use myctx_sources::sync::{ImportLink, ImportOptions, ThreadMessages};
 use myctx_sources::{
@@ -712,7 +710,7 @@ pub async fn manage_source(
         ManageSourceAction::Sync => manage_source_sync(deps, enabled, auth, input).await,
         ManageSourceAction::Update => manage_source_update(deps, enabled, auth, input).await,
         ManageSourceAction::Dismiss | ManageSourceAction::Undismiss => {
-            manage_source_triage(deps, enabled, auth, input).await
+            manage_source_triage(enabled, auth, input).await
         }
     }
 }
@@ -1126,7 +1124,6 @@ async fn manage_source_update(
 }
 
 async fn manage_source_triage(
-    deps: &ToolDeps,
     enabled: &SourcesHandle,
     auth: &AuthUser,
     input: ManageSourceInput,
@@ -1172,20 +1169,6 @@ async fn manage_source_triage(
             )
         })?;
 
-    // Verify source ownership BEFORE key validation so cross-user probes return uniform NotFound.
-    let src = get_user_source(deps.pools.main_pool(), auth.user_id, source_id)
-        .await?
-        .ok_or_else(|| {
-            AppError::tool(McpErrorCode::NotFound, "Source not found in your account.")
-        })?;
-
-    match src.kind {
-        SourceKind::Imap => validate_email_external_key(source_id, external_key)?,
-        SourceKind::Paperless => {
-            let _ = validate_paperless_external_key(source_id, external_key)?;
-        }
-    }
-
     let audit_meta = SourceAuditMeta {
         actor: SourceAuditActor::McpClient(auth.actor.as_str()),
         auth_key_id: auth.credential_id.as_deref(),
@@ -1193,37 +1176,21 @@ async fn manage_source_triage(
         enc_key_id: None,
     };
 
-    if action == ManageSourceAction::Dismiss {
-        dismiss_triage_key_with_audit(
-            deps.pools.main_pool(),
-            auth.user_id,
-            auth.db_role.as_str(),
-            source_id,
-            external_key,
-            audit_meta,
-        )
-        .await?;
-    } else {
-        let _ = undismiss_triage_key_with_audit(
-            deps.pools.main_pool(),
-            auth.user_id,
-            auth.db_role.as_str(),
-            source_id,
-            external_key,
-            audit_meta,
-        )
-        .await?;
-    }
-
-    let status = enabled
+    let (external_key, status) = enabled
         .sync
-        .resolve_single_email_status(auth, external_key)
+        .set_dismissed(
+            auth,
+            source_id,
+            TriageTarget::ExternalKey(external_key.to_owned()),
+            action == ManageSourceAction::Dismiss,
+            audit_meta,
+        )
         .await?;
 
     json_success(&ManageSourceTriageOutput {
         action: action.as_str(),
         source_id,
-        external_key: external_key.to_string(),
+        external_key,
         import_status: status.as_str(),
     })
 }

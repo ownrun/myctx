@@ -38,11 +38,10 @@ pub use store::{
     AuditLogRow, CredentialUpdate, EMAIL_EXTERNAL_KEY_LEN, ImapCursor, ImapSourceConfig,
     ImapTlsMode, MAX_PAPERLESS_DOC_ID, PaperlessSourceConfig, SOURCE_KIND_IMAP,
     SOURCE_KIND_PAPERLESS, SenderRule, SourceAuditAction, SourceAuditActor, SourceAuditMeta,
-    SourceConfig, SourceKind, SourceRecord, SyncMode, dismiss_email_with_audit, dismiss_triage_key,
-    dismiss_triage_key_with_audit, format_paperless_external_key, format_paperless_external_uri,
-    list_dismissed_keys, parse_sender_rules_lines, undismiss_email_with_audit,
-    undismiss_triage_key, undismiss_triage_key_with_audit, validate_email_external_key,
-    validate_paperless_doc_id, validate_paperless_external_key, validate_triage_external_key,
+    SourceConfig, SourceKind, SourceRecord, SyncMode, format_paperless_external_key,
+    format_paperless_external_uri, list_dismissed_keys, parse_sender_rules_lines,
+    undismiss_triage_key, validate_email_external_key, validate_paperless_doc_id,
+    validate_paperless_external_key, validate_triage_external_key,
 };
 pub use sync::{
     EmailFeedCounts, EmailFeedHit, EmailFeedOutcome, EmailFeedRequest, EmailFeedSourceStatus,

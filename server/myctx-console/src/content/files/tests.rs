@@ -1,5 +1,3 @@
-use std::io::Cursor;
-
 use anyhow::Context as _;
 use axum::http::{HeaderMap, HeaderValue, header};
 
@@ -213,24 +211,5 @@ fn content_file_etag_revalidation_and_headers() -> anyhow::Result<()> {
     assert_eq!(ok_h.get(header::VARY).context("missing vary")?, "Cookie");
     assert!(ok_h.get(header::PRAGMA).is_none());
 
-    Ok(())
-}
-
-#[tokio::test]
-async fn read_sniff_prefix_preserves_exact_stream_bytes_for_all_lengths() -> anyhow::Result<()> {
-    for payload in [
-        Vec::new(),
-        b"short".to_vec(),
-        b"0123456789abcdef".to_vec(),
-        b"%PDF-1.7\nfull payload longer than sixteen bytes!".to_vec(),
-    ] {
-        let mut reader = Cursor::new(payload.clone());
-        let prefix = read_sniff_prefix(&mut reader).await?;
-        assert_eq!(prefix.len(), payload.len().min(16));
-        let mut combined = Cursor::new(prefix).chain(reader);
-        let mut reconstructed = Vec::new();
-        combined.read_to_end(&mut reconstructed).await?;
-        assert_eq!(reconstructed, payload);
-    }
     Ok(())
 }

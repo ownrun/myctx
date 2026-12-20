@@ -1,22 +1,18 @@
-use std::sync::Arc;
 use std::time::Duration;
 
 use anyhow::{Context as _, Result};
 use axum::http::{StatusCode, header};
 use myctx_blobs::s3::S3Error;
 use myctx_core::config::{
-    Config, DEFAULT_S3_CONNECT_TIMEOUT_SECS, DEFAULT_S3_PROVIDER_MAX_OBJECT_BYTES,
+    DEFAULT_S3_CONNECT_TIMEOUT_SECS, DEFAULT_S3_PROVIDER_MAX_OBJECT_BYTES,
     DEFAULT_S3_PROVIDER_MAX_PART_BYTES, DEFAULT_S3_REQUEST_TIMEOUT_SECS, EncryptionMode,
-    FilesConfig, GenerationConfig, RecipientPolicy, RuntimeSecrets, S3SseMode, S3StoreConfig,
+    FilesConfig, GenerationConfig, RecipientPolicy, S3SseMode, S3StoreConfig,
     StoreEncryptionConfig,
 };
-use myctx_core::db::DbPools;
 use myctx_core::error::{AppError, McpErrorCode};
 use myctx_core::validated::{
     AgeRecipient, EffectiveScopes, S3Bucket, S3Prefix, S3Region, StoreId, UserId, Username,
 };
-use sqlx::postgres::PgPoolOptions;
-use tokio::sync::Semaphore;
 use uuid::Uuid;
 
 use super::types::{is_definite_business_rejection, is_definite_complete_rejection};
@@ -144,38 +140,8 @@ fn framing_matches_rfc_0006_r2_table_and_enforces_ceilings() -> Result<()> {
 
 #[tokio::test]
 async fn in_process_lock_prevents_concurrent_same_upload_and_releases_cleanly() -> Result<()> {
-    let root = myctx_blobs::test_helpers::TestTempDir::uncreated("mp-lock");
-    let toml = format!(
-        r#"
-[server]
-bind_addr = "127.0.0.1:8090"
-public_base_url = "https://ctx.example.com"
-
-[auth.provider]
-id = "rauthy"
-display_name = "Rauthy"
-issuer = "https://id.ts.example.com/auth/v1"
-client_id = "myctx-console"
-
-[auth.external_as]
-provider = "rauthy"
-scopes_supported = ["context:read", "context:write", "vault:read", "vault:write"]
-required_scopes = ["context:read"]
-
-[files]
-blob_dir = "{}"
-"#,
-        root.path().display()
-    );
-    let secrets =
-        RuntimeSecrets::empty_for_db_url("postgres://myctx_mcp:pw@127.0.0.1:5432/context");
-    let config = Arc::new(Config::from_toml_and_secrets(&toml, secrets)?);
-    let main_pool =
-        PgPoolOptions::new().connect_lazy("postgres://myctx_mcp:pw@127.0.0.1:5432/context")?;
-    let file_pool =
-        PgPoolOptions::new().connect_lazy("postgres://myctx_mcp:pw@127.0.0.1:5432/context")?;
-    let pools = DbPools::from_pools(main_pool, file_pool, 10_000, 30_000);
-    let svc = MultipartUploadService::new(config, pools, None, Arc::new(Semaphore::new(4)));
+    let fixture = crate::test_support::local_files()?;
+    let svc = &fixture.state.transfers;
 
     let upload_a = Uuid::now_v7();
     let upload_b = Uuid::now_v7();
@@ -200,38 +166,8 @@ blob_dir = "{}"
 
 #[tokio::test]
 async fn init_upload_rejects_local_default_store_with_400_coded_error() -> Result<()> {
-    let root = myctx_blobs::test_helpers::TestTempDir::uncreated("mp-local");
-    let toml = format!(
-        r#"
-[server]
-bind_addr = "127.0.0.1:8090"
-public_base_url = "https://ctx.example.com"
-
-[auth.provider]
-id = "rauthy"
-display_name = "Rauthy"
-issuer = "https://id.ts.example.com/auth/v1"
-client_id = "myctx-console"
-
-[auth.external_as]
-provider = "rauthy"
-scopes_supported = ["context:read", "context:write", "vault:read", "vault:write"]
-required_scopes = ["context:read"]
-
-[files]
-blob_dir = "{}"
-"#,
-        root.path().display()
-    );
-    let secrets =
-        RuntimeSecrets::empty_for_db_url("postgres://myctx_mcp:pw@127.0.0.1:5432/context");
-    let config = Arc::new(Config::from_toml_and_secrets(&toml, secrets)?);
-    let main_pool =
-        PgPoolOptions::new().connect_lazy("postgres://myctx_mcp:pw@127.0.0.1:5432/context")?;
-    let file_pool =
-        PgPoolOptions::new().connect_lazy("postgres://myctx_mcp:pw@127.0.0.1:5432/context")?;
-    let pools = DbPools::from_pools(main_pool, file_pool, 10_000, 30_000);
-    let svc = MultipartUploadService::new(config, pools, None, Arc::new(Semaphore::new(4)));
+    let fixture = crate::test_support::local_files()?;
+    let svc = &fixture.state.transfers;
     assert!(!svc.is_s3_default_store());
 
     let caller = MultipartCaller {

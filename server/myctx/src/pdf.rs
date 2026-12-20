@@ -9,7 +9,7 @@ use myctx_core::db::{DbPools, TxContext};
 use myctx_core::error::AppError;
 use myctx_core::types::BlobRef;
 use myctx_core::validated::{AuthScope, EffectiveScopes, UserId};
-use myctx_files::routes::load_legacy_inline_file_bytes;
+use myctx_files::download::load_legacy_inline_file_bytes;
 use myctx_store::FILE_EXTRACTOR_VERSION;
 use reqwest::{Client, Url};
 use tokio::io::AsyncReadExt;

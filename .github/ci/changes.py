@@ -58,7 +58,7 @@ def classify(paths):
             continue  # Workflow and shell lint here, live monitoring in providers.yml.
         elif path.startswith((".github/docker/", ".github/actions/setup-grype/",
                               "examples/integrations/docker/", "examples/integrations/caddy/")) or path in (
-            "tests/verify_compose.sh", ".github/workflows/package.yml",
+            "server.json", "tests/verify_compose.sh", ".github/workflows/package.yml",
             ".github/workflows/release.yml", ".github/release.py"
         ):
             suites.add("package")

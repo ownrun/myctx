@@ -1,7 +1,6 @@
 use std::collections::HashSet;
 
 use myctx_core::types::{BlobRef, MAX_QUERY_CHARS};
-use myctx_core::validated::AuditReason;
 use myctx_files::security::is_inline_preview_allowed;
 use myctx_store::documents::catalog::{ListingParams, OriginFilter};
 use myctx_store::documents::{DocumentSortOrder as SortOrder, MAX_EXPIRING_FILTER_DAYS};
@@ -11,7 +10,7 @@ use super::dto::{
     DocumentDetailQuery, DocumentsQuery, ParsedDetailParams, ParsedVersionDetailParams,
     SnippetSegment, VersionDetailQuery,
 };
-use crate::http::{ApiErr, bad_request};
+use crate::http::{ApiErr, bad_request, parse_opt_bool};
 
 pub const DEFAULT_PAGE_SIZE: i64 = 30;
 const MAX_DOCUMENTS_PAGE_SIZE: i64 = 50;
@@ -47,17 +46,6 @@ fn parse_opt_i64(raw: Option<&str>, name: &str) -> Result<Option<i64>, String> {
     s.parse::<i64>()
         .map(Some)
         .map_err(|_| format!("Invalid integer for `{name}`."))
-}
-
-pub fn parse_opt_bool(raw: Option<&str>, name: &str) -> Result<bool, String> {
-    let Some(s) = raw.map(str::trim).filter(|s| !s.is_empty()) else {
-        return Ok(false);
-    };
-    match s.to_ascii_lowercase().as_str() {
-        "true" | "1" => Ok(true),
-        "false" | "0" => Ok(false),
-        _ => Err(format!("Invalid boolean for `{name}`.")),
-    }
 }
 
 pub fn parse_tags_filter(
@@ -326,15 +314,6 @@ pub fn classify_file_for_ui(
 
 pub fn parse_file_id(raw: &str) -> Result<Uuid, ApiErr> {
     Uuid::parse_str(raw).map_err(|_| bad_request("Invalid file ID."))
-}
-
-pub fn validate_mutation_reason(
-    raw: Option<&str>,
-    default: &'static str,
-) -> Result<String, String> {
-    AuditReason::parse_or_default(raw, default)
-        .map(AuditReason::into_inner)
-        .map_err(|e| e.to_string())
 }
 
 #[cfg(test)]

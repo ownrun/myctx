@@ -8,12 +8,13 @@ use myctx_sources::ImapMessageFetchRef;
 use myctx_sources::crypto::{ImapCredentials, PaperlessCredentials};
 use myctx_sources::imap::ImapSearchRequest;
 use myctx_sources::store::{
-    ImapSourceConfig, ImapTlsMode, PaperlessSourceConfig, SourceConfig, SourceKind, SyncMode,
-    parse_sender_rules_lines, validate_paperless_doc_id, validate_source_name,
+    CredentialUpdate, ImapSourceConfig, ImapTlsMode, PaperlessSourceConfig, SourceConfig,
+    SourceKind, SyncMode, parse_sender_rules_lines, validate_paperless_doc_id,
+    validate_source_name,
 };
 use myctx_sources::sync::{
     EmailFeedRequest, ImportEmailRequest, ImportEmailThreadRequest, ImportLink, ImportOptions,
-    ImportPaperlessRequest, ImportThreadMessageInput, ThreadMessages,
+    ImportPaperlessRequest, ImportThreadMessageInput, SourceChange, ThreadMessages,
 };
 #[cfg(test)]
 pub use myctx_wire::sources::ThreadMessageInput;
@@ -284,24 +285,12 @@ pub fn parse_paperless_import_payload(
     })
 }
 
-pub enum ParsedSourceCredentials {
-    Imap(ImapCredentials),
-    Paperless(PaperlessCredentials),
-}
-
-pub struct ParsedSourcePayload {
-    pub name: String,
-    pub config: SourceConfig,
-    pub credentials: Option<ParsedSourceCredentials>,
-    pub enabled: bool,
-}
-
 pub fn parse_source_payload(
     payload: &SourcePayload,
     config: &Config,
     require_secret: bool,
     default_sync_mode: SyncMode,
-) -> Result<ParsedSourcePayload, AppError> {
+) -> Result<SourceChange, AppError> {
     let name = validate_source_name(&payload.name)?;
     let kind = match payload.kind.as_deref() {
         Some(raw) => SourceKind::parse_user_input(raw)?,
@@ -347,12 +336,14 @@ pub fn parse_source_payload(
                 };
                 c.validate()
                     .map_err(|e| AppError::BadRequest(e.to_string()))?;
-                Some(ParsedSourceCredentials::Imap(c))
+                CredentialUpdate::Replace(c)
             } else {
-                None
+                CredentialUpdate::KeepExisting {
+                    username: payload.username.clone(),
+                }
             };
 
-            Ok(ParsedSourcePayload {
+            Ok(SourceChange {
                 name,
                 config: SourceConfig::Imap(cfg),
                 credentials: creds,
@@ -375,12 +366,12 @@ pub fn parse_source_payload(
                 };
                 c.validate()
                     .map_err(|e| AppError::BadRequest(e.to_string()))?;
-                Some(ParsedSourceCredentials::Paperless(c))
+                CredentialUpdate::ReplacePaperless(c)
             } else {
-                None
+                CredentialUpdate::KeepExistingPaperless
             };
 
-            Ok(ParsedSourcePayload {
+            Ok(SourceChange {
                 name,
                 config: SourceConfig::Paperless(cfg),
                 credentials: creds,

@@ -52,21 +52,19 @@ mod tests;
 mod types;
 mod upload;
 
-use std::collections::HashMap;
-use std::sync::{Arc, Mutex, Weak};
+use std::sync::{Arc, Weak};
 
 use myctx_blobs::crypto::verify_gen_kek_commitment;
-use myctx_blobs::registry::StoreRegistry;
 use myctx_blobs::s3_store::S3BlobStore;
-use myctx_core::config::{Config, RecipientPolicy};
-use myctx_core::db::DbPools;
+use myctx_core::config::RecipientPolicy;
 use myctx_core::error::AppError;
 use myctx_core::validated::{GenerationCommitment, StoreName};
-use tokio::sync::{OwnedMutexGuard, Semaphore};
+use tokio::sync::OwnedMutexGuard;
 use uuid::Uuid;
 use zeroize::Zeroizing;
 
 use self::types::{UploadSessionRow, VerifiedSessionStore, release_fenced_lease_on_pool};
+use crate::FileTransfers;
 
 pub use self::types::{
     MultipartCaller, MultipartFraming, MultipartInitInput, MultipartInitResponse,
@@ -74,49 +72,7 @@ pub use self::types::{
     hash_capability_token, multipart_error_response,
 };
 
-/// Durable resumable S3 multipart upload engine & background sweeper (RFC 0006 Phase 2).
-///
-/// Designed to be shared across `/u/{tok}/multipart/*` (`myctx-files`),
-/// `/api/content/documents/{id}/files/multipart/*` (`myctx-console`), and the background
-/// sweeper task (`server/myctx/src/server.rs`).
-pub struct MultipartUploadService {
-    config: Arc<Config>,
-    pools: DbPools,
-    registry: Option<Arc<StoreRegistry>>,
-    transfer_semaphore: Arc<Semaphore>,
-    in_process_locks: Mutex<HashMap<Uuid, Weak<tokio::sync::Mutex<()>>>>,
-}
-
-impl std::fmt::Debug for MultipartUploadService {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("MultipartUploadService")
-            .field("default_store", &self.config.files.default_store)
-            .field("has_registry", &self.registry.is_some())
-            .finish()
-    }
-}
-
-impl MultipartUploadService {
-    /// Construct a new durable multipart upload service.
-    ///
-    /// Pass `registry = Some(Arc<StoreRegistry>)` in production / S3 setups so S3 multipart
-    /// uploads are enabled; when `registry` is `None` or `default_store` is local, `init_upload`
-    /// cleanly rejects requests with `400 MULTIPART_UNSUPPORTED_STORE`.
-    pub fn new(
-        config: Arc<Config>,
-        pools: DbPools,
-        registry: Option<Arc<StoreRegistry>>,
-        transfer_semaphore: Arc<Semaphore>,
-    ) -> Self {
-        Self {
-            config,
-            pools,
-            registry,
-            transfer_semaphore,
-            in_process_locks: Mutex::new(HashMap::new()),
-        }
-    }
-
+impl FileTransfers {
     /// Returns `true` when the active `default_store` is a writable S3 store capable of
     /// resumable multipart uploads.
     pub fn is_s3_default_store(&self) -> bool {
@@ -131,16 +87,6 @@ impl MultipartUploadService {
                 .effective_upload_cutoff_bytes(&self.config.files),
             None => self.config.files.upload_cutoff_bytes,
         }
-    }
-
-    /// Shared transfer concurrency semaphore.
-    pub fn transfer_semaphore(&self) -> &Arc<Semaphore> {
-        &self.transfer_semaphore
-    }
-
-    /// Optional [`StoreRegistry`] backing this multipart service.
-    pub fn registry(&self) -> Option<&Arc<StoreRegistry>> {
-        self.registry.as_ref()
     }
 
     fn default_s3_store(&self) -> Option<Arc<S3BlobStore>> {

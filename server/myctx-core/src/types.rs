@@ -299,6 +299,9 @@ pub trait CapabilityStore: Send + Sync {
         approval: Option<ApprovedDownload>,
     ) -> Result<(String, DateTime<Utc>), AppError>;
 
+    /// Check eligibility before waiting for capacity. This never authorizes a read.
+    fn has_secret_download(&self, token: &str) -> bool;
+
     /// Consume the short-lived URL even for a remembered grant.
     fn take_secret_download(&self, token: &str) -> Option<DownloadCap>;
 

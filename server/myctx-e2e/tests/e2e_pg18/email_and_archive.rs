@@ -617,6 +617,33 @@ pub async fn run_flow_13_on_demand_email(
     let undismiss_path = format!("/api/sources/{console_source_id}/emails/undismiss");
     let feed_path = "/api/sources/feed".to_string();
 
+    // A well-formed email key cannot be used with a Paperless connector.
+    let wrong_key = format!(
+        "email:{}:0123456789abcdef01234567",
+        pl_source_id.replace('-', "")
+    );
+    for action in ["dismiss", "undismiss"] {
+        alice_web
+            .post_status(
+                &format!("/api/sources/{pl_source_id}/emails/{action}"),
+                json!({ "external_key": wrong_key }),
+                StatusCode::BAD_REQUEST,
+            )
+            .await?;
+        env.tool_err(
+            alice_jwt,
+            "manage_source",
+            json!({ "action": action, "source_id": pl_source_id, "external_key": wrong_key }),
+            "INVALID_INPUT",
+        )
+        .await?;
+    }
+    let recorded: bool = sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM ingest.email_triage WHERE source_id = $1::uuid AND external_key = $2)
+             OR EXISTS (SELECT 1 FROM ingest.audit_log WHERE source_id = $1::uuid AND details->>'external_key' = $2)",
+    ).bind(&pl_source_id).bind(&wrong_key).fetch_one(&env.ephemeral_admin_pool).await?;
+    assert!(!recorded);
+
     // Auth & CSRF enforcement across all routes
     for (path, body) in [
         (&feed_path, json!({ "limit": 30 })),

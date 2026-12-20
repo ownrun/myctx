@@ -13,10 +13,9 @@ use myctx_core::audit::AUDIT_ACTOR_UI;
 use myctx_core::config::Config;
 use myctx_core::db::{DbPools, TxContext};
 use myctx_core::validated::{EffectiveScopes, UserId};
-use myctx_files::multipart::MultipartUploadService;
+use myctx_files::FileTransfers;
 use myctx_oauth::OAuthState;
 use myctx_sources::SourcesHandle;
-use tokio::sync::Semaphore;
 
 pub use routes::router;
 
@@ -28,8 +27,7 @@ pub struct ConsoleState {
     pub oauth: Arc<OAuthState>,
     pub sources: Option<SourcesHandle>,
     pub blobs: Arc<dyn BlobStore>,
-    pub transfer_semaphore: Arc<Semaphore>,
-    pub multipart: Arc<MultipartUploadService>,
+    pub transfers: Arc<FileTransfers>,
 }
 
 impl ConsoleState {

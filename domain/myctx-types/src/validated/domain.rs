@@ -14,7 +14,6 @@ pub const MAX_LINK_RELATION_CHARS: usize = 32;
 pub const MAX_IMAP_FOLDER_CHARS: usize = 200;
 pub const MAX_SOURCE_NAME_CHARS: usize = 120;
 pub const MAX_UPLOAD_FILENAME_CHARS: usize = 255;
-pub const MAX_SHORT_DESCRIPTION_CHARS: usize = 500;
 pub const SHA256_HEX_LEN: usize = 64;
 
 fn sanitize_imap_folder(s: String) -> String {
@@ -543,9 +542,9 @@ pub enum ShortDescriptionError {
 
 fn validate_short_description(s: &str) -> Result<(), ShortDescriptionError> {
     let len = s.chars().count();
-    if len > MAX_SHORT_DESCRIPTION_CHARS {
+    if len > ShortDescription::MAX_CHARS {
         return Err(ShortDescriptionError::TooLong {
-            max: MAX_SHORT_DESCRIPTION_CHARS,
+            max: ShortDescription::MAX_CHARS,
             actual: len,
         });
     }
@@ -555,7 +554,7 @@ fn validate_short_description(s: &str) -> Result<(), ShortDescriptionError> {
     Ok(())
 }
 
-/// Validated short text annotation such as a circle description or link note (`0..=500` chars, trimmed, no control chars).
+/// Validated short text annotation such as a circle description or link note.
 #[nutype(
     sanitize(trim),
     validate(with = validate_short_description, error = ShortDescriptionError),
@@ -581,6 +580,14 @@ fn validate_short_description(s: &str) -> Result<(), ShortDescriptionError> {
 pub struct ShortDescription(String);
 
 impl ShortDescription {
+    pub const MAX_CHARS: usize = 500;
+
+    /// Bound free-form upload metadata without imposing single-line validation.
+    /// Use `try_new` for fields that must reject long or multiline input.
+    pub fn truncate(raw: &str) -> String {
+        raw.trim().chars().take(Self::MAX_CHARS).collect()
+    }
+
     pub fn as_str(&self) -> &str {
         self.as_ref()
     }

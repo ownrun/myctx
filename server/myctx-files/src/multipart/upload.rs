@@ -22,7 +22,7 @@ use subtle::ConstantTimeEq as _;
 use uuid::Uuid;
 use zeroize::Zeroizing;
 
-use super::MultipartUploadService;
+use super::FileTransfers;
 use super::session::{load_session_access, verify_live_write_authz};
 use super::types::{
     LEASE_HEARTBEAT_INTERVAL_BYTES, LeaseGuard, MultipartCaller, MultipartPartResponse,
@@ -30,7 +30,6 @@ use super::types::{
     VerifiedSessionStore, extend_fenced_lease_on_pool, map_part_body_error,
     map_s3_upload_part_error, parse_session_row,
 };
-use crate::routes::{TRANSFER_SEMAPHORE_WAIT, acquire_transfer_permit};
 use crate::security::enforce_upload_mime_policy;
 
 struct ClaimedPartUpload {
@@ -62,7 +61,7 @@ struct Part1HeadResult {
     new_filename: Option<String>,
 }
 
-impl MultipartUploadService {
+impl FileTransfers {
     /// 2. `PUT .../multipart/{upload_id}/parts/{part_number}` accepting an Axum `Body`.
     ///
     /// Enforces a hard raw-body cap of `max_proxied_plaintext_part_bytes() + 64 KiB` on the
@@ -466,12 +465,7 @@ impl MultipartUploadService {
         let is_final_part = spec.is_final_part;
         let start_chunk_idx = spec.start_chunk_idx;
 
-        let _permit = match acquire_transfer_permit(
-            &self.transfer_semaphore,
-            TRANSFER_SEMAPHORE_WAIT,
-        )
-        .await
-        {
+        let _permit = match self.acquire().await {
             Ok(permit) => permit,
             Err(err) => {
                 self.release_fenced_lease(upload_id, attempt_id, lease_epoch)
