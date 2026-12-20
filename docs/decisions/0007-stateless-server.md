@@ -1,0 +1,251 @@
+# Keep server instances stateless
+
+**Accepted**
+
+<!-- contents -->
+**Contents** &nbsp; [1. Context](#1-context) | [2. Decision](#2-decision) | [3. Alternatives considered](#3-alternatives-considered) | [4. Consequences](#4-consequences)
+<!-- /contents -->
+
+## 1. Context
+
+**Today**, an upload link issued by server A fails on server B. Only A
+knows the link. Restarting A clears links, retry counts, issuance history
+and setup drafts. The [MCP transport](../../server/myctx-mcp/src/lib.rs)
+already runs without server sessions.
+
+## 2. Decision
+
+**Proposed.** Any healthy server can handle the next request, even if
+the first server shuts down. All servers use the same configuration,
+keys, PostgreSQL database and blob storage.
+
+```mermaid
+flowchart TB
+    accTitle: One upload link, two servers
+    accDescr: An agent requests a link from server A. A records it in PostgreSQL, returns the link and stops. The agent gives the link to the browser, which uploads to B. B checks the link and permissions in the same database and writes the file to blob storage.
+    Agent["1. Agent requests link"] --> A["Server A<br/>Returns link, then stops"]
+    Browser["2. Browser uses link"] --> B["Server B<br/>Handles upload"]
+    A -->|Record link| PG[("PostgreSQL")]
+    B -->|Check link and access| PG
+    B -->|Write file| Store[("Blob storage")]
+```
+
+### 2.1 What moves to PostgreSQL?
+
+- **File links.** Keep download activations, approval references, upload
+  claims and retry counts with the link.
+- **Limits.** Count issued and active links across all servers.
+- **Connector setup.** Let the owner redeem a draft once on any server.
+
+If PostgreSQL is unavailable, return HTTP 503. The caller can retry.
+
+<details>
+<summary>Records, service ownership, limits and cleanup</summary>
+
+File services own issuing, activating, claiming and redeeming file links.
+Source services own setup drafts and cursor updates. HTTP and MCP call
+these operations without managing locks or retry counters. Keep database
+access out of the standalone blob engine.
+
+Use separate short-lived records for file links, issuance history and
+drafts. Index by digest for lookup, owner and issue time for budgets, and
+expiry for cleanup. Keep the durable audit independent of pruning. Apply
+document and vault permissions inside the existing user transaction.
+
+| State held by the issuing process | Durable replacement |
+| --- | --- |
+| [Download links](../../server/myctx-files/src/capability.rs) | Store the token digest, file, caller, agent, original scopes, issue time and expiry. The latest activation replaces the browser nonce digest. Check the current cookie and access on every read, including ranges. |
+| [Approved file links](../../server/myctx-mcp/src/tools/secrets.rs) | Store the approval ID and the verified agent identity and connection binding captured when MCP issued the link. |
+| [Upload reservations](../../server/myctx-files/src/capability.rs) | Persist the caller, target document and replacement, description, audit reason, retry count, claim and expiry. Apply the same rules to forms, raw uploads and multipart initialization. |
+| [Issuance windows and capacity](../../server/myctx-files/src/capability.rs) | Serialize issuance per owner in a short transaction. Keep timestamped issuance records through the rate window even after redemption, eviction or expiry. Count active links across replicas. |
+| [Connector setup drafts](../../server/myctx-sources/src/draft.rs) | Store non-secret fields, owner, digest and expiry. Delete and return the draft in one owner-checked statement. A wrong account cannot consume it. |
+
+Use database time for expiry and limits. Lock the owner first and check
+their budget. Then take a transaction-scoped lock for the shared capacity
+limit, count live entries and insert before releasing it. At the shared
+limit, reject new upload links. A new download link or setup draft can
+replace the same owner's oldest entry of its own kind. If there is no
+such entry, reject issuance. Never evict another owner's work.
+
+Store only digests of link tokens and activation cookies. Keep credentials
+and file bytes out of these records. Expose narrow operations to the
+application role. At redemption, intersect the original scopes with live
+[database permissions](0001-access-model.md) and check revocation.
+Never treat an outage as link expiry or use local state as a fallback.
+Use the [existing cleanup loop](../../server/myctx/src/main.rs) to prune
+expired rows in bounded batches.
+Expiry must work even when cleanup stops.
+
+</details>
+
+### 2.2 Which links can I reuse?
+
+**Unchanged.** Ordinary downloads allow repeat reads with the latest
+activation cookie and current access.
+
+**Proposed.** The steps with a double border consume the link in the
+same transaction as the action shown.
+
+```mermaid
+flowchart LR
+    accTitle: Reusing a link after an interruption
+    accDescr: Ordinary downloads allow repeat reads. Secret downloads spend the link before streaming. A single upload can retry before publication within its limits. Multipart retries resume the same session.
+    O["Ordinary download"] --> OC["Check cookie and access"] --> Read["Repeat until expiry"]
+    D["Secret download"] --> DC[["Apply approval, log read"]] --> DS["Stream fails?<br/>Get a new link"]
+    U["Single upload"] --> ST["Stage file"]
+    ST -->|Success| UC[["Publish file"]]
+    ST -->|Failure| UR["Retry within limits"]
+    M["Multipart upload"] --> MC[["Open upload session"]] --> MS["Resume same session"]
+```
+
+**Single upload.** If staging fails, retry while the link is valid and
+attempts remain. After a lost response, the server checks whether the
+file was already published before accepting a retry.
+
+**Secret download.** Anyone holding the link can present it. PostgreSQL
+checks the saved agent identity against the approval. The browser
+does not authenticate as the agent.
+
+<details>
+<summary>Transaction boundaries, retries and interrupted transfers</summary>
+
+**Secret download.** Reserve a local transfer slot first. Check current
+file access, the original connection's expiry and the exact
+[approval](0005-secret-read-approvals.md) for this user, agent and file.
+A one-time approval must also match the original connection binding.
+In the same transaction, spend the link, consume any one-time approval
+and log the read. Stream only after commit. A failed stream requires a
+new link. A persistent approval keeps its own lifetime.
+
+**Single upload.** Claim the link with an attempt ID and deadline. Stage each
+attempt under a unique object key without holding a database connection.
+Renew the lease on progress. Release only the matching claim on a definite
+failure. Count confirmed client errors against the retry budget. An abandoned
+lease expires without charging a restart as an attempt. Verify the live claim
+and permissions, publish the file and consume the link in one transaction.
+
+**Multipart upload.** Consume the link when the [durable session](../../server/myctx-files/src/multipart/session.rs)
+opens. After a lost response, look up the session by the link digest.
+If the session is open and the file declaration matches, return its ID.
+Otherwise report a conflict. Never start a second session. Later parts
+use the session's existing lease. Verify the recorded part identifiers
+against storage at completion. If a delayed write changed a part, fail the
+completion and reconcile it.
+
+For uncertain commits, inspect the durable outcome before retrying. A late
+worker cannot release a newer claim or publish. Clean up abandoned staged
+bytes separately. A database rollback cannot undo an object-store write.
+
+</details>
+
+### 2.3 How does indexing recover?
+
+**Today**, workers poll PostgreSQL for
+[embedding jobs](0006-search-execution.md#25-when-changes-become-searchable).
+A local wakeup shortens the wait. A lease reserves a job for one worker.
+
+```mermaid
+sequenceDiagram
+    accTitle: Another worker recovers an abandoned embedding job
+    accDescr: A queues a job. B claims it and stalls. Once the lease expires, C can poll PostgreSQL, claim the job and publish current vectors. PostgreSQL ignores B's late completion after C takes over.
+    participant B as Worker B
+    participant DB as PostgreSQL
+    participant C as Worker C
+    Note over DB: Server A saves an edit<br/>and queues the job
+    B->>DB: Claim job
+    DB-->>B: Grant lease
+    Note over B: Worker stalls
+    Note over DB: Lease expires
+    C->>DB: Poll and claim job
+    DB-->>C: Grant new lease
+    B->>DB: Try to finish with old claim
+    DB-->>B: Ignore late completion
+    C->>DB: Save vectors and finish
+```
+
+[PDF extraction](../../server/myctx/src/pdf.rs) already scans for missing
+text and rechecks the file revision before saving pages.
+
+**Proposed.** Extend the [indexer's](../../server/myctx-store/src/embeddings/index.rs)
+existing claim check for file and field vectors to document vectors.
+Verify both claim and version at publication so B cannot publish after
+C takes over, even if the document is unchanged.
+
+### 2.4 What changes for email search and sync?
+
+**Today**, past IMAP requests can change which messages appear in a
+thread. Cached headers can outlive a source removed on another server.
+
+**Proposed.** For the same inputs, return the same threads with or
+without a cache. Check the selected sources and their configuration
+before reusing headers. Reject stale sync updates after a mailbox reset.
+
+<details>
+<summary>Search results, feed caches and mailbox synchronization</summary>
+
+| Current dependency | Required change |
+| --- | --- |
+| [IMAP search](../../server/myctx-sources/src/sync/feed.rs) can add thread members from a previous unfiltered request. | Build filtered groups from the same bounded query on cold and warm servers. Remove the sibling cache and its merge step. This may show fewer unrelated messages. |
+| [Feed summaries](../../server/myctx-sources/src/sync/cache.rs) are invalidated only on the replica that sees the change. | Read the current source selection and configuration revisions on each request. Include them and the owner in the cache key. Bypass the cache if a revision is unavailable. Keep import and dismissal checks live. |
+| [Source sync](../../server/myctx-sources/src/sync/scheduler.rs) can outlive its advisory lock connection. | Check the source revision in the same transaction as the write. Advance a folder cursor only if the previous mailbox generation and UID still match. Reject stale inserts after a reset. Stop on conflict. Existing external-key uniqueness prevents duplicate active documents. |
+
+</details>
+
+### 2.5 What can stay local?
+
+A server can recreate pools, clients and locks. An `Arc` can share a
+pool within a process. If a restart changes permissions or loses pending
+work, the decision belongs in PostgreSQL.
+
+<details>
+<summary>Existing storage, local resources and background work</summary>
+
+| Resource | Why it can stay |
+| --- | --- |
+| Sign-in transactions, web sessions, logout replay records, grants, audit, source schedules and cursors | Already in PostgreSQL. Keep the existing authorities. |
+| [OIDC metadata and public keys](../../server/myctx-oauth/src/broker/oidc.rs) | Refresh locally with bounded lifetimes. A cold start reloads public data. Continue verifying each token. |
+| [Upload locks](../../server/myctx-files/src/multipart/upload.rs) and [sync locks](../../server/myctx-sources/src/sync/locks.rs) | Local guards reject redundant work early. Database claims or advisory locks coordinate processes. Local guards cannot be required for correctness. |
+| [Multipart cleanup](../../server/myctx-files/src/multipart/sweeper.rs) and [auth pruning](../../server/myctx-oauth/src/broker/session.rs) | Each replica may schedule cleanup. Coordinate destructive operations in PostgreSQL and tolerate repeated cleanup. |
+| Pools, HTTP clients, stream buffers, transfer slots and inference limits | Recreate on restart. Each process protects its own resources. |
+| [S3 conditional write support](../../server/myctx-blobs/src/s3_store.rs) | A replica can rediscover provider capabilities on its first write. Every staging attempt still needs its own object key. |
+| [Blob storage](../operations/storage.md) and [maintenance locks](../../server/myctx-blobs/src/safe_fs/locks.rs) | Use shared S3 across hosts. Local stores require a common persistent root and operating-system locks on one host. Never put local encrypted stores on a network share. |
+
+</details>
+
+## 3. Alternatives considered
+
+Sticky sessions fail on restart. A separate store such as Redis cannot
+join the file publication transaction. Persisting every cache adds work
+for data the server can reload, such as public keys.
+
+## 4. Consequences
+
+Database operations add latency and require bounded retention. Existing
+in-memory links and drafts cannot survive a restart. Drain old instances
+or ask users to request fresh links during the transition.
+
+### 4.1 Acceptance tests
+
+Route requests to different servers sharing PostgreSQL and blob storage.
+Restart the issuer and test recovery on another worker.
+
+<details>
+<summary>Recovery and concurrency test cases</summary>
+
+| Exercise | Required result |
+| --- | --- |
+| Activate a download twice and use range requests on both servers | Only the current cookie works. A disabled user or revoked grant stops working on both. |
+| Revoke the saved agent's approval after issuing a secret file link | The browser cannot redeem that link. No secret read is recorded. |
+| Race approved download POSTs, then drop the winning stream | One redemption and one read audit. A fresh link is needed after the failure. |
+| Interrupt a single upload before publication, then lose the response to a successful retry | The first attempt can be retried within limits. Checking the committed result prevents a second publication. |
+| Race form and raw uploads, kill a worker, resume after expiry | At most one publication. A late attempt cannot commit, release the successor or change published bytes. |
+| Lose the multipart initialization response and retry elsewhere | One durable session. The same link recovers its ID. Parts continue on either server. A changed declaration conflicts. |
+| Redeem a draft as a different owner, then race the owner on both servers | No consumption by the wrong owner. Exactly one successful owner response. |
+| Mint up to the limit, redeem, prune, restart both servers and mint again | The budget holds through the rolling window. Two owners racing for the last slot cannot exceed capacity or evict each other's work. |
+| Disconnect PostgreSQL during a claim | A service error, no local fallback and no duplicate effect after recovery. |
+| Change a source on A and search on B with a warm cache | Obsolete headers are absent. Thread membership for unchanged inputs matches a cold server. |
+| Drop the sync lock connection, reset the mailbox and let the old worker finish | No duplicate active import or stale cursor update. |
+| Save on A, disconnect B after it claims the embedding job and start C without a wakeup | C waits for lease expiry, indexes the current revision and clears the job. B cannot clear C's job or publish vectors, even for an unchanged document. |
+| Lose a PDF extraction wakeup and run competing scans | A later scan finds the file. Only current results are visible. |
+
+</details>

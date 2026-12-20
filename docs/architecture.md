@@ -23,6 +23,12 @@ PostgreSQL 18 and blob storage [hold all data](#where-data-lives). Outside the s
 - **PDF extractor and OCR** (optional): [isolated local helper](operations/search.md#index-pdf-text-and-scans).
 - **Embedding encoder** (optional): model for [semantic search](operations/search.md#optional-semantic-search).
 
+The MCP transport keeps no client session. Restarting the issuing process
+currently invalidates outstanding file links and connector setup drafts.
+Multipart sessions that already opened can resume from PostgreSQL.
+[Decision 0007](decisions/0007-stateless-server.md) proposes how to remove
+the dependency on the issuing process.
+
 <a name="2-request-path-and-two-lock-enforcement"></a>
 <a name="from-sign-in-to-a-database-transaction"></a>
 
@@ -61,7 +67,7 @@ See [sharing and access](sharing.md) for direct grants, circle membership, overl
 
 ## 4. Optimistic concurrency and version history
 
-The MCP server is stateless, so every client sees a committed update on its next request. Updates by ID require `expected_version`; each revision records `changed_by`, `actor_app`, and `change_reason`.
+Document reads use the current PostgreSQL transaction. Updates by ID require `expected_version`. Each revision records `changed_by`, `actor_app`, and `change_reason`.
 
 ```mermaid
 sequenceDiagram
