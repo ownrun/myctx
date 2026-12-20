@@ -4,7 +4,9 @@
 !domain
 !server
 !webapp
-webapp/dist
+server/myctx-e2e/tests
+server/myctx-console/ui/*
+!server/myctx-console/ui/dist
 !migrations
 **/node_modules
 **/.env

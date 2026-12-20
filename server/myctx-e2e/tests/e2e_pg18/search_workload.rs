@@ -5,7 +5,7 @@ use myctx::types::{FILE_EXTRACTOR_VERSION, IMPORTED_OCR_VERSION};
 use serde_json::Value;
 use sqlx::Executor as _;
 
-use super::harness::E2eEnv;
+use super::harness::{E2eEnv, pgvector_enabled};
 use super::semantic_search::enroll;
 
 const DOCUMENTS: i32 = 2048;
@@ -32,8 +32,7 @@ pub async fn run(env: &E2eEnv) -> Result<()> {
     tx.commit().await?;
 
     keyword_search(env).await?;
-    if std::env::var("MYCTX_TEST_PGVECTOR").as_deref() != Ok("1") {
-        eprintln!("Skipping semantic workload without pgvector");
+    if !pgvector_enabled("semantic search workload")? {
         return Ok(());
     }
     enroll(env).await?;

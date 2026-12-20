@@ -30,6 +30,10 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: python3 .github/release.py preflight >> "$GITHUB_OUTPUT"
 
+      - name: Validate MCP metadata before any publication
+        if: ${{ !contains(steps.candidate.outputs.tag, '-') && !github.event.repository.private }}
+        uses: ./.github/actions/validate-mcp
+
   publish:
     needs: verify
     if: github.ref == 'refs/heads/main'

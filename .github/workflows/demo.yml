@@ -4,7 +4,11 @@ on:
   push:
     branches: [main]
     paths:
-      - 'examples/demo/**'
+      - 'examples/demo/preview/**'
+      - 'examples/demo/run.sh'
+      - 'examples/demo/stories.sql'
+      - 'examples/demo/approval.sql'
+      - 'examples/demo/home-policy.pdf'
       - 'server/myctx/sql/roles.sql'
       - 'migrations/*.up.sql'
       - '!examples/demo/**/*.md'

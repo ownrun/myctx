@@ -1,7 +1,7 @@
 //! End-to-end live PostgreSQL 18 + Axum HTTP integration test suite for `myctx`.
 //!
 //! Gated on `MYCTX_TEST_ADMIN_URL` (e.g. `postgresql://postgres:postgres@127.0.0.1:5432/postgres`).
-//! When unset, prints a skip notice and succeeds cleanly so `cargo test --workspace` works without Postgres.
+//! Local runs may skip unavailable prerequisites. GitHub Actions requires PostgreSQL and pgvector.
 
 #[path = "e2e_pg18/mod.rs"]
 mod suite;

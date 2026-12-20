@@ -48,16 +48,44 @@ pub const TEST_PROXY_PW: &str = "myctx_mcp_e2e_pw";
 
 pub static ROLE_BOOTSTRAP_LOCK: LazyLock<Mutex<()>> = LazyLock::new(|| Mutex::new(()));
 
-pub fn test_admin_url(test_name: &str) -> Option<String> {
-    let Ok(admin_url) = std::env::var("MYCTX_TEST_ADMIN_URL") else {
-        eprintln!("SKIPPED {test_name}: set MYCTX_TEST_ADMIN_URL to run live PostgreSQL 18 tests.");
-        return None;
-    };
-    if admin_url.trim().is_empty() {
-        eprintln!("SKIPPED {test_name}: MYCTX_TEST_ADMIN_URL is empty.");
-        return None;
+fn prerequisite(available: bool, required: bool, name: &str, setting: &str) -> Result<bool> {
+    if !available {
+        anyhow::ensure!(!required, "{name} requires {setting}");
+        eprintln!("SKIPPED {name}: set {setting} to run this test.");
     }
-    Some(admin_url)
+    Ok(available)
+}
+
+pub fn test_admin_url(name: &str) -> Result<Option<String>> {
+    let url = std::env::var("MYCTX_TEST_ADMIN_URL")
+        .ok()
+        .filter(|v| !v.trim().is_empty());
+    prerequisite(
+        url.is_some(),
+        std::env::var_os("GITHUB_ACTIONS").is_some(),
+        name,
+        "MYCTX_TEST_ADMIN_URL",
+    )?;
+    Ok(url)
+}
+
+pub fn pgvector_enabled(name: &str) -> Result<bool> {
+    prerequisite(
+        std::env::var("MYCTX_TEST_PGVECTOR").as_deref() == Ok("1"),
+        std::env::var_os("GITHUB_ACTIONS").is_some(),
+        name,
+        "MYCTX_TEST_PGVECTOR=1",
+    )
+}
+
+#[test]
+fn missing_live_prerequisites_are_errors_in_ci() -> Result<()> {
+    for setting in ["MYCTX_TEST_ADMIN_URL", "MYCTX_TEST_PGVECTOR=1"] {
+        assert!(prerequisite(false, true, "test", setting).is_err());
+        assert!(!prerequisite(false, false, "test", setting)?);
+        assert!(prerequisite(true, true, "test", setting)?);
+    }
+    Ok(())
 }
 
 pub async fn run_e2e_test<F>(test_name: &str, run: F) -> Result<()>
@@ -76,7 +104,7 @@ pub async fn run_configured_test<F>(
 where
     F: AsyncFnOnce(&E2eEnv) -> Result<()>,
 {
-    let Some(admin_url) = test_admin_url(test_name) else {
+    let Some(admin_url) = test_admin_url(test_name)? else {
         return Ok(());
     };
     let env = E2eEnv::setup(&admin_url, config, backend).await?;
