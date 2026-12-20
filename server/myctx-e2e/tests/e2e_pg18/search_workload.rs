@@ -174,8 +174,16 @@ async fn queue_work(env: &E2eEnv) -> Result<()> {
         .await?;
     let second: Uuid = sqlx::query_scalar(claim).fetch_one(&mut *tx).await?;
     assert_ne!(first, second, "a crashed worker's lease is replaced");
+    // A delayed acknowledgement must leave the successor's claim intact.
+    let finish = "SELECT mcp.finish_embedding_work($1,NULL)";
+    sqlx::query(finish).bind(first).execute(&mut *tx).await?;
     tx.execute("SET LOCAL ROLE myctx_vault").await?;
     let parent = "SELECT context.embedding_work_document($1)";
+    let superseded: Option<Uuid> = sqlx::query_scalar(parent)
+        .bind(first)
+        .fetch_one(&mut *tx)
+        .await?;
+    assert_eq!(superseded, None);
     let active: Option<Uuid> = sqlx::query_scalar(parent)
         .bind(second)
         .fetch_one(&mut *tx)
@@ -192,10 +200,7 @@ async fn queue_work(env: &E2eEnv) -> Result<()> {
         .await?;
     assert_eq!(stale, None);
     tx.execute("RESET ROLE").await?;
-    let finish = "SELECT mcp.finish_embedding_work($1,NULL)";
-    for ticket in [first, second] {
-        sqlx::query(finish).bind(ticket).execute(&mut *tx).await?;
-    }
+    sqlx::query(finish).bind(second).execute(&mut *tx).await?;
     let current: Uuid = sqlx::query_scalar(claim).fetch_one(&mut *tx).await?;
     sqlx::query(finish).bind(current).execute(&mut *tx).await?;
     assert!(sqlx::query(claim).fetch_optional(&mut *tx).await?.is_none());
