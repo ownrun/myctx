@@ -249,16 +249,10 @@ pub fn FilesView(
                 });
 
                 let res = client
-                    .upload_private_file_with_signal(
-                        &file,
-                        if desc.trim().is_empty() {
-                            None
-                        } else {
-                            Some(desc.as_str())
-                        },
-                        is_secret,
-                        Some(&signal),
-                    )
+                    .upload_private_file(&file)
+                    .description((!desc.trim().is_empty()).then_some(desc.as_str()))
+                    .secret(is_secret)
+                    .signal(&signal)
                     .await;
                 if !alive_tok.load(Ordering::Acquire) || gen_arc.load(Ordering::Acquire) != req_gen
                 {

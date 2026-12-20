@@ -294,7 +294,8 @@ async fn poll_status_until_idle(
             return LeasePollOutcome::Aborted;
         }
         match client
-            .multipart_status(document_id, upload_id, Some(&run.signal))
+            .multipart_status(document_id, upload_id)
+            .signal(&run.signal)
             .await
         {
             Ok(st) => {
@@ -532,14 +533,11 @@ pub fn AttachmentsPanel(
         spawn_local(async move {
             let desc = meta.description.trim();
             let res = client
-                .upload_document_file_with_signal(
-                    document_id,
-                    &file,
-                    (!desc.is_empty()).then_some(desc),
-                    meta.is_secret,
-                    meta.replace_file_id,
-                    Some(&run.signal),
-                )
+                .upload_document_file(document_id, &file)
+                .description((!desc.is_empty()).then_some(desc))
+                .secret(meta.is_secret)
+                .replace(meta.replace_file_id)
+                .signal(&run.signal)
                 .await;
             let current = run.is_current();
             run.finish();
@@ -657,7 +655,8 @@ pub fn AttachmentsPanel(
                         s.status_note = Some("Checking previous upload progress...".to_string());
                     });
                     match client
-                        .multipart_status(document_id, existing.upload_id, Some(&run.signal))
+                        .multipart_status(document_id, existing.upload_id)
+                        .signal(&run.signal)
                         .await
                     {
                         Ok(st) => {
@@ -796,7 +795,7 @@ pub fn AttachmentsPanel(
                         // Do not abort multipart_init on user Pause/Cancel so we receive the server's
                         // upload_id and can either persist it (Pause) or cleanly DELETE it (Cancel)
                         // without orphaning open upload quota.
-                        match client.multipart_init(document_id, &init_req, None).await {
+                        match client.multipart_init(document_id, &init_req).await {
                             Ok(init_resp) => {
                                 let deferred = run.take_deferred_init_action();
                                 if !alive_tok.load(Ordering::Acquire)
@@ -951,13 +950,8 @@ pub fn AttachmentsPanel(
                         }
 
                         match client
-                            .multipart_part(
-                                document_id,
-                                active_session.upload_id,
-                                part_num,
-                                &chunk,
-                                Some(&run.signal),
-                            )
+                            .multipart_part(document_id, active_session.upload_id, part_num, &chunk)
+                            .signal(&run.signal)
                             .await
                         {
                             Ok(part_resp) => {
@@ -1011,8 +1005,11 @@ pub fn AttachmentsPanel(
                                 }
 
                                 let lease_retry =
-                                    is_lease_retry_code(err.status, err.code.as_deref());
+                                    is_lease_retry_code(err.status, err.code.as_deref())
+                                        || err.timed_out
+                                        || err.ambiguous;
                                 let retryable = err.status == 0
+                                    || err.timed_out
                                     || is_retryable_http_status(err.status)
                                     || lease_retry;
 
@@ -1024,7 +1021,9 @@ pub fn AttachmentsPanel(
                                     );
                                     attempt += 1;
                                     let secs = delay.div_ceil(1000);
-                                    let kind_label = if err.status == 0 {
+                                    let kind_label = if err.timed_out {
+                                        "Request timed out"
+                                    } else if err.status == 0 {
                                         "Network error"
                                     } else {
                                         "Transient error"
@@ -1097,7 +1096,16 @@ pub fn AttachmentsPanel(
                                                 run.finish();
                                                 return;
                                             }
-                                            LeasePollOutcome::Transient => {}
+                                            LeasePollOutcome::Transient => {
+                                                if err.timed_out || err.ambiguous {
+                                                    enter_paused(
+                                                        "Could not verify part status after an uncertain error. Click Resume to retry.",
+                                                        Some(err.message),
+                                                    );
+                                                    run.finish();
+                                                    return;
+                                                }
+                                            }
                                         }
                                     }
                                     continue;
@@ -1143,11 +1151,8 @@ pub fn AttachmentsPanel(
                     }
 
                     match client
-                        .multipart_complete(
-                            document_id,
-                            active_session.upload_id,
-                            Some(&run.signal),
-                        )
+                        .multipart_complete(document_id, active_session.upload_id)
+                        .signal(&run.signal)
                         .await
                     {
                         Ok(completed) => {
@@ -1184,6 +1189,7 @@ pub fn AttachmentsPanel(
                                 return;
                             }
                             let retryable = err.status == 0
+                                || err.timed_out
                                 || is_retryable_http_status(err.status)
                                 || is_lease_retry_code(err.status, err.code.as_deref());
                             if retryable && complete_attempt < MAX_PART_RETRIES {
