@@ -5,7 +5,7 @@ These records explain why we chose a design. For current behavior see
 
 **Proposed** &nbsp; [Approve secret reads per client and key](0005-secret-read-approvals.md)
 
-**Proposed** &nbsp; [Choose a search plan for each kind of match](0006-search-execution.md)
+**Proposed** &nbsp; [Batch access checks and preserve the first matching page](0006-search-execution.md)
 
 <a name="accepted-decisions"></a>
 

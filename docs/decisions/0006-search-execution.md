@@ -1,79 +1,100 @@
-# Choose a search plan for each kind of match
+# Batch access checks and preserve the first matching page
 
 **Proposed**
 
+<!-- contents -->
+**Contents** &nbsp; [1. Context](#1-context) | [2. Decision](#2-decision) | [3. Alternatives considered](#3-alternatives-considered) | [4. Consequences](#4-consequences)
+<!-- /contents -->
+
 ## 1. Context
 
-[Decision 0004](0004-search-architecture.md) keeps search in PostgreSQL.
-The same query can find a document by its title, a phrase on a PDF page,
-or a passage with a similar meaning. These matches need different indexes
-and permission checks. A small result limit alone does little to reduce
-the work of finding and ranking candidates.
+[Decision 0004](0004-search-architecture.md) keeps retrieval in PostgreSQL.
+In [keyword search](../architecture.md#search-and-version-history),
+`repo review` can match a title with the words in either order. A page
+match requires the contiguous phrase, ignoring case.
+
+For a common phrase, reading the first page of each file may be enough.
+For an absent phrase, the same strategy can read every page. Repeating
+the parent access check on each page makes both cases more expensive.
+The result limit alone cannot tell us which files to skip.
 
 ## 2. Decision
 
-Keep the [search coordinator](../../server/myctx-store/src/documents.rs)
-shared by the console and MCP. Use the following paths for a plain query
-such as `repo review`.
+Resolve document grants in batches. Use a trigram index to skip files
+only when it yields a complete list of candidates. For every eligible
+file, the result must agree with reading its pages in order and stopping
+at the first literal match.
 
-| Source | How a match is found |
+### 2.1 Keep access independent of the plan
+
+[Search policies](../../migrations/20261220000027_keyword_search.up.sql)
+combine live direct and circle grants, then apply the agent's restrictions.
+The transaction setting `myctx.keyword_search` selects the batched checks.
+They must give the same read access as point lookups. Vault-only reads
+keep their existing parent check and cannot use this document search.
+
+Semantic search shares the grant calculation. Its
+[request filters](../../server/myctx-store/src/embeddings/scope.sql)
+in `myctx.embedding_search` can only narrow visibility. Enrollment and
+`no-embed` govern vector search independently of keyword access.
+
+### 2.2 Use the index to select ordinary files
+
+The [GIN index and lookup](../../migrations/20261220000029_attachment_index.up.sql)
+operate on lowercased page text. If the document filter already selects
+few documents or the term has no usable trigram, search pages in order.
+Otherwise, the index probe collects a file ID for each readable matching
+page before the caller applies document filters.
+
+| Probe outcome | What the caller does |
 | --- | --- |
-| Document | Rank full-text matches and check title words and prefixes independently. A title such as "Review a repository" can match. |
-| File | Check normalized names and descriptions. Search extracted text for the literal substring in order, ignoring case. Return the first matching page per file. |
-| Protected source | Search permitted names and top-level field keys. Check permission to search protected page text separately. Never return a protected excerpt or a secret value. |
-| Enrolled passages | Use pgvector to compute exact cosine distances over visible embeddings for the configured model. A paraphrase can match without sharing words. |
+| No matching pages | Skip further page reads. Still check filenames and descriptions. |
+| Complete list below the budget | Check pages only in the listed files that pass the request filters. |
+| Budget reached | Discard the partial list and check every eligible file. |
 
-The [keyword query](../../server/myctx-store/src/search_documents.sql)
-groups evidence by document. In fallback mode an empty keyword result
-triggers semantic search. In hybrid mode the two searches run concurrently
-for eligible queries. The [fusion step](../../server/myctx-store/src/embeddings/mod.rs)
-combines rank positions before pagination and favors exact titles.
-Keyword results remain available if the encoder fails.
+**The budget counts matching pages.** A single PDF can exhaust it. Keeping that
+partial list would hide matches in later files. The ordered lookup checks
+the current file checksum and supported extractors, stops at the first
+literal match per file and builds the excerpt there. Imported OCR may
+supply text without a physical page number.
 
-## 3. Finding the first matching page
+### 2.3 Restrict what the index lookup can disclose
 
-Use a [trigram GIN index](../../migrations/20261220000029_attachment_index.up.sql)
-on lowercased page text to find candidate files for selective substrings.
-The index covers text. Vector scoring stays on the
-[semantic path](../../server/myctx-store/src/embeddings/rank.sql).
+A direct `LIKE` filter under page row-level security (RLS) did not use
+the index in our tests. PostgreSQL cannot freely move `LIKE` ahead of
+security checks because the operator is not leakproof.
 
-1. For a narrow document filter or a query without a usable trigram, use the
-   ordered page lookup directly.
-2. Otherwise, probe for matching pages of readable ordinary files. Escape
-   pattern characters so a literal percent sign or underscore keeps its meaning.
-   An empty candidate set skips page reads while preserving filename matches.
-3. If the probe reaches its budget, discard the partial set and search all
-   eligible files. A common word must never truncate the results.
-4. Within each candidate file, check the current checksum and extractor,
-   stop at the first literal match, and build its excerpt. Imported OCR can
-   supply text without a physical page number.
+The probe runs with owner privileges (`SECURITY DEFINER`). Its result
+must be safe even when called directly. It checks both document and
+vault read scopes, live grants, active parents and current ordinary files
+before a page counts toward the budget. It returns only eligible file IDs
+or a signal to search all eligible files. The caller reads page text and
+builds excerpts under RLS.
 
-## 4. Access and freshness
+[Protected file search](../sharing.md#vault-access-and-attachments)
+checks permission to match page text separately. Protected matches never
+include an excerpt. Permission to discover a name conveys no right to
+read its contents.
 
-[Batched read policies](../../migrations/20261220000027_keyword_search.up.sql)
-resolve live direct and circle grants with the caller's agent restrictions.
-The transaction flag selects a plan. It conveys no grants. Keyword search
-remains available independently of embedding enrollment.
+## 3. Alternatives considered
 
-PostgreSQL could not use the trigram index for a direct `LIKE` filter
-behind page row-level security in our tests. A narrowly scoped owner
-function checks both read scopes, live grants, current files and active
-parents before returning candidate IDs. It excludes protected files and
-returns no text. The caller reads winning pages through row-level security.
-Keep the [protected file approval path](../sharing.md#vault-access-and-attachments)
-separate.
+- **Full-text search on pages** would lose literal fragments such as part
+  of a reference number.
+- **Scanning every file in page order** makes rare matches and misses expensive.
+- **Sorting all matching pages** loses early exit on common terms.
+  A long file can contribute many rows when only one page will be shown.
 
-## 5. Trade-offs and verification
+## 4. Consequences
 
-An ordered lookup alone can visit every page for a missing phrase.
-Collecting and sorting every matching page wastes work when the first
-page of each file already matches. The bounded probe adds work for
-common terms and the GIN index costs storage and ingestion time.
-The probe budget bounds the number of eligible matches collected.
-It does not bound the size of the index scan.
+The index adds storage and write cost. Common terms can incur both the
+probe and the ordered lookup. The index covers the whole page table,
+including protected text. PostgreSQL can build a bitmap and recheck rows
+outside the caller's readable set. Even with a fixed budget, scan time
+can depend on matches in other accounts.
 
-Check [early exit](../../tests/23_keyword_search.sql),
-[index use and visibility](../../tests/24_attachment_index.sql) and
+When access rules change, check the owner lookup and caller policies
+together. Verify [visibility and index use](../../tests/24_attachment_index.sql),
+[early exit](../../tests/23_keyword_search.sql) and
 [ranking work](../../server/myctx-e2e/tests/e2e_pg18/search_workload.rs)
-using database operation counts. Revisit the plan if rare searches
-start scanning unrelated pages or common searches lose early exit.
+with operation counts. Revisit the strategy if a few large files routinely
+exhaust the budget or rare searches start reading unrelated pages.

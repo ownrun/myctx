@@ -2,9 +2,6 @@
 
 **Accepted**
 
-[Decision 0006](0006-search-execution.md) describes how document ranking,
-attachment text lookup and semantic scoring work together.
-
 <a name="context"></a>
 
 ## 1. Context
@@ -30,3 +27,5 @@ Keep retrieval and ranking in PostgreSQL beside the [access policies](0001-acces
 ## 4. Consequences
 
 Keyword search survives encoder outages. Indexing can lag writes. External encoders add a [data disclosure boundary](../architecture.md#trust-boundaries). Exact comparison cost grows with the visible corpus; revisit indexing if measured latency becomes unacceptable. See [architecture](../architecture.md#search-and-version-history) and [operations](../operations/search.md).
+
+[Decision 0006](0006-search-execution.md) explains how search batches access checks and finds the first matching attachment page.
