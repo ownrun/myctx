@@ -7,12 +7,12 @@ publish = false
 description = "Reusable Leptos CSR UI components and lifecycle hooks for myctx"
 
 [dependencies]
-leptos = { version = "0.8", features = ["csr"] }
+leptos = { workspace = true }
 myctx-http-client = { workspace = true }
 myctx-text = { workspace = true }
 myctx-wire = { workspace = true }
 uuid = { workspace = true }
-web-sys = { version = "0.3", features = ["KeyboardEvent"] }
+web-sys = { workspace = true, features = ["KeyboardEvent"] }
 
 [lints]
 workspace = true
