@@ -2963,11 +2963,13 @@ name = "myctx-http-client"
 version = "0.1.1"
 dependencies = [
  "gloo-net 0.8.0",
+ "js-sys",
  "myctx-wire",
  "serde",
  "serde_json",
  "url",
  "uuid",
+ "wasm-bindgen",
  "web-sys",
 ]
 
