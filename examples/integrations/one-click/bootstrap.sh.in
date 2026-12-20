@@ -14,8 +14,10 @@ ALTER ROLE context SET search_path = public;
 \getenv runtime RUNTIME_PASSWORD
 ALTER ROLE context PASSWORD :'owner';
 ALTER ROLE myctx_mcp PASSWORD :'runtime';
+@RUNTIME_GATE@
 \endif
 SQL
 # Verify saved credentials on every run. Never silently rotate them.
 PGUSER=context PGPASSWORD="$OWNER_PASSWORD" psql -Xqc 'SELECT 1' >/dev/null
+@WAIT_FOR_MIGRATION@
 PGUSER=myctx_mcp PGPASSWORD="$RUNTIME_PASSWORD" psql -Xqc 'SELECT 1' >/dev/null

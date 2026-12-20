@@ -1,0 +1,15 @@
+# A fresh cluster holds the runtime login closed while the owner migrates.
+# Resume an interrupted first deployment without changing saved passwords.
+# An operator may deliberately disable login later. Only clear our own gate.
+pending=$(psql -XAtqc "SELECT 'myctx.bootstrap_pending=yes' = ANY(rolconfig)
+                       FROM pg_roles WHERE rolname = 'myctx_mcp'")
+if [[ "$pending" == t ]]; then
+  for _ in {1..90}; do
+    if [[ "$(psql -XAtqc "SELECT to_regclass('public._sqlx_migrations') IS NOT NULL")" == t ]] &&
+       [[ "$(psql -XAtqc 'SELECT EXISTS (SELECT FROM public._sqlx_migrations WHERE version = @VERSION@ AND success)')" == t ]]; then
+      psql -Xq -v ON_ERROR_STOP=1 -c 'ALTER ROLE myctx_mcp RESET myctx.bootstrap_pending; ALTER ROLE myctx_mcp LOGIN'
+      break
+    fi
+    sleep 2
+  done
+fi

@@ -139,8 +139,22 @@ impl Default for SourcesConfig {
 }
 
 impl Config {
-    fn read_config_toml() -> Result<(String, String)> {
-        let config_path = resolve_config_path();
+    /// Read non-secret configuration for the server and its diagnostics.
+    /// An explicit inline value takes precedence over the image's default path.
+    pub fn read_config_toml() -> Result<(String, String)> {
+        Self::read_config_from(std::env::var("MYCTX_CONFIG_TOML"), resolve_config_path())
+    }
+
+    fn read_config_from(
+        inline: Result<String, std::env::VarError>,
+        config_path: String,
+    ) -> Result<(String, String)> {
+        match inline {
+            Ok(value) if value.trim().is_empty() => bail!("MYCTX_CONFIG_TOML is empty"),
+            Ok(value) => return Ok(("MYCTX_CONFIG_TOML".to_string(), value)),
+            Err(std::env::VarError::NotUnicode(_)) => bail!("MYCTX_CONFIG_TOML must be UTF-8"),
+            Err(std::env::VarError::NotPresent) => {}
+        }
         let toml_str = fs::read_to_string(&config_path)
             .with_context(|| format!("failed to read config file {config_path}"))?;
         Ok((config_path, toml_str))
@@ -156,7 +170,7 @@ impl Config {
     pub fn load_from_env() -> Result<Self> {
         let (config_path, toml_str) = Self::read_config_toml()?;
         let raw: RawConfig = toml::from_str(&toml_str)
-            .with_context(|| format!("failed to parse config file {config_path}"))?;
+            .with_context(|| format!("failed to parse configuration from {config_path}"))?;
         Self::resolve(raw, FilesValidationMode::Strict, |auth, files| {
             RuntimeSecrets::load_from_env_for_auth_and_stores(
                 auth,

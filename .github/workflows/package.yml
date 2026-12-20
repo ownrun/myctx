@@ -46,6 +46,8 @@ jobs:
         run: bash tests/verify_compose.sh "myctx:$TAG"
       - name: Verify one-click bootstrap, TLS routing and restart
         run: bash tests/verify_one_click.sh "myctx:$TAG"
+      - name: Exercise Railway startup against disposable PostgreSQL
+        run: bash tests/verify_railway.sh dist/myctx-linux-*
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: linux-${{ matrix.arch }}

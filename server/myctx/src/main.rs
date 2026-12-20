@@ -1,4 +1,3 @@
-use std::fs;
 use std::io::Read as _;
 use std::net::SocketAddr;
 use std::path::PathBuf;
@@ -57,7 +56,7 @@ struct Cli {
 #[command(mut_subcommands = hide_legacy_db_command)]
 enum Command {
     /// Start the HTTP MCP resource server, Web Console BFF, and file gateway
-    Serve,
+    Serve(StartupArgs),
     /// Initialize PostgreSQL, manage migrations and check the database
     #[command(subcommand)]
     Db(DbCommand),
@@ -501,7 +500,7 @@ async fn main() -> Result<()> {
 
     let cli = Cli::parse();
     match cli.command {
-        Command::Serve => cmd_serve().await,
+        Command::Serve(startup) => cmd_serve(startup).await,
         Command::Db(command) | Command::LegacyDb(command) => command.run().await,
         Command::Embeddings(args) => {
             let url = myctx::resolve_owner_database_url(args.database.database_url.as_deref())?;
@@ -554,13 +553,53 @@ fn init_tracing() {
     }
 }
 
-async fn cmd_serve() -> Result<()> {
+#[derive(Args)]
+struct StartupArgs {
+    /// Retry database startup checks for up to this many seconds when services start together.
+    #[arg(long, default_value_t = 0, value_parser = clap::value_parser!(u32).range(0..=3600))]
+    wait_for_db_secs: u32,
+}
+
+impl StartupArgs {
+    // Only repeat read-only initialization. Never replay a migration or serve
+    // requests until the normal runtime privilege checks have succeeded.
+    async fn wait_for_database<T, F>(&self, mut check: impl FnMut() -> F) -> Result<T>
+    where
+        F: Future<Output = Result<T>>,
+    {
+        if self.wait_for_db_secs == 0 {
+            return check().await;
+        }
+        let limit = Duration::from_secs(self.wait_for_db_secs.into());
+        let mut last_error = None;
+        let attempt = async {
+            loop {
+                match check().await {
+                    Ok(value) => return value,
+                    Err(error) => last_error = Some(error),
+                }
+                tokio::time::sleep(Duration::from_secs(2)).await;
+            }
+        };
+        tokio::time::timeout(limit, attempt)
+            .await
+            .map_err(|elapsed| last_error.unwrap_or_else(|| elapsed.into()))
+            .context("timed out waiting for database startup")
+    }
+}
+
+async fn cmd_serve(startup: StartupArgs) -> Result<()> {
     init_tracing();
 
     let mut config = Config::load_from_env()?;
     config.verify_runtime_prereqs()?;
-    let pools = DbPools::connect(&config).await?;
-    let enabled_users = pools.boot_self_check().await?;
+    let (pools, enabled_users) = startup
+        .wait_for_database(|| async {
+            let pools = DbPools::connect(&config).await?;
+            let enabled_users = pools.boot_self_check().await?;
+            Ok((pools, enabled_users))
+        })
+        .await?;
     if config.sources.enabled {
         pools.verify_ingest_schema().await?;
     }
@@ -1600,8 +1639,7 @@ async fn cmd_upsert_source(args: UpsertSourceArgs) -> Result<()> {
 }
 
 fn load_bind_addr_from_config() -> Option<SocketAddr> {
-    let config_path = resolve_config_path();
-    let toml_str = fs::read_to_string(config_path).ok()?;
+    let (_, toml_str) = Config::read_config_toml().ok()?;
     let secrets = RuntimeSecrets {
         db_url: SecretString::from(String::new()),
         oidc_client_secrets: Default::default(),

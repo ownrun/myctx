@@ -105,6 +105,7 @@ jobs:
           "$RUNNER_TEMP/actionlint"
           shellcheck .github/ci/*.sh .github/docker/*.sh examples/demo/compose.sh scripts/fmt.sh tests/*.sh
           shellcheck examples/integrations/one-click/hetzner/apps/hetzner/myctx/scripts/install.sh
+          shellcheck examples/integrations/one-click/railway/bootstrap.sh
           python3 examples/integrations/one-click/render.py --check
 
       - name: Check printable characters

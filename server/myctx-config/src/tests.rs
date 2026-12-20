@@ -478,6 +478,28 @@ required_scopes = ["context:read", "context:write"]
 }
 
 #[test]
+fn inline_config_overrides_the_image_path_without_falling_back_on_invalid_input() -> Result<()> {
+    let file = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../examples/config/config.toml"
+    );
+    let (_, contents) = Config::read_config_from(Err(std::env::VarError::NotPresent), file.into())?;
+    assert_eq!(contents, fs::read_to_string(file)?);
+    let (source, inline) = Config::read_config_from(Ok(contents.clone()), "missing.toml".into())?;
+    assert_eq!(source, "MYCTX_CONFIG_TOML");
+    assert_eq!(inline, contents);
+    assert!(Config::read_config_from(Ok(" ".into()), file.into()).is_err());
+    assert!(
+        Config::read_config_from(
+            Err(std::env::VarError::NotUnicode("invalid".into())),
+            file.into()
+        )
+        .is_err()
+    );
+    Ok(())
+}
+
+#[test]
 fn config_path_resolution_uses_only_myctx_config() {
     assert_eq!(
         resolve_config_path_with(

@@ -62,6 +62,8 @@ These templates rely on platform routing and an existing provider. Route only th
 
 ## 5. Railway
 
+For the upcoming image, see the [native Railway template and local tests](railway/README.md). The current published image needs the staged path below.
+
 Use [Compose import](https://docs.railway.com/builds/dockerfiles#docker-compose) to stage [railway/compose.yaml](railway/compose.yaml) in an empty project. Railway has service-local volumes and does not guarantee Compose job ordering. This path requires a config upload and staged deploys.
 
 1. Check the private database name, volume mounts and commands before applying changes. Keep the database and jobs private. Supply the password inputs from section 3 using service references, or [template secret functions](https://docs.railway.com/templates/create#template-variable-functions) for repeat deployments. Resolve each Compose placeholder on its service. Keep administrator and owner credentials off the app.

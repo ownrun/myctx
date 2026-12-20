@@ -84,6 +84,7 @@ package:
   - tests/verify_registry.sh
   - tests/fixtures/persistence.sql
   - tests/verify_one_click.sh
+  - tests/verify_railway.sh
   - 'examples/integrations/{docker,caddy,one-click}/**'
   - &config examples/config/config.toml
   - &database ['migrations/**', 'server/myctx/sql/roles.sql', 'examples/compose.postgres.yaml']

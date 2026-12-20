@@ -8,7 +8,7 @@ Choose a guide to install from published images without cloning the repository. 
 [![Hetzner Cloud](buttons/hetzner.svg)](one-click/README.md#2-hetzner-cloud)
 [![Railway](buttons/railway.svg)](one-click/README.md#5-railway)
 
-Use Docker Compose on an existing VM or cloud-init on a new Hetzner server. Railway import is experimental and requires a separate configuration upload.
+Use Docker Compose on an existing VM or cloud-init on a new Hetzner server. Railway currently uses a staged import. The [native Railway template](one-click/railway/README.md) is in development.
 
 ## 2. Use an existing platform
 

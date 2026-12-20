@@ -1,0 +1,11 @@
+{
+  "name": "myctx-railway",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "test": "node --test template.test.mjs"
+  },
+  "dependencies": {
+    "railway": "3.26.0"
+  }
+}
