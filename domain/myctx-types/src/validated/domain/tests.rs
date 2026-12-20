@@ -1,0 +1,325 @@
+use super::*;
+
+#[test]
+fn short_description_truncates_upload_text_at_character_boundaries() {
+    let full = "界".repeat(ShortDescription::MAX_CHARS);
+    assert_eq!(ShortDescription::truncate("  "), "");
+    assert_eq!(ShortDescription::truncate("  one\ntwo  "), "one\ntwo");
+    assert_eq!(ShortDescription::truncate(&full), full);
+    let long = format!("  {full}é  ");
+    assert_eq!(ShortDescription::truncate(&long), full);
+    assert!(ShortDescription::try_new(long).is_err());
+}
+
+#[test]
+fn circle_name_and_space_name_cover_all_variants() -> Result<(), Box<dyn std::error::Error>> {
+    let c = CircleName::try_new("  Family-2026_a  ")?;
+    assert_eq!(c.as_str(), "family-2026_a");
+    assert_eq!(c.to_string(), "family-2026_a");
+    assert_eq!(CircleName::try_new("   "), Err(CircleNameError::Empty));
+    assert_eq!(
+        CircleName::try_new("a".repeat(MAX_SPACE_NAME_LEN + 1)),
+        Err(CircleNameError::TooLong {
+            max: MAX_SPACE_NAME_LEN,
+            actual: MAX_SPACE_NAME_LEN + 1
+        })
+    );
+    assert_eq!(
+        CircleName::try_new("1circle"),
+        Err(CircleNameError::InvalidStart)
+    );
+    assert_eq!(
+        CircleName::try_new("-circle"),
+        Err(CircleNameError::InvalidStart)
+    );
+    assert_eq!(
+        CircleName::try_new("bad circle"),
+        Err(CircleNameError::InvalidCharacters)
+    );
+
+    let s = SpaceName::try_new("  Home_1-Notes ")?;
+    assert_eq!(s.as_str(), "home_1-notes");
+    assert_eq!(SpaceName::try_new(""), Err(SpaceNameError::Empty));
+    assert_eq!(
+        SpaceName::try_new("a".repeat(MAX_SPACE_NAME_LEN + 1)),
+        Err(SpaceNameError::TooLong {
+            max: MAX_SPACE_NAME_LEN,
+            actual: MAX_SPACE_NAME_LEN + 1
+        })
+    );
+    assert_eq!(
+        SpaceName::try_new("9space"),
+        Err(SpaceNameError::InvalidStart)
+    );
+    assert_eq!(
+        SpaceName::try_new("bad.space"),
+        Err(SpaceNameError::InvalidCharacters)
+    );
+
+    let json = serde_json::to_string(&s)?;
+    assert_eq!(serde_json::from_str::<SpaceName>(&json)?, s);
+    Ok(())
+}
+
+#[test]
+fn tag_external_key_and_reasons_cover_all_variants() -> Result<(), Box<dyn std::error::Error>> {
+    let t = Tag::try_new("  Travel  ")?;
+    assert_eq!(t.as_str(), "travel");
+    let ru = Tag::try_new("  Паспорт ")?;
+    assert_eq!(ru.as_str(), "паспорт");
+    assert_eq!(Tag::try_new("   "), Err(TagError::Empty));
+    assert_eq!(
+        Tag::try_new("t".repeat(MAX_TAG_CHARS + 1)),
+        Err(TagError::TooLong {
+            max: MAX_TAG_CHARS,
+            actual: MAX_TAG_CHARS + 1
+        })
+    );
+    assert_eq!(Tag::try_new("bad\ntag"), Err(TagError::ControlCharacters));
+
+    let k = ExternalKey::try_new("  google_doc:123  ")?;
+    assert_eq!(k.as_str(), "google_doc:123");
+    assert_eq!(ExternalKey::try_new(" "), Err(ExternalKeyError::Empty));
+    assert_eq!(
+        ExternalKey::try_new("k".repeat(MAX_EXTERNAL_KEY_CHARS + 1)),
+        Err(ExternalKeyError::TooLong {
+            max: MAX_EXTERNAL_KEY_CHARS,
+            actual: MAX_EXTERNAL_KEY_CHARS + 1
+        })
+    );
+    assert_eq!(
+        ExternalKey::try_new("bad\0key"),
+        Err(ExternalKeyError::ControlCharacters)
+    );
+
+    let r = AuditReason::parse_or_default(None, "Default reason")?;
+    assert_eq!(r.as_str(), "Default reason");
+    assert_eq!(
+        AuditReason::parse_or_default(Some("   "), "Fallback")?.as_str(),
+        "Fallback"
+    );
+    assert_eq!(AuditReason::try_new("   "), Err(AuditReasonError::Empty));
+    assert_eq!(
+        AuditReason::try_new("a".repeat(MAX_AUDIT_REASON_CHARS + 1)),
+        Err(AuditReasonError::TooLong {
+            max: MAX_AUDIT_REASON_CHARS,
+            actual: MAX_AUDIT_REASON_CHARS + 1
+        })
+    );
+    assert_eq!(
+        AuditReason::try_new("bad\nreason"),
+        Err(AuditReasonError::ControlCharacters)
+    );
+
+    let mr = McpAuditReason::try_new("  updated hotel  ")?;
+    assert_eq!(mr.as_str(), "updated hotel");
+    assert_eq!(
+        McpAuditReason::try_new("   "),
+        Err(McpAuditReasonError::Empty)
+    );
+    assert_eq!(
+        McpAuditReason::try_new("x".repeat(MAX_MCP_AUDIT_REASON_CHARS + 1)),
+        Err(McpAuditReasonError::TooLong {
+            max: MAX_MCP_AUDIT_REASON_CHARS,
+            actual: MAX_MCP_AUDIT_REASON_CHARS + 1
+        })
+    );
+    assert_eq!(
+        McpAuditReason::try_new("bad\rreason"),
+        Err(McpAuditReasonError::ControlCharacters)
+    );
+    Ok(())
+}
+
+#[test]
+fn link_relation_imap_folder_source_filename_description_sha256_cover_all_variants()
+-> Result<(), Box<dyn std::error::Error>> {
+    let rel = LinkRelation::try_new("  Evidence_For ")?;
+    assert_eq!(rel.as_str(), "evidence_for");
+    assert_eq!(LinkRelation::try_new("  "), Err(LinkRelationError::Empty));
+    assert_eq!(
+        LinkRelation::try_new("a".repeat(MAX_LINK_RELATION_CHARS + 1)),
+        Err(LinkRelationError::TooLong {
+            max: MAX_LINK_RELATION_CHARS,
+            actual: MAX_LINK_RELATION_CHARS + 1
+        })
+    );
+    assert_eq!(
+        LinkRelation::try_new("1part"),
+        Err(LinkRelationError::InvalidStart)
+    );
+    assert_eq!(
+        LinkRelation::try_new("part-of"),
+        Err(LinkRelationError::InvalidCharacters)
+    );
+
+    assert_eq!(ImapFolder::try_new("  inbox  ")?.as_str(), "INBOX");
+    assert_eq!(ImapFolder::parse_or_inbox("  ")?.as_str(), "INBOX");
+    assert_eq!(
+        ImapFolder::try_new("  [Gmail]/All Mail ")?.as_str(),
+        "[Gmail]/All Mail"
+    );
+    assert_eq!(ImapFolder::try_new("   "), Err(ImapFolderError::Empty));
+    assert_eq!(
+        ImapFolder::try_new("f".repeat(MAX_IMAP_FOLDER_CHARS + 1)),
+        Err(ImapFolderError::TooLong {
+            max: MAX_IMAP_FOLDER_CHARS,
+            actual: MAX_IMAP_FOLDER_CHARS + 1
+        })
+    );
+    assert_eq!(
+        ImapFolder::try_new("INBOX\r\nLOGOUT"),
+        Err(ImapFolderError::ControlCharacters)
+    );
+
+    let src = SourceName::try_new("  Personal Gmail  ")?;
+    assert_eq!(src.as_str(), "Personal Gmail");
+    assert_eq!(SourceName::try_new("  "), Err(SourceNameError::Empty));
+    assert_eq!(
+        SourceName::try_new("s".repeat(MAX_SOURCE_NAME_CHARS + 1)),
+        Err(SourceNameError::TooLong {
+            max: MAX_SOURCE_NAME_CHARS,
+            actual: MAX_SOURCE_NAME_CHARS + 1
+        })
+    );
+    assert_eq!(
+        SourceName::try_new("bad\tname"),
+        Err(SourceNameError::ControlCharacters)
+    );
+
+    let fname = UploadFilename::try_new("  scan.pdf ")?;
+    assert_eq!(fname.as_str(), "scan.pdf");
+    assert_eq!(
+        UploadFilename::try_new("   "),
+        Err(UploadFilenameError::Empty)
+    );
+    assert_eq!(
+        UploadFilename::try_new("a".repeat(MAX_UPLOAD_FILENAME_CHARS + 1)),
+        Err(UploadFilenameError::TooLong {
+            max: MAX_UPLOAD_FILENAME_CHARS,
+            actual: MAX_UPLOAD_FILENAME_CHARS + 1
+        })
+    );
+    assert_eq!(
+        UploadFilename::try_new("bad\0.pdf"),
+        Err(UploadFilenameError::ControlCharacters)
+    );
+
+    assert_eq!(ShortDescription::default().as_str(), "");
+    let desc = ShortDescription::try_new("  Lease exhibit A  ")?;
+    assert_eq!(desc.as_str(), "Lease exhibit A");
+    assert_eq!(
+        ShortDescription::try_new("d".repeat(ShortDescription::MAX_CHARS + 1)),
+        Err(ShortDescriptionError::TooLong {
+            max: ShortDescription::MAX_CHARS,
+            actual: ShortDescription::MAX_CHARS + 1
+        })
+    );
+    assert_eq!(
+        ShortDescription::try_new("bad\ndesc"),
+        Err(ShortDescriptionError::ControlCharacters)
+    );
+
+    let valid_hex = "0123456789abcdef".repeat(4);
+    let hex = Sha256Hex::try_new(&valid_hex)?;
+    assert_eq!(hex.as_str(), valid_hex);
+    assert_eq!(
+        Sha256Hex::try_new("a".repeat(63)),
+        Err(Sha256HexError::InvalidLength {
+            expected: 64,
+            actual: 63
+        })
+    );
+    assert_eq!(
+        Sha256Hex::try_new("A".repeat(64)),
+        Err(Sha256HexError::InvalidHexCharacters)
+    );
+    assert_eq!(
+        Sha256Hex::try_new(format!("{}g", "a".repeat(63))),
+        Err(Sha256HexError::InvalidHexCharacters)
+    );
+    Ok(())
+}
+
+#[test]
+fn imported_titles_clean_before_limiting_and_leave_overrides_strict() {
+    let full = "界".repeat(MAX_DOCUMENT_TITLE_CHARS);
+    let raw = format!("{}a\n{full}", " ".repeat(MAX_DOCUMENT_TITLE_CHARS));
+    let expected = format!("a{}", "界".repeat(MAX_DOCUMENT_TITLE_CHARS - 1));
+    assert_eq!(
+        DocumentTitle::from_import(&raw).map(DocumentTitle::into_inner),
+        Some(expected)
+    );
+    assert_eq!(DocumentTitle::from_import(" \t\n "), None);
+    assert!(DocumentTitle::try_new(raw).is_err());
+}
+
+#[test]
+fn document_titles_trim_edges_and_count_characters() -> Result<(), DocumentTitleError> {
+    let title = "Я".repeat(MAX_DOCUMENT_TITLE_CHARS);
+    let parsed = DocumentTitle::try_new(format!("\t{title} \n"))?;
+    assert_eq!(parsed.as_str(), title);
+    assert_eq!(
+        DocumentTitle::try_new(" \t "),
+        Err(DocumentTitleError::Empty)
+    );
+    assert_eq!(
+        DocumentTitle::try_new(format!("{title}x")),
+        Err(DocumentTitleError::TooLong {
+            max: MAX_DOCUMENT_TITLE_CHARS,
+            actual: MAX_DOCUMENT_TITLE_CHARS + 1
+        })
+    );
+    assert_eq!(
+        DocumentTitle::try_new("a\nb"),
+        Err(DocumentTitleError::ControlCharacters)
+    );
+    Ok(())
+}
+
+#[test]
+fn secret_keys_preserve_exact_identity_and_count_characters() -> Result<(), SecretFieldKeyError> {
+    let key = "名".repeat(MAX_SECRET_KEY_CHARS);
+    assert_eq!(SecretFieldKey::try_new(&key)?.as_str(), key);
+    assert_ne!(
+        SecretFieldKey::try_new(" pin ")?,
+        SecretFieldKey::try_new("pin")?
+    );
+    assert_eq!(
+        SecretFieldKey::try_new("  "),
+        Err(SecretFieldKeyError::Empty)
+    );
+    assert_eq!(
+        SecretFieldKey::try_new(format!("{key} ")),
+        Err(SecretFieldKeyError::TooLong)
+    );
+    assert_eq!(
+        SecretFieldKey::try_new("pin\n"),
+        Err(SecretFieldKeyError::ControlCharacters)
+    );
+    Ok(())
+}
+
+#[test]
+fn optional_space_defaults_only_for_missing_or_blank_input() -> Result<(), SpaceNameError> {
+    assert_eq!(SpaceName::try_optional(None)?, None);
+    assert_eq!(SpaceName::try_optional(Some("  "))?, None);
+    assert_eq!(
+        SpaceName::try_optional(Some("  Home "))?,
+        Some(SpaceName::try_new("home")?)
+    );
+    assert!(SpaceName::try_optional(Some("bad space")).is_err());
+    Ok(())
+}
+
+#[test]
+fn tag_limits_apply_before_normalization() -> Result<(), ValidationError> {
+    let tags = [" Work ".into(), "work".into(), " ".into(), "HOME".into()];
+    assert_eq!(Tag::normalize_list(&tags, 4)?, ["home", "work"]);
+    assert_eq!(
+        Tag::normalize_list(&tags, 3),
+        Err(ValidationError::TooManyTags { max_count: 3 })
+    );
+    assert!(Tag::normalize_list(&["bad\ntag".into()], 1).is_err());
+    Ok(())
+}

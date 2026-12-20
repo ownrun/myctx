@@ -805,3 +805,6 @@ impl EffectiveScopes {
         self.grants.iter().copied()
     }
 }
+
+#[cfg(test)]
+mod tests;

@@ -719,3 +719,6 @@ impl SecretFieldKey {
         self.as_ref()
     }
 }
+
+#[cfg(test)]
+mod tests;

@@ -397,3 +397,6 @@ pub fn sanitize_display_name(name: Option<&str>, preferred_username: Option<&str
         None => DisplayName::default(),
     }
 }
+
+#[cfg(test)]
+mod tests;

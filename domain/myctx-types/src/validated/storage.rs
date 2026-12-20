@@ -956,3 +956,6 @@ pub fn test_classical_age_recipient(seed: u8) -> String {
     }
     test_encode_bech32("age", &payload)
 }
+
+#[cfg(test)]
+mod tests;
