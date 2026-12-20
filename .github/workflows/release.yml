@@ -1,314 +1,122 @@
 name: Release
 
 on:
-  push:
-    tags:
-      - "v*"
   workflow_dispatch:
-    inputs:
-      draft:
-        description: "Create release as draft."
-        required: false
-        default: false
-        type: boolean
 
 permissions:
   contents: read
+  actions: read
+
+concurrency:
+  group: release
+  cancel-in-progress: false
 
 jobs:
-  resolve-tag:
-    if: github.event.deleted != true
+  verify:
     runs-on: blacksmith-2vcpu-ubuntu-2604
     outputs:
-      tag: ${{ steps.version.outputs.tag }}
-      prerelease: ${{ steps.version.outputs.prerelease }}
-
+      tag: ${{ steps.candidate.outputs.tag }}
+      image: ${{ steps.candidate.outputs.image }}
+      run: ${{ steps.candidate.outputs.run }}
+      artifact: ${{ steps.candidate.outputs.artifact }}
     steps:
-      - name: Checkout
-        uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1.8.3
+      - uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1.8.3
         with:
           fetch-depth: 0
           persist-credentials: false
+      - name: Require successful main CI and a matching changelog
+        id: candidate
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 .github/release.py preflight >> "$GITHUB_OUTPUT"
 
-      - name: Resolve release tag
-        id: version
-        run: |
-          set -euo pipefail
-          TAG="$(python3 -c 'import tomllib; print("v" + tomllib.load(open("Cargo.toml", "rb"))["workspace"]["package"]["version"])')"
-          if [[ "$GITHUB_EVENT_NAME" == "push" ]]; then
-            if [[ "$GITHUB_REF_NAME" != "$TAG" ]]; then
-              echo "::error::Tag must match the workspace version $TAG"
-              exit 1
-            fi
-          elif git rev-parse -q --verify "refs/tags/$TAG" >/dev/null; then
-            echo "::error::Tag $TAG already exists. Bump the workspace version first."
-            exit 1
-          fi
-
-          # Keep Cargo, GitHub and GHCR on the same version, including release candidates.
-          if [[ "$TAG" == *-* ]]; then
-            echo "prerelease=true" >> "$GITHUB_OUTPUT"
-          else
-            echo "prerelease=false" >> "$GITHUB_OUTPUT"
-          fi
-          echo "Resolved release tag: $TAG"
-          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
-
-  build-binaries:
-    needs: [resolve-tag]
-    runs-on: blacksmith-8vcpu-ubuntu-2604
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - arch: amd64
-            asset: myctx-linux-x86_64
-            rust_target: x86_64-unknown-linux-gnu
-            zig_target: x86_64-unknown-linux-gnu.2.36
-          - arch: arm64
-            asset: myctx-linux-arm64
-            rust_target: aarch64-unknown-linux-gnu
-            zig_target: aarch64-unknown-linux-gnu.2.36
-
-    steps:
-      - name: Checkout
-        uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1.8.3
-        with:
-          fetch-depth: 1
-          persist-credentials: false
-
-      - name: Build release binary
-        uses: ./.github/actions/build-release-binary
-        with:
-          arch: ${{ matrix.arch }}
-          asset: ${{ matrix.asset }}
-          rust_target: ${{ matrix.rust_target }}
-          zig_target: ${{ matrix.zig_target }}
-
-      - name: Upload binary artifact
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: binary-${{ matrix.arch }}
-          path: dist/${{ matrix.asset }}
-          retention-days: 1
-
-  publish-release:
-    needs: [resolve-tag, build-binaries]
+  publish:
+    needs: verify
+    if: github.ref == 'refs/heads/main'
+    environment: release
     runs-on: blacksmith-4vcpu-ubuntu-2604
     permissions:
+      actions: read
       contents: write
-      id-token: write
-      attestations: write
-
-    steps:
-      - name: Checkout
-        uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1.8.3
-        with:
-          persist-credentials: false
-
-      - name: Setup Blacksmith Builder
-        uses: useblacksmith/setup-docker-builder@9657a6e02ca6445e6d6ce5ffaf370f4828dea50d # v2.4.0
-
-      - name: Download x86_64 binary
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          name: binary-amd64
-          path: dist
-
-      - name: Download arm64 binary
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          name: binary-arm64
-          path: dist
-
-      - name: Package downloadable images and read-only demo
-        env:
-          TAG: ${{ needs.resolve-tag.outputs.tag }}
-        run: |
-          set -euo pipefail
-          mkdir -p dist/amd64 dist/arm64
-          cp dist/myctx-linux-x86_64 dist/amd64/myctx
-          cp dist/myctx-linux-arm64 dist/arm64/myctx
-          chmod 0755 dist/myctx-linux-* dist/*/myctx
-          bash .github/docker/package.sh "$TAG"
-          bash examples/demo/preview/render.sh > dist/myctx-demo.html
-          (cd dist && sha256sum myctx-linux-* myctx-image-*.tar.gz myctx-demo.html > SHA256SUMS)
-          cat dist/SHA256SUMS
-
-      - name: Attest release asset provenance
-        if: ${{ !github.event.repository.private }}
-        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
-        with:
-          subject-path: |
-            dist/myctx-linux-x86_64
-            dist/myctx-linux-arm64
-            dist/myctx-image-linux-amd64.tar.gz
-            dist/myctx-image-linux-arm64.tar.gz
-            dist/myctx-demo.html
-
-      - name: Publish GitHub Release
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          TAG: ${{ needs.resolve-tag.outputs.tag }}
-          INPUT_PRERELEASE: ${{ needs.resolve-tag.outputs.prerelease }}
-          INPUT_DRAFT: ${{ inputs.draft }}
-        run: |
-          set -euo pipefail
-
-          RELEASE_URL_BASE="https://github.com/$GITHUB_REPOSITORY"
-          INTRO="[Try myctx with Docker Compose]($RELEASE_URL_BASE/tree/$TAG#quick-docker-compose-demo) or [open the offline demo]($RELEASE_URL_BASE/releases/download/$TAG/myctx-demo.html)."
-
-          ARGS=(
-            "$TAG"
-            dist/myctx-linux-x86_64
-            dist/myctx-linux-arm64
-            dist/myctx-image-linux-amd64.tar.gz
-            dist/myctx-image-linux-arm64.tar.gz
-            dist/myctx-demo.html
-            dist/SHA256SUMS
-            --repo "$GITHUB_REPOSITORY"
-            --target "$GITHUB_SHA"
-            --title "$TAG"
-            --notes "$INTRO"
-          )
-          if [[ "${INPUT_PRERELEASE:-false}" == "true" ]]; then
-            ARGS+=(--prerelease --latest=false)
-          fi
-          if [[ "${INPUT_DRAFT:-false}" == "true" ]]; then
-            ARGS+=(--draft)
-          fi
-
-          RELEASE_URL="$(gh release create "${ARGS[@]}")"
-          echo "Published release: $RELEASE_URL"
-
-          {
-            echo "## Release $TAG"
-            echo ""
-            echo "- **URL:** $RELEASE_URL"
-            echo "- **Commit:** \`$GITHUB_SHA\`"
-            echo ""
-            echo "### SHA256SUMS"
-            echo '```text'
-            cat dist/SHA256SUMS
-            echo '```'
-          } >> "$GITHUB_STEP_SUMMARY"
-
-  publish-docker:
-    needs: [resolve-tag, build-binaries, publish-release]
-    if: ${{ inputs.draft != true }}
-    runs-on: blacksmith-4vcpu-ubuntu-2604
-    permissions:
-      contents: read
       packages: write
       id-token: write
       attestations: write
-
+    env:
+      TAG: ${{ needs.verify.outputs.tag }}
+      IMAGE: ${{ needs.verify.outputs.image }}
     steps:
-      - name: Checkout
-        uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1.8.3
+      - uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1.8.3
         with:
-          fetch-depth: 1
+          fetch-depth: 0
           persist-credentials: false
-
-      - name: Download x86_64 binary
+      - name: Fetch the exact CI artifact
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          name: binary-amd64
-          path: dist/amd64
-
-      - name: Download arm64 binary
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          name: binary-arm64
-          path: dist/arm64
-
-      - name: Stage binaries for Docker COPY
-        run: |
-          set -euo pipefail
-          mv dist/amd64/myctx-linux-x86_64 dist/amd64/myctx
-          mv dist/arm64/myctx-linux-arm64 dist/arm64/myctx
-          chmod 0755 dist/amd64/myctx dist/arm64/myctx
-
-      - name: Setup Blacksmith Builder
-        uses: useblacksmith/setup-docker-builder@9657a6e02ca6445e6d6ce5ffaf370f4828dea50d # v2.4.0
-
-      - name: Smoke-test distroless amd64 image
-        run: |
-          set -euo pipefail
-          docker buildx build \
-            --platform linux/amd64 \
-            --file .github/docker/Dockerfile.release \
-            --load \
-            -t myctx:smoke \
-            .
-          docker run --rm myctx:smoke --help >/dev/null
-          docker run --rm myctx:smoke roles-sql | grep -q "myctx_mcp"
-
-      - name: Resolve GHCR tags
-        id: docker-meta
+          github-token: ${{ github.token }}
+          run-id: ${{ needs.verify.outputs.run }}
+          artifact-ids: ${{ needs.verify.outputs.artifact }}
+          merge-multiple: true
+          path: dist
+      - name: Verify checksums and stage or resume the draft
         env:
-          TAG: ${{ needs.resolve-tag.outputs.tag }}
-          INPUT_PRERELEASE: ${{ needs.resolve-tag.outputs.prerelease }}
+          GH_TOKEN: ${{ github.token }}
         run: |
-          set -euo pipefail
-          IMAGE="ghcr.io/$(printf '%s' "$GITHUB_REPOSITORY" | tr '[:upper:]' '[:lower:]')"
-          echo "image=${IMAGE}" >> "$GITHUB_OUTPUT"
-          {
-            echo "tags<<EOF"
-            echo "${IMAGE}:${TAG}"
-            if [[ "${INPUT_PRERELEASE:-false}" != "true" ]]; then
-              echo "${IMAGE}:latest"
-            fi
-            echo "EOF"
-          } >> "$GITHUB_OUTPUT"
-
-      - name: Login to GitHub Container Registry
-        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
-        with:
-          registry: ghcr.io
-          username: ${{ github.actor }}
-          password: ${{ secrets.GITHUB_TOKEN }}
-
-      - name: Build and push multi-arch image (linux/amd64, linux/arm64)
-        id: push
-        uses: useblacksmith/build-push-action@9b0579bbec7a6cad2f171596c57e7ac1e7658850 # v2.3.0
-        with:
-          context: .
-          file: .github/docker/Dockerfile.release
-          platforms: linux/amd64,linux/arm64
-          push: true
-          tags: ${{ steps.docker-meta.outputs.tags }}
-          labels: |
-            org.opencontainers.image.source=https://github.com/${{ github.repository }}
-            org.opencontainers.image.version=${{ needs.resolve-tag.outputs.tag }}
-            org.opencontainers.image.revision=${{ github.sha }}
-            org.opencontainers.image.licenses=Apache-2.0
-            io.modelcontextprotocol.server.name=io.github.ownrun/myctx
-
-      - name: Attest container image provenance
+          (cd dist && sha256sum --check SHA256SUMS)
+          python3 .github/release.py stage
+      - name: Attest downloads
         if: ${{ !github.event.repository.private }}
         uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:
-          subject-name: ${{ steps.docker-meta.outputs.image }}
-          subject-digest: ${{ steps.push.outputs.digest }}
+          subject-path: dist/*
+      - name: Ensure archive copy support
+        run: |
+          if ! command -v skopeo; then
+            sudo apt-get update
+            sudo apt-get install -y skopeo
+          fi
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ github.token }}
+      - name: Stage the scanned images and check both platform digests
+        id: stage
+        run: bash .github/docker/publish.sh
+      - name: Attest the multi-platform index
+        if: ${{ !github.event.repository.private }}
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-name: ${{ env.IMAGE }}
+          subject-digest: ${{ steps.stage.outputs.digest }}
           push-to-registry: true
-
-      - name: Check anonymous access to the published tag
+          create-storage-record: false
+      - name: Require anonymous pulls before publishing a public release
         if: ${{ !github.event.repository.private }}
         env:
-          IMAGE: ${{ steps.docker-meta.outputs.image }}
-          TAG: ${{ needs.resolve-tag.outputs.tag }}
+          DIGEST: ${{ steps.stage.outputs.digest }}
         run: |
-          set -euo pipefail
-          anonymous="$(mktemp -d)"
-          if ! docker --config "$anonymous" pull --platform linux/amd64 "$IMAGE:$TAG"; then
-            echo "::error::Anonymous pull failed. Check container package visibility. Image archives are on the release."
-            exit 1
+          anonymous=$(mktemp -d)
+          for arch in amd64 arm64; do
+            if ! docker --config "$anonymous" pull --platform "linux/$arch" "$IMAGE@$DIGEST"; then
+              echo "::error::Check GHCR package visibility and rerun failed jobs. The release is still staged."
+              exit 1
+            fi
+          done
+      - name: Publish the verified version and move latest last
+        env:
+          GH_TOKEN: ${{ github.token }}
+          DIGEST: ${{ steps.stage.outputs.digest }}
+        run: |
+          bash .github/docker/promote.sh "$TAG"
+          python3 .github/release.py publish
+          if [[ "$TAG" != *-* ]]; then
+            bash .github/docker/promote.sh latest
           fi
+          echo "Released $TAG from $GITHUB_SHA with $IMAGE@$DIGEST" >> "$GITHUB_STEP_SUMMARY"
 
   publish-mcp-registry:
-    needs: [resolve-tag, publish-docker]
-    if: ${{ inputs.draft != true && needs.resolve-tag.outputs.prerelease != 'true' && !github.event.repository.private }}
+    needs: [verify, publish]
+    if: ${{ !contains(needs.verify.outputs.tag, '-') && !github.event.repository.private }}
     permissions:
       contents: read
       id-token: write

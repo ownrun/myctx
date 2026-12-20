@@ -15,13 +15,14 @@ Repo conventions and verification gates for contributors and coding agents worki
 - `webapp/` - Leptos CSR WebAssembly frontend (`myctx-webapp`, built with `trunk` for `wasm32-unknown-unknown` using `domain/myctx-types` and `domain/myctx-wire`).
 - `migrations/` - paired `sqlx` PostgreSQL 18 migrations (`<ts>_<desc>.up.sql` + `<ts>_<desc>.down.sql`; run as DB owner `context`).
 - `tests/` - transactional SQL suites (`tests/*.sql`) and migration/upgrade verification scripts (`tests/verify_*.sh`).
+- `scripts/` - repository conventions and guide maintenance. CI routing and regression tests live in `.github/ci/`.
 - `docs/` - Markdown guides, [architecture decisions](docs/decisions/) and research. See [how to propose a design](CONTRIBUTING.md#propose-a-design).
 - `examples/` - CI-validated `config/config.toml` and integration templates.
 
 ## Hard Rules
 
 - **Rust lints:** `unsafe_code = "forbid"`, `unwrap_used = "deny"`, `expect_used = "deny"` in non-test code.
-- **Formatting & imports:** Pass `cargo fmt --all -- --check` and strict top-level import grouping (`std`/`core`/`alloc` -> external crates -> `crate`/`super`/`self`, separated by one blank line).
+- **Formatting & imports:** Run `./scripts/fmt.sh` to apply the pinned nightly formatter. Keep import groups in order (`std`/`core`/`alloc` -> external crates -> `crate`/`super`/`self`, separated by one blank line).
 - **Printable characters:** Only printable ASCII (`0x20..=0x7E`), `\t`, `\r`, `\n`, and Unicode letters are allowed in git-tracked non-`dist` files (no em-dashes, smart quotes, or Unicode arrows).
 - **No personal context leaks:** Never put real names, handles, personal domains/hosts, IPs, account IDs, keys, or live `myctx` records into code, tests, docs, examples, screenshots, commit messages, or PR descriptions. Use fictional names (`Mom`, `Dad`, `Lee`, `Harvey`, `alice`, `bob`) and reserved domains (`example.com`, `*.example`) per [`CONTRIBUTING.md`](CONTRIBUTING.md#send-the-change).
 - **Licenses & supply chain:** `deny.toml` enforces permissive Apache-2.0-compatible licenses (anti-GPL/AGPL), crates.io-only sources, and RustSec advisories. Never add copyleft-only crates or npm packages.
@@ -59,7 +60,7 @@ Repo conventions and verification gates for contributors and coding agents worki
 ## Verification Commands
 
 ```bash
-CARGO_INCREMENTAL=0 cargo fmt --all -- --check
+./scripts/fmt.sh --check
 CARGO_INCREMENTAL=0 cargo clippy --workspace --exclude myctx-webapp --all-targets --locked -- -D warnings
 CARGO_INCREMENTAL=0 cargo clippy -p myctx-types --no-default-features --all-targets --locked -- -D warnings
 CARGO_INCREMENTAL=0 cargo clippy -p myctx-wire --all-targets --locked -- -D warnings
@@ -71,12 +72,18 @@ CARGO_INCREMENTAL=0 cargo clippy -p myctx-config --all-targets --locked -- -D wa
 CARGO_INCREMENTAL=0 cargo clippy -p myctx-blobs --all-targets --locked -- -D warnings
 CARGO_INCREMENTAL=0 cargo test --workspace --exclude myctx-webapp --exclude myctx-e2e --locked
 CARGO_INCREMENTAL=0 cargo test -p myctx-webapp --locked
+(cd webapp && trunk build --locked --release)
+# Set MYCTX_TEST_ADMIN_URL to a disposable PostgreSQL 18 cluster and MYCTX_TEST_PGVECTOR=1.
 CARGO_INCREMENTAL=0 cargo test -p myctx-e2e --test e2e_pg18 --locked
 CARGO_INCREMENTAL=0 cargo test -p myctx-types --no-default-features --locked
 cargo deny check licenses sources advisories
 
-# Docs structure and link check:
-python3 tests/verify_docs.py
+# Repository checks (Python 3.11+ and lychee, see CI for the pinned version):
+python3 scripts/check.py
+python3 scripts/check.py --npm
+python3 scripts/docs.py
+bash tests/verify_migrations.sh --pairs-only
+python3 -B -m unittest discover -s .github/ci
 
 # When UI source changes (the browser suite uses Google Chrome):
 (cd server/myctx-console/ui && npm run check && npm test && npm run build && npm run test:browser)

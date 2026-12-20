@@ -824,9 +824,10 @@ pub fn encode_hex_lower(bytes: &[u8]) -> String {
 
 #[cfg(test)]
 mod tests {
+    use std::io::Cursor;
+
     use super::*;
     use crate::test_helpers::TestTempDir;
-    use std::io::Cursor;
 
     fn temp_root(label: &str) -> TestTempDir {
         TestTempDir::uncreated(&format!("blob-test-{label}"))

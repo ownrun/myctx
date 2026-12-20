@@ -13,22 +13,6 @@ mod tests;
 use std::fs;
 
 use anyhow::{Context, Result, bail};
-use myctx_types::validated::StoreName;
-use secrecy::ExposeSecret;
-use serde::Deserialize;
-
-use crate::auth::{RawAuthConfig, resolve_raw_auth};
-use crate::defaults::{
-    default_sources_max_initial_messages, default_sources_max_message_bytes,
-    default_sources_max_sources_per_user, default_sources_poll_interval_secs,
-    default_sources_poll_tick_secs,
-};
-use crate::files::{FilesValidationMode, RawFilesConfig, resolve_raw_files};
-use crate::secrets::missing_s3_creds_message;
-use crate::server::{RawServerConfig, resolve_raw_server};
-
-pub use myctx_types::validated::{DbRole, Username};
-
 pub use auth::{
     AuthConfig, ClientAuthMethod, DEFAULT_OIDC_PROVIDER_ID, ExternalAsConfig, OidcProviderConfig,
     ProviderRegistrationMode, SessionsConfig,
@@ -47,17 +31,31 @@ pub use files::{
     MIN_MULTIPART_CHUNKS_PER_PART, MIN_MULTIPART_SESSION_TTL_SECS, RecipientPolicy, S3SseMode,
     S3StoreBootstrapConfig, S3StoreCliConfig, S3StoreConfig, StoreConfig, StoreEncryptionConfig,
 };
+use myctx_types::validated::StoreName;
+pub use myctx_types::validated::{DbRole, Username};
 pub use prereqs::{
     check_local_cas_no_encrypted_artifacts, check_local_encrypted_no_cas_artifacts,
     check_owner_only_file_mode, verify_s3_credentials_file_modes,
 };
 pub use quotas::{QuotaLimits, QuotaPeriod, QuotasConfig};
+use secrecy::ExposeSecret;
 pub use secrets::{
     RuntimeSecrets, S3Credentials, StoreSecrets, normalize_database_url, parse_32_byte_key,
 };
+use serde::Deserialize;
 pub use server::{
     DEFAULT_ALLOWED_ORIGINS, OriginsBase, ServerConfig, ServerOriginsConfig, sanitize_actor,
 };
+
+use crate::auth::{RawAuthConfig, resolve_raw_auth};
+use crate::defaults::{
+    default_sources_max_initial_messages, default_sources_max_message_bytes,
+    default_sources_max_sources_per_user, default_sources_poll_interval_secs,
+    default_sources_poll_tick_secs,
+};
+use crate::files::{FilesValidationMode, RawFilesConfig, resolve_raw_files};
+use crate::secrets::missing_s3_creds_message;
+use crate::server::{RawServerConfig, resolve_raw_server};
 
 /// Primary default configuration file path when `MYCTX_CONFIG` is unset.
 pub const DEFAULT_CONFIG_PATH: &str = "/etc/myctx/config.toml";

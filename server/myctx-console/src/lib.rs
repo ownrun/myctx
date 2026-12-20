@@ -16,7 +16,6 @@ use myctx_core::validated::{EffectiveScopes, UserId};
 use myctx_files::FileTransfers;
 use myctx_oauth::OAuthState;
 use myctx_sources::SourcesHandle;
-
 pub use routes::router;
 
 /// Shared state for the root web Console (`/`), content preview, auth, and optional IMAP sources.

@@ -5,6 +5,8 @@ on:
     branches: [main]
     paths:
       - 'examples/demo/**'
+      - 'server/myctx/sql/roles.sql'
+      - 'migrations/*.up.sql'
       - '!examples/demo/**/*.md'
       - '!examples/demo/**/*.MD'
       - '.github/workflows/demo.yml'

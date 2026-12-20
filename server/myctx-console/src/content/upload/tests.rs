@@ -1087,10 +1087,11 @@ async fn single_shot_commit_timeout_retains_write_lock_until_inner_commit_comple
 
 #[tokio::test]
 async fn single_shot_upload_timeout_returns_console_json_error_envelope() -> anyhow::Result<()> {
-    use crate::http::assert_no_store_headers;
     use axum::body::{Body, to_bytes};
     use axum::{Router, middleware};
     use tower::ServiceExt as _;
+
+    use crate::http::assert_no_store_headers;
 
     async fn slow_upload_handler() -> Response {
         tokio::time::sleep(Duration::from_secs(5)).await;

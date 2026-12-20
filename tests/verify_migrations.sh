@@ -6,6 +6,37 @@ set -euo pipefail
 # barriers for irreversible migrations. Discovers all migrations dynamically
 # from migrations/*.up.sql with zero hardcoded migration versions or stems.
 
+# Use the same validated, sorted list for the quick CI check and live replay.
+export LC_ALL=C
+shopt -s nullglob dotglob
+STEMS=()
+for file in migrations/*; do
+  if [[ ! -f "$file" || ! "$file" =~ ^migrations/([0-9]+_[a-z0-9_]+)\.(up|down)\.sql$ ]]; then
+    echo "Invalid migration filename: $file" >&2
+    exit 1
+  fi
+  stem=${BASH_REMATCH[1]}
+  if [[ ! -f "migrations/$stem.up.sql" || ! -f "migrations/$stem.down.sql" ]]; then
+    echo "Missing migration pair for $file" >&2
+    exit 1
+  fi
+  if [[ "$file" == *.up.sql ]]; then
+    STEMS+=("$stem")
+  fi
+done
+if [[ ${#STEMS[@]} -eq 0 ]]; then
+  echo "No migration pairs found" >&2
+  exit 1
+fi
+echo "Migration pairing OK (${#STEMS[@]} pairs)."
+if [[ ${1:-} == --pairs-only ]]; then
+  exit 0
+fi
+if [[ $# -ne 0 ]]; then
+  echo "Usage: $0 [--pairs-only]" >&2
+  exit 1
+fi
+
 PGHOST="${PGHOST:-127.0.0.1}"
 PGPORT="${PGPORT:-5432}"
 PGUSER="${PGUSER:-postgres}"
@@ -29,24 +60,10 @@ psql_owner() {
   PGPASSWORD="$OWNER_PASSWORD" psql --single-transaction -h "$PGHOST" -p "$PGPORT" -U "$OWNER_USER" -v ON_ERROR_STOP=1 "$@"
 }
 
-# 1. Verify CLI revert guardrails against the main database.
+# Verify CLI revert guardrails against the main database.
 "$MYCTX_BIN" revert --dry-run
 if "$MYCTX_BIN" revert --steps 1 >/dev/null 2>&1; then
   echo "FAIL: myctx revert without --yes must fail closed" >&2
-  exit 1
-fi
-
-# 2. Discover all migration stems in deterministic sorted order.
-STEMS=()
-while IFS= read -r stem; do
-  [[ -n "$stem" ]] && STEMS+=("$stem")
-done < <(
-  find migrations -maxdepth 1 -type f -name '*.up.sql' -exec basename {} .up.sql \; \
-    | LC_ALL=C sort
-)
-
-if [[ "${#STEMS[@]}" -eq 0 ]]; then
-  echo "FAIL: no migrations/*.up.sql files found" >&2
   exit 1
 fi
 
@@ -58,10 +75,6 @@ is_irreversible() {
 LAST_BARRIER_VER=""
 LATEST_VER=""
 for stem in "${STEMS[@]}"; do
-  if [[ ! -f "migrations/${stem}.down.sql" ]]; then
-    echo "FAIL: missing paired down migration migrations/${stem}.down.sql" >&2
-    exit 1
-  fi
   ver="${stem%%_*}"
   LATEST_VER="$ver"
   if is_irreversible "$stem"; then
@@ -69,7 +82,7 @@ for stem in "${STEMS[@]}"; do
   fi
 done
 
-# 3. On the main database, automatically test myctx revert -> migrate -> check
+# On the main database, automatically test myctx revert -> migrate -> check
 #    for any migrations above the latest irreversible barrier.
 if [[ -n "$LAST_BARRIER_VER" && "$LATEST_VER" > "$LAST_BARRIER_VER" ]]; then
   echo "=== Testing CLI up -> down -> up on ${PGDATABASE} for migrations > ${LAST_BARRIER_VER} ==="
@@ -83,7 +96,7 @@ elif [[ -z "$LAST_BARRIER_VER" ]]; then
   "$MYCTX_BIN" check
 fi
 
-# 4. On a fresh scratch database, partition migrations into contiguous reversible
+# On a fresh scratch database, partition migrations into contiguous reversible
 #    runs separated by irreversible barriers:
 #    - For every reversible run: up -> down (reverse) -> up (forward)
 #    - For every irreversible barrier: apply up, verify down fails closed with 0A000

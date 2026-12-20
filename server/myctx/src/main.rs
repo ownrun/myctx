@@ -65,7 +65,7 @@ enum Command {
     RolesSql,
     /// Show applied and pending sqlx migrations
     Status(DatabaseUrlArg),
-    /// Verify database connection, schema objects, and static 4-role setup
+    /// Check database setup and exit nonzero on missing roles, missing users table or identity issues
     Check(DatabaseUrlArg),
     /// Show or set the search languages (must run as DB owner `context`; `--set` reindexes every document)
     SearchLanguages(SearchLanguagesArgs),

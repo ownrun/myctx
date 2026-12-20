@@ -17,7 +17,7 @@ For substantial changes, outline the problem, alternatives, trade-offs and open 
 <a name="rust"></a>
 <a name="21-rust"></a>
 
-Build with stable Rust. The console assets are included.
+Build with stable Rust. The console assets are included. For formatting, run `./scripts/fmt.sh`. It installs the pinned nightly formatter through rustup on first use and leaves the default toolchain unchanged.
 
 ```sh
 cargo build --locked -p myctx
@@ -31,7 +31,7 @@ Follow the [project rules](AGENTS.md#hard-rules) and run the [verification comma
 <a name="web-console"></a>
 <a name="23-web-console"></a>
 
-- **Docs** - Keep each topic in [one guide](AGENTS.md#docs-ssot-ownership-map). Preserve anchors and run `python3 tests/verify_docs.py --write` before checking links.
+- **Docs** - Keep each topic in [one guide](AGENTS.md#docs-ssot-ownership-map). Preserve anchors and run `python3 scripts/docs.py --write` before checking links.
 - **Dependencies** - Run `cargo machete --with-metadata`.
 - **Console** - Use the Node.js version in [CI](.github/workflows/ci.yml), run `npm ci` in `server/myctx-console/ui` and commit the rebuilt assets.
 - **Database** - [Prepare a disposable PostgreSQL cluster](docs/setup.md#prepare-postgresql). Tests create databases and change cluster roles. Run SQL tests as a cluster administrator.
@@ -46,4 +46,10 @@ Open a focused pull request against `main`. Include regression tests and updated
 
 **Keep personal context out of the repository.** Never include real names, handles, email addresses, domains, hostnames, IP addresses, account IDs, encryption recipients/keys, or excerpts from live records in code, tests, docs, examples, screenshots, commit messages, or PR descriptions. Reuse the fictional [demo cast](examples/demo/dex.yaml) (`Mom`, `Dad`, `Lee`, `Harvey`) or `alice`/`bob` with reserved domains (`example.com`, `*.example`). Check `git diff` before pushing; if personal data enters a branch, rewrite it out before merging rather than hiding it in a later commit.
 
-The [release workflow](.github/workflows/release.yml) uses the workspace version in `Cargo.toml`. A version such as `0.1.0-rc.1` produces a GitHub prerelease and a versioned image without updating `latest`.
+## 4. Publish a release
+
+Merge the workspace version bump, lockfile and matching `## vX.Y.Z` section in [the changelog](CHANGELOG.md). Wait for [CI](.github/workflows/ci.yml) on `main`, then run [Release](.github/workflows/release.yml) on that commit from GitHub Actions. Release creates the tag. Public stable releases also run [MCP Registry publication](.github/workflows/publish-mcp.yml). Prereleases skip the registry and leave `latest` unchanged.
+
+[Package](.github/workflows/package.yml) builds the production Dockerfile natively and extracts the Linux downloads from the tested images. The final CI summary identifies release bundles. If the current commit has no bundle or it expired, manually run CI on `main` first. Release uses the successful run's artifacts without rebuilding them.
+
+Restrict the GitHub `release` environment to `main`. On the first public release, check the GHCR package visibility after staging. If anonymous pulls fail, make the package public and rerun the failed release job. Reuse the original run for retries. The workflow checks existing asset digests and refuses to replace conflicting versions.

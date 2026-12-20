@@ -1,11 +1,10 @@
 use axum::Json;
 use axum::http::{HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
+pub use myctx_types::blob::BlobError;
 use serde::Serialize;
 use serde_json::Value;
 use sqlx::postgres::PgDatabaseError;
-
-pub use myctx_types::blob::BlobError;
 
 use crate::validated::{
     AgeRecipientError, AllowedEmailError, AuditReasonError, AuthScope, BlobIdError,
