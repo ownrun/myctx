@@ -188,6 +188,7 @@ impl_json_schema_delegate! {
     OidcIssuer => String,
     StoredOidcIssuer => String,
     OidcSubject => String,
+    OidcEmail => String,
     InviteTtlHours => u32,
     InviteTtlSeconds => i32,
     BootstrapTtlMinutes => u32,

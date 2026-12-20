@@ -19,8 +19,8 @@ use myctx_core::db::{IdentityLookupStatus, ProvisionOidcUserParams};
 use myctx_core::error::{AppError, McpErrorCode};
 use myctx_core::types::{AuthAuditAction, AuthUser};
 use myctx_core::validated::{
-    AuthScope, DisplayName, DisplayNameError, EffectiveScopes, InvalidScopeCombination, Username,
-    is_loopback_url,
+    AllowedEmailError, AuthScope, DisplayName, DisplayNameError, EffectiveScopes,
+    InvalidScopeCombination, OidcEmail, Username, is_loopback_url,
 };
 use secrecy::{ExposeSecret, SecretString};
 use serde::Deserialize;
@@ -140,13 +140,15 @@ struct ExternalAccessTokenClaims {
     extra: serde_json::Map<String, serde_json::Value>,
 }
 
-impl ExternalAccessTokenClaims {
-    fn email_verified_bool(&self) -> Option<bool> {
-        match &self.email_verified {
-            Some(serde_json::Value::Bool(b)) => Some(*b),
-            _ => None,
-        }
+/// Only a boolean true from the provider establishes a verified address.
+pub fn verified_email(
+    email: Option<&str>,
+    verified: Option<&serde_json::Value>,
+) -> Result<Option<OidcEmail>, AllowedEmailError> {
+    if verified.and_then(serde_json::Value::as_bool) != Some(true) {
+        return Ok(None);
     }
+    email.map(OidcEmail::try_new).transpose()
 }
 
 #[derive(Debug, Deserialize)]
@@ -192,15 +194,6 @@ pub struct OidcIdTokenClaims {
     pub azp: Option<String>,
     #[serde(flatten)]
     pub extra: serde_json::Map<String, serde_json::Value>,
-}
-
-impl OidcIdTokenClaims {
-    pub fn email_verified_bool(&self) -> Option<bool> {
-        match &self.email_verified {
-            Some(serde_json::Value::Bool(b)) => Some(*b),
-            _ => None,
-        }
-    }
 }
 
 #[derive(Debug, Deserialize)]
@@ -446,24 +439,14 @@ pub async fn verify_access_token_detailed(
             }
             check_required_external_scopes(ext, &token_scope, &effective_scopes)?;
 
-            let email_verified = claims.email_verified_bool() == Some(true);
-            let truncated_email: String = if email_verified {
-                claims
-                    .email
-                    .as_deref()
-                    .unwrap_or("")
-                    .trim()
-                    .chars()
-                    .take(320)
-                    .collect()
-            } else {
-                String::new()
-            };
+            let email = verified_email(claims.email.as_deref(), claims.email_verified.as_ref())
+                .map_err(|err| AccessTokenVerifyError::InvalidToken(err.into()))?;
+            let email = email.as_ref().map(OidcEmail::as_str);
             let (preferred, display) = derive_jit_username_and_display(
                 issuer_no_slash,
                 sub,
                 claims.preferred_username.as_deref(),
-                (!truncated_email.is_empty()).then_some(truncated_email.as_str()),
+                email,
                 claims.name.as_deref(),
             )
             .map_err(|err| AccessTokenVerifyError::InvalidToken(err.into()))?;
@@ -472,8 +455,8 @@ pub async fn verify_access_token_detailed(
                 subject: sub,
                 preferred_username: &preferred,
                 display_name: &display,
-                email: &truncated_email,
-                email_verified,
+                email: email.unwrap_or_default(),
+                email_verified: email.is_some(),
                 starter_circles: &[],
             };
             let provisioned = match state.repo.provision_oidc_user(&params).await {
@@ -1529,6 +1512,30 @@ pub async fn probe_oidc_discovery_and_jwks(config: &Config) -> Result<OidcProbeS
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn verified_email_preserves_complete_addresses_and_requires_a_boolean_claim() -> Result<()> {
+        let yes = serde_json::json!(true);
+        let full = format!("{}@Example.com", "X".repeat(308));
+        let parsed = verified_email(Some(&full), Some(&yes))?.context("verified address")?;
+        assert_eq!(parsed.as_str(), full);
+        assert!(verified_email(Some("lee@localhost"), Some(&yes))?.is_some());
+        for invalid in [
+            format!("x{full}"),
+            "lee\n@example.com".into(),
+            "lee@@example.com".into(),
+            " ".into(),
+        ] {
+            assert!(verified_email(Some(&invalid), Some(&yes)).is_err());
+            assert_eq!(
+                verified_email(Some(&invalid), Some(&serde_json::json!("true")))?,
+                None
+            );
+            assert_eq!(verified_email(Some(&invalid), None)?, None);
+        }
+        assert_eq!(verified_email(None, Some(&yes))?, None);
+        Ok(())
+    }
 
     #[test]
     fn oidc_display_names_are_cleaned_before_shortening() -> Result<()> {

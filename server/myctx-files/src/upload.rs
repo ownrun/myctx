@@ -15,15 +15,15 @@ use myctx_core::config::FilesConfig;
 use myctx_core::db::{DbPools, TxContext, UploadBudget};
 use myctx_core::error::{AppError, McpErrorCode};
 use myctx_core::types::{AuthUser, BlobRef, FileLinkInfo, FileStorageKind};
-use myctx_core::validated::{AuditReason, ShortDescription};
+use myctx_core::validated::{AuditReason, ShortDescription, UploadFilename};
 use serde::Serialize;
 use sqlx::Row;
 use tokio::io::{AsyncRead, ReadBuf};
 use uuid::Uuid;
 
 use crate::security::{
-    enforce_mime_extension, extract_and_validate_filename, format_bytes,
-    resolve_and_enforce_upload_policy, resolve_upload_mime, sanitize_filename, sniff_mime,
+    extract_and_validate_filename, format_bytes, resolve_and_enforce_upload_policy,
+    resolve_upload_mime, sniff_mime,
 };
 
 /// Max PostgreSQL inline `BYTEA` size enforced by `vault.files` schema (`25 MiB`).
@@ -585,7 +585,7 @@ async fn store_direct_upload_inner(
 
     let filename = extract_and_validate_filename(&req.filename)?;
     let mime_type = resolve_upload_mime(req.mime_type.as_deref(), &req.bytes, req.is_text)?;
-    let filename = enforce_mime_extension(&filename, &mime_type);
+    let filename = UploadFilename::try_with_mime(&filename, &mime_type)?.into_inner();
     let description = ShortDescription::try_truncated(&req.description)?.into_inner();
     let reason = AuditReason::parse_or_default(Some(&req.reason), "MCP file upload")?;
 
@@ -990,8 +990,8 @@ async fn spill_multipart_file_to_blob_store(
 /// Filename and MIME resolution policy applied to the multipart `file` field.
 #[derive(Debug, Clone, Copy)]
 pub enum UploadMimePolicy {
-    /// Magic-byte sniff against the safe allowlist only (`415` otherwise); the client filename is
-    /// sanitized and its extension forced to match the sniffed type (share-link `/u/{tok}`).
+    /// Share links require an allowed file signature. Use "upload" for an omitted or
+    /// empty name and validate the final filename with the detected extension.
     SniffedAllowlist,
     /// Require a valid client filename, then resolve the MIME type from the declared part
     /// `Content-Type`, extension, and magic bytes via [`resolve_and_enforce_upload_policy`].
@@ -1052,22 +1052,25 @@ async fn read_unique_text_field(
 
 fn resolve_multipart_file_type(
     policy: UploadMimePolicy,
-    raw_filename: &str,
+    filename: &str,
     declared_mime: Option<&str>,
     prefix: &[u8],
 ) -> Result<(String, String, bool), AppError> {
     match policy {
         UploadMimePolicy::SniffedAllowlist => {
+            let filename = if filename.is_empty() {
+                "upload"
+            } else {
+                filename
+            };
+            let filename = extract_and_validate_filename(filename)?;
             let Some(sniffed) = sniff_mime(prefix) else {
                 return Err(AppError::UnsupportedMediaType(
                     "Unsupported file type. Allowed formats: PDF, JPEG, PNG, GIF, WebP, HEIC."
                         .to_string(),
                 ));
             };
-            let filename = enforce_mime_extension(
-                &sanitize_filename(raw_filename, sniffed.mime),
-                sniffed.mime,
-            );
+            let filename = UploadFilename::try_with_mime(&filename, sniffed.mime)?.into_inner();
             Ok((
                 filename,
                 sniffed.mime.to_string(),
@@ -1076,7 +1079,7 @@ fn resolve_multipart_file_type(
         }
         UploadMimePolicy::Declared { strict_allowlist } => {
             let (filename, mime_type) = resolve_and_enforce_upload_policy(
-                raw_filename,
+                filename,
                 declared_mime,
                 prefix,
                 strict_allowlist,
@@ -1155,11 +1158,6 @@ pub async fn parse_and_stage_multipart_upload(
                         ));
                     }
 
-                    let raw_filename = next_field.file_name().unwrap_or("").to_string();
-                    if let UploadMimePolicy::Declared { .. } = opts.mime_policy {
-                        let _ = extract_and_validate_filename(&raw_filename)?;
-                    }
-                    let declared_mime = next_field.content_type().map(str::to_string);
                     let mut field = next_field;
 
                     // Accumulate >= 12 bytes across fragmented chunks to sniff magic bytes
@@ -1174,8 +1172,8 @@ pub async fn parse_and_stage_multipart_upload(
                     let (filename, mime_type, allow_db_mime_autodetect) =
                         resolve_multipart_file_type(
                             opts.mime_policy,
-                            &raw_filename,
-                            declared_mime.as_deref(),
+                            field.file_name().unwrap_or_default(),
+                            field.content_type(),
                             &prefix,
                         )?;
 
@@ -1405,7 +1403,7 @@ max_direct_upload_bytes = 1024
         .await
         .err()
         .context("traversal filename must fail")?;
-        assert!(matches!(err, AppError::BadRequest(_)));
+        assert!(matches!(err, AppError::Validation(_)));
 
         // 4. Invalid explicit MIME type -> 400 BadRequest
         let err = store_direct_upload(

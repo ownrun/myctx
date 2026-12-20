@@ -5,7 +5,9 @@ use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use chrono::{DateTime, Utc};
 use clap::Args;
-use myctx_core::validated::{CircleName, InviteTtlHours, OidcIssuer, OidcSubject, UserId};
+use myctx_core::validated::{
+    CircleName, InviteTtlHours, OidcEmail, OidcIssuer, OidcSubject, UserId,
+};
 use rand::Rng as _;
 use serde::Serialize;
 use sha2::{Digest as _, Sha256};
@@ -230,15 +232,13 @@ pub async fn create_user_invite(pool: &PgPool, args: &UsersInviteArgs) -> Result
         Some(raw) if !raw.is_empty() => Some(OidcIssuer::try_new(raw)?.into_inner()),
         _ => None,
     };
-    let expected_email = match args.email.as_deref().map(str::trim) {
-        Some(raw) if !raw.is_empty() => {
-            if !raw.contains('@') || raw.len() > 320 {
-                bail!("invalid --email value {raw:?}");
-            }
-            Some(raw.to_ascii_lowercase())
-        }
-        _ => None,
-    };
+    let expected_email = args
+        .email
+        .as_deref()
+        .filter(|s| !s.trim().is_empty())
+        .map(OidcEmail::try_new)
+        .transpose()?
+        .map(|email| email.as_str().to_ascii_lowercase());
 
     let mut circle_set = BTreeSet::new();
     for raw in &args.circles {

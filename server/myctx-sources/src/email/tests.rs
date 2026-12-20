@@ -1,5 +1,5 @@
 use anyhow::Context as _;
-use myctx_types::validated::{Tag, TagError, ValidationError};
+use myctx_types::validated::{DocumentTitle, Tag, TagError, ValidationError};
 use uuid::Uuid;
 
 use super::parse::{MAX_ATTACHMENTS_PER_EMAIL, MAX_BODY_CHARS};
@@ -123,6 +123,49 @@ fn html_to_plain_text_strips_scripts_styles_and_decodes_entities() {
     assert!(text.contains("Early dismissal \u{2014} Friday at 1:30pm."));
     assert!(text.contains("- Bring lunch"));
     assert!(text.contains("- Wear sneakers"));
+}
+
+#[test]
+fn long_subjects_use_the_document_limit_without_changing_fallback_keys() -> anyhow::Result<()> {
+    let subject = "a".repeat(DocumentTitle::MAX_CHARS + 10);
+    let raw = format!("From: Lee <lee@example.com>\r\nSubject: {subject}\r\n\r\nHello");
+    let parsed = parse_rfc5322(raw.as_bytes(), false, 1024).context("expected email")?;
+    let preview = parse_rfc5322_header_preview(raw.as_bytes());
+    assert_eq!(parsed.subject, "a".repeat(DocumentTitle::MAX_CHARS));
+    assert_eq!(preview.subject, parsed.subject);
+    let mut previous = parsed.clone();
+    previous.subject = "a".repeat(200);
+    let id = Uuid::nil();
+    assert_eq!(
+        compute_external_key(id, &previous),
+        compute_external_key(id, &parsed)
+    );
+    // The previous key included the space when the subject was cut between words.
+    let prefix = format!("{} ", "a".repeat(199));
+    let raw = format!("Subject: {prefix}next word\r\n\r\nHello");
+    let current = parse_rfc5322(raw.as_bytes(), false, 1024).context("expected email")?;
+    let mut old = current.clone();
+    old.subject = prefix;
+    assert_eq!(
+        compute_external_key(id, &old),
+        compute_external_key(id, &current)
+    );
+
+    let cfg: ImapSourceConfig = serde_json::from_str(r#"{"host":"imap.example.com"}"#)?;
+    let saved = prepare_email_document(id, "Inbox", "lee", "INBOX", &cfg, parsed.clone())?
+        .context("expected import")?;
+    assert_eq!(saved.title, parsed.subject);
+    let thread = prepare_email_thread_document_for_import(
+        id,
+        "Inbox",
+        "lee",
+        &cfg,
+        vec![("INBOX".into(), 1, parsed)],
+        None,
+        &[],
+    )?;
+    assert_eq!(thread.document.title, saved.title);
+    Ok(())
 }
 
 #[test]

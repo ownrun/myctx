@@ -8,7 +8,7 @@ use bytes::Bytes;
 use myctx_blobs::BlobStore;
 use myctx_core::error::AppError;
 use myctx_core::types::{UploadState, UploadTarget};
-use myctx_core::validated::UserId;
+use myctx_core::validated::{UploadFilename, UserId};
 use uuid::Uuid;
 
 use super::download::gateway_download;
@@ -289,14 +289,14 @@ async fn stage_raw_body_stream_rejects_empty_and_oversized_and_streams_blob() ->
     let blobs: Arc<dyn BlobStore> = local_blobs.clone();
 
     // 1. 0-byte body -> 400 BadRequest
-    let err_empty = stage_raw_body_stream(&blobs, Body::empty(), None, 0, 1024)
+    let err_empty = stage_raw_body_stream(&blobs, Body::empty(), "empty", None, 0, 1024)
         .await
         .err()
         .context("empty body must fail")?;
     assert!(matches!(err_empty, AppError::BadRequest(_)));
 
     // 2. Oversized body -> 413 PayloadTooLarge and zero blobs written
-    let err_big = stage_raw_body_stream(&blobs, Body::from(vec![b'A'; 2048]), None, 0, 1024)
+    let err_big = stage_raw_body_stream(&blobs, Body::from(vec![b'A'; 2048]), "big", None, 0, 1024)
         .await
         .err()
         .context("oversized body must fail")?;
@@ -305,14 +305,30 @@ async fn stage_raw_body_stream_rejects_empty_and_oversized_and_streams_blob() ->
 
     // 3. Valid PDF with curl default Content-Type -> upgrades MIME to application/pdf & stores blob
     let pdf_bytes = b"%PDF-1.7\nraw put stream payload".to_vec();
-    let (mime, staged) = stage_raw_body_stream(
+    let too_long = "x".repeat(myctx_core::validated::UploadFilename::MAX_CHARS);
+    assert!(matches!(
+        stage_raw_body_stream(
+            &blobs,
+            Body::from(pdf_bytes.clone()),
+            &too_long,
+            None,
+            0,
+            4096
+        )
+        .await,
+        Err(AppError::Validation(_))
+    ));
+    assert!(local_blobs.list_all_local().await?.is_empty());
+    let (filename, mime, staged) = stage_raw_body_stream(
         &blobs,
         Body::from(pdf_bytes.clone()),
+        "scan",
         Some("application/x-www-form-urlencoded"),
         0,
         4096,
     )
     .await?;
+    assert_eq!(filename, "scan.pdf");
     assert_eq!(mime, "application/pdf");
     match staged {
         StagedUpload::Blob {
@@ -329,9 +345,10 @@ async fn stage_raw_body_stream_rejects_empty_and_oversized_and_streams_blob() ->
     }
 
     // 4. Inline threshold active -> keeps small text payload inline
-    let (mime_txt, staged_inline) = stage_raw_body_stream(
+    let (_, mime_txt, staged_inline) = stage_raw_body_stream(
         &blobs,
         Body::from("hello raw inline"),
+        "hello.txt",
         Some("text/plain"),
         1024,
         4096,
@@ -362,7 +379,7 @@ async fn raw_put_oversized_and_broken_stream_return_413_400_with_zero_orphan_blo
     let handler = move |body: Body| {
         let blobs = blobs.clone();
         async move {
-            match stage_raw_body_stream(&blobs, body, None, 0, max_blob_bytes).await {
+            match stage_raw_body_stream(&blobs, body, "sample", None, 0, max_blob_bytes).await {
                 Ok(_) => StatusCode::CREATED.into_response(),
                 Err(err) => err.into_response(),
             }
@@ -806,8 +823,7 @@ async fn cap_multipart_init_route_enforces_csrf_schema_and_reverts_cap_on_local_
 }
 
 #[tokio::test]
-async fn gateway_multipart_next_field_preserves_413_on_framing_limit_and_400_on_malformed()
--> anyhow::Result<()> {
+async fn gateway_multipart_checks_framing_and_final_filename() -> anyhow::Result<()> {
     use axum::http::Method;
     use tower::ServiceExt as _;
 
@@ -832,17 +848,54 @@ async fn gateway_multipart_next_field_preserves_413_on_framing_limit_and_400_on_
                     )
                     .await
                     {
-                        Ok(_) => StatusCode::OK.into_response(),
+                        Ok(file) => file.filename.into_response(),
                         Err(err) => upload_error_response(err),
                     }
                 }
             }
         })
-        .layer(DefaultBodyLimit::max(256)),
+        .layer(DefaultBodyLimit::max(512)),
     );
 
     let boundary = "----lc-gw-limit";
     let ct = format!("multipart/form-data; boundary={boundary}");
+
+    for (filename, status) in [
+        (None, StatusCode::OK),
+        (Some(String::new()), StatusCode::OK),
+        (
+            Some("a".repeat(UploadFilename::MAX_CHARS)),
+            StatusCode::BAD_REQUEST,
+        ),
+        (
+            Some("a".repeat(UploadFilename::MAX_CHARS + 1)),
+            StatusCode::BAD_REQUEST,
+        ),
+    ] {
+        let param = filename
+            .map(|name| format!("; filename=\"{name}\""))
+            .unwrap_or_default();
+        let body = format!(
+            "--{boundary}\r\nContent-Disposition: form-data; name=\"file\"{param}\r\n\r\n%PDF-1.4\n%%EOF\r\n--{boundary}--\r\n"
+        );
+        let resp = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method(Method::POST)
+                    .uri("/upload")
+                    .header(header::CONTENT_TYPE, &ct)
+                    .body(Body::from(body))?,
+            )
+            .await?;
+        assert_eq!(resp.status(), status, "{param}");
+        if status.is_success() {
+            assert_eq!(
+                axum::body::to_bytes(resp.into_body(), 128).await?,
+                "upload.pdf"
+            );
+        }
+    }
 
     // 1. Oversized multipart framing/preamble triggers `LengthLimitError` inside
     //    `multipart.next_field()` and MUST map to 413 Payload Too Large (not 400).

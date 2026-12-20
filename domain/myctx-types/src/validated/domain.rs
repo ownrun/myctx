@@ -501,7 +501,7 @@ impl SourceName {
 
 single_line_validator!(UploadFilename, UploadFilenameError, "filename");
 
-/// Validated attachment filename (`1..=255` chars, trimmed, no control chars).
+/// Validated attachment filename (trimmed, nonempty, no control characters).
 #[nutype(
     sanitize(trim),
     validate(with = UploadFilename::validate, error = UploadFilenameError),
@@ -525,7 +525,32 @@ single_line_validator!(UploadFilename, UploadFilenameError, "filename");
 pub struct UploadFilename(String);
 
 impl UploadFilename {
-    const MAX_CHARS: usize = 255;
+    pub const MAX_CHARS: usize = 200;
+
+    /// Discard the client-side path, then validate the entire submitted basename.
+    pub fn try_from_path(raw: &str) -> Result<Self, UploadFilenameError> {
+        Self::try_new(Self::basename(raw))
+    }
+
+    fn basename(raw: &str) -> &str {
+        raw.rsplit(['/', '\\'])
+            .next()
+            .unwrap_or_default()
+            .trim()
+            .trim_start_matches('.')
+            .trim()
+    }
+
+    /// Best-effort basename for external metadata. Callers choose a fallback for empty names.
+    pub fn sanitize_truncated(raw: &str) -> Option<String> {
+        let cleaned: String = raw.chars().filter(|c| !c.is_control()).collect();
+        let mut name: String = Self::basename(&cleaned)
+            .chars()
+            .take(Self::MAX_CHARS)
+            .collect();
+        name.truncate(name.trim_end().len());
+        (!name.is_empty()).then_some(name)
+    }
 
     pub fn as_str(&self) -> &str {
         self.as_ref()

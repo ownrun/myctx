@@ -137,11 +137,14 @@ pub fn normalize_whitespace(input: &str) -> String {
     out.trim().to_string()
 }
 
-pub fn clean_single_line(raw: &str, max_chars: usize) -> String {
+pub fn normalize_single_line(raw: &str) -> String {
     let cleaned: String = raw
         .chars()
         .map(|c| if c.is_control() { ' ' } else { c })
         .collect();
-    let collapsed = cleaned.split_whitespace().collect::<Vec<_>>().join(" ");
-    collapsed.chars().take(max_chars).collect()
+    cleaned.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+pub fn clean_single_line(raw: &str, max_chars: usize) -> String {
+    normalize_single_line(raw).chars().take(max_chars).collect()
 }
