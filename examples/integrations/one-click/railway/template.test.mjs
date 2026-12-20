@@ -7,34 +7,33 @@ const spec = await config(createRailwayContext(), project);
 const services = Object.fromEntries(spec.resources
   .filter(r => r.type === "service")
   .map(r => [r.name, r]));
-const { postgres, bootstrap, migrate, myctx } = services;
+const { postgres, bootstrap, myctx } = services;
 
 test("only the app needs a public HTTP domain and each volume belongs to one service", () => {
   assert.equal(postgres.volumeAttachments.pgdata.mountPath, "/var/lib/postgresql");
   assert.equal(myctx.volumeAttachments.state.mountPath, "/var/lib/myctx");
   assert.equal(myctx.deploy.healthcheckPath, "/healthz");
-  for (const s of [postgres, bootstrap, migrate]) {
+  for (const s of [postgres, bootstrap]) {
     assert.equal(s.networking, undefined);
     assert.equal(s.variables.PORT, undefined);
   }
-  for (const s of [bootstrap, migrate]) {
-    assert.equal(s.deploy.restartPolicyType, "ON_FAILURE");
-    assert.equal(s.volumeAttachments, undefined);
-  }
+  assert.equal(bootstrap.deploy.restartPolicyType, "ON_FAILURE");
+  assert.equal(bootstrap.volumeAttachments, undefined);
+  assert.equal(bootstrap.deploy.startCommand, "/usr/local/bin/myctx bootstrap");
+  assert.deepEqual(Object.keys(services).sort(), ["bootstrap", "myctx", "postgres"]);
 });
 
 test("generate credentials inside Railway and isolate the runtime login", () => {
   for (const secret of [postgres.variables.POSTGRES_PASSWORD,
-    bootstrap.variables.OWNER_PASSWORD, bootstrap.variables.RUNTIME_PASSWORD]) {
+    bootstrap.variables.CONTEXT_OWNER_PASSWORD, bootstrap.variables.MYCTX_MCP_PASSWORD]) {
     assert.match(secret.value.generator, /^\$\{\{secret\(/);
     assert.equal(secret.value.value, undefined);
   }
-  assert.equal(bootstrap.variables.PGPASSWORD.resource, "service.postgres");
-  assert.equal(bootstrap.variables.PGPASSWORD.output, "POSTGRES_PASSWORD");
-  assert.match(migrate.variables.DATABASE_URL.value, /context:.*bootstrap\.OWNER_PASSWORD/);
-  assert.match(myctx.variables.MYCTX_DB_URL.value, /myctx_mcp:.*bootstrap\.RUNTIME_PASSWORD/);
+  assert.equal(bootstrap.variables.POSTGRES_PASSWORD.resource, "service.postgres");
+  assert.equal(bootstrap.variables.POSTGRES_PASSWORD.output, "POSTGRES_PASSWORD");
+  assert.match(myctx.variables.MYCTX_DB_URL.value, /myctx_mcp:.*bootstrap\.MYCTX_MCP_PASSWORD/);
   assert.doesNotMatch(JSON.stringify(myctx), /OWNER_PASSWORD|POSTGRES_PASSWORD|PGPASSWORD/);
-  assert.equal(myctx.source.image, migrate.source.image);
+  assert.equal(myctx.source.image, bootstrap.source.image);
   assert.match(myctx.variables.MYCTX_CONFIG_TOML.value, /RAILWAY_PUBLIC_DOMAIN/);
   for (const key of ["OIDC_ISSUER", "OIDC_CLIENT_ID"]) {
     assert.equal(myctx.variables[key].value.isOptional, false);
@@ -46,8 +45,7 @@ test("composer keeps references and generators unresolved", async () => {
   const { execFileSync } = await import("node:child_process");
   const inputs = name => JSON.parse(execFileSync(process.execPath, ["composer.mjs", name]));
   assert.equal(inputs("postgres").POSTGRES_PASSWORD, postgres.variables.POSTGRES_PASSWORD.value.generator);
-  assert.equal(inputs("bootstrap").PGPASSWORD, "${{postgres.POSTGRES_PASSWORD}}");
-  assert.equal(inputs("migrate").DATABASE_URL, migrate.variables.DATABASE_URL.value);
+  assert.equal(inputs("bootstrap").POSTGRES_PASSWORD, "${{postgres.POSTGRES_PASSWORD}}");
   const app = inputs("myctx");
   assert.equal(app.OIDC_ISSUER, "");
   assert.equal(app.OIDC_CLIENT_ID, "");

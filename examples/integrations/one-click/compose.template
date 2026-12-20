@@ -3,13 +3,14 @@ services:
     image: ${MYCTX_IMAGE:-ghcr.io/ownrun/myctx:latest}
     restart: unless-stopped
     depends_on:
-      migrate:
+      bootstrap:
         condition: service_completed_successfully
 @PORTS@
     environment:
 @DOMAIN@      MYCTX_DB_URL: postgresql://myctx_mcp:${MYCTX_MCP_PASSWORD:?required}@postgres:5432/context
+      MYCTX_CONFIG_TOML: |
+        @CONFIG@
     volumes:
-      - config:/etc/myctx:ro
       - state:/var/lib/myctx
     read_only: true
     tmpfs: [/tmp]
@@ -31,49 +32,20 @@ services:
       retries: 30
 
   bootstrap:
-    image: postgres:18
+    image: ${MYCTX_IMAGE:-ghcr.io/ownrun/myctx:latest}
     restart: "no"
     depends_on:
       postgres:
         condition: service_healthy
+    command: ["bootstrap"]
+    healthcheck:
+      disable: true
     environment:
       PGHOST: postgres
-      PGDATABASE: context
-      PGUSER: postgres
-      PGPASSWORD: ${POSTGRES_PASSWORD:?required}
-      OWNER_PASSWORD: ${CONTEXT_OWNER_PASSWORD:?required}
-      RUNTIME_PASSWORD: ${MYCTX_MCP_PASSWORD:?required}
-      PUBLIC_URL: ${PUBLIC_URL:?required}
-      OIDC_ISSUER: ${OIDC_ISSUER:?required}
-      OIDC_CLIENT_ID: ${OIDC_CLIENT_ID:?required}
-    volumes:
-      - config:/config
-    entrypoint: ["/bin/bash", "-ec"]
-    command:
-      - |
-        @BOOTSTRAP@
-        [[ "$$PUBLIC_URL" =~ ^https://[a-zA-Z0-9.-]+$$ && "$$OIDC_ISSUER" == https://* && -n "$$OIDC_CLIENT_ID" ]]
-        # Quote operator input as TOML strings, outside the shell program.
-        psql -XqAt -v ON_ERROR_STOP=1 > /config/config.new <<'SQL'
-        \getenv url PUBLIC_URL
-        \getenv issuer OIDC_ISSUER
-        \getenv client OIDC_CLIENT_ID
-        SELECT format('@CONFIG@', to_json(:'url'::text), to_json(:'issuer'::text), to_json(:'client'::text));
-        SQL
-        chmod 644 /config/config.new
-        mv /config/config.new /config/config.toml
-
-  migrate:
-    image: ${MYCTX_IMAGE:-ghcr.io/ownrun/myctx:latest}
-    restart: "no"
-    depends_on:
-      bootstrap:
-        condition: service_completed_successfully
-    command: ["migrate"]
-    environment:
-      DATABASE_URL: postgresql://context:${CONTEXT_OWNER_PASSWORD:?required}@postgres:5432/context
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?required}
+      CONTEXT_OWNER_PASSWORD: ${CONTEXT_OWNER_PASSWORD:?required}
+      MYCTX_MCP_PASSWORD: ${MYCTX_MCP_PASSWORD:?required}
 
 volumes:
   pgdata:
-  config:
   state:

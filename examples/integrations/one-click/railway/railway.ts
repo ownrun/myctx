@@ -19,26 +19,14 @@ export default defineRailway(() => {
   });
 
   const bootstrap = service("bootstrap", {
-    source: postgres,
-    start: `/bin/bash -ec 'exec /bin/bash -e <<< "$BOOTSTRAP_SCRIPT"'`,
-    deploy: once,
-    env: {
-      PGDATABASE: db.env.POSTGRES_DB,
-      PGHOST: db.env.RAILWAY_PRIVATE_DOMAIN,
-      PGUSER: "postgres",
-      PGPASSWORD: db.env.POSTGRES_PASSWORD,
-      OWNER_PASSWORD: password(),
-      RUNTIME_PASSWORD: password(),
-      BOOTSTRAP_SCRIPT: readFileSync(new URL("./bootstrap.sh", import.meta.url), "utf8"),
-    },
-  });
-
-  const migrate = service("migrate", {
     source: myctx,
-    start: "/usr/local/bin/myctx migrate --wait-for-db-secs 180",
+    start: "/usr/local/bin/myctx bootstrap",
     deploy: once,
     env: {
-      DATABASE_URL: "postgresql://context:${{bootstrap.OWNER_PASSWORD}}@${{postgres.RAILWAY_PRIVATE_DOMAIN}}:5432/context",
+      PGHOST: db.env.RAILWAY_PRIVATE_DOMAIN,
+      POSTGRES_PASSWORD: db.env.POSTGRES_PASSWORD,
+      CONTEXT_OWNER_PASSWORD: password(),
+      MYCTX_MCP_PASSWORD: password(),
     },
   });
 
@@ -52,11 +40,11 @@ export default defineRailway(() => {
       RAILWAY_RUN_UID: "0",
       OIDC_ISSUER: { description: "Exact HTTPS issuer for your OIDC provider", isOptional: false },
       OIDC_CLIENT_ID: { description: "Public console client ID", isOptional: false },
-      MYCTX_DB_URL: "postgresql://myctx_mcp:${{bootstrap.RUNTIME_PASSWORD}}@${{postgres.RAILWAY_PRIVATE_DOMAIN}}:5432/context",
+      MYCTX_DB_URL: "postgresql://myctx_mcp:${{bootstrap.MYCTX_MCP_PASSWORD}}@${{postgres.RAILWAY_PRIVATE_DOMAIN}}:5432/context",
       MYCTX_CONFIG_TOML: readFileSync(new URL("./inline.toml", import.meta.url), "utf8"),
     },
     volumeMounts: { "/var/lib/myctx": state },
   });
 
-  return project("myctx", { resources: [db, bootstrap, migrate, app, pgdata, state] });
+  return project("myctx", { resources: [db, bootstrap, app, pgdata, state] });
 });

@@ -52,4 +52,4 @@ class OneClick(unittest.TestCase):
         for name in config["env"]:
             self.assertIn("${" + name + ":", (folder / "docker-compose.yml").read_text())
         json.loads((STACK / "hetzner/apps/hetzner/myctx/metadata.json").read_text())
-        tomllib.loads((STACK / "railway/config.toml").read_text())
+        tomllib.loads((STACK / "railway/inline.toml").read_text())

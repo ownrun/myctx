@@ -24,7 +24,6 @@ fi
     unset COMPOSE_FILE
     docker compose -f "$scratch/external/compose.yaml" config -q
     docker compose -f dokploy/blueprints/myctx/docker-compose.yml config -q
-    docker compose -f railway/compose.yaml config -q
     SERVICE_URL_MYCTX_8090=$PUBLIC_URL SERVICE_PASSWORD_64_POSTGRES=$POSTGRES_PASSWORD \
         SERVICE_PASSWORD_64_OWNER=$CONTEXT_OWNER_PASSWORD SERVICE_PASSWORD_64_RUNTIME=$MYCTX_MCP_PASSWORD \
         docker compose -f coolify/myctx.yaml config -q
@@ -36,8 +35,14 @@ docker compose config --format json | python3 -c '
 import json, sys
 services = json.load(sys.stdin)["services"]
 app = services["myctx"]
-assert app["image"] == services["migrate"]["image"]
-assert set(app["environment"]) == {"MYCTX_DB_URL"}
+assert app["image"] == services["bootstrap"]["image"]
+assert services["bootstrap"]["command"] == ["bootstrap"]
+assert "migrate" not in services
+assert set(app["environment"]) == {"MYCTX_DB_URL", "MYCTX_CONFIG_TOML"}
+import tomllib
+config = tomllib.loads(app["environment"]["MYCTX_CONFIG_TOML"])
+assert config["server"]["public_base_url"] == "https://ctx.example.com"
+assert config["auth"]["provider"]["issuer"] == "https://auth.example.com/auth/v1"
 assert app["environment"]["MYCTX_DB_URL"].startswith("postgresql://myctx_mcp:")
 assert not services["postgres"].get("ports")
 for svc in services.values():
@@ -67,7 +72,6 @@ trap cleanup EXIT
 
 start() {
     docker compose up -d --wait --wait-timeout 120
-    docker compose run --rm --no-deps migrate check >/dev/null
     curl -fsS "http://$(docker compose port myctx 8090)/readyz"
     local edge
     edge=$(docker compose port caddy 443)
