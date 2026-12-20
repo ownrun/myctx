@@ -38,6 +38,9 @@ updates:
     directory: "/examples/integrations/docker"
     schedule:
       interval: "weekly"
+    ignore:
+      - dependency-name: "node"
+        versions: [">= 25, < 26"]
     groups:
       runtime-images:
         patterns: ["*"]
