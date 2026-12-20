@@ -5,18 +5,21 @@ use std::time::Duration;
 use anyhow::{Context, Result, bail, ensure};
 use clap::Args;
 use secrecy::{ExposeSecret, SecretString};
-use sqlx::postgres::PgConnectOptions;
+use sqlx::postgres::{PgConnectOptions, PgSslMode};
 use sqlx::{Connection, PgConnection};
 
 use super::bootstrap::{ROLES_SQL, cmd_check, cmd_migrate, owner_pool_options};
 
 #[derive(Debug, Clone, Args)]
 pub struct BootstrapArgs {
-    /// PostgreSQL TCP hostname (password authentication required)
-    #[arg(long, env = "PGHOST")]
+    /// Direct PostgreSQL TCP host, without a URL or port. Use password authentication.
+    #[arg(long, env = "PGHOST", hide_env_values = true)]
     host: String,
-    #[arg(long, env = "PGPORT", default_value_t = 5432)]
+    #[arg(long, env = "PGPORT", default_value_t = 5432, value_parser = clap::value_parser!(u16).range(1..))]
     port: u16,
+    /// TLS mode for all connections. For verified TLS use verify-full and PGSSLROOTCERT.
+    #[arg(long, env = "PGSSLMODE", default_value = "prefer")]
+    ssl_mode: PgSslMode,
     /// Maximum time to wait for the initial administrator connection
     #[arg(long, default_value_t = 120, value_parser = clap::value_parser!(u32).range(1..=3600))]
     wait_for_db_secs: u32,
@@ -130,8 +133,16 @@ async fn prepare(admin: &mut PgConnection, owner: &str, runtime: &str) -> Result
 
 pub async fn cmd_bootstrap(args: BootstrapArgs) -> Result<()> {
     ensure!(
-        !args.host.trim().is_empty() && !args.host.starts_with('/'),
-        "expected a PostgreSQL TCP host"
+        !args.host.is_empty()
+            && !args.host.contains(['/', '@', ',', '?'])
+            && !args.host.contains(char::is_whitespace)
+            && (!args.host.contains(':') || args.host.parse::<std::net::Ipv6Addr>().is_ok()),
+        "expected a single PostgreSQL TCP host without a URL or port"
+    );
+    // SQLx honors PGHOSTADDR even after .host(), bypassing DNS for --host.
+    ensure!(
+        env::var_os("PGHOSTADDR").is_none(),
+        "unset PGHOSTADDR and specify the intended server with --host or PGHOST"
     );
     let admin_password = password("POSTGRES_PASSWORD")?;
     let owner = password("CONTEXT_OWNER_PASSWORD")?;
@@ -149,6 +160,7 @@ pub async fn cmd_bootstrap(args: BootstrapArgs) -> Result<()> {
         PgConnectOptions::new_without_pgpass()
             .host(&args.host)
             .port(args.port)
+            .ssl_mode(args.ssl_mode)
             .database("context")
             .username(user)
             .password(pw)

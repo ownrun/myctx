@@ -81,14 +81,26 @@ For a native Linux service, skip to [systemd](#linux-with-systemd).
 
 ## 3. Docker Compose
 
+<a name="database-bootstrap"></a>
+
 <details>
-<summary>Automated database setup for image-only deployments</summary>
+<summary>Image-only deployments with a one-shot database job</summary>
 
-If your platform runs one-shot jobs, use `myctx bootstrap` with a dedicated PostgreSQL 18 cluster, an empty `context` database and password authentication over TCP. See `myctx bootstrap --help` for the job inputs. Supply the passwords through your platform's secret store. Only this job needs all three. Run the same image as the server. The manual Compose instructions below use their own initialization and migration steps. Choose one setup method per database.
+Use `myctx bootstrap` when the platform provides a dedicated PostgreSQL 18 server and can run a setup job before the app. For the manual Compose installation below, skip this job. If you already have a provisioned database, follow the [owner migration procedure](operations.md#upgrade).
 
-On first run the job installs the [roles](../server/myctx/sql/roles.sql) and extensions, connects as the database owner to migrate and check the schema, then enables the restricted login. Start the app with only its runtime credentials after the job succeeds. If interrupted, retry with the same passwords. The job refuses to adopt an existing installation, rotate stored passwords or reopen a login disabled after setup.
+**Prepare PostgreSQL.** Start with an empty `context` database owned by `postgres` and the extensions available in the [PostgreSQL image](https://hub.docker.com/_/postgres). With that image set `POSTGRES_DB=context` on first start. The job needs a direct, password-authenticated TCP connection as `postgres` with superuser privileges. A transaction pooler, a socket with peer authentication or a managed service that provides only an owner URL cannot perform this setup.
 
-For an [upgrade](operations.md#upgrade), back up first, stop the server, rerun the job with the new image and restart only after success. The first-install login restriction does not pause existing clients during upgrades.
+**Run the job.** Use the same image as the app. Read `myctx bootstrap --help` for the inputs. Supply the database administrator's existing password and two independent new passwords for the owner and runtime login. Store them as secrets and pass them to the job through the environment or mounted files. Keep them for retries. With the database named `context` and its Compose service named `postgres`, the command inside the setup container is
+
+```sh
+myctx bootstrap --host postgres
+```
+
+With the image entrypoint, use `command: ["bootstrap", "--host", "postgres"]`. Use the database service's private DNS name and container port on a shared network. From a host, use its reachable hostname and published port with `--port`. The job does not use `DATABASE_URL` or the server's runtime URL. For TLS with server verification, mount the issuing CA certificate, set `PGSSLROOTCERT` to its path and pass `--ssl-mode verify-full` with the hostname on the certificate. See [PostgreSQL certificate verification](https://www.postgresql.org/docs/18/libpq-ssl.html).
+
+**Wait for success.** The job waits for the initial connection, installs the [roles](../server/myctx/sql/roles.sql) and extensions, then reconnects as `context` to migrate and check the database. On first install it enables the restricted login only after those checks pass and tests the login before exiting. Give the server only the runtime connection as `myctx_mcp` using the [configuration guide](../examples/config/config.toml).
+
+If the connection times out, check the network and listener from the job's network. If authentication fails, check the role named in the error and its saved secret. Fix the cause and rerun the job. It refuses to take over an existing installation, rotate saved passwords or reopen a login disabled after setup. Follow the [upgrade runbook](operations.md#upgrade) for later releases.
 
 </details>
 

@@ -33,6 +33,9 @@ expect_failure() {
     fi
 }
 
+PGHOSTADDR=127.0.0.1 expect_failure 'unset PGHOSTADDR'
+PGSSLMODE=invalid expect_failure 'ssl-mode'
+PGHOST=postgres.example:5432 expect_failure 'single PostgreSQL TCP host'
 for _ in {1..60}; do
     if "$engine" exec "$db" pg_isready -q -h 127.0.0.1 -U postgres -d context; then break; fi
     sleep 1
@@ -66,7 +69,8 @@ CONTEXT_OWNER_PASSWORD=$(openssl rand -hex 32) expect_failure 'owner login faile
 printf '%s\n' "$MYCTX_MCP_PASSWORD" >runtime
 (
     unset MYCTX_MCP_PASSWORD
-    MYCTX_MCP_PASSWORD_FILE=runtime bootstrap
+    MYCTX_MCP_PASSWORD_FILE=runtime PGHOST=postgres.example PGPORT=1 \
+        "$binary" bootstrap --host 127.0.0.1 --port "${address##*:}" >result.log 2>&1
 ) || { cat result.log >&2; exit 1; }
 sql 'ALTER ROLE myctx_mcp NOLOGIN'
 expect_failure 'unexpected login state'
