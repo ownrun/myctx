@@ -254,7 +254,9 @@ If you configured embeddings, [enroll your account](#enroll-and-verify). Before 
 <details>
 <summary>Install the binary and run PostgreSQL on the same host without Docker</summary>
 
-Use the [verified release binary](../SECURITY.md#verify-a-linux-binary) or [build from reviewed source](../CONTRIBUTING.md#build-and-test). Place the binary at `/usr/local/bin/myctx` (`0755`). Install PostgreSQL 18 with `pg_trgm` and `unaccent`, using peer authentication on `/run/postgresql`. Create the service accounts.
+Use the [verified release binary](../SECURITY.md#verify-a-linux-binary) or [build from reviewed source](../CONTRIBUTING.md#build-and-test). Place the binary at `/usr/local/bin/myctx` (`0755`). Install your distribution's system CA certificates (`ca-certificates` on Debian). The server needs a trust store at startup to initialize HTTPS for sign-in, even if the CLI works without one.
+
+Install PostgreSQL 18 with `pg_trgm` and `unaccent`, using peer authentication on `/run/postgresql`. Create the service accounts.
 
 ```sh
 sudo useradd --system --user-group --no-create-home context

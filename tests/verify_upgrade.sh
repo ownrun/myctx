@@ -12,7 +12,10 @@ trap 'rm -rf "$scratch"' EXIT
 # Each baseline gets a separate cluster. Only loopback is available to the
 # database and applications. No caller credentials enter the containers.
 verify_installation() (
-  local previous=$1 config=$2 pg server=
+  local previous=$1 config=$2 pg db server=
+  # A native installation supplies its OS trust store. The image must supply its own.
+  local roots=/etc/ssl/certs/ca-certificates.crt
+  test -s "$roots"
   pg=$(docker run -d --network none -e POSTGRES_PASSWORD=postgres -e POSTGRES_DB=installed \
     postgres:18@sha256:5bf055c7e002b432aea71501b03b09c53097f68e4456a87529efb48637fae579)
   trap '
@@ -48,9 +51,11 @@ SQL
   # Upgrade the original with the standalone binary at the glibc floor.
   # Independently migrate the restored backup using the production image.
   for db in installed recovered; do
+    echo "Verifying $db database and server startup"
     local app=(--pull never "$image")
     if [[ "$db" == installed ]]; then
-      app=(-v "$PWD/dist/$binary:/usr/local/bin/myctx:ro" "$bookworm" /usr/local/bin/myctx)
+      app=(-v "$roots:$roots:ro" -v "$PWD/dist/$binary:/usr/local/bin/myctx:ro"
+        "$bookworm" /usr/local/bin/myctx)
     fi
     local admin=(docker run --rm "${common[@]}" -e "DATABASE_URL=postgresql://context:context@127.0.0.1/$db" "${app[@]}")
     "${admin[@]}" roles-sql | sql "$db"
@@ -61,12 +66,11 @@ SQL
     server=$(docker run -d "${common[@]}" --tmpfs /var/lib/myctx:uid=65532,gid=65532,mode=0700 \
       -v "$config:/settings.toml:ro" -e MYCTX_CONFIG=/settings.toml \
       -e "MYCTX_DB_URL=postgresql://myctx_mcp:runtime@127.0.0.1/$db" "${app[@]}" serve)
-    for _ in {1..30}; do
+    for attempt in {1..30}; do
       if docker exec "$server" /usr/local/bin/myctx healthcheck 2>/dev/null; then break; fi
-      [[ $(docker inspect -f '{{.State.Running}}' "$server") == true ]]
+      [[ $attempt -lt 30 && $(docker inspect -f '{{.State.Running}}' "$server") == true ]]
       sleep 1
     done
-    docker exec "$server" /usr/local/bin/myctx healthcheck
     docker rm -f "$server" >/dev/null
     server=
   done
