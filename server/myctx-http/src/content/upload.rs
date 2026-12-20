@@ -27,6 +27,7 @@ use myctx_files::upload::{
     map_multipart_rejection, parse_and_stage_multipart_upload, verify_upload_preflight,
 };
 use myctx_oauth::WebSessionUser;
+use myctx_wire::content::MultipartInitRequest;
 use serde::Deserialize;
 use uuid::Uuid;
 
@@ -95,25 +96,6 @@ pub fn router(state: &Arc<ConsoleState>, file_timeout: Duration) -> ConsoleRoute
 // Resumable Multipart File Upload Routes: /api/content/documents/{id}/files/multipart/*
 // ============================================================================
 
-#[derive(Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
-struct ConsoleMultipartInitRequest {
-    #[serde(default)]
-    is_secret: bool,
-    filename: String,
-    total_size_bytes: u64,
-    #[serde(default)]
-    description: Option<String>,
-    #[serde(default)]
-    mime_type: Option<String>,
-    #[serde(default)]
-    expected_sha256: Option<String>,
-    #[serde(default)]
-    replace_file_id: Option<Uuid>,
-    #[serde(default)]
-    reason: Option<String>,
-}
-
 fn console_multipart_caller(session: &WebSessionUser) -> MultipartCaller {
     MultipartCaller {
         user_id: session.user_id,
@@ -141,7 +123,7 @@ async fn post_api_content_document_file_multipart_init(
     State(state): State<Arc<ConsoleState>>,
     Path(raw_id): Path<String>,
     Session(session): Session,
-    payload: Result<Json<ConsoleMultipartInitRequest>, JsonRejection>,
+    payload: Result<Json<MultipartInitRequest>, JsonRejection>,
 ) -> ApiResult {
     let document_id = parse_document_id(&raw_id)?;
     let req = parse_json(payload)?;

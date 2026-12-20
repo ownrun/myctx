@@ -1,3 +1,5 @@
+pub mod upload;
+
 use std::fmt;
 
 use gloo_net::http::{Request, RequestBuilder};
@@ -14,32 +16,20 @@ use myctx_wire::content::{
     ContentDocumentVersionsResponse, ContentDocumentsResponse, ContentFileTextResponse,
     ContentOverviewResponse, ContentVersionDetailResponse, CreateDocumentLinkRequest,
     DeleteDocumentLinkRequest, DeleteDocumentLinkResponse, DocumentDetailQuery, DocumentsQuery,
-    FileProtectionRequest, FileVersionsResponse, FilesQuery, FilesResponse, PutSecretRequest,
+    FileProtectionRequest, FileVersionsResponse, FilesQuery, FilesResponse, MultipartInitRequest,
+    MultipartInitResponse, MultipartPartResponse, MultipartStatusResponse, PutSecretRequest,
     PutSecretResponse, RestoreFileVersionResponse, SecretRevealRequest, SecretRevealResponse,
-    SecretVersionsResponse, UpdateContentDocumentRequest, VersionDetailQuery,
+    SecretVersionsResponse, UpdateContentDocumentRequest, UploadedFileView, VersionDetailQuery,
 };
 use myctx_wire::{ApiErrorEnvelope, OkResponse};
+use serde::Serialize;
 use serde::de::DeserializeOwned;
-use serde::{Deserialize, Serialize};
 use url::form_urlencoded;
 use uuid::Uuid;
-use web_sys::{FormData, RequestCredentials};
+use web_sys::{AbortSignal, Blob, FormData, RequestCredentials};
 
 const MAX_BODY_CHUNKS: usize = 32;
 const MAX_VERSION_RESTARTS: usize = 3;
-
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
-pub struct UploadedFileView {
-    pub file_id: Uuid,
-    pub document_id: Uuid,
-    pub space: String,
-    pub filename: String,
-    pub description: String,
-    pub mime_type: String,
-    pub size_bytes: u64,
-    #[serde(default)]
-    pub replaced_file_id: Option<Uuid>,
-}
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct ApiClientError {
@@ -47,7 +37,10 @@ pub struct ApiClientError {
     pub code: Option<String>,
     pub message: String,
     pub reauth_url: Option<String>,
-    pub details: Option<serde_json::Value>,
+    pub details: Option<Box<serde_json::Value>>,
+    pub retry_after: Option<Box<str>>,
+    /// True when the request was explicitly aborted via an `AbortSignal`.
+    pub aborted: bool,
     /// True when a network or response-read error leaves the server mutation outcome uncertain.
     pub ambiguous: bool,
 }
@@ -63,6 +56,15 @@ impl ApiClientError {
 
     pub fn requires_secret_share_confirm(&self) -> bool {
         self.status == 409 && self.code.as_deref() == Some("secret_share_confirmation_required")
+    }
+
+    pub fn next_part_number(&self) -> Option<u32> {
+        self.details
+            .as_ref()
+            .and_then(|d| d.get("next_part_number"))
+            .and_then(serde_json::Value::as_u64)
+            .and_then(|n| u32::try_from(n).ok())
+            .filter(|&n| n >= 1)
     }
 }
 
@@ -170,6 +172,8 @@ impl ConsoleApi {
                         message: "Document body exceeded maximum pagination chunks.".to_string(),
                         reauth_url: None,
                         details: None,
+                        retry_after: None,
+                        aborted: false,
                         ambiguous: false,
                     });
                 }
@@ -193,6 +197,8 @@ impl ConsoleApi {
                                 .to_string(),
                             reauth_url: None,
                             details: None,
+                            retry_after: None,
+                            aborted: false,
                             ambiguous: false,
                         });
                     }
@@ -211,6 +217,8 @@ impl ConsoleApi {
                         message: "Truncated document missing next_body_offset.".to_string(),
                         reauth_url: None,
                         details: None,
+                        retry_after: None,
+                        aborted: false,
                         ambiguous: false,
                     });
                 };
@@ -221,6 +229,8 @@ impl ConsoleApi {
                         message: "Document body pagination failed to advance.".to_string(),
                         reauth_url: None,
                         details: None,
+                        retry_after: None,
+                        aborted: false,
                         ambiguous: false,
                     });
                 }
@@ -329,6 +339,8 @@ impl ConsoleApi {
                     message: "Version body exceeded maximum pagination chunks.".to_string(),
                     reauth_url: None,
                     details: None,
+                    retry_after: None,
+                    aborted: false,
                     ambiguous: false,
                 });
             }
@@ -354,6 +366,8 @@ impl ConsoleApi {
                     message: "Truncated version missing next_body_offset.".to_string(),
                     reauth_url: None,
                     details: None,
+                    retry_after: None,
+                    aborted: false,
                     ambiguous: false,
                 });
             };
@@ -364,6 +378,8 @@ impl ConsoleApi {
                     message: "Version body pagination failed to advance.".to_string(),
                     reauth_url: None,
                     details: None,
+                    retry_after: None,
+                    aborted: false,
                     ambiguous: false,
                 });
             }
@@ -593,8 +609,29 @@ impl ConsoleApi {
         is_secret: bool,
         replace_file_id: Option<Uuid>,
     ) -> Result<UploadedFileView, ApiClientError> {
+        self.upload_document_file_with_signal(
+            document_id,
+            file,
+            description,
+            is_secret,
+            replace_file_id,
+            None,
+        )
+        .await
+    }
+
+    pub async fn upload_document_file_with_signal(
+        &self,
+        document_id: Uuid,
+        file: &web_sys::File,
+        description: Option<&str>,
+        is_secret: bool,
+        replace_file_id: Option<Uuid>,
+        signal: Option<&AbortSignal>,
+    ) -> Result<UploadedFileView, ApiClientError> {
         let path = build_single_shot_upload_path(Some(document_id), is_secret, replace_file_id);
-        self.upload_multipart(&path, file, description).await
+        self.upload_multipart(&path, file, description, Some(document_id), signal)
+            .await
     }
 
     pub async fn upload_private_file(
@@ -603,8 +640,128 @@ impl ConsoleApi {
         description: Option<&str>,
         is_secret: bool,
     ) -> Result<UploadedFileView, ApiClientError> {
+        self.upload_private_file_with_signal(file, description, is_secret, None)
+            .await
+    }
+
+    pub async fn upload_private_file_with_signal(
+        &self,
+        file: &web_sys::File,
+        description: Option<&str>,
+        is_secret: bool,
+        signal: Option<&AbortSignal>,
+    ) -> Result<UploadedFileView, ApiClientError> {
         let path = build_single_shot_upload_path(None, is_secret, None);
-        self.upload_multipart(&path, file, description).await
+        self.upload_multipart(&path, file, description, None, signal)
+            .await
+    }
+
+    pub async fn multipart_init(
+        &self,
+        document_id: Uuid,
+        req: &MultipartInitRequest,
+        signal: Option<&AbortSignal>,
+    ) -> Result<MultipartInitResponse, ApiClientError> {
+        let path = format!("/api/content/documents/{document_id}/files/multipart/init");
+        self.send_json_with_signal(Request::post(&path), Some(req), signal)
+            .await
+    }
+
+    pub async fn multipart_status(
+        &self,
+        document_id: Uuid,
+        upload_id: Uuid,
+        signal: Option<&AbortSignal>,
+    ) -> Result<MultipartStatusResponse, ApiClientError> {
+        let path =
+            format!("/api/content/documents/{document_id}/files/multipart/{upload_id}/status");
+        self.get_json_with_signal(&path, signal).await
+    }
+
+    pub async fn multipart_part(
+        &self,
+        document_id: Uuid,
+        upload_id: Uuid,
+        part_number: u32,
+        chunk: &Blob,
+        signal: Option<&AbortSignal>,
+    ) -> Result<MultipartPartResponse, ApiClientError> {
+        let path = format!(
+            "/api/content/documents/{document_id}/files/multipart/{upload_id}/parts/{part_number}"
+        );
+        let req = Request::put(&path)
+            .credentials(RequestCredentials::SameOrigin)
+            .header("Content-Type", "application/octet-stream")
+            .header("X-CSRF-Token", &self.csrf_token)
+            .abort_signal(signal)
+            .body(chunk)
+            .map_err(|err| ApiClientError {
+                status: 0,
+                code: None,
+                message: format!("Failed building part upload request: {err}"),
+                reauth_url: None,
+                details: None,
+                retry_after: None,
+                aborted: false,
+                ambiguous: false,
+            })?;
+        let resp = req
+            .send()
+            .await
+            .map_err(|err| network_error("Network error during part upload", err, signal))?;
+        decode_response(resp, signal).await
+    }
+
+    pub async fn multipart_complete(
+        &self,
+        document_id: Uuid,
+        upload_id: Uuid,
+        signal: Option<&AbortSignal>,
+    ) -> Result<UploadedFileView, ApiClientError> {
+        let path =
+            format!("/api/content/documents/{document_id}/files/multipart/{upload_id}/complete");
+        let req = Request::post(&path)
+            .credentials(RequestCredentials::SameOrigin)
+            .header("X-CSRF-Token", &self.csrf_token)
+            .header("Content-Type", "application/json")
+            .abort_signal(signal)
+            .body("{}")
+            .map_err(|err| ApiClientError {
+                status: 0,
+                code: None,
+                message: format!("Failed building completion request: {err}"),
+                reauth_url: None,
+                details: None,
+                retry_after: None,
+                aborted: false,
+                ambiguous: false,
+            })?;
+        let resp = req
+            .send()
+            .await
+            .map_err(|err| network_error("Network error while finalizing upload", err, signal))?;
+        decode_uploaded_file(resp, signal, &[200, 201], Some(document_id)).await
+    }
+
+    pub async fn multipart_abort(
+        &self,
+        document_id: Uuid,
+        upload_id: Uuid,
+    ) -> Result<(), ApiClientError> {
+        let path = format!("/api/content/documents/{document_id}/files/multipart/{upload_id}");
+        let resp = Request::delete(&path)
+            .credentials(RequestCredentials::SameOrigin)
+            .header("X-CSRF-Token", &self.csrf_token)
+            .send()
+            .await
+            .map_err(|err| network_error("Network error aborting upload", err, None))?;
+        if resp.ok() {
+            return Ok(());
+        }
+        let status = resp.status();
+        let retry_after = resp.headers().get("Retry-After");
+        let text = resp.text().await.unwrap_or_default();
+        Err(parse_api_error_with_retry_after(status, &text, retry_after))
     }
 
     pub async fn circles(&self) -> Result<CirclesListResponse, ApiClientError> {
@@ -625,6 +782,8 @@ impl ConsoleApi {
         path: &str,
         file: &web_sys::File,
         description: Option<&str>,
+        expected_document_id: Option<Uuid>,
+        signal: Option<&AbortSignal>,
     ) -> Result<UploadedFileView, ApiClientError> {
         let form = FormData::new().map_err(|_| ApiClientError {
             status: 0,
@@ -632,6 +791,8 @@ impl ConsoleApi {
             message: "Failed to construct upload form.".to_string(),
             reauth_url: None,
             details: None,
+            retry_after: None,
+            aborted: false,
             ambiguous: false,
         })?;
         if let Some(desc) = description.map(str::trim).filter(|s| !s.is_empty()) {
@@ -644,12 +805,15 @@ impl ConsoleApi {
                 message: "Failed to attach file to upload request.".to_string(),
                 reauth_url: None,
                 details: None,
+                retry_after: None,
+                aborted: false,
                 ambiguous: false,
             })?;
 
         let req = Request::post(path)
             .credentials(RequestCredentials::SameOrigin)
             .header("X-CSRF-Token", &self.csrf_token)
+            .abort_signal(signal)
             .body(form)
             .map_err(|err| ApiClientError {
                 status: 0,
@@ -657,34 +821,34 @@ impl ConsoleApi {
                 message: format!("Failed preparing upload request: {err}"),
                 reauth_url: None,
                 details: None,
+                retry_after: None,
+                aborted: false,
                 ambiguous: false,
             })?;
 
-        let resp = req.send().await.map_err(|err| ApiClientError {
-            status: 0,
-            code: None,
-            message: format!("Network error during upload: {err}"),
-            reauth_url: None,
-            details: None,
-            ambiguous: true,
-        })?;
-        decode_response(resp).await
+        let resp = req
+            .send()
+            .await
+            .map_err(|err| network_error("Network error during upload", err, signal))?;
+        decode_uploaded_file(resp, signal, &[201], expected_document_id).await
     }
 
     async fn get_json<T: DeserializeOwned>(&self, path: &str) -> Result<T, ApiClientError> {
+        self.get_json_with_signal(path, None).await
+    }
+
+    async fn get_json_with_signal<T: DeserializeOwned>(
+        &self,
+        path: &str,
+        signal: Option<&AbortSignal>,
+    ) -> Result<T, ApiClientError> {
         let resp = Request::get(path)
             .credentials(RequestCredentials::SameOrigin)
+            .abort_signal(signal)
             .send()
             .await
-            .map_err(|err| ApiClientError {
-                status: 0,
-                code: None,
-                message: format!("Network error: {err}"),
-                reauth_url: None,
-                details: None,
-                ambiguous: true,
-            })?;
-        decode_response(resp).await
+            .map_err(|err| network_error("Network error", err, signal))?;
+        decode_response(resp, signal).await
     }
 
     async fn send_json<B: Serialize, T: DeserializeOwned>(
@@ -692,9 +856,19 @@ impl ConsoleApi {
         builder: RequestBuilder,
         body: Option<&B>,
     ) -> Result<T, ApiClientError> {
+        self.send_json_with_signal(builder, body, None).await
+    }
+
+    async fn send_json_with_signal<B: Serialize, T: DeserializeOwned>(
+        &self,
+        builder: RequestBuilder,
+        body: Option<&B>,
+        signal: Option<&AbortSignal>,
+    ) -> Result<T, ApiClientError> {
         let builder = builder
             .credentials(RequestCredentials::SameOrigin)
-            .header("X-CSRF-Token", &self.csrf_token);
+            .header("X-CSRF-Token", &self.csrf_token)
+            .abort_signal(signal);
         let req = match body {
             Some(payload) => builder.json(payload).map_err(|err| ApiClientError {
                 status: 0,
@@ -702,6 +876,8 @@ impl ConsoleApi {
                 message: format!("Failed serializing request: {err}"),
                 reauth_url: None,
                 details: None,
+                retry_after: None,
+                aborted: false,
                 ambiguous: false,
             })?,
             None => builder
@@ -713,18 +889,16 @@ impl ConsoleApi {
                     message: format!("Failed building request: {err}"),
                     reauth_url: None,
                     details: None,
+                    retry_after: None,
+                    aborted: false,
                     ambiguous: false,
                 })?,
         };
-        let resp = req.send().await.map_err(|err| ApiClientError {
-            status: 0,
-            code: None,
-            message: format!("Network error (save outcome uncertain): {err}"),
-            reauth_url: None,
-            details: None,
-            ambiguous: true,
-        })?;
-        decode_response(resp).await
+        let resp = req
+            .send()
+            .await
+            .map_err(|err| network_error("Network error (save outcome uncertain)", err, signal))?;
+        decode_response(resp, signal).await
     }
 }
 
@@ -886,21 +1060,144 @@ pub fn build_files_path(query: &FilesQuery) -> String {
     }
 }
 
+fn is_abort_err(err: &gloo_net::Error, signal: Option<&AbortSignal>) -> bool {
+    if signal.is_some_and(AbortSignal::aborted) {
+        return true;
+    }
+    matches!(err, gloo_net::Error::JsError(js) if js.name == "AbortError")
+}
+
+fn network_error(
+    prefix: &str,
+    err: gloo_net::Error,
+    signal: Option<&AbortSignal>,
+) -> ApiClientError {
+    let aborted = is_abort_err(&err, signal);
+    ApiClientError {
+        status: 0,
+        code: None,
+        message: if aborted {
+            "Request aborted.".to_string()
+        } else {
+            format!("{prefix}: {err}")
+        },
+        reauth_url: None,
+        details: None,
+        retry_after: None,
+        aborted,
+        ambiguous: !aborted,
+    }
+}
+
+async fn decode_uploaded_file(
+    resp: gloo_net::http::Response,
+    signal: Option<&AbortSignal>,
+    allowed_statuses: &[u16],
+    expected_document_id: Option<Uuid>,
+) -> Result<UploadedFileView, ApiClientError> {
+    let status = resp.status();
+    let ok = resp.ok();
+    let retry_after = resp.headers().get("Retry-After");
+    let text = resp.text().await.map_err(|err| {
+        let aborted = is_abort_err(&err, signal);
+        ApiClientError {
+            status,
+            code: None,
+            message: if aborted {
+                "Request aborted.".to_string()
+            } else {
+                format!("Failed reading upload response body ({status}): {err}")
+            },
+            reauth_url: None,
+            details: None,
+            retry_after: retry_after.as_deref().map(Box::from),
+            aborted,
+            ambiguous: !aborted,
+        }
+    })?;
+    if !ok {
+        return Err(parse_api_error_with_retry_after(status, &text, retry_after));
+    }
+    parse_and_validate_uploaded_file(
+        status,
+        &text,
+        allowed_statuses,
+        expected_document_id,
+        retry_after,
+    )
+}
+
+pub fn parse_and_validate_uploaded_file(
+    status: u16,
+    body: &str,
+    allowed_statuses: &[u16],
+    expected_document_id: Option<Uuid>,
+    retry_after: Option<String>,
+) -> Result<UploadedFileView, ApiClientError> {
+    let retry_after = retry_after.map(String::into_boxed_str);
+    if !allowed_statuses.contains(&status) {
+        return Err(ApiClientError {
+            status,
+            code: None,
+            message: format!("Unexpected HTTP status ({status}) from upload endpoint."),
+            reauth_url: None,
+            details: None,
+            retry_after,
+            aborted: false,
+            ambiguous: true,
+        });
+    }
+    let parsed = serde_json::from_str::<UploadedFileView>(body).map_err(|err| ApiClientError {
+        status,
+        code: None,
+        message: format!("Unexpected malformed response from upload endpoint ({status}): {err}"),
+        reauth_url: None,
+        details: None,
+        retry_after: retry_after.clone(),
+        aborted: false,
+        ambiguous: true,
+    })?;
+    if let Err(reason) = parsed.validate(expected_document_id) {
+        return Err(ApiClientError {
+            status,
+            code: None,
+            message: reason.to_string(),
+            reauth_url: None,
+            details: None,
+            retry_after,
+            aborted: false,
+            ambiguous: true,
+        });
+    }
+    Ok(parsed)
+}
+
 async fn decode_response<T: DeserializeOwned>(
     resp: gloo_net::http::Response,
+    signal: Option<&AbortSignal>,
 ) -> Result<T, ApiClientError> {
     let status = resp.status();
     let ok = resp.ok();
-    let text = resp.text().await.map_err(|err| ApiClientError {
-        status,
-        code: None,
-        message: format!("Failed reading response body ({status}): {err}"),
-        reauth_url: None,
-        details: None,
-        ambiguous: true,
+    let retry_after = resp.headers().get("Retry-After");
+    let text = resp.text().await.map_err(|err| {
+        let aborted = is_abort_err(&err, signal);
+        ApiClientError {
+            status,
+            code: None,
+            message: if aborted {
+                "Request aborted.".to_string()
+            } else {
+                format!("Failed reading response body ({status}): {err}")
+            },
+            reauth_url: None,
+            details: None,
+            retry_after: retry_after.as_deref().map(Box::from),
+            aborted,
+            ambiguous: !aborted,
+        }
     })?;
     if !ok {
-        return Err(parse_api_error(status, &text));
+        return Err(parse_api_error_with_retry_after(status, &text, retry_after));
     }
     serde_json::from_str::<T>(&text).map_err(|err| ApiClientError {
         status,
@@ -908,19 +1205,48 @@ async fn decode_response<T: DeserializeOwned>(
         message: format!("Invalid JSON response ({status}): {err}"),
         reauth_url: None,
         details: None,
+        retry_after: retry_after.map(String::into_boxed_str),
+        aborted: false,
         ambiguous: true,
     })
 }
 
 pub fn parse_api_error(status: u16, body: &str) -> ApiClientError {
+    parse_api_error_with_retry_after(status, body, None)
+}
+
+pub fn parse_api_error_with_retry_after(
+    status: u16,
+    body: &str,
+    retry_after: Option<String>,
+) -> ApiClientError {
+    let retry_after = retry_after.map(String::into_boxed_str);
     if let Ok(env) = serde_json::from_str::<ApiErrorEnvelope>(body) {
+        let mut details = env.error.details;
+        // Multipart conflict responses can also carry top-level `next_part_number`.
+        if details
+            .as_ref()
+            .and_then(|d| d.get("next_part_number"))
+            .is_none()
+            && let Ok(serde_json::Value::Object(top)) =
+                serde_json::from_str::<serde_json::Value>(body)
+            && let Some(npn) = top.get("next_part_number").cloned()
+        {
+            let mut map = details
+                .and_then(|v| v.as_object().cloned())
+                .unwrap_or_default();
+            map.insert("next_part_number".to_string(), npn);
+            details = Some(serde_json::Value::Object(map));
+        }
         return ApiClientError {
             status,
             code: env.code.or(env.error.code),
             message: env.error.message,
             reauth_url: env.error.reauth_url,
-            details: env.error.details,
-            ambiguous: false,
+            details: details.map(Box::new),
+            retry_after,
+            aborted: false,
+            ambiguous: status == 408 || status >= 500,
         };
     }
     ApiClientError {
@@ -929,7 +1255,9 @@ pub fn parse_api_error(status: u16, body: &str) -> ApiClientError {
         message: format!("Request failed ({status})"),
         reauth_url: None,
         details: None,
-        ambiguous: status >= 500,
+        retry_after,
+        aborted: false,
+        ambiguous: status == 408 || status >= 500,
     }
 }
 
@@ -948,6 +1276,66 @@ mod tests {
         assert!(!err.requires_secret_share_confirm());
         assert!(!err.ambiguous);
         assert!(err.details.is_some());
+    }
+
+    #[test]
+    fn parses_multipart_conflict_next_part_and_retry_after() {
+        let raw = r#"{"error":{"message":"Part already uploaded","code":"PART_ALREADY_UPLOADED"},"next_part_number":4}"#;
+        let err = parse_api_error_with_retry_after(409, raw, Some("5".to_string()));
+        assert_eq!(err.code.as_deref(), Some("PART_ALREADY_UPLOADED"));
+        assert_eq!(err.next_part_number(), Some(4));
+        assert_eq!(err.retry_after.as_deref(), Some("5"));
+        assert!(!err.aborted);
+    }
+
+    #[test]
+    fn validates_uploaded_file_status_storage_checksum_and_document_id() {
+        let doc_id = Uuid::from_u128(77);
+        let file_id = Uuid::from_u128(88);
+        let valid_body = format!(
+            r#"{{"file_id":"{file_id}","document_id":"{doc_id}","space":"personal","filename":"doc.pdf","description":"","mime_type":"application/pdf","size_bytes":100,"checksum":"abc123","storage":"blob","created_by":"alice","created_at":"2026-12-20T00:00:00Z"}}"#
+        );
+
+        assert!(
+            parse_and_validate_uploaded_file(201, &valid_body, &[201], Some(doc_id), None).is_ok()
+        );
+        // Single-shot requires 201, rejects 200.
+        assert!(matches!(
+            parse_and_validate_uploaded_file(200, &valid_body, &[201], Some(doc_id), None),
+            Err(err) if err.ambiguous
+        ));
+
+        // Multipart complete accepts both 200 and 201.
+        assert!(
+            parse_and_validate_uploaded_file(200, &valid_body, &[200, 201], Some(doc_id), None)
+                .is_ok()
+        );
+
+        // Mismatched document_id rejected.
+        assert!(matches!(
+            parse_and_validate_uploaded_file(
+                201,
+                &valid_body,
+                &[201],
+                Some(Uuid::from_u128(99)),
+                None,
+            ),
+            Err(err) if err.ambiguous
+        ));
+
+        // Invalid storage kind rejected.
+        let bad_storage_body = valid_body.replace(r#""storage":"blob""#, r#""storage":"unknown""#);
+        assert!(
+            parse_and_validate_uploaded_file(201, &bad_storage_body, &[201], Some(doc_id), None)
+                .is_err()
+        );
+
+        // Missing checksum rejected.
+        let missing_checksum = valid_body.replace(r#""checksum":"abc123","#, "");
+        assert!(
+            parse_and_validate_uploaded_file(201, &missing_checksum, &[201], Some(doc_id), None)
+                .is_err()
+        );
 
         let share_raw = r#"{"error":{"message":"Confirm sharing secret","code":"secret_share_confirmation_required"},"code":"secret_share_confirmation_required"}"#;
         let share_err = parse_api_error(409, share_raw);

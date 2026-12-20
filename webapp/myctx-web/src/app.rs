@@ -179,11 +179,14 @@ pub fn App() -> impl IntoView {
                 }.into_any()
             }
             Some(Ok(MeResponse::SignedIn {
+                user_id,
                 display_name,
                 csrf_token,
                 allow_secrets,
+                uploads,
                 ..
             })) => {
+                let current_user_id = user_id.to_string();
                 let api = ConsoleApi::new(csrf_token.clone());
                 let csrf_for_retry = csrf_token;
                 let api_for_views = api.clone();
@@ -193,6 +196,12 @@ pub fn App() -> impl IntoView {
                         .and_then(Result::ok)
                         .map(|o| o.allowed_spaces)
                         .unwrap_or_default()
+                });
+                let can_access_vault = Signal::derive(move || {
+                    overview
+                        .get()
+                        .and_then(Result::ok)
+                        .is_some_and(|o| o.can_access_vault)
                 });
                 let active_space = move || match route.get() {
                     ConsoleRoute::Documents { space, .. } => space,
@@ -360,7 +369,10 @@ pub fn App() -> impl IntoView {
                                             <DocumentReaderView
                                                 api=api
                                                 id=id
+                                                user_id=current_user_id.clone()
                                                 secrets_enabled=allow_secrets
+                                                can_access_vault=can_access_vault
+                                                uploads=uploads.clone()
                                                 allowed_spaces=allowed_spaces
                                                 on_navigate=Callback::new(navigate)
                                                 on_back=move |space| navigate(ConsoleRoute::Documents { space, query: None })
@@ -379,6 +391,8 @@ pub fn App() -> impl IntoView {
                                                     space=space
                                                     query=query
                                                     secrets_enabled=allow_secrets
+                                                    can_access_vault=can_access_vault
+                                                    uploads=uploads.clone()
                                                     on_kind=Callback::new(move |k| navigate(ConsoleRoute::Files {
                                                         kind: k,
                                                         space: sp_for_kind.clone(),

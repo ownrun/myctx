@@ -4,12 +4,16 @@ use js_sys::Uint8Array;
 use leptos::ev;
 use leptos::prelude::*;
 use leptos::task::spawn_local;
+use myctx_http_client::upload::{
+    PrivateBatchOutcome, SINGLE_SHOT_CANCEL_WARNING, can_upload_private_file,
+};
 use myctx_http_client::{ApiClientError, ConsoleApi, build_file_download_url};
 use myctx_types::{
     SpaceName, UploadFilename, is_inline_preview_allowed, normalize_and_validate_mime_type,
     sniff_mime,
 };
 use myctx_ui::{AliveGuard, FilePreviewModal, GenCounter, PreviewTarget, format_bytes};
+use myctx_wire::auth::UploadCapabilitiesView;
 use myctx_wire::content::{FileListEntry, FilesQuery};
 use uuid::Uuid;
 use wasm_bindgen::JsCast;
@@ -33,6 +37,8 @@ pub fn FilesView(
     space: Option<SpaceName>,
     query: Option<String>,
     secrets_enabled: bool,
+    can_access_vault: Signal<bool>,
+    uploads: UploadCapabilitiesView,
     on_kind: Callback<FileKindFilter>,
     on_open_doc: impl Fn(Uuid) + Copy + Send + Sync + 'static,
     on_flash: impl Fn(String) + Copy + Send + Sync + 'static,
@@ -40,6 +46,20 @@ pub fn FilesView(
 ) -> impl IntoView {
     let alive = AliveGuard::new();
     let files_gen = GenCounter::new();
+    let upload_gen = GenCounter::new();
+    let uploads_store = StoredValue::new(uploads.clone());
+    let can_upload = move || {
+        uploads_store
+            .try_get_value()
+            .is_some_and(|u| can_upload_private_file(can_access_vault.get(), Some(&u)))
+    };
+    let can_upload_untracked = move || {
+        uploads_store
+            .try_get_value()
+            .is_some_and(|u| can_upload_private_file(can_access_vault.get_untracked(), Some(&u)))
+    };
+    let max_blob_bytes = uploads.max_blob_bytes;
+    let upload_abort = StoredValue::new_local(Option::<web_sys::AbortController>::None);
 
     let (items, set_items) = signal(Vec::<FileListEntry>::new());
     let (loading, set_loading) = signal(true);
@@ -113,8 +133,21 @@ pub fn FilesView(
         fetch_page(None, false);
     });
 
+    on_cleanup(move || {
+        upload_gen.bump();
+        if let Some(ctrl) = upload_abort.try_get_value().flatten() {
+            upload_abort.set_value(None);
+            ctrl.abort();
+            on_flash(SINGLE_SHOT_CANCEL_WARNING.to_string());
+        }
+    });
+
     let upload_and_inspect_files = move |list: web_sys::FileList| {
+        if !can_upload_untracked() || uploading.get_untracked() {
+            return;
+        }
         let mut valid_files = Vec::new();
+        let mut preflight_warnings = Vec::new();
         for idx in 0..list.length() {
             let Some(file) = list.get(idx) else {
                 continue;
@@ -123,18 +156,34 @@ pub fn FilesView(
             let valid_name = match UploadFilename::try_new(raw_name.clone()) {
                 Ok(n) => n.into_inner(),
                 Err(err) => {
-                    on_flash(format!("Rejected filename '{raw_name}': {err}"));
+                    preflight_warnings.push(format!("Rejected filename '{raw_name}': {err}"));
                     continue;
                 }
             };
+            let size_bytes = file.size() as u64;
+            if size_bytes == 0 {
+                preflight_warnings.push(format!(
+                    "Skipped '{raw_name}': cannot upload an empty file."
+                ));
+                continue;
+            }
+            if max_blob_bytes > 0 && size_bytes > max_blob_bytes {
+                preflight_warnings.push(format!(
+                    "Skipped '{raw_name}': exceeds maximum size of {}.",
+                    format_bytes(max_blob_bytes)
+                ));
+                continue;
+            }
             let declared_mime = normalize_and_validate_mime_type(&file.type_())
                 .unwrap_or_else(|| "application/octet-stream".to_string());
-            let size_bytes = file.size() as u64;
             let head = file.slice_with_f64_and_f64(0.0, 16.0).ok();
             valid_files.push((file, valid_name, declared_mime, size_bytes, head));
         }
 
         if valid_files.is_empty() {
+            if !preflight_warnings.is_empty() {
+                on_flash(preflight_warnings.join(" "));
+            }
             return;
         }
 
@@ -144,12 +193,32 @@ pub fn FilesView(
         let Some(alive_tok) = alive.token() else {
             return;
         };
+        let Some((req_gen, gen_arc)) = upload_gen.next_token() else {
+            return;
+        };
+        let Ok(ctrl) = web_sys::AbortController::new() else {
+            on_flash("Failed to initialize upload controller.".to_string());
+            return;
+        };
+        let signal = ctrl.signal();
+        upload_abort.set_value(Some(ctrl));
         let is_secret = upload_secret.get_untracked();
         let desc = upload_desc.get_untracked();
         set_uploading.set(true);
         spawn_local(async move {
-            let mut uploaded_count = 0usize;
+            let mut outcome = PrivateBatchOutcome {
+                failures: preflight_warnings,
+                ..PrivateBatchOutcome::default()
+            };
             for (file, valid_name, declared_mime, size_bytes, head) in valid_files {
+                if !alive_tok.load(Ordering::Acquire) || gen_arc.load(Ordering::Acquire) != req_gen
+                {
+                    return;
+                }
+                if signal.aborted() {
+                    outcome.cancelled = true;
+                    break;
+                }
                 let sniffed_mime = match head {
                     Some(slice) => match JsFuture::from(slice.array_buffer()).await {
                         Ok(buf) => sniff_mime(&Uint8Array::new(&buf).to_vec()).map(|s| s.mime),
@@ -157,8 +226,13 @@ pub fn FilesView(
                     },
                     None => None,
                 };
-                if !alive_tok.load(Ordering::Acquire) {
+                if !alive_tok.load(Ordering::Acquire) || gen_arc.load(Ordering::Acquire) != req_gen
+                {
                     return;
+                }
+                if signal.aborted() {
+                    outcome.cancelled = true;
+                    break;
                 }
                 let inline_preview_candidate = sniffed_mime.is_some_and(is_inline_preview_allowed);
                 let _ = set_preflight.try_update(|all| {
@@ -175,7 +249,7 @@ pub fn FilesView(
                 });
 
                 let res = client
-                    .upload_private_file(
+                    .upload_private_file_with_signal(
                         &file,
                         if desc.trim().is_empty() {
                             None
@@ -183,20 +257,30 @@ pub fn FilesView(
                             Some(desc.as_str())
                         },
                         is_secret,
+                        Some(&signal),
                     )
                     .await;
-                if !alive_tok.load(Ordering::Acquire) {
+                if !alive_tok.load(Ordering::Acquire) || gen_arc.load(Ordering::Acquire) != req_gen
+                {
                     return;
                 }
                 match res {
-                    Ok(_) => uploaded_count += 1,
+                    Ok(_) => outcome.uploaded_count += 1,
                     Err(err) => {
+                        if err.aborted {
+                            outcome.cancelled = true;
+                            break;
+                        }
                         if err.is_unauthorized() || err.reauth_url.is_some() {
-                            on_auth_err(err);
+                            upload_abort.set_value(None);
                             let _ = set_uploading.try_set(false);
+                            on_auth_err(err);
                             return;
                         }
-                        on_flash(format!(
+                        if err.ambiguous {
+                            outcome.ambiguous_failure = true;
+                        }
+                        outcome.failures.push(format!(
                             "Upload failed for '{}': {}",
                             file.name(),
                             err.message
@@ -204,13 +288,29 @@ pub fn FilesView(
                     }
                 }
             }
+            if gen_arc.load(Ordering::Acquire) != req_gen {
+                return;
+            }
+            upload_abort.set_value(None);
             let _ = set_uploading.try_set(false);
-            if uploaded_count > 0 {
+            if outcome.uploaded_count > 0 {
                 let _ = set_upload_desc.try_set(String::new());
-                on_flash(format!("Uploaded {uploaded_count} private file(s)."));
                 fetch_page(None, false);
             }
+            if let Some(msg) = outcome.summary_message() {
+                on_flash(msg);
+            }
         });
+    };
+
+    let cancel_upload = move |_| {
+        upload_gen.bump();
+        if let Some(ctrl) = upload_abort.try_get_value().flatten() {
+            upload_abort.set_value(None);
+            ctrl.abort();
+            set_uploading.set(false);
+            on_flash(SINGLE_SHOT_CANCEL_WARNING.to_string());
+        }
     };
 
     view! {
@@ -237,71 +337,85 @@ pub fn FilesView(
             </div>
         </div>
 
-        <div
-            class="dropzone"
-            class:over=move || drag_over.get()
-            on:dragover=move |ev: ev::DragEvent| {
-                ev.prevent_default();
-                set_drag_over.set(true);
-            }
-            on:dragleave=move |_| set_drag_over.set(false)
-            on:drop=move |ev: ev::DragEvent| {
-                ev.prevent_default();
-                set_drag_over.set(false);
-                if let Some(dt) = ev.data_transfer()
-                    && let Some(list) = dt.files()
-                {
-                    upload_and_inspect_files(list);
+        <Show when=can_upload>
+            <div
+                class="dropzone"
+                class:over=move || drag_over.get()
+                on:dragover=move |ev: ev::DragEvent| {
+                    ev.prevent_default();
+                    set_drag_over.set(true);
                 }
-            }
-        >
-            <div style="display:flex;gap:10px;align-items:center;justify-content:center;flex-wrap:wrap;margin-bottom:8px;">
-                <input
-                    type="text"
-                    placeholder="Optional file description..."
-                    class="text-input"
-                    prop:value=move || upload_desc.get()
-                    on:input=move |ev| set_upload_desc.set(event_target_value(&ev))
-                />
-                {secrets_enabled.then(|| view! {
-                    <label class="checkbox-label">
+                on:dragleave=move |_| set_drag_over.set(false)
+                on:drop=move |ev: ev::DragEvent| {
+                    ev.prevent_default();
+                    set_drag_over.set(false);
+                    if let Some(dt) = ev.data_transfer()
+                        && let Some(list) = dt.files()
+                    {
+                        upload_and_inspect_files(list);
+                    }
+                }
+            >
+                <div style="display:flex;gap:10px;align-items:center;justify-content:center;flex-wrap:wrap;margin-bottom:8px;">
+                    <input
+                        type="text"
+                        placeholder="Optional file description..."
+                        class="text-input"
+                        prop:value=move || upload_desc.get()
+                        on:input=move |ev| set_upload_desc.set(event_target_value(&ev))
+                    />
+                    {secrets_enabled.then(|| view! {
+                        <label class="checkbox-label">
+                            <input
+                                type="checkbox"
+                                prop:checked=move || upload_secret.get()
+                                on:change=move |ev| {
+                                    if let Some(target) = ev.target()
+                                        && let Ok(input) = target.dyn_into::<web_sys::HtmlInputElement>()
+                                    {
+                                        set_upload_secret.set(input.checked());
+                                    }
+                                }
+                            />
+                            <span>"Secret file"</span>
+                        </label>
+                    })}
+                    <label class="btn btn-primary btn-sm">
+                        <span>{move || if uploading.get() { "Uploading..." } else { "Upload file" }}</span>
                         <input
-                            type="checkbox"
-                            prop:checked=move || upload_secret.get()
-                            on:change=move |ev| {
+                            type="file"
+                            multiple=true
+                            disabled=move || uploading.get()
+                            style="display:none;"
+                            on:change=move |ev: ev::Event| {
                                 if let Some(target) = ev.target()
                                     && let Ok(input) = target.dyn_into::<web_sys::HtmlInputElement>()
+                                    && let Some(list) = input.files()
                                 {
-                                    set_upload_secret.set(input.checked());
+                                    upload_and_inspect_files(list);
+                                    input.set_value("");
                                 }
                             }
                         />
-                        <span>"Secret file"</span>
                     </label>
-                })}
-                <label class="btn btn-primary btn-sm">
-                    <span>{move || if uploading.get() { "Uploading..." } else { "Upload file" }}</span>
-                    <input
-                        type="file"
-                        multiple=true
-                        disabled=move || uploading.get()
-                        style="display:none;"
-                        on:change=move |ev: ev::Event| {
-                            if let Some(target) = ev.target()
-                                && let Ok(input) = target.dyn_into::<web_sys::HtmlInputElement>()
-                                && let Some(list) = input.files()
-                            {
-                                upload_and_inspect_files(list);
-                                input.set_value("");
-                            }
-                        }
-                    />
-                </label>
+                    <Show when=move || uploading.get()>
+                        <button type="button" class="btn btn-sm" on:click=cancel_upload>
+                            "Cancel"
+                        </button>
+                    </Show>
+                </div>
+                <Show when=move || uploading.get()>
+                    <progress
+                        class="upload-progress-bar"
+                        style="max-width:420px;margin:0 auto 8px;"
+                        aria-label="Private file upload in progress"
+                    ></progress>
+                </Show>
+                <div class="muted" style="font-size:12px;">
+                    "Drop files here or choose from disk to upload into your personal space (preflighted locally, enforced by server)."
+                </div>
             </div>
-            <div class="muted" style="font-size:12px;">
-                "Drop files here or choose from disk to upload into your personal space (preflighted locally, enforced by server)."
-            </div>
-        </div>
+        </Show>
 
         <Show when=move || !preflight.get().is_empty()>
             <div class="table-card" style="margin-bottom:16px;">
