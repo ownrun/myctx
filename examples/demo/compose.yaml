@@ -1,4 +1,4 @@
-# Disposable local sandbox. For ARM64, include compose.arm64.yaml as described in README.md.
+# Use ./compose.sh to select the encoder image for the Docker engine.
 name: myctx-demo
 services:
   postgres:
@@ -34,7 +34,6 @@ services:
       - "127.0.0.1:5556:5556"
 
   encoder:
-    image: ghcr.io/huggingface/text-embeddings-inference:cpu-1.10@sha256:65757d88b73e0a897d63716e4069116e90789b3dd7524dab420133f175e3718f
     user: "65532:65532"
     # Mount at an existing writable directory so the non-root process can fill the cache.
     volumes:

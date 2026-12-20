@@ -103,7 +103,7 @@ jobs:
           echo "8aca8db96f1b94770f1b0d72b6dddcb1ebb8123cb3712530b08cc387b349a3d8  $RUNNER_TEMP/actionlint.tar.gz" | sha256sum -c -
           tar xzf "$RUNNER_TEMP/actionlint.tar.gz" -C "$RUNNER_TEMP" actionlint
           "$RUNNER_TEMP/actionlint"
-          shellcheck .github/ci/*.sh .github/docker/*.sh scripts/fmt.sh tests/*.sh
+          shellcheck .github/ci/*.sh .github/docker/*.sh examples/demo/compose.sh scripts/fmt.sh tests/*.sh
 
       - name: Check printable characters
         run: python3 scripts/check.py
@@ -399,10 +399,10 @@ jobs:
         if: needs.checks.outputs.demo == 'true'
         working-directory: examples/demo
         run: |
-          docker compose -f compose.yaml -f compose.arm64.yaml config -q
-          trap 'docker compose down -v' EXIT
-          docker compose up -d --build --wait --wait-timeout 120 || {
-            docker compose logs --tail 60 encoder
+          DOCKER_DEFAULT_PLATFORM=linux/arm64 ./compose.sh config -q
+          trap './compose.sh down -v' EXIT
+          ./compose.sh up -d --build --wait --wait-timeout 120 || {
+            ./compose.sh logs --tail 60 encoder
             exit 1
           }
           curl -fsS http://127.0.0.1:8091/healthz
