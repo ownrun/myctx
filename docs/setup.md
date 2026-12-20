@@ -383,7 +383,11 @@ On a fresh installation, continue with [database migrations](#prepare-postgresql
 
 ### 7.4 Enroll and verify
 
-After [sign-in](#first-sign-in), choose who can use embeddings. Nobody is enrolled automatically. The encoder receives eligible queries, record titles and passages, including archived and imported content. Vault secrets and attachments are excluded. Before enrolling, tag sensitive records `no-embed` and consider an [embedding budget](operations/quotas.md#set-limits).
+After [sign-in](#first-sign-in), choose who can use embeddings. Nobody is enrolled automatically. The encoder receives eligible queries, record titles and passages, including archived and imported content. Before enrolling, tag sensitive records `no-embed` and consider an [embedding budget](operations/quotas.md#set-limits).
+
+New enrollments include ordinary filenames and [indexed file text](operations/search.md#index-pdf-text-and-scans). Existing notes-only enrollments keep their coverage until the operator [upgrades them](operations/search.md#manage-enrollment). Never put secret values in queries or titles. A standalone upload uses the filename as the document title.
+
+For protected files and secret field names, use a trusted local encoder with secrets enabled. Set `MYCTX_LOCAL_EMBEDDING_URL` in place of `MYCTX_EMBEDDING_URL` in the provider configuration. In Compose, replace the variable name on both sides of the mapping in the overlay and in your environment file. The server requires a loopback address and bypasses proxies and redirects. Verify the encoder keeps inputs on the host before designating it local. A loopback address can point at a forwarding service. Ordinary endpoints receive no protected indexing inputs, even on loopback. Secret field values are never indexed.
 
 Replace `alice` with your username. For shared content, also enroll the circle and its participating users. Skip the circle command for personal use.
 

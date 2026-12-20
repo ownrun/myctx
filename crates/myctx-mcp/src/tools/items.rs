@@ -316,6 +316,7 @@ pub async fn search_items(
 
     let include_overdue = input.include_overdue.unwrap_or(true);
     let include_archived = input.include_archived.unwrap_or(false);
+    let include_secrets = deps.config.server.allow_secrets;
     let expiring_within_days = input.expiring_within_days;
 
     let ctx = ro_ctx(deps, auth);
@@ -381,6 +382,7 @@ pub async fn search_items(
                                 updated_by: None,
                                 score: None,
                                 match_type: "expiring".to_string(),
+                                matches: None,
                                 my_access,
                             }
                         })
@@ -409,7 +411,7 @@ pub async fn search_items(
                         space: space.as_deref(),
                         tags: tags.as_deref(),
                         include_archived,
-                        include_archived_at: false,
+                        include_secrets,
                         sql_limit: p_limit,
                         expiring: expiring_within_days.map(|days| {
                             ExpiringSearchFilter::McpWindow {
@@ -446,6 +448,7 @@ pub async fn search_items(
                             updated_by: Some(r.updated_by),
                             score: r.score,
                             match_type: r.match_type.unwrap_or_default(),
+                            matches: r.matches,
                             my_access,
                         }
                     })
@@ -539,6 +542,7 @@ pub async fn get_item(
             include_links: true,
             links_limit: 50,
             files_newest_first: true,
+            focus_file: None,
             files_limit: 50,
             include_secret_privileges: false,
         },

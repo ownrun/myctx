@@ -42,7 +42,7 @@ Ask the question again. The answer should now be yes. If two agents edit the sam
 
 On your own server, try the fictional [home-policy.pdf](../examples/demo/home-policy.pdf). In the web console, open **Files > Upload file > New private document**. Keep the filename and select **Save privately**. Open **Access** from the document menu and check that only you have access.
 
-Search **Files** for `policy` or [ask an agent to find the title](agent-setup.md#read-only-search). Opening the file requires [vault access](sharing.md#vault-access-and-attachments). Searching inside PDFs requires [text extraction](operations/search.md#index-pdf-text-and-scans).
+Search for `policy` in the main search box or [ask an agent to find the title](agent-setup.md#read-only-search). Opening the file requires [vault access](sharing.md#vault-access-and-attachments). Searching inside PDFs requires [text extraction](operations/search.md#index-pdf-text-and-scans).
 
 <a name="replace-or-restore-a-file"></a>
 
@@ -60,11 +60,15 @@ Choose **History** beside a replacement to download earlier versions you can see
 <a name="5-optional-email-or-paperless-ngx-invoice-to-searchable-pdf-page"></a>
 <a name="import"></a>
 
-**From email or Paperless-ngx**, first [enable connectors](operations.md#enable-imap-or-paperless-ngx). Open **Settings > Connectors > Add connector** or ask your agent for a single-use setup link. Keep credentials out of chat. Check the destination space and choose a stored copy if you need PDF search.
+**From email or Paperless-ngx**, first [enable connectors](operations.md#enable-imap-or-paperless-ngx). Open **Settings > Connectors > Add connector** or ask your agent for a single-use setup link. Keep credentials out of chat. Check the destination space. Paperless can supply searchable text even when you keep the PDF in Paperless.
 
 <a name="find-a-source"></a>
 
 ## 4. Make a note easier to find
+
+The main search box and the MCP tool `search_items` search documents, filenames, file descriptions and [indexed file text](operations/search.md#index-pdf-text-and-scans). Expand a result to see all matching files and fields. Open a file match to jump to the attachment. The **Files** library also lets you filter by file type.
+
+Try `wifi` to find a note, a file named `wifi.pdf` or a secret field named `wifi_password`. Results show where the match came from. Opening a field takes you to the locked secret. [Your access](sharing.md#vault-access-and-attachments) determines which files can match by content.
 
 > Add "spreadsheet download" as a search alias for "CSV export" in myctx. Keep the existing aliases.
 

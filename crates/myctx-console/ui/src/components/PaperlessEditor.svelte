@@ -341,7 +341,7 @@
             <span class="row-main">
               <span class="row-title">Reference only (<code>paperless:doc/&lt;id&gt;</code>)</span>
               <span class="row-sub">
-                Zero-copy link to Paperless-ngx. Saves OCR text in myctx without duplicating PDF bytes.
+                Keep the PDF in Paperless. Search its text in myctx with file access.
               </span>
             </span>
           </span>

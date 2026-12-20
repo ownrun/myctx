@@ -97,5 +97,16 @@ async fn e2e_local_encrypted_ops() -> Result<()> {
 
 #[tokio::test]
 async fn e2e_quotas() -> Result<()> {
-    run_configured_test("e2e_quotas", suite::quotas::CONFIG, suite::quotas::run).await
+    run_configured_test(
+        "e2e_quotas",
+        suite::quotas::CONFIG,
+        None,
+        suite::quotas::run,
+    )
+    .await
+}
+
+#[tokio::test]
+async fn e2e_semantic_search() -> Result<()> {
+    Box::pin(suite::semantic_search::run()).await
 }

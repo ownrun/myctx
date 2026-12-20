@@ -95,6 +95,7 @@ pub struct ItemsQuery {
 
 #[derive(Debug, Deserialize, Default)]
 pub struct ItemDetailQuery {
+    pub focus_file: Option<Uuid>,
     #[serde(default)]
     pub body_offset: Option<String>,
     #[serde(default)]
@@ -193,6 +194,8 @@ pub struct ContentItemSummary {
     pub has_secret: bool,
     pub my_access: &'static str,
     pub score: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub matches: Option<serde_json::Value>,
     pub match_type: Option<String>,
 }
 

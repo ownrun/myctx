@@ -337,3 +337,8 @@ pub fn generate_random_token() -> String {
     rand::rng().fill_bytes(&mut bytes);
     URL_SAFE_NO_PAD.encode(bytes)
 }
+
+/// Shared file page format for local extraction and imported OCR.
+pub const FILE_EXTRACTOR_VERSION: i32 = 1;
+/// Unpaginated fallback, retired by the first real PDF page in PostgreSQL.
+pub const IMPORTED_OCR_VERSION: i32 = 2;

@@ -87,7 +87,8 @@ fn parses_plain_email_with_pdf_attachment_and_rules() -> anyhow::Result<()> {
     assert!(item.tags.contains(&"email".to_string()));
     assert!(item.tags.contains(&"personal".to_string()));
     assert!(item.external_key.starts_with("email:"));
-    assert!(item.body.contains("permission.pdf"));
+    assert!(item.body.contains("**Attachments:** 1"));
+    assert!(!item.body.contains("permission.pdf"));
     assert!(
         item.body
             .contains("**Reply-To:** Ms. Smith <smith@school.edu>")
@@ -973,6 +974,7 @@ fn prepare_email_thread_composes_chronological_markdown_and_deduplicates_attachm
         .map(|a| a.filename.as_str())
         .collect();
     assert_eq!(att_names, vec!["summary.pdf", "immunizations.pdf"]);
+    assert!(!prepared.item.body.contains(".pdf"));
 
     // Chronological sections + crisp summary header + roundtrip Message-Keys parsing
     assert!(prepared.item.body.starts_with(

@@ -281,6 +281,7 @@ fn detail_query_clamping_and_pagination() -> anyhow::Result<()> {
     assert!(!defaults.include_archived);
 
     let clamped = parse_detail_params(&ItemDetailQuery {
+        focus_file: None,
         body_offset: Some("-50".into()),
         max_body_chars: Some("500".into()),
         include_archived: Some("1".into()),
@@ -291,6 +292,7 @@ fn detail_query_clamping_and_pagination() -> anyhow::Result<()> {
     assert!(clamped.include_archived);
 
     let clamped_hi = parse_detail_params(&ItemDetailQuery {
+        focus_file: None,
         body_offset: Some("1000".into()),
         max_body_chars: Some("999999".into()),
         include_archived: None,
@@ -299,6 +301,7 @@ fn detail_query_clamping_and_pagination() -> anyhow::Result<()> {
     assert_eq!(clamped_hi.body_offset, 1000);
 
     let max_offset = parse_detail_params(&ItemDetailQuery {
+        focus_file: None,
         body_offset: Some(i32::MAX.to_string()),
         max_body_chars: None,
         include_archived: None,

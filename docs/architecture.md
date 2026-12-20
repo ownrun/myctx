@@ -86,7 +86,7 @@ A rejected write adds no revision. **History** in the console shows each revisio
 
 ## 5. Search and blob storage
 
-`context.search()` runs in PostgreSQL under the caller's RLS and ranks titles, tags, [search aliases](operations/search.md#add-multilingual-search-terms), and body text. It normalizes accents (`unaccent`), stems with the configured text search configurations, tolerates typos (`pg_trgm`), and supports `"quoted phrases"`, `OR`, `-word`, and `expiring_within_days`. File search covers attachments and [indexed PDF pages](operations/search.md#index-pdf-text-and-scans).
+`context.search()` runs in PostgreSQL under the caller's RLS and ranks titles, tags, [search aliases](operations/search.md#add-multilingual-search-terms), and body text. It normalizes accents (`unaccent`), stems with the configured text search configurations, tolerates typos (`pg_trgm`), and supports `"quoted phrases"`, `OR`, `-word`, and `expiring_within_days`. The console and MCP combine these results with [file and field matches](using.md#find-a-source) before pagination. File metadata and indexed page text use the caller's file permissions. PostgreSQL checks document and agent access before matching secret names and checks [protected file access](sharing.md#vault-access-and-attachments) before matching page content.
 
 Rationale: [Decision 0004](decisions/0004-search-architecture.md). Benchmarks: [search quality research](research/search-quality.md).
 
@@ -94,7 +94,7 @@ Rationale: [Decision 0004](decisions/0004-search-architecture.md). Benchmarks: [
 
 ### 5.1 Semantic search
 
-Optional [pgvector search](operations/search.md#optional-semantic-search) adds to keyword results. After commit, the [embedding worker](../crates/myctx-store/src/embeddings/index.rs) encodes passages of enrolled records, rechecking access and version before storing vectors. The [search coordinator](../crates/myctx-store/src/embeddings/mod.rs) encodes plain relevance queries outside the transaction, and PostgreSQL computes cosine distance under RLS. `fallback` mode calls the encoder only when keyword search finds nothing; `hybrid` always does and merges ranks by reciprocal rank fusion. Encoder failures fall back to keyword search.
+Optional [pgvector search](operations/search.md#optional-semantic-search) adds to keyword results. After commit, the [embedding worker](../crates/myctx-store/src/embeddings/index.rs) encodes passages of enrolled records, rechecking access and version before storing vectors. The [search coordinator](../crates/myctx-store/src/embeddings/mod.rs) encodes plain relevance queries outside the transaction, and PostgreSQL computes cosine distance under RLS. Document passages share one access rule. Filenames, file passages and top-level field names have separate vectors. PostgreSQL filters those vectors by current access before scoring and combines matches by document. `fallback` mode calls the encoder only when keyword search finds nothing; `hybrid` always does and merges ranks by reciprocal rank fusion. Encoder failures fall back to keyword search.
 
 <a name="where-data-lives"></a>
 
@@ -126,7 +126,7 @@ The standalone [blob engine](../crates/myctx-blobs/src/) encrypts local and S3 p
 | AI model providers | Scopes separate notes (`context:*`) from files and secrets (`vault:*`). | Providers may retain anything an MCP client receives. |
 | Encrypted blob storage | `LCB2` protects stolen disks, buckets, and backups if `age` identities are stored separately. | A running server, compromised host, or TLS-terminating proxy sees plaintext; inline DB attachments (`files.inline_threshold_bytes > 0`) skip blob encryption. |
 | PDF text and OCR | Isolated worker without DB credentials; results obey file RLS. | Extracted text is plaintext in PostgreSQL, even for encrypted blobs. |
-| Semantic search encoder | Opt-in per user or circle; never sends secrets or attachments; `no-embed` excludes records. | Enrolled titles, passages, and queries go to the encoder. |
+| Semantic search encoder | Enrollment and `no-embed` cover records and their attachments. [Provider rules](setup.md#embeddings-and-semantic-search) govern file text and secret names. Field values are excluded. | Enrolled titles, passages, and queries go to the encoder. |
 | Capability and invite links | Single-purpose and short-lived. | Any holder can use one until expiry; keep URLs out of proxy logs. |
 
 Report vulnerabilities per [SECURITY.md](../SECURITY.md).

@@ -56,6 +56,7 @@ pub struct ItemListRow {
     pub my_access_level: i16,
     pub score: Option<f64>,
     pub match_type: Option<String>,
+    pub matches: Option<serde_json::Value>,
 }
 
 impl ItemListRow {
@@ -80,8 +81,7 @@ pub struct SearchItemsQuery<'a> {
     pub space: Option<&'a str>,
     pub tags: Option<&'a [String]>,
     pub include_archived: bool,
-    /// When false (MCP), skip re-joining `context.items` to fetch `archived_at` when filters/sort do not require it.
-    pub include_archived_at: bool,
+    pub include_secrets: bool,
     pub sql_limit: i32,
     pub expiring: Option<ExpiringSearchFilter>,
     pub origin: Option<&'static str>,
@@ -134,6 +134,7 @@ pub struct GetItemParams {
     pub include_links: bool,
     pub links_limit: i64,
     pub files_newest_first: bool,
+    pub focus_file: Option<Uuid>,
     pub files_limit: i64,
     pub include_secret_privileges: bool,
 }
@@ -282,6 +283,11 @@ pub(crate) fn map_item_list_row(r: sqlx::postgres::PgRow, with_search_meta: bool
         } else {
             None
         },
+        matches: if with_search_meta {
+            r.get("matches")
+        } else {
+            None
+        },
         match_type: if with_search_meta {
             Some(r.get("match_type"))
         } else {
@@ -290,7 +296,7 @@ pub(crate) fn map_item_list_row(r: sqlx::postgres::PgRow, with_search_meta: bool
     }
 }
 
-/// Execute `context.search(...)` (joining `context.items` only when `archived_at` or Console filters/sorts require it).
+/// Combine visible document, file and field matches before optional semantic ranking.
 pub async fn query_search_items(
     tx: &mut Transaction<'_, Postgres>,
     q: &SearchItemsQuery<'_>,
@@ -312,101 +318,11 @@ async fn query_lexical(
         }) => (Some(days), include_overdue, false),
     };
 
-    if !q.include_archived_at
-        && q.origin.is_none()
-        && q.source_prefix.is_none()
-        && q.sort == ItemSortOrder::Relevance
-    {
-        let rows = sqlx::query(
-            "SELECT
-               s.id, s.space, s.title, s.snippet, s.tags, s.external_key,
-               s.starts_on, s.ends_on,
-               CASE WHEN s.ends_on IS NOT NULL
-                 THEN FLOOR(EXTRACT(EPOCH FROM (s.ends_on - now())) / 86400)::integer
-                 ELSE NULL
-               END AS days_left,
-               s.version, s.updated_at, s.updated_by,
-               NULL::timestamptz AS archived_at,
-               context.my_item_access(s.id) AS my_access_level,
-               s.score, s.match_type
-             FROM context.search(
-               p_query            => $1::text,
-               p_space            => $2::text,
-               p_tags             => $3::text[],
-               p_include_archived => $4::boolean,
-               p_limit            => $5::integer
-             ) WITH ORDINALITY AS s
-             WHERE ($6::integer IS NULL OR (
-               s.ends_on IS NOT NULL
-               AND CASE WHEN $8::boolean
-                 THEN FLOOR(EXTRACT(EPOCH FROM (s.ends_on - now())) / 86400)::integer <= $6
-                      AND NOT ('travel' = ANY(s.tags) AND s.ends_on < now())
-                 ELSE s.ends_on <= now() + make_interval(days => $6)
-                      AND ($7::boolean OR s.ends_on >= now())
-               END
-             ))
-             ORDER BY s.ordinality ASC
-             LIMIT $9",
-        )
-        .bind(q.query)
-        .bind(q.space)
-        .bind(q.tags)
-        .bind(q.include_archived)
-        .bind(q.sql_limit)
-        .bind(expiring_days)
-        .bind(include_overdue)
-        .bind(console_window)
-        .bind(q.row_limit)
-        .fetch_all(&mut **tx)
-        .await
-        .map_err(AppError::from_sqlx)?;
-
-        return Ok(rows
-            .into_iter()
-            .map(|r| map_item_list_row(r, true))
-            .collect());
-    }
-
     macro_rules! search_sql {
         ($order:literal) => {
             concat!(
-                "SELECT
-                   s.id, s.space, s.title, s.snippet, s.tags, s.external_key,
-                   s.starts_on, s.ends_on,
-                   CASE WHEN s.ends_on IS NOT NULL
-                     THEN FLOOR(EXTRACT(EPOCH FROM (s.ends_on - now())) / 86400)::integer
-                     ELSE NULL
-                   END AS days_left,
-                   s.version, s.updated_at, s.updated_by, i.archived_at,
-                   context.my_item_access(i.id) AS my_access_level,
-                   s.score, s.match_type
-                 FROM context.search(
-                   p_query            => $1::text,
-                   p_space            => $2::text,
-                   p_tags             => $3::text[],
-                   p_include_archived => $4::boolean,
-                   p_limit            => $5::integer
-                 ) WITH ORDINALITY AS s
-                 JOIN context.items i ON i.id = s.id
-                 WHERE ($6::integer IS NULL OR (
-                   s.ends_on IS NOT NULL
-                   AND CASE WHEN $8::boolean
-                     THEN FLOOR(EXTRACT(EPOCH FROM (s.ends_on - now())) / 86400)::integer <= $6
-                          AND NOT ('travel' = ANY(s.tags) AND s.ends_on < now())
-                     ELSE s.ends_on <= now() + make_interval(days => $6)
-                          AND ($7::boolean OR s.ends_on >= now())
-                   END
-                 ))
-                 AND (
-                   $9::text IS NULL
-                   OR ($9 = 'email' AND i.external_key IS NOT NULL AND starts_with(i.external_key, 'email:'))
-                   OR ($9 = 'note'  AND (i.external_key IS NULL OR NOT starts_with(i.external_key, 'email:')))
-                 )
-                 AND (
-                   $10::text IS NULL
-                   OR (i.external_key IS NOT NULL AND starts_with(i.external_key, $10))
-                 )
-                 ORDER BY ",
+                include_str!("search_items.sql"),
+                " ORDER BY ",
                 $order,
                 " LIMIT $11"
             )
@@ -414,7 +330,9 @@ async fn query_lexical(
     }
 
     let sql: &'static str = match q.sort {
-        ItemSortOrder::Relevance => search_sql!("s.ordinality ASC"),
+        ItemSortOrder::Relevance => {
+            search_sql!("least(i.ordinality, i.target_rank), i.target_rank NULLS LAST, i.id")
+        }
         ItemSortOrder::Updated => search_sql!("i.updated_at DESC, i.id DESC"),
         ItemSortOrder::Created => search_sql!("i.created_at DESC, i.id DESC"),
         ItemSortOrder::Title => search_sql!("lower(i.title) ASC, i.id ASC"),
@@ -435,7 +353,9 @@ async fn query_lexical(
         .bind(console_window)
         .bind(q.origin)
         .bind(q.source_prefix)
-        .bind(q.row_limit)
+        .bind(q.row_limit.unwrap_or(i64::from(q.sql_limit)))
+        .bind(q.include_secrets)
+        .bind(crate::FILE_EXTRACTOR_VERSION)
         .fetch_all(&mut **tx)
         .await
         .map_err(AppError::from_sqlx)?;
@@ -912,7 +832,7 @@ pub async fn get_item_detail(
                 // `has_secret` is already resolved via `context.item_has_secret(id)` even without `vault:read`.
                 let (secret_privileges, secret_version, has_secret, files) = if can_access_vault {
                     let files =
-                        load_item_files(tx, item_id, params.files_newest_first, params.files_limit)
+                        load_item_files(tx, item_id, params.files_newest_first, params.files_limit, params.focus_file)
                             .await?;
                     if params.include_secret_privileges {
                         let privs = vault_secret_privileges(tx).await?;

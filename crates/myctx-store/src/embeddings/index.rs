@@ -157,10 +157,24 @@ async fn index_one(
     };
     *cursor = Some(id);
     let parts = chunks(&title, &body);
-    let bytes = parts.iter().map(|part| part.input.len()).sum();
-    if !pools.reserve_embedding_bytes(&ctx, Some(id), bytes).await? {
-        // Keep the cursor moving so a large document cannot block smaller ones.
+    let Some(vectors) = encode_parts(provider, pools, &ctx, id, &parts).await? else {
         return Ok(false);
+    };
+    publish(pools, &ctx, id, version, parts, vectors, model_key).await?;
+    Ok(true)
+}
+
+async fn encode_parts(
+    provider: &impl EmbeddingProvider,
+    pools: &DbPools,
+    ctx: &TxContext,
+    id: Uuid,
+    parts: &[Chunk],
+) -> Result<Option<Vec<Embedding>>> {
+    let bytes = parts.iter().map(|part| part.input.len()).sum();
+    if !pools.reserve_embedding_bytes(ctx, Some(id), bytes).await? {
+        // Keep the cursor moving so a large document cannot block smaller ones.
+        return Ok(None);
     }
     let mut vectors = Vec::with_capacity(parts.len());
     for batch in parts.chunks(BATCH_SIZE) {
@@ -168,19 +182,134 @@ async fn index_one(
         vectors.extend(provider.encode(&texts, Duration::from_secs(15)).await?);
     }
     ensure!(parts.len() == vectors.len(), "incomplete passage set");
-    publish(pools, &ctx, id, version, parts, vectors, model_key).await?;
+    Ok(Some(vectors))
+}
+
+type Target = (Uuid, Option<Uuid>, String, i32, i32, Option<String>, String);
+
+/// Index labels independently from pages. This internal worker runs with the
+/// user's document and file privileges. It never selects a field value.
+async fn index_target(
+    provider: &impl EmbeddingProvider,
+    pools: &DbPools,
+    user: UserId,
+    cursor: &mut Option<Uuid>,
+    protected: bool,
+) -> Result<bool> {
+    let ctx = TxContext::read_write(
+        user,
+        EffectiveScopes::console_full(),
+        "embedding-worker".into(),
+        Some("Index searchable attachment metadata and passages".into()),
+        pools.default_statement_timeout_ms(),
+    );
+    let after = *cursor;
+    let model = provider.model_key();
+    let target = pools
+        .with_user_tx(&ctx, move |tx| {
+            Box::pin(async move {
+                sqlx::query_as::<_, Target>(include_str!("next_target.sql"))
+                    .bind(protected)
+                    .bind(crate::FILE_EXTRACTOR_VERSION)
+                    .bind(model)
+                    .bind(after)
+                    .bind(myctx_core::types::IMPORTED_OCR_VERSION)
+                    .fetch_optional(&mut **tx)
+                    .await
+                    .map_err(AppError::from_sqlx)
+            })
+        })
+        .await?;
+    let Some((doc, file, label, page, extractor, checksum, body)) = target else {
+        return Ok(false);
+    };
+    *cursor = Some(doc);
+    // A filename alone should never create a page match.
+    let parts = chunks(if page == 0 { &label } else { "" }, &body);
+    let Some(vectors) = encode_parts(provider, pools, &ctx, doc, &parts).await? else {
+        return Ok(false);
+    };
+    let model = provider.model_key();
+    pools
+        .with_user_tx(&ctx, move |tx| {
+            Box::pin(async move {
+                // Recheck the exact source after inference. Lock in document order
+                // so invalidation cannot race publication of a partial chunk set.
+                let current = sqlx::query_scalar::<_, Uuid>(
+                    "SELECT i.id FROM context.items i WHERE i.id=$1 AND i.archived_at IS NULL
+                     AND context.file_embedding_access(i.space)>=2 AND context.my_item_access(i.id)>=2
+                     AND NOT ('no-embed'=ANY(i.tags)) FOR SHARE",
+                )
+                .bind(doc)
+                .fetch_optional(&mut **tx)
+                .await
+                .map_err(AppError::from_sqlx)?;
+                if current.is_none() {
+                    return Ok(());
+                }
+                let live = if let Some(id) = file {
+                    sqlx::query_scalar::<_, Uuid>(
+                        "SELECT id FROM vault.files WHERE id=$1 AND item_id=$2 AND filename=$3
+                         AND checksum=$4 AND archived_at IS NULL AND (NOT is_secret OR $5) FOR SHARE",
+                    )
+                    .bind(id)
+                    .bind(doc)
+                    .bind(&label)
+                    .bind(checksum)
+                    .bind(protected)
+                    .fetch_optional(&mut **tx)
+                    .await
+                } else {
+                    sqlx::query_scalar::<_, Uuid>(
+                        "SELECT item_id FROM vault.secrets WHERE item_id=$1 AND data ? $2 FOR SHARE",
+                    )
+                    .bind(doc)
+                    .bind(&label)
+                    .fetch_optional(&mut **tx)
+                    .await
+                }
+                .map_err(AppError::from_sqlx)?;
+                if live.is_none() {
+                    return Ok(());
+                }
+                for (n, (part, vector)) in parts.into_iter().zip(vectors).enumerate() {
+                    sqlx::query(
+                        "INSERT INTO context.target_embeddings
+                         (item_id,model,file_id,label,page_no,extractor,chunk_no,start_char,end_char,embedding)
+                         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10) ON CONFLICT DO NOTHING",
+                    )
+                    .bind(doc)
+                    .bind(&model)
+                    .bind(file)
+                    .bind(&label)
+                    .bind(page)
+                    .bind(extractor)
+                    .bind(n as i32)
+                    .bind(part.start)
+                    .bind(part.end)
+                    .bind(vector.as_slice())
+                    .execute(&mut **tx)
+                    .await
+                    .map_err(AppError::from_sqlx)?;
+                }
+                Ok(())
+            })
+        })
+        .await?;
     Ok(true)
 }
 
 /// One article at a time per enrolled user. No HTTP while a transaction is open.
 pub async fn run_indexer(
     credentials: Option<EmbeddingBackend>,
+    allow_secrets: bool,
     pools: DbPools,
     mut shutdown: watch::Receiver<bool>,
 ) {
     let Some(provider) = credentials else {
         return;
     };
+    let protected = provider.accepts_protected_inputs() && allow_secrets;
     let mut cursors = HashMap::new();
     loop {
         let mut busy = false;
@@ -198,9 +327,9 @@ pub async fn run_indexer(
         let mut current = HashMap::with_capacity(users.len());
         for entry in users {
             let user = entry.user_id;
-            let cursor = current
+            let (cursor, target_cursor) = current
                 .entry(user)
-                .or_insert_with(|| cursors.remove(&user).flatten());
+                .or_insert_with(|| cursors.remove(&user).unwrap_or_default());
             tokio::select! {
                 _ = shutdown.changed() => return,
                 result = index_one(&provider, &pools, user, cursor) => match result {
@@ -208,6 +337,16 @@ pub async fn run_indexer(
                     Err(_) => {
                         failed = true;
                         tracing::warn!("embedding indexer could not process an article, retrying later");
+                    }
+                }
+            }
+            tokio::select! {
+                _ = shutdown.changed() => return,
+                result = index_target(&provider, &pools, user, target_cursor, protected) => match result {
+                    Ok(did_work) => busy |= did_work,
+                    Err(_) => {
+                        failed = true;
+                        tracing::warn!("Could not index a file or field name, retrying later");
                     }
                 }
             }

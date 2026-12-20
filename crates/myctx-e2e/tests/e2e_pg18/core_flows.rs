@@ -794,6 +794,12 @@ async fn run_flow_3_mcp_tools_and_rls(
         .post_status(&forget_path, json!({}), StatusCode::CONFLICT)
         .await?;
     assert_eq!(alice.get_json(&access_path).await?["records"], json!([]));
+    let fields = json!({"query":"mrz"});
+    assert_eq!(
+        env.tool_ok(alice_jwt, "search_items", fields.clone())
+            .await?["items"],
+        json!([])
+    );
     let search = json!({"query":"passport"});
     assert_eq!(
         env.tool_ok(alice_jwt, "search_items", search.clone())
@@ -825,6 +831,12 @@ async fn run_flow_3_mcp_tools_and_rls(
         "{effective}"
     );
     assert!(!effective.to_string().contains("vault:"));
+    let result = env.tool_ok(alice_jwt, "search_items", fields).await?;
+    assert_eq!(
+        result["items"][0]["matches"],
+        json!([{"kind":"secret_field","key":"mrz_line1"}])
+    );
+    assert!(!result.to_string().contains("P<USAALICE"));
     // Normal note permissions, no separate secret permission or file grant.
     let ask = env.tool_ok(alice_jwt, "get_secret", args.clone()).await?;
     assert_eq!(ask["status"], "pending");

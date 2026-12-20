@@ -1,0 +1,13 @@
+DROP FUNCTION context.grant_static_roles();
+ALTER FUNCTION context.grant_roles_before_coverage() RENAME TO grant_static_roles;
+DROP FUNCTION context.search_targets(text,boolean,integer);
+ALTER FUNCTION context.search_before_coverage(text,boolean,integer) RENAME TO search_targets;
+DROP FUNCTION context.search_targets(text,boolean,integer,uuid[]);
+DROP FUNCTION context.search_protected_targets(text,text,integer,uuid[]);
+DROP TRIGGER retire_imported_ocr ON vault.file_pages;
+DROP FUNCTION vault.retire_imported_ocr();
+DROP POLICY file_enrollment ON context.target_embeddings;
+DROP FUNCTION context.file_embedding_access(text);
+ALTER TABLE context.embedding_circles DROP COLUMN include_files;
+ALTER TABLE context.embedding_users DROP COLUMN include_files;
+SELECT context.grant_static_roles();

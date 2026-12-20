@@ -122,7 +122,7 @@
         {onFlash} onUploaded={uploaded} onBusyChange={(value) => (uploading = value)} />
     {/if}
     <div class="filters">
-      <input type="search" aria-label="Search files" placeholder="Search files, documents or indexed PDF text"
+      <input type="search" aria-label="Search files" placeholder="Search files, documents or indexed text"
         maxlength="200" bind:this={searchInput} value={filters.q}
         oninput={(e) => onFilters({ ...filters, q: e.currentTarget.value })} />
       <select aria-label="File type" value={filters.kind} onchange={(e) => onFilters({ ...filters, kind: e.currentTarget.value })}>

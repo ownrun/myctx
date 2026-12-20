@@ -871,6 +871,42 @@ async fn verify_content_preview_api(
     let fx = seed_preview_fixtures(env, alice_jwt).await?;
     let kid = env.web_client(env.web_cookie(env.kid_id, "rauthy-sub-kid").await?, "");
 
+    // One result per document. Only a matching key is visible, never its value.
+    for (query, kind) in [
+        ("family-dossier.pdf", "file"),
+        ("sensitive", "secret_field"),
+    ] {
+        let web = alice
+            .get_json(&format!("/api/content/items?q={query}&tag=preview-test"))
+            .await?;
+        let mcp = env
+            .tool_ok(
+                alice_jwt,
+                "search_items",
+                json!({"query":query,"tags":["preview-test"]}),
+            )
+            .await?;
+        for result in [web, mcp] {
+            let items = json_arr(&result, "items")?;
+            let hits: Vec<_> = items
+                .iter()
+                .filter(|r| r["id"] == fx.fam_item_id.to_string())
+                .collect();
+            assert_eq!(hits.len(), 1);
+            assert_eq!(hits[0]["matches"][0]["kind"], kind);
+            if kind == "file" {
+                assert_eq!(
+                    hits[0]["matches"][0]["file_id"],
+                    fx.inline_file_id.to_string()
+                );
+                assert!(!result.to_string().contains(fx.secret_key_name));
+            } else {
+                assert_eq!(hits[0]["matches"][0]["key"], fx.secret_key_name);
+            }
+            assert!(!result.to_string().contains(fx.secret_value));
+        }
+    }
+
     // A vault-only grant can discover the file but not the title, even as a search oracle.
     let mut tx = env.begin_vault_tx(env.alice_id).await?;
     sqlx::query("SELECT set_config('myctx.scopes','vault:read',true)")
@@ -961,8 +997,24 @@ async fn verify_content_preview_api(
     let mut tx = env.begin_vault_tx(env.alice_id).await?;
     sqlx::query("INSERT INTO vault.file_pages (file_id, checksum, extractor, page_no, body)
                  SELECT id, checksum, $2, 2, 'A rare verificationphrase here' FROM vault.active_files WHERE id = $1")
-        .bind(file_id).bind(myctx::store::PDF_EXTRACTOR_VERSION).execute(&mut *tx).await?;
+        .bind(file_id).bind(myctx::store::FILE_EXTRACTOR_VERSION).execute(&mut *tx).await?;
     tx.commit().await?;
+    let page_query = "/api/content/items?q=verificationphrase";
+    for result in [
+        alice.get_json(page_query).await?,
+        env.tool_ok(
+            alice_jwt,
+            "search_items",
+            json!({"query":"verificationphrase"}),
+        )
+        .await?,
+    ] {
+        let hit = &result["items"][0]["matches"][0];
+        assert_eq!(hit["file_id"], file_id.to_string());
+        assert_eq!(hit["page"], 2);
+        assert_eq!(hit["excerpt"], "A rare verificationphrase here");
+    }
+    assert!(json_arr(&bob.get_json(page_query).await?, "items")?.is_empty());
     let url = "/api/content/files?q=verificationphrase";
     let hits = alice.get_json(url).await?;
     assert_eq!(hits["files"][0]["page"], 2);
@@ -996,6 +1048,57 @@ async fn verify_content_preview_api(
         )
         .await?;
     assert_eq!(protected["files"], json!([]));
+    let console = alice.get_json(page_query).await?;
+    let page = &console["items"][0]["matches"][0];
+    assert_eq!(page["kind"], "secret_file");
+    assert_eq!(page["page"], 2);
+    assert!(page.get("excerpt").is_none());
+    let search = || {
+        env.tool_ok(
+            alice_jwt,
+            "search_items",
+            json!({"query":"verificationphrase"}),
+        )
+    };
+    assert_eq!(search().await?["items"], json!([]));
+    let args = json!({"id":uploaded["item_id"],"file_id":file_id});
+    let pending = env.tool_ok(alice_jwt, "get_secret", args.clone()).await?;
+    alice.decide_secret(&pending, "once").await?;
+    assert_eq!(search().await?["items"], json!([]));
+    let mut retry = args.clone();
+    retry["request_id"] = pending["request_id"].clone();
+    let download = env.tool_ok(alice_jwt, "get_secret", retry).await?;
+    let response = env
+        .http
+        .post(json_str(&download, "download_url")?)
+        .send()
+        .await?;
+    assert_eq!(response.status(), StatusCode::OK);
+    let pending = env.tool_ok(alice_jwt, "get_secret", args).await?;
+    alice.decide_secret(&pending, "always").await?;
+    let approved = search().await?;
+    assert_eq!(&approved["items"][0]["matches"][0], page);
+    assert!(!approved.to_string().contains("verificationphrase"));
+    let id = json_str(&pending, "approval_url")?
+        .split_once("#approval-")
+        .context("approval id")?
+        .1;
+    alice
+        .post_json(
+            &format!("/api/secret-approvals/{id}"),
+            json!({"action":"revoke"}),
+            StatusCode::OK,
+        )
+        .await?;
+    assert_eq!(search().await?["items"], json!([]));
+    assert!(json_arr(&alice.get_json(url).await?, "files")?.is_empty());
+    let by_name = env
+        .tool_ok(alice_jwt, "search_items", json!({"query":"solo-proof.pdf"}))
+        .await?;
+    let hit = &by_name["items"][0]["matches"][0];
+    assert_eq!(hit["kind"], "secret_file");
+    assert_eq!(hit["file_id"], file_id.to_string());
+    assert!(hit.get("excerpt").is_none());
     let private = upload(fx.inline_pdf_bytes, "/api/content/files?is_secret=true")
         .send()
         .await?;
@@ -1102,6 +1205,46 @@ async fn verify_content_preview_api(
         .await?;
     tx.commit().await?;
     assert!(json_arr(&alice.get_json(url).await?, "files")?.is_empty());
+    verify_many_file_matches(env, alice, alice_jwt, json_uuid(&uploaded, "item_id")?).await
+}
+
+async fn verify_many_file_matches(
+    env: &E2eEnv,
+    alice: &WebClient<'_>,
+    alice_jwt: &str,
+    item: Uuid,
+) -> Result<()> {
+    let mut tx = env.begin_vault_tx(env.alice_id).await?;
+    sqlx::query(
+        "INSERT INTO vault.files(item_id,filename,mime_type,data)
+         SELECT $1, 'manyhits-'||n||'.txt','text/plain',('sample'||n)::bytea
+         FROM generate_series(1,60) n",
+    )
+    .bind(item)
+    .execute(&mut *tx)
+    .await?;
+    tx.commit().await?;
+    let all = alice.get_json("/api/content/items?q=manyhits").await?;
+    let matches = json_arr(&all["items"][0], "matches")?;
+    assert_eq!(matches.len(), 60);
+    let mcp = env
+        .tool_ok(alice_jwt, "search_items", json!({"query":"manyhits"}))
+        .await?;
+    assert_eq!(json_arr(&mcp["items"][0], "matches")?, matches);
+    let detail = alice
+        .get_json(&format!("/api/content/items/{item}"))
+        .await?;
+    let files = json_arr(&detail, "files")?;
+    let target = matches
+        .iter()
+        .find(|hit| files.iter().all(|file| file["id"] != hit["file_id"]))
+        .context("a match outside the first page")?;
+    let id = json_uuid(target, "file_id")?;
+    let focused = alice
+        .get_json(&format!("/api/content/items/{item}?focus_file={id}"))
+        .await?;
+    assert_eq!(focused["files"][0]["id"], id.to_string());
+    assert_eq!(json_arr(&focused, "files")?.len(), files.len());
     Ok(())
 }
 

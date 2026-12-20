@@ -10,7 +10,9 @@ use axum::{Router, body, middleware};
 use cookie::Cookie;
 use futures_util::FutureExt as _;
 use http::{StatusCode, header};
-use myctx::config::{Config, RuntimeSecrets, S3Credentials, StoreSecrets, normalize_database_url};
+use myctx::config::{
+    Config, EmbeddingBackend, RuntimeSecrets, S3Credentials, StoreSecrets, normalize_database_url,
+};
 use myctx::console::SourcesState;
 use myctx::db::{DbPools, NewWebSession};
 use myctx::files::{FilesState, InMemoryCapabilityStore};
@@ -63,17 +65,22 @@ pub async fn run_e2e_test<F>(test_name: &str, run: F) -> Result<()>
 where
     F: AsyncFnOnce(&E2eEnv) -> Result<()>,
 {
-    run_configured_test(test_name, "", run).await
+    run_configured_test(test_name, "", None, run).await
 }
 
-pub async fn run_configured_test<F>(test_name: &str, config: &str, run: F) -> Result<()>
+pub async fn run_configured_test<F>(
+    test_name: &str,
+    config: &str,
+    backend: Option<EmbeddingBackend>,
+    run: F,
+) -> Result<()>
 where
     F: AsyncFnOnce(&E2eEnv) -> Result<()>,
 {
     let Some(admin_url) = test_admin_url(test_name) else {
         return Ok(());
     };
-    let env = E2eEnv::setup(&admin_url, config).await?;
+    let env = E2eEnv::setup(&admin_url, config, backend).await?;
     let outcome = AssertUnwindSafe(Box::pin(run(&env))).catch_unwind().await;
     env.teardown().await;
     match outcome {
@@ -323,7 +330,11 @@ pub struct E2eEnv {
 }
 
 impl E2eEnv {
-    pub async fn setup(admin_url: &str, extra_config: &str) -> Result<Self> {
+    pub async fn setup(
+        admin_url: &str,
+        extra_config: &str,
+        backend: Option<EmbeddingBackend>,
+    ) -> Result<Self> {
         #[allow(deprecated)]
         let _ = rustls::crypto::ring::default_provider().install_default();
 
@@ -497,6 +508,7 @@ max_initial_messages = 25
         let sources_key_hex = "a5".repeat(32);
         let mut secrets = RuntimeSecrets::empty_for_db_url(proxy_url.clone());
         secrets.sources_key = Some(SecretString::from(sources_key_hex));
+        secrets.embedding_backend = backend;
         let config = Arc::new(Config::from_toml_and_secrets(&toml, secrets)?);
         config.verify_runtime_prereqs()?;
         let pools = DbPools::connect(&config).await?;

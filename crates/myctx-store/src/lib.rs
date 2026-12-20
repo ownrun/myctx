@@ -471,7 +471,7 @@ fn map_raw_file_row(r: &sqlx::postgres::PgRow) -> RawFileRow {
     }
 }
 
-pub const PDF_EXTRACTOR_VERSION: i32 = 1;
+pub use myctx_core::types::FILE_EXTRACTOR_VERSION;
 
 pub struct FileMatch {
     pub file: RawFileRow,
@@ -575,16 +575,16 @@ pub async fn browse_files(
          CROSS JOIN LATERAL context.vault_parent_item_meta(f.item_id, false) m
          LEFT JOIN context.items i ON i.id = f.item_id AND context.has_scope('context:read')
          LEFT JOIN LATERAL (
-             SELECT p.page_no, substr(p.body, greatest(1, strpos(lower(p.body), lower($1)) - 60), 200) AS excerpt
+             SELECT CASE WHEN p.extractor=$7 THEN p.page_no END AS page_no, substr(p.body, greatest(1, strpos(lower(p.body), lower($1)) - 60), 200) AS excerpt
              FROM vault.file_pages p
-             WHERE $1::text IS NOT NULL AND p.file_id = f.id AND p.checksum = f.checksum
-               AND p.extractor = $7 AND strpos(lower(p.body), lower($1)) > 0
+             WHERE $1::text IS NOT NULL AND NOT f.is_secret AND p.file_id = f.id AND p.checksum = f.checksum
+               AND p.extractor IN ($7,$8) AND strpos(lower(p.body), lower($1)) > 0
              ORDER BY p.page_no LIMIT 1
          ) hit ON true
          WHERE m.archived_at IS NULL
            AND ($1::text IS NULL OR strpos(lower(f.filename), lower($1)) > 0
-                OR strpos(lower(f.description), lower($1)) > 0
-                OR strpos(lower(i.title), lower($1)) > 0 OR hit.page_no IS NOT NULL)
+                OR (NOT f.is_secret AND strpos(lower(f.description), lower($1)) > 0)
+                OR strpos(lower(i.title), lower($1)) > 0 OR hit.excerpt IS NOT NULL)
            AND ($2::text IS NULL OR $2 = CASE
                 WHEN lower(f.mime_type) = 'application/pdf' THEN 'pdf'
                 WHEN lower(f.mime_type) LIKE 'image/%' THEN 'image'
@@ -600,7 +600,8 @@ pub async fn browse_files(
     .bind(created_at)
     .bind(id)
     .bind(search.limit + 1)
-    .bind(PDF_EXTRACTOR_VERSION)
+    .bind(FILE_EXTRACTOR_VERSION)
+    .bind(myctx_core::types::IMPORTED_OCR_VERSION)
     .fetch_all(&mut **tx)
     .await
     .map_err(AppError::from_sqlx)?;
@@ -629,19 +630,21 @@ pub async fn load_item_files(
     item_id: Uuid,
     newest_first: bool,
     limit: i64,
+    focus_file: Option<Uuid>,
 ) -> Result<Vec<RawFileRow>, AppError> {
     let sql = if newest_first {
         active_files_sql!(
-            "SELECT * FROM active_files WHERE item_id = $1 ORDER BY created_at DESC, id DESC LIMIT $2"
+            "SELECT * FROM active_files WHERE item_id = $1 ORDER BY (id = $3::uuid) DESC, created_at DESC, id DESC LIMIT $2"
         )
     } else {
         active_files_sql!(
-            "SELECT * FROM active_files WHERE item_id = $1 ORDER BY created_at, id LIMIT $2"
+            "SELECT * FROM active_files WHERE item_id = $1 ORDER BY (id = $3::uuid) DESC, created_at, id LIMIT $2"
         )
     };
     let rows = sqlx::query(sql)
         .bind(item_id)
         .bind(limit)
+        .bind(focus_file)
         .fetch_all(&mut **tx)
         .await
         .map_err(AppError::from_sqlx)?;

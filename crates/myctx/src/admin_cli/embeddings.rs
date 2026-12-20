@@ -14,10 +14,13 @@ pub struct EmbeddingsArgs {
 
 #[derive(Debug, Clone, Subcommand)]
 enum Action {
-    /// Allow external encoding of titles, passages (including archives) and eligible queries.
+    /// Enroll new targets for notes, ordinary files and eligible queries.
+    /// A designated local encoder may also process protected files and field names.
     Enable(Target),
     /// Stop processing without deleting cached vectors.
     Disable(Target),
+    /// Extend existing notes-only enrollments to include files and field names.
+    Upgrade(Target),
 }
 
 #[derive(Debug, Clone, Args)]
@@ -41,11 +44,16 @@ pub async fn cmd_embeddings(pool: &PgPool, args: &EmbeddingsArgs) -> Result<()> 
         let (enable, target) = match action {
             Action::Enable(t) => (true, t),
             Action::Disable(t) => (false, t),
+            Action::Upgrade(t) => (true, t),
         };
         if target.all || target.user.is_some() {
-            let sql = if enable {
-                "INSERT INTO context.embedding_users (user_id)
-                 SELECT id FROM context.users WHERE enabled AND merged_into_user_id IS NULL
+            let sql = if matches!(action, Action::Upgrade(_)) {
+                "UPDATE context.embedding_users e SET include_files=true FROM context.users u
+                 WHERE e.user_id=u.id AND u.enabled AND u.merged_into_user_id IS NULL
+                   AND ($1::text IS NULL OR u.username=$1)"
+            } else if enable {
+                "INSERT INTO context.embedding_users (user_id,include_files)
+                 SELECT id,true FROM context.users WHERE enabled AND merged_into_user_id IS NULL
                    AND ($1::text IS NULL OR username = $1)
                  ON CONFLICT DO NOTHING"
             } else {
@@ -71,9 +79,12 @@ pub async fn cmd_embeddings(pool: &PgPool, args: &EmbeddingsArgs) -> Result<()> 
                 .await?;
         }
         if target.all || target.circle.is_some() {
-            let sql = if enable {
-                "INSERT INTO context.embedding_circles (circle)
-                 SELECT name FROM context.circles WHERE archived_at IS NULL
+            let sql = if matches!(action, Action::Upgrade(_)) {
+                "UPDATE context.embedding_circles e SET include_files=true FROM context.circles c
+                 WHERE e.circle=c.name AND c.archived_at IS NULL AND ($1::text IS NULL OR c.name=$1)"
+            } else if enable {
+                "INSERT INTO context.embedding_circles (circle,include_files)
+                 SELECT name,true FROM context.circles WHERE archived_at IS NULL
                    AND ($1::text IS NULL OR name=$1)
                  ON CONFLICT DO NOTHING"
             } else {
@@ -98,14 +109,19 @@ pub async fn cmd_embeddings(pool: &PgPool, args: &EmbeddingsArgs) -> Result<()> 
                 .await?;
         }
     }
-    let rows: Vec<(String, String)> = sqlx::query_as(
-        "SELECT 'user', u.username FROM context.embedding_users e JOIN context.users u ON u.id=e.user_id
-         UNION ALL SELECT 'circle', circle FROM context.embedding_circles ORDER BY 1,2"
+    let rows: Vec<(String, String, bool)> = sqlx::query_as(
+        "SELECT 'user', u.username, e.include_files FROM context.embedding_users e JOIN context.users u ON u.id=e.user_id
+         UNION ALL SELECT 'circle', circle, include_files FROM context.embedding_circles ORDER BY 1,2"
     ).fetch_all(&mut *tx).await?;
     tx.commit().await?;
     println!("Enrolled spaces: {}", rows.len());
-    for (kind, name) in rows {
-        println!("{kind} {name}");
+    for (kind, name, files) in rows {
+        let coverage = if files {
+            "notes and files"
+        } else {
+            "notes only"
+        };
+        println!("{kind} {name} ({coverage})");
     }
     Ok(())
 }

@@ -6,6 +6,8 @@
     cleanBrowseSnippet,
     formatRelativePast,
     isEmailItem,
+    matchLabel,
+    type SearchMatch,
     type ContentItemSummary,
     type ContentItemsResponse,
     type ContentOverviewResponse,
@@ -20,7 +22,7 @@
     canImport: boolean;
     request: <T>(path: string) => Promise<T>;
     onClose: () => void;
-    onOpenItem: (id: string) => void;
+    onOpenItem: (id: string, hit?: SearchMatch) => void;
     onSearchAll: (query: string) => void;
     onSearchEmail: (query: string) => void;
     onOpenImporter: () => void;
@@ -56,6 +58,7 @@
         section: 'recent' | 'results';
         kind: 'item';
         item: ContentItemSummary;
+        hit?: SearchMatch;
       }
     | {
         key: string;
@@ -286,12 +289,13 @@
 
     const lower = trimmed.toLowerCase();
     for (const item of results) {
-      out.push({
-        key: `res:${item.id}`,
-        section: 'results',
-        kind: 'item',
-        item,
-      });
+      if (!item.matches?.length || item.snippet) {
+        out.push({ key: `res:${item.id}`, section: 'results', kind: 'item', item });
+      }
+      for (const hit of item.matches?.slice(0, 3) ?? []) {
+        const target = hit.kind === 'secret_field' ? 'key:' + hit.key : hit.file_id;
+        out.push({ key: `res:${item.id}:${target}`, section: 'results', kind: 'item', item, hit });
+      }
     }
 
     for (const nav of navTargets) {
@@ -341,7 +345,7 @@
   function executeEntry(entry: PaletteEntry) {
     onClose();
     if (entry.kind === 'item') {
-      onOpenItem(entry.item.id);
+      onOpenItem(entry.item.id, entry.hit);
     } else if (entry.kind === 'nav') {
       entry.run();
     } else if (entry.kind === 'search-email') {
@@ -387,7 +391,7 @@
 
   function sectionHeading(section: PaletteEntry['section']): string {
     if (section === 'recent') return 'Recent documents';
-    if (section === 'results') return 'Documents';
+    if (section === 'results') return 'Results';
     if (section === 'jump') return 'Jump to';
     return 'Search';
   }
@@ -419,9 +423,7 @@
           value={query}
           oninput={handleInput}
           onkeydown={handleKeydown}
-          placeholder={canImport
-            ? 'Search all spaces, emails, or jump...'
-            : 'Search all spaces, documents, or jump...'}
+          placeholder="Search documents, files and secrets..."
           aria-label="Search all spaces or jump to view"
           autocomplete="off"
           spellcheck="false"
@@ -453,7 +455,7 @@
 
         {#if query.trim().length > 0 && !searching && !searchError && results.length === 0}
           <div class="palette-status">
-            No documents matched "{query.trim()}".
+            No matches for "{query.trim()}".
           </div>
         {/if}
 
@@ -476,12 +478,16 @@
               <span class="palette-item-main">
                 <span class="palette-item-title-line">
                   <span class="palette-row-icon" aria-hidden="true">
-                    <Icon name={fromEmail ? 'mail' : 'file-text'} size="sm" />
+                    <Icon name={entry.hit ? (entry.hit.kind === 'file' ? 'paperclip' : 'lock') : fromEmail ? 'mail' : 'file-text'} size="sm" />
                   </span>
-                  <span class="palette-item-title">{entry.item.title}</span>
+                  <span class="palette-item-title">{entry.hit ? matchLabel(entry.hit) : entry.item.title}</span>
                 </span>
                 {#if entry.section === 'results'}
-                  {#if entry.item.snippet_segments && entry.item.snippet_segments.length > 0}
+                  {#if entry.hit}
+                    <span class="palette-item-snippet">
+                      {entry.item.title}{#if entry.hit.kind === 'file' && entry.hit.excerpt} &middot; {entry.hit.excerpt}{/if}
+                    </span>
+                  {:else if entry.item.snippet_segments && entry.item.snippet_segments.length > 0}
                     <span class="palette-item-snippet">
                       {#each entry.item.snippet_segments as seg, sIdx (sIdx)}
                         {#if seg.highlight}
@@ -538,7 +544,7 @@
                 <span class="palette-nav-label">
                   {entry.kind === 'search-email'
                     ? `Search live email for "${entry.query}"`
-                    : `Search all documents for "${entry.query}"`}
+                    : `Show all results for "${entry.query}"`}
                 </span>
               </span>
               <span class="palette-row-icon" aria-hidden="true">

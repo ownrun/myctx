@@ -51,6 +51,7 @@ import {
   isEmailItem,
   isFeedStatusFilter,
   isFileStorageKind,
+  matchLabel,
   isHistoryViewMode,
   isImportEmailOutcomeKind,
   isLinkRelation,
@@ -429,5 +430,15 @@ describe('source and formatting helpers', () => {
     assert.equal(err.code, 'version_conflict');
     assert.equal(err.reauthUrl, '/login?fresh=1');
     assert.equal(err.message, 'Conflict');
+  });
+});
+
+describe('search matches', () => {
+  it('distinguishes a protected file, a PDF page and a hidden field', () => {
+    const file = { file_id: 'attachment', filename: 'report.pdf' };
+    assert.equal(matchLabel({ kind: 'file', ...file, page: 2 }), 'File: report.pdf (page 2)');
+    assert.equal(matchLabel({ kind: 'secret_file', ...file }), 'Secret file: report.pdf');
+    assert.equal(matchLabel({ kind: 'secret_file', ...file, page: 3 }), 'Secret file: report.pdf (page 3)');
+    assert.equal(matchLabel({ kind: 'secret_field', key: 'wifi_password' }), 'Secret field: wifi_password');
   });
 });

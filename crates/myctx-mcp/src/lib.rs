@@ -46,18 +46,18 @@ pub const SERVER_INSTRUCTIONS: &str = "\
 myctx stores private and shared notes and files.
 
 Workflow:
-1. Call `orient` once at start for spaces, circles, tags, recent items, expirations, and connected `sources`.
-2. Use `search_items` (stemmed FTS, \"phrase\", OR, -exclude, typos, `expiring_within_days`) before `get_item`; page long bodies with `body_offset=next_body_offset`.
+1. Start with `orient` for spaces, circles, tags, recent items, expirations and `sources`.
+2. Use `search_items` (stemmed FTS, \"phrase\", OR, -exclude, typos, `expiring_within_days`) before `get_item`. See `matches` for files, pages and secret fields. Page bodies with `body_offset=next_body_offset`.
 
 Writing & Lifecycle:
 - Lead `body` with a short summary. Reuse tags from `orient` and lowercase `external_key` slugs for `save_item` upserts.
 - On create or title/body edits, generate `search_aliases` from the article alone. Use requested languages or infer them from the article and conversation. All readers can search aliases. Exclude secrets and private chat details.
 - NEVER write raw SSNs, passport/visa/policy numbers, or PINs in `title`/`body` (masked metadata only).
-- Pass `expected_version` + `reason` on `save_item` updates and single-item `manage_item` (`archive`, `restore`, `move_space`). Use `manage_item_links` for dossiers & renewed docs.
+- Pass `expected_version` + `reason` on `save_item` updates and single-item `manage_item` (`archive`, `restore`, `move_space`). Link renewals with `manage_item_links`.
 
 Access, Files & Sources:
 - Use `get_secret` only on explicit request. Clarify the record and field or file. Never ask for the value.
-- Only call `manage_circle`/`manage_item_access` when asked; confirm before adding an `owner`, `move_space`, or sharing `has_secret: true`.
+- Use `manage_circle`/`manage_item_access` only if asked. Confirm before adding an `owner`, `move_space`, or sharing `has_secret: true`.
 - Files: `search_files`, `get_file`, `upload_file` (small direct uploads), `create_upload_link` (`raw_upload_url` PUT or mobile `upload_url`).
 - Sources (IMAP + Paperless): `search_sources`, `get_source_item`, `import_source_item`, `manage_source` (never ask for passwords/tokens in chat).";
 
@@ -154,7 +154,7 @@ impl MyctxMcpServer {
 
     #[tool(
         name = "search_items",
-        description = "Search items (stemmed FTS + fuzzy), browse by space/tags, or list items expiring within N days.",
+        description = "Search notes, filenames, indexed text and secret names. Protected text matches require Always allow. No secret values or protected excerpts. Browse by space/tags or expiry.",
         annotations(
             title = "Search Items",
             read_only_hint = true,
@@ -230,7 +230,7 @@ impl MyctxMcpServer {
 
     #[tool(
         name = "search_files",
-        description = "Browse attachments or find names, descriptions, titles and indexed PDF text. kind: pdf/image/text/other. Use next_cursor to page.",
+        description = "Browse attachments or find names, descriptions, titles and indexed file text. kind: pdf/image/text/other. Use next_cursor to page.",
         annotations(
             idempotent_hint = true,
             read_only_hint = true,
@@ -308,7 +308,7 @@ impl MyctxMcpServer {
 
     #[tool(
         name = "get_secret",
-        description = "Read one secret on explicit request. Use id and either key or file_id from get_item.secret_files. Never ask for the value. If pending, show approval_url and ask the user to review it and reply here. Keep request_id private. Never poll. After approval, retry once with the same target and request_id. For files POST once to download_url privately, never share the link. Stop on denied or rate_limited. Reads are audited.",
+        description = "Read one secret on explicit request. Use id and either key or file_id from search_items.matches or get_item.secret_files. Never ask for the value. If pending, show approval_url and ask the user to review it and reply here. Keep request_id private. Never poll. After approval, retry once with the same target and request_id. For files POST once to download_url privately, never share the link. Stop on denied or rate_limited. Reads are audited.",
         annotations(
             title = "Get Vault Secret",
             read_only_hint = false,

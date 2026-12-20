@@ -82,6 +82,7 @@ pub struct PaperlessDownloadedPdf {
 /// Prepared `context.items` + `vault.files` payload for importing a Paperless-ngx document.
 #[derive(Debug, Clone)]
 pub struct PreparedPaperlessItem {
+    pub ocr: String,
     pub title: String,
     pub body: String,
     pub tags: Vec<String>,
@@ -836,7 +837,7 @@ pub fn prepare_paperless_item_for_import(
         fallback
     });
 
-    // Build crisp 1-2 line summary + structured metadata + bounded OCR content.
+    // Build crisp 1-2 line summary + structured metadata.
     let mut summary_parts = vec![format!("Paperless-ngx document ({external_uri})")];
     if let Some(ref corr) = doc.correspondent {
         summary_parts.push(format!("from {corr}"));
@@ -865,33 +866,23 @@ pub fn prepare_paperless_item_for_import(
     if let Some(asn) = doc.archive_serial_number {
         body.push_str(&format!("- **Archive Serial Number:** {asn}\n"));
     }
-    if let Some(ref orig) = doc.original_file_name {
-        body.push_str(&format!("- **Original File:** {orig}\n"));
-    }
     if !doc.tags.is_empty() {
         body.push_str(&format!("- **Paperless Tags:** {}\n", doc.tags.join(", ")));
     }
 
-    let ocr_trimmed = doc.content.trim();
-    if !ocr_trimmed.is_empty() {
-        body.push_str("\n---\n\n");
-        let total_chars = ocr_trimmed.chars().count();
-        if total_chars > MAX_PAPERLESS_OCR_IMPORT_CHARS {
-            let excerpt: String = ocr_trimmed
-                .chars()
-                .take(MAX_PAPERLESS_OCR_IMPORT_CHARS)
-                .collect();
-            body.push_str(&excerpt);
-            body.push_str("\n\n[OCR text truncated]\n");
-        } else {
-            body.push_str(ocr_trimmed);
-            body.push('\n');
-        }
-    }
+    // File content follows the attachment's permissions, including after protection.
+    let ocr = doc
+        .content
+        .trim()
+        .chars()
+        .filter(|c| *c != '\0')
+        .take(MAX_PAPERLESS_OCR_IMPORT_CHARS)
+        .collect();
 
     let filename = sanitize_pdf_filename(doc.original_file_name.as_deref(), doc.doc_id);
 
     PreparedPaperlessItem {
+        ocr,
         title,
         body,
         tags,
@@ -1118,6 +1109,12 @@ mod tests {
         // 3. get_document includes OCR content
         let detail = transport.get_document(&cfg, &creds, 418, &allow).await?;
         assert_eq!(detail.content, "Form 1040 OCR text body");
+
+        let prepared =
+            prepare_paperless_item_for_import(Uuid::nil(), "test", &cfg, &detail, None, &[]);
+        assert_eq!(prepared.ocr, detail.content);
+        assert!(!prepared.body.contains("OCR text"));
+        assert!(!prepared.body.contains("2025_form_1040.pdf"));
 
         // 4. download_document_pdf accepts valid %PDF- and rejects non-PDF
         let pdf = transport

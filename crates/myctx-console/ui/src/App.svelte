@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { onMount } from 'svelte';
+  import { onMount, tick } from 'svelte';
   import AuthView from './AuthView.svelte';
   import ConfirmModal from './ConfirmModal.svelte';
   import AgentAccess from './components/AgentAccess.svelte';
@@ -71,6 +71,7 @@
     type PresetId,
     type PutSecretResponse,
     type ReaderSubTab,
+    type SearchMatch,
     type SettingsTab,
     type Source,
     type SourceDefaults,
@@ -941,7 +942,7 @@
     }
   }
 
-  async function openContentItem(id: string) {
+  async function openContentItem(id: string, focusFile?: string) {
     const seq = ++itemFetchSeq;
     activeItemId = id;
     activeItemError = null;
@@ -952,7 +953,7 @@
     }
     activeItemSlow = false;
 
-    const cached = itemDetailCache.get(id);
+    const cached = focusFile ? undefined : itemDetailCache.get(id);
     if (cached) {
       activeItem = cached;
       activeItemLoading = false;
@@ -968,11 +969,12 @@
       if (!circlesLoaded && !circlesLoading) {
         void loadCircles(circlesIncludeArchived);
       }
+      const focus = focusFile ? '&focus_file=' + encodeURIComponent(focusFile) : '';
       const detail = await request<ContentItemDetail>(
-        `/api/content/items/${encodeURIComponent(id)}?body_offset=0&max_body_chars=50000&include_archived=true`,
+        `/api/content/items/${encodeURIComponent(id)}?body_offset=0&max_body_chars=50000&include_archived=true${focus}`,
       );
       if (seq !== itemFetchSeq) return;
-      cacheItemDetail(detail);
+      if (!focusFile) cacheItemDetail(detail);
       activeItem = detail;
       if (!cached && typeof window !== 'undefined') {
         window.scrollTo({ top: 0 });
@@ -1088,15 +1090,28 @@
     }
   }
 
-  function handleOpenDocument(id: string) {
+  function handleOpenDocument(id: string, hit?: SearchMatch) {
     mobileDrawerOpen = false;
     feedLinkTarget = null;
     if (drawerMode !== null) closeDrawer(false);
     activeTab = 'items';
     traversalStack = [];
     resetReaderLocalForNewItem();
-    void openContentItem(id);
+    if (hit) {
+      if (activeItem?.id !== id) activeItem = null;
+      readerSubTab = hit.kind === 'secret_field' ? 'secret' : 'files';
+    }
+    const opened = openContentItem(id, hit && hit.kind !== 'secret_field' ? hit.file_id : undefined);
     syncUrl('push');
+    if (hit && hit.kind !== 'secret_field') {
+      void opened.then(async () => {
+        await tick();
+        if (activeItemId !== id || readerSubTab !== 'files') return;
+        const row = document.getElementById('attachment-' + hit.file_id);
+        row?.scrollIntoView({ block: 'center' });
+        row?.querySelector('button')?.focus({ preventScroll: true });
+      });
+    }
   }
 
   function handleOpenRelatedItem(id: string) {

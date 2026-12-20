@@ -100,18 +100,24 @@ impl EmbeddingProvider for EmbeddingBackend {
     }
 
     async fn encode(&self, texts: &[&str], deadline: Duration) -> Result<Vec<Embedding>> {
-        static HTTP: OnceLock<Client> = OnceLock::new();
+        static REMOTE: OnceLock<Client> = OnceLock::new();
+        static LOCAL: OnceLock<Client> = OnceLock::new();
+        let http = if self.is_loopback() { &LOCAL } else { &REMOTE };
         ensure!(
             !texts.is_empty() && texts.len() <= BATCH_SIZE,
             "invalid batch size"
         );
-        let client = match HTTP.get() {
+        let client = match http.get() {
             Some(client) => client.clone(),
             None => {
-                let client = Client::builder()
-                    .redirect(reqwest::redirect::Policy::none())
-                    .build()?;
-                HTTP.get_or_init(|| client).clone()
+                let builder = Client::builder().redirect(reqwest::redirect::Policy::none());
+                let client = if self.is_loopback() {
+                    builder.no_proxy()
+                } else {
+                    builder
+                }
+                .build()?;
+                http.get_or_init(|| client).clone()
             }
         };
         let mut request = match self {

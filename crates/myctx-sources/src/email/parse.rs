@@ -577,8 +577,8 @@ pub fn append_address_meta_lines(out: &mut String, parsed: &ParsedEmail) {
 
 pub fn append_attachments_line(out: &mut String, attachments: &[EmailAttachment]) {
     if !attachments.is_empty() {
-        let names: Vec<&str> = attachments.iter().map(|a| a.filename.as_str()).collect();
-        out.push_str(&format!("- **Attachments:** {}\n", names.join(", ")));
+        // Note readers can search the body even when file access is disabled.
+        out.push_str(&format!("- **Attachments:** {}\n", attachments.len()));
     }
 }
 

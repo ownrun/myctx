@@ -565,7 +565,11 @@ async fn cmd_serve() -> Result<()> {
     ));
 
     let (shutdown_tx, shutdown_rx) = tokio::sync::watch::channel(false);
-    let pdf_handle = myctx::pdf::Extractor::configured()?.map(|extractor| {
+    let pdf_handle = myctx::pdf::Extractor::configured(
+        config.server.allow_secrets,
+        config.embeddings.mode != myctx::config::EmbeddingMode::Off,
+    )?
+    .map(|extractor| {
         tokio::spawn(extractor.run(pools.clone(), blobs.clone(), shutdown_rx.clone()))
     });
     let embeddings_handle = tokio::spawn(myctx_store::embeddings::run_indexer(
@@ -574,6 +578,7 @@ async fn cmd_serve() -> Result<()> {
             .embedding_backend
             .clone()
             .filter(|_| config.embeddings.mode != myctx::config::EmbeddingMode::Off),
+        config.server.allow_secrets,
         pools.clone(),
         shutdown_rx.clone(),
     ));

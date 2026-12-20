@@ -2004,6 +2004,23 @@ input[type="text"].link-search-input {
   cursor: pointer;
 }
 
+.doc-match {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  max-width: 100%;
+  padding: 4px 0 0;
+  border: none;
+  background: transparent;
+  color: var(--muted);
+  font: inherit;
+  font-size: 12.5px;
+  cursor: pointer;
+}
+.doc-match span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.doc-match:hover { color: var(--fg); text-decoration: underline; }
+
 .doc-row-open-btn::after {
   content: '';
   position: absolute;

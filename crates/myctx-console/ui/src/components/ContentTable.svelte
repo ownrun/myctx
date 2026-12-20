@@ -11,6 +11,8 @@
     isContentSort,
     isEmailItem,
     type ContentBulkArchiveResponse,
+    matchLabel,
+    type SearchMatch,
     type ContentItemSummary,
     type ContentMode,
     type ContentOriginFilter,
@@ -59,7 +61,7 @@
     onClearSourcePrefix: () => void;
     onClearFilters: () => void;
     onLoadMore: () => void;
-    onOpenItem: (id: string) => void;
+    onOpenItem: (id: string, hit?: SearchMatch) => void;
     onRetry: () => void;
     onNavigateTab: (tab: 'sources' | 'auth') => void;
     bulkArchiving: boolean;
@@ -122,6 +124,8 @@
   let lastSearchQueryProp = '';
   let lastFocusKeywordNonce = 0;
 
+  const matchPreview = 3;
+  let expandedMatches = $state<string | null>(null);
   let selectMode = $state(false);
   let selectedIds = $state<Set<string>>(new Set());
   let confirmBulk = $state(false);
@@ -229,7 +233,7 @@
   );
 
   const filterPlaceholder = $derived(
-    selectedSpace ? `Filter in ${selectedSpace}...` : 'Filter in all spaces...',
+    selectedSpace ? `Filter in ${selectedSpace}...` : 'Search documents, files and secrets...',
   );
 
   const hasScopeFilters = $derived(
@@ -1073,7 +1077,7 @@
                   onclick={() =>
                     selectMode
                       ? isSelectable && toggleItemSelected(item.id)
-                      : onOpenItem(item.id)}
+                      : onOpenItem(item.id, item.snippet ? undefined : item.matches?.[0])}
                 >
                   <span class="doc-row-title-line">
                     <span class="doc-row-title">{item.title}</span>
@@ -1115,6 +1119,22 @@
                     <span class="doc-row-snippet">{cleanBrowseSnippet(item.snippet)}</span>
                   {/if}
                 </button>
+                {#if !selectMode}
+                  {@const matches = item.matches ?? []}
+                  {@const expanded = expandedMatches === item.id}
+                  {#each expanded ? matches : matches.slice(0, matchPreview) as hit}
+                    <button type="button" class="doc-match" onclick={() => onOpenItem(item.id, hit)}>
+                      <Icon name={hit.kind === 'file' ? 'paperclip' : 'lock'} size="sm" />
+                      <span>{matchLabel(hit)}{#if hit.kind === 'file' && hit.excerpt} &middot; {hit.excerpt}{/if}</span>
+                    </button>
+                  {/each}
+                  {#if matches.length > matchPreview}
+                    <button type="button" class="doc-match" aria-expanded={expanded}
+                      onclick={() => expandedMatches = expanded ? null : item.id}>
+                      {expanded ? 'Show fewer matches' : 'Show all ' + matches.length + ' matches'}
+                    </button>
+                  {/if}
+                {/if}
               </div>
 
               <div class="doc-col-space" role="cell">

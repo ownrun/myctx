@@ -357,6 +357,7 @@ pub fn item_list_row_to_summary(row: ItemListRow, is_search: bool) -> ContentIte
         my_access: access_level_str(row.my_access_level),
         score: row.score,
         match_type: row.match_type,
+        matches: row.matches,
     }
 }
 
@@ -370,6 +371,7 @@ pub async fn get_api_content_items(
     let params = parse_items_params(&query).map_err(bad_request)?;
     let tx_ctx = ui_ro_tx(&state, session.user_id);
 
+    let include_secrets = state.config.server.allow_secrets;
     let embedding = if params.expiring_days.is_none()
         && params.origin.is_none()
         && params.source_prefix.is_none()
@@ -410,7 +412,7 @@ pub async fn get_api_content_items(
                                 space: params.space.as_deref(),
                                 tags: tags_arr.as_deref(),
                                 include_archived: params.include_archived,
-                                include_archived_at: true,
+                                include_secrets,
                                 sql_limit: MAX_SEARCH_SQL_LIMIT as i32,
                                 expiring: params
                                     .expiring_days
@@ -692,6 +694,7 @@ pub async fn get_api_content_item(
             include_links: false,
             links_limit: 0,
             files_newest_first: false,
+            focus_file: query.focus_file,
             files_limit: MAX_DETAIL_FILES,
             include_secret_privileges: true,
         },

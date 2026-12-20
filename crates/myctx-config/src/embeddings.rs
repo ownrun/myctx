@@ -27,13 +27,31 @@ pub enum EmbeddingBackend {
     },
     OpenAiCompatible {
         endpoint: url::Url,
+        trusted_local: bool,
         model: String,
         dimensions: usize,
         token_file: Option<PathBuf>,
     },
 }
 
+fn loopback(endpoint: &url::Url) -> bool {
+    match endpoint.host() {
+        Some(url::Host::Domain("localhost")) => true,
+        Some(url::Host::Ipv4(ip)) => ip.is_loopback(),
+        Some(url::Host::Ipv6(ip)) => ip.is_loopback(),
+        _ => false,
+    }
+}
+
 impl EmbeddingBackend {
+    pub fn accepts_protected_inputs(&self) -> bool {
+        matches!(self, Self::OpenAiCompatible { trusted_local: true, endpoint, .. } if loopback(endpoint))
+    }
+
+    pub fn is_loopback(&self) -> bool {
+        matches!(self, Self::OpenAiCompatible { endpoint, .. } if loopback(endpoint))
+    }
+
     pub fn token_file(&self) -> Option<&Path> {
         match self {
             Self::Cloudflare { token_file, .. } => Some(token_file),
@@ -44,7 +62,14 @@ impl EmbeddingBackend {
     pub(crate) fn load(lookup: &impl Fn(&str) -> Option<String>) -> Result<Option<Self>> {
         let account = lookup("MYCTX_CLOUDFLARE_ACCOUNT_ID");
         let file = lookup("MYCTX_WORKERS_AI_TOKEN_FILE");
+        let local_url = lookup("MYCTX_LOCAL_EMBEDDING_URL");
+        let trusted_local = local_url.is_some();
         let endpoint = lookup("MYCTX_EMBEDDING_URL");
+        ensure!(
+            !trusted_local || endpoint.is_none(),
+            "configure only one embedding URL"
+        );
+        let endpoint = endpoint.or(local_url);
         let model = lookup("MYCTX_EMBEDDING_MODEL");
         let dimensions = lookup("MYCTX_EMBEDDING_DIMENSIONS");
         let key = lookup("MYCTX_EMBEDDING_TOKEN_FILE");
@@ -58,12 +83,11 @@ impl EmbeddingBackend {
                 "configure only one embedding provider"
             );
             let endpoint = url::Url::parse(&endpoint.context("missing MYCTX_EMBEDDING_URL")?)?;
-            let local = match endpoint.host() {
-                Some(url::Host::Domain("localhost")) => true,
-                Some(url::Host::Ipv4(ip)) => ip.is_loopback(),
-                Some(url::Host::Ipv6(ip)) => ip.is_loopback(),
-                _ => false,
-            };
+            let local = loopback(&endpoint);
+            ensure!(
+                !trusted_local || local,
+                "MYCTX_LOCAL_EMBEDDING_URL must be a loopback endpoint"
+            );
             ensure!(
                 (endpoint.scheme() == "https" || (endpoint.scheme() == "http" && local))
                     && endpoint.username().is_empty()
@@ -84,6 +108,7 @@ impl EmbeddingBackend {
             );
             Self::OpenAiCompatible {
                 endpoint,
+                trusted_local,
                 model,
                 dimensions,
                 token_file: key.map(PathBuf::from),
@@ -140,6 +165,33 @@ mod tests {
         ] {
             assert!(load(url, None).is_err());
         }
+    }
+
+    #[test]
+    fn protected_inputs_require_a_designated_local_provider() -> anyhow::Result<()> {
+        let load = |regular: Option<&str>, local: Option<&str>| {
+            EmbeddingBackend::load(&|key| match key {
+                "MYCTX_EMBEDDING_URL" => regular.map(str::to_owned),
+                "MYCTX_LOCAL_EMBEDDING_URL" => local.map(str::to_owned),
+                "MYCTX_EMBEDDING_MODEL" => Some("test".into()),
+                "MYCTX_EMBEDDING_DIMENSIONS" => Some("384".into()),
+                _ => None,
+            })
+        };
+        let url = Some("http://127.0.0.1:8081/embeddings");
+        assert!(
+            !load(url, None)?
+                .context("ordinary")?
+                .accepts_protected_inputs()
+        );
+        assert!(
+            load(None, url)?
+                .context("local")?
+                .accepts_protected_inputs()
+        );
+        assert!(load(url, url).is_err());
+        assert!(load(None, Some("https://host.example/v1")).is_err());
+        Ok(())
     }
 
     #[test]

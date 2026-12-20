@@ -1,7 +1,7 @@
 use anyhow::anyhow;
 use chrono::{DateTime, Utc};
 use myctx_core::error::{AppError, McpErrorCode};
-use myctx_core::types::AuthUser;
+use myctx_core::types::{AuthUser, IMPORTED_OCR_VERSION};
 use uuid::Uuid;
 
 use super::SourceSyncEngine;
@@ -244,6 +244,7 @@ impl SourceSyncEngine {
                     target_space: common.target_space,
                     title: prepared.title,
                     body: prepared.body,
+                    ocr: prepared.ocr,
                     tags: prepared.tags,
                     starts_on: prepared.starts_on,
                     external_key: prepared.external_key,
@@ -386,6 +387,7 @@ impl SourceSyncEngine {
 }
 
 struct OnDemandPaperlessInsert {
+    ocr: String,
     target_space: String,
     title: String,
     body: String,
@@ -457,12 +459,12 @@ async fn insert_on_demand_paperless_in_tx(
         } else {
             "Paperless-ngx document reference"
         };
-        let rows_affected = sqlx::query(
+        let inserted = sqlx::query_as::<_, (Uuid, String)>(
             "INSERT INTO vault.files (item_id, filename, description, mime_type, external_uri, data)
              VALUES ($1, $2, $3, $4, $5, $6)
              ON CONFLICT (item_id, external_uri)
                WHERE external_uri IS NOT NULL AND archived_at IS NULL
-             DO NOTHING",
+             DO NOTHING RETURNING id, checksum",
         )
         .bind(item_id)
         .bind(&payload.filename)
@@ -470,11 +472,23 @@ async fn insert_on_demand_paperless_in_tx(
         .bind("application/pdf")
         .bind(&payload.external_uri)
         .bind(payload.pdf_bytes.as_deref())
-        .execute(&mut **tx)
+        .fetch_optional(&mut **tx)
         .await
-        .map_err(AppError::from_sqlx)?
-        .rows_affected();
-        if rows_affected > 0 {
+        .map_err(AppError::from_sqlx)?;
+        if let Some((file, checksum)) = inserted {
+            if !payload.ocr.is_empty() {
+                sqlx::query(
+                    "INSERT INTO vault.file_pages(file_id,checksum,extractor,page_no,body)
+                             VALUES ($1,$2,$3,1,$4)",
+                )
+                .bind(file)
+                .bind(checksum)
+                .bind(IMPORTED_OCR_VERSION)
+                .bind(payload.ocr)
+                .execute(&mut **tx)
+                .await
+                .map_err(AppError::from_sqlx)?;
+            }
             attachments_saved = 1;
             pdf_saved = payload.pdf_bytes.is_some();
         }

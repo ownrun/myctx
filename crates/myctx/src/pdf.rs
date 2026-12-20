@@ -1,4 +1,4 @@
-//! Optional isolated PDF extraction. No database transaction spans a network call.
+//! Isolated PDF extraction and bounded local text indexing. No database transaction spans a network call.
 use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::Duration;
@@ -10,7 +10,7 @@ use myctx_core::error::AppError;
 use myctx_core::types::BlobRef;
 use myctx_core::validated::{AuthScope, EffectiveScopes, UserId};
 use myctx_files::routes::load_legacy_inline_file_bytes;
-use myctx_store::PDF_EXTRACTOR_VERSION;
+use myctx_store::FILE_EXTRACTOR_VERSION;
 use reqwest::{Client, Url};
 use tokio::io::AsyncReadExt;
 use tokio::sync::watch;
@@ -19,16 +19,16 @@ use uuid::Uuid;
 const MAX_BYTES: u64 = 25 * 1024 * 1024;
 const MAX_TEXT: usize = 2 * 1024 * 1024;
 
+type FileCandidate = (Uuid, String, bool, Option<String>, Option<i64>, String);
+
 pub struct Extractor {
-    endpoint: Url,
+    endpoint: Option<Url>,
+    allow_secrets: bool,
     client: Client,
 }
 
 impl Extractor {
-    pub fn configured() -> Result<Option<Self>> {
-        let Some(endpoint) = std::env::var_os("MYCTX_PDF_EXTRACTOR_URL") else {
-            return Ok(None);
-        };
+    fn local_endpoint(endpoint: std::ffi::OsString) -> Result<Url> {
         let endpoint = Url::parse(endpoint.to_str().context("Invalid PDF extractor URL")?)?;
         ensure!(
             endpoint.scheme() == "http"
@@ -40,22 +40,47 @@ impl Extractor {
                 && endpoint.fragment().is_none(),
             "Use the local PDF sidecar or loopback /extract endpoint"
         );
+        Ok(endpoint)
+    }
+
+    pub fn configured(allow_secrets: bool, index_text: bool) -> Result<Option<Self>> {
+        let endpoint = std::env::var_os("MYCTX_PDF_EXTRACTOR_URL")
+            .map(Self::local_endpoint)
+            .transpose()?;
+        if endpoint.is_none() && !index_text {
+            return Ok(None);
+        }
         let client = Client::builder()
             .redirect(reqwest::redirect::Policy::none())
             .no_proxy()
             .timeout(Duration::from_secs(120))
             .build()?;
-        Ok(Some(Self { endpoint, client }))
+        Ok(Some(Self {
+            endpoint,
+            allow_secrets,
+            client,
+        }))
     }
 
-    async fn pages(&self, bytes: Vec<u8>) -> Result<Vec<String>> {
+    async fn pages(&self, mime: &str, bytes: Vec<u8>) -> Result<Vec<String>> {
+        if mime != "application/pdf" {
+            ensure!(
+                bytes.len() <= MAX_TEXT && !bytes.contains(&0),
+                "Invalid text"
+            );
+            return Ok(vec![String::from_utf8(bytes)?]);
+        }
         ensure!(
             bytes.len() <= MAX_BYTES as usize && bytes.starts_with(b"%PDF-"),
             "Invalid PDF"
         );
         let mut response = self
             .client
-            .post(self.endpoint.clone())
+            .post(
+                self.endpoint
+                    .clone()
+                    .context("PDF extraction is disabled")?,
+            )
             .header("Content-Type", "application/pdf")
             .body(bytes)
             .send()
@@ -85,7 +110,16 @@ impl Extractor {
         user: UserId,
         cursor: &mut Option<Uuid>,
     ) -> Result<bool> {
-        let scopes = EffectiveScopes::from_scopes([AuthScope::VaultRead, AuthScope::VaultWrite])?;
+        let scopes = if self.allow_secrets {
+            EffectiveScopes::console_full()
+        } else {
+            EffectiveScopes::from_scopes([
+                AuthScope::ContextRead,
+                AuthScope::VaultRead,
+                AuthScope::VaultWrite,
+            ])?
+        };
+        let pdf = self.endpoint.is_some();
         let ctx = TxContext::read_only(
             user,
             scopes.clone(),
@@ -93,27 +127,39 @@ impl Extractor {
             pools.file_statement_timeout_ms(),
         );
         let after = *cursor;
-        let candidate =
-            pools
-                .with_user_tx(&ctx, move |tx| {
-                    Box::pin(async move {
-                        sqlx::query_as::<_, (Uuid, String, bool, Option<String>, Option<i64>)>(
-                "SELECT f.id, f.checksum, f.has_data, f.external_uri, f.external_size_bytes
-                 FROM vault.active_files f
-                 CROSS JOIN LATERAL context.vault_parent_item_meta(f.item_id, true) m
-                 WHERE m.archived_at IS NULL AND f.mime_type = 'application/pdf'
-                   AND ($1::uuid IS NULL OR f.id > $1)
-                   AND (f.has_data OR f.external_uri LIKE 'blob:%' OR f.external_uri LIKE 'store:%')
-                   AND COALESCE(f.size_bytes, f.external_size_bytes, 0) <= $2
-                   AND NOT EXISTS (SELECT FROM vault.file_pages p WHERE p.file_id = f.id
-                       AND p.checksum = f.checksum AND p.extractor = $3)
-                 ORDER BY f.id LIMIT 1")
-                .bind(after).bind(MAX_BYTES as i64).bind(PDF_EXTRACTOR_VERSION)
-                .fetch_optional(&mut **tx).await.map_err(AppError::from_sqlx)
-                    })
+        let candidate = pools
+            .with_user_tx(&ctx, move |tx| {
+                Box::pin(async move {
+                    sqlx::query_as::<_, FileCandidate>(
+                    "SELECT f.id, f.checksum, f.has_data, f.external_uri, f.external_size_bytes, f.mime_type
+                     FROM vault.active_files f
+                     CROSS JOIN LATERAL context.vault_parent_item_meta(f.item_id, true) m
+                     WHERE m.archived_at IS NULL
+                       AND (($4 AND f.mime_type='application/pdf') OR (
+                         (f.mime_type LIKE 'text/%' OR f.mime_type='application/json')
+                         AND COALESCE(f.size_bytes,f.external_size_bytes,0)<=$5
+                         AND ($4 OR EXISTS (SELECT FROM context.items i WHERE i.id=f.item_id
+                           AND context.file_embedding_access(i.space)>=2 AND NOT ('no-embed'=ANY(i.tags))))
+                       ))
+                       AND ($1::uuid IS NULL OR f.id > $1)
+                       AND (f.has_data OR f.external_uri LIKE 'blob:%' OR f.external_uri LIKE 'store:%')
+                       AND COALESCE(f.size_bytes, f.external_size_bytes, 0) <= $2
+                       AND NOT EXISTS (SELECT FROM vault.file_pages p WHERE p.file_id = f.id
+                           AND p.checksum = f.checksum AND p.extractor = $3)
+                     ORDER BY f.id LIMIT 1",
+                    )
+                    .bind(after)
+                    .bind(MAX_BYTES as i64)
+                    .bind(FILE_EXTRACTOR_VERSION)
+                    .bind(pdf)
+                    .bind(MAX_TEXT as i64)
+                    .fetch_optional(&mut **tx)
+                    .await
+                    .map_err(AppError::from_sqlx)
                 })
-                .await?;
-        let Some((id, checksum, inline, uri, size)) = candidate else {
+            })
+            .await?;
+        let Some((id, checksum, inline, uri, size, mime)) = candidate else {
             *cursor = None;
             return Ok(false);
         };
@@ -129,22 +175,22 @@ impl Extractor {
                 .context("Not a stored blob")?;
             let len = size.and_then(|s| u64::try_from(s).ok());
             let source = blobs.open_verified_full(&key, len, Some(&checksum)).await?;
-            ensure!(source.total_size <= MAX_BYTES, "PDF too large");
+            ensure!(source.total_size <= MAX_BYTES, "File too large");
             let mut bytes = Vec::new();
             source
                 .reader
                 .take(MAX_BYTES + 1)
                 .read_to_end(&mut bytes)
                 .await?;
-            ensure!(bytes.len() as u64 == source.total_size, "Incomplete PDF");
+            ensure!(bytes.len() as u64 == source.total_size, "Incomplete file");
             bytes
         };
-        let pages = self.pages(bytes).await?;
+        let pages = self.pages(&mime, bytes).await?;
         let write = TxContext::read_write(
             user,
             scopes,
             "pdf-worker".into(),
-            Some("Index PDF pages".into()),
+            Some("Index file text".into()),
             pools.file_statement_timeout_ms(),
         );
         pools
@@ -157,7 +203,9 @@ impl Extractor {
                     SELECT f.id, f.checksum FROM vault.files f
                     CROSS JOIN LATERAL context.vault_parent_item_meta(f.item_id, true) m
                     WHERE f.id = $1 AND f.checksum = $2 AND f.archived_at IS NULL
-                      AND m.archived_at IS NULL AND f.mime_type = 'application/pdf'
+                      AND m.archived_at IS NULL AND f.mime_type = $5
+                      AND ($6 OR EXISTS (SELECT FROM context.items i WHERE i.id=f.item_id
+                           AND context.file_embedding_access(i.space)>=2 AND NOT ('no-embed'=ANY(i.tags))))
                     FOR SHARE OF f
                  )
                  INSERT INTO vault.file_pages(file_id, checksum, extractor, page_no, body)
@@ -167,8 +215,10 @@ impl Extractor {
                     )
                     .bind(id)
                     .bind(checksum)
-                    .bind(PDF_EXTRACTOR_VERSION)
+                    .bind(FILE_EXTRACTOR_VERSION)
                     .bind(pages)
+                    .bind(mime)
+                    .bind(pdf)
                     .execute(&mut **tx)
                     .await
                     .map_err(AppError::from_sqlx)?;
@@ -209,7 +259,7 @@ impl Extractor {
             }
             if failed {
                 tracing::warn!(
-                    "PDF indexing incomplete. Check the extractor, supported limits and file availability."
+                    "File indexing incomplete. Check the extractor, supported limits and file availability."
                 );
             }
             let delay = if busy {
@@ -224,5 +274,25 @@ impl Extractor {
                 _ = tokio::time::sleep(Duration::from_secs(delay)) => {}
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn text_is_bounded_utf8_and_never_needs_a_sidecar() -> Result<()> {
+        let worker = Extractor {
+            endpoint: None,
+            allow_secrets: false,
+            client: Client::new(),
+        };
+        let bytes = "résumé".as_bytes().to_vec();
+        assert_eq!(worker.pages("text/plain", bytes).await?, ["résumé"]);
+        for invalid in [vec![0xff], vec![0], vec![b'x'; MAX_TEXT + 1]] {
+            assert!(worker.pages("application/json", invalid).await.is_err());
+        }
+        Ok(())
     }
 }

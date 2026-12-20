@@ -1,0 +1,52 @@
+-- Keep document ranking intact. Interleave matching files and fields before
+-- pagination, emitting a single row even if several things matched.
+WITH eligible AS MATERIALIZED (
+    SELECT i.id FROM context.items i
+    WHERE ($2::text IS NULL OR i.space = $2 OR EXISTS (
+        SELECT FROM context.item_circles c WHERE c.item_id = i.id AND c.circle = $2
+    ))
+    AND ($3::text[] IS NULL OR i.tags @> $3)
+    AND ($6::integer IS NULL OR (i.ends_on IS NOT NULL AND CASE WHEN $8::boolean
+        THEN floor(extract(epoch FROM (i.ends_on - now())) / 86400)::integer <= $6
+             AND NOT ('travel' = ANY(i.tags) AND i.ends_on < now())
+        ELSE i.ends_on <= now() + make_interval(days => $6) AND ($7::boolean OR i.ends_on >= now())
+    END))
+    AND ($9::text IS NULL
+        OR ($9 = 'email' AND starts_with(i.external_key, 'email:'))
+        OR ($9 = 'note' AND (i.external_key IS NULL OR NOT starts_with(i.external_key, 'email:'))))
+    AND ($10::text IS NULL OR starts_with(i.external_key, $10))
+    AND ($4 OR i.archived_at IS NULL)
+), lexical AS (
+    SELECT id, snippet, score, match_type, ordinality
+    FROM context.search($1, $2, $3, $4, $5) WITH ORDINALITY
+), targets AS (
+    SELECT t.*, row_number() OVER (
+        PARTITION BY doc ORDER BY lower(label) = lower($1) DESC NULLS LAST,
+                                  kind, label, file_id
+    ) AS position
+    FROM context.search_targets($1, $12, $13,
+        CASE WHEN $2 IS NULL AND $3 IS NULL AND $6 IS NULL AND $9 IS NULL AND $10 IS NULL
+             THEN NULL ELSE ARRAY(SELECT id FROM eligible) END) t
+), grouped AS (
+    SELECT doc, jsonb_agg(jsonb_strip_nulls(jsonb_build_object(
+        'kind', kind, 'file_id', file_id, 'page', page, 'excerpt', excerpt,
+        CASE WHEN kind='secret_field' THEN 'key' ELSE 'filename' END, label
+    )) ORDER BY position) AS matches,
+    bool_or(lower(label) = lower($1)) IS TRUE AS exact_name
+    FROM targets GROUP BY doc
+), hits AS (
+    SELECT i.id, i.space, i.title, l.snippet, i.tags, i.external_key, i.starts_on, i.ends_on,
+           floor(extract(epoch FROM (i.ends_on - now())) / 86400)::integer AS days_left,
+           i.version, i.updated_at, i.updated_by, i.created_at, i.archived_at,
+           context.my_item_access(i.id) AS my_access_level,
+           coalesce(l.score,0::float8) AS score,
+           coalesce(l.match_type, g.matches->0->>'kind') AS match_type,
+           g.matches, l.ordinality,
+           CASE WHEN g.doc IS NOT NULL THEN row_number() OVER (
+               PARTITION BY g.doc IS NOT NULL ORDER BY g.exact_name DESC, i.updated_at DESC, i.id
+           ) END AS target_rank
+    FROM lexical l FULL JOIN grouped g ON g.doc = l.id
+    JOIN eligible d ON d.id=coalesce(l.id,g.doc)
+    JOIN context.items i ON i.id=d.id
+)
+SELECT * FROM hits i

@@ -125,6 +125,10 @@ export const ContentMatchType = {
   Title: 'title',
   Partial: 'partial',
   Fuzzy: 'fuzzy',
+  File: 'file',
+  SecretFile: 'secret_file',
+  SecretField: 'secret_field',
+  Semantic: 'semantic',
 } as const;
 export type ContentMatchType = (typeof ContentMatchType)[keyof typeof ContentMatchType];
 
@@ -270,7 +274,19 @@ export interface ContentSnippetSegment {
   highlight: boolean;
 }
 
+export type SearchMatch =
+  | { kind: 'secret_field'; key: string }
+  | { kind: 'secret_file'; file_id: string; filename: string; page?: number }
+  | { kind: 'file'; file_id: string; filename: string; page?: number; excerpt?: string };
+
+export function matchLabel(hit: SearchMatch) {
+  if (hit.kind === 'secret_field') return 'Secret field: ' + hit.key;
+  const prefix = hit.kind === 'secret_file' ? 'Secret file: ' : 'File: ';
+  return prefix + hit.filename + (hit.page ? ' (page ' + hit.page + ')' : '');
+}
+
 export interface ContentItemSummary {
+  matches?: SearchMatch[];
   id: string;
   space: string;
   title: string;

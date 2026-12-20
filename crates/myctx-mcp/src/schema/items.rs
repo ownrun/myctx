@@ -36,7 +36,7 @@ pub struct OrientInput {
 #[derive(Debug, Default, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct SearchItemsInput {
-    /// FTS/fuzzy query; omit to browse.
+    /// Document text, filename, indexed page text or secret field words. Omit to browse.
     pub query: Option<String>,
     pub space: Option<String>,
     /// All required lowercase tags.
@@ -268,6 +268,8 @@ pub struct SearchHit {
     pub updated_by: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub score: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub matches: Option<serde_json::Value>,
     pub match_type: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub my_access: Option<String>,

@@ -124,6 +124,10 @@ Archiving a circle suspends access through it only. When a member leaves and no 
 
 Files and secrets follow the parent record's permissions. Anyone who can read the record can reveal its current secret in the web console when `server.allow_secrets = true`. Use a separate record for a smaller audience. The console handles secret edits and historical reads.
 
+When secret requests are enabled, readers can search top-level field names and protected filenames on documents they can access. Keep sensitive information out of names. Ordinary file matches and indexed page excerpts require file access. Search respects the [agent's document limits](#agent-access). Secret field values are never indexed, even after approval.
+
+In the main search, a protected file can match by its indexed text for a console reader or an agent with **Always allow** for that file. The result gives the filename and page without a text excerpt. **Allow once** stays available for one explicit download and leaves search unchanged. Revoking **Always allow** immediately stops content matches for that agent.
+
 You do not need to enable secret access for each assistant at sign-in. An assistant that can read a note can ask for one field or file. Only your approval releases the value. Existing file-only clients can still request a field by record ID.
 
 <a name="protect-an-attachment"></a>

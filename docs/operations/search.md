@@ -37,7 +37,9 @@ Agents pass `search_aliases` to `save_item` ([workflow](../using.md#find-a-sourc
 
 Off by default. The [PDF worker](../../crates/myctx/src/pdf.rs) sends every stored PDF to an isolated local [extractor](../../examples/integrations/pdf/extract.py) (embedded text plus Tesseract OCR; no ports, database credentials, or blob access).
 
-Extracted text is plaintext in `vault.file_pages`, even with encrypted blobs ([trust boundary](../architecture.md#trust-boundaries)).
+The worker also reads bounded UTF-8 text and JSON locally. Without the PDF sidecar, text extraction runs when embeddings are enabled for the files. Paperless imports can supply unpaginated OCR directly with the file reference. When a stored PDF is extracted, its numbered pages replace that fallback. Other formats remain searchable by filename and description.
+
+Extracted text, including protected file text, is plaintext in `vault.file_pages`, even with encrypted blobs ([trust boundary](../architecture.md#trust-boundaries)). Review [provider settings](../setup.md#embeddings-and-semantic-search) before enabling file embeddings.
 
 Add `compose.pdf.yaml` to `COMPOSE_FILE` in `examples/integrations/docker/.env` (`COMPOSE_FILE=docker-compose.yml:compose.pdf.yaml`):
 
@@ -51,7 +53,7 @@ OCR languages: rebuild with the `OCR_PACKAGES` build argument (`tesseract-ocr-en
 
 **Verify.** Upload [`examples/demo/home-policy.pdf`](../../examples/demo/home-policy.pdf) and search **Files** for `DEMO-1042`. Encrypted, damaged, oversized, or slow PDFs may yield no text.
 
-**Purge.** Remove the overlay, recreate `myctx`, stop `pdf`, then `TRUNCATE vault.file_pages;` as the database owner.
+**Purge.** Remove the overlay, disable file indexing and stop the workers. Run `TRUNCATE vault.file_pages;` as the database owner. This also clears page vectors and imported OCR. Paperless references without a local PDF cannot rebuild OCR automatically.
 
 <a name="optional-semantic-search"></a>
 
@@ -102,11 +104,21 @@ myctx embeddings enable --circle family
 
 `--all` covers current users and active circles only.
 
+**Upgrading an existing installation.** Check coverage with `myctx embeddings`. Entries marked `notes only` keep their previous coverage even if you repeat `enable`. Review [what the encoder receives](../setup.md#enroll-and-verify) before extending those enrollments. Upgrade both a participating user and the circle for shared files. The following commands leave unenrolled accounts unchanged.
+
+```sh
+myctx embeddings upgrade --user alice
+myctx embeddings upgrade --circle family
+```
+
 Indexing circle passages needs an enrolled writer of both circle and record; readers need live access. Direct grants on personal records never expose another user's vectors.
 
 Disabling keeps stored vectors. Purge with `psql -v space=<personal-space-or-circle-name>`:
 
 ```sql
+DELETE FROM context.target_embeddings e
+USING context.items i
+WHERE e.item_id = i.id AND i.space = :'space';
 DELETE FROM context.item_embeddings e
 USING context.items i
 WHERE e.item_id = i.id AND i.space = :'space';
@@ -120,7 +132,11 @@ Vector counts per model:
 
 ```sql
 SELECT model, count(DISTINCT item_id) AS records, count(*) AS passages
-FROM context.item_embeddings
+FROM (
+  SELECT model, item_id FROM context.item_embeddings
+  UNION ALL
+  SELECT model, item_id FROM context.target_embeddings
+) indexed
 GROUP BY model
 ORDER BY model;
 ```

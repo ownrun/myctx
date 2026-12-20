@@ -1,0 +1,15 @@
+DROP FUNCTION context.grant_static_roles();
+ALTER FUNCTION context.grant_roles_before_targets() RENAME TO grant_static_roles;
+DROP FUNCTION context.search_targets(text,boolean,integer);
+ALTER FUNCTION context.search_basic_targets(text,boolean,integer) RENAME TO search_targets;
+DROP FUNCTION context.protected_page_matches(text,integer);
+DROP POLICY text_pages_insert ON vault.file_pages;
+DROP TRIGGER clear_item_targets ON context.items;
+DROP TRIGGER clear_file_targets ON vault.files;
+DROP TRIGGER purge_page_targets ON vault.file_pages;
+DROP TRIGGER clear_page_targets ON vault.file_pages;
+DROP TRIGGER clear_field_targets ON vault.secrets;
+DROP FUNCTION context.clear_target_embeddings();
+DROP TABLE context.target_embeddings;
+DROP FUNCTION context.search_target_kind(uuid,uuid,text,integer);
+SELECT context.grant_static_roles();

@@ -397,7 +397,7 @@
         {@const previewable = isPreviewableFile(file)}
         {@const sizeLabel = formatBytes(file.size_bytes)}
         {@const typeLabel = formatFileTypeLabel(file)}
-        <div class="files-row">
+        <div class="files-row" id={"attachment-" + file.id}>
           <div style="min-width: 0">
             <button
               type="button"

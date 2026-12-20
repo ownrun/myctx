@@ -11,4 +11,5 @@ pub mod oidc_and_jit;
 pub mod quotas;
 pub mod s3_blobs;
 pub mod s3_ops_phase3;
+pub mod semantic_search;
 pub mod sources_and_preview;
