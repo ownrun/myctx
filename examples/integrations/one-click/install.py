@@ -2,6 +2,7 @@
 """Prepare an isolated stack, then start it with Docker Compose."""
 import argparse
 import base64
+import json
 import os
 from pathlib import Path
 import re
@@ -19,6 +20,22 @@ def hostname(value):
     if len(value) > 253 or not re.fullmatch(rf"{label}(?:[.]{label})+", value):
         raise argparse.ArgumentTypeError("expected a lower-case DNS hostname")
     return value
+
+
+def start(directory):
+    compose = ["docker", "compose"]
+    # Check the selected image without mounting volumes or passing it credentials.
+    config = subprocess.check_output([*compose, "config", "--format", "json"], cwd=directory)
+    image = json.loads(config)["services"]["myctx"]["image"]
+    help_text = subprocess.check_output(
+        ["docker", "run", "--rm", "--network", "none", "--pull", "always", image, "serve", "--help"]
+    )
+    if b"MYCTX_CONFIG_TOML" not in help_text:
+        raise ValueError(
+            f"{image} lacks inline configuration support. No services started. "
+            f"Set MYCTX_IMAGE in {directory}/.env to a compatible release and run docker compose up -d --wait there."
+        )
+    subprocess.run([*compose, "up", "-d", "--wait", "--wait-timeout", "180"], cwd=directory, check=True)
 
 
 def prepare(args):
@@ -73,8 +90,7 @@ def prepare(args):
         Path(tmp).rename(directory)
     print(f"Prepared {directory}. Protect and back up .env.", flush=True)
     if not args.prepare_only:
-        for command in (["config", "-q"], ["up", "-d", "--wait", "--wait-timeout", "180"]):
-            subprocess.run(["docker", "compose", *command], cwd=directory, check=True)
+        start(directory)
 
 
 if __name__ == "__main__":

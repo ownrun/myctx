@@ -14,6 +14,26 @@ STACK = Path(__file__).resolve().parents[2] / "examples/integrations/one-click"
 
 
 class OneClick(unittest.TestCase):
+    def test_image_check_precedes_database_start(self):
+        start = runpy.run_path(str(STACK / "install.py"))["start"]
+        image = "ghcr.io/ownrun/myctx:latest"
+        config = json.dumps({"services": {"myctx": {"image": image}}}).encode()
+        for supported in (False, True):
+            help_text = b"MYCTX_CONFIG_TOML" if supported else b"Usage: myctx serve"
+            with self.subTest(supported=supported), patch("subprocess.run") as run, \
+                    patch("subprocess.check_output", side_effect=[config, help_text]) as output:
+                if supported:
+                    start(STACK)
+                    run.assert_called_once()
+                    self.assertEqual(run.call_args.args[0][:3], ["docker", "compose", "up"])
+                else:
+                    with self.assertRaisesRegex(ValueError, "No services started"):
+                        start(STACK)
+                    run.assert_not_called()
+                output.assert_called_with(
+                    ["docker", "run", "--rm", "--network", "none", "--pull", "always", image, "serve", "--help"]
+                )
+
     def test_download_without_checkout(self):
         def download(url, **kwargs):
             prefix = "https://raw.githubusercontent.com/ownrun/myctx/review/examples/integrations/one-click/"

@@ -38,4 +38,11 @@ env -i PGHOST=127.0.0.1 PGPORT="${pg##*:}" POSTGRES_PASSWORD="$POSTGRES_PASSWORD
     "$binary" db bootstrap >/dev/null
 curl -fsS --retry 30 --retry-all-errors --retry-delay 1 --max-time 5 "http://127.0.0.1:$port/readyz"
 env -i MYCTX_CONFIG_TOML="$config" "$binary" healthcheck
+if env -i MYCTX_CONFIG_TOML="$config" "$binary" backup-manifest 2>manifest.log; then
+    echo "Inline backup silently used an unrelated config file" >&2
+    exit 1
+fi
+grep -q -- '--config' manifest.log
+printf '%s\n' "$config" >config.toml
+env -i MYCTX_CONFIG_TOML="$config" "$binary" backup-manifest --config "$scratch/config.toml" >/dev/null
 test "$(curl -sS -o /dev/null -w '%{http_code}' -H 'X-Forwarded-Proto: https' "http://127.0.0.1:$port/readyz")" = 404

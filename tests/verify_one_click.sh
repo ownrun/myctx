@@ -84,6 +84,7 @@ start() {
     test "$("${tls[@]}" -w '%{http_code}' -o /dev/null https://ctx.example.com/readyz)" = 404
 }
 start
+docker compose exec -T myctx myctx serve --help | grep -F MYCTX_CONFIG_TOML
 if MYCTX_MCP_PASSWORD=$(openssl rand -hex 32) docker compose run --rm --no-deps bootstrap; then
     echo 'Bootstrap accepted changed credentials' >&2
     exit 1

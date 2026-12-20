@@ -56,6 +56,9 @@ struct Cli {
 #[command(mut_subcommands = hide_legacy_db_command)]
 enum Command {
     /// Start the HTTP MCP resource server, Web Console BFF, and file gateway
+    ///
+    /// Set MYCTX_CONFIG_TOML for inline non-secret configuration. If present,
+    /// it takes precedence over the configuration file selected by MYCTX_CONFIG.
     Serve(StartupArgs),
     /// Initialize PostgreSQL, manage migrations and check the database
     #[command(subcommand)]
@@ -330,7 +333,7 @@ struct LocalQualifyArgs {
 
 #[derive(Args)]
 struct BackupManifestArgs {
-    /// Optional path to `config.toml` (defaults to `MYCTX_CONFIG` / standard search path)
+    /// Path to config.toml. Required for inline configuration. Otherwise defaults to MYCTX_CONFIG or the standard search path.
     #[arg(long)]
     config: Option<PathBuf>,
     /// Emit NUL-delimited (`\0`) exact validated backup paths instead of JSON
@@ -929,6 +932,11 @@ fn cmd_local_qualify(args: LocalQualifyArgs) -> Result<()> {
 }
 
 fn cmd_backup_manifest(args: BackupManifestArgs) -> Result<()> {
+    if args.config.is_none() && std::env::var_os("MYCTX_CONFIG_TOML").is_some() {
+        anyhow::bail!(
+            "backup-manifest needs a file to back up. Save MYCTX_CONFIG_TOML to a private file and pass its path with --config"
+        );
+    }
     let config_path = args
         .config
         .unwrap_or_else(|| PathBuf::from(resolve_config_path()));

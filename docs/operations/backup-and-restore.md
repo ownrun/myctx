@@ -13,7 +13,7 @@ Never run `gc-blobs`, `keys`, `migrate-blobs`, or `config.toml` edits during a b
 1. Create a private backup directory outside the checkout. Use the command for your deployment and wait for it to finish successfully before copying files.
 
    ```sh
-   # From examples/integrations/docker/
+   # From your Compose deployment directory
    backup=$(mktemp -d "$HOME/myctx-backup.XXXXXXXX") &&
      docker compose exec -T postgres pg_dump -U postgres -Fc context > "$backup/context.dump"
    ```
@@ -24,7 +24,21 @@ Never run `gc-blobs`, `keys`, `migrate-blobs`, or `config.toml` edits during a b
      sudo -u postgres pg_dump -Fc -d context > "$backup/context.dump"
    ```
 
-2. Back up `$backup/context.dump` and the paths from `myctx backup-manifest`. Honor its exclusions. For Compose, run `docker compose exec -T myctx myctx backup-manifest` and copy the listed paths from the container mounts.
+2. Back up `$backup/context.dump` and the paths from `myctx backup-manifest`. Honor its exclusions. For file-based Compose, run `docker compose exec -T myctx myctx backup-manifest` and copy the listed paths from the container mounts.
+
+   For the [standalone stack](../../examples/integrations/one-click/README.md), save the resolved public configuration in the private backup directory first. The manifest requires a real file. Keep the full Compose output private because it contains credentials.
+
+   ```sh
+   docker compose config --format json | python3 -c '
+   import json, sys
+   print(json.load(sys.stdin)["services"]["myctx"]["environment"]["MYCTX_CONFIG_TOML"])
+   ' > "$backup/config.toml" &&
+     chmod 644 "$backup/config.toml" &&
+     docker compose run --rm --no-deps -T -v "$backup/config.toml:/config.toml:ro" \
+       myctx backup-manifest --config /config.toml
+   ```
+
+   Copy the listed store paths from the app volume. Protect the deployment files and `.env` separately. For bundled sign-in, stop Rauthy while copying its data volume and keep the matching encryption key for restore.
 
    On a Linux host with a symlinked config, run this as the service user with your actual path. Back up the resolved file.
 
