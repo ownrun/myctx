@@ -41,6 +41,7 @@ jobs:
       demo: ${{ steps.changes.outputs.demo }}
       pdf: ${{ steps.changes.outputs.pdf }}
       candidate: ${{ steps.changes.outputs.candidate }}
+      postgres_image: ${{ steps.database.outputs.image }}
 
     steps:
       - name: Checkout
@@ -65,6 +66,12 @@ jobs:
           MATCHED_FILTERS: ${{ steps.diff.outputs.changes }}
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
         run: python3 -B .github/ci/changes.py >> "$GITHUB_OUTPUT"
+
+      - name: Resolve the PostgreSQL image
+        id: database
+        run: |
+          image=$(docker compose -f examples/compose.postgres.yaml config --images postgres)
+          echo "image=$image" >> "$GITHUB_OUTPUT"
 
       - name: Protect applied migrations
         env:
@@ -282,7 +289,7 @@ jobs:
     runs-on: blacksmith-8vcpu-ubuntu-2604
     services:
       postgres:
-        image: pgvector/pgvector:1.0.0-pg18@sha256:63e9cea029fb69c2afb405eadc3e39e40d0619028d7745d203c04fd3352d3f2d
+        image: ${{ needs.checks.outputs.postgres_image }}
         env:
           POSTGRES_PASSWORD: postgres
         ports:

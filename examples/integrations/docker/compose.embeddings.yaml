@@ -2,7 +2,6 @@
 # Set the three variables in .env. Use an HTTPS endpoint reachable from the app.
 services:
   postgres:
-    image: pgvector/pgvector:pg18
     volumes:
       - ./enable-vector.sql:/docker-entrypoint-initdb.d/03-enable-vector.sql:ro
   myctx:

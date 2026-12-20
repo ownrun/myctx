@@ -331,7 +331,7 @@ Then [enable HTTPS](#enable-https) and [sign in](#first-sign-in).
 
 ### 7.1 Embeddings and semantic search
 
-Semantic search needs pgvector, one embedding provider and explicit enrollment. The Compose overlay supplies pgvector only.
+Semantic search needs pgvector, one embedding provider and explicit enrollment. The [Compose database image](../examples/compose.postgres.yaml) includes pgvector. The database extension stays disabled until you enable it.
 
 In the [configuration](../examples/config/config.toml), uncomment both `[embeddings]` and `mode = "fallback"`. This calls the encoder for queries when keyword search misses. Use `"hybrid"` to combine both kinds of results. Leave the section commented for keyword search alone.
 
@@ -363,7 +363,7 @@ If you already have data, [back up and test the upgrade](operations/search.md#co
 1. In `examples/integrations/docker`, edit the generated `config.toml` as above. Set `COMPOSE_FILE=docker-compose.yml:compose.embeddings.yaml` in `.env`, [combining overlays](#compose-overlays) if needed.
 2. For an OpenAI-compatible encoder, append the three provider settings above to `.env`. For Workers AI, replace the three provider entries under `services.myctx.environment` in [the overlay](../examples/integrations/docker/compose.embeddings.yaml) with the two Workers AI settings in YAML form (`KEY: "value"`).
 3. If using a token, put it in `secrets/encoder_token`. Uncomment both `secrets:` blocks and their contents in the overlay. For OpenAI-compatible authentication also uncomment `MYCTX_EMBEDDING_TOKEN_FILE`. File mounts can retain host permissions. Set ownership for the non-root user in the image, accounting for any UID mapping.
-4. For a fresh database, run `docker compose config -q` and [start PostgreSQL and myctx](#start-postgresql-and-myctx). On an empty volume PostgreSQL runs [`enable-vector.sql`](../examples/integrations/docker/enable-vector.sql) automatically.
+4. For a fresh database, run `docker compose config -q` and [start PostgreSQL and myctx](#start-postgresql-and-myctx). On an empty volume the embeddings overlay runs [`enable-vector.sql`](../examples/integrations/docker/enable-vector.sql) automatically.
 
 Check that the query returns `vector` and the service passes its configuration checks.
 

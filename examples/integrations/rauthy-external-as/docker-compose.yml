@@ -11,9 +11,9 @@
 
 services:
   postgres:
-    build:
-      context: ../../..
-      dockerfile: examples/integrations/rauthy-external-as/Dockerfile.postgres
+    extends:
+      file: ../../compose.postgres.yaml
+      service: agent-postgres
     restart: unless-stopped
     environment:
       POSTGRES_DB: context

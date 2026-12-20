@@ -84,7 +84,7 @@ package:
   - tests/fixtures/persistence.sql
   - 'examples/integrations/{docker,caddy}/**'
   - &config examples/config/config.toml
-  - &database ['migrations/**', 'server/myctx/sql/roles.sql']
+  - &database ['migrations/**', 'server/myctx/sql/roles.sql', 'examples/compose.postgres.yaml']
   - '!**/*.[mM][dD]'
 demo:
   - *browser
@@ -102,6 +102,7 @@ demo:
   - '!**/*.[mM][dD]'
 agent:
   - *database
+  - examples/integrations/docker/init-db.sh
   - *config
   - examples/demo/Dockerfile
   - examples/demo/Dockerfile.dockerignore

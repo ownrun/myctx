@@ -23,7 +23,7 @@ The chat simulates a read using a fictional password embedded in the download. O
 
 Each view comes from a [query run under that account](preview/snapshot.sql). The download contains all the fictional snapshots. Switching accounts and filtering run in your browser.
 
-Rebuild (Docker, Python 3); never publish the writable Compose demo:
+Rebuild (Docker Compose, Python 3); never publish the writable Compose demo:
 
 ```sh
 bash examples/demo/preview/render.sh > demo.html

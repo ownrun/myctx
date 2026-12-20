@@ -2,7 +2,9 @@
 name: myctx-demo
 services:
   postgres:
-    image: pgvector/pgvector:pg18
+    extends:
+      file: ../compose.postgres.yaml
+      service: postgres
     environment:
       POSTGRES_DB: context
       POSTGRES_PASSWORD: demo-only
