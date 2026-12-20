@@ -1,6 +1,8 @@
 # Changelog
 
-## Unreleased
+## v0.1.1
+
+Attachment text search now indexes extracted file pages with trigrams and defers document previews until after pagination. Embedding models can be registered and backfilled before switching semantic search over to the new model.
 
 **Compose upgrade:** The example stack now requires an explicit `MYCTX_IMAGE`. If you used the automatic `latest` fallback, [select the image](docs/setup.md#choose-an-image) for your current version in `.env` before replacing the Compose file. Follow the [upgrade guide](docs/operations.md#upgrade) when ready to change versions.
 
