@@ -237,3 +237,247 @@ test('stalled circle mutation times out into reconciliation lock and unlocks aft
   assert.equal(await descInput.isDisabled(), false);
   assert.equal(await descInput.inputValue(), 'Server authoritative description');
 });
+
+const SIGNED_IN_SECRETS_ME = {
+  ...SIGNED_IN_ME,
+  allow_secrets: true,
+};
+
+test('settings account tab renders sessions, identities, activity, and supports session revoke', async (t) => {
+  const page = await browserPage(t);
+  await page.route('**/api/me', (route) => route.fulfill({ json: SIGNED_IN_SECRETS_ME }));
+  await page.route('**/api/content/overview*', (route) => route.fulfill({ json: EMPTY_OVERVIEW }));
+
+  const currentSessionId = '11111111-1111-4111-8111-111111111111';
+  const otherSessionId = '33333333-3333-4333-8333-333333333333';
+  let sessions = [
+    {
+      id: currentSessionId,
+      provider_id: 'dex',
+      issuer: 'https://idp.example.com',
+      user_agent: 'Chrome Desktop',
+      created_at: '2026-12-20T00:00:00Z',
+      last_seen_at: '2026-12-20T12:00:00Z',
+      idle_expires_at: '2026-12-21T12:00:00Z',
+      absolute_expires_at: '2026-12-27T00:00:00Z',
+      is_current: true,
+    },
+    {
+      id: otherSessionId,
+      provider_id: 'dex',
+      issuer: 'https://idp.example.com',
+      user_agent: 'Mobile Browser',
+      created_at: '2026-12-19T00:00:00Z',
+      last_seen_at: '2026-12-20T10:00:00Z',
+      idle_expires_at: '2026-12-21T10:00:00Z',
+      absolute_expires_at: '2026-12-26T00:00:00Z',
+      is_current: false,
+    },
+  ];
+  let revokedId = null;
+
+  await page.route('**/api/auth', (route) => route.fulfill({
+    json: {
+      user: 'alice',
+      user_id: SIGNED_IN_SECRETS_ME.user_id,
+      target_space: 'alice',
+      mcp_url: 'https://myctx.example.com/mcp',
+      external_as_issuer: 'https://idp.example.com',
+      current_session_id: currentSessionId,
+      authenticated_at: '2026-12-20T00:00:00Z',
+      fresh_auth_until: '2026-12-20T13:00:00Z',
+      sessions,
+      identities: [
+        {
+          id: 'id-1',
+          provider_id: 'dex',
+          issuer: 'https://idp.example.com',
+          subject: 'sub-alice',
+          email: 'alice@example.com',
+          email_verified: true,
+          created_at: '2026-12-01T00:00:00Z',
+          last_login_at: '2026-12-20T00:00:00Z',
+        },
+        {
+          id: 'id-2',
+          provider_id: 'backup',
+          issuer: 'https://backup.example.com',
+          subject: 'sub-alice-2',
+          email: 'alice+backup@example.com',
+          email_verified: true,
+          created_at: '2026-12-02T00:00:00Z',
+          last_login_at: null,
+        },
+      ],
+      audit_log: [
+        {
+          id: 42,
+          occurred_at: '2026-12-20T12:00:00Z',
+          action: 'login',
+          actor: 'alice',
+          provider_id: 'dex',
+          session_id: currentSessionId,
+          details: { provider: 'dex' },
+        },
+      ],
+    },
+  }));
+  await page.route('**/api/auth/providers', (route) => route.fulfill({
+    json: {
+      providers: [
+        { id: 'dex', display_name: 'Demo', registration: 'open' },
+        { id: 'github', display_name: 'GitHub', registration: 'open' },
+      ],
+    },
+  }));
+  await page.route(`**/api/auth/sessions/${otherSessionId}`, (route) => {
+    assert.equal(route.request().method(), 'DELETE');
+    revokedId = otherSessionId;
+    sessions = sessions.filter((s) => s.id !== otherSessionId);
+    return route.fulfill({ json: { ok: true } });
+  });
+
+  await page.goto('http://127.0.0.1:4175/?tab=auth');
+  await page.getByRole('heading', { name: 'Account & Security' }).waitFor();
+  await page.getByText('Mobile Browser').waitFor();
+  await page.getByText('alice@example.com').waitFor();
+  await page.getByRole('button', { name: 'Link GitHub' }).waitFor();
+
+  const otherRow = page.locator('.list-row', { hasText: 'Mobile Browser' });
+  await otherRow.getByRole('button', { name: 'Sign out' }).click();
+  await page.getByText('Mobile Browser').waitFor({ state: 'detached' });
+  assert.equal(revokedId, otherSessionId);
+});
+
+test('settings agents tab edits access limits and submits optimistic revision', async (t) => {
+  const page = await browserPage(t);
+  await page.route('**/api/me', (route) => route.fulfill({ json: SIGNED_IN_SECRETS_ME }));
+  await page.route('**/api/content/overview*', (route) => route.fulfill({ json: EMPTY_OVERVIEW }));
+
+  const docId = '44444444-4444-4444-8444-444444444444';
+  const futureExpiry = new Date(Date.now() + 3_600_000).toISOString();
+  let agent = {
+    id: 'agent-1',
+    name: 'Research Bot',
+    client: 'dyn$bot',
+    issuer: 'https://idp.example.com',
+    seen: '2026-12-20T12:00:00Z',
+    revision: 3,
+    selected: false,
+    files: true,
+    documents: [],
+    circles: [],
+    tokens: [{ until: futureExpiry, scopes: ['context:read', 'context:write'] }],
+  };
+  let savedPayload = null;
+
+  await page.route('**/api/secret-agents/inactive', (route) => route.fulfill({ json: [] }));
+  await page.route('**/api/secret-approvals*', (route) => route.fulfill({ json: [] }));
+  await page.route('**/api/agents/agent-1*', async (route) => {
+    if (route.request().method() === 'GET') {
+      return route.fulfill({
+        json: {
+          revision: agent.revision,
+          circles: ['family'],
+          documents: [
+            {
+              id: docId,
+              title: 'Tax Return',
+              space: 'alice',
+              role: 'owner',
+              archived: false,
+              has_secret: false,
+              files: [],
+              circles: [],
+            },
+          ],
+        },
+      });
+    }
+    assert.equal(route.request().method(), 'PUT');
+    savedPayload = route.request().postDataJSON();
+    agent = {
+      ...agent,
+      revision: agent.revision + 1,
+      selected: savedPayload.selected,
+      files: savedPayload.files,
+      documents: savedPayload.documents,
+      circles: savedPayload.circles,
+    };
+    return route.fulfill({ json: { ok: true } });
+  });
+  await page.route('**/api/agents', (route) => route.fulfill({ json: [agent] }));
+
+  await page.goto('http://127.0.0.1:4175/?tab=agents');
+  await page.getByRole('heading', { name: 'Agent access' }).waitFor();
+  await page.locator('tr', { hasText: 'Research Bot' }).getByRole('button', { name: 'Manage' }).click();
+  await page.getByRole('button', { name: 'Tax Return' }).waitFor();
+
+  await page.getByRole('button', { name: 'Edit access' }).click();
+  await page.getByRole('button', { name: 'Selected documents & circles' }).click();
+  await page.getByLabel('Include Tax Return').check();
+  await page.getByRole('button', { name: 'Save access' }).click();
+
+  await page.getByText('Agent access updated.').waitFor();
+  assert.deepEqual(savedPayload, {
+    revision: 3,
+    selected: true,
+    files: true,
+    documents: [docId],
+    circles: [],
+  });
+});
+
+test('settings secrets tab resolves approval hash deep-link and submits allow once', async (t) => {
+  const page = await browserPage(t);
+  await page.route('**/api/me', (route) => route.fulfill({ json: SIGNED_IN_SECRETS_ME }));
+  await page.route('**/api/content/overview*', (route) => route.fulfill({ json: EMPTY_OVERVIEW }));
+
+  const approvalId = '55555555-5555-4555-8555-555555555555';
+  const docId = '66666666-6666-4666-8666-666666666666';
+  const futureExpiry = new Date(Date.now() + 600_000).toISOString();
+  let decision = 'pending';
+  let postedBody = null;
+
+  await page.route(`**/api/secret-approvals/${approvalId}`, (route) => {
+    assert.equal(route.request().method(), 'POST');
+    postedBody = route.request().postDataJSON();
+    decision = postedBody.action;
+    return route.fulfill({ json: { ok: true } });
+  });
+  await page.route('**/api/secret-approvals', (route) => route.fulfill({
+    json: [
+      {
+        id: approvalId,
+        document_id: docId,
+        title: 'Router Credentials',
+        space: 'alice',
+        key: 'wifi_password',
+        file_id: null,
+        issuer: 'https://idp.example.com',
+        client_id: 'dyn$bot',
+        connection_id: 'conn-1',
+        agent_id: 'agent-1',
+        access_agent_id: 'agent-1',
+        default_name: 'Research Bot',
+        custom_name: null,
+        reported_name: null,
+        field_id: 'field-wifi',
+        can_remember: true,
+        decision,
+        requested_at: '2026-12-20T12:00:00Z',
+        granted_at: decision === 'pending' ? null : '2026-12-20T12:01:00Z',
+        expires_at: futureExpiry,
+        available: true,
+        nested: true,
+      },
+    ],
+  }));
+
+  await page.goto(`http://127.0.0.1:4175/?tab=secrets#approval-${approvalId}`);
+  await page.getByText('This includes all nested values inside the selected field.').waitFor();
+  await page.getByRole('button', { name: 'Allow once' }).click();
+
+  await page.getByText('Approved. Go back to the chat and retry the request.').waitFor();
+  assert.deepEqual(postedBody, { action: 'once', expected_ids: null });
+});

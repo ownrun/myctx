@@ -1,5 +1,6 @@
 use uuid::Uuid;
 
+use crate::agents::{AgentDocumentsQuery, AgentLimitsRequest};
 use crate::auth::{MeResponse, UploadCapabilitiesView};
 use crate::content::{PutSecretRequest, SecretRevealResponse, UpdateContentDocumentRequest};
 use crate::sources::{EmailImportStatusWire, ImapTlsModeWire, SourcePayload, SyncModeWire};
@@ -68,6 +69,22 @@ fn request_structs_reject_unknown_fields() {
         "unexpected": true
     }));
     assert!(bad.is_err());
+
+    let bad_limits = serde_json::from_value::<AgentLimitsRequest>(serde_json::json!({
+        "revision": 1,
+        "selected": false,
+        "files": true,
+        "documents": [],
+        "circles": [],
+        "extra": true
+    }));
+    assert!(bad_limits.is_err());
+
+    let bad_browse = serde_json::from_value::<AgentDocumentsQuery>(serde_json::json!({
+        "q": "tax",
+        "extra": 1
+    }));
+    assert!(bad_browse.is_err());
 }
 
 #[test]

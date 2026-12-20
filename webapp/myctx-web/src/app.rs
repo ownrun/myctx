@@ -16,8 +16,8 @@ use crate::pages::documents::{DocumentReaderView, DocumentsView};
 use crate::pages::files::FilesView;
 use crate::pages::settings::SettingsView;
 use crate::routes::{
-    CircleRouteTarget, ConsoleRoute, FileKindFilter, ThemeMode, build_login_href,
-    safe_redirect_href,
+    CircleRouteTarget, ConsoleRoute, FileKindFilter, SettingsRoute, SettingsTab, ThemeMode,
+    build_login_href, safe_redirect_href,
 };
 
 /// Shared read-only signal for coordinating overlays across the app shell.
@@ -58,7 +58,7 @@ impl ActivePage {
                 query: query.clone(),
             },
             ConsoleRoute::Circles { .. } => Self::Circles,
-            ConsoleRoute::Settings => Self::Settings,
+            ConsoleRoute::Settings(_) => Self::Settings,
         }
     }
 }
@@ -67,7 +67,10 @@ fn read_browser_route() -> ConsoleRoute {
     let search = web_sys::window()
         .and_then(|w| w.location().search().ok())
         .unwrap_or_default();
-    ConsoleRoute::from_search(&search)
+    let hash = web_sys::window()
+        .and_then(|w| w.location().hash().ok())
+        .unwrap_or_default();
+    ConsoleRoute::from_search_and_hash(&search, &hash)
 }
 
 fn push_browser_route(route: &ConsoleRoute) {
@@ -265,7 +268,7 @@ pub fn App() -> impl IntoView {
         }
         let key = ev.key();
         if (ev.meta_key() || ev.ctrl_key()) && key.eq_ignore_ascii_case("k") {
-            if matches!(route.get_untracked(), ConsoleRoute::Settings) {
+            if matches!(route.get_untracked(), ConsoleRoute::Settings(_)) {
                 return;
             }
             ev.prevent_default();
@@ -339,6 +342,8 @@ pub fn App() -> impl IntoView {
                 display_name,
                 csrf_token,
                 allow_secrets,
+                sources_enabled,
+                oidc_display_name,
                 uploads,
                 ..
             })) => {
@@ -357,6 +362,26 @@ pub fn App() -> impl IntoView {
                 let circle_target = Signal::derive(move || match route.get() {
                     ConsoleRoute::Circles { circle } => circle,
                     _ => None,
+                });
+                let on_select_settings = Callback::new(move |next: SettingsRoute| {
+                    navigate(ConsoleRoute::Settings(next));
+                });
+                let settings_route = Signal::derive(move || match route.get() {
+                    ConsoleRoute::Settings(s) => s,
+                    _ => SettingsRoute::account(),
+                });
+                let on_signed_out = Callback::new({
+                    let oidc_name = oidc_display_name;
+                    move |()| {
+                        set_editor_unsaved.set(false);
+                        set_overview.set(None);
+                        set_me.set(Some(Ok(MeResponse::SignedOut {
+                            authenticated: false,
+                            sources_enabled,
+                            allow_secrets,
+                            oidc_display_name: oidc_name.clone(),
+                        })));
+                    }
                 });
                 let active_page = Memo::new(move |_| ActivePage::from_route(&route.get()));
                 let api_for_views = api.clone();
@@ -424,11 +449,38 @@ pub fn App() -> impl IntoView {
                                 <button
                                     type="button"
                                     class="nav-item"
-                                    class:active=move || matches!(route.get(), ConsoleRoute::Settings)
-                                    on:click=move |_| navigate(ConsoleRoute::Settings)
+                                    class:active=move || matches!(
+                                        route.get(),
+                                        ConsoleRoute::Settings(SettingsRoute { tab: SettingsTab::Account, .. })
+                                    )
+                                    on:click=move |_| navigate(ConsoleRoute::Settings(SettingsRoute::account()))
                                 >
-                                    <span>"Settings"</span>
+                                    <span>"Account"</span>
                                 </button>
+                                <button
+                                    type="button"
+                                    class="nav-item"
+                                    class:active=move || matches!(
+                                        route.get(),
+                                        ConsoleRoute::Settings(SettingsRoute { tab: SettingsTab::Agents, .. })
+                                    )
+                                    on:click=move |_| navigate(ConsoleRoute::Settings(SettingsRoute::agents(None)))
+                                >
+                                    <span>"Agents"</span>
+                                </button>
+                                {allow_secrets.then(|| view! {
+                                    <button
+                                        type="button"
+                                        class="nav-item"
+                                        class:active=move || matches!(
+                                            route.get(),
+                                            ConsoleRoute::Settings(SettingsRoute { tab: SettingsTab::Secrets, .. })
+                                        )
+                                        on:click=move |_| navigate(ConsoleRoute::Settings(SettingsRoute::secrets(None, None)))
+                                    >
+                                        <span>"Secret access"</span>
+                                    </button>
+                                })}
                             </div>
 
                             <div class="nav-group">
@@ -487,7 +539,7 @@ pub fn App() -> impl IntoView {
                                 <div class="topbar-left">
                                     <span class="mono">{move || route.get().to_href()}</span>
                                 </div>
-                                <Show when=move || !matches!(route.get(), ConsoleRoute::Settings)>
+                                <Show when=move || !matches!(route.get(), ConsoleRoute::Settings(_))>
                                     <button
                                         type="button"
                                         class="search-trigger"
@@ -505,7 +557,7 @@ pub fn App() -> impl IntoView {
                                     <button
                                         type="button"
                                         class="btn btn-sm"
-                                        on:click=move |_| navigate(ConsoleRoute::Settings)
+                                        on:click=move |_| navigate(ConsoleRoute::Settings(SettingsRoute::account()))
                                     >
                                         "Account"
                                     </button>
@@ -600,6 +652,11 @@ pub fn App() -> impl IntoView {
                                         ActivePage::Settings => view! {
                                             <SettingsView
                                                 api=api
+                                                secrets_enabled=allow_secrets
+                                                route=settings_route
+                                                on_select_route=on_select_settings
+                                                on_open_doc=Callback::new(move |id| navigate(ConsoleRoute::Document { id }))
+                                                on_signed_out=on_signed_out
                                                 theme=theme
                                                 set_theme=set_theme
                                                 on_flash=move |msg| set_flash.set(Some(msg))

@@ -3,6 +3,7 @@
 //! Keep this crate free of server (`axum`, `sqlx`, `tokio`) and browser (`leptos`, `web-sys`)
 //! frameworks so both native and `wasm32-unknown-unknown` builds can import it directly.
 
+pub mod agents;
 pub mod auth;
 pub mod circles;
 pub mod content;

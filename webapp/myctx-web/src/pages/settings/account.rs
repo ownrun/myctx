@@ -1,0 +1,759 @@
+use std::collections::HashSet;
+use std::sync::atomic::Ordering;
+
+use leptos::prelude::*;
+use leptos::task::spawn_local;
+use myctx_http_client::upload::clear_stored_sessions;
+use myctx_http_client::{ApiClientError, ConsoleApi};
+use myctx_ui::{AliveGuard, ConfirmDialogSpec, ConfirmModal, GenCounter};
+use myctx_wire::auth::{AuthInfoResponse, AuthProviderView, WebSessionView};
+use uuid::Uuid;
+
+use crate::app::AppOverlayState;
+use crate::routes::{ThemeMode, is_safe_redirect_url, safe_redirect_href};
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum PendingAccountAction {
+    RevokeCurrentSession(Uuid),
+    LogoutAll,
+    UnlinkIdentity { id: String, label: String },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct PendingAccountConfirm {
+    spec: ConfirmDialogSpec,
+    action: PendingAccountAction,
+}
+
+fn format_audit_details(details: &serde_json::Value) -> String {
+    let Some(map) = details.as_object() else {
+        return String::new();
+    };
+    let mut parts: Vec<String> = Vec::new();
+    let mut keys: Vec<&String> = map.keys().collect();
+    keys.sort();
+    for key in keys {
+        let Some(val) = map.get(key) else {
+            continue;
+        };
+        let rendered = match val {
+            serde_json::Value::Null => continue,
+            serde_json::Value::String(s) if s.trim().is_empty() => continue,
+            serde_json::Value::String(s) => s.clone(),
+            serde_json::Value::Bool(b) => b.to_string(),
+            serde_json::Value::Number(n) => n.to_string(),
+            other => other.to_string(),
+        };
+        parts.push(format!("{key}={rendered}"));
+    }
+    parts.join(", ")
+}
+
+fn identity_display_label(provider_id: Option<&str>, email: &str, subject: &str) -> String {
+    let provider = provider_id.unwrap_or("oidc");
+    if !email.trim().is_empty() {
+        format!("{provider} ({email})")
+    } else {
+        format!("{provider} ({subject})")
+    }
+}
+
+#[component]
+pub fn AccountSettingsView(
+    api: ConsoleApi,
+    theme: ReadSignal<ThemeMode>,
+    set_theme: WriteSignal<ThemeMode>,
+    on_signed_out: Callback<()>,
+    on_flash: impl Fn(String) + Copy + Send + Sync + 'static,
+    on_auth_err: impl Fn(ApiClientError) + Copy + Send + Sync + 'static,
+) -> impl IntoView {
+    let alive = AliveGuard::new();
+    let load_gen = GenCounter::new();
+    let api_store = StoredValue::new(api);
+    let overlay_state = use_context::<AppOverlayState>();
+
+    let (auth_info, set_auth_info) = signal(Option::<AuthInfoResponse>::None);
+    let (providers, set_providers) = signal(Vec::<AuthProviderView>::new());
+    let (load_error, set_load_error) = signal(Option::<ApiClientError>::None);
+    let (loading, set_loading) = signal(true);
+
+    let (busy_sessions, set_busy_sessions) = signal(HashSet::<Uuid>::new());
+    let (busy_identities, set_busy_identities) = signal(HashSet::<String>::new());
+    let (linking_provider, set_linking_provider) = signal(Option::<String>::None);
+    let (logging_out, set_logging_out) = signal(false);
+    let (logging_out_all, set_logging_out_all) = signal(false);
+    let (confirm_modal, set_confirm_modal) = signal(Option::<PendingAccountConfirm>::None);
+
+    let open_confirm = move |pending: PendingAccountConfirm| {
+        if overlay_state.is_some_and(|o| o.search_open.get_untracked()) {
+            return;
+        }
+        set_confirm_modal.set(Some(pending));
+    };
+
+    let load_auth = move || {
+        let Some(client) = api_store.try_get_value() else {
+            return;
+        };
+        let Some(alive_tok) = alive.token() else {
+            return;
+        };
+        let Some((req_gen, gen_arc)) = load_gen.next_token() else {
+            return;
+        };
+        set_loading.set(true);
+        let auth_call = client.auth_info();
+        let providers_call = client.auth_providers();
+        spawn_local(async move {
+            let (auth_res, providers_res) = (auth_call.await, providers_call.await);
+            if !alive_tok.load(Ordering::Acquire) || gen_arc.load(Ordering::Acquire) != req_gen {
+                return;
+            }
+            if let Ok(prov) = providers_res {
+                let _ = set_providers.try_set(prov.providers);
+            }
+            match auth_res {
+                Ok(info) => {
+                    let _ = set_load_error.try_set(None);
+                    let _ = set_auth_info.try_set(Some(info));
+                }
+                Err(err) => {
+                    if err.is_unauthorized() || err.reauth_url.is_some() {
+                        on_auth_err(err);
+                    } else {
+                        let _ = set_load_error.try_set(Some(err));
+                    }
+                }
+            }
+            let _ = set_loading.try_set(false);
+        });
+    };
+
+    Effect::new(move || {
+        load_auth();
+    });
+
+    let do_logout = move |_| {
+        if logging_out.get_untracked() {
+            return;
+        }
+        let Some(client) = api_store.try_get_value() else {
+            return;
+        };
+        let Some(alive_tok) = alive.token() else {
+            return;
+        };
+        set_logging_out.set(true);
+        let call = client.logout();
+        spawn_local(async move {
+            match call.await {
+                Ok(resp) => {
+                    clear_stored_sessions();
+                    if let Some(url) = resp.logout_url.as_deref()
+                        && is_safe_redirect_url(url)
+                        && let Some(window) = web_sys::window()
+                    {
+                        let _ = window.location().assign(url.trim());
+                        return;
+                    }
+                    let _ = on_signed_out.try_run(());
+                    on_flash("Signed out.".to_string());
+                }
+                Err(err) => {
+                    if alive_tok.load(Ordering::Acquire) {
+                        let _ = set_logging_out.try_set(false);
+                        on_flash(err.message);
+                    }
+                }
+            }
+        });
+    };
+
+    let execute_revoke_session = move |session_id: Uuid, is_current: bool| {
+        if busy_sessions.with_untracked(|s| s.contains(&session_id)) {
+            return;
+        }
+        let Some(client) = api_store.try_get_value() else {
+            return;
+        };
+        let Some(alive_tok) = alive.token() else {
+            return;
+        };
+        set_busy_sessions.update(|s| {
+            s.insert(session_id);
+        });
+        let call = client.revoke_auth_session(session_id);
+        spawn_local(async move {
+            let res = call.await;
+            if alive_tok.load(Ordering::Acquire) {
+                let _ = set_busy_sessions.try_update(|s| {
+                    s.remove(&session_id);
+                });
+            }
+            match res {
+                Ok(_) => {
+                    if is_current {
+                        clear_stored_sessions();
+                        let _ = on_signed_out.try_run(());
+                        on_flash("Signed out.".to_string());
+                    } else {
+                        if alive_tok.load(Ordering::Acquire) {
+                            let _ = set_auth_info.try_update(|slot| {
+                                if let Some(info) = slot.as_mut() {
+                                    info.sessions.retain(|s| s.id != session_id);
+                                }
+                            });
+                            load_auth();
+                        }
+                        on_flash("Signed out browser session.".to_string());
+                    }
+                }
+                Err(err) => {
+                    if err.is_unauthorized() || err.reauth_url.is_some() {
+                        on_auth_err(err);
+                    } else {
+                        if err.ambiguous && alive_tok.load(Ordering::Acquire) {
+                            load_auth();
+                        }
+                        on_flash(format!("Failed to sign out session: {}", err.message));
+                    }
+                }
+            }
+        });
+    };
+
+    let execute_logout_all = move || {
+        if logging_out_all.get_untracked() {
+            return;
+        }
+        let Some(client) = api_store.try_get_value() else {
+            return;
+        };
+        let Some(alive_tok) = alive.token() else {
+            return;
+        };
+        set_logging_out_all.set(true);
+        let call = client.logout_all_sessions();
+        spawn_local(async move {
+            let res = call.await;
+            if alive_tok.load(Ordering::Acquire) {
+                let _ = set_logging_out_all.try_set(false);
+            }
+            match res {
+                Ok(resp) => {
+                    clear_stored_sessions();
+                    let _ = on_signed_out.try_run(());
+                    on_flash(format!(
+                        "Signed out all browser sessions ({} revoked).",
+                        resp.revoked_count
+                    ));
+                }
+                Err(err) => {
+                    if err.is_unauthorized() || err.reauth_url.is_some() {
+                        on_auth_err(err);
+                    } else {
+                        if err.ambiguous && alive_tok.load(Ordering::Acquire) {
+                            load_auth();
+                        }
+                        on_flash(format!("Failed to sign out all sessions: {}", err.message));
+                    }
+                }
+            }
+        });
+    };
+
+    let execute_link_provider = move |provider_id: String| {
+        if linking_provider.get_untracked().is_some() {
+            return;
+        }
+        let Some(client) = api_store.try_get_value() else {
+            return;
+        };
+        let Some(alive_tok) = alive.token() else {
+            return;
+        };
+        set_linking_provider.set(Some(provider_id.clone()));
+        let call = client.link_auth_identity(&provider_id);
+        spawn_local(async move {
+            let res = call.await;
+            if alive_tok.load(Ordering::Acquire) {
+                let _ = set_linking_provider.try_set(None);
+            }
+            match res {
+                Ok(resp) => {
+                    if is_safe_redirect_url(&resp.authorize_url)
+                        && let Some(window) = web_sys::window()
+                    {
+                        let target = safe_redirect_href(Some(&resp.authorize_url), "/?tab=auth");
+                        let _ = window.location().assign(&target);
+                    } else {
+                        on_flash("Server returned an invalid provider redirect URL.".to_string());
+                    }
+                }
+                Err(err) => {
+                    if err.is_unauthorized() || err.reauth_url.is_some() {
+                        on_auth_err(err);
+                    } else {
+                        on_flash(format!("Failed to start provider link: {}", err.message));
+                    }
+                }
+            }
+        });
+    };
+
+    let execute_unlink_identity = move |identity_id: String, label: String| {
+        if busy_identities.with_untracked(|s| s.contains(&identity_id)) {
+            return;
+        }
+        let Some(client) = api_store.try_get_value() else {
+            return;
+        };
+        let Some(alive_tok) = alive.token() else {
+            return;
+        };
+        set_busy_identities.update(|s| {
+            s.insert(identity_id.clone());
+        });
+        let call = client.unlink_auth_identity(&identity_id);
+        spawn_local(async move {
+            let res = call.await;
+            if alive_tok.load(Ordering::Acquire) {
+                let _ = set_busy_identities.try_update(|s| {
+                    s.remove(&identity_id);
+                });
+            }
+            match res {
+                Ok(_) => {
+                    if alive_tok.load(Ordering::Acquire) {
+                        let _ = set_auth_info.try_update(|slot| {
+                            if let Some(info) = slot.as_mut() {
+                                info.identities.retain(|i| i.id != identity_id);
+                            }
+                        });
+                        load_auth();
+                    }
+                    on_flash(format!("Unlinked identity {label}."));
+                }
+                Err(err) => {
+                    if err.is_unauthorized() || err.reauth_url.is_some() {
+                        on_auth_err(err);
+                    } else {
+                        if err.ambiguous && alive_tok.load(Ordering::Acquire) {
+                            load_auth();
+                        }
+                        on_flash(format!("Failed to unlink identity: {}", err.message));
+                    }
+                }
+            }
+        });
+    };
+
+    let confirm_busy = Signal::derive(|| false);
+    let run_confirmed = move |()| {
+        let Some(pending) = confirm_modal.get_untracked() else {
+            return;
+        };
+        set_confirm_modal.set(None);
+        match pending.action {
+            PendingAccountAction::RevokeCurrentSession(id) => execute_revoke_session(id, true),
+            PendingAccountAction::LogoutAll => execute_logout_all(),
+            PendingAccountAction::UnlinkIdentity { id, label } => {
+                execute_unlink_identity(id, label);
+            }
+        }
+    };
+
+    view! {
+        <div>
+            <div class="sheet-header">
+                <div>
+                    <h2 style="margin:0;">"Account & Security"</h2>
+                    <div class="muted">"Manage appearance, active browser sessions, linked sign-in providers, and recent security activity."</div>
+                </div>
+                <div class="pill-group">
+                    <button
+                        type="button"
+                        class="btn btn-sm"
+                        disabled=move || loading.get()
+                        on:click=move |_| load_auth()
+                    >
+                        {move || if loading.get() { "Refreshing..." } else { "Refresh" }}
+                    </button>
+                    <button
+                        type="button"
+                        class="btn btn-sm"
+                        disabled=move || logging_out.get()
+                        on:click=do_logout
+                    >
+                        {move || if logging_out.get() { "Signing out..." } else { "Sign out" }}
+                    </button>
+                </div>
+            </div>
+
+            {move || load_error.get().map(|err| view! {
+                <div class="banner banner-err">
+                    <span>{format!("Refresh failed: {}", err.message)}</span>
+                    <button
+                        type="button"
+                        class="btn btn-sm"
+                        disabled=move || loading.get()
+                        on:click=move |_| load_auth()
+                    >
+                        "Retry"
+                    </button>
+                </div>
+            })}
+
+            <section class="section-card" aria-label="Appearance">
+                <h3 style="margin-top:0;">"Appearance"</h3>
+                <div class="pill-group">
+                    {ThemeMode::ALL.into_iter().map(|mode| view! {
+                        <button
+                            type="button"
+                            class="btn btn-sm"
+                            class:btn-primary=move || theme.get() == mode
+                            on:click=move |_| set_theme.set(mode)
+                        >
+                            {mode.label()}
+                        </button>
+                    }).collect_view()}
+                </div>
+            </section>
+
+            {move || match auth_info.get() {
+                None => {
+                    if load_error.get().is_some() {
+                        view! { <p class="muted">"Could not load account details."</p> }.into_any()
+                    } else {
+                        view! { <p class="muted">"Loading account details..."</p> }.into_any()
+                    }
+                }
+                Some(info) => {
+                    let mcp_url_copy = info.mcp_url.clone();
+                    let session_count = info.sessions.len();
+                    let identity_count = info.identities.len();
+                    let can_unlink = identity_count > 1;
+                    let provider_list = providers.get();
+
+                    view! {
+                        <div>
+                            <section class="section-card" aria-label="Profile and MCP endpoint">
+                                <h3 style="margin-top:0;">"Profile"</h3>
+                                <div class="list-row">
+                                    <div>
+                                        <div class="muted">"Signed-in user"</div>
+                                        <strong class="mono">{info.user.clone()}</strong>
+                                    </div>
+                                    <div>
+                                        <div class="muted">"Default space"</div>
+                                        <span class="badge">{info.target_space.clone()}</span>
+                                    </div>
+                                </div>
+                                <div class="list-row">
+                                    <div style="min-width:0;flex:1;">
+                                        <div class="muted">"MCP endpoint URL"</div>
+                                        <div class="mono" style="overflow-wrap:anywhere;">{info.mcp_url.clone()}</div>
+                                    </div>
+                                    <button
+                                        type="button"
+                                        class="btn btn-sm"
+                                        on:click=move |_| {
+                                            if let Some(window) = web_sys::window() {
+                                                let clipboard = window.navigator().clipboard();
+                                                let _ = clipboard.write_text(&mcp_url_copy);
+                                                on_flash("Copied MCP endpoint URL.".to_string());
+                                            }
+                                        }
+                                    >
+                                        "Copy URL"
+                                    </button>
+                                </div>
+                                {(!info.external_as_issuer.trim().is_empty()).then(|| view! {
+                                    <div class="list-row">
+                                        <div>
+                                            <div class="muted">"External authorization issuer"</div>
+                                            <div class="mono" style="overflow-wrap:anywhere;">{info.external_as_issuer.clone()}</div>
+                                        </div>
+                                    </div>
+                                })}
+                                <div class="muted" style="margin-top:8px;font-size:12px;">
+                                    {format!(
+                                        "Authenticated at {} - Fresh auth valid until {}",
+                                        info.authenticated_at, info.fresh_auth_until
+                                    )}
+                                </div>
+                            </section>
+
+                            <section class="section-card" aria-label="Active browser sessions">
+                                <div class="filter-bar" style="margin-bottom:10px;">
+                                    <h3 style="margin:0;">{format!("Active browser sessions ({session_count})")}</h3>
+                                    <button
+                                        type="button"
+                                        class="btn btn-sm btn-danger"
+                                        disabled=move || logging_out_all.get()
+                                        on:click=move |_| {
+                                            open_confirm(PendingAccountConfirm {
+                                                spec: ConfirmDialogSpec {
+                                                    title: "Sign out all browser sessions?".to_string(),
+                                                    body: "Every active browser session for your account, including this one, will be signed out immediately. You may be asked to re-verify your sign-in first.".to_string(),
+                                                    confirm_label: "Sign out all".to_string(),
+                                                    danger: true,
+                                                },
+                                                action: PendingAccountAction::LogoutAll,
+                                            });
+                                        }
+                                    >
+                                        {move || if logging_out_all.get() { "Signing out..." } else { "Sign out all sessions" }}
+                                    </button>
+                                </div>
+
+                                {if info.sessions.is_empty() {
+                                    view! { <p class="muted">"No active sessions reported."</p> }.into_any()
+                                } else {
+                                    view! {
+                                        <div>
+                                            {info.sessions.into_iter().map(|s: WebSessionView| {
+                                                let sid = s.id;
+                                                let is_current = s.is_current;
+                                                let ua = if s.user_agent.trim().is_empty() {
+                                                    "Unknown browser".to_string()
+                                                } else {
+                                                    s.user_agent.clone()
+                                                };
+                                                view! {
+                                                    <div class="list-row">
+                                                        <div style="min-width:0;flex:1;">
+                                                            <div class="pill-group" style="align-items:center;">
+                                                                <strong style="overflow-wrap:anywhere;">{ua}</strong>
+                                                                {is_current.then(|| view! {
+                                                                    <span class="badge">"Current"</span>
+                                                                })}
+                                                                {(!s.provider_id.is_empty()).then(|| view! {
+                                                                    <span class="badge">{s.provider_id.clone()}</span>
+                                                                })}
+                                                            </div>
+                                                            <div class="muted" style="font-size:12px;">
+                                                                {format!(
+                                                                    "Last seen {} - Idle expires {} - Created {}",
+                                                                    s.last_seen_at, s.idle_expires_at, s.created_at
+                                                                )}
+                                                            </div>
+                                                        </div>
+                                                        <button
+                                                            type="button"
+                                                            class="btn btn-sm"
+                                                            class:btn-danger=is_current
+                                                            disabled=move || busy_sessions.with(|set| set.contains(&sid))
+                                                            on:click=move |_| {
+                                                                if is_current {
+                                                                    open_confirm(PendingAccountConfirm {
+                                                                        spec: ConfirmDialogSpec {
+                                                                            title: "Sign out this browser session?".to_string(),
+                                                                            body: "You will be signed out of this browser and need to sign in again.".to_string(),
+                                                                            confirm_label: "Sign out".to_string(),
+                                                                            danger: true,
+                                                                        },
+                                                                        action: PendingAccountAction::RevokeCurrentSession(sid),
+                                                                    });
+                                                                } else {
+                                                                    execute_revoke_session(sid, false);
+                                                                }
+                                                            }
+                                                        >
+                                                            {move || if busy_sessions.with(|set| set.contains(&sid)) {
+                                                                "Signing out..."
+                                                            } else {
+                                                                "Sign out"
+                                                            }}
+                                                        </button>
+                                                    </div>
+                                                }
+                                            }).collect_view()}
+                                        </div>
+                                    }.into_any()
+                                }}
+                            </section>
+
+                            <section class="section-card" aria-label="Linked sign-in identities">
+                                <h3 style="margin-top:0;">{format!("Linked sign-in identities ({identity_count})")}</h3>
+                                {if info.identities.is_empty() {
+                                    view! { <p class="muted">"No linked identities found."</p> }.into_any()
+                                } else {
+                                    view! {
+                                        <div>
+                                            {info.identities.into_iter().map(|ident| {
+                                                let ident_id = ident.id.clone();
+                                                let ident_id_busy = ident.id.clone();
+                                                let ident_id_label = ident.id.clone();
+                                                let label = identity_display_label(
+                                                    ident.provider_id.as_deref(),
+                                                    &ident.email,
+                                                    &ident.subject,
+                                                );
+                                                let label_confirm = label.clone();
+                                                view! {
+                                                    <div class="list-row">
+                                                        <div style="min-width:0;flex:1;">
+                                                            <div class="pill-group" style="align-items:center;">
+                                                                <strong>{label}</strong>
+                                                                {ident.email_verified.then(|| view! {
+                                                                    <span class="badge">"Verified"</span>
+                                                                })}
+                                                            </div>
+                                                            <div class="muted mono" style="font-size:12px;overflow-wrap:anywhere;">
+                                                                {format!(
+                                                                    "{} - sub={}{}",
+                                                                    ident.issuer,
+                                                                    ident.subject,
+                                                                    ident.last_login_at
+                                                                        .as_deref()
+                                                                        .map(|ts| format!(" - Last login {ts}"))
+                                                                        .unwrap_or_default()
+                                                                )}
+                                                            </div>
+                                                        </div>
+                                                        <button
+                                                            type="button"
+                                                            class="btn btn-sm btn-danger"
+                                                            disabled=move || !can_unlink || busy_identities.with(|set| set.contains(&ident_id_busy))
+                                                            title=if can_unlink { "Unlink sign-in identity" } else { "At least one sign-in identity is required" }
+                                                            on:click=move |_| {
+                                                                open_confirm(PendingAccountConfirm {
+                                                                    spec: ConfirmDialogSpec {
+                                                                        title: format!("Unlink {label_confirm}?"),
+                                                                        body: "You will no longer be able to sign in with this identity unless you link it again. Requires fresh authentication.".to_string(),
+                                                                        confirm_label: "Unlink".to_string(),
+                                                                        danger: true,
+                                                                    },
+                                                                    action: PendingAccountAction::UnlinkIdentity {
+                                                                        id: ident_id.clone(),
+                                                                        label: label_confirm.clone(),
+                                                                    },
+                                                                });
+                                                            }
+                                                        >
+                                                            {move || if busy_identities.with(|set| set.contains(&ident_id_label)) {
+                                                                "Unlinking..."
+                                                            } else {
+                                                                "Unlink"
+                                                            }}
+                                                        </button>
+                                                    </div>
+                                                }
+                                            }).collect_view()}
+                                        </div>
+                                    }.into_any()
+                                }}
+
+                                {(!provider_list.is_empty()).then(|| view! {
+                                    <div style="margin-top:14px;padding-top:12px;border-top:1px solid var(--border);">
+                                        <div class="muted" style="margin-bottom:8px;font-size:12px;">
+                                            "Link another sign-in provider (requires fresh authentication):"
+                                        </div>
+                                        <div class="pill-group">
+                                            {provider_list.into_iter().map(|prov| {
+                                                let pid = prov.id.clone();
+                                                let pid_busy = prov.id.clone();
+                                                let pid_label = prov.id.clone();
+                                                let display = prov.display_name;
+                                                view! {
+                                                    <button
+                                                        type="button"
+                                                        class="btn btn-sm"
+                                                        disabled=move || linking_provider.get().is_some()
+                                                        on:click=move |_| execute_link_provider(pid.clone())
+                                                    >
+                                                        {move || if linking_provider.get().as_deref() == Some(pid_busy.as_str()) {
+                                                            format!("Redirecting to {display}...")
+                                                        } else {
+                                                            format!("Link {display} ({pid_label})")
+                                                        }}
+                                                    </button>
+                                                }
+                                            }).collect_view()}
+                                        </div>
+                                    </div>
+                                })}
+                            </section>
+
+                            <section class="section-card" aria-label="Recent security activity">
+                                <h3 style="margin-top:0;">
+                                    {format!("Recent security activity ({})", info.audit_log.len())}
+                                </h3>
+                                {if info.audit_log.is_empty() {
+                                    view! { <p class="muted">"No recent security events recorded."</p> }.into_any()
+                                } else {
+                                    view! {
+                                        <div class="table-card">
+                                            <table>
+                                                <thead>
+                                                    <tr>
+                                                        <th>"Time"</th>
+                                                        <th>"Action"</th>
+                                                        <th>"Actor"</th>
+                                                        <th>"Details"</th>
+                                                    </tr>
+                                                </thead>
+                                                <tbody>
+                                                    {info.audit_log.into_iter().map(|entry| {
+                                                        let summary = format_audit_details(&entry.details);
+                                                        view! {
+                                                            <tr>
+                                                                <td class="mono muted" style="white-space:nowrap;">{entry.occurred_at}</td>
+                                                                <td><span class="badge">{entry.action}</span></td>
+                                                                <td class="mono">{entry.actor}</td>
+                                                                <td class="muted" style="overflow-wrap:anywhere;">
+                                                                    {if summary.is_empty() { "-".to_string() } else { summary }}
+                                                                </td>
+                                                            </tr>
+                                                        }
+                                                    }).collect_view()}
+                                                </tbody>
+                                            </table>
+                                        </div>
+                                    }.into_any()
+                                }}
+                            </section>
+                        </div>
+                    }.into_any()
+                }
+            }}
+
+            {move || confirm_modal.get().map(|pending| view! {
+                <ConfirmModal
+                    spec=pending.spec
+                    busy=confirm_busy
+                    on_confirm=Callback::new(run_confirmed)
+                    on_cancel=Callback::new(move |()| set_confirm_modal.set(None))
+                />
+            })}
+        </div>
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn formats_audit_details_and_identity_labels() {
+        let details = serde_json::json!({
+            "documents": 3,
+            "provider": "dex",
+            "empty": "   ",
+            "ignored": null,
+            "ok": true
+        });
+        assert_eq!(
+            format_audit_details(&details),
+            "documents=3, ok=true, provider=dex"
+        );
+        assert_eq!(format_audit_details(&serde_json::json!({})), "");
+
+        assert_eq!(
+            identity_display_label(Some("dex"), "alice@example.com", "sub-1"),
+            "dex (alice@example.com)"
+        );
+        assert_eq!(identity_display_label(None, "   ", "sub-1"), "oidc (sub-1)");
+    }
+}

@@ -9,6 +9,50 @@ pub enum CircleRouteTarget {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SettingsTab {
+    Account,
+    Agents,
+    Secrets,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SettingsRoute {
+    pub tab: SettingsTab,
+    pub selected: Option<String>,
+    pub connection: Option<String>,
+    pub focus_approval: Option<Uuid>,
+}
+
+impl SettingsRoute {
+    pub fn account() -> Self {
+        Self {
+            tab: SettingsTab::Account,
+            selected: None,
+            connection: None,
+            focus_approval: None,
+        }
+    }
+
+    pub fn agents(selected: Option<String>) -> Self {
+        Self {
+            tab: SettingsTab::Agents,
+            selected,
+            connection: None,
+            focus_approval: None,
+        }
+    }
+
+    pub fn secrets(selected: Option<String>, focus_approval: Option<Uuid>) -> Self {
+        Self {
+            tab: SettingsTab::Secrets,
+            selected,
+            connection: None,
+            focus_approval,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ThemeMode {
     System,
     Light,
@@ -104,7 +148,7 @@ pub enum ConsoleRoute {
     Circles {
         circle: Option<CircleRouteTarget>,
     },
-    Settings,
+    Settings(SettingsRoute),
 }
 
 impl ConsoleRoute {
@@ -146,9 +190,44 @@ impl ConsoleRoute {
                     None => {}
                 }
             }
-            Self::Settings => {
-                ser.append_pair("tab", "auth");
-            }
+            Self::Settings(settings) => match settings.tab {
+                SettingsTab::Account => {
+                    ser.append_pair("tab", "auth");
+                }
+                SettingsTab::Agents => {
+                    ser.append_pair("tab", "agents");
+                    if let Some(sel) = settings
+                        .selected
+                        .as_deref()
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                    {
+                        ser.append_pair("selected", sel);
+                    }
+                    if let Some(conn) = settings
+                        .connection
+                        .as_deref()
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                    {
+                        ser.append_pair("connection", conn);
+                    }
+                }
+                SettingsTab::Secrets => {
+                    ser.append_pair("tab", "secrets");
+                    if let Some(sel) = settings
+                        .selected
+                        .as_deref()
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                    {
+                        ser.append_pair("selected", sel);
+                    }
+                    if let Some(id) = settings.focus_approval {
+                        ser.append_pair("approval", &id.to_string());
+                    }
+                }
+            },
         }
         let encoded = ser.finish();
         if encoded.is_empty() {
@@ -159,6 +238,10 @@ impl ConsoleRoute {
     }
 
     pub fn from_search(search: &str) -> Self {
+        Self::from_search_and_hash(search, "")
+    }
+
+    pub fn from_search_and_hash(search: &str, hash: &str) -> Self {
         let raw = search.strip_prefix('?').unwrap_or(search);
         let mut tab: Option<String> = None;
         let mut document: Option<String> = None;
@@ -168,6 +251,9 @@ impl ConsoleRoute {
         let mut kind: Option<String> = None;
         let mut circle: Option<String> = None;
         let mut action: Option<String> = None;
+        let mut selected: Option<String> = None;
+        let mut connection: Option<String> = None;
+        let mut approval: Option<String> = None;
 
         for (k, v) in form_urlencoded::parse(raw.as_bytes()) {
             match k.as_ref() {
@@ -179,6 +265,9 @@ impl ConsoleRoute {
                 "kind" => kind = Some(v.into_owned()),
                 "circle" => circle = Some(v.into_owned()),
                 "action" => action = Some(v.into_owned()),
+                "selected" => selected = Some(v.into_owned()),
+                "connection" => connection = Some(v.into_owned()),
+                "approval" => approval = Some(v.into_owned()),
                 _ => {}
             }
         }
@@ -194,6 +283,17 @@ impl ConsoleRoute {
         let cleaned_query = query
             .map(|q| q.trim().to_string())
             .filter(|q| !q.is_empty());
+        let clean_param = |raw: Option<String>, max_len: usize| -> Option<String> {
+            raw.map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty() && s.len() <= max_len && !s.chars().any(char::is_control))
+        };
+        let hash_approval = hash
+            .trim()
+            .strip_prefix("#approval-")
+            .and_then(|s| Uuid::parse_str(s.trim()).ok());
+        let focus_approval = approval
+            .and_then(|s| Uuid::parse_str(s.trim()).ok())
+            .or(hash_approval);
 
         match tab.as_deref() {
             Some("files") => Self::Files {
@@ -219,7 +319,19 @@ impl ConsoleRoute {
                     circle: parsed_circle,
                 }
             }
-            Some("auth" | "settings") => Self::Settings,
+            Some("agents") => Self::Settings(SettingsRoute {
+                tab: SettingsTab::Agents,
+                selected: clean_param(selected, 256),
+                connection: clean_param(connection, 128),
+                focus_approval: None,
+            }),
+            Some("secrets") => Self::Settings(SettingsRoute {
+                tab: SettingsTab::Secrets,
+                selected: clean_param(selected, 256),
+                connection: None,
+                focus_approval,
+            }),
+            Some("auth" | "settings") => Self::Settings(SettingsRoute::account()),
             _ => Self::Documents {
                 space: validated_space,
                 query: cleaned_query,
@@ -319,13 +431,22 @@ mod tests {
                     "family-home",
                 )?)),
             },
-            ConsoleRoute::Settings,
+            ConsoleRoute::Settings(SettingsRoute::account()),
+            ConsoleRoute::Settings(SettingsRoute::agents(Some("agent-1".to_string()))),
+            ConsoleRoute::Settings(SettingsRoute::secrets(
+                Some("field-abc".to_string()),
+                Some(doc_id),
+            )),
         ];
         for route in cases {
             let href = route.to_href();
             let search = href.split_once('?').map_or("", |(_, s)| s);
             assert_eq!(ConsoleRoute::from_search(search), route);
         }
+        assert_eq!(
+            ConsoleRoute::from_search_and_hash("?tab=secrets", &format!("#approval-{doc_id}")),
+            ConsoleRoute::Settings(SettingsRoute::secrets(None, Some(doc_id)))
+        );
         Ok(())
     }
 
