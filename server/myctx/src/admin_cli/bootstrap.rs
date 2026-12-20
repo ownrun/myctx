@@ -86,6 +86,13 @@ pub fn resolve_owner_database_url(explicit: Option<&str>) -> Result<String> {
 
 pub async fn connect(database_url: &str) -> Result<PgPool> {
     let url = normalize_database_url(database_url);
+    owner_pool_options()
+        .connect(&url)
+        .await
+        .context("failed to connect to PostgreSQL")
+}
+
+pub(super) fn owner_pool_options() -> PgPoolOptions {
     PgPoolOptions::new()
         .max_connections(4)
         // Pin `public` ahead of `"$user"` (`context`) so sqlx's unqualified `_sqlx_migrations`
@@ -99,9 +106,6 @@ pub async fn connect(database_url: &str) -> Result<PgPool> {
                 Ok(())
             })
         })
-        .connect(&url)
-        .await
-        .context("failed to connect to PostgreSQL")
 }
 
 /// Fail-closed check ensuring offline owner maintenance commands run as `context` or `postgres`,
@@ -250,7 +254,7 @@ pub fn plan_revert(
     if let Some(target) = to {
         if target > 0 && !applied_versions_asc.contains(&target) {
             bail!(
-                "target version {target} is not in applied migrations (pass 0 to revert all, or an applied version from `myctx status`)"
+                "target version {target} is not in applied migrations (pass 0 to revert all, or an applied version from `myctx db status`)"
             );
         }
         let to_revert: Vec<i64> = applied_versions_asc
@@ -386,7 +390,7 @@ pub async fn cmd_check(pool: &PgPool) -> Result<()> {
         println!("Roles:    OK (all 4 static roles present)");
     } else {
         println!(
-            "Roles:    MISSING [{}] (run: myctx roles-sql | psql -U postgres -d context -v ON_ERROR_STOP=1)",
+            "Roles:    MISSING [{}] (run: myctx db roles-sql | psql -U postgres -d context -v ON_ERROR_STOP=1)",
             missing.join(", ")
         );
     }
@@ -491,7 +495,7 @@ pub async fn cmd_check(pool: &PgPool) -> Result<()> {
     }
 
     if tables.is_empty() {
-        println!("Objects:  (none yet - run `myctx migrate`)");
+        println!("Objects:  (none yet - run `myctx db migrate`)");
     } else {
         println!("Objects:");
         for t in tables {

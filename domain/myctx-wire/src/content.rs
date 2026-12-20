@@ -538,3 +538,128 @@ pub struct RelatedDocumentView {
     pub direction: Option<String>,
     pub shared_tags: Vec<String>,
 }
+
+// ============================================================================
+// Resumable multipart and single-shot file upload schemas
+// ============================================================================
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct MultipartInitRequest {
+    #[serde(default)]
+    pub is_secret: bool,
+    pub filename: String,
+    pub total_size_bytes: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mime_type: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expected_sha256: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub replace_file_id: Option<Uuid>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MultipartInitResponse {
+    pub upload_id: Uuid,
+    pub file_id: Uuid,
+    pub document_id: Uuid,
+    pub store_name: String,
+    pub filename: String,
+    pub total_size_bytes: u64,
+    pub part_size_bytes: u64,
+    pub total_parts: u32,
+    pub chunks_per_part: u32,
+    pub next_part_number: u32,
+    pub expires_at: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MultipartPartResponse {
+    pub upload_id: Uuid,
+    pub part_number: u32,
+    pub next_part_number: u32,
+    pub total_parts: u32,
+    pub plaintext_bytes: u64,
+    pub ciphertext_bytes: u64,
+    pub uploaded_bytes: u64,
+    pub total_size_bytes: u64,
+    pub complete_ready: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resolved_mime_type: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MultipartStatusResponse {
+    pub upload_id: Uuid,
+    pub file_id: Uuid,
+    pub document_id: Uuid,
+    pub store_name: String,
+    pub filename: String,
+    pub status: String,
+    pub total_size_bytes: u64,
+    pub part_size_bytes: u64,
+    pub total_parts: u32,
+    pub next_part_number: u32,
+    pub uploaded_bytes: u64,
+    #[serde(default)]
+    pub in_flight_part: Option<u32>,
+    pub complete_ready: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resolved_mime_type: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub computed_sha256: Option<String>,
+    pub created_at: String,
+    pub updated_at: String,
+    pub expires_at: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UploadedFileView {
+    pub file_id: Uuid,
+    pub document_id: Uuid,
+    pub space: String,
+    pub filename: String,
+    #[serde(default)]
+    pub description: String,
+    pub mime_type: String,
+    pub size_bytes: u64,
+    pub checksum: String,
+    pub storage: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub external_uri: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub replaced_file_id: Option<Uuid>,
+    pub created_by: String,
+    pub created_at: String,
+}
+
+impl UploadedFileView {
+    pub fn is_valid_storage(&self) -> bool {
+        matches!(self.storage.as_str(), "blob" | "inline" | "external")
+    }
+
+    pub fn validate(&self, expected_document_id: Option<Uuid>) -> Result<(), &'static str> {
+        if self.filename.trim().is_empty() {
+            return Err("Uploaded file response is missing filename.");
+        }
+        if self.mime_type.trim().is_empty() {
+            return Err("Uploaded file response is missing mime_type.");
+        }
+        if self.checksum.trim().is_empty() {
+            return Err("Uploaded file response is missing checksum.");
+        }
+        if !self.is_valid_storage() {
+            return Err("Uploaded file response has an unrecognized storage kind.");
+        }
+        if let Some(expected) = expected_document_id
+            && self.document_id != expected
+        {
+            return Err("Uploaded file response document_id does not match the target document.");
+        }
+        Ok(())
+    }
+}

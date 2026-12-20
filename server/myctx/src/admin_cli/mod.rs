@@ -2,6 +2,7 @@ mod auth;
 mod bootstrap;
 mod embedding_models;
 mod embeddings;
+mod provision;
 mod users;
 
 #[cfg(test)]
@@ -19,6 +20,7 @@ pub use bootstrap::{
 };
 pub use embedding_models::{ModelAction, run_models};
 pub use embeddings::{EmbeddingsArgs, cmd_embeddings};
+pub use provision::{BootstrapArgs, cmd_bootstrap};
 pub use users::{
     InspectDocumentSummary, MergePersonalDocumentsPolicy, MergeReport, OrphanCircleEntry,
     OrphanDocumentEntry, OrphansReport, OwnershipArgs, OwnershipCommand, OwnershipInspectArgs,

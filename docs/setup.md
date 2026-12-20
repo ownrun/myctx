@@ -81,6 +81,29 @@ For a native Linux service, skip to [systemd](#linux-with-systemd).
 
 ## 3. Docker Compose
 
+<a name="database-bootstrap"></a>
+
+<details>
+<summary>Image-only deployments with a one-shot database job</summary>
+
+Use `myctx db bootstrap` when the platform provides a dedicated PostgreSQL 18 server and can run a setup job before the app. For the manual Compose installation below, skip this job. If you already have a provisioned database, follow the [owner migration procedure](operations.md#upgrade).
+
+**Prepare PostgreSQL.** Start with an empty `context` database owned by `postgres` and the extensions available in the [PostgreSQL image](https://hub.docker.com/_/postgres). With that image set `POSTGRES_DB=context` on first start. The job needs a direct, password-authenticated TCP connection as `postgres` with superuser privileges. A transaction pooler, a socket with peer authentication or a managed service that provides only an owner URL cannot perform this setup.
+
+**Run the job.** Use the same image as the app. Read `myctx db bootstrap --help` for the inputs. Supply the database administrator's existing password and two independent new passwords for the owner and runtime login. Store them as secrets and pass them to the job through the environment or mounted files. Keep them for retries. With the database named `context` and its Compose service named `postgres`, the command inside the setup container is
+
+```sh
+myctx db bootstrap --host postgres
+```
+
+With the image entrypoint, use `command: ["db", "bootstrap", "--host", "postgres"]`. Use the database service's private DNS name and container port on a shared network. From a host, use its reachable hostname and published port with `--port`. The job does not use `DATABASE_URL` or the server's runtime URL. For TLS with server verification, mount the issuing CA certificate, set `PGSSLROOTCERT` to its path and pass `--ssl-mode verify-full` with the hostname on the certificate. See [PostgreSQL certificate verification](https://www.postgresql.org/docs/18/libpq-ssl.html).
+
+**Wait for success.** The job waits for the initial connection, installs the [roles](../server/myctx/sql/roles.sql) and extensions, then reconnects as `context` to migrate and check the database. On first install it enables the restricted login only after those checks pass and tests the login before exiting. Give the server only the runtime connection as `myctx_mcp` using the [configuration guide](../examples/config/config.toml).
+
+If the connection times out, check the network and listener from the job's network. If authentication fails, check the role named in the error and its saved secret. Fix the cause and rerun the job. It refuses to take over an existing installation, rotate saved passwords or reopen a login disabled after setup. Follow the [upgrade runbook](operations.md#upgrade) for later releases.
+
+</details>
+
 <a name="generate-the-local-files"></a>
 
 ### 3.1 Generate the local files
@@ -161,8 +184,8 @@ With encrypted S3, complete [qualification and key initialization](operations/st
 ```sh
 docker compose config -q
 docker compose up -d --wait postgres
-docker compose run --rm admin migrate
-docker compose run --rm admin check
+docker compose run --rm admin db migrate
+docker compose run --rm admin db check
 docker compose up -d --wait myctx
 curl -fsS http://127.0.0.1:8090/readyz
 ```
@@ -277,7 +300,7 @@ sudo -u postgres psql -d context -v ON_ERROR_STOP=1 <<'SQL'
 CREATE EXTENSION pg_trgm;
 CREATE EXTENSION unaccent;
 SQL
-myctx roles-sql | sudo -u postgres psql -d context -v ON_ERROR_STOP=1
+myctx db roles-sql | sudo -u postgres psql -d context -v ON_ERROR_STOP=1
 sudo -u postgres psql -d context -v ON_ERROR_STOP=1 <<'SQL'
 ALTER DATABASE context OWNER TO context;
 ALTER ROLE context SET search_path = public;
@@ -290,8 +313,8 @@ For semantic search, [install pgvector](#systemd-embeddings) before migrating.
 
 ```sh
 owner_url='postgresql:///context?host=/run/postgresql'
-sudo -u context env DATABASE_URL="$owner_url" /usr/local/bin/myctx migrate
-sudo -u context env DATABASE_URL="$owner_url" /usr/local/bin/myctx check
+sudo -u context env DATABASE_URL="$owner_url" /usr/local/bin/myctx db migrate
+sudo -u context env DATABASE_URL="$owner_url" /usr/local/bin/myctx db check
 ```
 
 <a name="start-the-service"></a>

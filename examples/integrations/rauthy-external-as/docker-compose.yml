@@ -41,7 +41,7 @@ services:
     environment:
       DATABASE_URL: postgresql://context:${CONTEXT_OWNER_PASSWORD:-local-owner-dev-pass}@postgres:5432/context
       RUST_LOG: info,myctx=info,sqlx=warn
-    command: ["migrate"]
+    command: ["db", "migrate"]
     networks:
       - internal
 

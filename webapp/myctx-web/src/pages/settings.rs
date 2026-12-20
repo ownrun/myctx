@@ -2,6 +2,7 @@ use std::sync::atomic::Ordering;
 
 use leptos::prelude::*;
 use leptos::task::spawn_local;
+use myctx_http_client::upload::clear_stored_sessions;
 use myctx_http_client::{ApiClientError, ConsoleApi};
 use myctx_ui::AliveGuard;
 use myctx_wire::auth::AuthInfoResponse;
@@ -56,6 +57,7 @@ pub fn SettingsView(
         spawn_local(async move {
             match client.logout().await {
                 Ok(resp) => {
+                    clear_stored_sessions();
                     // Always complete the logout navigation even if Settings was unmounted
                     // while the request was in flight, so the OIDC session is never left open.
                     if let Some(window) = web_sys::window() {

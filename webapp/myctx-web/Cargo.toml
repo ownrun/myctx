@@ -21,6 +21,8 @@ uuid = { workspace = true }
 wasm-bindgen = { workspace = true }
 wasm-bindgen-futures = { workspace = true }
 web-sys = { workspace = true, features = [
+  "AbortController",
+  "AbortSignal",
   "Blob",
   "Clipboard",
   "DataTransfer",
@@ -28,6 +30,7 @@ web-sys = { workspace = true, features = [
   "DragEvent",
   "Element",
   "Event",
+  "EventTarget",
   "File",
   "FileList",
   "History",

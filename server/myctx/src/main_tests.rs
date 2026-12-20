@@ -318,13 +318,58 @@ fn upsert_source_cli_requires_password_stdin_and_defaults_to_manual() -> anyhow:
 }
 
 #[test]
-fn roles_sql_and_revert_cli_parsing() -> Result<()> {
-    let roles_cmd = Cli::try_parse_from(["myctx", "roles-sql"])?;
-    assert!(matches!(roles_cmd.command, Command::RolesSql));
+fn database_commands_are_grouped_and_legacy_forms_still_parse() -> Result<()> {
+    use clap::CommandFactory;
 
-    let rev_default = Cli::try_parse_from(["myctx", "revert", "--dry-run"])?;
+    let mut root = Cli::command();
+    root.clone().debug_assert();
+    let help = root.render_help().to_string();
+    let group = root.find_subcommand_mut("db").context("missing db group")?;
+    let db_help = group.render_help().to_string();
+    let listed = |text: &str, name: &str| {
+        text.lines()
+            .any(|line| line.split_whitespace().next() == Some(name))
+    };
+    assert!(listed(&help, "db"));
+    for name in [
+        "bootstrap",
+        "migrate",
+        "revert",
+        "roles-sql",
+        "status",
+        "check",
+    ] {
+        assert!(!listed(&help, name), "{name} leaked into root help");
+        assert!(listed(&db_help, name), "{name} missing from db help");
+        let mut args = vec![name];
+        if name == "bootstrap" {
+            args.extend(["--host", "postgres.example"]);
+        } else if name == "revert" {
+            args.push("--dry-run");
+        }
+        let grouped = Cli::try_parse_from(["myctx", "db"].into_iter().chain(args.iter().copied()))?;
+        let legacy = Cli::try_parse_from(["myctx"].into_iter().chain(args))?;
+        let (Command::Db(new), Command::LegacyDb(old)) = (grouped.command, legacy.command) else {
+            bail!("unexpected command for {name}");
+        };
+        assert_eq!(std::mem::discriminant(&new), std::mem::discriminant(&old));
+    }
+    assert!(Cli::try_parse_from(["myctx", "db"]).is_err());
+    assert!(Cli::try_parse_from(["myctx", "db", "serve"]).is_err());
+    Ok(())
+}
+
+#[test]
+fn roles_sql_and_revert_cli_parsing() -> Result<()> {
+    let roles_cmd = Cli::try_parse_from(["myctx", "db", "roles-sql"])?;
+    assert!(matches!(
+        roles_cmd.command,
+        Command::Db(DbCommand::RolesSql)
+    ));
+
+    let rev_default = Cli::try_parse_from(["myctx", "db", "revert", "--dry-run"])?;
     match rev_default.command {
-        Command::Revert(args) => {
+        Command::Db(DbCommand::Revert(args)) => {
             assert_eq!(args.steps, None);
             assert_eq!(args.to, None);
             assert!(args.dry_run);
@@ -333,9 +378,9 @@ fn roles_sql_and_revert_cli_parsing() -> Result<()> {
         _ => panic!("expected Revert command"),
     }
 
-    let rev_to = Cli::try_parse_from(["myctx", "revert", "--to", "20261214000003", "--yes"])?;
+    let rev_to = Cli::try_parse_from(["myctx", "db", "revert", "--to", "20261214000003", "--yes"])?;
     match rev_to.command {
-        Command::Revert(args) => {
+        Command::Db(DbCommand::Revert(args)) => {
             assert_eq!(args.to, Some(20261214000003));
             assert!(args.yes);
         }
@@ -343,8 +388,16 @@ fn roles_sql_and_revert_cli_parsing() -> Result<()> {
     }
 
     assert!(
-        Cli::try_parse_from(["myctx", "revert", "--steps", "1", "--to", "20261214000003",])
-            .is_err()
+        Cli::try_parse_from([
+            "myctx",
+            "db",
+            "revert",
+            "--steps",
+            "1",
+            "--to",
+            "20261214000003",
+        ])
+        .is_err()
     );
     Ok(())
 }

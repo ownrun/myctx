@@ -14,9 +14,13 @@ serde_json = { workspace = true }
 url = { workspace = true }
 uuid = { workspace = true }
 web-sys = { workspace = true, features = [
+  "AbortSignal",
+  "Blob",
   "File",
   "FormData",
   "RequestCredentials",
+  "Storage",
+  "Window",
 ] }
 
 [lints]

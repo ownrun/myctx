@@ -31,8 +31,8 @@ services:
 YAML
 trap 'docker compose down -v --remove-orphans; rm -rf "$scratch"' EXIT
 docker compose up -d --wait --wait-timeout 90 postgres
-docker compose run --rm --pull never admin migrate
-docker compose run --rm --pull never admin check
+docker compose run --rm --pull never admin db migrate
+docker compose run --rm --pull never admin db check
 docker compose exec -T postgres psql -XAt -U postgres -d context -c \
   "SELECT installed_version IS NULL FROM pg_available_extensions WHERE name = 'vector'" | grep -qx t
 docker compose up -d --wait --wait-timeout 90 --pull never myctx
@@ -62,7 +62,7 @@ cat >> docker-compose.override.yml <<'YAML'
       MYCTX_PDF_EXTRACTOR_URL: http://127.0.0.1:8092/extract
 YAML
 docker compose up -d --wait --wait-timeout 90 --pull never myctx
-docker compose run --rm --pull never admin check
+docker compose run --rm --pull never admin db check
 check_health
 persist false
 # Verify the server itself resolved, read and indexed the persisted attachment.

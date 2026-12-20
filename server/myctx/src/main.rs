@@ -54,19 +54,16 @@ struct Cli {
 }
 
 #[derive(Subcommand)]
+#[command(mut_subcommands = hide_legacy_db_command)]
 enum Command {
     /// Start the HTTP MCP resource server, Web Console BFF, and file gateway
     Serve,
-    /// Apply all pending sqlx migrations (must run as DB owner `context`)
-    Migrate(DatabaseUrlArg),
-    /// Revert applied sqlx migrations (must run as DB owner `context`; requires --yes)
-    Revert(RevertArgs),
-    /// Print static 4-role PostgreSQL 18 bootstrap SQL to stdout (pipe to `psql -U postgres`)
-    RolesSql,
-    /// Show applied and pending sqlx migrations
-    Status(DatabaseUrlArg),
-    /// Check database setup and exit nonzero on missing roles, missing users table or identity issues
-    Check(DatabaseUrlArg),
+    /// Initialize PostgreSQL, manage migrations and check the database
+    #[command(subcommand)]
+    Db(DbCommand),
+    // Old scripts and released integrations use the same commands at the root.
+    #[command(flatten)]
+    LegacyDb(DbCommand),
     /// Show or set the search languages (must run as DB owner `context`; `--set` reindexes every document)
     SearchLanguages(SearchLanguagesArgs),
     /// Show or change user and circle enrollment for hosted embeddings (database owner only)
@@ -103,6 +100,79 @@ enum Command {
     SyncSources(SyncSourcesArgs),
     /// Create or update an encrypted IMAP email source for a user (password read strictly from stdin)
     UpsertSource(UpsertSourceArgs),
+}
+
+fn hide_legacy_db_command(command: clap::Command) -> clap::Command {
+    if DbCommand::has_subcommand(command.get_name()) {
+        command.hide(true)
+    } else {
+        command
+    }
+}
+
+#[derive(Subcommand)]
+enum DbCommand {
+    /// Prepare a dedicated PostgreSQL database, migrate it and verify it, then exit.
+    ///
+    /// Run as a one-shot job on a dedicated PostgreSQL 18 cluster with an existing
+    /// empty context database owned by postgres. Connect directly as postgres,
+    /// run migrations as context and verify the restricted myctx_mcp login.
+    /// Reuse only on databases initialized by this command. For an existing
+    /// manually provisioned database, use myctx db migrate with the owner URL.
+    ///
+    /// Supply POSTGRES_PASSWORD, CONTEXT_OWNER_PASSWORD and
+    /// MYCTX_MCP_PASSWORD through the environment or matching _FILE variables.
+    /// Use distinct random URL-safe values (at least 24 characters each).
+    /// Never give the server the administrator or owner credentials.
+    Bootstrap(myctx::BootstrapArgs),
+    /// Apply all pending sqlx migrations (must run as DB owner `context`)
+    Migrate(DatabaseUrlArg),
+    /// Revert applied sqlx migrations (must run as DB owner `context`; requires --yes)
+    Revert(RevertArgs),
+    /// Print the role initialization SQL for manual installation
+    RolesSql,
+    /// Show applied and pending sqlx migrations
+    Status(DatabaseUrlArg),
+    /// Check database setup and exit nonzero on missing roles, missing users table or identity issues
+    Check(DatabaseUrlArg),
+}
+
+impl DbCommand {
+    async fn run(self) -> Result<()> {
+        match self {
+            Self::Bootstrap(args) => myctx::cmd_bootstrap(args).await,
+            Self::RolesSql => {
+                print!("{}", myctx::ROLES_SQL);
+                Ok(())
+            }
+            Self::Migrate(arg) => {
+                with_owner_pool(arg.database_url.as_deref(), myctx::cmd_migrate).await
+            }
+            Self::Status(arg) => {
+                with_owner_pool(arg.database_url.as_deref(), myctx::cmd_status).await
+            }
+            Self::Check(arg) => {
+                with_owner_pool(arg.database_url.as_deref(), myctx::cmd_check).await
+            }
+            Self::Revert(args) => {
+                with_owner_pool(args.database_url.as_deref(), async |pool| {
+                    myctx::cmd_revert(pool, &args).await
+                })
+                .await
+            }
+        }
+    }
+}
+
+async fn with_owner_pool(
+    database_url: Option<&str>,
+    run: impl AsyncFnOnce(&sqlx::PgPool) -> Result<()>,
+) -> Result<()> {
+    let url = myctx::resolve_owner_database_url(database_url)?;
+    let pool = myctx::connect(&url).await?;
+    let result = run(&pool).await;
+    pool.close().await;
+    result
 }
 
 #[derive(Args)]
@@ -432,38 +502,7 @@ async fn main() -> Result<()> {
     let cli = Cli::parse();
     match cli.command {
         Command::Serve => cmd_serve().await,
-        Command::Migrate(arg) => {
-            let url = myctx::resolve_owner_database_url(arg.database_url.as_deref())?;
-            let pool = myctx::connect(&url).await?;
-            let res = myctx::cmd_migrate(&pool).await;
-            pool.close().await;
-            res
-        }
-        Command::Revert(args) => {
-            let url = myctx::resolve_owner_database_url(args.database_url.as_deref())?;
-            let pool = myctx::connect(&url).await?;
-            let res = myctx::cmd_revert(&pool, &args).await;
-            pool.close().await;
-            res
-        }
-        Command::RolesSql => {
-            print!("{}", myctx::ROLES_SQL);
-            Ok(())
-        }
-        Command::Status(arg) => {
-            let url = myctx::resolve_owner_database_url(arg.database_url.as_deref())?;
-            let pool = myctx::connect(&url).await?;
-            let res = myctx::cmd_status(&pool).await;
-            pool.close().await;
-            res
-        }
-        Command::Check(arg) => {
-            let url = myctx::resolve_owner_database_url(arg.database_url.as_deref())?;
-            let pool = myctx::connect(&url).await?;
-            let res = myctx::cmd_check(&pool).await;
-            pool.close().await;
-            res
-        }
+        Command::Db(command) | Command::LegacyDb(command) => command.run().await,
         Command::Embeddings(args) => {
             let url = myctx::resolve_owner_database_url(args.database.database_url.as_deref())?;
             let pool = myctx::connect(&url).await?;

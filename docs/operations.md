@@ -36,7 +36,7 @@ Probes skip DNS, TLS, and the proxy; also [verify an MCP connection](agent-setup
 
 ### 1.2 Run administration commands
 
-Run these commands as the database owner (`context`). See `myctx --help` for other commands.
+Run these commands as the database owner (`context`). See `myctx db --help` for database operations. Existing scripts using the older top-level spellings still work.
 
 With Compose, run `docker compose run --rm admin users list` to list accounts. Commands that also need `config.toml` or store credentials use a one-off service container. For example, to check encrypted file headers, run
 
@@ -99,18 +99,20 @@ Check [`CHANGELOG.md`](../CHANGELOG.md) and [releases](https://github.com/ownrun
 
 1. [Back up](operations/backup-and-restore.md#back-up-the-instance); record the current tag and checksum or image digest.
 2. Stop `myctx` (not PostgreSQL); install the [verified binary](../SECURITY.md#verify-a-linux-binary) or update `MYCTX_IMAGE` in `.env`.
-3. Re-apply roles as PostgreSQL superuser:
+3. For an [image-only installation initialized by bootstrap](setup.md#database-bootstrap), run the same setup job with the new image and the saved secrets. It checks the installation and applies pending migrations. Keep the app stopped until the job succeeds, then continue at step 5. Bootstrap does not pause existing clients or reset roles. Follow any release-specific role changes first.
+
+   For manual installations, re-apply roles as PostgreSQL superuser.
 
    ```sh
    # Docker Compose:
-   docker compose run --rm -T myctx roles-sql | \
+   docker compose run --rm -T myctx db roles-sql | \
      docker compose exec -T postgres psql -U postgres -d context -v ON_ERROR_STOP=1
 
    # Host:
-   /usr/local/bin/myctx roles-sql | sudo -u postgres psql -d context -v ON_ERROR_STOP=1
+   /usr/local/bin/myctx db roles-sql | sudo -u postgres psql -d context -v ON_ERROR_STOP=1
    ```
 
-4. As [database owner](#run-administration-commands), run `myctx status`, `myctx migrate`, `myctx check`.
+4. As [database owner](#run-administration-commands), run `myctx db status`, `myctx db migrate`, `myctx db check`.
 5. Start `myctx`; repeat the [checks](#check-the-service).
 
-On failure, keep writes paused and run `myctx revert --dry-run`; if irreversible, restore the backup with its matching release.
+On failure, keep writes paused and run `myctx db revert --dry-run`; if irreversible, restore the backup with its matching release.

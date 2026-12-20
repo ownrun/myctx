@@ -101,6 +101,7 @@ jobs:
               echo "::error::Check GHCR package visibility and rerun failed jobs. The release is still staged."
               exit 1
             fi
+            docker image rm -f "$IMAGE@$DIGEST" >/dev/null 2>&1 || true
           done
       - name: Publish the verified version and move latest last
         env:

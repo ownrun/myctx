@@ -6,6 +6,7 @@ from pathlib import Path
 import re
 import subprocess
 import sys
+import time
 
 ASSETS = {
     "myctx-linux-x86_64", "myctx-linux-arm64",
@@ -160,17 +161,31 @@ def missing_assets(release, digests):
     return missing
 
 
+def wait_for_release(tag, sha, attempts=10, delay=1.0):
+    for attempt in range(attempts):
+        release = release_state(tag, sha)
+        if release is not None:
+            return release
+        if attempt + 1 < attempts:
+            time.sleep(delay)
+    raise SystemExit(f"Draft release for {tag} did not appear")
+
+
 def stage(tag, sha, digests):
     release = release_state(tag, sha)
     if not release:
         subprocess.run(["gh", "release", "create", tag, "--draft", "--title", tag,
                         "--target", sha, "--notes", f"Staging {sha}"], check=True)
-        release = release_state(tag, sha)
+        release = wait_for_release(tag, sha)
     missing = missing_assets(release, digests)
     if missing:
         subprocess.run(["gh", "release", "upload", tag, *["dist/" + n for n in sorted(missing)]], check=True)
-        if missing_assets(release_state(tag, sha), digests):
-            raise SystemExit("Incomplete release upload")
+        for attempt in range(10):
+            if not missing_assets(wait_for_release(tag, sha), digests):
+                return
+            if attempt + 1 < 10:
+                time.sleep(1.0)
+        raise SystemExit("Incomplete release upload")
 
 
 def publish(tag, repo, sha, digests):

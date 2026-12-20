@@ -39,6 +39,8 @@ Never run `gc-blobs`, `keys`, `migrate-blobs`, or `config.toml` edits during a b
 
 ## 2. Restore
 
+For [image-only installations](../setup.md#database-bootstrap), keep the bootstrap job stopped during a logical restore. It would apply migrations before the dump loads. A database dump alone does not recreate cluster roles. Use one of the manual restore procedures below to prepare the roles and empty database, then use owner commands for future migrations. Bootstrap refuses to adopt a manually restored installation.
+
 Drill restores on an isolated same-release host with the offline recovery identity. Put `context.dump` in the working directory and keep myctx stopped until the offline checks pass.
 
 <a name="restore-docker-compose"></a>
@@ -75,7 +77,7 @@ In a clean same-release checkout of `examples/integrations/docker/` without `pgd
 4. Complete the [offline checks](#post-restore-checks). Run these commands in order, stopping on any error.
 
    ```sh
-   docker compose run --rm admin check
+   docker compose run --rm admin db check
    # Encrypted stores only:
    # docker compose run --rm \
    #   -v "$PWD/secrets/owner_url:/run/secrets/owner_url:ro" \
@@ -91,7 +93,7 @@ In a clean same-release checkout of `examples/integrations/docker/` without `pgd
 
 ### 2.2 Host PostgreSQL
 
-1. Follow [Prepare PostgreSQL](../setup.md#prepare-postgresql) through `ALTER ROLE context SET search_path = public;` but skip `myctx migrate`. For semantic search, install `pgvector` and run [`enable-vector.sql`](../../examples/integrations/docker/enable-vector.sql) as `postgres`.
+1. Follow [Prepare PostgreSQL](../setup.md#prepare-postgresql) through `ALTER ROLE context SET search_path = public;` but skip `myctx db migrate`. For semantic search, install `pgvector` and run [`enable-vector.sql`](../../examples/integrations/docker/enable-vector.sql) as `postgres`.
 2. Restore `context.dump`:
 
    ```bash
@@ -107,7 +109,7 @@ In a clean same-release checkout of `examples/integrations/docker/` without `pgd
    ```
 
 3. Restore local stores, `/etc/myctx/config.toml`, `sources_key`, and private `age` identities (`0400` or `0600`). Recreate `.tmp` and `.maintenance.lock` as in [2.1](#restore-docker-compose); the service user owns them and each `0700` `<blob_dir>`.
-4. Complete the [offline checks](#post-restore-checks). Run `myctx check` (and `myctx verify-blobs --all-stores` for encrypted stores) as `context` and `myctx doctor` as `myctx_mcp`. After they pass, start `myctx.service` and [test access](#test-access).
+4. Complete the [offline checks](#post-restore-checks). Run `myctx db check` (and `myctx verify-blobs --all-stores` for encrypted stores) as `context` and `myctx doctor` as `myctx_mcp`. After they pass, start `myctx.service` and [test access](#test-access).
 
 <a name="23-post-restore-checks"></a>
 <a name="post-restore-checks"></a>

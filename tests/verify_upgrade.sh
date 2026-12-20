@@ -58,9 +58,9 @@ SQL
         "$bookworm" /usr/local/bin/myctx)
     fi
     local admin=(docker run --rm "${common[@]}" -e "DATABASE_URL=postgresql://context:context@127.0.0.1/$db" "${app[@]}")
-    "${admin[@]}" roles-sql | sql "$db"
-    "${admin[@]}" migrate
-    "${admin[@]}" check
+    "${admin[@]}" db roles-sql | sql "$db"
+    "${admin[@]}" db migrate
+    "${admin[@]}" db check
     sql "$db" -v seed=false < tests/fixtures/persistence.sql
 
     server=$(docker run -d "${common[@]}" --tmpfs /var/lib/myctx:uid=65532,gid=65532,mode=0700 \
