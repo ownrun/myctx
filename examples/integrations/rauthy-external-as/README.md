@@ -12,6 +12,10 @@ This local demo uses HTTP and public [test accounts](bootstrap/users.json). Use 
 
 Run this on the same computer as your coding agent. The first build can take several minutes.
 
+The [bootstrap job](../../../docs/setup.md#database-bootstrap) initializes a fresh database and checks it on restart. It refuses databases created by the previous demo scripts.
+
+**Keeping an older demo?** Stop it with `docker compose down` and keep its checkout and `.env` file. In the new checkout, set `COMPOSE_PROJECT_NAME=myctx-agent-fresh` in the demo directory's `.env` before starting. This gives the new demo separate volumes.
+
 ```sh
 git clone https://github.com/ownrun/myctx.git
 cd myctx/examples/integrations/rauthy-external-as
@@ -177,9 +181,9 @@ Open [Agents](http://localhost:8090/?tab=agents), choose the assistant and selec
 3. **Users > demo@localhost > Groups**: remove `myctx` to block new logins and tokens.
 4. To revoke issued tokens immediately, follow the [session guide](../../../docs/operations.md#manage-people-and-sessions) or run the following commands. Confirm the username is `demo` before revoking its sessions.
    ```bash
-   docker compose run --rm --no-deps myctx-migrate users list
+   docker compose run --rm --no-deps admin users list
    docker compose run --rm --no-deps \
-     myctx-migrate users revoke-sessions demo
+     admin users revoke-sessions demo
    ```
 5. Clear cached client tokens (`pi mcp logout myctx-local`).
 

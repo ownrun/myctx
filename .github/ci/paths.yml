@@ -103,7 +103,7 @@ demo:
   - '!**/*.[mM][dD]'
 agent:
   - *database
-  - examples/integrations/docker/init-db.sh
+  - server/myctx/src/admin_cli/provision.rs
   - *config
   - examples/demo/Dockerfile
   - examples/demo/Dockerfile.dockerignore

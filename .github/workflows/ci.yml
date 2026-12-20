@@ -385,7 +385,13 @@ jobs:
         run: |
           docker compose config -q
           trap 'docker compose down -v' EXIT
-          docker compose up -d --build --wait --wait-timeout 120
+          docker compose up -d --build --wait --wait-timeout 120 || {
+            docker compose logs --tail 60 bootstrap
+            exit 1
+          }
+          docker compose run --rm --no-deps admin users list
+          docker compose down
+          docker compose up -d --no-build --wait --wait-timeout 120
           curl -fsS http://127.0.0.1:8090/healthz
       - uses: ./.github/actions/browser
         if: needs.checks.outputs.demo == 'true'

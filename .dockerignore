@@ -2,7 +2,6 @@
 target
 server/myctx-e2e/tests
 server/myctx-http/ui/tests
-server/myctx-http/ui/dist
 **/node_modules
 **/.env
 examples/integrations/docker/secrets
