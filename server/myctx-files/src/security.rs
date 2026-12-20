@@ -91,9 +91,7 @@ pub fn decode_header_filename(raw: &str) -> String {
 /// rejecting empty or traversal/control-only inputs with `400 Bad Request` instead of silently
 /// fabricating `upload.<ext>`.
 pub fn extract_and_validate_filename(raw: &str) -> Result<String, AppError> {
-    UploadFilename::try_from_path(raw)
-        .map(UploadFilename::into_inner)
-        .map_err(|err| AppError::BadRequest(err.to_string()))
+    Ok(UploadFilename::try_from_path(raw)?.into_inner())
 }
 
 /// Build an RFC 6266 / RFC 5987 `Content-Disposition` header value with both an ASCII fallback
@@ -427,7 +425,7 @@ mod tests {
             Ok(name) => assert_eq!(extract_and_validate_filename(raw)?, name),
             Err(()) => assert!(matches!(
                 extract_and_validate_filename(raw),
-                Err(AppError::BadRequest(_))
+                Err(AppError::Validation(_))
             )),
         }
         Ok(())

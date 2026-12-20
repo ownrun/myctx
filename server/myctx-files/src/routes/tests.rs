@@ -8,7 +8,7 @@ use bytes::Bytes;
 use myctx_blobs::BlobStore;
 use myctx_core::error::AppError;
 use myctx_core::types::{UploadState, UploadTarget};
-use myctx_core::validated::UserId;
+use myctx_core::validated::{UploadFilename, UserId};
 use uuid::Uuid;
 
 use super::download::gateway_download;
@@ -823,8 +823,7 @@ async fn cap_multipart_init_route_enforces_csrf_schema_and_reverts_cap_on_local_
 }
 
 #[tokio::test]
-async fn gateway_multipart_next_field_preserves_413_on_framing_limit_and_400_on_malformed()
--> anyhow::Result<()> {
+async fn gateway_multipart_checks_framing_and_final_filename() -> anyhow::Result<()> {
     use axum::http::Method;
     use tower::ServiceExt as _;
 
@@ -849,17 +848,54 @@ async fn gateway_multipart_next_field_preserves_413_on_framing_limit_and_400_on_
                     )
                     .await
                     {
-                        Ok(_) => StatusCode::OK.into_response(),
+                        Ok(file) => file.filename.into_response(),
                         Err(err) => upload_error_response(err),
                     }
                 }
             }
         })
-        .layer(DefaultBodyLimit::max(256)),
+        .layer(DefaultBodyLimit::max(512)),
     );
 
     let boundary = "----lc-gw-limit";
     let ct = format!("multipart/form-data; boundary={boundary}");
+
+    for (filename, status) in [
+        (None, StatusCode::OK),
+        (Some(String::new()), StatusCode::OK),
+        (
+            Some("a".repeat(UploadFilename::MAX_CHARS)),
+            StatusCode::BAD_REQUEST,
+        ),
+        (
+            Some("a".repeat(UploadFilename::MAX_CHARS + 1)),
+            StatusCode::BAD_REQUEST,
+        ),
+    ] {
+        let param = filename
+            .map(|name| format!("; filename=\"{name}\""))
+            .unwrap_or_default();
+        let body = format!(
+            "--{boundary}\r\nContent-Disposition: form-data; name=\"file\"{param}\r\n\r\n%PDF-1.4\n%%EOF\r\n--{boundary}--\r\n"
+        );
+        let resp = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method(Method::POST)
+                    .uri("/upload")
+                    .header(header::CONTENT_TYPE, &ct)
+                    .body(Body::from(body))?,
+            )
+            .await?;
+        assert_eq!(resp.status(), status, "{param}");
+        if status.is_success() {
+            assert_eq!(
+                axum::body::to_bytes(resp.into_body(), 128).await?,
+                "upload.pdf"
+            );
+        }
+    }
 
     // 1. Oversized multipart framing/preamble triggers `LengthLimitError` inside
     //    `multipart.next_field()` and MUST map to 413 Payload Too Large (not 400).

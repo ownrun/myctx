@@ -22,8 +22,8 @@ use tokio::io::{AsyncRead, ReadBuf};
 use uuid::Uuid;
 
 use crate::security::{
-    enforce_upload_mime_policy, extract_and_validate_filename, format_bytes, resolve_upload_mime,
-    sniff_mime,
+    extract_and_validate_filename, format_bytes, resolve_and_enforce_upload_policy,
+    resolve_upload_mime, sniff_mime,
 };
 
 /// Max PostgreSQL inline `BYTEA` size enforced by `vault.files` schema (`25 MiB`).
@@ -990,11 +990,11 @@ async fn spill_multipart_file_to_blob_store(
 /// Filename and MIME resolution policy applied to the multipart `file` field.
 #[derive(Debug, Clone, Copy)]
 pub enum UploadMimePolicy {
-    /// Magic-byte sniff against the safe allowlist only (`415` otherwise); the client filename is
-    /// sanitized and its extension forced to match the sniffed type (share-link `/u/{tok}`).
+    /// Share links require an allowed file signature. Use "upload" for an omitted or
+    /// empty name and validate the final filename with the detected extension.
     SniffedAllowlist,
     /// Require a valid client filename, then resolve the MIME type from the declared part
-    /// `Content-Type`, extension, and magic bytes via [`enforce_upload_mime_policy`].
+    /// `Content-Type`, extension, and magic bytes via [`resolve_and_enforce_upload_policy`].
     Declared { strict_allowlist: bool },
 }
 
@@ -1058,13 +1058,19 @@ fn resolve_multipart_file_type(
 ) -> Result<(String, String, bool), AppError> {
     match policy {
         UploadMimePolicy::SniffedAllowlist => {
+            let filename = if filename.is_empty() {
+                "upload"
+            } else {
+                filename
+            };
+            let filename = extract_and_validate_filename(filename)?;
             let Some(sniffed) = sniff_mime(prefix) else {
                 return Err(AppError::UnsupportedMediaType(
                     "Unsupported file type. Allowed formats: PDF, JPEG, PNG, GIF, WebP, HEIC."
                         .to_string(),
                 ));
             };
-            let filename = UploadFilename::try_with_mime(filename, sniffed.mime)?.into_inner();
+            let filename = UploadFilename::try_with_mime(&filename, sniffed.mime)?.into_inner();
             Ok((
                 filename,
                 sniffed.mime.to_string(),
@@ -1072,8 +1078,12 @@ fn resolve_multipart_file_type(
             ))
         }
         UploadMimePolicy::Declared { strict_allowlist } => {
-            let (filename, mime_type) =
-                enforce_upload_mime_policy(filename, declared_mime, prefix, strict_allowlist)?;
+            let (filename, mime_type) = resolve_and_enforce_upload_policy(
+                filename,
+                declared_mime,
+                prefix,
+                strict_allowlist,
+            )?;
             Ok((filename, mime_type, false))
         }
     }
@@ -1148,9 +1158,6 @@ pub async fn parse_and_stage_multipart_upload(
                         ));
                     }
 
-                    let filename =
-                        extract_and_validate_filename(next_field.file_name().unwrap_or_default())?;
-                    let declared_mime = next_field.content_type().map(str::to_string);
                     let mut field = next_field;
 
                     // Accumulate >= 12 bytes across fragmented chunks to sniff magic bytes
@@ -1165,8 +1172,8 @@ pub async fn parse_and_stage_multipart_upload(
                     let (filename, mime_type, allow_db_mime_autodetect) =
                         resolve_multipart_file_type(
                             opts.mime_policy,
-                            &filename,
-                            declared_mime.as_deref(),
+                            field.file_name().unwrap_or_default(),
+                            field.content_type(),
                             &prefix,
                         )?;
 
@@ -1396,7 +1403,7 @@ max_direct_upload_bytes = 1024
         .await
         .err()
         .context("traversal filename must fail")?;
-        assert!(matches!(err, AppError::BadRequest(_)));
+        assert!(matches!(err, AppError::Validation(_)));
 
         // 4. Invalid explicit MIME type -> 400 BadRequest
         let err = store_direct_upload(
