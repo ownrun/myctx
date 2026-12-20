@@ -8,14 +8,14 @@
 
 ## 1. Context
 
-**Today**, an upload link issued by server A fails on server B. Only A
-knows the link. Restarting A clears links, retry counts, issuance history
-and setup drafts. The [MCP transport](../../server/myctx-mcp/src/lib.rs)
-already runs without server sessions.
+Previously, only server A could recognize an upload link it issued.
+Restarting A cleared links, retry counts, issuance history and setup
+drafts. The [MCP transport](../../server/myctx-mcp/src/lib.rs) already
+ran without server sessions.
 
 ## 2. Decision
 
-**Proposed.** Any healthy server can handle the next request, even if
+Any healthy server can handle the next request, even if
 the first server shuts down. All servers use the same configuration,
 keys, PostgreSQL database and blob storage.
 
@@ -80,10 +80,10 @@ Expiry must work even when cleanup stops.
 
 ### 2.2 Which links can I reuse?
 
-**Unchanged.** Ordinary downloads allow repeat reads with the latest
+Ordinary downloads allow repeat reads with the latest
 activation cookie and current access.
 
-**Proposed.** The steps with a double border consume the link in the
+The steps with a double border consume the link in the
 same transaction as the action shown.
 
 ```mermaid
@@ -140,7 +140,7 @@ bytes separately. A database rollback cannot undo an object-store write.
 
 ### 2.3 How does indexing recover?
 
-**Today**, workers poll PostgreSQL for
+Workers poll PostgreSQL for
 [embedding jobs](0006-search-execution.md#25-when-changes-become-searchable).
 A local wakeup shortens the wait. A lease reserves a job for one worker.
 
@@ -166,24 +166,23 @@ sequenceDiagram
 [PDF extraction](../../server/myctx/src/pdf.rs) already scans for missing
 text and rechecks the file revision before saving pages.
 
-**Proposed.** Extend the [indexer's](../../server/myctx-store/src/embeddings/index.rs)
-existing claim check for file and field vectors to document vectors.
-Verify both claim and version at publication so B cannot publish after
-C takes over, even if the document is unchanged.
+The [indexer](../../server/myctx-store/src/embeddings/index.rs) checks the
+claim and input revision before publishing document, file or field vectors.
+Worker B cannot publish after C takes over, even if the document is unchanged.
 
 ### 2.4 What changes for email search and sync?
 
-**Today**, past IMAP requests can change which messages appear in a
-thread. Cached headers can outlive a source removed on another server.
+Previously, past IMAP requests could change which messages appeared in a
+thread. Cached headers could outlive a source removed on another server.
 
-**Proposed.** For the same inputs, return the same threads with or
+For the same inputs, return the same threads with or
 without a cache. Check the selected sources and their configuration
 before reusing headers. Reject stale sync updates after a mailbox reset.
 
 <details>
 <summary>Search results, feed caches and mailbox synchronization</summary>
 
-| Current dependency | Required change |
+| Previous dependency | Decision |
 | --- | --- |
 | [IMAP search](../../server/myctx-sources/src/sync/feed.rs) can add thread members from a previous unfiltered request. | Build filtered groups from the same bounded query on cold and warm servers. Remove the sibling cache and its merge step. This may show fewer unrelated messages. |
 | [Feed summaries](../../server/myctx-sources/src/sync/cache.rs) are invalidated only on the replica that sees the change. | Read the current source selection and configuration revisions on each request. Include them and the owner in the cache key. Bypass the cache if a revision is unavailable. Keep import and dismissal checks live. |
