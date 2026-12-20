@@ -1,0 +1,73 @@
+#!/usr/bin/env bash
+# Exercise the shipped CLI against a disposable, password-authenticated cluster.
+set -euo pipefail
+binary=$(realpath "${1:?pass the myctx binary}")
+engine=${CONTAINER_ENGINE:-docker}
+scratch=$(mktemp -d)
+cd "$scratch"
+db=
+cleanup() {
+    if [[ -n "$db" ]]; then "$engine" rm -fv "$db" >/dev/null; fi
+    rm -rf "$scratch"
+}
+trap cleanup EXIT
+export POSTGRES_PASSWORD CONTEXT_OWNER_PASSWORD MYCTX_MCP_PASSWORD PGPORT
+POSTGRES_PASSWORD=$(openssl rand -hex 32)
+CONTEXT_OWNER_PASSWORD=$(openssl rand -hex 32)
+MYCTX_MCP_PASSWORD=$(openssl rand -hex 32)
+db=$("$engine" run -d -p 127.0.0.1::5432 -e POSTGRES_PASSWORD -e POSTGRES_DB=context postgres:18)
+address=$("$engine" port "$db" 5432)
+export PGHOST=127.0.0.1
+PGPORT=${address##*:}
+sql() {
+    "$engine" exec "$db" psql -XAtq -v ON_ERROR_STOP=1 -U postgres -d context -c "$1"
+}
+bootstrap() {
+    "$binary" bootstrap >result.log 2>&1
+}
+expect_failure() {
+    if bootstrap || ! grep -Fq "$1" result.log; then
+        echo "Expected bootstrap failure containing $1" >&2
+        cat result.log >&2
+        exit 1
+    fi
+}
+
+for _ in {1..60}; do
+    if "$engine" exec "$db" pg_isready -q -h 127.0.0.1 -U postgres -d context; then break; fi
+    sleep 1
+done
+sql 'CREATE ROLE myctx_user'
+expect_failure 'refusing to adopt'
+sql 'DROP ROLE myctx_user'
+
+# Block the first owner connection after the role transaction has committed.
+# shellcheck disable=SC2016
+"$engine" exec "$db" sh -ec '
+    cd "$PGDATA"
+    cp pg_hba.conf original
+    { echo "host context context all reject"; cat original; } >pg_hba.conf
+'
+sql 'SELECT pg_reload_conf()'
+expect_failure 'owner login failed'
+test "$(sql "SELECT rolcanlogin FROM pg_roles WHERE rolname = 'myctx_mcp'")" = f
+# shellcheck disable=SC2016
+"$engine" exec "$db" sh -ec 'cd "$PGDATA"; cat original >pg_hba.conf'
+sql 'SELECT pg_reload_conf()'
+sql 'ALTER ROLE context SET default_transaction_read_only = on'
+expect_failure 'failed to apply sqlx migrations'
+test "$(sql "SELECT rolcanlogin FROM pg_roles WHERE rolname = 'myctx_mcp'")" = f
+sql 'ALTER ROLE context RESET default_transaction_read_only'
+bootstrap || { cat result.log >&2; exit 1; }
+test "$(sql "SELECT pg_get_userbyid(relowner) FROM pg_class WHERE oid = 'public._sqlx_migrations'::regclass")" = context
+test "$(sql "SELECT NOT has_schema_privilege('myctx_mcp', 'context', 'USAGE') AND NOT has_schema_privilege('myctx_mcp', 'vault', 'USAGE')")" = t
+MYCTX_MCP_PASSWORD=$(openssl rand -hex 32) expect_failure 'runtime login failed'
+CONTEXT_OWNER_PASSWORD=$(openssl rand -hex 32) expect_failure 'owner login failed'
+printf '%s\n' "$MYCTX_MCP_PASSWORD" >runtime
+(
+    unset MYCTX_MCP_PASSWORD
+    MYCTX_MCP_PASSWORD_FILE=runtime bootstrap
+) || { cat result.log >&2; exit 1; }
+sql 'ALTER ROLE myctx_mcp NOLOGIN'
+expect_failure 'unexpected login state'
+test "$(sql "SELECT rolcanlogin FROM pg_roles WHERE rolname = 'myctx_mcp'")" = f

@@ -81,6 +81,17 @@ For a native Linux service, skip to [systemd](#linux-with-systemd).
 
 ## 3. Docker Compose
 
+<details>
+<summary>Automated database setup for image-only deployments</summary>
+
+If your platform runs one-shot jobs, use `myctx bootstrap` with a dedicated PostgreSQL 18 cluster, an empty `context` database and password authentication over TCP. See `myctx bootstrap --help` for the job inputs. Supply the passwords through your platform's secret store. Only this job needs all three. Run the same image as the server. The manual Compose instructions below use their own initialization and migration steps. Choose one setup method per database.
+
+On first run the job installs the [roles](../server/myctx/sql/roles.sql) and extensions, connects as the database owner to migrate and check the schema, then enables the restricted login. Start the app with only its runtime credentials after the job succeeds. If interrupted, retry with the same passwords. The job refuses to adopt an existing installation, rotate stored passwords or reopen a login disabled after setup.
+
+For an [upgrade](operations.md#upgrade), back up first, stop the server, rerun the job with the new image and restart only after success. The first-install login restriction does not pause existing clients during upgrades.
+
+</details>
+
 <a name="generate-the-local-files"></a>
 
 ### 3.1 Generate the local files

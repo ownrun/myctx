@@ -36,6 +36,8 @@ jobs:
         run: bash .github/docker/package.sh "${{ matrix.arch }}" "$TAG"
       - name: Test the archive and extract the standalone download
         run: bash .github/docker/smoke.sh "${{ matrix.arch }}" "$TAG"
+      - name: Bootstrap a disposable PostgreSQL cluster and resume interrupted setup
+        run: bash tests/verify_bootstrap.sh dist/myctx-linux-*
       - name: Upgrade and restore with the standalone download and the image
         env:
           GH_TOKEN: ${{ github.token }}
