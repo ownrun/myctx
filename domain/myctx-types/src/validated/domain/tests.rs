@@ -18,10 +18,10 @@ fn circle_name_and_space_name_cover_all_variants() -> Result<(), Box<dyn std::er
     assert_eq!(c.to_string(), "family-2026_a");
     assert_eq!(CircleName::try_new("   "), Err(CircleNameError::Empty));
     assert_eq!(
-        CircleName::try_new("a".repeat(MAX_SPACE_NAME_LEN + 1)),
+        CircleName::try_new("a".repeat(SpaceName::MAX_CHARS + 1)),
         Err(CircleNameError::TooLong {
-            max: MAX_SPACE_NAME_LEN,
-            actual: MAX_SPACE_NAME_LEN + 1
+            max: SpaceName::MAX_CHARS,
+            actual: SpaceName::MAX_CHARS + 1
         })
     );
     assert_eq!(
@@ -41,10 +41,10 @@ fn circle_name_and_space_name_cover_all_variants() -> Result<(), Box<dyn std::er
     assert_eq!(s.as_str(), "home_1-notes");
     assert_eq!(SpaceName::try_new(""), Err(SpaceNameError::Empty));
     assert_eq!(
-        SpaceName::try_new("a".repeat(MAX_SPACE_NAME_LEN + 1)),
+        SpaceName::try_new("a".repeat(SpaceName::MAX_CHARS + 1)),
         Err(SpaceNameError::TooLong {
-            max: MAX_SPACE_NAME_LEN,
-            actual: MAX_SPACE_NAME_LEN + 1
+            max: SpaceName::MAX_CHARS,
+            actual: SpaceName::MAX_CHARS + 1
         })
     );
     assert_eq!(
@@ -69,10 +69,10 @@ fn tag_external_key_and_reasons_cover_all_variants() -> Result<(), Box<dyn std::
     assert_eq!(ru.as_str(), "паспорт");
     assert_eq!(Tag::try_new("   "), Err(TagError::Empty));
     assert_eq!(
-        Tag::try_new("t".repeat(MAX_TAG_CHARS + 1)),
+        Tag::try_new("t".repeat(Tag::MAX_CHARS + 1)),
         Err(TagError::TooLong {
-            max: MAX_TAG_CHARS,
-            actual: MAX_TAG_CHARS + 1
+            max: Tag::MAX_CHARS,
+            actual: Tag::MAX_CHARS + 1
         })
     );
     assert_eq!(Tag::try_new("bad\ntag"), Err(TagError::ControlCharacters));
@@ -81,10 +81,10 @@ fn tag_external_key_and_reasons_cover_all_variants() -> Result<(), Box<dyn std::
     assert_eq!(k.as_str(), "google_doc:123");
     assert_eq!(ExternalKey::try_new(" "), Err(ExternalKeyError::Empty));
     assert_eq!(
-        ExternalKey::try_new("k".repeat(MAX_EXTERNAL_KEY_CHARS + 1)),
+        ExternalKey::try_new("k".repeat(ExternalKey::MAX_CHARS + 1)),
         Err(ExternalKeyError::TooLong {
-            max: MAX_EXTERNAL_KEY_CHARS,
-            actual: MAX_EXTERNAL_KEY_CHARS + 1
+            max: ExternalKey::MAX_CHARS,
+            actual: ExternalKey::MAX_CHARS + 1
         })
     );
     assert_eq!(
@@ -100,10 +100,10 @@ fn tag_external_key_and_reasons_cover_all_variants() -> Result<(), Box<dyn std::
     );
     assert_eq!(AuditReason::try_new("   "), Err(AuditReasonError::Empty));
     assert_eq!(
-        AuditReason::try_new("a".repeat(MAX_AUDIT_REASON_CHARS + 1)),
+        AuditReason::try_new("a".repeat(AuditReason::MAX_CHARS + 1)),
         Err(AuditReasonError::TooLong {
-            max: MAX_AUDIT_REASON_CHARS,
-            actual: MAX_AUDIT_REASON_CHARS + 1
+            max: AuditReason::MAX_CHARS,
+            actual: AuditReason::MAX_CHARS + 1
         })
     );
     assert_eq!(
@@ -118,10 +118,10 @@ fn tag_external_key_and_reasons_cover_all_variants() -> Result<(), Box<dyn std::
         Err(McpAuditReasonError::Empty)
     );
     assert_eq!(
-        McpAuditReason::try_new("x".repeat(MAX_MCP_AUDIT_REASON_CHARS + 1)),
+        McpAuditReason::try_new("x".repeat(McpAuditReason::MAX_CHARS + 1)),
         Err(McpAuditReasonError::TooLong {
-            max: MAX_MCP_AUDIT_REASON_CHARS,
-            actual: MAX_MCP_AUDIT_REASON_CHARS + 1
+            max: McpAuditReason::MAX_CHARS,
+            actual: McpAuditReason::MAX_CHARS + 1
         })
     );
     assert_eq!(
@@ -138,10 +138,10 @@ fn link_relation_imap_folder_source_filename_description_sha256_cover_all_varian
     assert_eq!(rel.as_str(), "evidence_for");
     assert_eq!(LinkRelation::try_new("  "), Err(LinkRelationError::Empty));
     assert_eq!(
-        LinkRelation::try_new("a".repeat(MAX_LINK_RELATION_CHARS + 1)),
+        LinkRelation::try_new("a".repeat(LinkRelation::MAX_CHARS + 1)),
         Err(LinkRelationError::TooLong {
-            max: MAX_LINK_RELATION_CHARS,
-            actual: MAX_LINK_RELATION_CHARS + 1
+            max: LinkRelation::MAX_CHARS,
+            actual: LinkRelation::MAX_CHARS + 1
         })
     );
     assert_eq!(
@@ -161,10 +161,10 @@ fn link_relation_imap_folder_source_filename_description_sha256_cover_all_varian
     );
     assert_eq!(ImapFolder::try_new("   "), Err(ImapFolderError::Empty));
     assert_eq!(
-        ImapFolder::try_new("f".repeat(MAX_IMAP_FOLDER_CHARS + 1)),
+        ImapFolder::try_new("f".repeat(ImapFolder::MAX_CHARS + 1)),
         Err(ImapFolderError::TooLong {
-            max: MAX_IMAP_FOLDER_CHARS,
-            actual: MAX_IMAP_FOLDER_CHARS + 1
+            max: ImapFolder::MAX_CHARS,
+            actual: ImapFolder::MAX_CHARS + 1
         })
     );
     assert_eq!(
@@ -176,10 +176,10 @@ fn link_relation_imap_folder_source_filename_description_sha256_cover_all_varian
     assert_eq!(src.as_str(), "Personal Gmail");
     assert_eq!(SourceName::try_new("  "), Err(SourceNameError::Empty));
     assert_eq!(
-        SourceName::try_new("s".repeat(MAX_SOURCE_NAME_CHARS + 1)),
+        SourceName::try_new("s".repeat(SourceName::MAX_CHARS + 1)),
         Err(SourceNameError::TooLong {
-            max: MAX_SOURCE_NAME_CHARS,
-            actual: MAX_SOURCE_NAME_CHARS + 1
+            max: SourceName::MAX_CHARS,
+            actual: SourceName::MAX_CHARS + 1
         })
     );
     assert_eq!(
@@ -194,10 +194,10 @@ fn link_relation_imap_folder_source_filename_description_sha256_cover_all_varian
         Err(UploadFilenameError::Empty)
     );
     assert_eq!(
-        UploadFilename::try_new("a".repeat(MAX_UPLOAD_FILENAME_CHARS + 1)),
+        UploadFilename::try_new("a".repeat(UploadFilename::MAX_CHARS + 1)),
         Err(UploadFilenameError::TooLong {
-            max: MAX_UPLOAD_FILENAME_CHARS,
-            actual: MAX_UPLOAD_FILENAME_CHARS + 1
+            max: UploadFilename::MAX_CHARS,
+            actual: UploadFilename::MAX_CHARS + 1
         })
     );
     assert_eq!(
@@ -243,9 +243,9 @@ fn link_relation_imap_folder_source_filename_description_sha256_cover_all_varian
 
 #[test]
 fn imported_titles_clean_before_limiting_and_leave_overrides_strict() {
-    let full = "界".repeat(MAX_DOCUMENT_TITLE_CHARS);
-    let raw = format!("{}a\n{full}", " ".repeat(MAX_DOCUMENT_TITLE_CHARS));
-    let expected = format!("a{}", "界".repeat(MAX_DOCUMENT_TITLE_CHARS - 1));
+    let full = "界".repeat(DocumentTitle::MAX_CHARS);
+    let raw = format!("{}a\n{full}", " ".repeat(DocumentTitle::MAX_CHARS));
+    let expected = format!("a{}", "界".repeat(DocumentTitle::MAX_CHARS - 1));
     assert_eq!(
         DocumentTitle::from_import(&raw).map(DocumentTitle::into_inner),
         Some(expected)
@@ -256,7 +256,7 @@ fn imported_titles_clean_before_limiting_and_leave_overrides_strict() {
 
 #[test]
 fn document_titles_trim_edges_and_count_characters() -> Result<(), DocumentTitleError> {
-    let title = "Я".repeat(MAX_DOCUMENT_TITLE_CHARS);
+    let title = "Я".repeat(DocumentTitle::MAX_CHARS);
     let parsed = DocumentTitle::try_new(format!("\t{title} \n"))?;
     assert_eq!(parsed.as_str(), title);
     assert_eq!(
@@ -266,8 +266,8 @@ fn document_titles_trim_edges_and_count_characters() -> Result<(), DocumentTitle
     assert_eq!(
         DocumentTitle::try_new(format!("{title}x")),
         Err(DocumentTitleError::TooLong {
-            max: MAX_DOCUMENT_TITLE_CHARS,
-            actual: MAX_DOCUMENT_TITLE_CHARS + 1
+            max: DocumentTitle::MAX_CHARS,
+            actual: DocumentTitle::MAX_CHARS + 1
         })
     );
     assert_eq!(
@@ -279,7 +279,7 @@ fn document_titles_trim_edges_and_count_characters() -> Result<(), DocumentTitle
 
 #[test]
 fn secret_keys_preserve_exact_identity_and_count_characters() -> Result<(), SecretFieldKeyError> {
-    let key = "名".repeat(MAX_SECRET_KEY_CHARS);
+    let key = "名".repeat(SecretFieldKey::MAX_CHARS);
     assert_eq!(SecretFieldKey::try_new(&key)?.as_str(), key);
     assert_ne!(
         SecretFieldKey::try_new(" pin ")?,
@@ -297,6 +297,24 @@ fn secret_keys_preserve_exact_identity_and_count_characters() -> Result<(), Secr
         SecretFieldKey::try_new("pin\n"),
         Err(SecretFieldKeyError::ControlCharacters)
     );
+    Ok(())
+}
+
+#[test]
+fn optional_text_distinguishes_blank_and_invalid_input() -> Result<(), ValidationError> {
+    for raw in [None, Some(" \t ")] {
+        assert!(AuditReason::try_optional(raw)?.is_none());
+        assert!(McpAuditReason::try_optional(raw)?.is_none());
+        assert!(ImapFolder::try_optional(raw)?.is_none());
+        assert!(SourceName::try_optional(raw)?.is_none());
+        assert!(DocumentTitle::try_optional(raw)?.is_none());
+    }
+    let folder = ImapFolder::try_optional(Some(" inbox "))?;
+    assert_eq!(folder.as_ref().map(ImapFolder::as_str), Some("INBOX"));
+    assert!(ImapFolder::try_optional(Some("a\nb")).is_err());
+    let long = "x".repeat(McpAuditReason::MAX_CHARS + 1);
+    assert!(AuditReason::try_optional(Some(&long))?.is_some());
+    assert!(McpAuditReason::try_optional(Some(&long)).is_err());
     Ok(())
 }
 

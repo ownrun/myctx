@@ -2,7 +2,7 @@ use chrono::NaiveDate;
 use myctx_core::config::Config;
 use myctx_core::error::AppError;
 use myctx_core::validated::{
-    DocumentTitle, ImapFolder, MAX_DOCUMENT_TAGS, McpAuditReason, SpaceName, Tag,
+    DocumentTitle, ImapFolder, McpAuditReason, SourceName, SpaceName, Tag,
 };
 use myctx_sources::ImapMessageFetchRef;
 use myctx_sources::crypto::{ImapCredentials, PaperlessCredentials};
@@ -10,7 +10,6 @@ use myctx_sources::imap::ImapSearchRequest;
 use myctx_sources::store::{
     CredentialUpdate, ImapSourceConfig, ImapTlsMode, PaperlessSourceConfig, SourceConfig,
     SourceKind, SyncMode, parse_sender_rules_lines, validate_paperless_doc_id,
-    validate_source_name,
 };
 use myctx_sources::sync::{
     EmailFeedRequest, ImportEmailRequest, ImportEmailThreadRequest, ImportLink, ImportOptions,
@@ -36,12 +35,6 @@ const MAX_EMAIL_PREVIEW_BODY_CHARS: usize = 50_000;
 const MAX_EMAIL_IMPORT_ATTACHMENT_INDICES: usize = 64;
 const DEFAULT_EMAIL_IMPORT_REASON: &str = "Selective email import via web console";
 const DEFAULT_EMAIL_THREAD_IMPORT_REASON: &str = "Email thread import via web console";
-
-fn validate_email_folder(raw: &str) -> Result<String, AppError> {
-    ImapFolder::try_new(raw)
-        .map(ImapFolder::into_inner)
-        .map_err(AppError::from)
-}
 
 fn validate_email_search_term(
     raw: Option<&str>,
@@ -87,10 +80,9 @@ fn parse_opt_iso_date(raw: Option<&str>, field_name: &str) -> Result<Option<Naiv
 pub fn parse_email_search_payload(
     payload: &EmailSearchPayload,
 ) -> Result<ImapSearchRequest, AppError> {
-    let folder = match payload.folder.as_deref() {
-        Some(raw) if !raw.trim().is_empty() => validate_email_folder(raw)?,
-        _ => String::new(),
-    };
+    let folder = ImapFolder::try_optional(payload.folder.as_deref())?
+        .map(ImapFolder::into_inner)
+        .unwrap_or_default();
     let query = validate_email_search_term(payload.query.as_deref(), "query")?;
     let from = validate_email_search_term(payload.from.as_deref(), "from")?;
     let subject = validate_email_search_term(payload.subject.as_deref(), "subject")?;
@@ -130,10 +122,7 @@ pub fn parse_email_feed_payload(payload: &EmailFeedPayload) -> Result<EmailFeedR
         Some(raw) => Some(SourceKind::parse_user_input(raw)?),
         None => None,
     };
-    let folder = match payload.folder.as_deref() {
-        Some(raw) if !raw.trim().is_empty() => Some(validate_email_folder(raw)?),
-        _ => None,
-    };
+    let folder = ImapFolder::try_optional(payload.folder.as_deref())?.map(ImapFolder::into_inner);
     let query = validate_email_search_term(payload.query.as_deref(), "query")?;
     let before = parse_opt_iso_date(payload.before.as_deref(), "before")?;
     let limit = payload
@@ -179,8 +168,8 @@ fn parse_import_options(
 ) -> Result<ImportOptions, AppError> {
     Ok(ImportOptions {
         space: SpaceName::try_optional(space)?,
-        title: nonblank(title).map(DocumentTitle::try_new).transpose()?,
-        tags: Tag::normalize_list(tags, MAX_DOCUMENT_TAGS)?,
+        title: DocumentTitle::try_optional(title)?,
+        tags: Tag::normalize_document_tags(tags)?,
         link: ImportLink::parse(link_to_id, nonblank(link_relation), nonblank(link_note))?,
         reason: McpAuditReason::try_new(reason)?,
     })
@@ -291,7 +280,7 @@ pub fn parse_source_payload(
     require_secret: bool,
     default_sync_mode: SyncMode,
 ) -> Result<SourceChange, AppError> {
-    let name = validate_source_name(&payload.name)?;
+    let name = SourceName::try_new(&payload.name)?.into_inner();
     let kind = match payload.kind.as_deref() {
         Some(raw) => SourceKind::parse_user_input(raw)?,
         None => SourceKind::Imap,

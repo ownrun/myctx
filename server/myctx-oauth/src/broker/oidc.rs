@@ -19,8 +19,7 @@ use myctx_core::db::{IdentityLookupStatus, ProvisionOidcUserParams};
 use myctx_core::error::{AppError, McpErrorCode};
 use myctx_core::types::{AuthAuditAction, AuthUser};
 use myctx_core::validated::{
-    AuthScope, EffectiveScopes, InvalidScopeCombination, derive_username_candidate,
-    is_loopback_url, sanitize_display_name,
+    AuthScope, DisplayName, EffectiveScopes, InvalidScopeCombination, Username, is_loopback_url,
 };
 use secrecy::{ExposeSecret, SecretString};
 use serde::Deserialize;
@@ -1012,7 +1011,7 @@ pub fn derive_jit_username_and_display(
         .flatten()
         .any(|s| !s.trim().is_empty());
     let preferred = if has_hint {
-        let candidate = derive_username_candidate(preferred_username, email, name);
+        let candidate = Username::derive_candidate(preferred_username, email, name);
         if candidate == "u_user" {
             fallback_sub_slug()
         } else {
@@ -1021,7 +1020,7 @@ pub fn derive_jit_username_and_display(
     } else {
         fallback_sub_slug()
     };
-    let display = sanitize_display_name(
+    let display = DisplayName::from_claims(
         name,
         preferred_username.or(email).or(Some(preferred.as_str())),
     );

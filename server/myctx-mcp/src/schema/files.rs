@@ -4,7 +4,6 @@ use base64::Engine as _;
 use chrono::{DateTime, Utc};
 use myctx_core::error::{AppError, McpErrorCode};
 use myctx_core::types::FileLinkInfo;
-use myctx_core::validated::UploadFilename;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
@@ -132,13 +131,6 @@ pub struct UploadFileOutput {
     pub space: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub replaced_file_id: Option<Uuid>,
-}
-
-/// Validate an upload filename with the shared domain rules.
-pub fn validate_upload_filename(raw: &str) -> Result<String, AppError> {
-    UploadFilename::try_new(raw)
-        .map(UploadFilename::into_inner)
-        .map_err(AppError::from)
 }
 
 /// Decode and bound mutually exclusive `content_text` / `content_base64` for direct MCP file uploads.

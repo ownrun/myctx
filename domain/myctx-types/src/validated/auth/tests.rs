@@ -22,7 +22,7 @@ fn oidc_issuer_covers_all_variants_and_serde() -> Result<(), Box<dyn std::error:
     assert_eq!(
         OidcIssuer::try_new(format!("https://id.example.com/{}", "a".repeat(1024))),
         Err(OidcIssuerError::TooLong {
-            max: MAX_OIDC_ISSUER_CHARS,
+            max: OidcIssuer::MAX_CHARS,
             actual: "https://id.example.com/".len() + 1024,
         })
     );
@@ -82,10 +82,10 @@ fn oidc_issuer_covers_all_variants_and_serde() -> Result<(), Box<dyn std::error:
         Err(StoredOidcIssuerError::Empty)
     );
     assert_eq!(
-        StoredOidcIssuer::try_new("a".repeat(MAX_OIDC_ISSUER_CHARS + 1)),
+        StoredOidcIssuer::try_new("a".repeat(OidcIssuer::MAX_CHARS + 1)),
         Err(StoredOidcIssuerError::TooLong {
-            max: MAX_OIDC_ISSUER_CHARS,
-            actual: MAX_OIDC_ISSUER_CHARS + 1,
+            max: OidcIssuer::MAX_CHARS,
+            actual: OidcIssuer::MAX_CHARS + 1,
         })
     );
     assert_eq!(
@@ -103,10 +103,10 @@ fn oidc_subject_covers_all_variants_and_serde() -> Result<(), Box<dyn std::error
 
     assert_eq!(OidcSubject::try_new("  "), Err(OidcSubjectError::Empty));
     assert_eq!(
-        OidcSubject::try_new("s".repeat(MAX_OIDC_SUBJECT_CHARS + 1)),
+        OidcSubject::try_new("s".repeat(OidcSubject::MAX_CHARS + 1)),
         Err(OidcSubjectError::TooLong {
-            max: MAX_OIDC_SUBJECT_CHARS,
-            actual: MAX_OIDC_SUBJECT_CHARS + 1
+            max: OidcSubject::MAX_CHARS,
+            actual: OidcSubject::MAX_CHARS + 1
         })
     );
     assert_eq!(
@@ -127,11 +127,11 @@ fn invite_and_bootstrap_ttls_cover_bounds_and_serde() -> Result<(), Box<dyn std:
     let h1 = InviteTtlHours::try_new(1)?;
     assert_eq!(h1.as_secs_i32(), 3600);
     assert_eq!(h1.to_string(), "1");
-    let hmax = InviteTtlHours::try_new(MAX_INVITE_TTL_HOURS)?;
-    assert_eq!(hmax.as_secs_i32(), MAX_INVITE_TTL_SECS);
+    let hmax = InviteTtlHours::try_new(InviteTtlHours::MAX)?;
+    assert_eq!(hmax.as_secs_i32(), InviteTtlSeconds::MAX);
     assert_eq!(
         InviteTtlSeconds::from_hours(hmax).into_inner(),
-        MAX_INVITE_TTL_SECS
+        InviteTtlSeconds::MAX
     );
 
     assert_eq!(
@@ -225,10 +225,10 @@ fn oidc_provider_id_email_domain_and_allowed_email_cover_all_variants()
         Err(OidcProviderIdError::InvalidCharacters)
     );
     assert_eq!(
-        OidcProviderId::try_new("a".repeat(MAX_OIDC_PROVIDER_ID_LEN + 1)),
+        OidcProviderId::try_new("a".repeat(OidcProviderId::MAX_CHARS + 1)),
         Err(OidcProviderIdError::TooLong {
-            max: MAX_OIDC_PROVIDER_ID_LEN,
-            actual: MAX_OIDC_PROVIDER_ID_LEN + 1,
+            max: OidcProviderId::MAX_CHARS,
+            actual: OidcProviderId::MAX_CHARS + 1,
         })
     );
 
@@ -266,7 +266,7 @@ fn oidc_provider_id_email_domain_and_allowed_email_cover_all_variants()
     assert_eq!(
         EmailDomain::try_new(format!("{}.com", "a".repeat(250))),
         Err(EmailDomainError::TooLong {
-            max: MAX_EMAIL_DOMAIN_CHARS,
+            max: EmailDomain::MAX_CHARS,
             actual: 254,
         })
     );
@@ -302,7 +302,7 @@ fn oidc_provider_id_email_domain_and_allowed_email_cover_all_variants()
     assert_eq!(
         AllowedEmail::try_new(format!("{}@example.com", "a".repeat(310))),
         Err(AllowedEmailError::TooLong {
-            max: MAX_ALLOWED_EMAIL_CHARS,
+            max: AllowedEmail::MAX_CHARS,
             actual: 322,
         })
     );

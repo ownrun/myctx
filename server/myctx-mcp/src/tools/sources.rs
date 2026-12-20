@@ -2,12 +2,12 @@ use chrono::SecondsFormat;
 use myctx_core::error::{AppError, McpErrorCode};
 use myctx_core::types::{AuthUser, MAX_QUERY_CHARS};
 use myctx_core::validated::{
-    AuthScope, DocumentTitle, MAX_DOCUMENT_TAGS, McpAuditReason, SpaceName, Tag,
+    AuthScope, DocumentTitle, ImapFolder, McpAuditReason, SourceName, SpaceName, Tag,
 };
 use myctx_sources::store::{
     AuditEvent, CredentialUpdate, SourceAuditAction, SourceAuditActor, SourceAuditMeta,
     SourceConfig, SourceKind, SyncMode, TriageTarget, get_user_source, insert_audit_event,
-    update_source_tx_with_options, validate_paperless_doc_id, validate_source_name,
+    update_source_tx_with_options, validate_paperless_doc_id,
 };
 use myctx_sources::sync::{ImportLink, ImportOptions, ThreadMessages};
 use myctx_sources::{
@@ -26,7 +26,7 @@ use crate::schema::sources::{
     ManageSourceAction, ManageSourceInput, ManageSourceSetupLinkOutput, ManageSourceSyncOutput,
     ManageSourceTriageOutput, ManageSourceUpdateOutput, SearchSourceStatus, SearchSourcesInput,
     SearchSourcesOutput, SourceSearchHit, parse_email_status_filter, parse_opt_imap_date_filter,
-    validate_imap_folder, validate_imap_search_term,
+    validate_imap_search_term,
 };
 use crate::schema::{parse_opt_uuid, parse_uuid};
 
@@ -144,10 +144,9 @@ pub async fn search_sources(
         Some(raw) if !raw.trim().is_empty() => Some(SourceKind::parse_user_input(raw)?),
         _ => None,
     };
-    let folder = match input.folder.as_deref() {
-        Some(raw) if !raw.trim().is_empty() => validate_imap_folder(raw)?,
-        _ => String::new(),
-    };
+    let folder = ImapFolder::try_optional(input.folder.as_deref())?
+        .map(ImapFolder::into_inner)
+        .unwrap_or_default();
     let query = validate_imap_search_term(input.query.as_deref(), "query", MAX_QUERY_CHARS)?;
     let from = validate_imap_search_term(input.from.as_deref(), "from", 254)?;
     let since = parse_opt_imap_date_filter(input.since.as_deref(), "since")?;
@@ -524,7 +523,7 @@ pub async fn import_source_document(
     let title = input.title.map(DocumentTitle::try_new).transpose()?;
     let tags = match input.tags.as_deref() {
         None => Vec::new(),
-        Some(raw) => Tag::normalize_list(raw, MAX_DOCUMENT_TAGS)?,
+        Some(raw) => Tag::normalize_document_tags(raw)?,
     };
     let link_to_id = parse_opt_uuid(input.link_to_id.as_deref(), "link_to_id")?;
     let link = ImportLink::parse(
@@ -821,10 +820,7 @@ async fn manage_source_setup_link(
         _ => None,
     };
 
-    let name = match input.name {
-        Some(raw) if !raw.trim().is_empty() => Some(validate_source_name(&raw)?),
-        _ => None,
-    };
+    let name = SourceName::try_optional(input.name.as_deref())?.map(SourceName::into_inner);
 
     let sync_mode = match input.sync_mode.as_deref() {
         Some(raw) if !raw.trim().is_empty() => {
@@ -1017,10 +1013,11 @@ async fn manage_source_update(
     })?;
     let source_id = parse_uuid(raw_id, "source_id")?;
 
-    let parsed_name = match input.name {
-        Some(raw) => Some(validate_source_name(&raw)?),
-        None => None,
-    };
+    let parsed_name = input
+        .name
+        .map(SourceName::try_new)
+        .transpose()?
+        .map(SourceName::into_inner);
     let parsed_sync_mode = match input.sync_mode.as_deref() {
         Some(raw) => Some(SyncMode::parse(raw)?),
         None => None,

@@ -9,7 +9,7 @@ use axum::routing::get;
 use futures_util::stream::{self, StreamExt};
 use myctx_blobs::BlobStore;
 use myctx_core::error::{AppError, McpErrorCode};
-use myctx_core::validated::{DocumentTitle, MAX_DOCUMENT_TAGS, Tag};
+use myctx_core::validated::{DocumentTitle, Tag};
 use myctx_files::upload::resolve_file_size;
 use myctx_store::documents::{
     self as documents_domain, DocumentDetailRecord, DocumentLookup, GetDocumentParams,
@@ -236,7 +236,7 @@ fn validate_update_document_request(
     let tags = req
         .tags
         .as_deref()
-        .map(|tags| Tag::normalize_list(tags, MAX_DOCUMENT_TAGS))
+        .map(Tag::normalize_document_tags)
         .transpose()
         .map_err(|err| err.to_string())?;
 

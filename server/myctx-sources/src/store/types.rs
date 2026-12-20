@@ -2,7 +2,7 @@ use std::collections::BTreeSet;
 
 use chrono::{DateTime, Utc};
 use myctx_core::error::AppError;
-use myctx_core::validated::{ImapFolder, SourceName, Tag, UserId};
+use myctx_core::validated::{ImapFolder, Tag, UserId};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
@@ -362,12 +362,6 @@ pub fn normalize_tag_list(raw: &[String], max_count: usize) -> Result<Vec<String
         )));
     }
     Ok(set.into_iter().collect())
-}
-
-pub fn validate_source_name(raw: &str) -> Result<String, AppError> {
-    SourceName::try_new(raw)
-        .map(SourceName::into_inner)
-        .map_err(AppError::from)
 }
 
 /// Non-secret configuration persisted in `ingest.sources.config` for a Paperless-ngx source.

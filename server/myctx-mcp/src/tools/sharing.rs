@@ -1,6 +1,6 @@
 use myctx_core::error::{AppError, McpErrorCode};
 use myctx_core::types::AuthUser;
-use myctx_core::validated::{AuthScope, ShortDescription};
+use myctx_core::validated::{AuthScope, LinkRelation, McpAuditReason, ShortDescription, SpaceName};
 use myctx_store::MemberOrder;
 use myctx_store::circles::{
     self as circles_domain, AddDocumentMemberParams, CircleDetail, CircleDetailOptions,
@@ -18,10 +18,7 @@ use crate::schema::sharing::{
     ManageDocumentAccessInput, ManageDocumentAccessOutput, ManageDocumentLinksAction,
     ManageDocumentLinksInput, ManageDocumentLinksOutput,
 };
-use crate::schema::{
-    normalize_link_relation, normalize_member_role, normalize_space, parse_uuid,
-    validate_opt_reason, validate_reason,
-};
+use crate::schema::{normalize_member_role, parse_uuid};
 
 const MCP_CIRCLE_DETAIL: CircleDetailOptions =
     CircleDetailOptions::new(MemberOrder::UsernameAsc, false);
@@ -83,7 +80,7 @@ pub async fn manage_circle(
                 || input.role.is_some(),
             "Only `include_archived` (optional) is valid for `action: \"list\"`.",
         )?;
-        let _ = validate_opt_reason(input.reason.as_deref())?;
+        McpAuditReason::try_optional(input.reason.as_deref())?;
         let include_archived = input.include_archived.unwrap_or(true);
         let known_users = circles_domain::list_known_users(&deps.pools).await?;
         let ro = ro_ctx(deps, auth);
@@ -129,14 +126,16 @@ pub async fn manage_circle(
         "`include_archived` is only valid for `action: \"list\"`.",
     )?;
     let act = action.as_str();
-    let circle = normalize_space(require_field(
+    let circle = SpaceName::try_new(require_field(
         input.circle.as_deref(),
         format!("`circle` is required for `action: \"{act}\"`."),
-    )?)?;
-    let reason = validate_reason(require_field(
+    )?)?
+    .into_inner();
+    let reason = McpAuditReason::try_new(require_field(
         input.reason.as_deref(),
         format!("`reason` is required for `action: \"{act}\"`."),
-    )?)?;
+    )?)?
+    .into_inner();
     let description = input
         .description
         .map(ShortDescription::try_new)
@@ -312,7 +311,7 @@ pub async fn manage_document_access(
 ) -> Result<CallToolResult, AppError> {
     require_scopes(auth, &[AuthScope::ContextRead, AuthScope::SharingWrite])?;
     let document_id = parse_uuid(&input.id, "id")?;
-    let reason = validate_reason(&input.reason)?;
+    let reason = McpAuditReason::try_new(&input.reason)?.into_inner();
     let action = input.action;
     let act = action.as_str();
     let caller_user_id = auth.user_id;
@@ -324,7 +323,12 @@ pub async fn manage_document_access(
         .as_deref()
         .map(|raw| normalize_member_role(raw, "member"))
         .transpose()?;
-    let target_circle = input.circle.as_deref().map(normalize_space).transpose()?;
+    let target_circle = input
+        .circle
+        .as_deref()
+        .map(SpaceName::try_new)
+        .transpose()?
+        .map(SpaceName::into_inner);
     let role = input.role;
     let access = input.access;
     let ctx = rw_ctx(deps, auth, reason);
@@ -504,8 +508,8 @@ pub async fn manage_document_links(
             "`from_id` and `to_id` must refer to different documents.",
         ));
     }
-    let relation = normalize_link_relation(&input.relation)?;
-    let reason = validate_reason(&input.reason)?;
+    let relation = LinkRelation::try_new(&input.relation)?.into_inner();
+    let reason = McpAuditReason::try_new(&input.reason)?.into_inner();
     let action = input.action;
 
     let note = match action {

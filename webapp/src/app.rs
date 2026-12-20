@@ -5,8 +5,8 @@ use leptos::ev;
 use leptos::prelude::*;
 use leptos::task::spawn_local;
 use myctx_types::{
-    DocumentTitle, MAX_DOCUMENT_TITLE_CHARS, MAX_TAG_CHARS, SpaceName, UploadFilename,
-    is_inline_preview_allowed, normalize_and_validate_mime_type, sniff_mime,
+    DocumentTitle, SpaceName, Tag, UploadFilename, is_inline_preview_allowed,
+    normalize_and_validate_mime_type, sniff_mime,
 };
 use myctx_wire::auth::{AuthInfoResponse, MeResponse};
 use myctx_wire::circles::CirclesListResponse;
@@ -1056,7 +1056,7 @@ fn DocumentReaderView(
                         <input
                             class="title-input"
                             type="text"
-                            maxlength=MAX_DOCUMENT_TITLE_CHARS.to_string()
+                            maxlength=DocumentTitle::MAX_CHARS.to_string()
                             prop:value=move || editor.get().map(|ed| ed.draft_title).unwrap_or_default()
                             on:input=move |ev| {
                                 let val = event_target_value(&ev);
@@ -1073,7 +1073,7 @@ fn DocumentReaderView(
                             match DocumentTitle::try_new(&raw) {
                                 Ok(_) => view! {
                                     <div class="muted" style="margin-top:4px;">
-                                        {format!("{}/{} chars", raw.chars().count(), MAX_DOCUMENT_TITLE_CHARS)}
+                                        {format!("{}/{} chars", raw.chars().count(), DocumentTitle::MAX_CHARS)}
                                     </div>
                                 }.into_any(),
                                 Err(err) => view! {
@@ -1117,7 +1117,7 @@ fn DocumentReaderView(
                             <input
                                 type="text"
                                 placeholder="Add tag..."
-                                maxlength=MAX_TAG_CHARS.to_string()
+                                maxlength=Tag::MAX_CHARS.to_string()
                                 style="padding:6px 10px;border-radius:7px;border:1px solid var(--border);background:var(--surface);color:var(--text);min-width:240px;"
                                 prop:value=move || tag_input.get()
                                 on:input=move |ev| set_tag_input.set(event_target_value(&ev))

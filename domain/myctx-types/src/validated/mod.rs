@@ -1,6 +1,6 @@
 // Keep field-specific errors and sanitizers while sharing the single-line text rules.
 macro_rules! single_line_validator {
-    ($validate:ident, $error:ident, $label:literal, $max:ident) => {
+    ($ty:ident, $error:ident, $label:literal) => {
         #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
         pub enum $error {
             #[error("{} must not be empty", $label)]
@@ -11,18 +11,23 @@ macro_rules! single_line_validator {
             ControlCharacters,
         }
 
-        fn $validate(s: &str) -> Result<(), $error> {
-            if s.is_empty() {
-                return Err($error::Empty);
+        impl $ty {
+            fn validate(s: &str) -> Result<(), $error> {
+                if s.is_empty() {
+                    return Err($error::Empty);
+                }
+                let actual = s.chars().count();
+                if actual > Self::MAX_CHARS {
+                    return Err($error::TooLong {
+                        max: Self::MAX_CHARS,
+                        actual,
+                    });
+                }
+                if s.chars().any(char::is_control) {
+                    return Err($error::ControlCharacters);
+                }
+                Ok(())
             }
-            let actual = s.chars().count();
-            if actual > $max {
-                return Err($error::TooLong { max: $max, actual });
-            }
-            if s.chars().any(char::is_control) {
-                return Err($error::ControlCharacters);
-            }
-            Ok(())
         }
     };
 }

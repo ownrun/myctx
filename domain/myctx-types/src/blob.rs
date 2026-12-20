@@ -87,7 +87,7 @@ pub enum BlobRef {
 impl BlobRef {
     /// Parse a managed blob URI (`blob:sha256/<64-hex>` or `store:<name>/v1/<uuidv7>`).
     pub fn parse(uri: &str) -> Option<Self> {
-        if let Some(hex) = parse_blob_sha256_uri(uri) {
+        if let Some(hex) = uri.strip_prefix("blob:sha256/") {
             let sha = Sha256Hex::try_new(hex).ok()?;
             return Some(Self::LocalSha256(sha));
         }
@@ -177,7 +177,7 @@ pub fn parse_blob_sha256_uri(uri: &str) -> Option<&str> {
 
 /// Check that `hex` is exactly 64 lowercase ASCII hex digits `[0-9a-f]`.
 pub fn is_valid_sha256_hex(hex: &str) -> bool {
-    Sha256Hex::try_new(hex).is_ok()
+    Sha256Hex::validate(hex).is_ok()
 }
 
 /// Result of writing a blob to the active default store.

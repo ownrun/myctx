@@ -1,6 +1,5 @@
 use chrono::NaiveDate;
 use myctx_core::error::{AppError, McpErrorCode};
-use myctx_core::validated::ImapFolder;
 use myctx_sources::sync::ImportThreadMessageInput;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -370,13 +369,6 @@ pub fn parse_opt_imap_date_filter(
         Some(s) if s.trim().is_empty() => Ok(None),
         Some(s) => Ok(Some(parse_imap_date_filter(s, field_name)?)),
     }
-}
-
-/// Validate an IMAP folder name (1..=200 chars, no control characters or CRLF).
-pub fn validate_imap_folder(raw: &str) -> Result<String, AppError> {
-    ImapFolder::try_new(raw)
-        .map(ImapFolder::into_inner)
-        .map_err(AppError::from)
 }
 
 /// Parse optional `search_emails.status` filter (`"all"`, `"new"`, `"imported"`, `"archived"`, `"dismissed"`).

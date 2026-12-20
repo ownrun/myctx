@@ -5,7 +5,7 @@ use std::time::Duration;
 use chrono::{DateTime, NaiveDate, NaiveDateTime, Utc};
 use myctx_core::error::AppError;
 use myctx_core::types::BoxFuture;
-use myctx_types::validated::{DocumentTitle, MAX_DOCUMENT_TAGS};
+use myctx_types::validated::{DocumentTitle, Tag};
 use reqwest::header::{ACCEPT, AUTHORIZATION, CONTENT_DISPOSITION, HeaderValue};
 use serde::{Deserialize, Serialize};
 use tokio::time::timeout;
@@ -808,7 +808,7 @@ pub fn prepare_paperless_document_for_import(
     all_tags.extend(cfg.default_tags.iter().cloned());
     all_tags.extend(doc.tags.iter().cloned());
     all_tags.extend(extra_tags.iter().cloned());
-    let tags = normalize_tag_list(&all_tags, MAX_DOCUMENT_TAGS).unwrap_or_else(|_| {
+    let tags = normalize_tag_list(&all_tags, Tag::MAX_PER_DOCUMENT).unwrap_or_else(|_| {
         let mut fallback: Vec<String> = all_tags
             .into_iter()
             .map(|t| t.trim().to_lowercase())
@@ -818,7 +818,7 @@ pub fn prepare_paperless_document_for_import(
             .collect();
         fallback.sort();
         fallback.dedup();
-        fallback.truncate(MAX_DOCUMENT_TAGS);
+        fallback.truncate(Tag::MAX_PER_DOCUMENT);
         fallback
     });
 

@@ -8,7 +8,9 @@ Rust callers of `myctx-console` should use `ConsoleState` in place of `SourcesSt
 
 Use `FilesState::with_registry` to build file services and pass `files.transfers.clone()` to `ConsoleState`. The shared `FileTransfers` replaces the separate multipart service and transfer semaphore. Raw uploads return HTTP 503 when no transfer slot becomes available within the shared wait limit.
 
-Use `ShortDescription::MAX_CHARS` in place of `MAX_SHORT_DESCRIPTION_CHARS`. Uploads use `ShortDescription::truncate` to trim and shorten free-form text. Strict fields continue to use `ShortDescription::try_new`.
+Rust validation helpers and limits now live on their types. For editor limits, use `DocumentTitle::MAX_CHARS`, `Tag::MAX_CHARS`, `Tag::MAX_PER_DOCUMENT` and `ShortDescription::MAX_CHARS`. Other limits are private. Use `Tag::normalize_document_tags` for document writes, `SourceName::try_new` for connector names, and `Username::derive_candidate` and `DisplayName::from_claims` for profile defaults.
+
+Uploads use `ShortDescription::truncate` to trim and shorten free-form text. Strict fields continue to use `ShortDescription::try_new`.
 
 ## v0.1.0
 

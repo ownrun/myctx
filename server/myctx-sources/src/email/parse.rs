@@ -3,7 +3,7 @@ use std::collections::BTreeSet;
 use chrono::{DateTime, TimeZone, Utc};
 use mail_parser::{AddressList, MessageParser, PartRole};
 use myctx_types::mime::{enforce_mime_extension, sanitize_filename, sniff_mime};
-use myctx_types::validated::{DocumentTitle, MAX_DOCUMENT_TAGS};
+use myctx_types::validated::{DocumentTitle, Tag};
 use serde::Serialize;
 use sha2::{Digest as _, Sha256};
 use uuid::Uuid;
@@ -385,8 +385,8 @@ pub fn prepare_email_document_for_import(
     extra_tags: &[String],
 ) -> PreparedEmailDocument {
     let mut tags = init_email_tags(config);
-    apply_sender_rules(config, &parsed, &mut tags, MAX_DOCUMENT_TAGS);
-    append_extra_tags(extra_tags, &mut tags, MAX_DOCUMENT_TAGS);
+    apply_sender_rules(config, &parsed, &mut tags, Tag::MAX_PER_DOCUMENT);
+    append_extra_tags(extra_tags, &mut tags, Tag::MAX_PER_DOCUMENT);
 
     let external_key = compute_external_key(source_id, &parsed);
     let body = format_email_markdown(source_id, source_name, account_username, folder, &parsed);

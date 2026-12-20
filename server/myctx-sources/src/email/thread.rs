@@ -1,7 +1,7 @@
 use std::collections::{BTreeSet, HashSet};
 
 use chrono::SecondsFormat;
-use myctx_types::validated::{DocumentTitle, MAX_DOCUMENT_TAGS};
+use myctx_types::validated::{DocumentTitle, Tag};
 use sha2::{Digest as _, Sha256};
 use uuid::Uuid;
 
@@ -299,10 +299,10 @@ pub fn prepare_email_thread_document_for_import(
         if seen_folders.insert(folder.clone()) {
             folders.push(folder.clone());
         }
-        apply_sender_rules(config, parsed, &mut tags, MAX_DOCUMENT_TAGS);
+        apply_sender_rules(config, parsed, &mut tags, Tag::MAX_PER_DOCUMENT);
     }
 
-    append_extra_tags(extra_tags, &mut tags, MAX_DOCUMENT_TAGS);
+    append_extra_tags(extra_tags, &mut tags, Tag::MAX_PER_DOCUMENT);
 
     let default_title = messages_oldest_first
         .last()

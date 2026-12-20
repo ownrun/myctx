@@ -26,16 +26,14 @@ use myctx::files::{
 };
 use myctx::oauth::OAuthState;
 use myctx::server::{ServerComponents, build_app};
-use myctx::sources::store::{
-    create_source_with_limit, list_user_sources, update_source_tx, validate_source_name,
-};
+use myctx::sources::store::{create_source_with_limit, list_user_sources, update_source_tx};
 use myctx::sources::{
     CredentialUpdate, EndpointBinding, ImapCredentials, ImapSourceConfig, ImapTlsMode,
     ImapTransport as _, LiveImapTransport, SourceAuditActor, SourceAuditMeta, SourceCipher,
     SourceConfig, SourceDraftStore, SourceSyncEngine, SourcesHandle, SyncMode,
 };
 use myctx::types::CapabilityStore;
-use myctx::validated::{BlobId, S3Prefix, StoreId, StoreName, UserId};
+use myctx::validated::{BlobId, S3Prefix, SourceName, StoreId, StoreName, UserId};
 use myctx::{DatabaseUrlArg, OwnershipArgs, RevertArgs, SearchLanguagesArgs, UsersArgs};
 use myctx_blobs::{
     BlobStore, ParsedIdentities, S3Client, StoreRegistry, run_local_filesystem_qualification,
@@ -1384,7 +1382,7 @@ async fn cmd_upsert_source(args: UpsertSourceArgs) -> Result<()> {
     } else {
         None
     };
-    let name = validate_source_name(&args.name).map_err(|e| anyhow::anyhow!("{e}"))?;
+    let name = SourceName::try_new(&args.name)?.into_inner();
     let tls_mode = ImapTlsMode::parse(&args.tls_mode).map_err(|e| anyhow::anyhow!("{e}"))?;
     let sync_mode = SyncMode::parse(&args.sync_mode).map_err(|e| anyhow::anyhow!("{e}"))?;
 

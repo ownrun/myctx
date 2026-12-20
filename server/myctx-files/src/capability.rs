@@ -243,7 +243,7 @@ impl CapabilityStore for InMemoryCapabilityStore {
     }
 
     fn mint_upload(&self, req: MintUploadRequest) -> Result<(String, DateTime<Utc>), AppError> {
-        let reason = AuditReason::parse_optional(Some(&req.reason))?;
+        let reason = AuditReason::try_optional(Some(&req.reason))?;
         let now = Utc::now();
         let expires_at = now
             + chrono::TimeDelta::from_std(self.upload_ttl)

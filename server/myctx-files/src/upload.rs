@@ -1140,7 +1140,7 @@ pub async fn parse_and_stage_multipart_upload(
                         next_field,
                         "reason",
                         |text| {
-                            Ok(AuditReason::parse_optional(Some(text))?
+                            Ok(AuditReason::try_optional(Some(text))?
                                 .map(AuditReason::into_inner)
                                 .unwrap_or_default())
                         },

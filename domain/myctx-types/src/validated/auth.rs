@@ -5,22 +5,6 @@ use nutype::nutype;
 use serde::{Deserialize, Serialize};
 use url::Url;
 
-pub const MAX_OIDC_ISSUER_CHARS: usize = 1024;
-pub const MAX_OIDC_SUBJECT_CHARS: usize = 512;
-pub const MAX_OIDC_PROVIDER_ID_LEN: usize = 32;
-pub const MAX_EMAIL_DOMAIN_CHARS: usize = 253;
-pub const MAX_ALLOWED_EMAIL_CHARS: usize = 320;
-pub const MIN_INVITE_TTL_HOURS: u32 = 1;
-pub const MAX_INVITE_TTL_HOURS: u32 = 168;
-pub const MIN_INVITE_TTL_SECS: i32 = 60;
-pub const MAX_INVITE_TTL_SECS: i32 = 604_800;
-pub const MIN_BOOTSTRAP_TTL_MINUTES: u32 = 1;
-pub const MAX_BOOTSTRAP_TTL_MINUTES: u32 = 1440;
-
-fn sanitize_oidc_issuer(s: String) -> String {
-    s.trim().trim_end_matches('/').to_string()
-}
-
 /// Returns true when `url` targets a loopback host (`localhost`, `127.0.0.0/8`, or `::1`).
 pub fn is_loopback_url(url: &Url) -> bool {
     match url.host() {
@@ -53,41 +37,10 @@ pub enum OidcIssuerError {
     InsecureScheme,
 }
 
-fn validate_oidc_issuer(s: &str) -> Result<(), OidcIssuerError> {
-    if s.is_empty() {
-        return Err(OidcIssuerError::Empty);
-    }
-    let len = s.chars().count();
-    if len > MAX_OIDC_ISSUER_CHARS {
-        return Err(OidcIssuerError::TooLong {
-            max: MAX_OIDC_ISSUER_CHARS,
-            actual: len,
-        });
-    }
-    if s.chars().any(char::is_control) {
-        return Err(OidcIssuerError::ControlCharacters);
-    }
-    let parsed = Url::parse(s).map_err(|_| OidcIssuerError::InvalidUrl)?;
-    if !matches!(parsed.scheme(), "https" | "http") || parsed.host_str().is_none() {
-        return Err(OidcIssuerError::InvalidScheme);
-    }
-    if !parsed.username().is_empty()
-        || parsed.password().is_some()
-        || parsed.query().is_some()
-        || parsed.fragment().is_some()
-    {
-        return Err(OidcIssuerError::DisallowedComponents);
-    }
-    if parsed.scheme() == "http" && !is_loopback_url(&parsed) {
-        return Err(OidcIssuerError::InsecureScheme);
-    }
-    Ok(())
-}
-
 /// Canonical OIDC issuer URL (trimmed, trailing `/` stripped, HTTPS or loopback HTTP, no userinfo/query/fragment).
 #[nutype(
-    sanitize(with = sanitize_oidc_issuer),
-    validate(with = validate_oidc_issuer, error = OidcIssuerError),
+    sanitize(with = OidcIssuer::sanitize),
+    validate(with = OidcIssuer::validate, error = OidcIssuerError),
     derive(
         Debug,
         Clone,
@@ -108,23 +61,55 @@ fn validate_oidc_issuer(s: &str) -> Result<(), OidcIssuerError> {
 pub struct OidcIssuer(String);
 
 impl OidcIssuer {
+    const MAX_CHARS: usize = 1024;
+
+    fn validate(s: &str) -> Result<(), OidcIssuerError> {
+        if s.is_empty() {
+            return Err(OidcIssuerError::Empty);
+        }
+        let len = s.chars().count();
+        if len > Self::MAX_CHARS {
+            return Err(OidcIssuerError::TooLong {
+                max: Self::MAX_CHARS,
+                actual: len,
+            });
+        }
+        if s.chars().any(char::is_control) {
+            return Err(OidcIssuerError::ControlCharacters);
+        }
+        let parsed = Url::parse(s).map_err(|_| OidcIssuerError::InvalidUrl)?;
+        if !matches!(parsed.scheme(), "https" | "http") || parsed.host_str().is_none() {
+            return Err(OidcIssuerError::InvalidScheme);
+        }
+        if !parsed.username().is_empty()
+            || parsed.password().is_some()
+            || parsed.query().is_some()
+            || parsed.fragment().is_some()
+        {
+            return Err(OidcIssuerError::DisallowedComponents);
+        }
+        if parsed.scheme() == "http" && !is_loopback_url(&parsed) {
+            return Err(OidcIssuerError::InsecureScheme);
+        }
+        Ok(())
+    }
+
+    fn sanitize(s: String) -> String {
+        s.trim().trim_end_matches('/').to_string()
+    }
+
     pub fn as_str(&self) -> &str {
         self.as_ref()
     }
 }
 
-single_line_validator!(
-    validate_stored_oidc_issuer,
-    StoredOidcIssuerError,
-    "OIDC issuer",
-    MAX_OIDC_ISSUER_CHARS
-);
+single_line_validator!(StoredOidcIssuer, StoredOidcIssuerError, "OIDC issuer");
 
 /// Stored OIDC issuer lookup key (`1..=1024` printable chars, trimmed verbatim without stripping trailing `/`).
 /// Used when unlinking pre-existing rows in `mcp.user_identities` (including `__legacy__` or non-canonical rows).
 #[nutype(
     sanitize(trim),
-    validate(with = validate_stored_oidc_issuer, error = StoredOidcIssuerError),
+    validate(with = StoredOidcIssuer::validate, error = StoredOidcIssuerError),
     derive(
         Debug,
         Clone,
@@ -145,22 +130,19 @@ single_line_validator!(
 pub struct StoredOidcIssuer(String);
 
 impl StoredOidcIssuer {
+    const MAX_CHARS: usize = OidcIssuer::MAX_CHARS;
+
     pub fn as_str(&self) -> &str {
         self.as_ref()
     }
 }
 
-single_line_validator!(
-    validate_oidc_subject,
-    OidcSubjectError,
-    "OIDC subject",
-    MAX_OIDC_SUBJECT_CHARS
-);
+single_line_validator!(OidcSubject, OidcSubjectError, "OIDC subject");
 
 /// Non-empty OIDC `sub` identifier (`1..=512` chars, trimmed, no control characters).
 #[nutype(
     sanitize(trim),
-    validate(with = validate_oidc_subject, error = OidcSubjectError),
+    validate(with = OidcSubject::validate, error = OidcSubjectError),
     derive(
         Debug,
         Clone,
@@ -181,6 +163,8 @@ single_line_validator!(
 pub struct OidcSubject(String);
 
 impl OidcSubject {
+    const MAX_CHARS: usize = 512;
+
     pub fn as_str(&self) -> &str {
         self.as_ref()
     }
@@ -196,20 +180,9 @@ pub enum InviteTtlHoursError {
     OutOfRange { min: u32, max: u32, actual: u32 },
 }
 
-fn validate_invite_ttl_hours(v: &u32) -> Result<(), InviteTtlHoursError> {
-    if !(MIN_INVITE_TTL_HOURS..=MAX_INVITE_TTL_HOURS).contains(v) {
-        return Err(InviteTtlHoursError::OutOfRange {
-            min: MIN_INVITE_TTL_HOURS,
-            max: MAX_INVITE_TTL_HOURS,
-            actual: *v,
-        });
-    }
-    Ok(())
-}
-
 /// Invite token lifetime in hours (`1..=168`, default `24`).
 #[nutype(
-    validate(with = validate_invite_ttl_hours, error = InviteTtlHoursError),
+    validate(with = InviteTtlHours::validate, error = InviteTtlHoursError),
     default = 24,
     derive(
         Debug,
@@ -231,6 +204,21 @@ fn validate_invite_ttl_hours(v: &u32) -> Result<(), InviteTtlHoursError> {
 pub struct InviteTtlHours(u32);
 
 impl InviteTtlHours {
+    const MAX: u32 = 168;
+
+    const MIN: u32 = 1;
+
+    fn validate(v: &u32) -> Result<(), InviteTtlHoursError> {
+        if !(Self::MIN..=Self::MAX).contains(v) {
+            return Err(InviteTtlHoursError::OutOfRange {
+                min: Self::MIN,
+                max: Self::MAX,
+                actual: *v,
+            });
+        }
+        Ok(())
+    }
+
     pub fn as_secs_i32(self) -> i32 {
         (self.into_inner() as i32) * 3600
     }
@@ -244,20 +232,9 @@ pub enum InviteTtlSecondsError {
     Overflow { max: i32, actual: u32 },
 }
 
-fn validate_invite_ttl_seconds(v: &i32) -> Result<(), InviteTtlSecondsError> {
-    if !(MIN_INVITE_TTL_SECS..=MAX_INVITE_TTL_SECS).contains(v) {
-        return Err(InviteTtlSecondsError::OutOfRange {
-            min: MIN_INVITE_TTL_SECS,
-            max: MAX_INVITE_TTL_SECS,
-            actual: *v,
-        });
-    }
-    Ok(())
-}
-
 /// Invite token lifetime in seconds matching SQL `context.admin_create_invite` (`60..=604_800`, default `86_400`).
 #[nutype(
-    validate(with = validate_invite_ttl_seconds, error = InviteTtlSecondsError),
+    validate(with = InviteTtlSeconds::validate, error = InviteTtlSecondsError),
     default = 86_400,
     derive(
         Debug,
@@ -279,9 +256,24 @@ fn validate_invite_ttl_seconds(v: &i32) -> Result<(), InviteTtlSecondsError> {
 pub struct InviteTtlSeconds(i32);
 
 impl InviteTtlSeconds {
+    const MAX: i32 = 604_800;
+
+    const MIN: i32 = 60;
+
+    fn validate(v: &i32) -> Result<(), InviteTtlSecondsError> {
+        if !(Self::MIN..=Self::MAX).contains(v) {
+            return Err(InviteTtlSecondsError::OutOfRange {
+                min: Self::MIN,
+                max: Self::MAX,
+                actual: *v,
+            });
+        }
+        Ok(())
+    }
+
     pub fn from_u32(raw: u32) -> Result<Self, InviteTtlSecondsError> {
         let secs_i32 = i32::try_from(raw).map_err(|_| InviteTtlSecondsError::Overflow {
-            max: MAX_INVITE_TTL_SECS,
+            max: Self::MAX,
             actual: raw,
         })?;
         Self::try_new(secs_i32)
@@ -299,20 +291,9 @@ pub enum BootstrapTtlMinutesError {
     OutOfRange { min: u32, max: u32, actual: u32 },
 }
 
-fn validate_bootstrap_ttl_minutes(v: &u32) -> Result<(), BootstrapTtlMinutesError> {
-    if !(MIN_BOOTSTRAP_TTL_MINUTES..=MAX_BOOTSTRAP_TTL_MINUTES).contains(v) {
-        return Err(BootstrapTtlMinutesError::OutOfRange {
-            min: MIN_BOOTSTRAP_TTL_MINUTES,
-            max: MAX_BOOTSTRAP_TTL_MINUTES,
-            actual: *v,
-        });
-    }
-    Ok(())
-}
-
 /// Bootstrap invite token lifetime in minutes (`1..=1440`, default `15`).
 #[nutype(
-    validate(with = validate_bootstrap_ttl_minutes, error = BootstrapTtlMinutesError),
+    validate(with = BootstrapTtlMinutes::validate, error = BootstrapTtlMinutesError),
     default = 15,
     derive(
         Debug,
@@ -334,6 +315,21 @@ fn validate_bootstrap_ttl_minutes(v: &u32) -> Result<(), BootstrapTtlMinutesErro
 pub struct BootstrapTtlMinutes(u32);
 
 impl BootstrapTtlMinutes {
+    const MAX: u32 = 1440;
+
+    const MIN: u32 = 1;
+
+    fn validate(v: &u32) -> Result<(), BootstrapTtlMinutesError> {
+        if !(Self::MIN..=Self::MAX).contains(v) {
+            return Err(BootstrapTtlMinutesError::OutOfRange {
+                min: Self::MIN,
+                max: Self::MAX,
+                actual: *v,
+            });
+        }
+        Ok(())
+    }
+
     pub fn as_secs_i32(self) -> i32 {
         (self.into_inner() as i32) * 60
     }
@@ -355,34 +351,10 @@ pub enum OidcProviderIdError {
     InvalidCharacters,
 }
 
-fn validate_oidc_provider_id(s: &str) -> Result<(), OidcProviderIdError> {
-    if s.is_empty() {
-        return Err(OidcProviderIdError::Empty);
-    }
-    let mut chars = s.chars();
-    let Some(first) = chars.next() else {
-        return Err(OidcProviderIdError::Empty);
-    };
-    if !(first.is_ascii_lowercase() || first.is_ascii_digit()) {
-        return Err(OidcProviderIdError::InvalidStart);
-    }
-    if !chars.all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || matches!(c, '_' | '-')) {
-        return Err(OidcProviderIdError::InvalidCharacters);
-    }
-    let len = s.chars().count();
-    if len > MAX_OIDC_PROVIDER_ID_LEN {
-        return Err(OidcProviderIdError::TooLong {
-            max: MAX_OIDC_PROVIDER_ID_LEN,
-            actual: len,
-        });
-    }
-    Ok(())
-}
-
 /// Stable OIDC provider identifier (`^[a-z0-9][a-z0-9_-]{0,31}$`, trimmed and lowercased).
 #[nutype(
     sanitize(trim, lowercase),
-    validate(with = validate_oidc_provider_id, error = OidcProviderIdError),
+    validate(with = OidcProviderId::validate, error = OidcProviderIdError),
     derive(
         Debug,
         Clone,
@@ -403,6 +375,32 @@ fn validate_oidc_provider_id(s: &str) -> Result<(), OidcProviderIdError> {
 pub struct OidcProviderId(String);
 
 impl OidcProviderId {
+    const MAX_CHARS: usize = 32;
+
+    fn validate(s: &str) -> Result<(), OidcProviderIdError> {
+        if s.is_empty() {
+            return Err(OidcProviderIdError::Empty);
+        }
+        let mut chars = s.chars();
+        let Some(first) = chars.next() else {
+            return Err(OidcProviderIdError::Empty);
+        };
+        if !(first.is_ascii_lowercase() || first.is_ascii_digit()) {
+            return Err(OidcProviderIdError::InvalidStart);
+        }
+        if !chars.all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || matches!(c, '_' | '-')) {
+            return Err(OidcProviderIdError::InvalidCharacters);
+        }
+        let len = s.chars().count();
+        if len > Self::MAX_CHARS {
+            return Err(OidcProviderIdError::TooLong {
+                max: Self::MAX_CHARS,
+                actual: len,
+            });
+        }
+        Ok(())
+    }
+
     pub fn as_str(&self) -> &str {
         self.as_ref()
     }
@@ -434,51 +432,10 @@ pub enum EmailDomainError {
     InvalidDomain,
 }
 
-fn validate_email_domain(s: &str) -> Result<(), EmailDomainError> {
-    if s.is_empty() {
-        return Err(EmailDomainError::Empty);
-    }
-    if s.chars().any(char::is_control) {
-        return Err(EmailDomainError::ControlCharacters);
-    }
-    let len = s.chars().count();
-    if len > MAX_EMAIL_DOMAIN_CHARS {
-        return Err(EmailDomainError::TooLong {
-            max: MAX_EMAIL_DOMAIN_CHARS,
-            actual: len,
-        });
-    }
-    if s.chars().any(char::is_whitespace) || s.contains(['@', '/', ':', '?', '#']) {
-        return Err(EmailDomainError::InvalidDomain);
-    }
-    if !s.contains('.') || s.starts_with('.') || s.ends_with('.') {
-        return Err(EmailDomainError::InvalidDomain);
-    }
-    for label in s.split('.') {
-        if label.is_empty()
-            || label.len() > 63
-            || label.starts_with('-')
-            || label.ends_with('-')
-            || !label
-                .bytes()
-                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
-        {
-            return Err(EmailDomainError::InvalidDomain);
-        }
-    }
-    let Ok(parsed) = Url::parse(&format!("https://{s}")) else {
-        return Err(EmailDomainError::InvalidDomain);
-    };
-    match parsed.host() {
-        Some(url::Host::Domain(domain)) if domain.contains('.') => Ok(()),
-        _ => Err(EmailDomainError::InvalidDomain),
-    }
-}
-
 /// Validated lowercase email domain (`example.com`, `1..=253` chars, no `@`, whitespace, or scheme).
 #[nutype(
     sanitize(trim, lowercase),
-    validate(with = validate_email_domain, error = EmailDomainError),
+    validate(with = EmailDomain::validate, error = EmailDomainError),
     derive(
         Debug,
         Clone,
@@ -499,6 +456,49 @@ fn validate_email_domain(s: &str) -> Result<(), EmailDomainError> {
 pub struct EmailDomain(String);
 
 impl EmailDomain {
+    const MAX_CHARS: usize = 253;
+
+    fn validate(s: &str) -> Result<(), EmailDomainError> {
+        if s.is_empty() {
+            return Err(EmailDomainError::Empty);
+        }
+        if s.chars().any(char::is_control) {
+            return Err(EmailDomainError::ControlCharacters);
+        }
+        let len = s.chars().count();
+        if len > Self::MAX_CHARS {
+            return Err(EmailDomainError::TooLong {
+                max: Self::MAX_CHARS,
+                actual: len,
+            });
+        }
+        if s.chars().any(char::is_whitespace) || s.contains(['@', '/', ':', '?', '#']) {
+            return Err(EmailDomainError::InvalidDomain);
+        }
+        if !s.contains('.') || s.starts_with('.') || s.ends_with('.') {
+            return Err(EmailDomainError::InvalidDomain);
+        }
+        for label in s.split('.') {
+            if label.is_empty()
+                || label.len() > 63
+                || label.starts_with('-')
+                || label.ends_with('-')
+                || !label
+                    .bytes()
+                    .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+            {
+                return Err(EmailDomainError::InvalidDomain);
+            }
+        }
+        let Ok(parsed) = Url::parse(&format!("https://{s}")) else {
+            return Err(EmailDomainError::InvalidDomain);
+        };
+        match parsed.host() {
+            Some(url::Host::Domain(domain)) if domain.contains('.') => Ok(()),
+            _ => Err(EmailDomainError::InvalidDomain),
+        }
+    }
+
     pub fn as_str(&self) -> &str {
         self.as_ref()
     }
@@ -516,39 +516,10 @@ pub enum AllowedEmailError {
     InvalidFormat,
 }
 
-fn validate_allowed_email(s: &str) -> Result<(), AllowedEmailError> {
-    if s.is_empty() {
-        return Err(AllowedEmailError::Empty);
-    }
-    if s.chars().any(char::is_control) {
-        return Err(AllowedEmailError::ControlCharacters);
-    }
-    let len = s.chars().count();
-    if len > MAX_ALLOWED_EMAIL_CHARS {
-        return Err(AllowedEmailError::TooLong {
-            max: MAX_ALLOWED_EMAIL_CHARS,
-            actual: len,
-        });
-    }
-    if s.chars().any(char::is_whitespace) {
-        return Err(AllowedEmailError::InvalidFormat);
-    }
-    let Some((local, domain)) = s.split_once('@') else {
-        return Err(AllowedEmailError::InvalidFormat);
-    };
-    if local.is_empty() || domain.contains('@') {
-        return Err(AllowedEmailError::InvalidFormat);
-    }
-    if validate_email_domain(domain).is_err() {
-        return Err(AllowedEmailError::InvalidFormat);
-    }
-    Ok(())
-}
-
 /// Validated lowercase email address (`local@domain`, `<= 320` chars, single `@`, no whitespace/control chars).
 #[nutype(
     sanitize(trim, lowercase),
-    validate(with = validate_allowed_email, error = AllowedEmailError),
+    validate(with = AllowedEmail::validate, error = AllowedEmailError),
     derive(
         Debug,
         Clone,
@@ -569,6 +540,37 @@ fn validate_allowed_email(s: &str) -> Result<(), AllowedEmailError> {
 pub struct AllowedEmail(String);
 
 impl AllowedEmail {
+    const MAX_CHARS: usize = 320;
+
+    fn validate(s: &str) -> Result<(), AllowedEmailError> {
+        if s.is_empty() {
+            return Err(AllowedEmailError::Empty);
+        }
+        if s.chars().any(char::is_control) {
+            return Err(AllowedEmailError::ControlCharacters);
+        }
+        let len = s.chars().count();
+        if len > Self::MAX_CHARS {
+            return Err(AllowedEmailError::TooLong {
+                max: Self::MAX_CHARS,
+                actual: len,
+            });
+        }
+        if s.chars().any(char::is_whitespace) {
+            return Err(AllowedEmailError::InvalidFormat);
+        }
+        let Some((local, domain)) = s.split_once('@') else {
+            return Err(AllowedEmailError::InvalidFormat);
+        };
+        if local.is_empty() || domain.contains('@') {
+            return Err(AllowedEmailError::InvalidFormat);
+        }
+        if EmailDomain::validate(domain).is_err() {
+            return Err(AllowedEmailError::InvalidFormat);
+        }
+        Ok(())
+    }
+
     pub fn as_str(&self) -> &str {
         self.as_ref()
     }

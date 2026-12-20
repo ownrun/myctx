@@ -11,15 +11,15 @@ fn username_covers_all_variants_sanitization_and_serde() -> Result<(), Box<dyn s
         "alice_2"
     );
 
-    let max_len = "a".repeat(MAX_USERNAME_LEN);
+    let max_len = "a".repeat(Username::MAX_CHARS);
     assert_eq!(Username::try_new(&max_len)?.as_str(), max_len);
 
     assert_eq!(Username::try_new("   "), Err(UsernameError::Empty));
     assert_eq!(
-        Username::try_new("a".repeat(MAX_USERNAME_LEN + 1)),
+        Username::try_new("a".repeat(Username::MAX_CHARS + 1)),
         Err(UsernameError::TooLong {
-            max: MAX_USERNAME_LEN,
-            actual: MAX_USERNAME_LEN + 1
+            max: Username::MAX_CHARS,
+            actual: Username::MAX_CHARS + 1
         })
     );
     assert_eq!(Username::try_new("Alice"), Err(UsernameError::InvalidStart));
@@ -68,15 +68,15 @@ fn display_name_covers_all_variants_and_serde() -> Result<(), Box<dyn std::error
     assert_eq!(dn.as_str(), "Alice Smith");
     assert_eq!(dn.to_string(), "Alice Smith");
     assert_eq!(
-        DisplayName::try_new("a".repeat(MAX_DISPLAY_NAME_CHARS))?.len(),
-        MAX_DISPLAY_NAME_CHARS
+        DisplayName::try_new("a".repeat(DisplayName::MAX_CHARS))?.len(),
+        DisplayName::MAX_CHARS
     );
 
     assert_eq!(
-        DisplayName::try_new("a".repeat(MAX_DISPLAY_NAME_CHARS + 1)),
+        DisplayName::try_new("a".repeat(DisplayName::MAX_CHARS + 1)),
         Err(DisplayNameError::TooLong {
-            max: MAX_DISPLAY_NAME_CHARS,
-            actual: MAX_DISPLAY_NAME_CHARS + 1
+            max: DisplayName::MAX_CHARS,
+            actual: DisplayName::MAX_CHARS + 1
         })
     );
     assert_eq!(
@@ -105,46 +105,46 @@ fn display_name_covers_all_variants_and_serde() -> Result<(), Box<dyn std::error
 #[test]
 fn derive_username_and_sanitize_display_name_handle_edge_cases() {
     assert_eq!(
-        derive_username_candidate(Some("Alice.Smith"), Some("other@example.com"), Some("A")),
+        Username::derive_candidate(Some("Alice.Smith"), Some("other@example.com"), Some("A")),
         "alice_smith"
     );
     assert_eq!(
-        derive_username_candidate(Some("alice@corp.example.com"), None, None),
+        Username::derive_candidate(Some("alice@corp.example.com"), None, None),
         "alice"
     );
     assert_eq!(
-        derive_username_candidate(None, Some("Bob.Jones+1@Example.com"), Some("Bob")),
+        Username::derive_candidate(None, Some("Bob.Jones+1@Example.com"), Some("Bob")),
         "bob_jones_1"
     );
     assert_eq!(
-        derive_username_candidate(Some("   "), None, Some("Jane Doe!")),
+        Username::derive_candidate(Some("   "), None, Some("Jane Doe!")),
         "jane_doe"
     );
     assert_eq!(
-        derive_username_candidate(Some("postgres"), None, None),
+        Username::derive_candidate(Some("postgres"), None, None),
         "u_postgres"
     );
     assert_eq!(
-        derive_username_candidate(Some("space_home"), None, None),
+        Username::derive_candidate(Some("space_home"), None, None),
         "u_space_home"
     );
     assert_eq!(
-        derive_username_candidate(Some("pg_stat"), None, None),
+        Username::derive_candidate(Some("pg_stat"), None, None),
         "u_pg_stat"
     );
     assert_eq!(
-        derive_username_candidate(Some("12345"), None, None),
+        Username::derive_candidate(Some("12345"), None, None),
         "u_12345"
     );
-    assert_eq!(derive_username_candidate(None, None, None), "u_user");
+    assert_eq!(Username::derive_candidate(None, None, None), "u_user");
     assert_eq!(
-        derive_username_candidate(Some("!!!"), Some("@@@"), Some("---")),
+        Username::derive_candidate(Some("!!!"), Some("@@@"), Some("---")),
         "u_user"
     );
 
     let long = "a".repeat(100);
-    let derived_long = derive_username_candidate(Some(&long), None, None);
-    assert_eq!(derived_long.len(), MAX_USERNAME_LEN);
+    let derived_long = Username::derive_candidate(Some(&long), None, None);
+    assert_eq!(derived_long.len(), Username::MAX_CHARS);
     assert!(Username::parse(&derived_long).is_ok());
 
     for (p, e, n) in [
@@ -153,7 +153,7 @@ fn derive_username_and_sanitize_display_name_handle_edge_cases() {
         (None, Some("myctx_mcp@example.com"), None),
         (None, None, Some("___")),
     ] {
-        let candidate = derive_username_candidate(p, e, n);
+        let candidate = Username::derive_candidate(p, e, n);
         assert!(
             Username::parse(&candidate).is_ok(),
             "invalid derived candidate: {candidate:?}"
@@ -161,21 +161,21 @@ fn derive_username_and_sanitize_display_name_handle_edge_cases() {
     }
 
     assert_eq!(
-        sanitize_display_name(Some("  Alice\n\tSmith\x07 "), Some("alice")).as_str(),
+        DisplayName::from_claims(Some("  Alice\n\tSmith\x07 "), Some("alice")).as_str(),
         "Alice Smith"
     );
     assert_eq!(
-        sanitize_display_name(Some("   "), Some("alice_smith")).as_str(),
+        DisplayName::from_claims(Some("   "), Some("alice_smith")).as_str(),
         "alice_smith"
     );
-    assert_eq!(sanitize_display_name(None, None).as_str(), "");
+    assert_eq!(DisplayName::from_claims(None, None).as_str(), "");
     let long_name = "É".repeat(150);
     assert_eq!(
-        sanitize_display_name(Some(&long_name), None)
+        DisplayName::from_claims(Some(&long_name), None)
             .as_str()
             .chars()
             .count(),
-        MAX_DISPLAY_NAME_CHARS
+        DisplayName::MAX_CHARS
     );
 }
 

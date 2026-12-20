@@ -27,5 +27,4 @@ pub use types::{
     CredentialUpdate, ImapCursor, ImapSourceConfig, ImapTlsMode, MAX_PAPERLESS_DOC_ID,
     PaperlessSourceConfig, SOURCE_KIND_IMAP, SOURCE_KIND_PAPERLESS, SenderRule, SourceConfig,
     SourceKind, SourceRecord, SyncMode, normalize_tag_list, parse_sender_rules_lines,
-    validate_source_name,
 };

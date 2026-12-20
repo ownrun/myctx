@@ -16,7 +16,7 @@ use myctx::files::{
 use myctx::oauth::OAuthState;
 use myctx::server::{ServerComponents, build_app};
 use myctx::types::{BlobRef, CapabilityStore, LCB2_FULL_RECORD_BYTES, lcb2_ciphertext_len};
-use myctx::validated::{EffectiveScopes, MAX_AUDIT_REASON_CHARS, StoreName};
+use myctx::validated::{EffectiveScopes, StoreName};
 use myctx_blobs::MockS3Server;
 use myctx_blobs::{BlobStore, ParsedIdentities, StoreRegistry};
 use secrecy::SecretString;
@@ -475,7 +475,7 @@ recipients = ["{pub1}", "{pub_recovery}"]
                 "reason": reason,
             }))
     };
-    let full_reason = "界".repeat(MAX_AUDIT_REASON_CHARS);
+    let full_reason = "界".repeat(500);
     for invalid in [format!("{full_reason}x"), "bad\nreason".to_string()] {
         let response = init_request(&invalid).send().await?;
         assert_eq!(response.status(), StatusCode::BAD_REQUEST);

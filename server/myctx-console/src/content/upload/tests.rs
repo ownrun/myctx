@@ -13,7 +13,7 @@ use myctx_core::audit::AUDIT_ACTOR_UI;
 use myctx_core::db::{DbPools, TxContext};
 use myctx_core::error::AppError;
 use myctx_core::types::BlobRef;
-use myctx_core::validated::{EffectiveScopes, MAX_AUDIT_REASON_CHARS};
+use myctx_core::validated::EffectiveScopes;
 use myctx_files::security::resolve_and_enforce_upload_policy;
 use myctx_files::upload::{MAX_DESCRIPTION_BYTES, StagedUpload, map_multipart_rejection};
 use tokio::io::AsyncReadExt as _;
@@ -351,7 +351,7 @@ async fn single_shot_multipart_hygiene_limits_and_fragmented_prefix_replay() -> 
 
     // 5. Strict field hygiene rejections (400 Bad Request, or 413 for oversized text fields).
     let oversize_text = vec![b'x'; MAX_DESCRIPTION_BYTES + 1];
-    let long_reason = "界".repeat(MAX_AUDIT_REASON_CHARS + 1);
+    let long_reason = "界".repeat(501);
     let bad_cases: Vec<(&str, StatusCode, Vec<u8>)> = vec![
         (
             "0-byte file",

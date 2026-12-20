@@ -8,16 +8,16 @@ fn store_name_covers_all_variants_sanitization_and_serde() -> Result<(), Box<dyn
     assert_eq!(name.env_suffix(), "MY_R2");
     assert_eq!(StoreName::parse_strict("myb2")?.as_str(), "myb2");
     assert_eq!(
-        StoreName::try_new("a".repeat(MAX_STORE_NAME_LEN))?.len(),
-        MAX_STORE_NAME_LEN
+        StoreName::try_new("a".repeat(StoreName::MAX_CHARS))?.len(),
+        StoreName::MAX_CHARS
     );
 
     assert_eq!(StoreName::try_new("   "), Err(StoreNameError::Empty));
     assert_eq!(
-        StoreName::try_new("a".repeat(MAX_STORE_NAME_LEN + 1)),
+        StoreName::try_new("a".repeat(StoreName::MAX_CHARS + 1)),
         Err(StoreNameError::TooLong {
-            max: MAX_STORE_NAME_LEN,
-            actual: MAX_STORE_NAME_LEN + 1,
+            max: StoreName::MAX_CHARS,
+            actual: StoreName::MAX_CHARS + 1,
         })
     );
     assert_eq!(StoreName::try_new("1b2"), Err(StoreNameError::InvalidStart));
@@ -35,7 +35,7 @@ fn store_name_covers_all_variants_sanitization_and_serde() -> Result<(), Box<dyn
         StoreName::parse_strict(" myb2 "),
         Err(StoreNameError::InvalidStart)
     );
-    for reserved in RESERVED_STORE_NAMES {
+    for reserved in StoreName::RESERVED {
         assert_eq!(
             StoreName::try_new(*reserved),
             Err(StoreNameError::Reserved((*reserved).to_string()))
@@ -210,10 +210,10 @@ fn s3_bucket_prefix_and_region_cover_all_variants() -> Result<(), Box<dyn std::e
     assert_eq!(empty_p.join_key("keys/gen-1.age"), "keys/gen-1.age");
     assert_eq!(S3Prefix::default().as_str(), "");
     assert_eq!(
-        S3Prefix::try_new("a".repeat(MAX_S3_PREFIX_BYTES + 1)),
+        S3Prefix::try_new("a".repeat(S3Prefix::MAX_BYTES + 1)),
         Err(S3PrefixError::TooLong {
-            max: MAX_S3_PREFIX_BYTES,
-            actual: MAX_S3_PREFIX_BYTES + 1,
+            max: S3Prefix::MAX_BYTES,
+            actual: S3Prefix::MAX_BYTES + 1,
         })
     );
     assert_eq!(
@@ -255,10 +255,10 @@ fn s3_bucket_prefix_and_region_cover_all_variants() -> Result<(), Box<dyn std::e
     assert_eq!(S3Region::try_new("auto")?.as_str(), "auto");
     assert_eq!(S3Region::try_new("  "), Err(S3RegionError::Empty));
     assert_eq!(
-        S3Region::try_new("a".repeat(MAX_S3_REGION_LEN + 1)),
+        S3Region::try_new("a".repeat(S3Region::MAX_CHARS + 1)),
         Err(S3RegionError::TooLong {
-            max: MAX_S3_REGION_LEN,
-            actual: MAX_S3_REGION_LEN + 1,
+            max: S3Region::MAX_CHARS,
+            actual: S3Region::MAX_CHARS + 1,
         })
     );
     assert_eq!(
