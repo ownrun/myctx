@@ -19,7 +19,7 @@ jobs:
 
     steps:
       - name: Checkout
-        uses: useblacksmith/checkout@75c49b6ed30ce59336e596cfcfac155f8 # v1.8.3
+        uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1.8.3
         with:
           fetch-depth: 1
           persist-credentials: false
