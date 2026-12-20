@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## v0.1.0-rc.4
 
 **Breaking change for existing installations.** The same versioned note is now called a document throughout myctx. IDs, history, attachments, sharing, secret approvals and embeddings carry over. Old API names have no aliases.
 
