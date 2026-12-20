@@ -1,6 +1,6 @@
 use nutype::nutype;
 
-use super::to_ascii_lowercase_string;
+use super::{ValidationError, to_ascii_lowercase_string};
 
 pub const MAX_SPACE_NAME_LEN: usize = 63;
 pub const MAX_DOCUMENT_TITLE_CHARS: usize = 300;
@@ -180,6 +180,25 @@ single_line_validator!(validate_tag, TagError, "tag", MAX_TAG_CHARS);
 pub struct Tag(String);
 
 impl Tag {
+    /// Count submitted entries before discarding blank and duplicate tags.
+    pub fn normalize_list(
+        tags: &[String],
+        max_count: usize,
+    ) -> Result<Vec<String>, ValidationError> {
+        if tags.len() > max_count {
+            return Err(ValidationError::TooManyTags { max_count });
+        }
+        let mut normalized = Vec::with_capacity(tags.len());
+        for tag in tags {
+            if !tag.trim().is_empty() {
+                normalized.push(Self::try_new(tag)?.into_inner());
+            }
+        }
+        normalized.sort_unstable();
+        normalized.dedup();
+        Ok(normalized)
+    }
+
     pub fn as_str(&self) -> &str {
         self.as_ref()
     }

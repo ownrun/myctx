@@ -1,3 +1,7 @@
+pub mod catalog;
+pub mod history;
+pub mod relations;
+
 use std::collections::{HashMap, HashSet};
 
 use chrono::{DateTime, Utc};
@@ -647,6 +651,7 @@ pub async fn load_document_version_detail(
            archived_at
          FROM context.document_versions
          WHERE document_id = $1::uuid AND version = $2::integer
+           AND EXISTS (SELECT 1 FROM context.documents WHERE id = $1::uuid)
          ORDER BY changed_at DESC
          LIMIT 1",
     )
@@ -808,200 +813,255 @@ pub async fn get_document_detail(
 ) -> Result<DocumentDetailRecord, AppError> {
     pools
         .with_user_tx(ctx, move |tx| {
-            Box::pin(async move {
-                macro_rules! document_select {
-                    ($offset_param:literal, $len_param:literal, $arch_expr:literal, $from_where:literal) => {
-                        concat!(
-                            "SELECT
-                               id, space, title,
-                               substring(body FROM ($",
-                            $offset_param,
-                            "::integer + 1) FOR $",
-                            $len_param,
-                            "::integer) AS body,
-                               char_length(body)::integer AS body_total_chars,
-                               tags, external_key, starts_on, ends_on,
-                               CASE WHEN ends_on IS NOT NULL
-                                 THEN FLOOR(EXTRACT(EPOCH FROM (ends_on - now())) / 86400)::integer
-                                 ELSE NULL
-                               END AS days_left,
-                               version, ",
-                            $arch_expr,
-                            " AS archived_at,
-                               created_by, updated_by, created_at, updated_at,
-                               context.my_document_access(id) AS my_access_level,
-                               (pg_catalog.has_schema_privilege(current_user, 'vault', 'USAGE')
-                                AND context.has_scope('vault:read')) AS can_access_vault,
-                               context.document_has_secret(id) AS has_secret, context.secret_file_names(id) AS secret_files
-                             FROM ",
-                            $from_where
-                        )
-                    };
-                }
-
-                let row = match params.lookup {
-                    DocumentLookup::ById {
-                        id,
-                        include_archived,
-                    } => sqlx::query(document_select!(
-                        "2",
-                        "3",
-                        "archived_at",
-                        "context.documents WHERE id = $1::uuid AND ($4::boolean OR archived_at IS NULL)"
-                    ))
-                    .bind(id)
-                    .bind(params.body_offset)
-                    .bind(params.max_body_chars)
-                    .bind(include_archived)
-                    .fetch_optional(&mut **tx)
-                    .await
-                    .map_err(AppError::from_sqlx)?,
-                    DocumentLookup::ByExternalKey {
-                        space,
-                        external_key,
-                    } => sqlx::query(document_select!(
-                        "3",
-                        "4",
-                        "NULL::timestamptz",
-                        "context.active_documents WHERE space = $1 AND external_key = $2"
-                    ))
-                    .bind(space)
-                    .bind(external_key)
-                    .bind(params.body_offset)
-                    .bind(params.max_body_chars)
-                    .fetch_optional(&mut **tx)
-                    .await
-                    .map_err(AppError::from_sqlx)?,
-                }
-                .ok_or_else(|| AppError::tool(McpErrorCode::NotFound, "Document not found."))?;
-
-                let document_id: Uuid = row.get("id");
-                let latest_version: i32 = row.get("version");
-                let my_access_level: i16 = row.get("my_access_level");
-                let can_access_vault: bool = row.get("can_access_vault");
-                let has_secret_flag: bool = row.get("has_secret");
-
-                let (members, circles) =
-                    load_document_acl_rows(tx, document_id, params.member_order).await?;
-                let (outgoing_links, incoming_links) = if params.include_links {
-                    load_document_links_by_dir(tx, document_id, false).await?
-                } else {
-                    (Vec::new(), Vec::new())
-                };
-
-                // Only query vault.* when caller has vault schema USAGE and `vault:read` scope.
-                // `has_secret` is already resolved via `context.document_has_secret(id)` even without `vault:read`.
-                let (secret_privileges, secret_version, has_secret, files) = if can_access_vault {
-                    let files =
-                        load_document_files(tx, document_id, params.files_newest_first, params.focus_file)
-                            .await?;
-                    if params.include_secret_privileges {
-                        let privs = vault_secret_privileges(tx).await?;
-                        let sec_ver: Option<i32> = if privs.can_select_secrets {
-                            sqlx::query_scalar(
-                                "SELECT version FROM vault.secrets WHERE document_id = $1::uuid",
-                            )
-                            .bind(document_id)
-                            .fetch_optional(&mut **tx)
-                            .await
-                            .map_err(AppError::from_sqlx)?
-                        } else {
-                            None
-                        };
-                        (privs, sec_ver, Some(has_secret_flag), files)
-                    } else {
-                        (
-                            VaultSecretPrivileges::default(),
-                            None,
-                            Some(has_secret_flag),
-                            files,
-                        )
-                    }
-                } else {
-                    (
-                        VaultSecretPrivileges::default(),
-                        None,
-                        Some(has_secret_flag),
-                        Vec::new(),
-                    )
-                };
-
-                let mut rec = DocumentDetailRecord {
-                    id: document_id,
-                    space: row.get("space"),
-                    title: row.get("title"),
-                    body: row.get("body"),
-                    body_total_chars: row.get("body_total_chars"),
-                    tags: row.get("tags"),
-                    external_key: row.get("external_key"),
-                    starts_on: row.get("starts_on"),
-                    ends_on: row.get("ends_on"),
-                    days_left: row.get("days_left"),
-                    version: latest_version,
-                    latest_version,
-                    is_historical: false,
-                    created_by: row.get("created_by"),
-                    updated_by: row.get("updated_by"),
-                    created_at: row.get("created_at"),
-                    updated_at: row.get("updated_at"),
-                    archived_at: row.get("archived_at"),
-                    changed_at: None,
-                    changed_by: None,
-                    actor_app: None,
-                    change_reason: None,
-                    changed_fields: None,
-                    my_access_level,
-                    can_access_vault,
-                    secret_privileges,
-                    secret_version,
-                    has_secret,
-                    secret_files: row.get("secret_files"),
-                    members,
-                    circles,
-                    outgoing_links,
-                    incoming_links,
-                    files,
-                };
-
-                if let Some(req_ver) = params.requested_version {
-                    let ver = load_document_version_detail(
-                        tx,
-                        document_id,
-                        req_ver,
-                        params.body_offset,
-                        params.max_body_chars,
-                    )
-                    .await?
-                    .ok_or_else(|| {
-                        AppError::tool(
-                            McpErrorCode::NotFound,
-                            "Requested document version not found.",
-                        )
-                    })?;
-                    rec.space = ver.space;
-                    rec.title = ver.title;
-                    rec.body = ver.body;
-                    rec.body_total_chars = ver.body_total_chars;
-                    rec.tags = ver.tags;
-                    rec.starts_on = ver.starts_on;
-                    rec.ends_on = ver.ends_on;
-                    rec.days_left = ver.days_left;
-                    rec.version = ver.version;
-                    rec.is_historical = true;
-                    rec.archived_at = ver.archived_at;
-                    rec.updated_by = ver.changed_by.clone();
-                    rec.updated_at = ver.changed_at;
-                    rec.changed_at = Some(ver.changed_at);
-                    rec.changed_by = Some(ver.changed_by);
-                    rec.actor_app = ver.actor_app;
-                    rec.change_reason = ver.change_reason;
-                    rec.changed_fields = Some(ver.changed_fields);
-                }
-
-                Ok(rec)
-            })
+            Box::pin(get_document_detail_in_tx(tx, params))
         })
         .await
+}
+
+/// Load the document while a caller still holds its write lock.
+pub async fn get_document_detail_in_tx(
+    tx: &mut Transaction<'_, Postgres>,
+    params: GetDocumentParams,
+) -> Result<DocumentDetailRecord, AppError> {
+    macro_rules! document_select {
+        ($offset_param:literal, $len_param:literal, $arch_expr:literal, $from_where:literal) => {
+            concat!(
+                "SELECT
+                   id, space, title,
+                   substring(body FROM ($",
+                $offset_param,
+                "::integer + 1) FOR $",
+                $len_param,
+                "::integer) AS body,
+                   char_length(body)::integer AS body_total_chars,
+                   tags, external_key, starts_on, ends_on,
+                   CASE WHEN ends_on IS NOT NULL
+                     THEN FLOOR(EXTRACT(EPOCH FROM (ends_on - now())) / 86400)::integer
+                     ELSE NULL
+                   END AS days_left,
+                   version, ",
+                $arch_expr,
+                " AS archived_at,
+                   created_by, updated_by, created_at, updated_at,
+                   context.my_document_access(id) AS my_access_level,
+                   (pg_catalog.has_schema_privilege(current_user, 'vault', 'USAGE')
+                    AND context.has_scope('vault:read')) AS can_access_vault,
+                   context.document_has_secret(id) AS has_secret, context.secret_file_names(id) AS secret_files
+                 FROM ",
+                $from_where
+            )
+        };
+    }
+
+    let row = match params.lookup {
+        DocumentLookup::ById {
+            id,
+            include_archived,
+        } => sqlx::query(document_select!(
+            "2",
+            "3",
+            "archived_at",
+            "context.documents WHERE id = $1::uuid AND ($4::boolean OR archived_at IS NULL)"
+        ))
+        .bind(id)
+        .bind(params.body_offset)
+        .bind(params.max_body_chars)
+        .bind(include_archived)
+        .fetch_optional(&mut **tx)
+        .await
+        .map_err(AppError::from_sqlx)?,
+        DocumentLookup::ByExternalKey {
+            space,
+            external_key,
+        } => sqlx::query(document_select!(
+            "3",
+            "4",
+            "NULL::timestamptz",
+            "context.active_documents WHERE space = $1 AND external_key = $2"
+        ))
+        .bind(space)
+        .bind(external_key)
+        .bind(params.body_offset)
+        .bind(params.max_body_chars)
+        .fetch_optional(&mut **tx)
+        .await
+        .map_err(AppError::from_sqlx)?,
+    }
+    .ok_or_else(|| AppError::tool(McpErrorCode::NotFound, "Document not found."))?;
+
+    let document_id: Uuid = row.get("id");
+    let latest_version: i32 = row.get("version");
+    let my_access_level: i16 = row.get("my_access_level");
+    let can_access_vault: bool = row.get("can_access_vault");
+    let has_secret_flag: bool = row.get("has_secret");
+
+    let (members, circles) = load_document_acl_rows(tx, document_id, params.member_order).await?;
+    let (outgoing_links, incoming_links) = if params.include_links {
+        load_document_links_by_dir(tx, document_id, false).await?
+    } else {
+        (Vec::new(), Vec::new())
+    };
+
+    // Only query vault.* when caller has vault schema USAGE and `vault:read` scope.
+    // `has_secret` is already resolved via `context.document_has_secret(id)` even without `vault:read`.
+    let (secret_privileges, secret_version, has_secret, files) = if can_access_vault {
+        let files = load_document_files(
+            tx,
+            document_id,
+            params.files_newest_first,
+            params.focus_file,
+        )
+        .await?;
+        if params.include_secret_privileges {
+            let privs = vault_secret_privileges(tx).await?;
+            let sec_ver: Option<i32> = if privs.can_select_secrets {
+                sqlx::query_scalar("SELECT version FROM vault.secrets WHERE document_id = $1::uuid")
+                    .bind(document_id)
+                    .fetch_optional(&mut **tx)
+                    .await
+                    .map_err(AppError::from_sqlx)?
+            } else {
+                None
+            };
+            (privs, sec_ver, Some(has_secret_flag), files)
+        } else {
+            (
+                VaultSecretPrivileges::default(),
+                None,
+                Some(has_secret_flag),
+                files,
+            )
+        }
+    } else {
+        (
+            VaultSecretPrivileges::default(),
+            None,
+            Some(has_secret_flag),
+            Vec::new(),
+        )
+    };
+
+    let mut rec = DocumentDetailRecord {
+        id: document_id,
+        space: row.get("space"),
+        title: row.get("title"),
+        body: row.get("body"),
+        body_total_chars: row.get("body_total_chars"),
+        tags: row.get("tags"),
+        external_key: row.get("external_key"),
+        starts_on: row.get("starts_on"),
+        ends_on: row.get("ends_on"),
+        days_left: row.get("days_left"),
+        version: latest_version,
+        latest_version,
+        is_historical: false,
+        created_by: row.get("created_by"),
+        updated_by: row.get("updated_by"),
+        created_at: row.get("created_at"),
+        updated_at: row.get("updated_at"),
+        archived_at: row.get("archived_at"),
+        changed_at: None,
+        changed_by: None,
+        actor_app: None,
+        change_reason: None,
+        changed_fields: None,
+        my_access_level,
+        can_access_vault,
+        secret_privileges,
+        secret_version,
+        has_secret,
+        secret_files: row.get("secret_files"),
+        members,
+        circles,
+        outgoing_links,
+        incoming_links,
+        files,
+    };
+
+    if let Some(req_ver) = params.requested_version {
+        let ver = load_document_version_detail(
+            tx,
+            document_id,
+            req_ver,
+            params.body_offset,
+            params.max_body_chars,
+        )
+        .await?
+        .ok_or_else(|| {
+            AppError::tool(
+                McpErrorCode::NotFound,
+                "Requested document version not found.",
+            )
+        })?;
+        rec.space = ver.space;
+        rec.title = ver.title;
+        rec.body = ver.body;
+        rec.body_total_chars = ver.body_total_chars;
+        rec.tags = ver.tags;
+        rec.starts_on = ver.starts_on;
+        rec.ends_on = ver.ends_on;
+        rec.days_left = ver.days_left;
+        rec.version = ver.version;
+        rec.is_historical = true;
+        rec.archived_at = ver.archived_at;
+        rec.updated_by = ver.changed_by.clone();
+        rec.updated_at = ver.changed_at;
+        rec.changed_at = Some(ver.changed_at);
+        rec.changed_by = Some(ver.changed_by);
+        rec.actor_app = ver.actor_app;
+        rec.change_reason = ver.change_reason;
+        rec.changed_fields = Some(ver.changed_fields);
+    }
+
+    Ok(rec)
+}
+
+/// Apply a partial edit, preserving omitted fields and checking the caller's version.
+pub async fn patch_document_in_tx(
+    tx: &mut Transaction<'_, Postgres>,
+    document_id: Uuid,
+    expected_version: i32,
+    title: Option<&str>,
+    body: Option<&str>,
+    tags: Option<&[String]>,
+) -> Result<(), AppError> {
+    let updated = sqlx::query(
+        "UPDATE context.documents
+         SET
+           title = COALESCE($3::text, title),
+           body  = COALESCE($4::text, body),
+           tags  = COALESCE($5::text[], tags)
+         WHERE id = $1::uuid
+           AND version = $2::integer
+           AND archived_at IS NULL",
+    )
+    .bind(document_id)
+    .bind(expected_version)
+    .bind(title)
+    .bind(body)
+    .bind(tags)
+    .execute(&mut **tx)
+    .await
+    .map_err(AppError::from_sqlx)?;
+
+    if updated.rows_affected() == 1 {
+        return Ok(());
+    }
+
+    let row = fetch_document_diag(tx, document_id).await?;
+    if row.get::<i16, _>("my_access") < 2 {
+        return Err(AppError::tool(
+            McpErrorCode::WriteAccessDenied,
+            "You only have read access to this document and cannot edit it.",
+        ));
+    }
+    if row.get::<Option<DateTime<Utc>>, _>("archived_at").is_some() {
+        return Err(AppError::tool(
+            McpErrorCode::DocumentArchived,
+            "Document is archived and cannot be edited directly.",
+        ));
+    }
+    Err(version_conflict(expected_version, &row).into_app_error(Some("Reload and try again.")))
 }
 
 // ============================================================================
@@ -1024,14 +1084,17 @@ async fn fetch_document_diag(
     .ok_or_else(|| AppError::tool(McpErrorCode::NotFound, "Document not found."))
 }
 
-fn version_conflict_err(expected_version: i32, row: &sqlx::postgres::PgRow) -> AppError {
+fn version_conflict(expected_version: i32, row: &sqlx::postgres::PgRow) -> VersionConflictDetails {
     VersionConflictDetails {
         expected_version,
         current_version: row.get("version"),
         updated_by: row.get("updated_by"),
         updated_at: row.get("updated_at"),
     }
-    .into_app_error(None)
+}
+
+fn version_conflict_err(expected_version: i32, row: &sqlx::postgres::PgRow) -> AppError {
+    version_conflict(expected_version, row).into_app_error(None)
 }
 
 fn map_archive_row(row: &sqlx::postgres::PgRow, changed: bool) -> DocumentArchiveStateResult {

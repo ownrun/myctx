@@ -1,0 +1,386 @@
+use myctx_core::types::{BlobRef, MAX_QUERY_CHARS};
+use myctx_store::compute_body_pagination;
+use myctx_store::documents::DocumentSortOrder as SortOrder;
+use rstest::rstest;
+use uuid::Uuid;
+
+use super::*;
+use crate::content::dto::*;
+
+fn seg(text: &str, highlight: bool) -> SnippetSegment {
+    SnippetSegment {
+        text: text.to_string(),
+        highlight,
+    }
+}
+
+#[rstest]
+#[case::empty("", "", vec![])]
+#[case::plain_only("Plain summary text", "Plain summary text", vec![seg("Plain summary text", false)])]
+#[case::single_match("Renew **passport** soon", "Renew passport soon", vec![seg("Renew ", false), seg("passport", true), seg(" soon", false)])]
+#[case::multiple_matches("**Alice** renewed **passport** in **2026**", "Alice renewed passport in 2026", vec![seg("Alice", true), seg(" renewed ", false), seg("passport", true), seg(" in ", false), seg("2026", true)])]
+#[case::unterminated_trailing("Truncated **passpor", "Truncated passpor", vec![seg("Truncated passpor", false)])]
+#[case::empty_markers("Before **** after", "Before  after", vec![seg("Before  after", false)])]
+#[case::bilingual_ru("Нужно продлить **паспорт** до **весны**", "Нужно продлить паспорт до весны", vec![seg("Нужно продлить ", false), seg("паспорт", true), seg(" до ", false), seg("весны", true)])]
+#[case::literal_html_untouched("Check <b>tag</b> and **match**", "Check <b>tag</b> and match", vec![seg("Check <b>tag</b> and ", false), seg("match", true)])]
+fn parse_search_snippet_cases(
+    #[case] raw: &str,
+    #[case] expected_plain: &str,
+    #[case] expected_segments: Vec<SnippetSegment>,
+) {
+    let (plain, segments) = parse_search_snippet(raw);
+    assert_eq!(plain, expected_plain);
+    assert_eq!(segments, expected_segments);
+}
+
+#[rstest]
+#[case::plain("Hello world 2026.", "Hello world 2026.")]
+#[case::markdown_table(
+    "## Italy 2026 | City | Dates | |---|---| | Rome | Jun 1 |",
+    "Italy 2026 City Dates Rome Jun 1"
+)]
+#[case::only_dividers("| --- | :---: | --- |", "")]
+fn clean_browse_snippet_cases(#[case] raw: &str, #[case] expected: &str) {
+    assert_eq!(clean_browse_snippet(raw), expected);
+}
+
+#[test]
+fn documents_query_clamping_and_defaults() -> anyhow::Result<()> {
+    let defaults =
+        parse_documents_params(&DocumentsQuery::default()).map_err(|e| anyhow::anyhow!("{e}"))?;
+    assert_eq!(defaults.query, None);
+    assert_eq!(defaults.space, None);
+    assert!(defaults.tags.is_empty());
+    assert_eq!(defaults.origin, None);
+    assert_eq!(defaults.source_prefix, None);
+    assert_eq!(defaults.expiring_days, None);
+    assert!(!defaults.include_archived);
+    assert_eq!(defaults.sort, None);
+    assert_eq!(defaults.limit, 30);
+    assert_eq!(defaults.offset, 0);
+
+    // Empty strings treated cleanly as omitted
+    let empties = parse_documents_params(&DocumentsQuery {
+        q: Some("   ".into()),
+        space: Some("".into()),
+        tag: Some("  ".into()),
+        tags: Some(" , , ".into()),
+        origin: Some("  ".into()),
+        source_prefix: Some(" ".into()),
+        expiring_days: Some("".into()),
+        include_archived: Some("".into()),
+        sort: Some("  ".into()),
+        limit: Some("".into()),
+        offset: Some("".into()),
+    })
+    .map_err(|e| anyhow::anyhow!("{e}"))?;
+    assert_eq!(empties, defaults);
+
+    // Out-of-range values clamp cleanly; multi-tag merges legacy `tag` + `tags` with Unicode folding & dedup
+    let clamped_hi = parse_documents_params(&DocumentsQuery {
+        q: Some("  Passport  ".into()),
+        space: Some(" Family ".into()),
+        tag: Some(" Travel ".into()),
+        tags: Some("Школа, travel , Kid1 ".into()),
+        origin: Some("EMAIL".into()),
+        source_prefix: Some("019A2B3C4D5E".into()),
+        expiring_days: Some("99999".into()),
+        include_archived: Some("true".into()),
+        sort: Some(" TITLE ".into()),
+        limit: Some("999".into()),
+        offset: Some("99999".into()),
+    })
+    .map_err(|e| anyhow::anyhow!("{e}"))?;
+    assert_eq!(clamped_hi.query.as_deref(), Some("Passport"));
+    assert_eq!(clamped_hi.space.as_deref(), Some("family"));
+    assert_eq!(clamped_hi.tags, vec!["школа", "travel", "kid1"]);
+    assert_eq!(clamped_hi.origin, Some(OriginFilter::Email));
+    assert_eq!(
+        clamped_hi.source_prefix.as_deref(),
+        Some("email:019a2b3c4d5e:")
+    );
+    assert_eq!(clamped_hi.expiring_days, Some(3650));
+    assert!(clamped_hi.include_archived);
+    assert_eq!(clamped_hi.sort, Some(SortOrder::Title));
+    assert_eq!(clamped_hi.limit, 50);
+    assert_eq!(clamped_hi.offset, 5000);
+
+    let clamped_lo = parse_documents_params(&DocumentsQuery {
+        origin: Some("note".into()),
+        expiring_days: Some("-10".into()),
+        limit: Some("0".into()),
+        offset: Some("-5".into()),
+        ..Default::default()
+    })
+    .map_err(|e| anyhow::anyhow!("{e}"))?;
+    assert_eq!(clamped_lo.origin, Some(OriginFilter::Note));
+    assert_eq!(clamped_lo.expiring_days, Some(1));
+    assert_eq!(clamped_lo.limit, 1);
+    assert_eq!(clamped_lo.offset, 0);
+    Ok(())
+}
+
+#[test]
+fn documents_query_rejects_invalid_tags_origin_and_source_prefix() -> anyhow::Result<()> {
+    // >10 distinct tags rejected
+    let eleven_tags = (0..=MAX_FILTER_TAGS_COUNT)
+        .map(|i| format!("t{i}"))
+        .collect::<Vec<_>>()
+        .join(",");
+    assert!(
+        parse_documents_params(&DocumentsQuery {
+            tags: Some(eleven_tags),
+            ..Default::default()
+        })
+        .is_err()
+    );
+    // Exactly 10 tags accepted
+    let ten_tags = (0..MAX_FILTER_TAGS_COUNT)
+        .map(|i| format!("t{i}"))
+        .collect::<Vec<_>>()
+        .join(",");
+    assert_eq!(
+        parse_documents_params(&DocumentsQuery {
+            tags: Some(ten_tags),
+            ..Default::default()
+        })
+        .map_err(|e| anyhow::anyhow!("{e}"))?
+        .tags
+        .len(),
+        MAX_FILTER_TAGS_COUNT
+    );
+
+    // Invalid origin allowlist
+    assert!(
+        parse_documents_params(&DocumentsQuery {
+            origin: Some("sms".into()),
+            ..Default::default()
+        })
+        .is_err()
+    );
+
+    // Invalid source_prefix: too short, too long, non-hex
+    for bad in ["1234567", &"a".repeat(33), "zzzzzzzz", "1234-5678"] {
+        assert!(
+            parse_documents_params(&DocumentsQuery {
+                source_prefix: Some(bad.into()),
+                ..Default::default()
+            })
+            .is_err(),
+            "expected source_prefix `{bad}` to be rejected"
+        );
+    }
+    // Valid 8-char and 32-char hex prefixes accepted
+    assert_eq!(
+        parse_source_prefix(Some("deadbeef"))
+            .map_err(|e| anyhow::anyhow!("{e}"))?
+            .as_deref(),
+        Some("email:deadbeef:")
+    );
+    let hex32 = "0123456789abcdef0123456789abcdef";
+    assert_eq!(
+        parse_source_prefix(Some(hex32))
+            .map_err(|e| anyhow::anyhow!("{e}"))?
+            .as_deref(),
+        Some(format!("email:{hex32}:").as_str())
+    );
+    Ok(())
+}
+
+#[test]
+fn documents_query_rejects_oversized_q_and_malformed_numbers() -> anyhow::Result<()> {
+    let too_long = "a".repeat(MAX_QUERY_CHARS + 1);
+    let Err(err) = parse_documents_params(&DocumentsQuery {
+        q: Some(too_long),
+        ..Default::default()
+    }) else {
+        anyhow::bail!("expected error for oversized query");
+    };
+    assert!(err.contains("maximum length"));
+
+    let at_limit = "a".repeat(MAX_QUERY_CHARS);
+    assert!(
+        parse_documents_params(&DocumentsQuery {
+            q: Some(at_limit),
+            ..Default::default()
+        })
+        .is_ok()
+    );
+
+    assert!(
+        parse_documents_params(&DocumentsQuery {
+            limit: Some("abc".into()),
+            ..Default::default()
+        })
+        .is_err()
+    );
+    assert!(
+        parse_documents_params(&DocumentsQuery {
+            include_archived: Some("maybe".into()),
+            ..Default::default()
+        })
+        .is_err()
+    );
+    Ok(())
+}
+
+#[rstest]
+#[case::omitted(None, Ok(None))]
+#[case::empty(Some(""), Ok(None))]
+#[case::whitespace(Some("   "), Ok(None))]
+#[case::updated(Some("updated"), Ok(Some(SortOrder::Updated)))]
+#[case::created(Some("  CREATED "), Ok(Some(SortOrder::Created)))]
+#[case::title(Some("Title"), Ok(Some(SortOrder::Title)))]
+#[case::expiring(Some("expiring"), Ok(Some(SortOrder::Expiring)))]
+#[case::version(Some("VERSION"), Ok(Some(SortOrder::Version)))]
+#[case::relevance(Some("relevance"), Ok(Some(SortOrder::Relevance)))]
+#[case::rejects_unknown(Some("drop_table"), Err("Invalid sort parameter."))]
+#[case::rejects_sql_injection(
+    Some("updated; DROP TABLE context.documents"),
+    Err("Invalid sort parameter.")
+)]
+#[case::rejects_desc_suffix(Some("updated_desc"), Err("Invalid sort parameter."))]
+fn parse_sort_param_cases(
+    #[case] raw: Option<&str>,
+    #[case] expected: Result<Option<SortOrder>, &str>,
+) {
+    assert_eq!(parse_sort_param(raw), expected.map_err(str::to_string));
+}
+
+#[test]
+fn detail_query_clamping_and_pagination() -> anyhow::Result<()> {
+    let defaults =
+        parse_detail_params(&DocumentDetailQuery::default()).map_err(|e| anyhow::anyhow!("{e}"))?;
+    assert_eq!(defaults.body_offset, 0);
+    assert_eq!(defaults.max_body_chars, 50_000);
+    assert!(!defaults.include_archived);
+
+    let clamped = parse_detail_params(&DocumentDetailQuery {
+        focus_file: None,
+        body_offset: Some("-50".into()),
+        max_body_chars: Some("500".into()),
+        include_archived: Some("1".into()),
+    })
+    .map_err(|e| anyhow::anyhow!("{e}"))?;
+    assert_eq!(clamped.body_offset, 0);
+    assert_eq!(clamped.max_body_chars, 1_000);
+    assert!(clamped.include_archived);
+
+    let clamped_hi = parse_detail_params(&DocumentDetailQuery {
+        focus_file: None,
+        body_offset: Some("1000".into()),
+        max_body_chars: Some("999999".into()),
+        include_archived: None,
+    })
+    .map_err(|e| anyhow::anyhow!("{e}"))?;
+    assert_eq!(clamped_hi.body_offset, 1000);
+    assert_eq!(clamped_hi.max_body_chars, 100_000);
+
+    let max_offset = parse_detail_params(&DocumentDetailQuery {
+        focus_file: None,
+        body_offset: Some(i32::MAX.to_string()),
+        max_body_chars: None,
+        include_archived: None,
+    })
+    .map_err(|e| anyhow::anyhow!("{e}"))?;
+    assert_eq!(max_offset.body_offset, i32::MAX - 1);
+    assert_eq!(
+        normalize_opt_filter(Some("  Школа ")).as_deref(),
+        Some("школа")
+    );
+    assert_eq!(clamped_hi.max_body_chars, 100_000);
+
+    // Body pagination math
+    assert_eq!(
+        compute_body_pagination(0, 120_000, 50_000),
+        (120_000, 0, true, Some(50_000))
+    );
+    assert_eq!(
+        compute_body_pagination(100_000, 120_000, 20_000),
+        (120_000, 100_000, false, None)
+    );
+    assert_eq!(
+        compute_body_pagination(200_000, 120_000, 0),
+        (120_000, 200_000, false, None)
+    );
+    Ok(())
+}
+
+#[test]
+fn classify_file_for_ui_hides_blob_uri_and_keeps_external_refs() {
+    let hex = "a".repeat(64);
+    let blob_uri = format!("blob:sha256/{hex}");
+    let (dl, blob_ref, pub_uri) = classify_file_for_ui(false, Some(&blob_uri));
+    assert!(dl);
+    assert_eq!(blob_ref.as_ref().map(BlobRef::to_uri), Some(blob_uri));
+    assert_eq!(pub_uri, None);
+
+    let store_uri = format!("store:myb2/v1/{}", Uuid::now_v7());
+    let (dl, blob_ref, pub_uri) = classify_file_for_ui(false, Some(&store_uri));
+    assert!(dl);
+    assert_eq!(blob_ref.as_ref().map(BlobRef::to_uri), Some(store_uri));
+    assert_eq!(pub_uri, None);
+
+    let (dl, blob_ref, pub_uri) = classify_file_for_ui(false, Some("store:malformed/bad"));
+    assert!(!dl);
+    assert_eq!(blob_ref, None);
+    assert_eq!(pub_uri, None);
+
+    let (dl, blob_ref, pub_uri) = classify_file_for_ui(false, Some("blob:sha256/nothex"));
+    assert!(!dl);
+    assert_eq!(blob_ref, None);
+    assert_eq!(pub_uri, None);
+
+    let (dl, blob_ref, pub_uri) = classify_file_for_ui(true, None);
+    assert!(dl);
+    assert_eq!(blob_ref, None);
+    assert_eq!(pub_uri, None);
+
+    let (dl, blob_ref, pub_uri) = classify_file_for_ui(false, Some("paperless:doc/142"));
+    assert!(!dl);
+    assert_eq!(blob_ref, None);
+    assert_eq!(pub_uri.as_deref(), Some("paperless:doc/142"));
+
+    let (dl, blob_ref, pub_uri) = classify_file_for_ui(false, Some("immich:asset/1234"));
+    assert!(!dl);
+    assert_eq!(blob_ref, None);
+    assert_eq!(pub_uri.as_deref(), Some("immich:asset/1234"));
+}
+
+#[rstest]
+#[case::pdf(true, "application/pdf", Some("pdf"))]
+#[case::png(true, "image/png", Some("image"))]
+#[case::jpeg_upper(true, "IMAGE/JPEG", Some("image"))]
+#[case::heic(true, "image/heic", Some("image"))]
+#[case::text_plain(true, "text/plain; charset=utf-8", Some("text"))]
+#[case::markdown(true, "text/markdown", Some("text"))]
+#[case::json(true, "application/json", Some("text"))]
+#[case::yaml(true, "application/x-yaml", Some("text"))]
+#[case::rejects_svg(true, "image/svg+xml", None)]
+#[case::rejects_html(true, "text/html", None)]
+#[case::rejects_octet(true, "application/octet-stream", None)]
+#[case::not_downloadable(false, "application/pdf", None)]
+fn classify_preview_kind_cases(
+    #[case] downloadable: bool,
+    #[case] mime: &str,
+    #[case] expected: Option<&'static str>,
+) {
+    assert_eq!(classify_preview_kind(downloadable, mime), expected);
+}
+
+#[test]
+fn version_detail_query_clamping() -> anyhow::Result<()> {
+    let defaults = parse_version_detail_params(&VersionDetailQuery::default())
+        .map_err(|e| anyhow::anyhow!("{e}"))?;
+    assert_eq!(defaults.body_offset, 0);
+    assert_eq!(defaults.max_body_chars, 50_000);
+
+    let clamped = parse_version_detail_params(&VersionDetailQuery {
+        body_offset: Some(i32::MAX.to_string()),
+        max_body_chars: Some("500".into()),
+    })
+    .map_err(|e| anyhow::anyhow!("{e}"))?;
+    assert_eq!(clamped.body_offset, i32::MAX - 1);
+    assert_eq!(clamped.max_body_chars, 1_000);
+    Ok(())
+}

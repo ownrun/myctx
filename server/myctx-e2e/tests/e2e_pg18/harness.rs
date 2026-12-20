@@ -13,12 +13,11 @@ use http::{StatusCode, header};
 use myctx::config::{
     Config, EmbeddingBackend, RuntimeSecrets, S3Credentials, StoreSecrets, normalize_database_url,
 };
-use myctx::console::SourcesState;
 use myctx::db::{DbPools, NewWebSession};
 use myctx::files::{FilesState, InMemoryCapabilityStore};
 use myctx::oauth::{OAuthState, generate_random_token, hash_token};
 use myctx::server::{ServerComponents, build_app};
-use myctx::sources::{SourceCipher, SourceDraftStore, SourceSyncEngine};
+use myctx::sources::{SourceCipher, SourceDraftStore, SourceSyncEngine, SourcesHandle};
 use myctx::types::CapabilityStore;
 use myctx::validated::{StoreId, StoreName, UserId};
 use myctx_blobs::test_helpers::TestTempDir;
@@ -536,17 +535,6 @@ max_initial_messages = 25
             Arc::new(MockImapTransport),
             Arc::new(MockPaperlessTransport),
         ));
-        let sources_state = Arc::new(SourcesState {
-            config: config.clone(),
-            pools: pools.clone(),
-            oauth: oauth.clone(),
-            sync: Some(sync_engine),
-            drafts: Some(Arc::new(SourceDraftStore::new())),
-            blobs: blobs.clone(),
-            transfer_semaphore: files.transfer_semaphore.clone(),
-            multipart: files.multipart.clone(),
-        });
-
         let app = build_app(ServerComponents {
             config: config.clone(),
             pools: pools.clone(),
@@ -554,7 +542,10 @@ max_initial_messages = 25
             files,
             caps,
             blobs,
-            sources: Some(sources_state),
+            sources: Some(SourcesHandle {
+                sync: sync_engine,
+                drafts: Arc::new(SourceDraftStore::new()),
+            }),
         })?;
 
         let server_task = tokio::spawn(async move {

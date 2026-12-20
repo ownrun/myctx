@@ -4,7 +4,7 @@ use chrono::{DateTime, SecondsFormat, Utc};
 use myctx_core::db::TxContext;
 use myctx_core::error::{AppError, McpErrorCode};
 use myctx_core::types::{AuthUser, FileLinkInfo, MAX_QUERY_CHARS};
-use myctx_core::validated::{AuthScope, DocumentTitle, MAX_DOCUMENT_TAGS};
+use myctx_core::validated::{AuthScope, DocumentTitle, MAX_DOCUMENT_TAGS, Tag};
 use myctx_files::resolve_file_size;
 use myctx_sources::query_source_import_stats;
 use myctx_sources::store::list_user_sources;
@@ -39,8 +39,8 @@ use crate::schema::documents::{
 };
 use crate::schema::sharing::{CircleLinkAccess, CircleMemberSummary, CircleSummary};
 use crate::schema::{
-    normalize_member_role, normalize_opt_space, normalize_space, normalize_tags,
-    parse_opt_timestamp, parse_opt_uuid, parse_uuid, validate_external_key, validate_reason,
+    normalize_member_role, normalize_opt_space, normalize_space, parse_opt_timestamp,
+    parse_opt_uuid, parse_uuid, validate_external_key, validate_reason,
 };
 
 // ============================================================================
@@ -297,7 +297,7 @@ pub async fn search_documents(
     let tags = match input.tags.as_deref() {
         None => None,
         Some(raw) => {
-            let norm = normalize_tags(raw, MAX_SEARCH_TAGS_COUNT)?;
+            let norm = Tag::normalize_list(raw, MAX_SEARCH_TAGS_COUNT)?;
             if norm.is_empty() { None } else { Some(norm) }
         }
     };
@@ -648,7 +648,7 @@ pub async fn save_document(
         },
         tags: match input.tags.as_deref() {
             None => None,
-            Some(raw) => Some(normalize_tags(raw, MAX_DOCUMENT_TAGS)?),
+            Some(raw) => Some(Tag::normalize_list(raw, MAX_DOCUMENT_TAGS)?),
         },
         aliases: input
             .search_aliases

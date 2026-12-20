@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+Rust callers of `myctx-console` should use `ConsoleState` in place of `SourcesState`. Pass optional source services through `Option<SourcesHandle>` in both the console and `ServerComponents`.
+
 ## v0.1.0-rc.4
 
 **Breaking change for existing installations.** The same versioned note is now called a document throughout myctx. IDs, history, attachments, sharing, secret approvals and embeddings carry over. Old API names have no aliases.

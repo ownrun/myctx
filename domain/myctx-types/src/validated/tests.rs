@@ -1342,3 +1342,15 @@ fn optional_space_defaults_only_for_missing_or_blank_input() -> Result<(), Space
     assert!(SpaceName::try_optional(Some("bad space")).is_err());
     Ok(())
 }
+
+#[test]
+fn tag_limits_apply_before_normalization() -> Result<(), ValidationError> {
+    let tags = [" Work ".into(), "work".into(), " ".into(), "HOME".into()];
+    assert_eq!(Tag::normalize_list(&tags, 4)?, ["home", "work"]);
+    assert_eq!(
+        Tag::normalize_list(&tags, 3),
+        Err(ValidationError::TooManyTags { max_count: 3 })
+    );
+    assert!(Tag::normalize_list(&["bad\ntag".into()], 1).is_err());
+    Ok(())
+}

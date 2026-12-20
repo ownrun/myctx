@@ -1,322 +1,134 @@
-use std::fmt;
+mod input;
+
 use std::sync::Arc;
 
 use axum::Json;
+use axum::extract::DefaultBodyLimit;
 use axum::extract::rejection::JsonRejection;
 use axum::extract::{Path, State};
-use axum::http::{HeaderMap, StatusCode};
+use axum::http::StatusCode;
 use axum::response::Response;
-use chrono::{NaiveDate, SecondsFormat};
-use myctx_core::config::Config;
+use axum::routing::{get, post, put};
+use chrono::SecondsFormat;
 use myctx_core::error::AppError;
 use myctx_core::types::AuthUser;
-use myctx_core::validated::{
-    DocumentTitle, EffectiveScopes, ImapFolder, MAX_DOCUMENT_TAGS, McpAuditReason, SpaceName, Tag,
-    UserId,
-};
+use myctx_core::validated::{EffectiveScopes, UserId};
 use myctx_oauth::WebSessionUser;
-use myctx_sources::ImapMessageFetchRef;
-use myctx_sources::crypto::{
-    EndpointBinding, ImapCredentials, PaperlessCredentials, PaperlessEndpointBinding,
-};
+use myctx_sources::crypto::{EndpointBinding, PaperlessEndpointBinding};
 use myctx_sources::draft::SourceDraft;
-use myctx_sources::imap::ImapSearchRequest;
 use myctx_sources::store::{
-    AUDIT_ACTOR_UI, AuditEvent, CredentialUpdate, ImapSourceConfig, ImapTlsMode,
-    PaperlessSourceConfig, SourceAuditAction, SourceAuditActor, SourceAuditMeta, SourceConfig,
-    SourceKind, SourceRecord, SyncMode, create_source_with_limit, delete_source_with_audit,
-    dismiss_email_with_audit, get_user_source, insert_audit_event, list_user_sources,
-    parse_sender_rules_lines, toggle_source_enabled_with_audit, undismiss_email_with_audit,
-    update_source_tx_with_options, validate_email_external_key, validate_paperless_doc_id,
-    validate_source_name,
+    AUDIT_ACTOR_UI, AuditEvent, CredentialUpdate, ImapTlsMode, SourceAuditAction, SourceAuditActor,
+    SourceAuditMeta, SourceConfig, SourceKind, SourceRecord, SyncMode, create_source_with_limit,
+    delete_source_with_audit, dismiss_email_with_audit, get_user_source, insert_audit_event,
+    list_user_sources, toggle_source_enabled_with_audit, undismiss_email_with_audit,
+    update_source_tx_with_options, validate_email_external_key,
 };
-use myctx_sources::sync::{
-    EmailFeedRequest, EmailImportStatus, ImportEmailRequest, ImportEmailThreadRequest, ImportLink,
-    ImportOptions, ImportPaperlessRequest, ImportThreadMessageInput, SourceSyncEngine,
-    SyncAuditContext, SyncOutcome, ThreadMessages,
-};
-use serde::{Deserialize, Deserializer, Serialize};
+use myctx_sources::sync::{EmailImportStatus, SourceSyncEngine, SyncAuditContext, SyncOutcome};
+use serde::Serialize;
 use uuid::Uuid;
-use zeroize::{Zeroize, ZeroizeOnDrop};
 
-use super::{SourcesState, api_error, api_json, app_error_response};
-use crate::circles::{
-    ApiErr, ApiResult, bad_request, parse_json, require_session, require_write_session,
+use self::input::{
+    EmailFeedPayload, EmailImportPayload, EmailPreviewPayload, EmailSearchPayload,
+    EmailThreadImportPayload, EmailTriagePayload, PaperlessImportPayload, PaperlessPreviewPayload,
+    PaperlessTriagePayload, ParsedSourceCredentials, SourcePayload, parse_email_feed_payload,
+    parse_email_import_payload, parse_email_preview_payload, parse_email_search_payload,
+    parse_email_thread_import_payload, parse_paperless_import_payload,
+    parse_paperless_preview_payload, parse_source_payload,
 };
+use crate::ConsoleState;
+use crate::http::ConsoleRouter;
+use crate::http::{
+    ApiErr, ApiResult, api_error, api_json, app_error_response, bad_request, parse_json, parse_uuid,
+};
+use crate::session::Session;
 
-#[derive(Deserialize, Zeroize, ZeroizeOnDrop)]
-pub struct SourcePayload {
-    #[serde(default)]
-    pub kind: Option<String>,
-    pub name: String,
-    #[serde(default)]
-    pub host: String,
-    #[serde(default = "default_imap_port")]
-    pub port: u16,
-    #[serde(default)]
-    pub tls_mode: String,
-    #[serde(default)]
-    pub username: String,
-    #[serde(default)]
-    pub password: String,
-    #[serde(default)]
-    pub folders: Vec<String>,
-    #[serde(default)]
-    pub default_tags: Vec<String>,
-    #[serde(default)]
-    pub sender_rules_text: String,
-    #[serde(default)]
-    pub only_matching_rules: bool,
-    #[serde(default = "default_true")]
-    pub save_attachments: bool,
-    #[serde(default)]
-    pub max_initial_messages: Option<u32>,
-    #[serde(default)]
-    pub poll_interval_secs: Option<u64>,
-    #[serde(default)]
-    pub sync_mode: Option<String>,
-    #[serde(default = "default_true")]
-    pub enabled: bool,
-    #[serde(default)]
-    pub base_url: String,
-    #[serde(default)]
-    pub api_token: String,
-    #[serde(default)]
-    pub include_tags: Vec<String>,
-    #[serde(default)]
-    pub save_pdf: bool,
-}
+pub fn router(state: &Arc<ConsoleState>) -> ConsoleRouter {
+    use std::time::Duration;
 
-impl fmt::Debug for SourcePayload {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("SourcePayload")
-            .field("kind", &self.kind)
-            .field("name", &self.name)
-            .field("host", &self.host)
-            .field("port", &self.port)
-            .field("tls_mode", &self.tls_mode)
-            .field("username", &self.username)
-            .field("password", &"[REDACTED]")
-            .field("base_url", &self.base_url)
-            .field("api_token", &"[REDACTED]")
-            .field("include_tags", &self.include_tags)
-            .field("save_pdf", &self.save_pdf)
-            .field("folders", &self.folders)
-            .field("default_tags", &self.default_tags)
-            .field("sender_rules_text", &self.sender_rules_text)
-            .field("only_matching_rules", &self.only_matching_rules)
-            .field("save_attachments", &self.save_attachments)
-            .field("max_initial_messages", &self.max_initial_messages)
-            .field("poll_interval_secs", &self.poll_interval_secs)
-            .field("sync_mode", &self.sync_mode)
-            .field("enabled", &self.enabled)
-            .finish()
-    }
-}
+    use axum::middleware;
 
-pub fn default_imap_port() -> u16 {
-    993
-}
+    use crate::http::limited;
+    use crate::session::protected;
 
-pub fn default_true() -> bool {
-    true
-}
+    let slow = ConsoleRouter::new()
+        .route("/api/sources/feed", post(post_api_sources_feed))
+        .route("/api/sources/{id}/test", post(post_api_test_source))
+        .route("/api/sources/{id}/sync", post(post_api_sync_source))
+        .route(
+            "/api/sources/{id}/emails/search",
+            post(post_api_search_source_emails),
+        )
+        .route(
+            "/api/sources/{id}/emails/preview",
+            post(post_api_preview_source_email),
+        )
+        .route(
+            "/api/sources/{id}/emails/import",
+            post(post_api_import_source_email),
+        )
+        .route(
+            "/api/sources/{id}/emails/import-thread",
+            post(post_api_import_source_email_thread),
+        )
+        .route(
+            "/api/sources/{id}/paperless/preview",
+            post(post_api_preview_paperless),
+        )
+        .route(
+            "/api/sources/{id}/paperless/import",
+            post(post_api_import_paperless),
+        );
+    let management = ConsoleRouter::new()
+        .route("/api/draft/{tok}", get(get_api_draft))
+        .route(
+            "/api/sources",
+            get(get_api_sources).post(post_api_create_source),
+        )
+        .route(
+            "/api/sources/{id}",
+            put(put_api_update_source).delete(delete_api_source),
+        )
+        .route("/api/sources/{id}/toggle", post(post_api_toggle_source))
+        .route(
+            "/api/sources/{id}/emails/dismiss",
+            post(post_api_dismiss_source_email),
+        )
+        .route(
+            "/api/sources/{id}/emails/undismiss",
+            post(post_api_undismiss_source_email),
+        )
+        .route(
+            "/api/sources/{id}/paperless/dismiss",
+            post(post_api_dismiss_paperless),
+        )
+        .route(
+            "/api/sources/{id}/paperless/undismiss",
+            post(post_api_undismiss_paperless),
+        );
+    let guard = |routes: ConsoleRouter| {
+        if state.sources.is_some() {
+            protected(routes, state).layer(DefaultBodyLimit::max(64 * 1024))
+        } else {
+            routes.route_layer(middleware::from_fn(
+                |_: axum::extract::Request, _: middleware::Next| async {
+                    sources_disabled_response()
+                },
+            ))
+        }
+    };
 
-pub fn deserialize_null_default<'de, D, T>(deserializer: D) -> Result<T, D::Error>
-where
-    T: Default + Deserialize<'de>,
-    D: Deserializer<'de>,
-{
-    let opt = Option::deserialize(deserializer)?;
-    Ok(opt.unwrap_or_default())
-}
-
-pub const MAX_EMAIL_SEARCH_TERM_CHARS: usize = 200;
-pub const DEFAULT_EMAIL_SEARCH_LIMIT: usize = 20;
-pub const MAX_EMAIL_SEARCH_LIMIT: usize = 50;
-pub const DEFAULT_EMAIL_FEED_LIMIT: usize = 30;
-pub const MAX_EMAIL_FEED_LIMIT: usize = 100;
-pub const DEFAULT_EMAIL_PREVIEW_BODY_CHARS: usize = 20_000;
-pub const MIN_EMAIL_PREVIEW_BODY_CHARS: usize = 100;
-pub const MAX_EMAIL_PREVIEW_BODY_CHARS: usize = 50_000;
-pub const MAX_EMAIL_IMPORT_ATTACHMENT_INDICES: usize = 64;
-pub const DEFAULT_EMAIL_IMPORT_REASON: &str = "Selective email import via web console";
-pub const DEFAULT_EMAIL_THREAD_IMPORT_REASON: &str = "Email thread import via web console";
-
-#[derive(Deserialize, Default)]
-#[serde(deny_unknown_fields)]
-pub struct EmailSearchPayload {
-    #[serde(default)]
-    pub folder: Option<String>,
-    #[serde(default)]
-    pub query: Option<String>,
-    #[serde(default)]
-    pub from: Option<String>,
-    #[serde(default)]
-    pub subject: Option<String>,
-    #[serde(default)]
-    pub since: Option<String>,
-    #[serde(default)]
-    pub before: Option<String>,
-    #[serde(default, deserialize_with = "deserialize_null_default")]
-    pub unseen_only: bool,
-    #[serde(default)]
-    pub limit: Option<usize>,
-}
-
-impl fmt::Debug for EmailSearchPayload {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("EmailSearchPayload")
-            .field("folder", &self.folder)
-            .field("query", &self.query.as_ref().map(|_| "[REDACTED]"))
-            .field("from", &self.from.as_ref().map(|_| "[REDACTED]"))
-            .field("subject", &self.subject.as_ref().map(|_| "[REDACTED]"))
-            .field("since", &self.since)
-            .field("before", &self.before)
-            .field("unseen_only", &self.unseen_only)
-            .field("limit", &self.limit)
-            .finish()
-    }
-}
-
-#[derive(Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct EmailPreviewPayload {
-    pub folder: String,
-    pub uid: u32,
-    pub uidvalidity: u32,
-    #[serde(default)]
-    pub max_body_chars: Option<usize>,
-}
-
-#[derive(Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct EmailImportPayload {
-    pub folder: String,
-    pub uid: u32,
-    pub uidvalidity: u32,
-    #[serde(default)]
-    pub space: Option<String>,
-    #[serde(default)]
-    pub title: Option<String>,
-    #[serde(default, deserialize_with = "deserialize_null_default")]
-    pub tags: Vec<String>,
-    #[serde(default)]
-    pub save_attachments: Option<bool>,
-    #[serde(default)]
-    pub attachment_indices: Option<Vec<usize>>,
-    #[serde(default)]
-    pub link_to_id: Option<Uuid>,
-    #[serde(default)]
-    pub link_relation: Option<String>,
-    #[serde(default)]
-    pub link_note: Option<String>,
-    #[serde(default)]
-    pub reason: Option<String>,
-}
-
-#[derive(Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct EmailThreadImportPayload {
-    pub messages: Vec<ImportThreadMessageInput>,
-    #[serde(default)]
-    pub space: Option<String>,
-    #[serde(default)]
-    pub title: Option<String>,
-    #[serde(default, deserialize_with = "deserialize_null_default")]
-    pub tags: Vec<String>,
-    #[serde(default)]
-    pub save_attachments: Option<bool>,
-    #[serde(default)]
-    pub link_to_id: Option<Uuid>,
-    #[serde(default)]
-    pub link_relation: Option<String>,
-    #[serde(default)]
-    pub link_note: Option<String>,
-    #[serde(default)]
-    pub reason: Option<String>,
-}
-
-#[derive(Deserialize, Default)]
-#[serde(deny_unknown_fields)]
-pub struct EmailFeedPayload {
-    #[serde(default)]
-    pub source_id: Option<Uuid>,
-    #[serde(default)]
-    pub kind: Option<String>,
-    #[serde(default)]
-    pub folder: Option<String>,
-    #[serde(default)]
-    pub query: Option<String>,
-    #[serde(default)]
-    pub before: Option<String>,
-    #[serde(default)]
-    pub limit: Option<usize>,
-    #[serde(default, deserialize_with = "deserialize_null_default")]
-    pub refresh: bool,
-}
-
-impl fmt::Debug for EmailFeedPayload {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("EmailFeedPayload")
-            .field("source_id", &self.source_id)
-            .field("kind", &self.kind)
-            .field("folder", &self.folder)
-            .field("query", &self.query.as_ref().map(|_| "[REDACTED]"))
-            .field("before", &self.before)
-            .field("limit", &self.limit)
-            .field("refresh", &self.refresh)
-            .finish()
-    }
-}
-
-#[derive(Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct PaperlessPreviewPayload {
-    pub doc_id: u64,
-    #[serde(default)]
-    pub max_body_chars: Option<usize>,
-}
-
-#[derive(Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct PaperlessImportPayload {
-    pub doc_id: u64,
-    #[serde(default)]
-    pub space: Option<String>,
-    #[serde(default)]
-    pub title: Option<String>,
-    #[serde(default, deserialize_with = "deserialize_null_default")]
-    pub tags: Vec<String>,
-    #[serde(default)]
-    pub save_pdf: Option<bool>,
-    #[serde(default)]
-    pub link_to_id: Option<Uuid>,
-    #[serde(default)]
-    pub link_relation: Option<String>,
-    #[serde(default)]
-    pub link_note: Option<String>,
-    #[serde(default)]
-    pub reason: Option<String>,
-}
-
-#[derive(Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct PaperlessTriagePayload {
-    pub doc_id: u64,
-}
-
-#[derive(Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct EmailTriagePayload {
-    pub external_key: String,
+    limited(guard(slow), 4, Duration::from_secs(120)).merge(limited(
+        guard(management),
+        16,
+        Duration::from_secs(30),
+    ))
 }
 
 #[derive(Debug, Serialize)]
-pub struct EmailTriageResponse {
-    pub source_id: Uuid,
-    pub external_key: String,
-    pub import_status: EmailImportStatus,
+struct EmailTriageResponse {
+    source_id: Uuid,
+    external_key: String,
+    import_status: EmailImportStatus,
 }
 
 #[derive(Debug, Serialize)]
@@ -327,38 +139,38 @@ pub struct SourceDefaultsView {
 
 #[derive(Debug, Serialize)]
 pub struct SourceView {
-    pub id: Uuid,
-    pub kind: String,
-    pub name: String,
-    pub host: String,
-    pub port: u16,
-    pub tls_mode: ImapTlsMode,
-    pub username: String,
-    pub folders: Vec<String>,
-    pub default_tags: Vec<String>,
-    pub sender_rules_text: String,
-    pub only_matching_rules: bool,
-    pub save_attachments: bool,
-    pub max_initial_messages: u32,
-    pub poll_interval_secs: u64,
-    pub sync_mode: SyncMode,
+    id: Uuid,
+    kind: String,
+    name: String,
+    host: String,
+    port: u16,
+    tls_mode: ImapTlsMode,
+    username: String,
+    folders: Vec<String>,
+    default_tags: Vec<String>,
+    sender_rules_text: String,
+    only_matching_rules: bool,
+    save_attachments: bool,
+    max_initial_messages: u32,
+    poll_interval_secs: u64,
+    sync_mode: SyncMode,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub base_url: Option<String>,
+    base_url: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub include_tags: Option<Vec<String>>,
+    include_tags: Option<Vec<String>>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub save_pdf: Option<bool>,
-    pub enabled: bool,
-    pub last_sync_at: Option<String>,
-    pub last_success_at: Option<String>,
-    pub next_sync_at: Option<String>,
-    pub last_sync_count: i32,
-    pub consecutive_errors: i16,
-    pub last_error: Option<String>,
+    save_pdf: Option<bool>,
+    enabled: bool,
+    last_sync_at: Option<String>,
+    last_success_at: Option<String>,
+    next_sync_at: Option<String>,
+    last_sync_count: i32,
+    consecutive_errors: i16,
+    last_error: Option<String>,
 }
 
 impl SourceView {
-    pub fn from_record(src: &SourceRecord, username: String) -> Self {
+    fn from_record(src: &SourceRecord, username: String) -> Self {
         let last_sync_at = src
             .last_sync_at
             .map(|ts| ts.to_rfc3339_opts(SecondsFormat::Secs, true));
@@ -429,29 +241,29 @@ impl SourceView {
 }
 
 #[derive(Debug, Serialize)]
-pub struct SourcesListEnvelope {
-    pub sources: Vec<SourceView>,
+struct SourcesListEnvelope {
+    sources: Vec<SourceView>,
 }
 
 #[derive(Debug, Serialize)]
-pub struct DraftEnvelope {
-    pub draft: SourceDraft,
+struct DraftEnvelope {
+    draft: SourceDraft,
 }
 
 #[derive(Debug, Serialize)]
-pub struct SourceEnvelope {
-    pub source: SourceView,
+struct SourceEnvelope {
+    source: SourceView,
 }
 
 #[derive(Debug, Serialize)]
-pub struct SyncOutcomeView {
-    pub source_name: String,
-    pub owner_role: String,
-    pub fetched_messages: u32,
-    pub imported_documents: u32,
-    pub attached_files: u32,
-    pub skipped_filtered: u32,
-    pub skipped_oversized: u32,
+struct SyncOutcomeView {
+    source_name: String,
+    owner_role: String,
+    fetched_messages: u32,
+    imported_documents: u32,
+    attached_files: u32,
+    skipped_filtered: u32,
+    skipped_oversized: u32,
 }
 
 impl From<&SyncOutcome> for SyncOutcomeView {
@@ -469,12 +281,12 @@ impl From<&SyncOutcome> for SyncOutcomeView {
 }
 
 #[derive(Debug, Serialize)]
-pub struct SyncResponse {
-    pub outcome: SyncOutcomeView,
-    pub source: SourceView,
+struct SyncResponse {
+    outcome: SyncOutcomeView,
+    source: SourceView,
 }
 
-pub fn decrypt_source_username(sync: &SourceSyncEngine, src: &SourceRecord) -> String {
+fn decrypt_source_username(sync: &SourceSyncEngine, src: &SourceRecord) -> String {
     let Some(binding) = src.endpoint_binding() else {
         return String::new();
     };
@@ -489,52 +301,48 @@ pub fn decrypt_source_username(sync: &SourceSyncEngine, src: &SourceRecord) -> S
         .unwrap_or_else(|_| "(unable to decrypt username)".to_string())
 }
 
-pub fn sources_disabled_response() -> Response {
+fn sources_disabled_response() -> Response {
     api_error(
         StatusCode::NOT_FOUND,
         "Sources are not enabled on this server.",
     )
 }
 
-pub fn require_sync(state: &SourcesState) -> Result<&Arc<SourceSyncEngine>, ApiErr> {
+fn require_sync(state: &ConsoleState) -> Result<&Arc<SourceSyncEngine>, ApiErr> {
     state
-        .sync
+        .sources
         .as_ref()
+        .map(|s| &s.sync)
         .ok_or_else(|| sources_disabled_response().into())
 }
 
-/// Parses a path UUID, rejecting malformed input with `400 Invalid <label> ID.`.
-pub fn parse_uuid(raw: &str, label: &str) -> Result<Uuid, ApiErr> {
-    Uuid::parse_str(raw).map_err(|_| bad_request(format!("Invalid {label} ID.")))
-}
-
-pub fn source_not_found() -> ApiErr {
+fn source_not_found() -> ApiErr {
     api_error(StatusCode::NOT_FOUND, "Source not found.").into()
 }
 
-pub fn credential_decryption_failed() -> Response {
+fn credential_decryption_failed() -> Response {
     api_error(
         StatusCode::INTERNAL_SERVER_ERROR,
         "Credential decryption failed.",
     )
 }
 
-pub fn invalidate_feed_cache(state: &SourcesState, user_id: UserId) {
-    if let Some(sync) = state.sync.as_ref() {
-        sync.invalidate_feed_cache(user_id);
+pub fn invalidate_feed_cache(state: &ConsoleState, user_id: UserId) {
+    if let Some(services) = &state.sources {
+        services.sync.invalidate_feed_cache(user_id);
     }
 }
 
-pub async fn get_api_draft(
-    State(state): State<Arc<SourcesState>>,
+async fn get_api_draft(
+    State(state): State<Arc<ConsoleState>>,
     Path(tok): Path<String>,
-    headers: HeaderMap,
+    Session(session): Session,
 ) -> ApiResult {
     let drafts = state
-        .drafts
+        .sources
         .as_ref()
+        .map(|s| &s.drafts)
         .ok_or_else(sources_disabled_response)?;
-    let session = require_session(&state, &headers).await?;
 
     match drafts.consume(session.user_id, &tok) {
         Some(draft) => Ok(api_json(StatusCode::OK, &DraftEnvelope { draft })),
@@ -546,13 +354,11 @@ pub async fn get_api_draft(
     }
 }
 
-pub async fn get_api_sources(
-    State(state): State<Arc<SourcesState>>,
-    headers: HeaderMap,
-) -> ApiResult {
-    let sync = require_sync(&state)?;
-    let session = require_session(&state, &headers).await?;
-
+pub async fn load_source_views(
+    state: &ConsoleState,
+    sync: &SourceSyncEngine,
+    session: &WebSessionUser,
+) -> Result<Vec<SourceView>, Response> {
     let records = list_user_sources(state.pools.main_pool(), session.user_id)
         .await
         .map_err(|err| {
@@ -563,24 +369,31 @@ pub async fn get_api_sources(
             )
         })?;
 
-    let sources: Vec<SourceView> = records
+    Ok(records
         .iter()
         .map(|src| {
             let username = decrypt_source_username(sync, src);
             SourceView::from_record(src, username)
         })
-        .collect();
+        .collect())
+}
 
+async fn get_api_sources(
+    State(state): State<Arc<ConsoleState>>,
+    Session(session): Session,
+) -> ApiResult {
+    let sync = require_sync(&state)?;
+
+    let sources = load_source_views(&state, sync, &session).await?;
     Ok(api_json(StatusCode::OK, &SourcesListEnvelope { sources }))
 }
 
-pub async fn post_api_create_source(
-    State(state): State<Arc<SourcesState>>,
-    headers: HeaderMap,
+async fn post_api_create_source(
+    State(state): State<Arc<ConsoleState>>,
+    Session(session): Session,
     payload: Result<Json<SourcePayload>, JsonRejection>,
 ) -> ApiResult {
     let sync = require_sync(&state)?;
-    let session = require_write_session(&state, &headers).await?;
     let payload = parse_json(payload)?;
 
     let parsed = parse_source_payload(&payload, &state.config, true, SyncMode::Manual)?;
@@ -674,14 +487,13 @@ pub async fn post_api_create_source(
     ))
 }
 
-pub async fn put_api_update_source(
-    State(state): State<Arc<SourcesState>>,
+async fn put_api_update_source(
+    State(state): State<Arc<ConsoleState>>,
     Path(raw_id): Path<String>,
-    headers: HeaderMap,
+    Session(session): Session,
     payload: Result<Json<SourcePayload>, JsonRejection>,
 ) -> ApiResult {
     let sync = require_sync(&state)?;
-    let session = require_write_session(&state, &headers).await?;
     let payload = parse_json(payload)?;
     let source_id = parse_uuid(&raw_id, "source")?;
 
@@ -735,13 +547,12 @@ pub async fn put_api_update_source(
     Ok(api_json(StatusCode::OK, &SourceEnvelope { source: view }))
 }
 
-pub async fn post_api_toggle_source(
-    State(state): State<Arc<SourcesState>>,
+async fn post_api_toggle_source(
+    State(state): State<Arc<ConsoleState>>,
     Path(raw_id): Path<String>,
-    headers: HeaderMap,
+    Session(session): Session,
 ) -> ApiResult {
     let sync = require_sync(&state)?;
-    let session = require_write_session(&state, &headers).await?;
     let source_id = parse_uuid(&raw_id, "source")?;
 
     let session_id_str = session.session_id.to_string();
@@ -773,13 +584,12 @@ pub async fn post_api_toggle_source(
     ))
 }
 
-pub async fn post_api_test_source(
-    State(state): State<Arc<SourcesState>>,
+async fn post_api_test_source(
+    State(state): State<Arc<ConsoleState>>,
     Path(raw_id): Path<String>,
-    headers: HeaderMap,
+    Session(session): Session,
 ) -> ApiResult {
     let sync = require_sync(&state)?;
-    let session = require_write_session(&state, &headers).await?;
     let source_id = parse_uuid(&raw_id, "source")?;
 
     let src = get_user_source(state.pools.main_pool(), session.user_id, source_id)
@@ -927,13 +737,12 @@ pub async fn post_api_test_source(
     }
 }
 
-pub async fn post_api_sync_source(
-    State(state): State<Arc<SourcesState>>,
+async fn post_api_sync_source(
+    State(state): State<Arc<ConsoleState>>,
     Path(raw_id): Path<String>,
-    headers: HeaderMap,
+    Session(session): Session,
 ) -> ApiResult {
     let sync = require_sync(&state)?;
-    let session = require_write_session(&state, &headers).await?;
     let source_id = parse_uuid(&raw_id, "source")?;
 
     let src = get_user_source(state.pools.main_pool(), session.user_id, source_id)
@@ -974,14 +783,13 @@ pub async fn post_api_sync_source(
     ))
 }
 
-pub async fn post_api_search_source_emails(
-    State(state): State<Arc<SourcesState>>,
+async fn post_api_search_source_emails(
+    State(state): State<Arc<ConsoleState>>,
     Path(raw_id): Path<String>,
-    headers: HeaderMap,
+    Session(session): Session,
     payload: Result<Json<EmailSearchPayload>, JsonRejection>,
 ) -> ApiResult {
     let sync = require_sync(&state)?;
-    let session = require_write_session(&state, &headers).await?;
     let source_id = parse_uuid(&raw_id, "source")?;
     let payload = parse_json(payload)?;
 
@@ -995,14 +803,13 @@ pub async fn post_api_search_source_emails(
     Ok(api_json(StatusCode::OK, &outcome))
 }
 
-pub async fn post_api_preview_source_email(
-    State(state): State<Arc<SourcesState>>,
+async fn post_api_preview_source_email(
+    State(state): State<Arc<ConsoleState>>,
     Path(raw_id): Path<String>,
-    headers: HeaderMap,
+    Session(session): Session,
     payload: Result<Json<EmailPreviewPayload>, JsonRejection>,
 ) -> ApiResult {
     let sync = require_sync(&state)?;
-    let session = require_write_session(&state, &headers).await?;
     let source_id = parse_uuid(&raw_id, "source")?;
     let payload = parse_json(payload)?;
 
@@ -1016,14 +823,13 @@ pub async fn post_api_preview_source_email(
     Ok(api_json(StatusCode::OK, &outcome))
 }
 
-pub async fn post_api_import_source_email(
-    State(state): State<Arc<SourcesState>>,
+async fn post_api_import_source_email(
+    State(state): State<Arc<ConsoleState>>,
     Path(raw_id): Path<String>,
-    headers: HeaderMap,
+    Session(session): Session,
     payload: Result<Json<EmailImportPayload>, JsonRejection>,
 ) -> ApiResult {
     let sync = require_sync(&state)?;
-    let session = require_write_session(&state, &headers).await?;
     let source_id = parse_uuid(&raw_id, "source")?;
     let payload = parse_json(payload)?;
 
@@ -1044,14 +850,13 @@ pub async fn post_api_import_source_email(
     Ok(api_json(StatusCode::OK, &outcome))
 }
 
-pub async fn post_api_import_source_email_thread(
-    State(state): State<Arc<SourcesState>>,
+async fn post_api_import_source_email_thread(
+    State(state): State<Arc<ConsoleState>>,
     Path(raw_id): Path<String>,
-    headers: HeaderMap,
+    Session(session): Session,
     payload: Result<Json<EmailThreadImportPayload>, JsonRejection>,
 ) -> ApiResult {
     let sync = require_sync(&state)?;
-    let session = require_write_session(&state, &headers).await?;
     let source_id = parse_uuid(&raw_id, "source")?;
     let payload = parse_json(payload)?;
 
@@ -1072,13 +877,12 @@ pub async fn post_api_import_source_email_thread(
     Ok(api_json(StatusCode::OK, &outcome))
 }
 
-pub async fn post_api_sources_feed(
-    State(state): State<Arc<SourcesState>>,
-    headers: HeaderMap,
+async fn post_api_sources_feed(
+    State(state): State<Arc<ConsoleState>>,
+    Session(session): Session,
     payload: Result<Json<EmailFeedPayload>, JsonRejection>,
 ) -> ApiResult {
     let sync = require_sync(&state)?;
-    let session = require_write_session(&state, &headers).await?;
     let payload = parse_json(payload)?;
 
     let req = parse_email_feed_payload(&payload)?;
@@ -1091,39 +895,33 @@ pub async fn post_api_sources_feed(
     Ok(api_json(StatusCode::OK, &outcome))
 }
 
-pub async fn post_api_preview_paperless(
-    State(state): State<Arc<SourcesState>>,
+async fn post_api_preview_paperless(
+    State(state): State<Arc<ConsoleState>>,
     Path(raw_id): Path<String>,
-    headers: HeaderMap,
+    Session(session): Session,
     payload: Result<Json<PaperlessPreviewPayload>, JsonRejection>,
 ) -> ApiResult {
     let sync = require_sync(&state)?;
-    let session = require_write_session(&state, &headers).await?;
     let source_id = parse_uuid(&raw_id, "source")?;
     let payload = parse_json(payload)?;
 
-    validate_paperless_doc_id(payload.doc_id)?;
-    let max_body_chars = payload
-        .max_body_chars
-        .unwrap_or(DEFAULT_EMAIL_PREVIEW_BODY_CHARS)
-        .clamp(MIN_EMAIL_PREVIEW_BODY_CHARS, MAX_EMAIL_PREVIEW_BODY_CHARS);
+    let (doc_id, max_body_chars) = parse_paperless_preview_payload(payload)?;
 
     let auth = web_session_auth_user(&session);
     let outcome = sync
-        .preview_paperless_document(&auth, source_id, payload.doc_id, max_body_chars)
+        .preview_paperless_document(&auth, source_id, doc_id, max_body_chars)
         .await
         .map_err(email_api_error_response)?;
     Ok(api_json(StatusCode::OK, &outcome))
 }
 
-pub async fn post_api_import_paperless(
-    State(state): State<Arc<SourcesState>>,
+async fn post_api_import_paperless(
+    State(state): State<Arc<ConsoleState>>,
     Path(raw_id): Path<String>,
-    headers: HeaderMap,
+    Session(session): Session,
     payload: Result<Json<PaperlessImportPayload>, JsonRejection>,
 ) -> ApiResult {
     let sync = require_sync(&state)?;
-    let session = require_write_session(&state, &headers).await?;
     let source_id = parse_uuid(&raw_id, "source")?;
     let payload = parse_json(payload)?;
 
@@ -1144,33 +942,32 @@ pub async fn post_api_import_paperless(
     Ok(api_json(StatusCode::OK, &outcome))
 }
 
-pub async fn post_api_dismiss_paperless(
-    State(state): State<Arc<SourcesState>>,
+async fn post_api_dismiss_paperless(
+    State(state): State<Arc<ConsoleState>>,
     Path(raw_id): Path<String>,
-    headers: HeaderMap,
+    Session(session): Session,
     payload: Result<Json<PaperlessTriagePayload>, JsonRejection>,
 ) -> ApiResult {
-    handle_paperless_triage_mutation(state, raw_id, headers, payload, true).await
+    handle_paperless_triage_mutation(state, raw_id, session, payload, true).await
 }
 
-pub async fn post_api_undismiss_paperless(
-    State(state): State<Arc<SourcesState>>,
+async fn post_api_undismiss_paperless(
+    State(state): State<Arc<ConsoleState>>,
     Path(raw_id): Path<String>,
-    headers: HeaderMap,
+    Session(session): Session,
     payload: Result<Json<PaperlessTriagePayload>, JsonRejection>,
 ) -> ApiResult {
-    handle_paperless_triage_mutation(state, raw_id, headers, payload, false).await
+    handle_paperless_triage_mutation(state, raw_id, session, payload, false).await
 }
 
-pub async fn handle_paperless_triage_mutation(
-    state: Arc<SourcesState>,
+async fn handle_paperless_triage_mutation(
+    state: Arc<ConsoleState>,
     raw_id: String,
-    headers: HeaderMap,
+    session: WebSessionUser,
     payload: Result<Json<PaperlessTriagePayload>, JsonRejection>,
     dismiss: bool,
 ) -> ApiResult {
     let sync = require_sync(&state)?;
-    let session = require_write_session(&state, &headers).await?;
     let source_id = parse_uuid(&raw_id, "source")?;
     let payload = parse_json(payload)?;
 
@@ -1193,33 +990,32 @@ pub async fn handle_paperless_triage_mutation(
     Ok(api_json(StatusCode::OK, &outcome))
 }
 
-pub async fn post_api_dismiss_source_email(
-    State(state): State<Arc<SourcesState>>,
+async fn post_api_dismiss_source_email(
+    State(state): State<Arc<ConsoleState>>,
     Path(raw_id): Path<String>,
-    headers: HeaderMap,
+    Session(session): Session,
     payload: Result<Json<EmailTriagePayload>, JsonRejection>,
 ) -> ApiResult {
-    handle_email_triage_mutation(state, raw_id, headers, payload, true).await
+    handle_email_triage_mutation(state, raw_id, session, payload, true).await
 }
 
-pub async fn post_api_undismiss_source_email(
-    State(state): State<Arc<SourcesState>>,
+async fn post_api_undismiss_source_email(
+    State(state): State<Arc<ConsoleState>>,
     Path(raw_id): Path<String>,
-    headers: HeaderMap,
+    Session(session): Session,
     payload: Result<Json<EmailTriagePayload>, JsonRejection>,
 ) -> ApiResult {
-    handle_email_triage_mutation(state, raw_id, headers, payload, false).await
+    handle_email_triage_mutation(state, raw_id, session, payload, false).await
 }
 
-pub async fn handle_email_triage_mutation(
-    state: Arc<SourcesState>,
+async fn handle_email_triage_mutation(
+    state: Arc<ConsoleState>,
     raw_id: String,
-    headers: HeaderMap,
+    session: WebSessionUser,
     payload: Result<Json<EmailTriagePayload>, JsonRejection>,
     dismiss: bool,
 ) -> ApiResult {
     let sync = require_sync(&state)?;
-    let session = require_write_session(&state, &headers).await?;
     let source_id = parse_uuid(&raw_id, "source")?;
     let payload = parse_json(payload)?;
 
@@ -1278,15 +1074,11 @@ pub async fn handle_email_triage_mutation(
     ))
 }
 
-pub async fn delete_api_source(
-    State(state): State<Arc<SourcesState>>,
+async fn delete_api_source(
+    State(state): State<Arc<ConsoleState>>,
     Path(raw_id): Path<String>,
-    headers: HeaderMap,
+    Session(session): Session,
 ) -> ApiResult {
-    if !state.sources_enabled() {
-        return Err(sources_disabled_response().into());
-    }
-    let session = require_write_session(&state, &headers).await?;
     let source_id = parse_uuid(&raw_id, "source")?;
 
     let session_id_str = session.session_id.to_string();
@@ -1315,7 +1107,7 @@ pub async fn delete_api_source(
     ))
 }
 
-pub fn web_session_auth_user(session: &WebSessionUser) -> AuthUser {
+fn web_session_auth_user(session: &WebSessionUser) -> AuthUser {
     AuthUser {
         user_id: session.user_id,
         subject: session.subject.clone(),
@@ -1329,272 +1121,7 @@ pub fn web_session_auth_user(session: &WebSessionUser) -> AuthUser {
     }
 }
 
-pub fn validate_email_folder(raw: &str) -> Result<String, AppError> {
-    ImapFolder::try_new(raw)
-        .map(ImapFolder::into_inner)
-        .map_err(AppError::from)
-}
-
-pub fn validate_email_search_term(
-    raw: Option<&str>,
-    field_name: &str,
-) -> Result<Option<String>, AppError> {
-    let Some(s) = raw else {
-        return Ok(None);
-    };
-    let trimmed = s.trim();
-    if trimmed.is_empty() {
-        return Ok(None);
-    }
-    if trimmed.chars().any(char::is_control) {
-        return Err(AppError::BadRequest(format!(
-            "Invalid `{field_name}`: control characters (including CR/LF) are not allowed."
-        )));
-    }
-    if trimmed.chars().count() > MAX_EMAIL_SEARCH_TERM_CHARS {
-        return Err(AppError::BadRequest(format!(
-            "`{field_name}` exceeds maximum length of {MAX_EMAIL_SEARCH_TERM_CHARS} characters."
-        )));
-    }
-    Ok(Some(trimmed.to_string()))
-}
-
-pub fn parse_opt_iso_date(
-    raw: Option<&str>,
-    field_name: &str,
-) -> Result<Option<NaiveDate>, AppError> {
-    let Some(s) = raw else {
-        return Ok(None);
-    };
-    let trimmed = s.trim();
-    if trimmed.is_empty() {
-        return Ok(None);
-    }
-    NaiveDate::parse_from_str(trimmed, "%Y-%m-%d")
-        .map(Some)
-        .map_err(|_| {
-            AppError::BadRequest(format!(
-                "Invalid `{field_name}`: expected ISO date `YYYY-MM-DD`."
-            ))
-        })
-}
-
-pub fn parse_email_search_payload(
-    payload: &EmailSearchPayload,
-) -> Result<ImapSearchRequest, AppError> {
-    let folder = match payload.folder.as_deref() {
-        Some(raw) if !raw.trim().is_empty() => validate_email_folder(raw)?,
-        _ => String::new(),
-    };
-    let query = validate_email_search_term(payload.query.as_deref(), "query")?;
-    let from = validate_email_search_term(payload.from.as_deref(), "from")?;
-    let subject = validate_email_search_term(payload.subject.as_deref(), "subject")?;
-    let since = parse_opt_iso_date(payload.since.as_deref(), "since")?;
-    let before = parse_opt_iso_date(payload.before.as_deref(), "before")?;
-    if let (Some(s), Some(b)) = (since, before)
-        && s >= b
-    {
-        return Err(AppError::BadRequest(
-            "`since` must be earlier than `before`.".to_string(),
-        ));
-    }
-    let limit = payload
-        .limit
-        .unwrap_or(DEFAULT_EMAIL_SEARCH_LIMIT)
-        .clamp(1, MAX_EMAIL_SEARCH_LIMIT);
-
-    Ok(ImapSearchRequest {
-        folder,
-        query,
-        from,
-        subject,
-        since,
-        before,
-        unseen_only: payload.unseen_only,
-        limit,
-    })
-}
-
-pub fn parse_email_feed_payload(payload: &EmailFeedPayload) -> Result<EmailFeedRequest, AppError> {
-    let kind = match payload
-        .kind
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-    {
-        Some(raw) => Some(SourceKind::parse_user_input(raw)?),
-        None => None,
-    };
-    let folder = match payload.folder.as_deref() {
-        Some(raw) if !raw.trim().is_empty() => Some(validate_email_folder(raw)?),
-        _ => None,
-    };
-    let query = validate_email_search_term(payload.query.as_deref(), "query")?;
-    let before = parse_opt_iso_date(payload.before.as_deref(), "before")?;
-    let limit = payload
-        .limit
-        .unwrap_or(DEFAULT_EMAIL_FEED_LIMIT)
-        .clamp(1, MAX_EMAIL_FEED_LIMIT);
-
-    Ok(EmailFeedRequest {
-        source_id: payload.source_id,
-        kind,
-        folder,
-        query,
-        from: None,
-        subject: None,
-        since: None,
-        before,
-        unseen_only: false,
-        limit,
-        refresh: payload.refresh,
-    })
-}
-
-pub fn parse_email_preview_payload(
-    payload: &EmailPreviewPayload,
-) -> Result<(ImapMessageFetchRef, usize), AppError> {
-    let message = ImapMessageFetchRef::try_new(&payload.folder, payload.uid, payload.uidvalidity)?;
-    let max_body_chars = payload
-        .max_body_chars
-        .unwrap_or(DEFAULT_EMAIL_PREVIEW_BODY_CHARS)
-        .clamp(MIN_EMAIL_PREVIEW_BODY_CHARS, MAX_EMAIL_PREVIEW_BODY_CHARS);
-    Ok((message, max_body_chars))
-}
-
-fn nonblank(value: Option<&str>) -> Option<&str> {
-    value.filter(|s| !s.trim().is_empty())
-}
-
-fn parse_import_options(
-    space: Option<&str>,
-    title: Option<&str>,
-    tags: &[String],
-    link_to_id: Option<Uuid>,
-    link_relation: Option<&str>,
-    link_note: Option<&str>,
-    reason: &str,
-) -> Result<ImportOptions, AppError> {
-    Ok(ImportOptions {
-        space: SpaceName::try_optional(space)?,
-        title: nonblank(title).map(DocumentTitle::try_new).transpose()?,
-        tags: normalize_email_import_tags(tags)?,
-        link: ImportLink::parse(link_to_id, nonblank(link_relation), nonblank(link_note))?,
-        reason: McpAuditReason::try_new(reason)?,
-    })
-}
-
-pub fn normalize_email_import_tags(tags: &[String]) -> Result<Vec<String>, AppError> {
-    if tags.len() > MAX_DOCUMENT_TAGS {
-        return Err(AppError::BadRequest(format!(
-            "Too many tags: maximum is {MAX_DOCUMENT_TAGS}."
-        )));
-    }
-    let mut out = Vec::with_capacity(tags.len());
-    for raw in tags {
-        if raw.trim().is_empty() {
-            continue;
-        }
-        out.push(Tag::try_new(raw)?.into_inner());
-    }
-    out.sort();
-    out.dedup();
-    Ok(out)
-}
-
-pub fn normalize_email_import_attachment_indices(
-    indices: &[usize],
-) -> Result<Vec<usize>, AppError> {
-    if indices.len() > MAX_EMAIL_IMPORT_ATTACHMENT_INDICES {
-        return Err(AppError::BadRequest(format!(
-            "Too many `attachment_indices`: maximum is {MAX_EMAIL_IMPORT_ATTACHMENT_INDICES}."
-        )));
-    }
-    let mut out = indices.to_vec();
-    out.sort_unstable();
-    out.dedup();
-    Ok(out)
-}
-
-pub fn parse_email_import_payload(
-    source_id: Uuid,
-    payload: &EmailImportPayload,
-) -> Result<ImportEmailRequest, AppError> {
-    let message = ImapMessageFetchRef::try_new(&payload.folder, payload.uid, payload.uidvalidity)?;
-    let attachment_indices = payload
-        .attachment_indices
-        .as_deref()
-        .map(normalize_email_import_attachment_indices)
-        .transpose()?;
-
-    let options = parse_import_options(
-        payload.space.as_deref(),
-        payload.title.as_deref(),
-        &payload.tags,
-        payload.link_to_id,
-        payload.link_relation.as_deref(),
-        payload.link_note.as_deref(),
-        nonblank(payload.reason.as_deref()).unwrap_or(DEFAULT_EMAIL_IMPORT_REASON),
-    )?;
-
-    Ok(ImportEmailRequest {
-        source_id,
-        message,
-        options,
-        save_attachments: payload.save_attachments,
-        attachment_indices,
-    })
-}
-
-pub fn parse_email_thread_import_payload(
-    source_id: Uuid,
-    payload: &EmailThreadImportPayload,
-) -> Result<ImportEmailThreadRequest, AppError> {
-    let messages = ThreadMessages::parse(&payload.messages)?;
-
-    let options = parse_import_options(
-        payload.space.as_deref(),
-        payload.title.as_deref(),
-        &payload.tags,
-        payload.link_to_id,
-        payload.link_relation.as_deref(),
-        payload.link_note.as_deref(),
-        nonblank(payload.reason.as_deref()).unwrap_or(DEFAULT_EMAIL_THREAD_IMPORT_REASON),
-    )?;
-
-    Ok(ImportEmailThreadRequest {
-        source_id,
-        messages,
-        options,
-        save_attachments: payload.save_attachments,
-    })
-}
-
-pub fn parse_paperless_import_payload(
-    source_id: Uuid,
-    payload: &PaperlessImportPayload,
-) -> Result<ImportPaperlessRequest, AppError> {
-    validate_paperless_doc_id(payload.doc_id)?;
-
-    let options = parse_import_options(
-        payload.space.as_deref(),
-        payload.title.as_deref(),
-        &payload.tags,
-        payload.link_to_id,
-        payload.link_relation.as_deref(),
-        payload.link_note.as_deref(),
-        nonblank(payload.reason.as_deref()).unwrap_or("Selective Paperless import via web console"),
-    )?;
-
-    Ok(ImportPaperlessRequest {
-        source_id,
-        doc_id: payload.doc_id,
-        options,
-        save_pdf: payload.save_pdf,
-    })
-}
-
-pub fn email_api_error_response(err: AppError) -> Response {
+fn email_api_error_response(err: AppError) -> Response {
     match err {
         AppError::ServiceUnavailable(msg)
             if msg.starts_with("IMAP ") || msg.starts_with("Paperless") =>
@@ -1606,112 +1133,5 @@ pub fn email_api_error_response(err: AppError) -> Response {
     }
 }
 
-// ============================================================================
-// Payload parsing & validation
-// ============================================================================
-
-pub enum ParsedSourceCredentials {
-    Imap(ImapCredentials),
-    Paperless(PaperlessCredentials),
-}
-
-pub struct ParsedSourcePayload {
-    pub name: String,
-    pub config: SourceConfig,
-    pub credentials: Option<ParsedSourceCredentials>,
-    pub enabled: bool,
-}
-
-pub fn parse_source_payload(
-    payload: &SourcePayload,
-    config: &Config,
-    require_secret: bool,
-    default_sync_mode: SyncMode,
-) -> Result<ParsedSourcePayload, AppError> {
-    let name = validate_source_name(&payload.name)?;
-    let kind = match payload.kind.as_deref() {
-        Some(raw) => SourceKind::parse_user_input(raw)?,
-        None => SourceKind::Imap,
-    };
-
-    let sync_mode = match payload.sync_mode.as_deref() {
-        Some(raw) => SyncMode::parse(raw)?,
-        None => default_sync_mode,
-    };
-
-    match kind {
-        SourceKind::Imap => {
-            let tls_mode = ImapTlsMode::parse(&payload.tls_mode)?;
-            let sender_rules = parse_sender_rules_lines(&payload.sender_rules_text)?;
-
-            let max_initial_messages = payload
-                .max_initial_messages
-                .unwrap_or(config.sources.max_initial_messages);
-            let poll_interval_secs = payload
-                .poll_interval_secs
-                .unwrap_or(config.sources.default_poll_interval_secs);
-
-            let mut cfg = ImapSourceConfig {
-                host: payload.host.clone(),
-                port: payload.port,
-                tls_mode,
-                folders: payload.folders.clone(),
-                default_tags: payload.default_tags.clone(),
-                sender_rules,
-                only_matching_rules: payload.only_matching_rules,
-                save_attachments: payload.save_attachments,
-                max_initial_messages,
-                poll_interval_secs,
-                sync_mode,
-            };
-            cfg.validate_and_normalize(config.sources.max_initial_messages)?;
-
-            let creds = if !payload.password.is_empty() || require_secret {
-                let c = ImapCredentials {
-                    username: payload.username.trim().to_string(),
-                    password: payload.password.clone(),
-                };
-                c.validate()
-                    .map_err(|e| AppError::BadRequest(e.to_string()))?;
-                Some(ParsedSourceCredentials::Imap(c))
-            } else {
-                None
-            };
-
-            Ok(ParsedSourcePayload {
-                name,
-                config: SourceConfig::Imap(cfg),
-                credentials: creds,
-                enabled: payload.enabled,
-            })
-        }
-        SourceKind::Paperless => {
-            let mut cfg = PaperlessSourceConfig {
-                base_url: payload.base_url.clone(),
-                default_tags: payload.default_tags.clone(),
-                include_tags: payload.include_tags.clone(),
-                save_pdf: payload.save_pdf,
-                sync_mode,
-            };
-            cfg.validate_and_normalize()?;
-
-            let creds = if !payload.api_token.trim().is_empty() || require_secret {
-                let c = PaperlessCredentials {
-                    api_token: payload.api_token.trim().to_string(),
-                };
-                c.validate()
-                    .map_err(|e| AppError::BadRequest(e.to_string()))?;
-                Some(ParsedSourceCredentials::Paperless(c))
-            } else {
-                None
-            };
-
-            Ok(ParsedSourcePayload {
-                name,
-                config: SourceConfig::Paperless(cfg),
-                credentials: creds,
-                enabled: payload.enabled,
-            })
-        }
-    }
-}
+#[cfg(test)]
+mod tests;

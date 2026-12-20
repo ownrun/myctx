@@ -2,7 +2,7 @@ use chrono::SecondsFormat;
 use myctx_core::error::{AppError, McpErrorCode};
 use myctx_core::types::{AuthUser, MAX_QUERY_CHARS};
 use myctx_core::validated::{
-    AuthScope, DocumentTitle, MAX_DOCUMENT_TAGS, McpAuditReason, SpaceName,
+    AuthScope, DocumentTitle, MAX_DOCUMENT_TAGS, McpAuditReason, SpaceName, Tag,
 };
 use myctx_sources::store::{
     AuditEvent, CredentialUpdate, SourceAuditAction, SourceAuditActor, SourceAuditMeta,
@@ -30,7 +30,7 @@ use crate::schema::sources::{
     SearchSourcesOutput, SourceSearchHit, parse_email_status_filter, parse_opt_imap_date_filter,
     validate_imap_folder, validate_imap_search_term,
 };
-use crate::schema::{normalize_tags, parse_opt_uuid, parse_uuid};
+use crate::schema::{parse_opt_uuid, parse_uuid};
 
 fn require_sources(deps: &ToolDeps) -> Result<&SourcesHandle, AppError> {
     deps.sources.as_ref().ok_or_else(|| {
@@ -526,7 +526,7 @@ pub async fn import_source_document(
     let title = input.title.map(DocumentTitle::try_new).transpose()?;
     let tags = match input.tags.as_deref() {
         None => Vec::new(),
-        Some(raw) => normalize_tags(raw, MAX_DOCUMENT_TAGS)?,
+        Some(raw) => Tag::normalize_list(raw, MAX_DOCUMENT_TAGS)?,
     };
     let link_to_id = parse_opt_uuid(input.link_to_id.as_deref(), "link_to_id")?;
     let link = ImportLink::parse(

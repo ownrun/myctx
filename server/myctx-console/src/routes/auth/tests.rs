@@ -1,0 +1,193 @@
+use std::sync::Arc;
+
+use axum::http::StatusCode;
+use axum::http::header;
+use chrono::Utc;
+use myctx_core::config::DbRole;
+use myctx_core::types::AuthAuditRow;
+use myctx_core::validated::UserId;
+use myctx_oauth::WebSessionUser;
+use serde_json::json;
+use uuid::Uuid;
+
+use super::*;
+use crate::http::*;
+use crate::router;
+use crate::test_support::*;
+
+#[test]
+fn activity_uses_document_keys_for_old_and_current_events() {
+    let details = |action: &str, details| {
+        AuthAuditEntryView::from(AuthAuditRow {
+            id: 1,
+            occurred_at: Utc::now(),
+            user_id: None,
+            action: action.into(),
+            actor: "console".into(),
+            provider_id: None,
+            session_id: None,
+            details,
+        })
+        .details
+    };
+    let id = Uuid::now_v7();
+    let old = json!({"item_id": id, "key": "item_id"});
+    let current = json!({"document_id": id, "key": "item_id"});
+    assert_eq!(details("secret.request", old.clone()), current);
+    assert_eq!(details("secret.read", current.clone()), current);
+    assert_eq!(
+        details("agent.access", json!({"items": [id], "circles": []})),
+        json!({"documents": [id], "circles": []})
+    );
+    assert_eq!(
+        details("secret.deny", json!({"item_id": "old", "document_id": id})),
+        json!({"document_id": id})
+    );
+    assert_eq!(details("session.login", old.clone()), old);
+}
+
+#[rstest::rstest]
+#[case::exact_match("token-abc-123", true)]
+#[case::rejects_empty("", false)]
+#[case::rejects_last_char_diff("token-abc-124", false)]
+#[case::rejects_short("short", false)]
+fn verify_csrf_cases(#[case] candidate: &str, #[case] expected: bool) -> anyhow::Result<()> {
+    let now = Utc::now();
+    let session = WebSessionUser {
+        session_id: Uuid::now_v7(),
+        user_id: UserId::from_non_nil(Uuid::now_v7())?,
+        db_role: DbRole::parse("alice")?,
+        display_name: "Alice".to_string(),
+        provider_id: Some("rauthy".to_string()),
+        oidc_issuer: "https://id.ts.example.com/auth/v1".to_string(),
+        subject: "sub-alice".to_string(),
+        csrf_token: "token-abc-123".to_string(),
+        authenticated_at: now,
+        eligibility_checked_at: now,
+        last_seen_at: now,
+        idle_expires_at: now + chrono::Duration::days(7),
+        absolute_expires_at: now + chrono::Duration::days(30),
+    };
+    assert_eq!(verify_csrf(&session, candidate), expected);
+    Ok(())
+}
+
+#[tokio::test]
+async fn require_fresh_auth_returns_403_reauth_json_when_stale() -> anyhow::Result<()> {
+    use axum::body::to_bytes;
+
+    let state = test_state(test_config()?)?;
+    let now = Utc::now();
+    let fresh_session = WebSessionUser {
+        session_id: Uuid::now_v7(),
+        user_id: UserId::from_non_nil(Uuid::now_v7())?,
+        db_role: DbRole::parse("alice")?,
+        display_name: "Alice".to_string(),
+        provider_id: Some("rauthy".to_string()),
+        oidc_issuer: "https://id.ts.example.com/auth/v1".to_string(),
+        subject: "sub-alice".to_string(),
+        csrf_token: "tok".to_string(),
+        authenticated_at: now,
+        eligibility_checked_at: now,
+        last_seen_at: now,
+        idle_expires_at: now + chrono::Duration::days(7),
+        absolute_expires_at: now + chrono::Duration::days(30),
+    };
+    assert!(require_fresh_auth(&state, &fresh_session).is_ok());
+
+    let mut stale_session = fresh_session;
+    stale_session.authenticated_at = now - chrono::Duration::hours(2);
+    let Err(resp) = require_fresh_auth(&state, &stale_session) else {
+        anyhow::bail!("expected 403 fresh_auth_required");
+    };
+    assert_eq!(resp.status(), StatusCode::FORBIDDEN);
+    let body = to_bytes(resp.into_body(), 4096).await?;
+    let json: serde_json::Value = serde_json::from_slice(&body)?;
+    assert_eq!(json["error"]["code"], "fresh_auth_required");
+    assert_eq!(
+        json["error"]["reauth_url"],
+        "/login?provider=rauthy&fresh=1"
+    );
+    assert!(parse_fresh_flag(Some("1")));
+    assert!(parse_fresh_flag(Some("true")));
+    assert!(!parse_fresh_flag(Some("0")));
+    assert!(!parse_fresh_flag(None));
+    Ok(())
+}
+
+#[tokio::test]
+async fn single_shot_upload_route_auth_and_capabilities() -> anyhow::Result<()> {
+    use axum::body::{Body, to_bytes};
+    use myctx_core::config::{
+        EncryptionMode, LocalEncryptedConfig, RecipientPolicy, StoreConfig, StoreEncryptionConfig,
+    };
+    use myctx_core::validated::{StoreId, StoreName};
+
+    use tower::ServiceExt as _;
+
+    let state = Arc::new(test_state(test_config()?)?);
+    let cfg = state.config.clone();
+    // 1. UploadCapabilitiesView reports single_shot_enabled = true on writable local store.
+    let caps = build_upload_capabilities(&state);
+    assert!(!caps.multipart_enabled);
+    assert!(caps.single_shot_enabled);
+    let caps_json = serde_json::to_value(&caps)?;
+    assert_eq!(caps_json["multipart_enabled"], false);
+    assert_eq!(caps_json["single_shot_enabled"], true);
+    assert_eq!(caps_json["max_blob_bytes"], cfg.files.max_blob_bytes);
+
+    // Read-only default store disables single_shot_enabled.
+    let mut ro_cfg = (*cfg).clone();
+    let ro_name = StoreName::try_new("local_ro")?;
+    ro_cfg.files.default_store = ro_name.clone();
+    ro_cfg.files.stores.insert(
+        ro_name,
+        StoreConfig::LocalEncrypted(Box::new(LocalEncryptedConfig {
+            blob_dir: std::path::PathBuf::from("/tmp/lc-ro-store"),
+            encryption: StoreEncryptionConfig {
+                mode: EncryptionMode::Encrypted,
+                recipient_policy: RecipientPolicy::LegacyReadOnly,
+                recipients: vec![],
+                store_id: Some(StoreId::now_v7()),
+                active_gen: Some(1),
+                min_next_gen: Some(2),
+                generations: vec![],
+            },
+        })),
+    );
+    let ro_state = test_state(ro_cfg)?;
+    let ro_caps = build_upload_capabilities(&ro_state);
+    assert!(!ro_caps.multipart_enabled);
+    assert!(!ro_caps.single_shot_enabled);
+
+    // 2. Unauthenticated POST /api/content/documents/{id}/files (with and without ?replace_file_id)
+    //    fails fast with 401 + security headers + JSON error envelope.
+    let app = router(state.clone());
+    let document_id = Uuid::now_v7();
+    let replace_id = Uuid::now_v7();
+    for uri in [
+        format!("/api/content/documents/{document_id}/files"),
+        format!("/api/content/documents/{document_id}/files?replace_file_id={replace_id}"),
+    ] {
+        let resp = app
+            .clone()
+            .oneshot(
+                axum::http::Request::builder()
+                    .method(axum::http::Method::POST)
+                    .uri(&uri)
+                    .header(
+                        header::CONTENT_TYPE,
+                        "multipart/form-data; boundary=----unauth",
+                    )
+                    .body(Body::from("------unauth--\r\n"))?,
+            )
+            .await?;
+        assert_eq!(resp.status(), StatusCode::UNAUTHORIZED);
+        assert_no_store_headers(resp.headers());
+        let json: serde_json::Value =
+            serde_json::from_slice(&to_bytes(resp.into_body(), 4096).await?)?;
+        assert!(json["error"]["message"].as_str().is_some());
+    }
+
+    Ok(())
+}

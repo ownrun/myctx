@@ -7,7 +7,6 @@ use anyhow::{Context, Result};
 use http::{StatusCode, header};
 use myctx::blobs_cli::{VerifyBlobsOptions, run_keys_init_encrypted, run_verify_blobs_encrypted};
 use myctx::config::{Config, RuntimeSecrets, S3Credentials, StoreSecrets};
-use myctx::console::SourcesState;
 use myctx::db::TxContext;
 use myctx::error::AppError;
 use myctx::files::{
@@ -197,16 +196,6 @@ recipients = ["{pub1}", "{pub_recovery}"]
         blobs.clone(),
         multipart.clone(),
     ));
-    let console_state = Arc::new(SourcesState {
-        config: config.clone(),
-        pools: env.pools.clone(),
-        oauth: oauth.clone(),
-        sync: None,
-        drafts: None,
-        blobs: blobs.clone(),
-        transfer_semaphore,
-        multipart: multipart.clone(),
-    });
     let app = build_app(ServerComponents {
         config: config.clone(),
         pools: env.pools.clone(),
@@ -214,7 +203,7 @@ recipients = ["{pub1}", "{pub_recovery}"]
         files,
         caps,
         blobs,
-        sources: Some(console_state),
+        sources: None,
     })?;
 
     let task = tokio::spawn(async move {

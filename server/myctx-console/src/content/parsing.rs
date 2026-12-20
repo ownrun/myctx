@@ -1,24 +1,22 @@
 use std::collections::HashSet;
 
-use axum::http::{HeaderValue, StatusCode, header};
-use axum::response::Response;
 use myctx_core::types::{BlobRef, MAX_QUERY_CHARS};
+use myctx_core::validated::AuditReason;
 use myctx_files::security::is_inline_preview_allowed;
+use myctx_store::documents::catalog::{ListingParams, OriginFilter};
 use myctx_store::documents::{DocumentSortOrder as SortOrder, MAX_EXPIRING_FILTER_DAYS};
-use serde::Serialize;
 use uuid::Uuid;
 
 use super::dto::{
-    DocumentDetailQuery, DocumentsQuery, OriginFilter, ParsedDetailParams, ParsedDocumentsParams,
-    ParsedVersionDetailParams, SnippetSegment, VersionDetailQuery,
+    DocumentDetailQuery, DocumentsQuery, ParsedDetailParams, ParsedVersionDetailParams,
+    SnippetSegment, VersionDetailQuery,
 };
-use crate::circles::{ApiErr, bad_request};
-use crate::routes::{SourcesState, api_error_with_code, api_json};
+use crate::http::{ApiErr, bad_request};
 
-pub(super) const DEFAULT_PAGE_SIZE: i64 = 30;
+pub const DEFAULT_PAGE_SIZE: i64 = 30;
 const MAX_DOCUMENTS_PAGE_SIZE: i64 = 50;
-pub(super) const MAX_DOCUMENTS_OFFSET: i64 = 5_000;
-pub(super) const MAX_FILTER_TAGS_COUNT: usize = 10;
+pub const MAX_DOCUMENTS_OFFSET: i64 = 5_000;
+const MAX_FILTER_TAGS_COUNT: usize = 10;
 
 /// Strict allowlist for bounded JSON text attachment previews (`GET /api/content/files/{id}/text`).
 const TEXT_PREVIEW_MIMES: &[&str] = &[
@@ -42,7 +40,7 @@ pub fn normalize_opt_filter(raw: Option<&str>) -> Option<String> {
         .map(str::to_lowercase)
 }
 
-pub fn parse_opt_i64(raw: Option<&str>, name: &str) -> Result<Option<i64>, String> {
+fn parse_opt_i64(raw: Option<&str>, name: &str) -> Result<Option<i64>, String> {
     let Some(s) = raw.map(str::trim).filter(|s| !s.is_empty()) else {
         return Ok(None);
     };
@@ -90,7 +88,7 @@ pub fn parse_tags_filter(
     Ok(out)
 }
 
-pub fn parse_origin_filter(raw: Option<&str>) -> Result<Option<OriginFilter>, String> {
+fn parse_origin_filter(raw: Option<&str>) -> Result<Option<OriginFilter>, String> {
     let Some(s) = raw.map(str::trim).filter(|s| !s.is_empty()) else {
         return Ok(None);
     };
@@ -101,7 +99,7 @@ pub fn parse_origin_filter(raw: Option<&str>) -> Result<Option<OriginFilter>, St
     }
 }
 
-pub fn parse_source_prefix(raw: Option<&str>) -> Result<Option<String>, String> {
+fn parse_source_prefix(raw: Option<&str>) -> Result<Option<String>, String> {
     let Some(s) = raw.map(str::trim).filter(|s| !s.is_empty()) else {
         return Ok(None);
     };
@@ -118,7 +116,7 @@ pub fn parse_source_prefix(raw: Option<&str>) -> Result<Option<String>, String> 
     Ok(Some(format!("email:{lower}:")))
 }
 
-pub fn parse_sort_param(raw: Option<&str>) -> Result<Option<SortOrder>, String> {
+fn parse_sort_param(raw: Option<&str>) -> Result<Option<SortOrder>, String> {
     let Some(s) = raw.map(str::trim).filter(|s| !s.is_empty()) else {
         return Ok(None);
     };
@@ -133,7 +131,7 @@ pub fn parse_sort_param(raw: Option<&str>) -> Result<Option<SortOrder>, String> 
     }
 }
 
-pub fn parse_documents_params(q: &DocumentsQuery) -> Result<ParsedDocumentsParams, String> {
+pub fn parse_documents_params(q: &DocumentsQuery) -> Result<ListingParams, String> {
     let query =
         q.q.as_deref()
             .map(str::trim)
@@ -164,7 +162,7 @@ pub fn parse_documents_params(q: &DocumentsQuery) -> Result<ParsedDocumentsParam
         .unwrap_or(0)
         .clamp(0, MAX_DOCUMENTS_OFFSET);
 
-    Ok(ParsedDocumentsParams {
+    Ok(ListingParams {
         query,
         space,
         tags,
@@ -212,7 +210,7 @@ pub fn parse_version_detail_params(
     })
 }
 
-pub fn normalize_mime_essence(mime_type: &str) -> String {
+fn normalize_mime_essence(mime_type: &str) -> String {
     mime_type
         .split(';')
         .next()
@@ -240,50 +238,6 @@ pub fn classify_preview_kind(downloadable: bool, mime_type: &str) -> Option<&'st
         return Some("text");
     }
     None
-}
-
-/// Linear-time scanner extracting up to `max_count` distinct canonical hyphenated UUIDs
-/// (`8-4-4-4-12` hex) from a document body, excluding `exclude`.
-pub fn extract_body_uuids(body: &str, exclude: Uuid, max_count: usize) -> Vec<Uuid> {
-    let bytes = body.as_bytes();
-    if bytes.len() < 36 || max_count == 0 {
-        return Vec::new();
-    }
-    let mut found = Vec::new();
-    let mut seen = HashSet::new();
-    seen.insert(exclude);
-
-    let mut i = 8usize;
-    while i + 28 <= bytes.len() {
-        if bytes[i] == b'-' {
-            let start = i - 8;
-            let end = start + 36;
-            if end <= bytes.len()
-                && bytes[start + 13] == b'-'
-                && bytes[start + 18] == b'-'
-                && bytes[start + 23] == b'-'
-            {
-                let left_ok = start == 0 || !bytes[start - 1].is_ascii_hexdigit();
-                let right_ok = end == bytes.len() || !bytes[end].is_ascii_hexdigit();
-                if left_ok
-                    && right_ok
-                    && let Ok(uuid) = Uuid::try_parse_ascii(&bytes[start..end])
-                {
-                    if seen.insert(uuid) {
-                        found.push(uuid);
-                        if found.len() >= max_count {
-                            break;
-                        }
-                    }
-                    i = end + 8;
-                    continue;
-                }
-            }
-        }
-        i += 1;
-    }
-
-    found
 }
 
 /// Parse `context.search`'s `ts_headline` highlight markers (`StartSel=**`, `StopSel=**`)
@@ -374,21 +328,14 @@ pub fn parse_file_id(raw: &str) -> Result<Uuid, ApiErr> {
     Uuid::parse_str(raw).map_err(|_| bad_request("Invalid file ID."))
 }
 
-pub fn no_cache_json<T: Serialize>(body: &T) -> Response {
-    let mut resp = api_json(StatusCode::OK, body);
-    resp.headers_mut()
-        .insert(header::PRAGMA, HeaderValue::from_static("no-cache"));
-    resp
+pub fn validate_mutation_reason(
+    raw: Option<&str>,
+    default: &'static str,
+) -> Result<String, String> {
+    AuditReason::parse_or_default(raw, default)
+        .map(AuditReason::into_inner)
+        .map_err(|e| e.to_string())
 }
 
-pub fn require_secrets_enabled(state: &SourcesState, msg: &'static str) -> Result<(), ApiErr> {
-    if state.config.server.allow_secrets {
-        Ok(())
-    } else {
-        Err(ApiErr::from(api_error_with_code(
-            StatusCode::FORBIDDEN,
-            "secrets_disabled",
-            msg,
-        )))
-    }
-}
+#[cfg(test)]
+mod tests;

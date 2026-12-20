@@ -26,7 +26,7 @@ use tower_http::trace::TraceLayer;
 use uuid::Uuid;
 
 use crate::config::{Config, LOCAL_STORE_MARKER_FILE};
-use crate::console::{self, SourcesState};
+use crate::console::{self, ConsoleState};
 use crate::db::DbPools;
 use crate::files::routes::{self as file_routes, FilesState};
 use crate::mcp;
@@ -53,7 +53,7 @@ pub struct ServerComponents {
     pub files: Arc<FilesState>,
     pub caps: Arc<dyn CapabilityStore>,
     pub blobs: Arc<dyn BlobStore>,
-    pub sources: Option<Arc<SourcesState>>,
+    pub sources: Option<SourcesHandle>,
 }
 
 #[derive(Clone)]
@@ -116,19 +116,13 @@ pub fn build_app(components: ServerComponents) -> Result<Router> {
     let registry = files.registry.clone();
 
     // 2. /mcp Streamable HTTP service (Bearer auth -> concurrency/timeout -> security headers -> strict CORS).
-    let mcp_sources = sources.as_ref().and_then(|s| {
-        Some(SourcesHandle {
-            sync: s.sync.clone()?,
-            drafts: s.drafts.clone()?,
-        })
-    });
     let mcp_service = mcp::streamable_http_service_with_registry(
         config.clone(),
         pools.clone(),
         caps,
         blobs.clone(),
         registry.clone(),
-        mcp_sources,
+        sources.clone(),
     )?;
     let mcp_cors = build_mcp_cors(&config)?;
 
@@ -197,17 +191,14 @@ pub fn build_app(components: ServerComponents) -> Result<Router> {
         .route("/apple-touch-icon.png", get(serve_icon_png));
 
     // 5. Root Web Console (`/` + `/login` + `/api/*`), always mounted even when `[sources] enabled = false`.
-    let console_state = sources.unwrap_or_else(|| {
-        Arc::new(SourcesState {
-            config,
-            pools,
-            oauth,
-            sync: None,
-            drafts: None,
-            blobs,
-            transfer_semaphore,
-            multipart,
-        })
+    let console_state = Arc::new(ConsoleState {
+        config,
+        pools,
+        oauth,
+        sources,
+        blobs,
+        transfer_semaphore,
+        multipart,
     });
     let console_routes = console::router(console_state);
 

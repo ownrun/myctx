@@ -17,7 +17,6 @@ use myctx::blobs_cli::{
     run_verify_blobs_encrypted, validate_all_referenced_encrypted_stores,
 };
 use myctx::config::{Config, DbRole, RuntimeSecrets, resolve_config_path};
-use myctx::console::SourcesState;
 use myctx::db::DbPools;
 use myctx::doctor::{format_zero_users_hint, run_doctor};
 use myctx::files::{
@@ -33,7 +32,7 @@ use myctx::sources::store::{
 use myctx::sources::{
     CredentialUpdate, EndpointBinding, ImapCredentials, ImapSourceConfig, ImapTlsMode,
     ImapTransport as _, LiveImapTransport, SourceAuditActor, SourceAuditMeta, SourceCipher,
-    SourceConfig, SourceDraftStore, SourceSyncEngine, SyncMode,
+    SourceConfig, SourceDraftStore, SourceSyncEngine, SourcesHandle, SyncMode,
 };
 use myctx::types::CapabilityStore;
 use myctx::validated::{BlobId, S3Prefix, StoreId, StoreName, UserId};
@@ -601,30 +600,16 @@ async fn cmd_serve() -> Result<()> {
             SourceSyncEngine::new(config.clone(), pools.clone(), blobs.clone(), cipher)
                 .with_registry(store_registry),
         );
-        let sources_state = Arc::new(SourcesState {
-            config: config.clone(),
-            pools: pools.clone(),
-            oauth: oauth.clone(),
-            sync: Some(sync_engine.clone()),
-            drafts: Some(Arc::new(SourceDraftStore::new())),
-            blobs: blobs.clone(),
-            transfer_semaphore: files.transfer_semaphore.clone(),
-            multipart: multipart.clone(),
-        });
-        let handle = tokio::spawn(sync_engine.run_background_loop(shutdown_rx));
-        (Some(sources_state), Some(handle))
+        let handle = tokio::spawn(sync_engine.clone().run_background_loop(shutdown_rx));
+        (
+            Some(SourcesHandle {
+                sync: sync_engine,
+                drafts: Arc::new(SourceDraftStore::new()),
+            }),
+            Some(handle),
+        )
     } else {
-        let console_state = Arc::new(SourcesState {
-            config: config.clone(),
-            pools: pools.clone(),
-            oauth: oauth.clone(),
-            sync: None,
-            drafts: None,
-            blobs: blobs.clone(),
-            transfer_semaphore: files.transfer_semaphore.clone(),
-            multipart: multipart.clone(),
-        });
-        (Some(console_state), None)
+        (None, None)
     };
 
     let app = build_app(ServerComponents {

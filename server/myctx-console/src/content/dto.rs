@@ -1,6 +1,6 @@
 use std::fmt;
 
-use myctx_store::documents::DocumentSortOrder as SortOrder;
+use myctx_store::documents::catalog::{ListingMode, TagSummary};
 use myctx_store::{DocumentCircleRow, DocumentMemberRow};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
@@ -73,42 +73,6 @@ pub struct VersionDetailQuery {
 // JSON response schemas
 // ============================================================================
 
-#[derive(Debug, Serialize)]
-pub struct ContentOverviewResponse {
-    pub allowed_spaces: Vec<String>,
-    pub can_access_vault: bool,
-    pub total_documents: i64,
-    pub email_count: i64,
-    pub archived_count: i64,
-    pub expiring_soon_count: i64,
-    pub circles: Vec<CircleSummary>,
-    pub spaces: Vec<SpaceSummary>,
-    pub tags: Vec<TagSummary>,
-}
-
-#[derive(Debug, Serialize)]
-pub struct CircleSummary {
-    pub circle: String,
-    pub role: String,
-    pub auto_co_own: bool,
-    pub description: String,
-    pub member_count: i64,
-    pub document_count: i64,
-}
-
-#[derive(Debug, Serialize)]
-pub struct SpaceSummary {
-    pub space: String,
-    pub document_count: i64,
-    pub latest_updated_at: Option<String>,
-}
-
-#[derive(Debug, Serialize)]
-pub struct TagSummary {
-    pub tag: String,
-    pub document_count: i64,
-}
-
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct SnippetSegment {
     pub text: String,
@@ -117,7 +81,7 @@ pub struct SnippetSegment {
 
 #[derive(Debug, Serialize)]
 pub struct ContentDocumentsResponse {
-    pub mode: &'static str,
+    pub mode: ListingMode,
     pub sort: String,
     pub documents: Vec<ContentDocumentSummary>,
     pub related_tags: Vec<TagSummary>,
@@ -390,31 +354,6 @@ pub struct ContentFileTextResponse {
 }
 
 #[derive(Debug, Serialize)]
-pub struct ContentDocumentVersionsResponse {
-    pub document_id: Uuid,
-    pub current_version: i32,
-    pub hidden_earlier_versions: bool,
-    pub versions: Vec<ContentVersionSummary>,
-}
-
-#[derive(Debug, Serialize)]
-pub struct ContentVersionSummary {
-    pub version: i32,
-    pub changed_at: String,
-    pub changed_by: String,
-    pub actor_app: Option<String>,
-    pub change_reason: Option<String>,
-    pub changed_fields: Vec<String>,
-    pub space: String,
-    pub title: String,
-    pub tags: Vec<String>,
-    pub starts_on: Option<String>,
-    pub ends_on: Option<String>,
-    pub archived_at: Option<String>,
-    pub body_chars: i32,
-}
-
-#[derive(Debug, Serialize)]
 pub struct ContentVersionDetailResponse {
     pub document_id: Uuid,
     pub version: i32,
@@ -434,99 +373,6 @@ pub struct ContentVersionDetailResponse {
     pub starts_on: Option<String>,
     pub ends_on: Option<String>,
     pub archived_at: Option<String>,
-}
-
-#[derive(Debug, Serialize)]
-pub struct ContentDocumentRelationsResponse {
-    pub document_id: Uuid,
-    pub access: DocumentAccessSummary,
-    pub links: Vec<ContentDocumentLinkView>,
-    pub related: Vec<RelatedDocumentView>,
-}
-
-#[derive(Debug, Serialize)]
-pub struct ContentDocumentLinkView {
-    pub direction: &'static str,
-    pub relation: String,
-    pub note: String,
-    pub created_by: String,
-    pub created_at: String,
-    pub document: ContentDocumentLinkTarget,
-}
-
-#[derive(Debug, Serialize)]
-pub struct ContentDocumentLinkTarget {
-    pub id: Uuid,
-    pub space: String,
-    pub title: String,
-    pub external_key: Option<String>,
-    pub version: i32,
-    pub updated_at: String,
-    pub archived_at: Option<String>,
-}
-
-#[derive(Debug, Serialize)]
-pub struct DocumentAccessSummary {
-    pub members: Vec<DocumentMemberRow>,
-    pub circles: Vec<DocumentCircleRow>,
-}
-
-#[derive(Debug, Serialize)]
-pub struct RelatedDocumentView {
-    pub id: Uuid,
-    pub space: String,
-    pub title: String,
-    pub tags: Vec<String>,
-    pub external_key: Option<String>,
-    pub version: i32,
-    pub updated_at: String,
-    pub archived_at: Option<String>,
-    pub relation_kind: &'static str,
-    pub direction: Option<&'static str>,
-    pub shared_tags: Vec<String>,
-}
-
-// ============================================================================
-// Internal parsed parameters & DB row holders
-// ============================================================================
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum OriginFilter {
-    Email,
-    Note,
-}
-
-impl OriginFilter {
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::Email => "email",
-            Self::Note => "note",
-        }
-    }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ContentFileDisposition {
-    /// Default download, disallowed MIME, or failed magic-byte sniff.
-    Attachment,
-    /// Verified raster image (`?inline=1` + magic-byte match).
-    InlineImage(&'static str),
-    /// Verified PDF (`?inline=1` + `%PDF-` magic-byte match).
-    InlinePdf,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ParsedDocumentsParams {
-    pub query: Option<String>,
-    pub space: Option<String>,
-    pub tags: Vec<String>,
-    pub origin: Option<OriginFilter>,
-    pub source_prefix: Option<String>,
-    pub expiring_days: Option<i32>,
-    pub include_archived: bool,
-    pub sort: Option<SortOrder>,
-    pub limit: i64,
-    pub offset: i64,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

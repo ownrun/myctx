@@ -58,6 +58,10 @@ pub async fn run_flow_9_sources_ui_and_sync(
         "text/html; charset=utf-8"
     );
     assert_no_store_headers(&index_resp)?;
+    assert_eq!(
+        index_resp.headers()["cross-origin-resource-policy"],
+        "same-origin"
+    );
     let csp = header_str(&index_resp, &header::CONTENT_SECURITY_POLICY)?;
     assert!(csp.contains("default-src 'none'"), "unexpected CSP: {csp}");
     assert!(csp.contains("script-src 'self'"), "unexpected CSP: {csp}");
@@ -91,6 +95,8 @@ pub async fn run_flow_9_sources_ui_and_sync(
             header_str(&resp, &header::X_CONTENT_TYPE_OPTIONS)?,
             "nosniff"
         );
+        assert_eq!(header_str(&resp, &header::REFERRER_POLICY)?, "no-referrer");
+        assert!(!resp.headers().contains_key("cross-origin-resource-policy"));
         assert_eq!(header_str(&resp, &header::CACHE_CONTROL)?, "no-cache");
         assert!(!resp.text().await?.is_empty());
     }
@@ -967,6 +973,8 @@ async fn verify_content_preview_api(
     )
     .await?;
 
+    verify_console_edits(env, alice, bob, ver_document_id, fx.archived_document_id).await?;
+
     // 6. Verify root Console `/` + `/api/content/*` + `/api/auth` work when `[sources] enabled = false`
     verify_preview_disabled_sources_and_triage_check(env, &alice.cookie).await?;
 
@@ -1236,6 +1244,177 @@ async fn verify_content_preview_api(
     tx.commit().await?;
     assert!(json_arr(&alice.get_json(url).await?, "files")?.is_empty());
     verify_many_file_matches(env, alice, alice_jwt, json_uuid(&uploaded, "document_id")?).await
+}
+
+async fn verify_console_edits(
+    env: &E2eEnv,
+    owner: &WebClient<'_>,
+    reader: &WebClient<'_>,
+    id: Uuid,
+    archived: Uuid,
+) -> Result<()> {
+    let path = format!("/api/content/documents/{id}");
+    let before = owner.get_json(&path).await?;
+    let version = before["version"].as_i64().context("missing version")?;
+    let patch = |value| owner.api(Method::PATCH, &path, Some(value));
+
+    // A failed guard must win even when the body would fail JSON extraction.
+    for (origin, token) in [
+        (env.base_url.as_str(), "invalid"),
+        ("https://other.example.com", owner.csrf.as_str()),
+    ] {
+        let forbidden = env
+            .http
+            .patch(env.url(&path))
+            .header(header::COOKIE, &owner.cookie)
+            .header(header::ORIGIN, origin)
+            .header("x-csrf-token", token)
+            .header(header::CONTENT_TYPE, "application/json")
+            .body("{")
+            .send()
+            .await?;
+        assert_eq!(forbidden.status(), StatusCode::FORBIDDEN);
+        assert_no_store_headers(&forbidden)?;
+    }
+
+    for (client, target, status, code) in [
+        (owner, Uuid::now_v7(), StatusCode::NOT_FOUND, "not_found"),
+        (reader, id, StatusCode::FORBIDDEN, "write_access_denied"),
+        (owner, archived, StatusCode::CONFLICT, "document_archived"),
+    ] {
+        let response = client
+            .req_status(
+                Method::PATCH,
+                &format!("/api/content/documents/{target}"),
+                Some(json!({"expected_version":1,"title":"Rejected edit"})),
+                status,
+            )
+            .await?;
+        assert_no_store_headers(&response)?;
+        let error: Value = response.json().await?;
+        assert_eq!(error["code"], code);
+        assert_eq!(error["error"]["code"], code);
+    }
+
+    let invalid = patch(json!({"expected_version":version,"title":"  "})).await?;
+    assert_eq!(invalid.status(), StatusCode::UNPROCESSABLE_ENTITY);
+    let body = "x".repeat(90 * 1024);
+    let edit = |title| patch(json!({"expected_version":version,"title":title,"body":body}));
+    let (first, second) = tokio::try_join!(edit("First edit"), edit("Second edit"))?;
+    let (success, conflict, title) = if first.status() == StatusCode::OK {
+        (first, second, "First edit")
+    } else {
+        (second, first, "Second edit")
+    };
+    assert_eq!(success.status(), StatusCode::OK);
+    assert_eq!(conflict.status(), StatusCode::CONFLICT);
+    assert_no_store_headers(&success)?;
+    assert_no_store_headers(&conflict)?;
+    let saved: Value = success.json().await?;
+    assert_eq!(saved["version"], version + 1);
+    assert_eq!(saved["title"], title);
+    assert_eq!(saved["body"], body);
+    assert_eq!(saved["tags"], before["tags"]);
+    let stale: Value = conflict.json().await?;
+    assert_eq!(stale["code"], "version_conflict");
+    assert_eq!(stale["error"]["code"], "version_conflict");
+    assert!(json_str(&stale["error"], "message")?.contains("Reload and try again."));
+    let details = &stale["error"]["details"];
+    assert_eq!(details["expected_version"], version);
+    assert_eq!(details["current_version"], version + 1);
+    assert!(details["updated_by"].is_string());
+    assert!(details["updated_at"].is_string());
+    Box::pin(verify_successive_edits(env, owner, &path, version + 1)).await
+}
+
+/// Force the next writer to commit before the first handler could reload the
+/// document in a separate transaction. Session checks use the normal pool.
+async fn verify_successive_edits(
+    env: &E2eEnv,
+    owner: &WebClient<'_>,
+    path: &str,
+    version: i64,
+) -> Result<()> {
+    use myctx::console::{self, ConsoleState};
+    use myctx::db::DbPools;
+    use myctx::files::MultipartUploadService;
+    use sqlx::postgres::PgPoolOptions;
+    use tokio::sync::{Notify, Semaphore};
+
+    let committed = Arc::new(Notify::new());
+    let resume = Arc::new(Semaphore::new(0));
+    let pool = PgPoolOptions::new()
+        .max_connections(1)
+        .after_release({
+            let committed = committed.clone();
+            let resume = resume.clone();
+            move |_, _| {
+                let committed = committed.clone();
+                let resume = resume.clone();
+                Box::pin(async move {
+                    committed.notify_one();
+                    // Keep the sole connection unavailable until the second edit finishes.
+                    let _permit = resume.acquire().await;
+                    Ok(true)
+                })
+            }
+        })
+        .connect_lazy_with((*env.pools.main_pool().connect_options()).clone());
+    let pools = DbPools::from_pools(pool.clone(), pool, 5_000, 30_000);
+    let transfer_semaphore = Arc::new(Semaphore::new(1));
+    let app = console::router(Arc::new(ConsoleState {
+        config: env.config.clone(),
+        oauth: env.oauth.clone(),
+        sources: None,
+        blobs: Arc::new(LocalFsBlobStore::open(env.blob_dir.clone())?),
+        multipart: Arc::new(MultipartUploadService::new(
+            env.config.clone(),
+            pools.clone(),
+            None,
+            transfer_semaphore.clone(),
+        )),
+        pools,
+        transfer_semaphore,
+    }));
+    let first = app.oneshot(
+        http::Request::patch(path)
+            .header(header::ORIGIN, &env.base_url)
+            .header(header::COOKIE, &owner.cookie)
+            .header("x-csrf-token", &owner.csrf)
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(Body::from(
+                json!({"expected_version":version,"title":"First committed","body":"A"})
+                    .to_string(),
+            ))?,
+    );
+    let second = async {
+        committed.notified().await;
+        let saved = owner
+            .req_json(
+                Method::PATCH,
+                path,
+                Some(json!({"expected_version":version+1,"title":"Next committed","body":"B"})),
+                StatusCode::OK,
+            )
+            .await;
+        resume.add_permits(1);
+        saved
+    };
+    let (first, second) = tokio::time::timeout(Duration::from_secs(15), async {
+        tokio::join!(first, second)
+    })
+    .await?;
+    let response = first?;
+    assert_eq!(response.status(), StatusCode::OK);
+    let saved: Value = serde_json::from_slice(&to_bytes(response.into_body(), 1024 * 1024).await?)?;
+    let latest = second?;
+    assert_eq!(saved["version"], version + 1);
+    assert_eq!(saved["title"], "First committed");
+    assert_eq!(saved["body"], "A");
+    assert_eq!(latest["version"], version + 2);
+    assert_eq!(latest["title"], "Next committed");
+    assert_eq!(latest["body"], "B");
+    Ok(())
 }
 
 async fn verify_many_file_matches(
@@ -1745,6 +1924,19 @@ async fn verify_preview_overview_documents_and_detail(
     Ok((alice_blob_file_id, blob_size))
 }
 
+fn assert_file_security_headers(resp: &reqwest::Response) -> Result<()> {
+    assert_eq!(
+        header_str(resp, &header::X_CONTENT_TYPE_OPTIONS)?,
+        "nosniff"
+    );
+    assert_eq!(header_str(resp, &header::REFERRER_POLICY)?, "no-referrer");
+    assert_eq!(
+        resp.headers()["cross-origin-resource-policy"],
+        "same-origin"
+    );
+    Ok(())
+}
+
 async fn verify_preview_files_and_inline(
     env: &E2eEnv,
     alice: &WebClient<'_>,
@@ -1772,10 +1964,6 @@ async fn verify_preview_files_and_inline(
         "content file download must force Content-Disposition: attachment"
     );
     assert_eq!(
-        header_str(&blob_dl, &header::X_CONTENT_TYPE_OPTIONS)?,
-        "nosniff"
-    );
-    assert_eq!(
         header_str(&blob_dl, &header::CONTENT_SECURITY_POLICY)?,
         sandbox_csp
     );
@@ -1789,32 +1977,77 @@ async fn verify_preview_files_and_inline(
         blob_etag.starts_with("\"sha256:") && blob_etag.ends_with("-dl\""),
         "unexpected blob ETag: {blob_etag}"
     );
-    assert_eq!(
-        header_str(&blob_dl, &header::REFERRER_POLICY)?,
-        "no-referrer"
-    );
     assert_eq!(header_str(&blob_dl, &header::X_FRAME_OPTIONS)?, "DENY");
-    assert_eq!(
-        blob_dl
-            .headers()
-            .get("cross-origin-resource-policy")
-            .context("missing Cross-Origin-Resource-Policy on blob_dl")?,
-        "same-origin"
-    );
+    assert_file_security_headers(&blob_dl)?;
     assert_eq!(header_str(&blob_dl, &header::ACCEPT_RANGES)?, "bytes");
     let blob_bytes = blob_dl.bytes().await?;
     assert_eq!(blob_bytes.len() as u64, blob_size);
     assert!(blob_bytes.starts_with(b"%PDF-"));
 
+    let file_url = env.url(&format!("/api/content/files/{alice_blob_file_id}"));
+    // HEAD skips byte sniffing, even when the caller asks for an inline PDF.
+    let head = env
+        .http
+        .head(format!("{file_url}?inline=1"))
+        .header(header::COOKIE, &alice.cookie)
+        .send()
+        .await?;
+    assert_eq!(head.status(), StatusCode::OK);
+    assert_file_security_headers(&head)?;
+    assert_eq!(
+        header_str(&head, &header::CONTENT_SECURITY_POLICY)?,
+        sandbox_csp
+    );
+    assert_eq!(header_str(&head, &header::X_FRAME_OPTIONS)?, "DENY");
+    assert_eq!(
+        header_str(&head, &header::CONTENT_LENGTH)?,
+        blob_size.to_string()
+    );
+
+    let cached = env
+        .http
+        .get(&file_url)
+        .header(header::COOKIE, &alice.cookie)
+        .header(header::IF_NONE_MATCH, &blob_etag)
+        .send()
+        .await?;
+    assert_eq!(cached.status(), StatusCode::NOT_MODIFIED);
+    assert_file_security_headers(&cached)?;
+    assert_eq!(header_str(&cached, &header::ETAG)?, blob_etag);
+    assert_eq!(header_str(&cached, &header::VARY)?, "Cookie");
+    assert_eq!(
+        header_str(&cached, &header::CACHE_CONTROL)?,
+        "private, no-cache"
+    );
+
+    let invalid_range = env
+        .http
+        .get(&file_url)
+        .header(header::COOKIE, &alice.cookie)
+        .header(header::RANGE, format!("bytes={blob_size}-"))
+        .send()
+        .await?;
+    assert_eq!(invalid_range.status(), StatusCode::RANGE_NOT_SATISFIABLE);
+    assert_file_security_headers(&invalid_range)?;
+    assert_eq!(
+        header_str(&invalid_range, &header::CONTENT_RANGE)?,
+        format!("bytes */{blob_size}")
+    );
+    assert_eq!(
+        header_str(&invalid_range, &header::CACHE_CONTROL)?,
+        "private, no-store"
+    );
+
     // Byte range download on blob file
     let range_dl = env
         .http
-        .get(env.url(&format!("/api/content/files/{alice_blob_file_id}")))
+        .get(&file_url)
         .header(header::COOKIE, &alice.cookie)
         .header(header::RANGE, "bytes=0-4")
         .send()
         .await?;
     assert_eq!(range_dl.status(), StatusCode::PARTIAL_CONTENT);
+    assert_file_security_headers(&range_dl)?;
     assert_eq!(
         header_str(&range_dl, &header::CONTENT_RANGE)?,
         format!("bytes 0-4/{blob_size}")
@@ -1900,13 +2133,7 @@ async fn verify_preview_files_and_inline(
             header_str(&pdf_inline, &header::X_FRAME_OPTIONS)?,
             "SAMEORIGIN"
         );
-        assert_eq!(
-            pdf_inline
-                .headers()
-                .get("cross-origin-resource-policy")
-                .context("missing Cross-Origin-Resource-Policy on pdf_inline")?,
-            "same-origin"
-        );
+        assert_file_security_headers(&pdf_inline)?;
     }
 
     // Seed spoofed HTML-as-PDF, valid PNG, oversized text (>64 KiB), and binary-NUL text file
@@ -1974,13 +2201,7 @@ async fn verify_preview_files_and_inline(
         sandbox_csp
     );
     assert_eq!(header_str(&spoof_resp, &header::X_FRAME_OPTIONS)?, "DENY");
-    assert_eq!(
-        spoof_resp
-            .headers()
-            .get("cross-origin-resource-policy")
-            .context("missing Cross-Origin-Resource-Policy on spoof_resp")?,
-        "same-origin"
-    );
+    assert_file_security_headers(&spoof_resp)?;
 
     // Valid PNG ?inline=1 -> inline + image/png + sandbox CSP + DENY
     let png_resp = alice

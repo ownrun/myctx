@@ -1,5 +1,5 @@
 use myctx_core::validated::{
-    MAX_DOCUMENT_TAGS, MAX_LINK_RELATION_CHARS, MAX_UPLOAD_FILENAME_CHARS,
+    MAX_DOCUMENT_TAGS, MAX_LINK_RELATION_CHARS, MAX_UPLOAD_FILENAME_CHARS, Tag,
 };
 use myctx_store::secrets::SecretTarget;
 use rstest::rstest;
@@ -74,7 +74,7 @@ fn search_aliases_are_bounded_multilingual_phrases() -> anyhow::Result<()> {
 
 #[test]
 fn normalize_tags_deduplicates_lowercases_and_sorts() -> anyhow::Result<()> {
-    let tags = normalize_tags(
+    let tags = Tag::normalize_list(
         &[
             "Travel".into(),
             " italy ".into(),

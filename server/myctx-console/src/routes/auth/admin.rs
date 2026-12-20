@@ -3,25 +3,42 @@ use std::sync::Arc;
 use axum::Json;
 use axum::extract::rejection::JsonRejection;
 use axum::extract::{Path, State};
-use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
+use axum::http::{HeaderValue, StatusCode, header};
+use axum::routing::{delete, get, post};
 use myctx_core::audit::list_user_auth_audit_log;
 use myctx_core::error::AppError;
 
-use super::auth::{
+use super::invalidate_feed_cache;
+use super::{
     AuthActivityResponse, AuthIdentitiesResponse, AuthSessionsResponse, LinkIdentityPayload,
-    UserIdentityView, WebSessionView, attach_session_clear_headers, check_api_guards,
-    require_fresh_auth, verify_console_session,
+    UserIdentityView, WebSessionView, attach_session_clear_headers, require_fresh_auth,
 };
-use super::sources::{invalidate_feed_cache, parse_uuid};
-use super::{SourcesState, api_error, api_json};
-use crate::circles::{ApiResult, bad_request, parse_json};
+use crate::ConsoleState;
+use crate::http::ConsoleRouter;
+use crate::http::{ApiResult, api_error, api_json, bad_request, parse_json, parse_uuid};
+use crate::session::Session;
 
-pub async fn get_api_auth_sessions(
-    State(state): State<Arc<SourcesState>>,
-    headers: HeaderMap,
+pub fn router() -> ConsoleRouter {
+    ConsoleRouter::new()
+        .route("/api/auth/logout-all", post(post_api_auth_logout_all))
+        .route("/api/auth/sessions", get(get_api_auth_sessions))
+        .route("/api/auth/sessions/{id}", delete(delete_api_auth_session))
+        .route("/api/auth/identities", get(get_api_auth_identities))
+        .route(
+            "/api/auth/identities/link",
+            post(post_api_auth_link_identity),
+        )
+        .route(
+            "/api/auth/identities/{id}",
+            delete(delete_api_auth_identity),
+        )
+        .route("/api/auth/activity", get(get_api_auth_activity))
+}
+
+async fn get_api_auth_sessions(
+    State(state): State<Arc<ConsoleState>>,
+    Session(session): Session,
 ) -> ApiResult {
-    let session = verify_console_session(&state, &headers).await?;
-
     let raw_sessions = state
         .pools
         .list_user_web_sessions(session.user_id)
@@ -46,13 +63,11 @@ pub async fn get_api_auth_sessions(
     ))
 }
 
-pub async fn delete_api_auth_session(
-    State(state): State<Arc<SourcesState>>,
+async fn delete_api_auth_session(
+    State(state): State<Arc<ConsoleState>>,
     Path(raw_id): Path<String>,
-    headers: HeaderMap,
+    Session(session): Session,
 ) -> ApiResult {
-    let session = verify_console_session(&state, &headers).await?;
-    check_api_guards(&state, &headers, &session)?;
     let target_id = parse_uuid(&raw_id, "session")?;
 
     let revoked = state
@@ -71,12 +86,10 @@ pub async fn delete_api_auth_session(
     Ok(attach_session_clear_headers(&state, resp))
 }
 
-pub async fn post_api_auth_logout_all(
-    State(state): State<Arc<SourcesState>>,
-    headers: HeaderMap,
+async fn post_api_auth_logout_all(
+    State(state): State<Arc<ConsoleState>>,
+    Session(session): Session,
 ) -> ApiResult {
-    let session = verify_console_session(&state, &headers).await?;
-    check_api_guards(&state, &headers, &session)?;
     require_fresh_auth(&state, &session)?;
 
     let revoked_count = state
@@ -93,12 +106,10 @@ pub async fn post_api_auth_logout_all(
     Ok(attach_session_clear_headers(&state, resp))
 }
 
-pub async fn get_api_auth_identities(
-    State(state): State<Arc<SourcesState>>,
-    headers: HeaderMap,
+async fn get_api_auth_identities(
+    State(state): State<Arc<ConsoleState>>,
+    Session(session): Session,
 ) -> ApiResult {
-    let session = verify_console_session(&state, &headers).await?;
-
     let raw_identities = state
         .pools
         .list_user_identities(session.user_id)
@@ -120,13 +131,11 @@ pub async fn get_api_auth_identities(
     ))
 }
 
-pub async fn post_api_auth_link_identity(
-    State(state): State<Arc<SourcesState>>,
-    headers: HeaderMap,
+async fn post_api_auth_link_identity(
+    State(state): State<Arc<ConsoleState>>,
+    Session(session): Session,
     payload: Result<Json<LinkIdentityPayload>, JsonRejection>,
 ) -> ApiResult {
-    let session = verify_console_session(&state, &headers).await?;
-    check_api_guards(&state, &headers, &session)?;
     require_fresh_auth(&state, &session)?;
     let payload = parse_json(payload)?;
 
@@ -156,25 +165,21 @@ pub async fn post_api_auth_link_identity(
     Ok(resp)
 }
 
-pub async fn delete_api_auth_identity(
-    State(state): State<Arc<SourcesState>>,
+async fn delete_api_auth_identity(
+    State(state): State<Arc<ConsoleState>>,
     Path(identity_id): Path<String>,
-    headers: HeaderMap,
+    Session(session): Session,
 ) -> ApiResult {
-    let session = verify_console_session(&state, &headers).await?;
-    check_api_guards(&state, &headers, &session)?;
     require_fresh_auth(&state, &session)?;
 
     state.oauth.unlink_identity(&session, &identity_id).await?;
     Ok(api_json(StatusCode::OK, &serde_json::json!({ "ok": true })))
 }
 
-pub async fn get_api_auth_activity(
-    State(state): State<Arc<SourcesState>>,
-    headers: HeaderMap,
+async fn get_api_auth_activity(
+    State(state): State<Arc<ConsoleState>>,
+    Session(session): Session,
 ) -> ApiResult {
-    let session = verify_console_session(&state, &headers).await?;
-
     let rows = list_user_auth_audit_log(state.pools.main_pool(), session.user_id, 50)
         .await
         .map_err(|err| {

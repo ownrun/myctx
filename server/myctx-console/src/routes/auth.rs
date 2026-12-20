@@ -1,8 +1,11 @@
+mod admin;
+
 use std::sync::Arc;
 
 use axum::extract::{Query, State};
 use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::response::Response;
+use axum::routing::{any, get, post};
 use chrono::SecondsFormat;
 use myctx_core::audit::list_user_auth_audit_log;
 use myctx_core::config::{Config, ProviderRegistrationMode};
@@ -10,47 +13,62 @@ use myctx_core::types::{AuthAuditRow, OidcIdentityRecord, WebSessionRecord};
 use myctx_core::validated::UserId;
 use myctx_files::security::{extract_cookie, verify_same_origin};
 use myctx_oauth::{ConsoleSessionError, WebSessionUser, encode_identity_id};
-use myctx_sources::store::list_user_sources;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
-use super::sources::{
-    SourceDefaultsView, SourceView, decrypt_source_username, invalidate_feed_cache,
-};
-use super::{
-    SourcesState, api_error, api_json, api_reauth_error, redirect_found, redirect_with_err,
-};
-use crate::circles::ApiResult;
+use super::sources::{SourceDefaultsView, SourceView, invalidate_feed_cache, load_source_views};
+use crate::ConsoleState;
+use crate::http::ApiResult;
+use crate::http::ConsoleRouter;
+use crate::http::{api_error, api_json, api_reauth_error, redirect_found, redirect_with_err};
+use crate::session::{Session, submitted_csrf_header, verify_csrf};
 
-pub const HEADER_CSRF_TOKEN: &str = "x-csrf-token";
+pub fn router() -> ConsoleRouter {
+    ConsoleRouter::new()
+        .route("/api/auth", get(get_api_auth))
+        .merge(admin::router())
+}
+
+pub fn public_routes() -> ConsoleRouter {
+    ConsoleRouter::new()
+        .route("/login", get(get_console_login))
+        .route("/api/auth/providers", get(get_api_auth_providers))
+        .route("/api/me", get(get_api_me))
+        .route("/api/auth/logout", post(post_api_logout))
+        .route("/api/logout", post(post_api_logout))
+        .route(
+            "/api/auth/sessions/revoke-all",
+            any(|| async { api_error(StatusCode::NOT_FOUND, "Not found.") }),
+        )
+}
 
 #[derive(Debug, Deserialize, Default)]
-pub struct LoginQuery {
+struct LoginQuery {
     #[serde(default)]
-    pub return_to: Option<String>,
+    return_to: Option<String>,
     #[serde(default)]
-    pub next: Option<String>,
+    next: Option<String>,
     #[serde(default)]
-    pub provider: Option<String>,
+    provider: Option<String>,
     #[serde(default)]
-    pub fresh: Option<String>,
+    fresh: Option<String>,
 }
 
 #[derive(Debug, Serialize)]
-pub struct WebSessionView {
-    pub id: Uuid,
-    pub provider_id: String,
-    pub issuer: String,
-    pub user_agent: String,
-    pub created_at: String,
-    pub last_seen_at: String,
-    pub idle_expires_at: String,
-    pub absolute_expires_at: String,
-    pub is_current: bool,
+struct WebSessionView {
+    id: Uuid,
+    provider_id: String,
+    issuer: String,
+    user_agent: String,
+    created_at: String,
+    last_seen_at: String,
+    idle_expires_at: String,
+    absolute_expires_at: String,
+    is_current: bool,
 }
 
 impl WebSessionView {
-    pub fn from_record(rec: WebSessionRecord, current_session_id: Uuid, config: &Config) -> Self {
+    fn from_record(rec: WebSessionRecord, current_session_id: Uuid, config: &Config) -> Self {
         let provider_id = config
             .auth
             .provider_by_issuer(&rec.identity_issuer)
@@ -75,19 +93,19 @@ impl WebSessionView {
 }
 
 #[derive(Debug, Serialize)]
-pub struct UserIdentityView {
-    pub id: String,
-    pub provider_id: Option<String>,
-    pub issuer: String,
-    pub subject: String,
-    pub email: String,
-    pub email_verified: bool,
-    pub created_at: String,
-    pub last_login_at: Option<String>,
+struct UserIdentityView {
+    id: String,
+    provider_id: Option<String>,
+    issuer: String,
+    subject: String,
+    email: String,
+    email_verified: bool,
+    created_at: String,
+    last_login_at: Option<String>,
 }
 
 impl UserIdentityView {
-    pub fn from_record(rec: OidcIdentityRecord, config: &Config) -> Self {
+    fn from_record(rec: OidcIdentityRecord, config: &Config) -> Self {
         let id = encode_identity_id(&rec.issuer, &rec.subject);
         let provider_id = config
             .auth
@@ -109,14 +127,14 @@ impl UserIdentityView {
 }
 
 #[derive(Debug, Serialize)]
-pub struct AuthAuditEntryView {
-    pub id: i64,
-    pub occurred_at: String,
-    pub action: String,
-    pub actor: String,
-    pub provider_id: Option<String>,
-    pub session_id: Option<Uuid>,
-    pub details: serde_json::Value,
+struct AuthAuditEntryView {
+    id: i64,
+    occurred_at: String,
+    action: String,
+    actor: String,
+    provider_id: Option<String>,
+    session_id: Option<Uuid>,
+    details: serde_json::Value,
 }
 
 impl From<AuthAuditRow> for AuthAuditEntryView {
@@ -146,50 +164,50 @@ impl From<AuthAuditRow> for AuthAuditEntryView {
 }
 
 #[derive(Debug, Serialize)]
-pub struct AuthInfoResponse {
-    pub user: String,
-    pub user_id: UserId,
-    pub target_space: String,
-    pub mcp_url: String,
-    pub external_as_issuer: String,
-    pub current_session_id: Uuid,
-    pub authenticated_at: String,
-    pub fresh_auth_until: String,
-    pub sessions: Vec<WebSessionView>,
-    pub identities: Vec<UserIdentityView>,
-    pub audit_log: Vec<AuthAuditEntryView>,
+struct AuthInfoResponse {
+    user: String,
+    user_id: UserId,
+    target_space: String,
+    mcp_url: String,
+    external_as_issuer: String,
+    current_session_id: Uuid,
+    authenticated_at: String,
+    fresh_auth_until: String,
+    sessions: Vec<WebSessionView>,
+    identities: Vec<UserIdentityView>,
+    audit_log: Vec<AuthAuditEntryView>,
 }
 
 #[derive(Debug, Serialize)]
-pub struct AuthSessionsResponse {
-    pub current_session_id: Uuid,
-    pub sessions: Vec<WebSessionView>,
+struct AuthSessionsResponse {
+    current_session_id: Uuid,
+    sessions: Vec<WebSessionView>,
 }
 
 #[derive(Debug, Serialize)]
-pub struct AuthIdentitiesResponse {
-    pub identities: Vec<UserIdentityView>,
+struct AuthIdentitiesResponse {
+    identities: Vec<UserIdentityView>,
 }
 
 #[derive(Debug, Serialize)]
-pub struct AuthActivityResponse {
-    pub entries: Vec<AuthAuditEntryView>,
+struct AuthActivityResponse {
+    entries: Vec<AuthAuditEntryView>,
 }
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct LinkIdentityPayload {
-    pub provider_id: String,
+struct LinkIdentityPayload {
+    provider_id: String,
 }
 
 #[derive(Debug, Serialize)]
-pub struct AuthProviderView {
-    pub id: String,
-    pub display_name: String,
-    pub registration: &'static str,
+struct AuthProviderView {
+    id: String,
+    display_name: String,
+    registration: &'static str,
 }
 
-pub fn registration_mode_str(mode: ProviderRegistrationMode) -> &'static str {
+fn registration_mode_str(mode: ProviderRegistrationMode) -> &'static str {
     match mode {
         ProviderRegistrationMode::InviteOnly => "invite_only",
         ProviderRegistrationMode::Group => "group",
@@ -198,19 +216,19 @@ pub fn registration_mode_str(mode: ProviderRegistrationMode) -> &'static str {
 }
 
 #[derive(Debug, Serialize)]
-pub struct AuthProvidersResponse {
-    pub providers: Vec<AuthProviderView>,
+struct AuthProvidersResponse {
+    providers: Vec<AuthProviderView>,
 }
 
 #[derive(Debug, Serialize)]
-pub struct UploadCapabilitiesView {
-    pub multipart_enabled: bool,
-    pub single_shot_enabled: bool,
-    pub upload_cutoff_bytes: u64,
-    pub max_blob_bytes: u64,
+struct UploadCapabilitiesView {
+    multipart_enabled: bool,
+    single_shot_enabled: bool,
+    upload_cutoff_bytes: u64,
+    max_blob_bytes: u64,
 }
 
-pub fn build_upload_capabilities(state: &SourcesState) -> UploadCapabilitiesView {
+fn build_upload_capabilities(state: &ConsoleState) -> UploadCapabilitiesView {
     let single_shot_enabled = state
         .config
         .files
@@ -226,7 +244,7 @@ pub fn build_upload_capabilities(state: &SourcesState) -> UploadCapabilitiesView
 
 #[derive(Debug, Serialize)]
 #[serde(untagged)]
-pub enum MeResponse {
+enum MeResponse {
     SignedOut {
         authenticated: bool,
         sources_enabled: bool,
@@ -249,67 +267,7 @@ pub enum MeResponse {
     },
 }
 
-pub async fn verify_console_session(
-    state: &SourcesState,
-    headers: &HeaderMap,
-) -> Result<WebSessionUser, Response> {
-    let Some(raw) = extract_cookie(headers, state.oauth.web_session_cookie_name()) else {
-        return Err(api_error(StatusCode::UNAUTHORIZED, "Sign in required."));
-    };
-    match state.oauth.verify_web_session(raw).await {
-        Ok(session) => Ok(session),
-        Err(ConsoleSessionError::Unauthorized) => {
-            Err(api_error(StatusCode::UNAUTHORIZED, "Sign in required."))
-        }
-        Err(ConsoleSessionError::EligibilityRecheckRequired { reauth_url, .. }) => {
-            Err(api_reauth_error(
-                StatusCode::UNAUTHORIZED,
-                "eligibility_recheck_required",
-                "Please re-verify your identity provider group membership to continue.",
-                &reauth_url,
-            ))
-        }
-    }
-}
-
-pub async fn current_session(state: &SourcesState, headers: &HeaderMap) -> Option<WebSessionUser> {
-    let raw = extract_cookie(headers, state.oauth.web_session_cookie_name())?;
-    state.oauth.verify_web_session(raw).await.ok()
-}
-
-pub fn verify_csrf(session: &WebSessionUser, submitted: &str) -> bool {
-    session.verify_csrf(submitted)
-}
-
-pub fn submitted_csrf_header(headers: &HeaderMap) -> &str {
-    headers
-        .get(HEADER_CSRF_TOKEN)
-        .and_then(|v| v.to_str().ok())
-        .map(str::trim)
-        .unwrap_or("")
-}
-
-pub fn check_api_guards(
-    state: &SourcesState,
-    headers: &HeaderMap,
-    session: &WebSessionUser,
-) -> Result<(), Response> {
-    if !verify_same_origin(headers, state.config.server.public_base_url_trimmed()) {
-        return Err(api_error(
-            StatusCode::FORBIDDEN,
-            "Cross-origin request rejected.",
-        ));
-    }
-    if !verify_csrf(session, submitted_csrf_header(headers)) {
-        return Err(api_error(
-            StatusCode::FORBIDDEN,
-            "Session security token expired or invalid. Please reload and retry.",
-        ));
-    }
-    Ok(())
-}
-
-pub fn require_fresh_auth(state: &SourcesState, session: &WebSessionUser) -> Result<(), Response> {
+fn require_fresh_auth(state: &ConsoleState, session: &WebSessionUser) -> Result<(), Response> {
     if session.is_fresh(state.config.auth.sessions.fresh_auth_ttl_secs) {
         return Ok(());
     }
@@ -326,14 +284,14 @@ pub fn require_fresh_auth(state: &SourcesState, session: &WebSessionUser) -> Res
     ))
 }
 
-pub fn parse_fresh_flag(raw: Option<&str>) -> bool {
+fn parse_fresh_flag(raw: Option<&str>) -> bool {
     matches!(
         raw.map(str::trim).map(str::to_ascii_lowercase).as_deref(),
         Some("1" | "true" | "yes")
     )
 }
 
-pub fn attach_session_clear_headers(state: &SourcesState, mut resp: Response) -> Response {
+fn attach_session_clear_headers(state: &ConsoleState, mut resp: Response) -> Response {
     let clear_cookie = state.oauth.build_clear_web_session_cookie();
     if let Ok(val) = HeaderValue::from_str(&clear_cookie) {
         resp.headers_mut().append(header::SET_COOKIE, val);
@@ -345,8 +303,8 @@ pub fn attach_session_clear_headers(state: &SourcesState, mut resp: Response) ->
     resp
 }
 
-pub async fn get_console_login(
-    State(state): State<Arc<SourcesState>>,
+async fn get_console_login(
+    State(state): State<Arc<ConsoleState>>,
     Query(query): Query<LoginQuery>,
 ) -> Response {
     let return_to = query
@@ -397,7 +355,7 @@ pub async fn get_console_login(
     }
 }
 
-pub async fn get_api_auth_providers(State(state): State<Arc<SourcesState>>) -> Response {
+async fn get_api_auth_providers(State(state): State<Arc<ConsoleState>>) -> Response {
     let providers = state
         .config
         .auth
@@ -412,9 +370,10 @@ pub async fn get_api_auth_providers(State(state): State<Arc<SourcesState>>) -> R
     api_json(StatusCode::OK, &AuthProvidersResponse { providers })
 }
 
-pub async fn get_api_auth(State(state): State<Arc<SourcesState>>, headers: HeaderMap) -> ApiResult {
-    let session = verify_console_session(&state, &headers).await?;
-
+async fn get_api_auth(
+    State(state): State<Arc<ConsoleState>>,
+    Session(session): Session,
+) -> ApiResult {
     let raw_sessions = state
         .pools
         .list_user_web_sessions(session.user_id)
@@ -482,8 +441,8 @@ pub async fn get_api_auth(State(state): State<Arc<SourcesState>>, headers: Heade
     ))
 }
 
-pub async fn get_api_me(State(state): State<Arc<SourcesState>>, headers: HeaderMap) -> Response {
-    let sources_enabled = state.sources_enabled();
+async fn get_api_me(State(state): State<Arc<ConsoleState>>, headers: HeaderMap) -> Response {
+    let sources_enabled = state.sources.is_some();
     let allow_secrets = state.config.server.allow_secrets;
     let oidc_display_name = state.config.auth.default_provider().display_name.clone();
 
@@ -545,25 +504,11 @@ pub async fn get_api_me(State(state): State<Arc<SourcesState>>, headers: HeaderM
         }
     };
 
-    let (defaults, sources) = if let Some(sync) = state.sync.as_ref() {
-        let records = match list_user_sources(state.pools.main_pool(), session.user_id).await {
-            Ok(list) => list,
-            Err(err) => {
-                tracing::error!(error = %err, user_id = %session.user_id, db_role = %session.db_role, "failed listing user sources");
-                return api_error(
-                    StatusCode::INTERNAL_SERVER_ERROR,
-                    "Failed loading your sources from the database.",
-                );
-            }
+    let (defaults, sources) = if let Some(services) = &state.sources {
+        let views = match load_source_views(&state, &services.sync, &session).await {
+            Ok(views) => views,
+            Err(response) => return response,
         };
-
-        let views: Vec<SourceView> = records
-            .iter()
-            .map(|src| {
-                let username = decrypt_source_username(sync, src);
-                SourceView::from_record(src, username)
-            })
-            .collect();
 
         (
             Some(SourceDefaultsView {
@@ -595,10 +540,7 @@ pub async fn get_api_me(State(state): State<Arc<SourcesState>>, headers: HeaderM
     )
 }
 
-pub async fn post_api_logout(
-    State(state): State<Arc<SourcesState>>,
-    headers: HeaderMap,
-) -> Response {
+async fn post_api_logout(State(state): State<Arc<ConsoleState>>, headers: HeaderMap) -> Response {
     if !verify_same_origin(&headers, state.config.server.public_base_url_trimmed()) {
         return api_error(StatusCode::FORBIDDEN, "Cross-origin request rejected.");
     }
@@ -628,3 +570,6 @@ pub async fn post_api_logout(
     );
     attach_session_clear_headers(&state, resp)
 }
+
+#[cfg(test)]
+mod tests;

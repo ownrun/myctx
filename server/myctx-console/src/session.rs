@@ -1,0 +1,104 @@
+use std::sync::Arc;
+
+use axum::extract::{FromRequestParts, Request, State};
+use axum::http::request::Parts;
+use axum::http::{HeaderMap, Method, StatusCode};
+use axum::middleware::{self, Next};
+use axum::response::Response;
+use myctx_files::security::{extract_cookie, verify_same_origin};
+use myctx_oauth::{ConsoleSessionError, WebSessionUser};
+
+use crate::ConsoleState;
+use crate::http::{ConsoleRouter, api_error, api_reauth_error};
+
+pub fn protected(routes: ConsoleRouter, state: &Arc<ConsoleState>) -> ConsoleRouter {
+    routes.route_layer(middleware::from_fn_with_state(state.clone(), authenticate))
+}
+
+async fn authenticate(
+    State(state): State<Arc<ConsoleState>>,
+    mut req: Request,
+    next: Next,
+) -> Result<Response, Response> {
+    let session = verify_console_session(&state, req.headers()).await?;
+    if !matches!(*req.method(), Method::GET | Method::HEAD) {
+        check_api_guards(&state, req.headers(), &session)?;
+    }
+    req.extensions_mut().insert(session);
+    Ok(next.run(req).await)
+}
+
+/// Move the already verified session into the handler without cloning it or rereading the cookie.
+pub struct Session(pub WebSessionUser);
+
+impl FromRequestParts<Arc<ConsoleState>> for Session {
+    type Rejection = Response;
+
+    async fn from_request_parts(
+        parts: &mut Parts,
+        _: &Arc<ConsoleState>,
+    ) -> Result<Self, Self::Rejection> {
+        parts
+            .extensions
+            .remove::<WebSessionUser>()
+            .map(Self)
+            .ok_or_else(|| api_error(StatusCode::UNAUTHORIZED, "Sign in required."))
+    }
+}
+
+const HEADER_CSRF_TOKEN: &str = "x-csrf-token";
+
+async fn verify_console_session(
+    state: &ConsoleState,
+    headers: &HeaderMap,
+) -> Result<WebSessionUser, Response> {
+    let Some(raw) = extract_cookie(headers, state.oauth.web_session_cookie_name()) else {
+        return Err(api_error(StatusCode::UNAUTHORIZED, "Sign in required."));
+    };
+    match state.oauth.verify_web_session(raw).await {
+        Ok(session) => Ok(session),
+        Err(ConsoleSessionError::Unauthorized) => {
+            Err(api_error(StatusCode::UNAUTHORIZED, "Sign in required."))
+        }
+        Err(ConsoleSessionError::EligibilityRecheckRequired { reauth_url, .. }) => {
+            Err(api_reauth_error(
+                StatusCode::UNAUTHORIZED,
+                "eligibility_recheck_required",
+                "Please re-verify your identity provider group membership to continue.",
+                &reauth_url,
+            ))
+        }
+    }
+}
+
+pub fn verify_csrf(session: &WebSessionUser, submitted: &str) -> bool {
+    session.verify_csrf(submitted)
+}
+
+pub fn submitted_csrf_header(headers: &HeaderMap) -> &str {
+    headers
+        .get(HEADER_CSRF_TOKEN)
+        .and_then(|v| v.to_str().ok())
+        .map(str::trim)
+        .unwrap_or("")
+}
+
+fn check_api_guards(
+    state: &ConsoleState,
+    headers: &HeaderMap,
+    session: &WebSessionUser,
+) -> Result<(), Response> {
+    if !verify_same_origin(headers, state.config.server.public_base_url_trimmed()) {
+        return Err(api_error(
+            StatusCode::FORBIDDEN,
+            "Cross-origin request rejected.",
+        ));
+    }
+    if !verify_csrf(session, submitted_csrf_header(headers)) {
+        return Err(api_error(
+            StatusCode::FORBIDDEN,
+            "Session security token expired or invalid. Please reload and retry.",
+        ));
+    }
+    Ok(())
+}

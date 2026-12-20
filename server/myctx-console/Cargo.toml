@@ -8,6 +8,7 @@ description = "Web Console SPA, read-only DB Content Workspace API, and Sources/
 [dependencies]
 axum = { workspace = true }
 chrono = { workspace = true }
+futures-util = { workspace = true }
 myctx-blobs = { workspace = true }
 myctx-core = { workspace = true }
 myctx-files = { workspace = true }

@@ -40,7 +40,7 @@ pub struct WhoamiRow {
 }
 
 /// Active circle membership summary from `context.my_circles()`.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize)]
 pub struct MyCircleRow {
     pub circle: String,
     pub role: String,

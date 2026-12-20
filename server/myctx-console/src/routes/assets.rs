@@ -1,23 +1,37 @@
 use axum::extract::Query;
 use axum::http::{HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
+use axum::routing::get;
 use serde::Deserialize;
 
-use super::redirect_see_other;
+use crate::http::ConsoleRouter;
+use crate::http::redirect_see_other;
 
-pub const UI_INDEX_HTML: &str = include_str!("../../ui/dist/index.html");
-pub const UI_APP_JS: &str = include_str!("../../ui/dist/assets/app.js");
-pub const UI_APP_CSS: &str = include_str!("../../ui/dist/assets/app.css");
+pub fn router() -> ConsoleRouter {
+    crate::http::browser_headers(
+        ConsoleRouter::new()
+            .route("/", get(get_console_index))
+            .route_layer(crate::http::same_origin())
+            .route("/assets/app.js", get(get_console_app_js))
+            .route("/assets/app.css", get(get_console_app_css)),
+    )
+    .route("/sources", get(get_sources_legacy_redirect))
+    .route("/sources/", get(get_sources_legacy_redirect))
+}
 
-pub const UI_CSP: &str = "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; frame-src 'self'; connect-src 'self'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'";
+const UI_INDEX_HTML: &str = include_str!("../../ui/dist/index.html");
+const UI_APP_JS: &str = include_str!("../../ui/dist/assets/app.js");
+const UI_APP_CSS: &str = include_str!("../../ui/dist/assets/app.css");
+
+const UI_CSP: &str = "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; frame-src 'self'; connect-src 'self'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'";
 
 #[derive(Debug, Deserialize, Default)]
-pub struct LegacySourcesQuery {
+struct LegacySourcesQuery {
     #[serde(default)]
     draft: Option<String>,
 }
 
-pub async fn get_console_index() -> Response {
+async fn get_console_index() -> Response {
     let mut resp = (StatusCode::OK, UI_INDEX_HTML).into_response();
     let headers = resp.headers_mut();
     headers.insert(
@@ -25,14 +39,6 @@ pub async fn get_console_index() -> Response {
         HeaderValue::from_static("text/html; charset=utf-8"),
     );
     headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
-    headers.insert(
-        header::X_CONTENT_TYPE_OPTIONS,
-        HeaderValue::from_static("nosniff"),
-    );
-    headers.insert(
-        header::REFERRER_POLICY,
-        HeaderValue::from_static("no-referrer"),
-    );
     headers.insert(
         header::CONTENT_SECURITY_POLICY,
         HeaderValue::from_static(UI_CSP),
@@ -42,22 +48,18 @@ pub async fn get_console_index() -> Response {
         header::HeaderName::from_static("cross-origin-opener-policy"),
         HeaderValue::from_static("same-origin"),
     );
-    headers.insert(
-        header::HeaderName::from_static("cross-origin-resource-policy"),
-        HeaderValue::from_static("same-origin"),
-    );
     resp
 }
 
-pub async fn get_console_app_js() -> Response {
+async fn get_console_app_js() -> Response {
     static_asset_response("text/javascript; charset=utf-8", UI_APP_JS)
 }
 
-pub async fn get_console_app_css() -> Response {
+async fn get_console_app_css() -> Response {
     static_asset_response("text/css; charset=utf-8", UI_APP_CSS)
 }
 
-pub async fn get_sources_legacy_redirect(Query(query): Query<LegacySourcesQuery>) -> Response {
+async fn get_sources_legacy_redirect(Query(query): Query<LegacySourcesQuery>) -> Response {
     if let Some(draft) = query
         .draft
         .as_deref()
@@ -72,18 +74,13 @@ pub async fn get_sources_legacy_redirect(Query(query): Query<LegacySourcesQuery>
     redirect_see_other("/?tab=sources")
 }
 
-pub fn static_asset_response(content_type: &'static str, body: &'static str) -> Response {
+fn static_asset_response(content_type: &'static str, body: &'static str) -> Response {
     let mut resp = (StatusCode::OK, body).into_response();
     let headers = resp.headers_mut();
     headers.insert(header::CONTENT_TYPE, HeaderValue::from_static(content_type));
     headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-cache"));
-    headers.insert(
-        header::X_CONTENT_TYPE_OPTIONS,
-        HeaderValue::from_static("nosniff"),
-    );
-    headers.insert(
-        header::REFERRER_POLICY,
-        HeaderValue::from_static("no-referrer"),
-    );
     resp
 }
+
+#[cfg(test)]
+mod tests;

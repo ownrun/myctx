@@ -74,6 +74,8 @@ pub enum ValidationError {
     SpaceName(#[from] SpaceNameError),
     #[error(transparent)]
     Tag(#[from] TagError),
+    #[error("Too many tags: maximum is {max_count}.")]
+    TooManyTags { max_count: usize },
     #[error(transparent)]
     DocumentTitle(#[from] DocumentTitleError),
     #[error(transparent)]

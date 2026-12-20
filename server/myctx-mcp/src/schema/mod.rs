@@ -8,7 +8,7 @@ mod tests;
 
 use chrono::{DateTime, NaiveDate, TimeZone, Utc};
 use myctx_core::error::{AppError, McpErrorCode};
-use myctx_core::validated::{ExternalKey, LinkRelation, McpAuditReason, SpaceName, Tag, Username};
+use myctx_core::validated::{ExternalKey, LinkRelation, McpAuditReason, SpaceName, Username};
 use uuid::Uuid;
 
 // ============================================================================
@@ -25,26 +25,6 @@ pub fn normalize_space(raw: &str) -> Result<String, AppError> {
 /// Normalize optional space filter.
 pub fn normalize_opt_space(raw: Option<&str>) -> Result<Option<String>, AppError> {
     Ok(SpaceName::try_optional(raw)?.map(SpaceName::into_inner))
-}
-
-/// Normalize tag list to sorted, deduplicated lowercase strings.
-pub fn normalize_tags(tags: &[String], max_count: usize) -> Result<Vec<String>, AppError> {
-    if tags.len() > max_count {
-        return Err(AppError::tool(
-            McpErrorCode::InvalidInput,
-            format!("Too many tags: maximum is {max_count}."),
-        ));
-    }
-    let mut out = Vec::with_capacity(tags.len());
-    for raw in tags {
-        if raw.trim().is_empty() {
-            continue;
-        }
-        out.push(Tag::try_new(raw)?.into_inner());
-    }
-    out.sort();
-    out.dedup();
-    Ok(out)
 }
 
 /// Validate a required non-empty audit reason (`1..=200` chars).

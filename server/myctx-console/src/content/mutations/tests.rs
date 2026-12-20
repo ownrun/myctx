@@ -1,0 +1,443 @@
+use axum::body::Bytes;
+use myctx_core::validated::{
+    MAX_LINK_RELATION_CHARS, MAX_SECRET_KEY_CHARS, MAX_SHORT_DESCRIPTION_CHARS,
+};
+use myctx_store::access_level_str;
+use myctx_store::secrets::{MAX_SECRET_DATA_BYTES, MAX_SECRET_KEYS};
+use rstest::rstest;
+use uuid::Uuid;
+
+use super::*;
+use crate::content::dto::*;
+
+#[test]
+fn content_mutation_validation_and_access_level_mapping() -> anyhow::Result<()> {
+    assert_eq!(access_level_str(3), "owner");
+    assert_eq!(access_level_str(2), "write");
+    assert_eq!(access_level_str(1), "read");
+    assert_eq!(access_level_str(0), "read");
+
+    // Reason defaults, trims, enforces 500-char limit and blocks control chars
+    assert_eq!(
+        validate_mutation_reason(None, "Archived from web console")
+            .map_err(|e| anyhow::anyhow!("{e}"))?,
+        "Archived from web console"
+    );
+    assert_eq!(
+        validate_mutation_reason(Some("   "), "Restored from web console")
+            .map_err(|e| anyhow::anyhow!("{e}"))?,
+        "Restored from web console"
+    );
+    assert_eq!(
+        validate_mutation_reason(Some("  Superseded by 2026 scan  "), "default")
+            .map_err(|e| anyhow::anyhow!("{e}"))?,
+        "Superseded by 2026 scan"
+    );
+    assert!(validate_mutation_reason(Some(&"a".repeat(500)), "d").is_ok());
+    assert!(validate_mutation_reason(Some(&"a".repeat(501)), "d").is_err());
+    assert!(validate_mutation_reason(Some("bad\nnewline"), "d").is_err());
+    assert!(validate_mutation_reason(Some("bad\0nul"), "d").is_err());
+
+    // Bulk archive IDs validation: 1..=100, deduplicates preserving order
+    assert!(validate_bulk_archive_ids(&[]).is_err());
+    let a = Uuid::now_v7();
+    let b = Uuid::now_v7();
+    let c = Uuid::now_v7();
+    assert_eq!(
+        validate_bulk_archive_ids(&[a, b, a, c, b]).map_err(|e| anyhow::anyhow!("{e}"))?,
+        vec![a, b, c]
+    );
+    let over_limit: Vec<Uuid> = (0..101).map(|_| Uuid::now_v7()).collect();
+    assert!(validate_bulk_archive_ids(&over_limit).is_err());
+    let at_limit: Vec<Uuid> = (0..100).map(|_| Uuid::now_v7()).collect();
+    assert_eq!(
+        validate_bulk_archive_ids(&at_limit)
+            .map_err(|e| anyhow::anyhow!("{e}"))?
+            .len(),
+        100
+    );
+
+    // Request payloads reject unknown fields
+    let ok_mut: ContentDocumentMutationRequest =
+        serde_json::from_str(r#"{"expected_version": 3}"#)?;
+    assert_eq!(ok_mut.expected_version, 3);
+    assert!(ok_mut.reason.is_none());
+    assert!(
+        serde_json::from_str::<ContentDocumentMutationRequest>(
+            r#"{"expected_version": 3, "extra": true}"#
+        )
+        .is_err()
+    );
+    assert!(
+        serde_json::from_str::<ContentBulkArchiveRequest>(r#"{"ids": [], "unknown": 1}"#).is_err()
+    );
+    Ok(())
+}
+
+#[test]
+fn secret_reveal_validation_and_debug_redaction() -> Result<(), Box<dyn std::error::Error>> {
+    let (ver, reason) = parse_secret_reveal_body(&Bytes::new())?;
+    assert_eq!(ver, None);
+    assert_eq!(reason, "Revealed secret in web console");
+
+    let (ver2, reason2) = parse_secret_reveal_body(&Bytes::from_static(b"{}"))?;
+    assert_eq!(ver2, None);
+    assert_eq!(reason2, "Revealed secret in web console");
+
+    let (ver3, reason3) = parse_secret_reveal_body(&Bytes::from_static(
+        br#"{"version": 2, "reason": "Check passport number"}"#,
+    ))?;
+    assert_eq!(ver3, Some(2));
+    assert_eq!(reason3, "Check passport number");
+
+    assert!(parse_secret_reveal_body(&Bytes::from_static(br#"{"version": 0}"#)).is_err());
+    assert!(parse_secret_reveal_body(&Bytes::from_static(br#"{"version": -1}"#)).is_err());
+    assert!(parse_secret_reveal_body(&Bytes::from_static(br#"{"extra": true}"#)).is_err());
+    assert!(parse_secret_reveal_body(&Bytes::from_static(br#"{"reason": "bad\nline"}"#)).is_err());
+
+    let sample = SecretRevealResponse {
+        document_id: Uuid::now_v7(),
+        space: "alice".to_string(),
+        version: 1,
+        latest_version: 1,
+        is_historical: false,
+        updated_by: "alice".to_string(),
+        updated_at: "2026-12-14T00:00:00Z".to_string(),
+        data: serde_json::json!({"ssn": "123-45-6789"}),
+    };
+    let dbg = format!("{sample:?}");
+    assert!(!dbg.contains("123-45-6789"));
+    assert!(!dbg.contains("ssn"));
+    assert!(dbg.contains("[REDACTED]"));
+    Ok(())
+}
+
+#[test]
+fn put_secret_request_validation_and_debug_redaction() -> anyhow::Result<()> {
+    let req = PutSecretRequest {
+        data: serde_json::json!({
+            "  passport_number  ": "AB1234567",
+            "pin": 9876,
+            "active": true,
+            "note": null,
+        }),
+        expected_version: Some(0),
+        reason: None,
+    };
+
+    // Custom Debug must NEVER leak secret keys or values.
+    let dbg = format!("{req:?}");
+    assert!(!dbg.contains("AB1234567"));
+    assert!(!dbg.contains("passport_number"));
+    assert!(!dbg.contains("9876"));
+    assert!(dbg.contains("[REDACTED]"));
+    assert!(dbg.contains("expected_version: Some(0)"));
+
+    // Valid normalization & default reason.
+    let (normalized, exp_ver, reason) =
+        validate_put_secret_payload(&req).map_err(|e| anyhow::anyhow!("{e}"))?;
+    assert_eq!(exp_ver, Some(0));
+    assert_eq!(reason, "Updated secret in web console");
+    assert_eq!(normalized["passport_number"], "AB1234567");
+    assert_eq!(normalized["pin"], 9876);
+    assert_eq!(normalized["active"], true);
+    assert!(normalized["note"].is_null());
+
+    // Reject unknown fields via deny_unknown_fields.
+    assert!(
+        serde_json::from_str::<PutSecretRequest>(
+            r#"{"data":{"a":"b"},"expected_version":1,"extra":true}"#
+        )
+        .is_err()
+    );
+
+    // Reject non-object data and empty object.
+    for bad_data in [
+        serde_json::json!([]),
+        serde_json::json!("secret"),
+        serde_json::json!(123),
+        serde_json::json!(null),
+        serde_json::json!({}),
+    ] {
+        let bad = PutSecretRequest {
+            data: bad_data,
+            expected_version: None,
+            reason: None,
+        };
+        assert!(validate_put_secret_payload(&bad).is_err());
+    }
+
+    // Key count boundary: 64 accepted, 65 rejected.
+    let mut map_64 = serde_json::Map::new();
+    for i in 0..MAX_SECRET_KEYS {
+        map_64.insert(format!("k{i}"), serde_json::json!("v"));
+    }
+    assert!(
+        validate_put_secret_payload(&PutSecretRequest {
+            data: serde_json::Value::Object(map_64.clone()),
+            expected_version: None,
+            reason: None,
+        })
+        .is_ok()
+    );
+    map_64.insert("k_extra".to_string(), serde_json::json!("v"));
+    assert!(
+        validate_put_secret_payload(&PutSecretRequest {
+            data: serde_json::Value::Object(map_64),
+            expected_version: None,
+            reason: None,
+        })
+        .is_err()
+    );
+
+    // Key length & char checks: 128 accepted, 129 rejected, blank/control/duplicate rejected.
+    let ok_key = "a".repeat(MAX_SECRET_KEY_CHARS);
+    let mut m_ok = serde_json::Map::new();
+    m_ok.insert(ok_key, serde_json::json!("ok"));
+    assert!(
+        validate_put_secret_payload(&PutSecretRequest {
+            data: serde_json::Value::Object(m_ok),
+            expected_version: None,
+            reason: None,
+        })
+        .is_ok()
+    );
+
+    for bad_key in [
+        "   ".to_string(),
+        "a".repeat(MAX_SECRET_KEY_CHARS + 1),
+        "bad\nkey".to_string(),
+        "bad\0key".to_string(),
+        "bad\tkey".to_string(),
+    ] {
+        let mut m = serde_json::Map::new();
+        m.insert(bad_key, serde_json::json!("val"));
+        assert!(
+            validate_put_secret_payload(&PutSecretRequest {
+                data: serde_json::Value::Object(m),
+                expected_version: None,
+                reason: None,
+            })
+            .is_err()
+        );
+    }
+
+    // Duplicate key after trimming rejected.
+    assert!(
+        validate_put_secret_payload(&PutSecretRequest {
+            data: serde_json::json!({"ssn": "1", " ssn ": "2"}),
+            expected_version: None,
+            reason: None,
+        })
+        .is_err()
+    );
+
+    // NUL byte inside value rejected.
+    assert!(
+        validate_put_secret_payload(&PutSecretRequest {
+            data: serde_json::json!({"ssn": "123\x00456"}),
+            expected_version: None,
+            reason: None,
+        })
+        .is_err()
+    );
+
+    // Serialized payload size boundary: <= 65_536 bytes ok, > 65_536 rejected.
+    let overhead = r#"{"k":""}"#.len();
+    let at_limit = "x".repeat(MAX_SECRET_DATA_BYTES - overhead);
+    assert!(
+        validate_put_secret_payload(&PutSecretRequest {
+            data: serde_json::json!({"k": at_limit}),
+            expected_version: None,
+            reason: None,
+        })
+        .is_ok()
+    );
+    let over_limit = "x".repeat(MAX_SECRET_DATA_BYTES - overhead + 1);
+    assert!(
+        validate_put_secret_payload(&PutSecretRequest {
+            data: serde_json::json!({"k": over_limit}),
+            expected_version: None,
+            reason: None,
+        })
+        .is_err()
+    );
+
+    // Negative expected_version and control-char reason rejected.
+    assert!(
+        validate_put_secret_payload(&PutSecretRequest {
+            data: serde_json::json!({"k": "v"}),
+            expected_version: Some(-1),
+            reason: None,
+        })
+        .is_err()
+    );
+    assert!(
+        validate_put_secret_payload(&PutSecretRequest {
+            data: serde_json::json!({"k": "v"}),
+            expected_version: Some(1),
+            reason: Some("bad\nreason".to_string()),
+        })
+        .is_err()
+    );
+
+    Ok(())
+}
+
+#[rstest]
+#[case::part_of("part_of", Some("part_of"))]
+#[case::evidence_for("  Evidence_For  ", Some("evidence_for"))]
+#[case::supersedes("supersedes", Some("supersedes"))]
+#[case::related_to("related_to", Some("related_to"))]
+#[case::custom_slug("exhibit_2a", Some("exhibit_2a"))]
+#[case::empty("", None)]
+#[case::whitespace("   ", None)]
+#[case::leading_digit("1part_of", None)]
+#[case::leading_underscore("_part_of", None)]
+#[case::dash("part-of", None)]
+#[case::space_inside("part of", None)]
+#[case::non_ascii("связь", None)]
+fn document_link_relation_validation_cases(#[case] raw: &str, #[case] expected: Option<&str>) {
+    assert_eq!(
+        normalize_document_link_relation(raw).ok().as_deref(),
+        expected
+    );
+}
+
+#[test]
+fn document_link_create_and_delete_validation() -> anyhow::Result<()> {
+    let a = Uuid::now_v7();
+    let b = Uuid::now_v7();
+
+    // Relation max length boundary: 32 accepted, 33 rejected.
+    assert!(normalize_document_link_relation(&"a".repeat(MAX_LINK_RELATION_CHARS)).is_ok());
+    assert!(normalize_document_link_relation(&"a".repeat(MAX_LINK_RELATION_CHARS + 1)).is_err());
+
+    // Note validation: omitted/blank -> "", trims, enforces 500-char limit and rejects control chars.
+    assert_eq!(
+        validate_document_link_note(None).map_err(|e| anyhow::anyhow!("{e}"))?,
+        ""
+    );
+    assert_eq!(
+        validate_document_link_note(Some("   ")).map_err(|e| anyhow::anyhow!("{e}"))?,
+        ""
+    );
+    assert_eq!(
+        validate_document_link_note(Some("  Joint lease exhibit A  "))
+            .map_err(|e| anyhow::anyhow!("{e}"))?,
+        "Joint lease exhibit A"
+    );
+    assert!(validate_document_link_note(Some(&"n".repeat(MAX_SHORT_DESCRIPTION_CHARS))).is_ok());
+    assert!(
+        validate_document_link_note(Some(&"n".repeat(MAX_SHORT_DESCRIPTION_CHARS + 1))).is_err()
+    );
+    assert!(validate_document_link_note(Some("bad\nnewline")).is_err());
+    assert!(validate_document_link_note(Some("bad\0nul")).is_err());
+    assert!(validate_document_link_note(Some("bad\ttab")).is_err());
+
+    // Direction parsing: None defaults to Outgoing, case-insensitive, rejects unknown values.
+    assert_eq!(
+        parse_document_link_direction(None).map_err(|e| anyhow::anyhow!("{e}"))?,
+        DocumentLinkDirection::Outgoing
+    );
+    assert_eq!(
+        parse_document_link_direction(Some(" outgoing ")).map_err(|e| anyhow::anyhow!("{e}"))?,
+        DocumentLinkDirection::Outgoing
+    );
+    assert_eq!(
+        parse_document_link_direction(Some("INCOMING")).map_err(|e| anyhow::anyhow!("{e}"))?,
+        DocumentLinkDirection::Incoming
+    );
+    assert!(parse_document_link_direction(Some("")).is_err());
+    assert!(parse_document_link_direction(Some("both")).is_err());
+
+    // Create validation: valid + self-link rejection + unknown fields rejection.
+    let created = validate_create_document_link(
+        a,
+        &CreateDocumentLinkRequest {
+            to_id: b,
+            relation: " Evidence_For ".to_string(),
+            note: Some("  Exhibit A ".to_string()),
+            reason: None,
+        },
+    )
+    .map_err(|e| anyhow::anyhow!("{e}"))?;
+    assert_eq!(created.from_id, a);
+    assert_eq!(created.to_id, b);
+    assert_eq!(created.relation, "evidence_for");
+    assert_eq!(created.note, "Exhibit A");
+    assert_eq!(created.reason, "Linked document in web console");
+
+    assert!(
+        validate_create_document_link(
+            a,
+            &CreateDocumentLinkRequest {
+                to_id: a,
+                relation: "related_to".to_string(),
+                note: None,
+                reason: None,
+            },
+        )
+        .is_err()
+    );
+    assert!(
+        serde_json::from_str::<CreateDocumentLinkRequest>(&format!(
+            r#"{{"to_id":"{b}","relation":"part_of","extra":1}}"#
+        ))
+        .is_err()
+    );
+
+    // Delete validation: outgoing vs incoming endpoint mapping, self-link & unknown field rejection.
+    let del_out = validate_delete_document_link(
+        a,
+        &DeleteDocumentLinkRequest {
+            to_id: b,
+            relation: "Part_Of".to_string(),
+            direction: None,
+            reason: None,
+        },
+    )
+    .map_err(|e| anyhow::anyhow!("{e}"))?;
+    assert_eq!(del_out.from_id, a);
+    assert_eq!(del_out.to_id, b);
+    assert_eq!(del_out.direction, DocumentLinkDirection::Outgoing);
+    assert_eq!(del_out.relation, "part_of");
+    assert_eq!(del_out.reason, "Removed document link in web console");
+
+    let del_in = validate_delete_document_link(
+        a,
+        &DeleteDocumentLinkRequest {
+            to_id: b,
+            relation: "evidence_for".to_string(),
+            direction: Some("incoming".to_string()),
+            reason: Some("  Cleanup duplicate link ".to_string()),
+        },
+    )
+    .map_err(|e| anyhow::anyhow!("{e}"))?;
+    assert_eq!(del_in.from_id, b);
+    assert_eq!(del_in.to_id, a);
+    assert_eq!(del_in.direction, DocumentLinkDirection::Incoming);
+    assert_eq!(del_in.relation, "evidence_for");
+    assert_eq!(del_in.reason, "Cleanup duplicate link");
+
+    assert!(
+        validate_delete_document_link(
+            a,
+            &DeleteDocumentLinkRequest {
+                to_id: a,
+                relation: "part_of".to_string(),
+                direction: None,
+                reason: None,
+            },
+        )
+        .is_err()
+    );
+    assert!(
+        serde_json::from_str::<DeleteDocumentLinkRequest>(&format!(
+            r#"{{"to_id":"{b}","relation":"part_of","extra":true}}"#
+        ))
+        .is_err()
+    );
+
+    Ok(())
+}

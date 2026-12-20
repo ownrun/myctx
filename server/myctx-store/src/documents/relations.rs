@@ -1,0 +1,357 @@
+//! Explicit document links and ranked, deduplicated related documents.
+use std::collections::HashSet;
+
+use myctx_core::error::AppError;
+use serde::Serialize;
+use sqlx::{Postgres, Row, Transaction};
+use uuid::Uuid;
+
+use super::load_document_links_by_dir;
+use crate::{
+    DocumentCircleRow, DocumentMemberRow, MemberOrder, format_opt_ts, format_ts,
+    load_document_acl_rows,
+};
+
+#[derive(Debug, Serialize)]
+pub struct DocumentRelations {
+    pub document_id: Uuid,
+    pub access: DocumentAccessSummary,
+    pub links: Vec<DocumentLink>,
+    pub related: Vec<RelatedDocument>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct DocumentLink {
+    pub direction: &'static str,
+    pub relation: String,
+    pub note: String,
+    pub created_by: String,
+    pub created_at: String,
+    pub document: LinkTarget,
+}
+
+#[derive(Debug, Serialize)]
+pub struct LinkTarget {
+    pub id: Uuid,
+    pub space: String,
+    pub title: String,
+    pub external_key: Option<String>,
+    pub version: i32,
+    pub updated_at: String,
+    pub archived_at: Option<String>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct DocumentAccessSummary {
+    pub members: Vec<DocumentMemberRow>,
+    pub circles: Vec<DocumentCircleRow>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct RelatedDocument {
+    pub id: Uuid,
+    pub space: String,
+    pub title: String,
+    pub tags: Vec<String>,
+    pub external_key: Option<String>,
+    pub version: i32,
+    pub updated_at: String,
+    pub archived_at: Option<String>,
+    pub relation_kind: &'static str,
+    pub direction: Option<&'static str>,
+    pub shared_tags: Vec<String>,
+}
+const MAX_RELATED_DOCUMENTS: usize = 12;
+const MAX_PREDECESSOR_LIMIT: i64 = 5;
+const MAX_REFERENCE_LIMIT: i64 = 5;
+const MAX_SHARED_TAGS_CANDIDATES: i64 = 24;
+
+pub async fn load(
+    tx: &mut Transaction<'_, Postgres>,
+    document_id: Uuid,
+) -> Result<Option<DocumentRelations>, AppError> {
+    let target = sqlx::query(
+        "SELECT id, space, body, tags, external_key
+         FROM context.documents
+         WHERE id = $1::uuid",
+    )
+    .bind(document_id)
+    .fetch_optional(&mut **tx)
+    .await
+    .map_err(AppError::from_sqlx)?;
+
+    let Some(target) = target else {
+        return Ok(None);
+    };
+
+    let target_space: String = target.get("space");
+    let target_body: String = target.get("body");
+    let target_tags: Vec<String> = target.get("tags");
+    let target_external_key: Option<String> = target.get("external_key");
+
+    let (members, circles) =
+        load_document_acl_rows(tx, document_id, MemberOrder::RoleAlphaThenUsername).await?;
+
+    // Explicit typed directional links (`context.document_links` two-sided RLS).
+    let (outgoing_links, incoming_links) =
+        load_document_links_by_dir(tx, document_id, true).await?;
+    let mut links: Vec<DocumentLink> =
+        Vec::with_capacity(outgoing_links.len() + incoming_links.len());
+    for (direction, rows) in [("outgoing", outgoing_links), ("incoming", incoming_links)] {
+        for l in rows {
+            links.push(DocumentLink {
+                direction,
+                relation: l.relation,
+                note: l.note,
+                created_by: l.created_by,
+                created_at: format_ts(l.created_at),
+                document: LinkTarget {
+                    id: l.document_id,
+                    space: l.space,
+                    title: l.title,
+                    external_key: l.external_key,
+                    version: l.version,
+                    updated_at: format_ts(l.updated_at),
+                    archived_at: format_opt_ts(l.archived_at),
+                },
+            });
+        }
+    }
+
+    let mut seen: HashSet<Uuid> = HashSet::new();
+    seen.insert(document_id);
+    let mut related: Vec<RelatedDocument> = Vec::with_capacity(MAX_RELATED_DOCUMENTS);
+
+    let push_related = |rows: Vec<sqlx::postgres::PgRow>,
+                        related: &mut Vec<RelatedDocument>,
+                        seen: &mut HashSet<Uuid>,
+                        relation_kind: &'static str,
+                        direction: Option<&'static str>,
+                        has_shared_tags: bool| {
+        for r in rows {
+            let id: Uuid = r.get("id");
+            if related.len() >= MAX_RELATED_DOCUMENTS {
+                break;
+            }
+            if seen.insert(id) {
+                related.push(RelatedDocument {
+                    id,
+                    space: r.get("space"),
+                    title: r.get("title"),
+                    tags: r.get("tags"),
+                    external_key: r.get("external_key"),
+                    version: r.get("version"),
+                    updated_at: format_ts(r.get("updated_at")),
+                    archived_at: format_opt_ts(r.get("archived_at")),
+                    relation_kind,
+                    direction,
+                    shared_tags: if has_shared_tags {
+                        r.get("shared_tags")
+                    } else {
+                        Vec::new()
+                    },
+                });
+            }
+        }
+    };
+
+    // Priority 1: Predecessor / replacement siblings sharing `external_key` (active + archived).
+    if let Some(ref ext_key) = target_external_key
+        && !ext_key.is_empty()
+    {
+        let pred_rows = sqlx::query(
+            "SELECT id, space, title, tags, external_key, version, updated_at, archived_at
+             FROM context.documents
+             WHERE id <> $1::uuid
+               AND external_key = $2::text
+             ORDER BY archived_at NULLS FIRST, updated_at DESC, id DESC
+             LIMIT $3",
+        )
+        .bind(document_id)
+        .bind(ext_key)
+        .bind(MAX_PREDECESSOR_LIMIT)
+        .fetch_all(&mut **tx)
+        .await
+        .map_err(AppError::from_sqlx)?;
+        push_related(
+            pred_rows,
+            &mut related,
+            &mut seen,
+            "predecessor",
+            None,
+            false,
+        );
+    }
+
+    // Priority 2a: Outgoing UUID references extracted from target body (PK lookup).
+    if related.len() < MAX_RELATED_DOCUMENTS {
+        let outgoing_uuids =
+            extract_body_uuids(&target_body, document_id, MAX_REFERENCE_LIMIT as usize);
+        if !outgoing_uuids.is_empty() {
+            let out_rows = sqlx::query(
+                "SELECT id, space, title, tags, external_key, version, updated_at, archived_at
+                 FROM context.documents
+                 WHERE id = ANY($1::uuid[])
+                   AND id <> $2::uuid
+                 ORDER BY updated_at DESC, id DESC
+                 LIMIT $3",
+            )
+            .bind(&outgoing_uuids)
+            .bind(document_id)
+            .bind(MAX_REFERENCE_LIMIT)
+            .fetch_all(&mut **tx)
+            .await
+            .map_err(AppError::from_sqlx)?;
+            push_related(
+                out_rows,
+                &mut related,
+                &mut seen,
+                "reference",
+                Some("outgoing"),
+                false,
+            );
+        }
+    }
+
+    // Priority 2b: Incoming UUID references via GIN-indexed `search_tsv`.
+    if related.len() < MAX_RELATED_DOCUMENTS {
+        let document_id_str = document_id.to_string();
+        let in_rows = sqlx::query(
+            "SELECT id, space, title, tags, external_key, version, updated_at, archived_at
+             FROM context.documents
+             WHERE id <> $1::uuid
+               AND archived_at IS NULL
+               AND search_tsv @@ phraseto_tsquery('simple', context.search_norm($2::text))
+             ORDER BY updated_at DESC, id DESC
+             LIMIT $3",
+        )
+        .bind(document_id)
+        .bind(&document_id_str)
+        .bind(MAX_REFERENCE_LIMIT)
+        .fetch_all(&mut **tx)
+        .await
+        .map_err(AppError::from_sqlx)?;
+        push_related(
+            in_rows,
+            &mut related,
+            &mut seen,
+            "reference",
+            Some("incoming"),
+            false,
+        );
+    }
+
+    // Priority 3: Shared meaningful tags (excluding generic `"email"`).
+    if related.len() < MAX_RELATED_DOCUMENTS {
+        let meaningful_tags: Vec<String> = target_tags
+            .into_iter()
+            .filter(|t| t != "email" && t != "(untagged)")
+            .collect();
+        if !meaningful_tags.is_empty() {
+            let tag_rows = sqlx::query(
+                "SELECT
+                   i.id, i.space, i.title, i.tags, i.external_key,
+                   i.version, i.updated_at, i.archived_at,
+                   ARRAY(
+                     SELECT t FROM unnest(i.tags) AS t
+                     WHERE t = ANY($2::text[])
+                     ORDER BY t
+                   ) AS shared_tags
+                 FROM context.documents i
+                 WHERE i.id <> $1::uuid
+                   AND i.archived_at IS NULL
+                   AND i.tags && $2::text[]
+                 ORDER BY
+                   (SELECT COUNT(*) FROM unnest(i.tags) AS t WHERE t = ANY($2::text[])) DESC,
+                   (i.space = $3::text) DESC,
+                   i.updated_at DESC,
+                   i.id DESC
+                 LIMIT $4",
+            )
+            .bind(document_id)
+            .bind(&meaningful_tags)
+            .bind(&target_space)
+            .bind(MAX_SHARED_TAGS_CANDIDATES)
+            .fetch_all(&mut **tx)
+            .await
+            .map_err(AppError::from_sqlx)?;
+            push_related(tag_rows, &mut related, &mut seen, "shared_tags", None, true);
+        }
+    }
+
+    Ok(Some(DocumentRelations {
+        document_id,
+        access: DocumentAccessSummary { members, circles },
+        links,
+        related,
+    }))
+}
+
+/// Linear-time scanner extracting up to `max_count` distinct canonical hyphenated UUIDs
+/// (`8-4-4-4-12` hex) from a document body, excluding `exclude`.
+fn extract_body_uuids(body: &str, exclude: Uuid, max_count: usize) -> Vec<Uuid> {
+    let bytes = body.as_bytes();
+    if bytes.len() < 36 || max_count == 0 {
+        return Vec::new();
+    }
+    let mut found = Vec::new();
+    let mut seen = HashSet::new();
+    seen.insert(exclude);
+
+    let mut i = 8usize;
+    while i + 28 <= bytes.len() {
+        if bytes[i] == b'-' {
+            let start = i - 8;
+            let end = start + 36;
+            if end <= bytes.len()
+                && bytes[start + 13] == b'-'
+                && bytes[start + 18] == b'-'
+                && bytes[start + 23] == b'-'
+            {
+                let left_ok = start == 0 || !bytes[start - 1].is_ascii_hexdigit();
+                let right_ok = end == bytes.len() || !bytes[end].is_ascii_hexdigit();
+                if left_ok
+                    && right_ok
+                    && let Ok(uuid) = Uuid::try_parse_ascii(&bytes[start..end])
+                {
+                    if seen.insert(uuid) {
+                        found.push(uuid);
+                        if found.len() >= max_count {
+                            break;
+                        }
+                    }
+                    i = end + 8;
+                    continue;
+                }
+            }
+        }
+        i += 1;
+    }
+
+    found
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn extract_body_uuids_handles_dedup_self_exclusion_and_boundaries() -> anyhow::Result<()> {
+        let self_id = Uuid::parse_str("019450a1-0000-7000-8000-000000000001")?;
+        let ref_a = Uuid::parse_str("019450a1-0000-7000-8000-000000000002")?;
+        let ref_b = Uuid::parse_str("019450a1-0000-7000-8000-000000000003")?;
+        let ref_c = Uuid::parse_str("019450a1-0000-7000-8000-000000000004")?;
+
+        let body = format!(
+            "Self: {self_id}\nSee also [{ref_a}](documents/{ref_a}) and ({ref_b}).\n\
+         Invalid hex boundary: f{ref_c} or {ref_c}a.\n\
+         Valid third: {ref_c}"
+        );
+        assert_eq!(
+            extract_body_uuids(&body, self_id, 5),
+            vec![ref_a, ref_b, ref_c]
+        );
+        assert_eq!(extract_body_uuids(&body, self_id, 2), vec![ref_a, ref_b]);
+        assert!(extract_body_uuids("no uuids here", self_id, 5).is_empty());
+        Ok(())
+    }
+}
