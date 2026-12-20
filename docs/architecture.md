@@ -16,18 +16,18 @@ One Rust binary serves:
 - **MCP endpoint** ([`server/myctx-mcp/`](../server/myctx-mcp/)): stateless Streamable HTTP `/mcp` tools.
 - **File gateway** ([`server/myctx-files/`](../server/myctx-files/)): streaming uploads, downloads, and short-lived capability links.
 
-The MCP transport keeps no client session. Restarting the issuing process
-currently invalidates outstanding file links and connector setup drafts.
-Multipart sessions that already opened can resume from PostgreSQL.
-[Decision 0007](decisions/0007-stateless-server.md) proposes how to remove
-the dependency on the issuing process.
-
 PostgreSQL 18 and blob storage [hold all data](#where-data-lives). Outside the server:
 
 - **Identity provider** (required): OIDC login and MCP OAuth 2.1 tokens ([Decision 0002](decisions/0002-external-authorization.md)).
 - **Source connectors** (optional): IMAP and Paperless-ngx.
 - **PDF extractor and OCR** (optional): [isolated local helper](operations/search.md#index-pdf-text-and-scans).
 - **Embedding encoder** (optional): model for [semantic search](operations/search.md#optional-semantic-search).
+
+The MCP transport keeps no client session. Restarting the issuing process
+currently invalidates outstanding file links and connector setup drafts.
+Multipart sessions that already opened can resume from PostgreSQL.
+[Decision 0007](decisions/0007-stateless-server.md) proposes how to remove
+the dependency on the issuing process.
 
 <a name="2-request-path-and-two-lock-enforcement"></a>
 <a name="from-sign-in-to-a-database-transaction"></a>
@@ -67,7 +67,7 @@ See [sharing and access](sharing.md) for direct grants, circle membership, overl
 
 ## 4. Optimistic concurrency and version history
 
-Document reads use the current PostgreSQL transaction. Updates by ID require `expected_version`; each revision records `changed_by`, `actor_app`, and `change_reason`.
+Document reads use the current PostgreSQL transaction. Updates by ID require `expected_version`. Each revision records `changed_by`, `actor_app`, and `change_reason`.
 
 ```mermaid
 sequenceDiagram

@@ -36,8 +36,9 @@ limit, count live entries and insert before releasing it. At capacity a
 new download or draft may replace the owner's oldest entry of the same
 kind. Reject other requests. Never evict an upload or another owner's work.
 
-Keep raw URLs, bearer tokens, cookies, credentials and file bytes out of
-these records. Expose narrow operations to the application role. At use,
+Store only digests of link tokens and activation cookies. Keep credentials
+and file bytes out of these records. Expose narrow operations to the
+application role. When a link is used,
 intersect the original scopes with live [database permissions](0001-access-model.md)
 and check revocation. An unavailable database is a retryable service error
 (HTTP 503), never an expired link or a reason to use local state. Prune in
@@ -53,11 +54,11 @@ one transaction. Stream only after commit. A broken stream then requires a
 fresh link. A persistent grant retains its own lifetime.
 
 **Single upload.** Claim the link with an attempt ID and deadline. Stage each
-attempt under a unique object key without holding a database connection. Renew the lease on progress.
-Release only the matching claim on a definite failure. Count confirmed
-client errors against the retry budget. An abandoned lease expires without
-charging a restart as an attempt. Verify the live claim and permissions,
-publish the file and consume the link in one transaction.
+attempt under a unique object key without holding a database connection.
+Renew the lease on progress. Release only the matching claim on a definite
+failure. Count confirmed client errors against the retry budget. An abandoned
+lease expires without charging a restart as an attempt. Verify the live claim
+and permissions, publish the file and consume the link in one transaction.
 
 **Multipart upload.** Consume the link when the [durable session](../../server/myctx-files/src/multipart/session.rs)
 opens. After a lost response, look up the session by the link digest.
@@ -75,7 +76,7 @@ bytes separately. A database rollback cannot undo an object-store write.
 
 | Current dependency | Required change |
 | --- | --- |
-| [IMAP search](../../server/myctx-sources/src/sync/feed.rs) can add thread members from a previous unfiltered request. | Build filtered groups from the same bounded query on cold and warm servers. Remove the merge with cached siblings. This may show fewer unrelated messages. |
+| [IMAP search](../../server/myctx-sources/src/sync/feed.rs) can add thread members from a previous unfiltered request. | Build filtered groups from the same bounded query on cold and warm servers. Remove the sibling cache and its merge step. This may show fewer unrelated messages. |
 | [Feed summaries](../../server/myctx-sources/src/sync/cache.rs) are invalidated only on the replica that sees the change. | Read the current source selection and configuration revisions on each request. Include them and the owner in the cache key. Bypass the cache if a revision is unavailable. Keep import and dismissal checks live. |
 | [Source sync](../../server/myctx-sources/src/sync/scheduler.rs) can outlive its advisory lock connection. | Check the source revision in the same transaction as the write. Advance a folder cursor only if the previous mailbox generation and UID still match. Reject stale inserts after a reset. Stop on conflict. Existing external-key uniqueness prevents duplicate active documents. |
 
@@ -89,7 +90,25 @@ bytes separately. A database rollback cannot undo an object-store write.
 | [PDF extraction](../../server/myctx/src/pdf.rs) and [embedding](../../server/myctx-store/src/embeddings/index.rs) wakeups, timers and scan cursors | Periodic scans rediscover missing results. Recheck input revisions and make writes idempotent. Extra provider calls are a cost concern. Add work leases only if warranted. |
 | [Multipart cleanup](../../server/myctx-files/src/multipart/sweeper.rs) and [auth pruning](../../server/myctx-oauth/src/broker/session.rs) | Each replica may schedule cleanup. Coordinate destructive operations in PostgreSQL and tolerate repeated cleanup. |
 | Pools, HTTP clients, stream buffers, transfer slots and inference limits | Recreate on restart. Each process protects its own resources. |
+| [S3 conditional write support](../../server/myctx-blobs/src/s3_store.rs) | A replica can rediscover provider capabilities on its first write. Every staging attempt still needs its own object key. |
 | [Blob storage](../operations/storage.md) and [maintenance locks](../../server/myctx-blobs/src/safe_fs/locks.rs) | Use shared S3 across hosts. Local stores require a common persistent root and operating-system locks on one host. Never put local encrypted stores on a network share. |
+
+### 2.5 Who manages the state
+
+File services own issuing, activating, claiming and redeeming file links.
+Source services own setup drafts and cursor updates. HTTP and MCP call
+these operations without managing locks or retry counters. Keep database
+access out of the standalone blob engine.
+
+Use separate short-lived records for file links, issuance history and
+drafts. Index by digest for lookup, owner and issue time for budgets, and
+expiry for cleanup. Keep the durable audit independent of pruning. Apply
+document and vault permissions inside the existing user transaction.
+
+An `Arc` can share a pool or client between requests. A mutex can limit
+work inside a process. To decide if either hides state that belongs in
+PostgreSQL, restart the process between requests. If that changes what
+a caller may do or loses pending work, move the decision into PostgreSQL.
 
 ## 3. Alternatives considered
 
