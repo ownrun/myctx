@@ -39,6 +39,8 @@ Never run `gc-blobs`, `keys`, `migrate-blobs`, or `config.toml` edits during a b
 
 ## 2. Restore
 
+For [image-only installations](../setup.md#database-bootstrap), keep the bootstrap job stopped during a logical restore. It would apply migrations before the dump loads. A database dump alone does not recreate cluster roles. Use one of the manual restore procedures below to prepare the roles and empty database, then use owner commands for future migrations. Bootstrap refuses to adopt a manually restored installation.
+
 Drill restores on an isolated same-release host with the offline recovery identity. Put `context.dump` in the working directory and keep myctx stopped until the offline checks pass.
 
 <a name="restore-docker-compose"></a>

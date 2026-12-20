@@ -99,7 +99,9 @@ Check [`CHANGELOG.md`](../CHANGELOG.md) and [releases](https://github.com/ownrun
 
 1. [Back up](operations/backup-and-restore.md#back-up-the-instance); record the current tag and checksum or image digest.
 2. Stop `myctx` (not PostgreSQL); install the [verified binary](../SECURITY.md#verify-a-linux-binary) or update `MYCTX_IMAGE` in `.env`.
-3. Re-apply roles as PostgreSQL superuser:
+3. For an [image-only installation initialized by bootstrap](setup.md#database-bootstrap), run the same setup job with the new image and the saved secrets. It checks the installation and applies pending migrations. Keep the app stopped until the job succeeds, then continue at step 5. Bootstrap does not pause existing clients or reset roles. Follow any release-specific role changes first.
+
+   For manual installations, re-apply roles as PostgreSQL superuser.
 
    ```sh
    # Docker Compose:

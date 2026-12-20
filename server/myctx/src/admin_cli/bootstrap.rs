@@ -86,6 +86,13 @@ pub fn resolve_owner_database_url(explicit: Option<&str>) -> Result<String> {
 
 pub async fn connect(database_url: &str) -> Result<PgPool> {
     let url = normalize_database_url(database_url);
+    owner_pool_options()
+        .connect(&url)
+        .await
+        .context("failed to connect to PostgreSQL")
+}
+
+pub(super) fn owner_pool_options() -> PgPoolOptions {
     PgPoolOptions::new()
         .max_connections(4)
         // Pin `public` ahead of `"$user"` (`context`) so sqlx's unqualified `_sqlx_migrations`
@@ -99,9 +106,6 @@ pub async fn connect(database_url: &str) -> Result<PgPool> {
                 Ok(())
             })
         })
-        .connect(&url)
-        .await
-        .context("failed to connect to PostgreSQL")
 }
 
 /// Fail-closed check ensuring offline owner maintenance commands run as `context` or `postgres`,

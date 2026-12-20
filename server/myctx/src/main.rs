@@ -57,6 +57,19 @@ struct Cli {
 enum Command {
     /// Start the HTTP MCP resource server, Web Console BFF, and file gateway
     Serve,
+    /// Prepare a dedicated PostgreSQL database, migrate it and verify it, then exit.
+    ///
+    /// Run as a one-shot job on a dedicated PostgreSQL 18 cluster with an existing
+    /// empty context database owned by postgres. Connect directly as postgres,
+    /// run migrations as context and verify the restricted myctx_mcp login.
+    /// Reuse only on databases initialized by this command. For an existing
+    /// manually provisioned database, use myctx migrate with the owner URL.
+    ///
+    /// Supply POSTGRES_PASSWORD, CONTEXT_OWNER_PASSWORD and
+    /// MYCTX_MCP_PASSWORD through the environment or matching _FILE variables.
+    /// Use distinct random URL-safe values (at least 24 characters each).
+    /// Never give the server the administrator or owner credentials.
+    Bootstrap(myctx::BootstrapArgs),
     /// Apply all pending sqlx migrations (must run as DB owner `context`)
     Migrate(DatabaseUrlArg),
     /// Revert applied sqlx migrations (must run as DB owner `context`; requires --yes)
@@ -432,6 +445,7 @@ async fn main() -> Result<()> {
     let cli = Cli::parse();
     match cli.command {
         Command::Serve => cmd_serve().await,
+        Command::Bootstrap(args) => myctx::cmd_bootstrap(args).await,
         Command::Migrate(arg) => {
             let url = myctx::resolve_owner_database_url(arg.database_url.as_deref())?;
             let pool = myctx::connect(&url).await?;
