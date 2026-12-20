@@ -86,31 +86,19 @@ A rejected write adds no revision. **History** in the console shows each revisio
 
 ## 5. Search and blob storage
 
-The [console and MCP](using.md#find-a-source) return documents with the
-files and fields that matched. For example, `repo review` can match the
-title "Review a repository" or the filename `repo-review.pdf`. A keyword
-hit on a page requires the words together in that order. A semantic hit
-can come from a passage that expresses the same idea in different words.
+The [console and MCP](using.md#find-a-source) share one search coordinator.
+[Decision 0006](decisions/0006-search-execution.md) explains
+[what can match](decisions/0006-search-execution.md#21-what-can-match)
+and [whose permissions apply](decisions/0006-search-execution.md#22-who-can-search-each-source).
 
-| Source | Keyword search | Semantic search when enrolled |
-| --- | --- | --- |
-| Document title | Full-text ranking plus a check for all query words in any order, with prefix matching for longer words | Included with each body passage |
-| Document body | Full-text ranking with stemming, accent normalization and typo tolerance | Passage vectors |
-| Tags and [aliases](operations/search.md#add-multilingual-search-terms) | Contribute to document ranking | No separate vectors |
-| Filename | Normalized substring, even before text extraction | A vector for the name, independent of page text |
-| Ordinary file description | Normalized substring | No vector |
-| Extracted text and OCR | First case-insensitive literal match in page order | Closest qualifying passage when it outranks the filename |
-| Top-level secret field name | Normalized substring | A vector for the key when protected inputs are enabled |
-| Secret field value | Never searched | Never embedded |
+The [keyword query](../server/myctx-store/src/search_documents.sql) groups
+files and fields by document before pagination. Document search uses
+stemming, accent normalization and typo tolerance. Tags and
+[aliases](operations/search.md#add-multilingual-search-terms) contribute
+to ranking. Plain queries also check for all query words in the title in
+any order, allowing prefix matches for longer words.
 
-The [agent's permissions](decisions/0006-search-execution.md#21-keep-access-independent-of-the-plan)
-determine which sources can match. A filename match alone supplies no page
-number. Protected page hits never include an excerpt. The
-[keyword query](../server/myctx-store/src/search_documents.sql) groups
-matches by document before pagination.
-
-A quoted phrase can match literal file text. Unquoted `OR` and exclusions
-such as `-draft` use the document parser and skip file and field matching.
+A quoted phrase can match literal file text.
 The [MCP handler](../server/myctx-mcp/src/tools/documents.rs) applies
 `expiring_within_days` as a document filter.
 
@@ -140,22 +128,12 @@ flowchart TD
     R --> P
 ```
 
-In `fallback` mode, any keyword hit skips the encoder. In `hybrid` mode,
-the coordinator starts both searches concurrently.
+[Decision 0006](decisions/0006-search-execution.md#23-when-to-use-embeddings)
+explains what the encoder receives and how PostgreSQL checks access again
+before scoring. The [indexing lifecycle](decisions/0006-search-execution.md#25-when-changes-become-searchable)
+explains why a title can match before its vectors are ready.
 
-The [embedding worker](../server/myctx-store/src/embeddings/index.rs)
-encodes enrolled content after commit and rechecks access and version
-before storing vectors. At query time, the coordinator
-[checks for visible vectors](../server/myctx-store/src/embeddings/ready.sql)
-for the configured model before sending text to the encoder. It releases
-the database connection during encoding. A new transaction rechecks
-access and enrollment before pgvector
-[scores visible vectors](../server/myctx-store/src/embeddings/rank.sql)
-by exact cosine distance. If encoding is unavailable or exceeds its
-budget, the caller still gets the keyword results.
-
-In hybrid mode the searches can observe different committed changes.
-Both clients use the same [candidate limit](../server/myctx-store/src/documents.rs).
+In hybrid mode both clients use the same [candidate limit](../server/myctx-store/src/documents.rs).
 The application combines document rankings by
 [reciprocal rank fusion](../server/myctx-store/src/embeddings/mod.rs).
 An exact normalized title gets an extra first-place contribution so it
@@ -163,7 +141,7 @@ can lead even while indexing is pending. For the same file, a numbered
 keyword page takes precedence. A semantic hit can supply a missing page.
 
 See [why search stays in PostgreSQL](decisions/0004-search-architecture.md),
-[how attachment search chooses a plan](decisions/0006-search-execution.md),
+[how attachment search chooses a plan](decisions/0006-search-execution.md#26-how-to-keep-execution-efficient),
 [semantic search setup](operations/search.md#optional-semantic-search)
 and the [search quality research](research/search-quality.md).
 
