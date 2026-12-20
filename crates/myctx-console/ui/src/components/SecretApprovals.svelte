@@ -368,7 +368,7 @@
       </p>
       <div class="origin">
         {#if row.title}
-          <a href={'/?document=' + row.document_id} target="_blank" rel="noopener noreferrer"><bdi>{row.title}</bdi>{#if row.space} / <bdi>{row.space}</bdi>{/if}</a>
+          <a href={'/?document=' + row.document_id} onclick={follow}><bdi>{row.title}</bdi>{#if row.space} / <bdi>{row.space}</bdi>{/if}</a>
         {:else}Document unavailable{/if}
         {#if row.expires_at} &middot; {timeLeft(row.expires_at, now) ?? 'No time'} left{/if}
       </div>
@@ -414,7 +414,7 @@
       </details>
     </article>
   {/each}
-  {#if focusId}<a class="back" href="/?tab=agents" onclick={follow}><Icon name="arrow-left" size="sm" /> All agents</a>{/if}
+  {#if focusId}<a class="back" href={accessHref('fields')} onclick={follow}><Icon name="arrow-left" size="sm" /> All secrets</a>{/if}
   {#if !focusId && grants.selected.length}
     {#if byAgent || showTools || pending.length}
       <div class="heading">

@@ -483,8 +483,12 @@
             {#each page.documents.slice(0,perPage) as row (row.id)}
               {@const included = row.circles.filter(c => circles.includes(c))}
               <tr><td>
-                {#if editing}<input type="checkbox" aria-label={'Include ' + row.title} checked={documents.includes(row.id)} onchange={() => documents = toggle(documents, row.id)} disabled={saving} />{/if}
-                <a href={'/?document=' + row.id} target="_blank" rel="noopener noreferrer">{row.title}</a>
+                {#if editing}
+                  <input type="checkbox" aria-label={'Include ' + row.title} checked={documents.includes(row.id)} onchange={() => documents = toggle(documents, row.id)} disabled={saving} />
+                  <a href={'/?document=' + row.id} target="_blank" rel="noopener noreferrer">{row.title}</a>
+                {:else}
+                  <a href={'/?document=' + row.id} onclick={follow}>{row.title}</a>
+                {/if}
                 <small>{row.space}{row.archived ? ' / Archived' : ''}</small>
               </td><td>
                 {#if editing}

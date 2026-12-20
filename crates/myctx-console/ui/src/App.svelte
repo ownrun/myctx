@@ -131,6 +131,9 @@
   let initialSearchForLogin = $state(
     typeof window !== 'undefined' ? window.location.search : '',
   );
+  let initialHashForLogin = $state(
+    typeof window !== 'undefined' ? window.location.hash : '',
+  );
   let initialPermalink: PermalinkState =
     typeof window !== 'undefined'
       ? parsePermalink(window.location.search)
@@ -371,6 +374,7 @@
       window.history.replaceState(null, '', target);
     }
     initialSearchForLogin = window.location.search;
+    initialHashForLogin = window.location.hash;
   }
 
   function resolveSourceLabel(prefix: string): string {
@@ -604,6 +608,7 @@
     if (typeof window === 'undefined') return;
     const onPopState = () => {
       initialSearchForLogin = window.location.search;
+    initialHashForLogin = window.location.hash;
       if (!authenticated) return;
       readApprovalFocus();
       const parsed = parsePermalink(window.location.search);
@@ -614,7 +619,7 @@
   });
 
   function loginHrefForProvider(providerId?: string): string {
-    const returnTo = buildLoginReturnTo(initialSearchForLogin);
+    const returnTo = buildLoginReturnTo(initialSearchForLogin, initialHashForLogin);
     const params = new URLSearchParams();
     if (providerId) params.set('provider', providerId);
     if (returnTo !== '/') params.set('return_to', returnTo);
@@ -763,8 +768,10 @@
     if (clearUrl && typeof window !== 'undefined') {
       window.history.replaceState(null, '', '/');
       initialSearchForLogin = '';
+      initialHashForLogin = '';
     } else if (typeof window !== 'undefined') {
       initialSearchForLogin = window.location.search;
+    initialHashForLogin = window.location.hash;
     }
     if (fetchProviders && typeof window !== 'undefined' && authProviders.length === 0) {
       void loadAuthProviders();
@@ -1169,6 +1176,7 @@
         if (replace) window.history.replaceState(null, '', targetUrl);
         else window.history.pushState(null, '', targetUrl);
         initialSearchForLogin = window.location.search;
+    initialHashForLogin = window.location.hash;
       }
     }
   }
@@ -1801,6 +1809,7 @@
       window.history.replaceState(null, '', qs ? `/?${qs}` : '/');
     }
     initialSearchForLogin = window.location.search;
+    initialHashForLogin = window.location.hash;
     void loadSession();
     return () => window.removeEventListener('hashchange', readApprovalFocus);
   });
@@ -3368,6 +3377,7 @@
                     {isDesktopRail}
                     {request}
                     onSelectCircle={handleSelectCircle}
+                    onOpenSpace={handleRailSpace}
                     onToggleIncludeArchived={handleToggleCirclesIncludeArchived}
                     onRefresh={() => loadCircles(circlesIncludeArchived, true)}
                     onFlash={showFlash}

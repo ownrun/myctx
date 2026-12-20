@@ -241,6 +241,15 @@ describe('parsePermalink and buildPermalink', () => {
       buildLoginReturnTo(`?tab=documents&document=${SAMPLE_UUID}&err=expired`),
       `/?tab=documents&document=${SAMPLE_UUID}`,
     );
+    assert.equal(
+      buildLoginReturnTo('?tab=secrets', `#approval-${SAMPLE_UUID}`),
+      `/?tab=secrets#approval-${SAMPLE_UUID}`,
+    );
+    assert.equal(
+      buildLoginReturnTo('?tab=secrets', `#shared-${SECOND_UUID}`),
+      `/?tab=secrets#shared-${SECOND_UUID}`,
+    );
+    assert.equal(buildLoginReturnTo('?tab=secrets', '#arbitrary-hash'), '/?tab=secrets');
     assert.equal(buildLoginReturnTo(`?q=${'x'.repeat(1200)}`), '/');
   });
 });

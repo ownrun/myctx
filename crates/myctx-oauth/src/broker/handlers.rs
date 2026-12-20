@@ -1278,10 +1278,17 @@ pub fn sanitize_web_return_to(raw: &str) -> String {
 
 fn redirect_with_error(return_to: &str, message: &str) -> Response {
     let safe = sanitize_web_return_to(return_to);
-    let sep = if safe.contains('?') { '&' } else { '?' };
+    let (base, fragment) = match safe.split_once('#') {
+        Some((b, f)) => (b, Some(f)),
+        None => (safe.as_str(), None),
+    };
+    let sep = if base.contains('?') { '&' } else { '?' };
     let mut ser = url::form_urlencoded::Serializer::new(String::new());
     ser.append_pair("err", message);
-    let target = format!("{safe}{sep}{}", ser.finish());
+    let target = match fragment {
+        Some(f) if !f.is_empty() => format!("{base}{sep}{}#{f}", ser.finish()),
+        _ => format!("{base}{sep}{}", ser.finish()),
+    };
     redirect_see_other(&target)
 }
 
@@ -1376,4 +1383,39 @@ fn redirect_found(location: &str) -> Response {
 
 fn redirect_see_other(location: &str) -> Response {
     redirect_with_status(StatusCode::SEE_OTHER, location)
+}
+
+#[cfg(test)]
+mod return_to_tests {
+    use super::*;
+
+    #[test]
+    fn redirect_with_error_inserts_err_before_hash_fragment() {
+        let resp = redirect_with_error(
+            "/?tab=secrets#approval-01960000-0000-7000-8000-000000000001",
+            "Sign-in canceled",
+        );
+        assert_eq!(resp.status(), StatusCode::SEE_OTHER);
+        let loc = resp
+            .headers()
+            .get(header::LOCATION)
+            .and_then(|v| v.to_str().ok());
+        assert_eq!(
+            loc,
+            Some(
+                "/?tab=secrets&err=Sign-in+canceled#approval-01960000-0000-7000-8000-000000000001"
+            )
+        );
+
+        let resp_no_q =
+            redirect_with_error("/#approval-01960000-0000-7000-8000-000000000001", "Denied");
+        let loc_no_q = resp_no_q
+            .headers()
+            .get(header::LOCATION)
+            .and_then(|v| v.to_str().ok());
+        assert_eq!(
+            loc_no_q,
+            Some("/?err=Denied#approval-01960000-0000-7000-8000-000000000001")
+        );
+    }
 }

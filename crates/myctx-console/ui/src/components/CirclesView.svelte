@@ -27,6 +27,7 @@
       options?: { method?: 'GET' | 'POST' | 'PUT' | 'DELETE'; body?: unknown },
     ) => Promise<T>;
     onSelectCircle: (slug: string | null) => void;
+    onOpenSpace?: (space: string) => void;
     onToggleIncludeArchived: (include: boolean) => void;
     onRefresh: () => Promise<void>;
     onFlash: (kind: 'ok' | 'err', text: string) => void;
@@ -45,6 +46,7 @@
     isDesktopRail,
     request,
     onSelectCircle,
+    onOpenSpace,
     onToggleIncludeArchived,
     onRefresh,
     onFlash,
@@ -531,6 +533,20 @@
     <section class="section-block" aria-label="Circle overview">
       <div class="section-head">
         <h2>Overview</h2>
+        {#if onOpenSpace && !isSelectedArchived}
+          <a
+            href={'/?space=' + encodeURIComponent(selectedCircle.name)}
+            class="btn btn-sm"
+            onclick={(event) => {
+              if (event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+              event.preventDefault();
+              onOpenSpace(selectedCircle.name);
+            }}
+          >
+            <Icon name="file-text" size="sm" />
+            <span>View documents</span>
+          </a>
+        {/if}
       </div>
       <form class="surface-box" onsubmit={handleSaveSettings}>
         {#if settingsError}

@@ -360,12 +360,16 @@ export function buildPermalink(state: PermalinkState): string {
   }
 }
 
-export function buildLoginReturnTo(search: string): string {
+const ALLOWED_RETURN_HASH_RE =
+  /^#(?:approval|shared)-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+export function buildLoginReturnTo(search: string, hash = ''): string {
   const params = new URLSearchParams(search);
   params.delete('err');
   params.delete('msg');
   const qs = params.toString();
-  if (!qs) return '/';
-  const full = `/?${qs}`;
+  const cleanHash = ALLOWED_RETURN_HASH_RE.test(hash.trim()) ? hash.trim() : '';
+  if (!qs && !cleanHash) return '/';
+  const full = qs ? `/?${qs}${cleanHash}` : `/${cleanHash}`;
   return full.length <= MAX_RETURN_TO_LEN ? full : '/';
 }
