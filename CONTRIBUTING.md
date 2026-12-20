@@ -31,7 +31,7 @@ Follow the [project rules](AGENTS.md#hard-rules) and run the [verification comma
 <a name="web-console"></a>
 <a name="23-web-console"></a>
 
-- **Docs** - Keep each topic in [one guide](AGENTS.md#docs-ssot-ownership-map). Preserve anchors and run `python3 tests/verify_docs.py --write` before checking links.
+- **Docs** - Keep each topic in [one guide](AGENTS.md#docs-ssot-ownership-map). Preserve anchors and run `python3 scripts/docs.py --write` before checking links.
 - **Dependencies** - Run `cargo machete --with-metadata`.
 - **Console** - Use the Node.js version in [CI](.github/workflows/ci.yml), run `npm ci` in `server/myctx-console/ui` and commit the rebuilt assets.
 - **Database** - [Prepare a disposable PostgreSQL cluster](docs/setup.md#prepare-postgresql). Tests create databases and change cluster roles. Run SQL tests as a cluster administrator.

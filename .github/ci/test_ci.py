@@ -8,18 +8,25 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-import ci_changes
+import changes
 
-ROOT = Path(__file__).resolve().parents[1]
+ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / ".github"))
 import release
+
+sys.path.insert(0, str(ROOT))
+from scripts import check
 
 
 class Routing(unittest.TestCase):
     def test_paths(self):
-        server = ci_changes.SERVER
+        server = changes.SERVER
         for path, expected in [
             ("docs/setup.md", set()),
+            ("scripts/docs.py", set()),
+            ("scripts/check.py", changes.SUITES),
+            (".github/ci/changes.py", changes.SUITES),
+            ("deny.toml", {"dependencies"}),
             ("server/myctx/assets/icon.svg", server),
             ("server/myctx-console/ui/src/App.svelte", {"console"}),
             ("server/myctx-console/ui/dist/index.html", server | {"console"}),
@@ -30,7 +37,7 @@ class Routing(unittest.TestCase):
             ("examples/integrations/rauthy-external-as/bootstrap/scopes.json", {"demo", "rust"}),
             ("examples/integrations/pdf/extract.py", {"pdf"}),
             (".github/workflows/demo.yml", {"demo"}),
-            (".dockerignore", ci_changes.SUITES),
+            (".dockerignore", changes.SUITES),
             ("examples/integrations/docker/Dockerfile", {"package"}),
             ("examples/integrations/docker/init-db.sh", {"package"}),
             ("examples/demo/Dockerfile", {"demo"}),
@@ -41,16 +48,19 @@ class Routing(unittest.TestCase):
             ("webapp/style.css", {"webapp"}),
             ("webapp/Trunk.toml", {"webapp"}),
             ("domain/myctx-types/src/lib.rs", server | {"webapp"}),
-            ("Cargo.toml", ci_changes.SUITES),
+            ("Cargo.toml", changes.SUITES),
             ("webapp/Cargo.toml", server | {"dependencies", "package", "webapp"}),
         ]:
             with self.subTest(path=path):
-                self.assertEqual(ci_changes.classify([path]), expected)
+                self.assertEqual(changes.classify([path]), expected)
 
     def test_fallback_and_rename(self):
-        self.assertEqual(ci_changes.classify([]), ci_changes.SUITES)
-        self.assertEqual(ci_changes.plan("workflow_dispatch"), ci_changes.SUITES)
-        self.assertEqual(ci_changes.classify(["server/old.rs", "docs/new.md"]), ci_changes.SERVER)
+        self.assertEqual(changes.classify([]), changes.SUITES)
+        self.assertEqual(changes.plan("workflow_dispatch", "[]"), changes.SUITES)
+        self.assertEqual(changes.plan("push", ""), changes.SUITES)
+        self.assertEqual(changes.plan("push", "[]"), changes.SUITES)
+        self.assertEqual(changes.plan("pull_request", '["server/old.rs", "docs/new.md"]'), changes.SERVER)
+        self.assertEqual(changes.plan("pull_request", '["tests/example file.sql"]'), {"sql"})
 
     @patch("release.notes")
     @patch("release.version", return_value="v1.0.0")
@@ -59,34 +69,73 @@ class Routing(unittest.TestCase):
     def test_only_full_untagged_main_builds_are_candidates(self, tags, _version, _notes):
         main = "refs/heads/main"
         for event in ("push", "workflow_dispatch"):
-            self.assertTrue(ci_changes.candidate(event, main, ci_changes.SUITES))
-            self.assertFalse(ci_changes.candidate(event, main, {"package"}))
-            self.assertFalse(ci_changes.candidate(event, "refs/heads/other", ci_changes.SUITES))
+            self.assertTrue(changes.candidate(event, main, changes.SUITES))
+            self.assertFalse(changes.candidate(event, main, {"package"}))
+            self.assertFalse(changes.candidate(event, "refs/heads/other", changes.SUITES))
         for event in ("schedule", "pull_request"):
-            self.assertFalse(ci_changes.candidate(event, main, ci_changes.SUITES))
+            self.assertFalse(changes.candidate(event, main, changes.SUITES))
         tags.return_value = b"v1.0.0"
-        self.assertFalse(ci_changes.candidate("push", main, ci_changes.SUITES))
+        self.assertFalse(changes.candidate("push", main, changes.SUITES))
 
     @patch("builtins.print")
     @patch.dict(os.environ, GITHUB_STEP_SUMMARY=os.devnull)
     def test_skipped_required_job(self, _print):
-        flags = {suite: "false" for suite in ci_changes.SUITES | {"candidate"}}
-        needs = {job: {"result": "skipped"} for job in ci_changes.JOBS}
+        flags = {suite: "false" for suite in changes.SUITES | {"candidate"}}
+        needs = {job: {"result": "skipped"} for job in changes.JOBS}
         needs["checks"] = {"result": "success", "outputs": flags}
-        ci_changes.check(needs)
-        for suite in ci_changes.SUITES:
+        changes.check(needs)
+        for suite in changes.SUITES:
             with self.subTest(suite=suite):
                 flags[suite] = "true"
                 job = "postgres" if suite in ("sql", "e2e") else suite
                 with self.assertRaises(SystemExit):
-                    ci_changes.check(needs)
+                    changes.check(needs)
                 needs[job]["result"] = "success"
-                ci_changes.check(needs)
+                changes.check(needs)
                 needs[job]["result"] = "skipped"
                 flags[suite] = "false"
         flags["candidate"] = "true"
         with self.assertRaises(SystemExit):
-            ci_changes.check(needs)
+            changes.check(needs)
+
+
+class RepositoryChecks(unittest.TestCase):
+    def test_pair_check_needs_no_database_and_rejects_orphans(self):
+        with tempfile.TemporaryDirectory() as directory:
+            migration = Path(directory, "migrations")
+            migration.mkdir()
+
+            def verify():
+                return subprocess.run(["bash", ROOT / "tests/verify_migrations.sh", "--pairs-only"],
+                                      cwd=directory, capture_output=True).returncode
+
+            self.assertNotEqual(verify(), 0)
+            up = migration / "1_example.up.sql"
+            down = migration / "1_example.down.sql"
+            up.touch()
+            self.assertNotEqual(verify(), 0)
+            down.touch()
+            self.assertEqual(verify(), 0)
+            (migration / "invalid.sql").touch()
+            self.assertNotEqual(verify(), 0)
+            (migration / "invalid.sql").unlink()
+            up.unlink()
+            self.assertNotEqual(verify(), 0)
+
+    def test_license_check_covers_uninstalled_platform_packages(self):
+        for license_id in ("MIT", "GPL-3.0-only", "MPL-2.0", None):
+            with self.subTest(license_id=license_id):
+                info = {"os": ["win32"], "optional": True, "license": license_id}
+                errors = check.check_licenses({"node_modules/sample": info})
+                self.assertEqual(bool(errors), license_id != "MIT")
+
+    def test_import_and_character_rules(self):
+        errors = []
+        check.check_imports("example.rs", ["use crate::a;", "use std::fs;"], errors)
+        self.assertTrue(errors)
+        errors.clear()
+        check.check_characters("example.md", "example\u2014text", errors)
+        self.assertTrue(errors)
 
 
 class Packaging(unittest.TestCase):

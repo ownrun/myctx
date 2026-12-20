@@ -15,6 +15,7 @@ Repo conventions and verification gates for contributors and coding agents worki
 - `webapp/` - Leptos CSR WebAssembly frontend (`myctx-webapp`, built with `trunk` for `wasm32-unknown-unknown` using `domain/myctx-types` and `domain/myctx-wire`).
 - `migrations/` - paired `sqlx` PostgreSQL 18 migrations (`<ts>_<desc>.up.sql` + `<ts>_<desc>.down.sql`; run as DB owner `context`).
 - `tests/` - transactional SQL suites (`tests/*.sql`) and migration/upgrade verification scripts (`tests/verify_*.sh`).
+- `scripts/` - repository conventions and guide maintenance. CI routing and regression tests live in `.github/ci/`.
 - `docs/` - Markdown guides, [architecture decisions](docs/decisions/) and research. See [how to propose a design](CONTRIBUTING.md#propose-a-design).
 - `examples/` - CI-validated `config/config.toml` and integration templates.
 
@@ -77,8 +78,12 @@ CARGO_INCREMENTAL=0 cargo test -p myctx-e2e --test e2e_pg18 --locked
 CARGO_INCREMENTAL=0 cargo test -p myctx-types --no-default-features --locked
 cargo deny check licenses sources advisories
 
-# Docs structure and link check:
-python3 tests/verify_docs.py
+# Repository checks (Python 3.11+ and lychee, see CI for the pinned version):
+python3 scripts/check.py
+python3 scripts/check.py --npm
+python3 scripts/docs.py
+bash tests/verify_migrations.sh --pairs-only
+python3 -B -m unittest discover -s .github/ci
 
 # When UI source changes (the browser suite uses Google Chrome):
 (cd server/myctx-console/ui && npm run check && npm test && npm run build && npm run test:browser)

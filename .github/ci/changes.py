@@ -1,4 +1,4 @@
-"""Plan CI from a NUL-delimited git diff and check that the plan ran."""
+"""Plan CI from paths-filter JSON and check that the plan ran."""
 import json
 import os
 from pathlib import Path
@@ -24,11 +24,11 @@ def classify(paths):
             if path in (UI + "package.json", UI + "package-lock.json"):
                 suites.update({"dependencies", "package"})
         elif path.lower().endswith(".md") or path.startswith("docs/assets/") or path in (
-            "LICENSE", "tests/verify_docs.py"
+            "LICENSE", "scripts/docs.py"
         ):
             continue
         elif path in ("Cargo.toml", "Cargo.lock", ".dockerignore", ".github/actionlint.yaml",
-                      "tests/ci_changes.py", "tests/verify_ci.py", ".github/workflows/ci.yml"):
+                      ".github/workflows/ci.yml", "scripts/check.py") or path.startswith(".github/ci/"):
             return SUITES
         elif path.endswith("/Cargo.toml"):
             suites.update(SERVER | {"dependencies", "package", "webapp"})
@@ -37,7 +37,7 @@ def classify(paths):
         elif path.startswith("domain/"):
             suites.update(SERVER | {"webapp"})
         elif path.startswith("tests/") and (path.endswith(".sql") or path in (
-            "tests/verify_migrations.sh", "tests/verify_cli.sh", "tests/verify_migration_pairs.py"
+            "tests/verify_migrations.sh", "tests/verify_cli.sh"
         )):
             suites.add("sql")
         elif path.startswith("server/myctx-e2e/"):
@@ -52,7 +52,7 @@ def classify(paths):
                 suites.add("pdf")
             if path in ("examples/demo/demo.toml", RAUTHY + "myctx.toml") or path.startswith(RAUTHY + "bootstrap/"):
                 suites.add("rust")
-        elif path in ("deny.toml", "tests/verify_npm_licenses.py"):
+        elif path == "deny.toml":
             suites.add("dependencies")
         elif path in (".github/docker/scan-providers.sh", ".github/workflows/providers.yml"):
             continue  # Workflow and shell lint here, live monitoring in providers.yml.
@@ -69,25 +69,17 @@ def classify(paths):
     return suites
 
 
-def plan(event):
-    if event == "pull_request":
-        refs = ["origin/" + os.environ["GITHUB_BASE_REF"] + "...HEAD"]
-    elif event == "push":
-        before = os.environ.get("BEFORE_SHA")
-        if not before or subprocess.run(["git", "cat-file", "-e", before + "^{commit}"]).returncode:
-            return SUITES
-        refs = [before, "HEAD"]
-    else:
+def plan(event, files):
+    # Missing inputs, forced pushes and empty diffs must run the full suite.
+    if event not in ("pull_request", "push") or not files:
         return SUITES
-    # Classify both sides of a move, including code moved into docs.
-    diff = subprocess.check_output(["git", "diff", "--no-renames", "--name-only", "-z", *refs])
-    return classify([os.fsdecode(p) for p in diff.split(b"\0") if p])
+    return classify(json.loads(files))
 
 
 def candidate(event, ref, suites):
     if event not in ("push", "workflow_dispatch") or ref != "refs/heads/main" or suites != SUITES:
         return False
-    sys.path.insert(0, str(Path(__file__).resolve().parents[1] / ".github"))
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
     import release
 
     tag = release.version()
@@ -136,7 +128,7 @@ if __name__ == "__main__":
         check(json.loads(os.environ["NEEDS"]))
     else:
         event = os.environ["GITHUB_EVENT_NAME"]
-        requested = plan(event)
+        requested = plan(event, os.environ.get("CHANGED_FILES"))
         for suite in sorted(SUITES):
             print(f"{suite}={str(suite in requested).lower()}")
         print(f"candidate={str(candidate(event, os.environ['GITHUB_REF'], requested)).lower()}")
