@@ -93,9 +93,9 @@ python3 -B -m unittest discover -s .github/ci
 (cd server/myctx-http/ui && npm run check && npm test && npm run build && npm run test:browser)
 
 # With a fresh browser demo running, after npm ci in the console UI:
-node --test server/myctx-console/ui/tests/demo.browser.mjs
+node --test server/myctx-http/ui/tests/demo.browser.mjs
 # With webapp/dist served at the loopback address used by the webapp job:
-node --test server/myctx-console/ui/tests/wasm.browser.mjs
+node --test server/myctx-http/ui/tests/wasm.browser.mjs
 
 # SQL suites (PostgreSQL 18 with roles and migrations applied per CONTRIBUTING.md):
 for f in tests/*.sql; do psql -U postgres -d context -v ON_ERROR_STOP=1 < "$f"; done
