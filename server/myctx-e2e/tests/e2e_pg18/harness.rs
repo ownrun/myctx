@@ -48,9 +48,14 @@ pub const TEST_PROXY_PW: &str = "myctx_mcp_e2e_pw";
 
 pub static ROLE_BOOTSTRAP_LOCK: LazyLock<Mutex<()>> = LazyLock::new(|| Mutex::new(()));
 
-fn prerequisite(available: bool, required: bool, name: &str, setting: &str) -> Result<bool> {
-    if !available {
-        anyhow::ensure!(!required, "{name} requires {setting}");
+fn check_prerequisite(available: bool, required: bool, name: &str, setting: &str) -> Result<bool> {
+    anyhow::ensure!(available || !required, "{name} requires {setting}");
+    Ok(available)
+}
+
+fn live_prerequisite(available: bool, name: &str, setting: &str) -> Result<bool> {
+    let required = std::env::var_os("GITHUB_ACTIONS").is_some();
+    if !check_prerequisite(available, required, name, setting)? {
         eprintln!("SKIPPED {name}: set {setting} to run this test.");
     }
     Ok(available)
@@ -60,19 +65,13 @@ pub fn test_admin_url(name: &str) -> Result<Option<String>> {
     let url = std::env::var("MYCTX_TEST_ADMIN_URL")
         .ok()
         .filter(|v| !v.trim().is_empty());
-    prerequisite(
-        url.is_some(),
-        std::env::var_os("GITHUB_ACTIONS").is_some(),
-        name,
-        "MYCTX_TEST_ADMIN_URL",
-    )?;
+    live_prerequisite(url.is_some(), name, "MYCTX_TEST_ADMIN_URL")?;
     Ok(url)
 }
 
 pub fn pgvector_enabled(name: &str) -> Result<bool> {
-    prerequisite(
+    live_prerequisite(
         std::env::var("MYCTX_TEST_PGVECTOR").as_deref() == Ok("1"),
-        std::env::var_os("GITHUB_ACTIONS").is_some(),
         name,
         "MYCTX_TEST_PGVECTOR=1",
     )
@@ -81,9 +80,10 @@ pub fn pgvector_enabled(name: &str) -> Result<bool> {
 #[test]
 fn missing_live_prerequisites_are_errors_in_ci() -> Result<()> {
     for setting in ["MYCTX_TEST_ADMIN_URL", "MYCTX_TEST_PGVECTOR=1"] {
-        assert!(prerequisite(false, true, "test", setting).is_err());
-        assert!(!prerequisite(false, false, "test", setting)?);
-        assert!(prerequisite(true, true, "test", setting)?);
+        let result = check_prerequisite(false, true, "test", setting);
+        assert!(result.is_err_and(|err| err.to_string().contains(setting)));
+        assert!(!check_prerequisite(false, false, "test", setting)?);
+        assert!(check_prerequisite(true, true, "test", setting)?);
     }
     Ok(())
 }
