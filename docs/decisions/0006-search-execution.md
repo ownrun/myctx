@@ -342,10 +342,13 @@ changes. Query text can reach the configured encoder, including
 a remote provider. Keep secrets out of queries and discoverable names.
 See the [trust boundaries](../architecture.md#trust-boundaries).
 
-Rendering the selected page adds a database round trip when document
-previews are needed. Measure end-to-end latency as well as the number
-of headlines rendered. The extra read may outweigh the savings when
-every candidate fits on one page.
+Rendering the selected page saves work on off-page hits and adds a
+database round trip when document previews are needed. In hybrid search,
+keyword highlighting used to run while the encoder worked. It now waits
+for both rankings. A slow encoder can therefore make a large page slower
+even when PostgreSQL renders fewer headlines. Measure
+[response time across page sizes](../research/search-previews.md#4-hybrid-search)
+alongside database work.
 
 Exact similarity work grows with the number of eligible vectors, even
 for a short result list. Revisit the [choice of exact search](0004-search-architecture.md)
