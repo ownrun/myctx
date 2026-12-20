@@ -21,5 +21,7 @@ ADD --chmod=0444 --checksum=sha256:be50c3628f2bf5bb5e3a7f17b1f74611b2561a3a27eea
     ${MODEL}/tokenizer.json /model/tokenizer.json
 ADD --chmod=0444 --checksum=sha256:fc1993fde0a95c24ec6c022539d41cf6e2f7c9721e5415d6fb6897472a9cd4b7 \
     ${MODEL}/sentence_bert_config.json /model/sentence_bert_config.json
+# BuildKit can apply the ADD file mode to newly created parent directories.
+RUN chmod 0755 /model /model/onnx
 ENV HF_HUB_OFFLINE=1
 USER 65532:65532
