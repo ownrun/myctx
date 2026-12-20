@@ -306,8 +306,8 @@ jobs:
           set -o pipefail
           log="$RUNNER_TEMP/e2e.log"
           cargo test -p myctx-e2e --test e2e_pg18 --locked -- --nocapture 2>&1 | tee "$log"
-          if grep -F 'SKIPPED ' "$log"; then
-            echo "::error::Live database tests were skipped"
+          if grep -F 'SKIPPED ' "$log" || ! grep -Eq '[1-9][0-9]* passed; 0 failed; 0 ignored' "$log"; then
+            echo "::error::Live database tests were skipped or did not run"
             exit 1
           fi
 
@@ -370,13 +370,14 @@ jobs:
 
       - name: Build the PDF service and extract the example document
         run: |
-          set -o pipefail
           docker build -t myctx-pdf:ci examples/integrations/pdf
           container=$(docker run -d --read-only --tmpfs /tmp -p 127.0.0.1:8092:8092 myctx-pdf:ci)
           trap 'docker rm -f "$container"' EXIT
-          curl --retry 5 --retry-connrefused -fsS -H 'Content-Type: application/pdf' \
-            --data-binary @examples/demo/home-policy.pdf http://127.0.0.1:8092/extract |
-            jq -e 'type == "array" and any(.[]; type == "string" and length > 0)'
+          # The published port may reset connections until the Python server is ready.
+          curl --retry 5 --retry-delay 1 --retry-all-errors --max-time 15 -fsS \
+            -H 'Content-Type: application/pdf' --data-binary @examples/demo/home-policy.pdf \
+            -o "$RUNNER_TEMP/pages.json" http://127.0.0.1:8092/extract
+          jq -e 'type == "array" and any(.[]; contains("Home insurance renewal"))' "$RUNNER_TEMP/pages.json"
 
   ci:
     needs: [checks, dependencies, console, rust, webapp, postgres, package, demo, pdf]

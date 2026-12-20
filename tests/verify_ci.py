@@ -132,6 +132,45 @@ test "$arch" != amd64
 
 
 class Release(unittest.TestCase):
+    def test_registry_retry_never_replaces_a_version(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            docker = root / "docker"
+            docker.write_text("""#!/usr/bin/env bash
+set -eu
+test "$1 $2" = 'buildx imagetools'
+case "$3" in
+  inspect)
+    if [[ -e current ]]; then
+      jq -n --arg digest "$(cat current)" '{digest: $digest}'
+    else
+      echo "$ERROR" >&2
+      exit 1
+    fi ;;
+  create)
+    test "$4" = '--tag'
+    test "$6" = "$IMAGE@$DIGEST"
+    echo "$5" >> writes
+    echo "$DIGEST" > current ;;
+  *) exit 1 ;;
+esac
+""")
+            docker.chmod(0o755)
+
+            def promote(tag, digest="first", error="manifest unknown"):
+                env = dict(os.environ, PATH=f"{root}:" + os.environ["PATH"],
+                           IMAGE="registry.example/myctx", DIGEST=digest, ERROR=error)
+                return subprocess.run(["bash", ROOT / ".github/docker/promote.sh", tag],
+                                      cwd=root, env=env, capture_output=True).returncode
+
+            self.assertNotEqual(promote("v1", error="service unavailable"), 0)
+            self.assertEqual(promote("v1"), 0)
+            self.assertEqual(promote("v1"), 0)
+            self.assertNotEqual(promote("v1", "other"), 0)
+            self.assertEqual(promote("latest", "other"), 0)
+            self.assertEqual((root / "writes").read_text().splitlines(),
+                             ["registry.example/myctx:v1", "registry.example/myctx:latest"])
+
     def test_only_matching_successful_main_run(self):
         run = dict(event="push", head_branch="main", head_sha="abc", id=7,
                    head_repository={"full_name": "example/myctx"}, conclusion="success")

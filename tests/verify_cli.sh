@@ -13,8 +13,9 @@ expect_failure() {
     echo "Expected myctx check to fail with $1" >&2
     exit 1
   fi
-  grep -F "$1" <<< "$output" || { echo "$output" >&2; exit 1; }
+  grep -qF "$1" <<< "$output" || { echo "$output" >&2; exit 1; }
   grep -qF 'Database check failed' <<< "$output"
+  echo "Confirmed expected check failure for $1"
 }
 
 psql -X -v ON_ERROR_STOP=1 -d postgres <<'SQL'
@@ -35,7 +36,7 @@ test "$(grep -c '^applied ' <<< "$status")" -eq "${#migrations[@]}"
 
 # Verify migration before role bootstrap, rollback, and bootstrap idempotence.
 { echo 'BEGIN;'; "$cli" roles-sql; echo 'ROLLBACK;'; } | admin
-expect_failure 'Roles:    MISSING'
+expect_failure 'MISSING ['
 "$cli" roles-sql | admin
 "$cli" roles-sql | admin
 "$cli" check

@@ -28,7 +28,10 @@ jobs:
       - uses: useblacksmith/setup-docker-builder@9657a6e02ca6445e6d6ce5ffaf370f4828dea50d # v2.4.0
         with:
           cache-key: myctx/runtime-${{ matrix.arch }}-${{ inputs.candidate && 'release' || 'check' }}
-      - run: echo "TAG=$(python3 .github/release.py version)" >> "$GITHUB_ENV"
+      - name: Read the workspace version
+        run: |
+          tag=$(python3 .github/release.py version)
+          echo "TAG=$tag" >> "$GITHUB_ENV"
       - name: Build the production Dockerfile
         run: bash .github/docker/package.sh "${{ matrix.arch }}" "$TAG"
       - name: Test the archive and extract the standalone download
@@ -65,11 +68,11 @@ jobs:
           cd dist
           sha256sum myctx-linux-x86_64 myctx-linux-arm64 myctx-image-linux-{amd64,arm64}.tar.gz myctx-demo.html > SHA256SUMS
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        if: inputs.candidate
+        if: inputs.candidate || github.event_name == 'pull_request'
         with:
-          name: release-${{ github.sha }}
-          path: dist/
+          name: ${{ inputs.candidate && format('release-{0}', github.sha) || 'myctx-demo' }}
+          path: ${{ inputs.candidate && 'dist/' || 'dist/myctx-demo.html' }}
           if-no-files-found: error
           compression-level: 0
           overwrite: true
-          retention-days: 14
+          retention-days: ${{ inputs.candidate && 14 || 3 }}
