@@ -96,6 +96,7 @@ async fn queue_work(env: &E2eEnv) -> Result<()> {
         .fetch_one(&mut *tx)
         .await?;
     assert_eq!(active, Some(doc));
+    check_target_lookup(&mut tx, second).await?;
     sqlx::query("UPDATE vault.files SET filename='changed.txt' WHERE document_id=$1")
         .bind(doc)
         .execute(&mut *tx)
@@ -117,6 +118,47 @@ async fn queue_work(env: &E2eEnv) -> Result<()> {
         .await?;
     assert!(sqlx::query(claim).fetch_optional(&mut *tx).await?.is_some());
     tx.rollback().await?;
+    Ok(())
+}
+
+// Use the worker query against a fully indexed collection. Count rows read
+// both by the outer query and by the visibility policy in the same transaction.
+async fn check_target_lookup(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    ticket: Uuid,
+) -> Result<()> {
+    tx.execute("RESET ROLE;
+        INSERT INTO context.target_embeddings
+            (document_id,model,file_id,label,page_no,extractor,chunk_no,start_char,end_char,embedding)
+         SELECT document_id,'compatible/v1/3/workload',id,filename,0,0,0,0,0,ARRAY[1,0,0]::real[]
+         FROM vault.files;
+         ANALYZE context.target_embeddings;
+         SET LOCAL plan_cache_mode=force_generic_plan;
+         SET LOCAL ROLE myctx_vault").await?;
+    sqlx::query("SELECT set_config('myctx.embedding_ticket',$1,true)")
+        .bind(ticket.to_string())
+        .execute(&mut **tx)
+        .await?;
+    let reads = "SELECT pg_stat_get_xact_tuples_returned('context.target_embeddings'::regclass)
+        + pg_stat_get_xact_tuples_fetched('context.target_embeddings'::regclass)";
+    let before: i64 = sqlx::query_scalar(reads).fetch_one(&mut **tx).await?;
+    let next = sqlx::query(include_str!(
+        "../../../myctx-store/src/embeddings/next_target.sql"
+    ))
+    .bind(false)
+    .bind(FILE_EXTRACTOR_VERSION)
+    .bind(MODEL)
+    .bind(ticket)
+    .bind(IMPORTED_OCR_VERSION)
+    .fetch_optional(&mut **tx)
+    .await?;
+    assert!(next.is_none(), "the leased file is already indexed");
+    let after: i64 = sqlx::query_scalar(reads).fetch_one(&mut **tx).await?;
+    assert!(
+        after - before < 20,
+        "one lease read {} target rows",
+        after - before
+    );
     Ok(())
 }
 

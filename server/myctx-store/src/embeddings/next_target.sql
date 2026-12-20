@@ -16,7 +16,9 @@ WITH docs AS MATERIALIZED (
     CROSS JOIN LATERAL jsonb_object_keys(s.data) k WHERE $1
 ), candidate AS (
     SELECT * FROM targets t
-    WHERE NOT EXISTS (SELECT FROM context.target_embeddings e WHERE e.document_id=t.document_id
+    -- A job has one parent. Bind that ID directly so a generic plan can
+    -- probe the source index before applying the visibility policy.
+    WHERE NOT EXISTS (SELECT FROM context.target_embeddings e WHERE e.document_id=(SELECT id FROM docs)
         AND e.model=$3 AND e.file_id IS NOT DISTINCT FROM t.file_id AND e.label=t.label
         AND e.page_no=t.page_no AND e.extractor=t.extractor)
     ORDER BY t.file_id,t.label,t.extractor,t.page_no LIMIT 1
