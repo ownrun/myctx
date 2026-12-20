@@ -7,7 +7,7 @@ full:
   - .dockerignore
   - .github/actionlint.yaml
   - .github/workflows/ci.yml
-  - .github/ci/{changes.py,paths.yml}
+  - .github/ci/{changes.py,paths.yml,history.py}
   - scripts/check.py
 
 # Unknown paths retain backend coverage. Narrower rules below are additive.
@@ -25,6 +25,7 @@ server:
   - '!server/myctx-e2e/**'
   - '!tests/**/*.sql'
   - '!tests/verify_*.sh'
+  - '!tests/restore_pg.sh'
   - '!webapp/**'
 manifest: '**/Cargo.toml'
 format:
@@ -35,9 +36,16 @@ dependencies:
   - deny.toml
   - .github/ci/dependencies.sh
   - &npm 'server/myctx-console/ui/package{,-lock}.json'
-console: 'server/myctx-console/ui/**'
+console:
+  - &browser .github/actions/browser/**
+  - 'server/myctx-console/ui/**'
+  - '!server/myctx-console/ui/tests/{demo,wasm}.browser.mjs'
 embedded: 'server/myctx-console/ui/dist/**'
 webapp:
+  - *browser
+  - server/myctx-console/ui/tests/browser.mjs
+  - server/myctx-console/ui/tests/wasm.browser.mjs
+  - *npm
   - 'webapp/**'
   - 'domain/**'
   - '!**/*.[mM][dD]'
@@ -45,9 +53,11 @@ rust:
   - examples/demo/demo.toml
   - 'examples/integrations/rauthy-external-as/{myctx.toml,bootstrap/**}'
 sql:
-  - 'tests/**/*.sql'
+  - 'tests/*.sql'
   - 'tests/verify_{cli,migrations}.sh'
 e2e:
+  - tests/verify_restore.sh
+  - tests/restore_pg.sh
   - 'server/myctx-e2e/**'
   - '!**/*.[mM][dD]'
 mcp:
@@ -64,24 +74,44 @@ package:
   - .github/actions/setup-grype/**
   - .github/docker/**
   - '!.github/docker/scan-providers.sh'
+  - server/myctx/src/pdf.rs
+  - 'server/myctx/src/admin_cli/**'
+  - 'server/myctx-config/src/**'
+  - tests/verify_upgrade.sh
+  - tests/restore_pg.sh
   - tests/verify_compose.sh
+  - tests/verify_registry.sh
+  - tests/fixtures/persistence.sql
   - 'examples/integrations/{docker,caddy}/**'
   - &config examples/config/config.toml
   - &database ['migrations/**', 'server/myctx/sql/roles.sql']
   - '!**/*.[mM][dD]'
 demo:
+  - *browser
+  - server/myctx-console/ui/tests/browser.mjs
+  - server/myctx-console/ui/tests/demo.browser.mjs
+  - 'server/myctx-console/ui/dist/**'
+  - 'server/myctx-console/src/**'
+  - *npm
   - *database
   - *config
   - examples/demo/**
-  - examples/integrations/rauthy-external-as/**
   - '!examples/demo/preview/**'
   - '!examples/demo/run.sh'
+  - '!examples/demo/records.sql'
+  - '!**/*.[mM][dD]'
+agent:
+  - *database
+  - *config
+  - examples/demo/Dockerfile
+  - examples/demo/Dockerfile.dockerignore
+  - examples/integrations/rauthy-external-as/**
   - '!**/*.[mM][dD]'
 preview:
   - *database
   - .github/workflows/demo.yml
   - examples/demo/preview/**
-  - 'examples/demo/{run.sh,stories.sql,approval.sql,home-policy.pdf}'
+  - 'examples/demo/{run.sh,records.sql,stories.sql,approval.sql,home-policy.pdf}'
   - '!**/*.[mM][dD]'
 pdf:
   - examples/demo/home-policy.pdf

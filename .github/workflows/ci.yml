@@ -37,6 +37,7 @@ jobs:
       package: ${{ steps.changes.outputs.package }}
       mcp: ${{ steps.changes.outputs.mcp }}
       preview: ${{ steps.changes.outputs.preview }}
+      agent: ${{ steps.changes.outputs.agent }}
       demo: ${{ steps.changes.outputs.demo }}
       pdf: ${{ steps.changes.outputs.pdf }}
       candidate: ${{ steps.changes.outputs.candidate }}
@@ -65,6 +66,11 @@ jobs:
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
         run: python3 -B .github/ci/changes.py >> "$GITHUB_OUTPUT"
 
+      - name: Protect applied migrations
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
+        run: python3 -B .github/ci/history.py
+
       - name: Prepare an isolated Git diff for routing tests
         run: python3 -B .github/ci/test_ci.py --fixtures "$RUNNER_TEMP/path-tests"
 
@@ -90,7 +96,7 @@ jobs:
           echo "8aca8db96f1b94770f1b0d72b6dddcb1ebb8123cb3712530b08cc387b349a3d8  $RUNNER_TEMP/actionlint.tar.gz" | sha256sum -c -
           tar xzf "$RUNNER_TEMP/actionlint.tar.gz" -C "$RUNNER_TEMP" actionlint
           "$RUNNER_TEMP/actionlint"
-          shellcheck .github/ci/*.sh .github/docker/*.sh scripts/fmt.sh tests/verify_{cli,compose,migrations}.sh
+          shellcheck .github/ci/*.sh .github/docker/*.sh scripts/fmt.sh tests/*.sh
 
       - name: Check printable characters
         run: python3 scripts/check.py
@@ -151,18 +157,12 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Setup Node.js
-        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
-        with:
-          node-version: "24"
-          cache: npm
-          cache-dependency-path: server/myctx-console/ui/package-lock.json
+      - uses: ./.github/actions/browser
 
       - name: Check, test, and build Console UI
         working-directory: server/myctx-console/ui
         run: |
           set -euo pipefail
-          npm ci
           npm run check
           npm test
           npm run build
@@ -263,9 +263,17 @@ jobs:
       - uses: taiki-e/install-action@8ec25d6ca4de8cb6c8261af8377a9b9bab4fa112 # v2.91.5
         with:
           tool: trunk@0.22.2
-      - name: Build the deployable web app
+      - uses: ./.github/actions/browser
+      - name: Build and boot the optimized Wasm bundle in Chrome
         working-directory: webapp/myctx-web
-        run: trunk build --locked --release
+        run: |
+          trunk build --locked --release
+          test -s dist/index.html
+          python3 -m http.server 4175 --bind 127.0.0.1 --directory dist &
+          server=$!
+          trap 'kill "$server"' EXIT
+          curl -fsS --retry 5 --retry-delay 1 --retry-connrefused http://127.0.0.1:4175/ >/dev/null
+          node --test "$GITHUB_WORKSPACE/server/myctx-console/ui/tests/wasm.browser.mjs"
 
   postgres:
     name: PostgreSQL
@@ -324,6 +332,7 @@ jobs:
         if: needs.checks.outputs.e2e == 'true'
         env:
           MYCTX_TEST_PGVECTOR: "1"
+          MYCTX_TEST_POSTGRES_CONTAINER: ${{ job.services.postgres.id }}
           MYCTX_TEST_ADMIN_URL: postgresql://postgres:postgres@127.0.0.1:5432/postgres
         run: cargo test -p myctx-e2e --test e2e_pg18 --locked -- --include-ignored --nocapture
 
@@ -351,37 +360,37 @@ jobs:
 
   demo:
     needs: checks
-    if: needs.checks.outputs.demo == 'true' || (needs.checks.outputs.preview == 'true' && needs.checks.outputs.package != 'true')
-    runs-on: ${{ needs.checks.outputs.demo == 'true' && 'blacksmith-8vcpu-ubuntu-2604' || 'blacksmith-2vcpu-ubuntu-2604' }}
+    if: (needs.checks.outputs.demo == 'true' || needs.checks.outputs.agent == 'true') || (needs.checks.outputs.preview == 'true' && needs.checks.outputs.package != 'true')
+    runs-on: ${{ (needs.checks.outputs.demo == 'true' || needs.checks.outputs.agent == 'true') && 'blacksmith-8vcpu-ubuntu-2604' || 'blacksmith-2vcpu-ubuntu-2604' }}
     steps:
       - name: Checkout
         uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1.8.3
         with:
           persist-credentials: false
 
-      - name: Validate demo Compose stacks
-        if: needs.checks.outputs.demo == 'true'
-        run: |
-          docker compose -f examples/demo/compose.yaml config -q
-          docker compose -f examples/integrations/rauthy-external-as/docker-compose.yml config -q
       - uses: useblacksmith/setup-docker-builder@9657a6e02ca6445e6d6ce5ffaf370f4828dea50d # v2.4.0
-        if: needs.checks.outputs.demo == 'true'
+        if: (needs.checks.outputs.demo == 'true' || needs.checks.outputs.agent == 'true')
         with:
           cache-key: myctx/demo
       - name: Build and start the agent demo with PostgreSQL and Rauthy
-        if: needs.checks.outputs.demo == 'true'
+        if: needs.checks.outputs.agent == 'true'
         working-directory: examples/integrations/rauthy-external-as
         run: |
+          docker compose config -q
           trap 'docker compose down -v' EXIT
           docker compose up -d --build --wait --wait-timeout 120
           curl -fsS http://127.0.0.1:8090/healthz
+      - uses: ./.github/actions/browser
+        if: needs.checks.outputs.demo == 'true'
       - name: Verify the browser demo with its bundled encoder
         if: needs.checks.outputs.demo == 'true'
         working-directory: examples/demo
         run: |
+          docker compose config -q
           trap 'docker compose down -v' EXIT
           docker compose up -d --build --wait --wait-timeout 120
           curl -fsS http://127.0.0.1:8091/healthz
+          node --test ../../server/myctx-console/ui/tests/demo.browser.mjs
       - name: Render the offline demo unless packaging already covers it
         if: needs.checks.outputs.preview == 'true' && needs.checks.outputs.package != 'true'
         run: bash examples/demo/preview/render.sh > "$RUNNER_TEMP/myctx-demo.html"

@@ -75,6 +75,7 @@ CARGO_INCREMENTAL=0 cargo test --workspace --exclude myctx-http-client --exclude
 CARGO_INCREMENTAL=0 cargo test -p myctx-text -p myctx-http-client -p myctx-ui -p myctx-web --locked
 (cd webapp/myctx-web && trunk build --locked --release)
 # Set MYCTX_TEST_ADMIN_URL to a disposable PostgreSQL 18 cluster and MYCTX_TEST_PGVECTOR=1.
+# For the encrypted restore drill also set MYCTX_TEST_POSTGRES_CONTAINER to that disposable service's container ID.
 CARGO_INCREMENTAL=0 cargo test -p myctx-e2e --test e2e_pg18 --locked
 CARGO_INCREMENTAL=0 cargo test -p myctx-types --no-default-features --locked
 bash .github/ci/dependencies.sh
@@ -85,10 +86,16 @@ python3 scripts/check.py
 python3 scripts/check.py --npm
 python3 scripts/docs.py
 bash tests/verify_migrations.sh --pairs-only
+BASE_SHA=origin/main python3 .github/ci/history.py
 python3 -B -m unittest discover -s .github/ci
 
 # When UI source changes (the browser suite uses Google Chrome):
 (cd server/myctx-console/ui && npm run check && npm test && npm run build && npm run test:browser)
+
+# With a fresh browser demo running, after npm ci in the console UI:
+node --test server/myctx-console/ui/tests/demo.browser.mjs
+# With webapp/dist served at the loopback address used by the webapp job:
+node --test server/myctx-console/ui/tests/wasm.browser.mjs
 
 # SQL suites (PostgreSQL 18 with roles and migrations applied per CONTRIBUTING.md):
 for f in tests/*.sql; do psql -U postgres -d context -v ON_ERROR_STOP=1 < "$f"; done

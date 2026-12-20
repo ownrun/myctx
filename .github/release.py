@@ -96,23 +96,53 @@ def preflight(tag, repo, sha):
     print(f"tag={tag}")
 
 
+def stable_tags(tags):
+    versions = [tag for tag in tags if re.fullmatch(r"v[0-9]+\.[0-9]+\.[0-9]+", tag)]
+    return sorted(versions, key=lambda tag: tuple(map(int, tag[1:].split("."))), reverse=True)
+
+
+def stable_tag(tags):
+    return next(iter(stable_tags(tags)), "")
+
+
+def releases():
+    pages = json.loads(subprocess.check_output([
+        "gh", "api", "--paginate", "--slurp", "repos/{owner}/{repo}/releases?per_page=100"
+    ]))
+    return [r for page in pages for r in page]
+
+
+def upgrade_assets(binary):
+    # Exercise a direct upgrade and a skipped release, when available.
+    published = {r["tag_name"]: r for r in releases() if not r["draft"] and not r["prerelease"]}
+    versions = stable_tags(published)
+    if not versions:
+        return []
+    latest = api("releases/latest")["tag_name"]
+    if latest not in versions:
+        raise SystemExit("Expected a published stable release")
+    assets = []
+    for tag in versions[versions.index(latest):][:2]:
+        digest = next((a.get("digest") for a in published[tag]["assets"] if a["name"] == binary), None)
+        if not re.fullmatch(r"sha256:[0-9a-f]{64}", digest or ""):
+            raise SystemExit(f"Missing {binary} or invalid digest for {tag}")
+        assets.append((tag, digest))
+    return assets
+
+
 def guard_tags(tag, sha, tags):
     if tag in tags:
         target = subprocess.check_output(["git", "rev-parse", f"refs/tags/{tag}^{{commit}}"], text=True).strip()
         if target != sha:
             raise SystemExit(f"{tag} belongs to another commit")
     if "-" not in tag:
-        for existing in tags:
-            if re.fullmatch(r"v\d+\.\d+\.\d+", existing):
-                if tuple(map(int, existing[1:].split("."))) > tuple(map(int, tag[1:].split("."))):
-                    raise SystemExit(f"Refusing to roll latest back from {existing}")
+        latest = stable_tag([tag, *tags])
+        if latest != tag:
+            raise SystemExit(f"Refusing to roll latest back from {latest}")
 
 
 def release_state(tag, sha):
-    pages = json.loads(subprocess.check_output([
-        "gh", "api", "--paginate", "--slurp", "repos/{owner}/{repo}/releases?per_page=100"
-    ]))
-    matches = [r for page in pages for r in page if r["tag_name"] == tag]
+    matches = [r for r in releases() if r["tag_name"] == tag]
     if len(matches) > 1 or (matches and matches[0]["target_commitish"] != sha):
         raise SystemExit(f"Conflicting release for {tag}")
     return matches[0] if matches else None
@@ -162,6 +192,10 @@ def publish(tag, repo, sha, digests):
 
 
 def main(command):
+    if command == "upgrade":
+        for tag, digest in upgrade_assets(sys.argv[2]):
+            print(tag, digest)
+        return
     tag = version()
     if command == "version":
         print(tag)

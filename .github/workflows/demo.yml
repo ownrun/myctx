@@ -6,6 +6,7 @@ on:
     paths:
       - 'examples/demo/preview/**'
       - 'examples/demo/run.sh'
+      - 'examples/demo/records.sql'
       - 'examples/demo/stories.sql'
       - 'examples/demo/approval.sql'
       - 'examples/demo/home-policy.pdf'

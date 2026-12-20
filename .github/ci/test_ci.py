@@ -10,6 +10,7 @@ import unittest
 from unittest.mock import patch
 
 import changes
+import history
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / ".github"))
@@ -40,22 +41,36 @@ def path_cases():
         ("examples/demo/stories.sql", {"demo", "preview"}),
         ("examples/demo/home-policy.pdf", {"demo", "pdf", "preview"}),
         ("tests/example file.sql", {"sql"}),
-        ("server/myctx-console/ui/package.json", {"console", "dependencies", "package"}),
+        ("server/myctx-console/ui/package.json", {"console", "dependencies", "package", "webapp", "demo"}),
         ("server/myctx/assets/icon.svg", server),
         ("server/myctx-console/ui/src/App.svelte", {"console"}),
-        ("server/myctx-console/ui/dist/index.html", server | {"console"}),
-        ("server/myctx-console/ui/package-lock.json", {"console", "dependencies", "package"}),
+        ("server/myctx-console/ui/dist/index.html", server | {"console", "demo"}),
+        ("server/myctx-console/ui/package-lock.json", {"console", "dependencies", "package", "webapp", "demo"}),
         ("examples/demo/compose.yaml", {"demo"}),
         ("examples/demo/demo.toml", {"demo", "rust"}),
-        ("examples/integrations/rauthy-external-as/myctx.toml", {"demo", "rust"}),
-        ("examples/integrations/rauthy-external-as/bootstrap/scopes.json", {"demo", "rust"}),
+        ("examples/integrations/rauthy-external-as/myctx.toml", {"agent", "rust"}),
+        ("examples/integrations/rauthy-external-as/bootstrap/scopes.json", {"agent", "rust"}),
         ("examples/integrations/pdf/extract.py", {"pdf"}),
         (".github/workflows/demo.yml", {"preview"}),
         (".dockerignore", changes.SUITES),
         ("examples/integrations/docker/Dockerfile", {"package"}),
         ("examples/integrations/docker/init-db.sh", {"package"}),
-        ("examples/demo/Dockerfile", {"demo"}),
-        ("migrations/new.up.sql", server | {"demo", "preview", "package"}),
+        ("examples/demo/Dockerfile", {"demo", "agent"}),
+        ("migrations/new.up.sql", server | {"demo", "agent", "preview", "package"}),
+        ("tests/verify_upgrade.sh", {"package"}),
+        ("server/myctx/src/admin_cli/mod.rs", server | {"format", "package"}),
+        ("server/myctx-config/src/files.rs", server | {"format", "package"}),
+        ("tests/restore_pg.sh", {"rust", "e2e", "package"}),
+        ("tests/verify_restore.sh", {"rust", "e2e"}),
+        (".github/release.py", {"mcp", "package"}),
+        ("server/myctx/src/pdf.rs", server | {"format", "package"}),
+        (".github/actions/browser/action.yml", {"console", "demo", "webapp"}),
+        ("server/myctx-console/ui/tests/browser.mjs", {"console", "demo", "webapp"}),
+        ("tests/verify_registry.sh", {"package"}),
+        ("tests/fixtures/persistence.sql", {"package"}),
+        ("examples/demo/records.sql", {"preview"}),
+        ("server/myctx-console/ui/tests/demo.browser.mjs", {"demo"}),
+        ("server/myctx-console/ui/tests/wasm.browser.mjs", {"webapp"}),
         ("tests/permissions.sql", {"sql"}),
         ("server/myctx-e2e/tests/e2e_pg18.rs", {"format", "rust", "e2e"}),
         ("tests/verify_migrations.sh", {"sql"}),
@@ -151,7 +166,8 @@ class Routing(unittest.TestCase):
         for suite in changes.SUITES:
             with self.subTest(suite=suite):
                 flags[suite] = "true"
-                job = {"sql": "postgres", "e2e": "postgres", "preview": "demo"}.get(suite, suite)
+                job = {"sql": "postgres", "e2e": "postgres",
+                       "preview": "demo", "agent": "demo"}.get(suite, suite)
                 with self.assertRaises(SystemExit):
                     changes.check(needs)
                 needs[job]["result"] = "success"
@@ -164,6 +180,40 @@ class Routing(unittest.TestCase):
 
 
 class RepositoryChecks(unittest.TestCase):
+    def test_latest_stable_git_tag(self):
+        tags = ["v1.9.0", "v1.10.0", "v2.0.0-rc.1", "unrelated"]
+        self.assertEqual(release.stable_tag(tags), "v1.10.0")
+
+    @patch("release.releases")
+    @patch("release.api")
+    def test_upgrade_uses_latest_and_one_older_published_binary(self, api, releases):
+        binary, digest = "myctx-linux-arm64", "sha256:" + "1" * 64
+        latest = dict(tag_name="v1.10.0", draft=False, prerelease=False,
+                      assets=[dict(name=binary, digest=digest)])
+        releases.return_value = [dict(latest, draft=True), dict(latest, prerelease=True)]
+        self.assertEqual(release.upgrade_assets(binary), [])
+        api.assert_not_called()
+        api.return_value = latest
+        releases.return_value = [latest]
+        self.assertEqual(release.upgrade_assets(binary), [("v1.10.0", digest)])
+        api.assert_called_once_with("releases/latest")
+        releases.return_value += [dict(latest, tag_name=tag) for tag in
+                                  ("v1.2.0", "v1.9.0", "v1.11.0-rc", "v2.0.0")]
+        self.assertEqual(release.upgrade_assets(binary), [("v1.10.0", digest), ("v1.9.0", digest)])
+        for assets in [[], [dict(name=binary, digest=None)], [dict(name=binary, digest="sha256:bad")]]:
+            with self.subTest(assets=assets), self.assertRaises(SystemExit):
+                releases.return_value = [latest, dict(latest, tag_name="v1.9.0", assets=assets)]
+                release.upgrade_assets(binary)
+
+    def test_applied_migrations_are_append_only(self):
+        old = {"migrations/2_original.up.sql": "first"}
+        history.check_history(old, {**old, "migrations/3_new.up.sql": "next"})
+        for tree in [{}, {"migrations/2_original.up.sql": "edited"},
+                     {"migrations/2_renamed.up.sql": "first"},
+                     {**old, "migrations/1_backdated.up.sql": "older"}]:
+            with self.subTest(tree=tree), self.assertRaises(SystemExit):
+                history.check_history(old, tree)
+
     def test_pair_check_needs_no_database_and_rejects_orphans(self):
         with tempfile.TemporaryDirectory() as directory:
             migration = Path(directory, "migrations")

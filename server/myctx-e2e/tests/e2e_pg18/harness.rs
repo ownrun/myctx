@@ -11,7 +11,7 @@ use cookie::Cookie;
 use futures_util::FutureExt as _;
 use http::{StatusCode, header};
 use myctx::config::{
-    Config, EmbeddingBackend, RuntimeSecrets, S3Credentials, StoreSecrets, normalize_database_url,
+    Config, EmbeddingBackend, RuntimeSecrets, StoreSecrets, normalize_database_url,
 };
 use myctx::db::{DbPools, NewWebSession};
 use myctx::files::{FilesState, InMemoryCapabilityStore};
@@ -61,7 +61,7 @@ fn live_prerequisite(available: bool, name: &str, setting: &str) -> Result<bool>
     Ok(available)
 }
 
-pub fn test_admin_url(name: &str) -> Result<Option<String>> {
+fn test_admin_url(name: &str) -> Result<Option<String>> {
     let url = std::env::var("MYCTX_TEST_ADMIN_URL")
         .ok()
         .filter(|v| !v.trim().is_empty());
@@ -104,19 +104,110 @@ pub async fn run_configured_test<F>(
 where
     F: AsyncFnOnce(&E2eEnv) -> Result<()>,
 {
-    let Some(admin_url) = test_admin_url(test_name)? else {
-        return Ok(());
-    };
-    let env = E2eEnv::setup(&admin_url, config, backend).await?;
-    let outcome = AssertUnwindSafe(Box::pin(run(&env))).catch_unwind().await;
-    env.teardown().await;
-    match outcome {
-        Ok(res) => res,
-        Err(panic_payload) => std::panic::resume_unwind(panic_payload),
-    }
+    with_test_database(test_name, async |db| {
+        let env = Box::pin(E2eEnv::setup(db, config, backend)).await?;
+        let outcome = AssertUnwindSafe(Box::pin(run(&env))).catch_unwind().await;
+        env.teardown().await;
+        outcome.unwrap_or_else(|panic| std::panic::resume_unwind(panic))
+    })
+    .await
 }
 
-pub fn replace_db_and_creds(
+#[tokio::test]
+async fn panic_drops_test_database() -> Result<()> {
+    let Some(url) = test_admin_url("panic_drops_test_database")? else {
+        return Ok(());
+    };
+    let mut name = String::new();
+    let outcome = AssertUnwindSafe(with_test_database(
+        "panic_drops_test_database",
+        async |db| {
+            name.clone_from(&db.name);
+            std::panic::resume_unwind(Box::new("exercise cleanup"));
+        },
+    ))
+    .catch_unwind()
+    .await;
+    assert!(outcome.is_err() && !name.is_empty());
+    let maintenance = replace_db_and_creds(&url, None, None, "postgres")?;
+    let pool = PgPoolOptions::new()
+        .max_connections(1)
+        .connect(&maintenance)
+        .await?;
+    let exists: bool =
+        sqlx::query_scalar("SELECT EXISTS (SELECT FROM pg_database WHERE datname = $1)")
+            .bind(name)
+            .fetch_one(&pool)
+            .await?;
+    assert!(!exists);
+    Ok(())
+}
+
+pub struct TestDatabase {
+    pub name: String,
+    pub admin: PgPool,
+    pub owner_url: String,
+}
+
+// Start with the same extensions for migrations, restores and application tests.
+// Keep cleanup outside the unwind boundary, including failures during setup.
+pub async fn with_test_database(
+    test_name: &str,
+    run: impl AsyncFnOnce(&TestDatabase) -> Result<()>,
+) -> Result<()> {
+    let Some(url) = test_admin_url(test_name)? else {
+        return Ok(());
+    };
+    #[allow(deprecated)]
+    let _ = rustls::crypto::ring::default_provider().install_default();
+    let name = format!("lc_e2e_{}", Uuid::now_v7().simple());
+    let maintenance = replace_db_and_creds(&url, None, None, "postgres")?;
+    let pool = PgPoolOptions::new()
+        .max_connections(1)
+        .connect(&maintenance)
+        .await?;
+    ensure_context_role(&pool).await?;
+    pool.execute(sqlx::AssertSqlSafe(format!(
+        "CREATE DATABASE {name} OWNER context"
+    )))
+    .await?;
+
+    let outcome = AssertUnwindSafe(async {
+        let admin_url = replace_db_and_creds(&url, None, None, &name)?;
+        let admin = PgPoolOptions::new()
+            .max_connections(4)
+            .connect(&admin_url)
+            .await?;
+        admin
+            .execute("CREATE EXTENSION IF NOT EXISTS pg_trgm")
+            .await?;
+        admin
+            .execute("CREATE EXTENSION IF NOT EXISTS unaccent")
+            .await?;
+        let owner_url = replace_db_and_creds(&url, Some("context"), Some("context"), &name)?;
+        let db = TestDatabase {
+            name: name.clone(),
+            admin,
+            owner_url,
+        };
+        let result = Box::pin(run(&db)).await;
+        db.admin.close().await;
+        result
+    })
+    .catch_unwind()
+    .await;
+    let cleanup = pool
+        .execute(sqlx::AssertSqlSafe(format!(
+            "DROP DATABASE {name} WITH (FORCE)"
+        )))
+        .await;
+    pool.close().await;
+    outcome.unwrap_or_else(|panic| std::panic::resume_unwind(panic))?;
+    cleanup?;
+    Ok(())
+}
+
+fn replace_db_and_creds(
     base_url: &str,
     user: Option<&str>,
     password: Option<&str>,
@@ -136,7 +227,7 @@ pub fn replace_db_and_creds(
     Ok(url.to_string())
 }
 
-pub async fn ensure_context_role(admin_pool: &PgPool) -> Result<()> {
+async fn ensure_context_role(admin_pool: &PgPool) -> Result<()> {
     let _guard = ROLE_BOOTSTRAP_LOCK.lock().await;
     let context_exists: bool =
         sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'context')")
@@ -148,21 +239,6 @@ pub async fn ensure_context_role(admin_pool: &PgPool) -> Result<()> {
             .await?;
     }
     Ok(())
-}
-
-pub async fn drop_ephemeral_db(admin_pool: &PgPool, db_name: &str) {
-    let _ = sqlx::query(
-        "SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname = $1 AND pid <> pg_backend_pid()",
-    )
-    .bind(db_name)
-    .execute(admin_pool)
-    .await;
-
-    let _ = admin_pool
-        .execute(sqlx::AssertSqlSafe(format!(
-            "DROP DATABASE IF EXISTS {db_name}"
-        )))
-        .await;
 }
 
 pub fn build_multipart_body(
@@ -333,7 +409,6 @@ pub async fn mint_web_cookie(
 }
 
 pub struct E2eEnv {
-    pub admin_pool: PgPool,
     pub ephemeral_admin_pool: PgPool,
     pub db_name: String,
     pub alice_id: UserId,
@@ -357,52 +432,20 @@ pub struct E2eEnv {
 }
 
 impl E2eEnv {
-    pub async fn setup(
-        admin_url: &str,
+    async fn setup(
+        db: &TestDatabase,
         extra_config: &str,
         backend: Option<EmbeddingBackend>,
     ) -> Result<Self> {
-        #[allow(deprecated)]
-        let _ = rustls::crypto::ring::default_provider().install_default();
-
-        let full_uuid = Uuid::now_v7().simple().to_string();
-        let suffix = &full_uuid[20..];
-        let db_name = format!("lc_e2e_{full_uuid}");
+        let db_name = db.name.clone();
+        let suffix = &db_name[db_name.len() - 12..];
         let alice_role = format!("e2e_alice_{suffix}");
         let bob_role = format!("e2e_bob_{suffix}");
         let kid_role = format!("e2e_kid_{suffix}");
         let alice_space = alice_role.clone();
         let proxy_pw = TEST_PROXY_PW;
 
-        let admin_maint_url = replace_db_and_creds(admin_url, None, None, "postgres")?;
-        let admin_pool = PgPoolOptions::new()
-            .max_connections(4)
-            .connect(&admin_maint_url)
-            .await
-            .context("failed to connect to MYCTX_TEST_ADMIN_URL")?;
-
-        ensure_context_role(&admin_pool).await?;
-
-        admin_pool
-            .execute(sqlx::AssertSqlSafe(format!(
-                "CREATE DATABASE {db_name} OWNER context"
-            )))
-            .await
-            .with_context(|| format!("failed to create ephemeral database {db_name}"))?;
-
-        let ephemeral_admin_url = replace_db_and_creds(admin_url, None, None, &db_name)?;
-        let ephemeral_admin_pool = PgPoolOptions::new()
-            .max_connections(4)
-            .connect(&ephemeral_admin_url)
-            .await?;
-
-        ephemeral_admin_pool
-            .execute("CREATE EXTENSION IF NOT EXISTS pg_trgm")
-            .await?;
-        ephemeral_admin_pool
-            .execute("CREATE EXTENSION IF NOT EXISTS unaccent")
-            .await?;
-
+        let ephemeral_admin_pool = db.admin.clone();
         {
             let mut conn = ephemeral_admin_pool.acquire().await?;
             conn.execute("SET ROLE context").await?;
@@ -471,10 +514,9 @@ impl E2eEnv {
             tx.commit().await?;
         }
 
+        let context_url = db.owner_url.clone();
         let proxy_url =
-            replace_db_and_creds(admin_url, Some("myctx_mcp"), Some(proxy_pw), &db_name)?;
-        let context_url =
-            replace_db_and_creds(admin_url, Some("context"), Some("context"), &db_name)?;
+            replace_db_and_creds(&context_url, Some("myctx_mcp"), Some(proxy_pw), &db_name)?;
 
         let rauthy = MockRauthy::start().await?;
         let listener = TcpListener::bind("127.0.0.1:0").await?;
@@ -586,7 +628,6 @@ max_initial_messages = 25
             .build()?;
 
         Ok(Self {
-            admin_pool,
             ephemeral_admin_pool,
             db_name,
             alice_id,
@@ -899,9 +940,6 @@ max_initial_messages = 25
         self.server_task.abort();
         self.rauthy.task.abort();
         self.pools.close().await;
-        self.ephemeral_admin_pool.close().await;
-        drop_ephemeral_db(&self.admin_pool, &self.db_name).await;
-        self.admin_pool.close().await;
     }
 }
 
@@ -1061,17 +1099,6 @@ impl<'a> WebClient<'a> {
 
 pub fn sha256_hex(data: &[u8]) -> String {
     encode_hex_lower(&Sha256::digest(data))
-}
-
-pub fn test_s3_creds(access: &str, secret: &str) -> S3Credentials {
-    S3Credentials {
-        access_key_id: SecretString::from(access.to_string()),
-        access_key_id_path: None,
-        secret_access_key: SecretString::from(secret.to_string()),
-        secret_access_key_path: None,
-        session_token: None,
-        session_token_path: None,
-    }
 }
 
 pub fn default_test_runtime_secrets(

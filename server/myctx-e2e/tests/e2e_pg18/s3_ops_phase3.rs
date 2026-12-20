@@ -21,7 +21,7 @@ use myctx::files::{
 use myctx::types::BlobRef;
 use myctx::validated::{BlobId, StoreId, StoreName};
 use myctx_blobs::MockS3Server;
-use myctx_blobs::test_helpers::TestTempDir;
+use myctx_blobs::test_helpers::{TestTempDir, test_s3_credentials};
 use myctx_blobs::{
     BlobStore as _, EncryptedStore, ParsedIdentities, S3BlobStore, S3Client, StoreRegistry,
     compute_gen_kek_commitment, run_s3_provider_qualification, wrap_session_dek,
@@ -35,7 +35,6 @@ use uuid::Uuid;
 
 use super::harness::{
     E2eEnv, TEST_OIDC_ISSUER, encryption_toml_block, insert_vault_file_owner, sha256_hex,
-    test_s3_creds,
 };
 
 /// Helper to insert a non-terminal `mcp.blob_uploads` row obeying all CHECK constraints.
@@ -1147,7 +1146,7 @@ recipients = ["{pub_srv}", "{pub_rec}"]
     store_secrets.insert(
         myb2_name.clone(),
         StoreSecrets {
-            s3: Some(test_s3_creds(b2_ak, b2_sk)),
+            s3: Some(test_s3_credentials(b2_ak, b2_sk)),
             identities: Some(id_srv_secret.clone()),
             identities_path: None,
         },
@@ -1155,7 +1154,7 @@ recipients = ["{pub_srv}", "{pub_rec}"]
     store_secrets.insert(
         myr2_name.clone(),
         StoreSecrets {
-            s3: Some(test_s3_creds(r2_ak, r2_sk)),
+            s3: Some(test_s3_credentials(r2_ak, r2_sk)),
             identities: Some(id_srv_secret.clone()),
             identities_path: None,
         },
@@ -1486,7 +1485,7 @@ recipients = ["{pub_srv}"]
         gc_secrets_with_id.insert(
             gc_name.clone(),
             StoreSecrets {
-                s3: Some(test_s3_creds(gc_ak, gc_sk)),
+                s3: Some(test_s3_credentials(gc_ak, gc_sk)),
                 identities: Some(id_srv_secret.clone()),
                 identities_path: None,
             },

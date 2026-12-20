@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+**Compose upgrade:** The example stack now requires an explicit `MYCTX_IMAGE`. If you used the automatic `latest` fallback, [select the image](docs/setup.md#choose-an-image) for your current version in `.env` before replacing the Compose file. Follow the [upgrade guide](docs/operations.md#upgrade) when ready to change versions.
+
 Email and Paperless imports now report invalid tags and reject merged tag sets that exceed the document limit. Scheduled email sync uses the same limit and retries the affected message after the rules are corrected. Paperless requires a name for every tag on a document before importing it.
 
 Rust callers should handle the `Result` from `InviteTtlSeconds::from_hours` and the email and Paperless document preparation functions. Use `Tag::merge_list` in place of `normalize_tag_list` when combining tags from several sources.

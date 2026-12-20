@@ -50,8 +50,8 @@ for migration in migrations/*.up.sql; do
   PGOPTIONS='-c client_min_messages=warning' demo_sql -q -1 -U context -f "$migration"
 done
 cd examples/demo
+# The regular story run rolls back. A subsequent snapshot must start clean.
+demo_sql -f records.sql
 if [[ ${1:-} == --snapshot ]]; then
   demo_sql -qAt -f preview/snapshot.sql >&3
-else
-  demo_sql -f records.sql
 fi
