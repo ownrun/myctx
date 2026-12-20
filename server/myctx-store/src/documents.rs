@@ -3,11 +3,13 @@ pub mod history;
 pub mod relations;
 
 use std::collections::{HashMap, HashSet};
+use std::ops::Range;
 
 use chrono::{DateTime, Utc};
 use myctx_core::config::{Config, EmbeddingMode};
 use myctx_core::db::{DbPools, TxContext};
 use myctx_core::error::{AppError, McpErrorCode};
+use serde::Serialize;
 use sqlx::{Postgres, Row, Transaction};
 use uuid::Uuid;
 
@@ -42,6 +44,16 @@ impl DocumentSortOrder {
     }
 }
 
+/// An instruction for the final, version-checked read. Never includes body text.
+#[derive(Debug, Clone, Serialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub(crate) enum SearchPreview {
+    Headline { terms: String },
+    Title,
+    Browse,
+    Passage { start_char: i32, end_char: i32 },
+}
+
 /// Unified row returned by search, expiring, and browse document queries.
 #[derive(Debug, Clone)]
 pub struct DocumentListRow {
@@ -49,6 +61,7 @@ pub struct DocumentListRow {
     pub space: String,
     pub title: String,
     pub snippet: Option<String>,
+    pub(crate) preview: Option<SearchPreview>,
     pub tags: Vec<String>,
     pub external_key: Option<String>,
     pub starts_on: Option<DateTime<Utc>>,
@@ -87,7 +100,7 @@ pub enum ExpiringSearchFilter {
 /// Matches the upper bound of context.search.
 pub const SEARCH_CANDIDATES: i32 = 100;
 
-/// Parameters for `query_search_documents` (`context.search(...)`).
+/// Parameters for `query_search_documents`.
 #[derive(Clone)]
 pub struct SearchDocumentsQuery {
     pub query: Option<String>,
@@ -279,7 +292,12 @@ pub(crate) fn map_document_list_row(
         id: r.get("id"),
         space: r.get("space"),
         title: r.get("title"),
-        snippet: r.get("snippet"),
+        snippet: if with_search_meta {
+            None
+        } else {
+            r.get("snippet")
+        },
+        preview: None,
         tags: r.get("tags"),
         external_key: r.get("external_key"),
         starts_on: r.get("starts_on"),
@@ -310,6 +328,7 @@ pub(crate) fn map_document_list_row(
 }
 
 /// Both clients rank the same hybrid candidates before applying page limits.
+/// Only rows in `preview_range` get snippets, excluding pagination lookahead.
 /// Each branch uses its own short user transaction. No connection is held
 /// waiting for the encoder, even when the pool has only one connection.
 pub async fn query_search_documents(
@@ -317,6 +336,7 @@ pub async fn query_search_documents(
     ctx: &TxContext,
     cfg: &Config,
     mut q: SearchDocumentsQuery,
+    preview_range: Range<usize>,
 ) -> Result<Vec<DocumentListRow>, AppError> {
     let plain = q
         .query
@@ -342,21 +362,79 @@ pub async fn query_search_documents(
         Box::pin(async move { query_lexical_in_tx(tx, &keywords, include_secrets, plain).await })
     });
     let semantic = crate::embeddings::search(cfg, pools, ctx, q);
-    match mode {
-        EmbeddingMode::Off => lexical.await,
+    let mut rows = match mode {
+        EmbeddingMode::Off => lexical.await?,
         EmbeddingMode::Fallback => {
             let rows = lexical.await?;
             if rows.is_empty() {
-                Ok(semantic.await)
+                semantic.await
             } else {
-                Ok(rows)
+                rows
             }
         }
         EmbeddingMode::Hybrid => {
             let (rows, dense) = tokio::join!(lexical, semantic);
-            Ok(crate::embeddings::fuse(rows?, dense, limit))
+            crate::embeddings::fuse(rows?, dense, limit)
         }
+    };
+
+    // Preserve the complete candidate list for facets and pagination, but
+    // never render off-page hits or the extra row used to detect more hits.
+    let end = preview_range.end.min(rows.len());
+    let Some(page) = rows.get_mut(preview_range.start..end) else {
+        return Ok(rows);
+    };
+    if page.iter().any(|row| row.preview.is_some()) {
+        return pools
+            .with_user_tx(ctx, move |tx| {
+                Box::pin(async move {
+                    load_search_previews(tx, &mut rows[preview_range.start..end]).await?;
+                    Ok(rows)
+                })
+            })
+            .await;
     }
+    Ok(rows)
+}
+
+/// Fetch all document snippets for a selected page in one statement.
+/// Access revoked or a version changed since ranking leaves the snippet absent.
+pub async fn load_search_previews(
+    tx: &mut Transaction<'_, Postgres>,
+    rows: &mut [DocumentListRow],
+) -> Result<(), AppError> {
+    #[derive(Serialize)]
+    struct Request {
+        id: Uuid,
+        version: i32,
+        #[serde(flatten)]
+        preview: SearchPreview,
+    }
+
+    let requests: Vec<_> = rows
+        .iter_mut()
+        .filter_map(|row| {
+            Some(Request {
+                id: row.id,
+                version: row.version,
+                preview: row.preview.take()?,
+            })
+        })
+        .collect();
+    if requests.is_empty() {
+        return Ok(());
+    }
+    let mut snippets: HashMap<Uuid, String> = sqlx::query_as(include_str!("search_previews.sql"))
+        .bind(sqlx::types::Json(requests))
+        .fetch_all(&mut **tx)
+        .await
+        .map_err(AppError::from_sqlx)?
+        .into_iter()
+        .collect();
+    for row in rows {
+        row.snippet = snippets.remove(&row.id);
+    }
+    Ok(())
 }
 
 /// Execute the keyword branch in a dedicated caller transaction. Its
@@ -427,7 +505,17 @@ pub async fn query_lexical_in_tx(
 
     Ok(rows
         .into_iter()
-        .map(|r| map_document_list_row(r, true))
+        .map(|r| {
+            let terms: Option<String> = r.get("terms");
+            let mut row = map_document_list_row(r, true);
+            row.preview = match (terms, row.match_type.as_deref()) {
+                (Some(terms), _) => Some(SearchPreview::Headline { terms }),
+                (None, Some("title+fts")) => Some(SearchPreview::Title),
+                (None, Some("filter")) => Some(SearchPreview::Browse),
+                _ => None,
+            };
+            row
+        })
         .collect())
 }
 

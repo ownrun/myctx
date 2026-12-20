@@ -5,6 +5,8 @@ These records explain why we chose a design. For current behavior see
 
 **Proposed** &nbsp; [Approve secret reads per client and key](0005-secret-read-approvals.md)
 
+**Proposed** &nbsp; [Unified, permission-aware search](0006-search-execution.md)
+
 <a name="accepted-decisions"></a>
 
 ## 1. Accepted decisions

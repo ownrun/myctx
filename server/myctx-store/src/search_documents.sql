@@ -31,8 +31,8 @@ WITH title_query AS MATERIALIZED (
     CROSS JOIN LATERAL (SELECT to_tsvector('simple',context.search_norm(d.title)) AS words) t
     WHERE t.words @@ q.prefixes
 ), lexical AS (
-    SELECT id, snippet, score, match_type, ordinality, title_rank
-    FROM context.search($1, $2, $3, $4, $5) WITH ORDINALITY
+    SELECT id, terms, score, match_type, ordinality, title_rank
+    FROM context.search_candidates($1, $2, $3, $4, $5) WITH ORDINALITY
     FULL JOIN titles USING (id)
 ), targets AS (
     SELECT t.*, row_number() OVER (
@@ -51,8 +51,7 @@ WITH title_query AS MATERIALIZED (
     FROM targets GROUP BY doc
 ), hits AS (
     SELECT i.id, i.space, i.title,
-           CASE WHEN l.title_rank IS NOT NULL AND l.snippet IS NULL THEN left(i.body,240)
-                ELSE l.snippet END AS snippet, i.tags, i.external_key, i.starts_on, i.ends_on,
+           l.terms::text AS terms, i.tags, i.external_key, i.starts_on, i.ends_on,
            floor(extract(epoch FROM (i.ends_on - now())) / 86400)::integer AS days_left,
            i.version, i.updated_at, i.updated_by, i.created_at, i.archived_at,
            coalesce(l.score,0::float8) AS score,
