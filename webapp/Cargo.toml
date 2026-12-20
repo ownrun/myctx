@@ -8,7 +8,7 @@ description = "Leptos CSR WebAssembly frontend for the myctx web console"
 
 [dependencies]
 console_error_panic_hook = "0.1"
-gloo-net = { version = "0.6", default-features = false, features = ["http", "json"] }
+gloo-net = { version = "0.8", default-features = false, features = ["http", "json"] }
 js-sys = "0.3"
 leptos = { version = "0.8", features = ["csr"] }
 myctx-types = { workspace = true }
