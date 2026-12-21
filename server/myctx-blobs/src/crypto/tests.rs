@@ -174,16 +174,14 @@ fn deterministic_lcb2_vector_record_and_footer() -> Result<()> {
     let rec = encrypt_lcb2_record_with_nonce(&stream_key, &rec_nonce, &aad, plaintext)?;
     assert_eq!(rec.len(), 24 + plaintext.len() + 16);
 
-    let footer = seal_lcb2_footer_with_nonce(
-        &gen_kek,
-        &footer_nonce,
+    let header = Lcb2FooterHeader {
         store_id,
         gen_id,
         blob_id,
-        plaintext.len() as u64,
-        &per_blob_dek,
-        &pt_sha,
-    )?;
+        plaintext_len: plaintext.len() as u64,
+    };
+    let footer =
+        seal_lcb2_footer_with_nonce(&gen_kek, &footer_nonce, header, &per_blob_dek, &pt_sha)?;
     assert_eq!(footer.len(), 160);
     assert_eq!(&footer[0..4], b"LCB2");
     assert_eq!(&footer[4..6], &3u16.to_be_bytes());
@@ -200,16 +198,8 @@ fn deterministic_lcb2_vector_record_and_footer() -> Result<()> {
 
     // Encrypting with identical inputs is bit-for-bit deterministic
     let rec_repeat = encrypt_lcb2_record_with_nonce(&stream_key, &rec_nonce, &aad, plaintext)?;
-    let footer_repeat = seal_lcb2_footer_with_nonce(
-        &gen_kek,
-        &footer_nonce,
-        store_id,
-        gen_id,
-        blob_id,
-        plaintext.len() as u64,
-        &per_blob_dek,
-        &pt_sha,
-    )?;
+    let footer_repeat =
+        seal_lcb2_footer_with_nonce(&gen_kek, &footer_nonce, header, &per_blob_dek, &pt_sha)?;
     assert_eq!(rec, rec_repeat);
     assert_eq!(footer, footer_repeat);
 
