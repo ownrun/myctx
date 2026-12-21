@@ -23,12 +23,18 @@ grep -q MYCTX_IMAGE "$scratch/unset-image"
 MYCTX_EMBEDDING_URL=https://encoder.example.com MYCTX_EMBEDDING_MODEL=demo MYCTX_EMBEDDING_DIMENSIONS=384 \
   docker compose -f docker-compose.yml -f compose.embeddings.yaml -f compose.pdf.yaml -f compose.s3.yaml config -q
 
-# Assign a free host port so this can run alongside an existing installation.
+# Poll more often during startup only, including after the volume restart.
 cat > docker-compose.override.yml <<'YAML'
 services:
+  postgres:
+    healthcheck: {start_period: 10s, start_interval: 1s}
   myctx:
+    healthcheck: {start_interval: 1s}
     ports: !override ["127.0.0.1::8090"]
 YAML
+docker compose config --format json | jq -e '
+  [.services.postgres, .services.myctx] | all(.healthcheck.start_interval == "1s")
+' >/dev/null
 trap 'docker compose down -v --remove-orphans; rm -rf "$scratch"' EXIT
 docker compose up -d --wait --wait-timeout 90 postgres
 docker compose run --rm --pull never admin db migrate

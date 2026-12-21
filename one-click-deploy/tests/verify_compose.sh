@@ -31,10 +31,30 @@ fi
 cd "$scratch/bundle"
 export MYCTX_IMAGE=${1:-ghcr.io/ownrun/myctx:latest}
 export COMPOSE_PROJECT_NAME="myctx-click-$$"
+# Match a literal Caddy placeholder, before Compose expands dollar escapes.
+# shellcheck disable=SC2016
+sed '/^        {\$\$PUBLIC_URL} {/i\
+        {\
+            local_certs\
+        }
+' https.yaml >local.yaml
+cat >ports.yaml <<'YAML'
+services:
+  postgres:
+    healthcheck: {start_period: 10s, start_interval: 1s}
+  myctx:
+    healthcheck: {start_interval: 1s}
+    ports: !override ["127.0.0.1::8090"]
+  caddy:
+    ports: !override ["127.0.0.1::443"]
+YAML
+export COMPOSE_FILE=compose.yaml:local.yaml:rauthy.yaml:ports.yaml
 docker compose config --format json | python3 -c '
 import json, sys
 services = json.load(sys.stdin)["services"]
 app = services["myctx"]
+for name in ("postgres", "myctx"):
+    assert services[name]["healthcheck"]["start_interval"] == "1s"
 assert app["image"] == services["bootstrap"]["image"]
 assert services["bootstrap"]["command"] == ["db", "bootstrap"]
 assert "migrate" not in services
@@ -49,21 +69,6 @@ for svc in services.values():
     assert "image" in svc and "build" not in svc
     assert all(v["type"] != "bind" for v in svc.get("volumes", []))
 '
-# Match a literal Caddy placeholder, before Compose expands dollar escapes.
-# shellcheck disable=SC2016
-sed '/^        {\$\$PUBLIC_URL} {/i\
-        {\
-            local_certs\
-        }
-' https.yaml >local.yaml
-cat >ports.yaml <<'YAML'
-services:
-  myctx:
-    ports: !override ["127.0.0.1::8090"]
-  caddy:
-    ports: !override ["127.0.0.1::443"]
-YAML
-export COMPOSE_FILE=compose.yaml:local.yaml:rauthy.yaml:ports.yaml
 cleanup() {
     docker compose down -v
     rm -rf "$scratch"
