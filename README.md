@@ -1,5 +1,7 @@
 # <img src="server/myctx/assets/icon.svg" width="32" height="32" align="absmiddle" alt="" /> myctx
 
+[![Indexed on TensorBlock MCP Index](https://mcp-index.tensorblock.co/v1/servers/github-ownrun-myctx-92e1145a/badge.svg)](https://www.tensorblock.co/mcp/servers/github-ownrun-myctx-92e1145a)
+
 myctx is a self-hosted MCP server for sharing notes and files across AI assistants.
 
 Save a note with one assistant. Update it with another. Choose who can see the note and which secrets an assistant can read.
