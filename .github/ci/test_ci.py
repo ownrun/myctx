@@ -125,7 +125,7 @@ class Routing(unittest.TestCase):
             with self.subTest(path=path):
                 matches = [key for key, files in groups.items() if path in files]
                 self.assertIn("changed", matches)
-                self.assertEqual(changes.plan("pull_request", json.dumps(matches)), expected)
+                self.assertEqual(changes.plan(json.dumps(matches)), expected)
 
     def test_package_already_renders_preview(self):
         flags = {suite: "false" for suite in changes.SUITES | {"candidate"}}
@@ -140,11 +140,9 @@ class Routing(unittest.TestCase):
                 changes.check(needs)
 
     def test_fallback_and_rename(self):
-        self.assertEqual(changes.plan("workflow_dispatch", '["changed"]'), changes.SUITES)
-        self.assertEqual(changes.plan("push", ""), changes.SUITES)
-        self.assertEqual(changes.plan("push", "[]"), changes.SUITES)
-        self.assertEqual(changes.plan("pull_request", '["changed","server","format"]'),
-                         changes.SERVER | {"format"})
+        for filters in (None, "", "[]"):
+            self.assertEqual(changes.plan(filters), changes.SUITES)
+        self.assertEqual(changes.plan('["changed","server","format"]'), changes.SERVER | {"format"})
 
     @patch("release.version", return_value="v1.0.0")
     @patch.dict(os.environ, GITHUB_REPOSITORY="example/myctx", GITHUB_SHA="abc", BASE_SHA="base")

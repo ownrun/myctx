@@ -13,8 +13,8 @@ permissions:
   contents: read
 
 concurrency:
-  group: ci-${{ github.ref }}
-  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+  group: ci-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'push' || github.event_name == 'pull_request' }}
 
 env:
   CARGO_INCREMENTAL: 0
@@ -54,11 +54,10 @@ jobs:
 
       - name: Detect both sides of file moves using the local checkout
         id: diff
-        if: github.event_name == 'pull_request' || (github.event_name == 'push' && !github.event.forced)
+        if: github.event_name == 'pull_request'
         uses: &paths_filter dorny/paths-filter@ceb8a2b8f2d89434be7ff52d3de7ec3738c5cc9d # v4.0.3
         with:
           token: ''
-          base: ${{ github.base_ref || github.event.before }}
           predicate-quantifier: some-with-excludes
           filters: .github/ci/paths.yml
 
