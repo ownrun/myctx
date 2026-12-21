@@ -26,6 +26,7 @@ server:
   - '!server/{myctx-api-tests,myctx-test-support}/**'
   - '!server/{myctx,myctx-files,myctx-sources,myctx-store}/tests/**'
   - '!postgres/{tests,benchmarks}/**'
+  - '!tools/architecture/**'
   - '!webapp/**'
 manifest: '**/Cargo.toml'
 format:
@@ -35,6 +36,7 @@ format:
 dependencies:
   - deny.toml
   - strata.toml
+  - 'tools/architecture/**'
   - .github/ci/dependencies.sh
   - &npm 'server/myctx-http/ui/package{,-lock}.json'
 console:
@@ -52,6 +54,7 @@ webapp:
   - '!**/*.[mM][dD]'
 rust:
   - 'postgres/tests/*.rs'
+  - 'tools/architecture/**/*.rs'
   - examples/demo/demo.toml
   - 'examples/integrations/rauthy-external-as/{myctx.toml,bootstrap/**}'
 sql:

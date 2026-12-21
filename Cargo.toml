@@ -15,6 +15,7 @@ members = [
   "server/myctx-sources",
   "server/myctx-store",
   "server/myctx-test-support",
+  "tools/architecture",
   "webapp/myctx-http-client",
   "webapp/myctx-text",
   "webapp/myctx-ui",
@@ -40,6 +41,7 @@ base16ct = { version = "1", default-features = false, features = ["alloc"] }
 base64 = "0.23"
 bech32 = { version = "0.12", default-features = false, features = ["alloc"] }
 bytes = "1"
+cargo-strata = "0.5.2"
 chacha20poly1305 = { version = "0.11", features = ["zeroize"] }
 chrono = { version = "0.4", features = ["serde"] }
 clap = { version = "4", features = ["derive", "env"] }

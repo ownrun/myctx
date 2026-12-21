@@ -20,6 +20,7 @@ Repo conventions and verification gates for contributors and coding agents worki
 - `postgres/` - the `myctx-postgres-tests` crate provides disposable databases and discovers `tests/*.sql` at runtime. Keep manual benchmarks in `postgres/benchmarks/`.
 - `.github/docker/` - build, verify and publish release artifacts. The upgrade and encrypted-store recovery checks share `restore_pg.sh`.
 - `scripts/` - repository conventions and guide maintenance. CI routing and regression tests live in `.github/ci/`.
+- `tools/architecture/` - workspace dependency tests using [Cargo Strata rules](strata.toml).
 - `docs/` - Markdown guides, [architecture decisions](docs/decisions/) and research. See [how to propose a design](CONTRIBUTING.md#propose-a-design).
 - `one-click-deploy/` - standalone installer, Compose stacks, provider templates and deployment tests.
 - `examples/` - CI-validated `config/config.toml` and integration templates.
@@ -92,8 +93,7 @@ cargo test --locked -p myctx-files -p myctx-sources -p myctx-store --test links 
 # For the encrypted restore drill set MYCTX_TEST_POSTGRES_CONTAINER to that service's container ID.
 cargo test --locked -p myctx --test operations -- --ignored
 CARGO_INCREMENTAL=0 cargo test -p myctx-types --no-default-features --locked
-# Install cargo-strata using the pinned command in .github/workflows/ci.yml.
-cargo strata check --strict
+cargo test --locked -p myctx-architecture
 bash .github/ci/dependencies.sh
 cargo deny check licenses sources advisories
 
