@@ -31,6 +31,24 @@ fn single_component_validation_rejects_traversal_and_separators() {
 }
 
 #[test]
+fn pinned_directory_identity_rejects_a_symlink_back_to_the_same_directory() -> Result<()> {
+    let base = TestTempDir::new("safefs-identity")?;
+    let root = base.join("root");
+    let safe = create_root_dir_0700_and_sync_parent(&root)?;
+    safe.verify_mount_identity()?;
+    assert_eq!(
+        safe.identity(),
+        DirIdentity::from_metadata(&fs::metadata(&root)?)
+    );
+
+    let moved = base.join("moved");
+    fs::rename(&root, &moved)?;
+    symlink(&moved, &root)?;
+    assert!(safe.verify_mount_identity().is_err());
+    Ok(())
+}
+
+#[test]
 fn safe_dir_rejects_symlinks_and_enforces_no_replace() -> Result<()> {
     let base = TestTempDir::new("safefs-symlinks")?;
     let root = base.join("root");
