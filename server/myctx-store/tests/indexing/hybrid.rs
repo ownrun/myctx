@@ -241,6 +241,17 @@ async fn check_search_timing(
     text: &str,
     outcome: &str,
 ) -> Result<()> {
+    // An exact title must beat the existing body match even on a one-result page.
+    let mut tx = env.begin_vault_tx().await?;
+    let winner: Uuid = sqlx::query_scalar(
+        "INSERT INTO context.documents(space,title,body)
+         VALUES(context.acting_user(),$1,'Release notes') RETURNING id",
+    )
+    .bind(text)
+    .fetch_one(&mut *tx)
+    .await?;
+    tx.commit().await?;
+
     let path = tempfile::NamedTempFile::new()?;
     let subscriber = tracing_subscriber::fmt()
         .json()
@@ -257,6 +268,7 @@ async fn check_search_timing(
         .with_subscriber(subscriber)
         .await?;
     assert_eq!(hits.len(), 1);
+    assert_eq!(hits[0].id, winner, "{outcome}");
     let line = std::fs::read_to_string(path.path())?;
     let event: Value = serde_json::from_str(&line)
         .with_context(|| format!("expected one search timing event for {outcome}"))?;
@@ -267,7 +279,12 @@ async fn check_search_timing(
         let mut keywords = config.clone();
         keywords.embeddings.mode = EmbeddingMode::Off;
         let expected =
-            query_search_documents(pools, &ctx, &keywords, search_query(text, 1), 0..1).await?;
+            query_search_documents(pools, &ctx, &keywords, search_query(text, 2), 0..2).await?;
+        assert_eq!(
+            expected.len(),
+            2,
+            "expected competing keyword hits for {outcome}"
+        );
         assert_eq!(hits[0].id, expected[0].id, "{outcome}");
         assert_eq!(hits[0].match_type, expected[0].match_type, "{outcome}");
         assert_eq!(hits[0].snippet, expected[0].snippet, "{outcome}");

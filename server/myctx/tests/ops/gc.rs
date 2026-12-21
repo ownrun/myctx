@@ -35,12 +35,16 @@ pub async fn local_gc(env: &TestServer) -> Result<()> {
         parse_blob_sha256_uri(json_str(active, "external_uri")?).context("active blob")?;
     let archived_blob_hex =
         parse_blob_sha256_uri(json_str(archived, "external_uri")?).context("archived blob")?;
-    env.tool_ok(
-        &jwt,
-        "manage_document",
-        json!({"action":"archive","file_id":archived["id"],"reason":"retain archived file"}),
-    )
-    .await?;
+    let result = env
+        .tool_ok(
+            &jwt,
+            "manage_document",
+            json!({"action":"archive","file_id":archived["id"],"reason":"retain archived file"}),
+        )
+        .await?;
+    assert_eq!(result["id"], archived["id"]);
+    assert_eq!(result["archived"], true);
+    assert_eq!(result["changed"], true);
 
     // Plant an unreferenced orphan blob on disk with a backdated 48h-old mtime
     let orphan_hex = "deadbeef".repeat(8);
