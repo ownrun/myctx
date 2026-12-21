@@ -9,6 +9,7 @@ description = "Workspace dependency boundary tests"
 [dev-dependencies]
 anyhow = { workspace = true }
 cargo-strata = { workspace = true }
+toml = { workspace = true }
 
 [lints]
 workspace = true
