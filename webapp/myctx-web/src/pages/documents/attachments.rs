@@ -348,6 +348,7 @@ pub fn AttachmentsPanel(
     document_id: Uuid,
     user_id: String,
     files: Signal<Vec<ContentFileView>>,
+    highlight_file_id: Signal<Option<Uuid>>,
     can_write: bool,
     is_owner: bool,
     secrets_enabled: bool,
@@ -361,6 +362,26 @@ pub fn AttachmentsPanel(
     let alive = AliveGuard::new();
     let hist_gen = GenCounter::new();
     let api_store = StoredValue::new(api);
+
+    // Scroll highlighted attachment match into view once rendered.
+    Effect::new(move || {
+        let Some(target_id) = highlight_file_id.get() else {
+            return;
+        };
+        let _ = files.get();
+        let dom_id = format!("attachment-row-{target_id}");
+        let _ = set_timeout_with_handle(
+            move || {
+                if let Some(el) = web_sys::window()
+                    .and_then(|w| w.document())
+                    .and_then(|d| d.get_element_by_id(&dom_id))
+                {
+                    el.scroll_into_view();
+                }
+            },
+            Duration::ZERO,
+        );
+    });
     let user_id_store = StoredValue::new(user_id.clone());
     let uploads_store = StoredValue::new(uploads.clone());
     let upload_mode = resolve_attachment_upload_mode(Some(&uploads));
@@ -1938,6 +1959,8 @@ pub fn AttachmentsPanel(
                             <tbody>
                                 {list.into_iter().map(|file| {
                                     let fid = file.id;
+                                    let row_id = format!("attachment-row-{fid}");
+                                    let is_highlighted = move || highlight_file_id.get() == Some(fid);
                                     let is_secret = file.is_secret;
                                     let rev = file.revision;
                                     let fname_for_replace = file.filename.clone();
@@ -1946,7 +1969,7 @@ pub fn AttachmentsPanel(
                                     let preview_file = file.clone();
                                     let can_preview = file.preview_kind.is_some();
                                     view! {
-                                        <tr>
+                                        <tr id=row_id class:row-highlight=is_highlighted>
                                             <td>
                                                 <div>
                                                     <strong>{file.filename.clone()}</strong>

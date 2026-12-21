@@ -6,7 +6,10 @@ use leptos::prelude::*;
 use leptos::task::spawn_local;
 use myctx_http_client::{ApiClientError, ConsoleApi};
 use myctx_types::{DocumentTitle, SpaceName, Tag};
-use myctx_ui::{AliveGuard, FilePreviewModal, GenCounter, MarkdownBodyView, PreviewTarget};
+use myctx_ui::{
+    AliveGuard, FilePreviewModal, GenCounter, MarkdownBodyView, PreviewTarget, has_blocking_dialog,
+    is_typing_target,
+};
 use myctx_wire::auth::UploadCapabilitiesView;
 use myctx_wire::content::{
     ContentDocumentDetailResponse, ContentDocumentMutationRequest, DocumentDetailQuery,
@@ -20,8 +23,10 @@ use super::attachments::AttachmentsPanel;
 use super::history::HistoryPanel;
 use super::relations::RelationsPanel;
 use super::secret::SecretPanel;
+use crate::app::AppOverlayState;
 use crate::editor::{EditorState, SaveBanner};
 use crate::routes::ConsoleRoute;
+use crate::search_preview::DocumentFocusTarget;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum DocPanel {
@@ -42,6 +47,8 @@ pub fn DocumentReaderView(
     can_access_vault: Signal<bool>,
     uploads: UploadCapabilitiesView,
     allowed_spaces: Signal<Vec<String>>,
+    focus_target: Signal<Option<DocumentFocusTarget>>,
+    on_clear_focus: Callback<()>,
     on_navigate: Callback<ConsoleRoute>,
     on_back: impl Fn(Option<SpaceName>) + Copy + Send + Sync + 'static,
     on_flash: impl Fn(String) + Copy + Send + Sync + 'static,
@@ -50,6 +57,7 @@ pub fn DocumentReaderView(
 ) -> impl IntoView {
     let alive = AliveGuard::new();
     let load_gen = GenCounter::new();
+    let edit_load_gen = GenCounter::new();
     let (doc_state, set_doc_state) =
         signal(Option::<Result<ContentDocumentDetailResponse, ApiClientError>>::None);
     let (editor, set_editor) = signal(Option::<EditorState>::None);
@@ -60,6 +68,9 @@ pub fn DocumentReaderView(
     let (raw_markdown, set_raw_markdown) = signal(false);
     let (preview_target, set_preview_target) = signal(Option::<PreviewTarget>::None);
     let (lifecycle_busy, set_lifecycle_busy) = signal(false);
+    let (secret_dirty, set_secret_dirty) = signal(false);
+    let (highlighted_file_id, set_highlighted_file_id) = signal(Option::<Uuid>::None);
+    let (highlighted_secret_key, set_highlighted_secret_key) = signal(Option::<String>::None);
 
     let api_store = StoredValue::new(api);
     let user_id_store = StoredValue::new(user_id);
@@ -87,11 +98,12 @@ pub fn DocumentReaderView(
     Effect::new(move || {
         let dirty_or_busy = editor
             .get()
-            .is_some_and(|ed| ed.editing && (ed.is_dirty() || ed.is_busy()));
+            .is_some_and(|ed| ed.editing && (ed.is_dirty() || ed.is_busy()))
+            || secret_dirty.get();
         on_unsaved(dirty_or_busy);
     });
 
-    let load_document = move || {
+    let load_document_with_focus = move |focus_file: Option<Uuid>| {
         let Some(client) = api_store.try_get_value() else {
             return;
         };
@@ -106,6 +118,7 @@ pub fn DocumentReaderView(
                 .document(
                     id,
                     &DocumentDetailQuery {
+                        focus_file,
                         include_archived: Some("1".to_string()),
                         ..DocumentDetailQuery::default()
                     },
@@ -137,7 +150,17 @@ pub fn DocumentReaderView(
         });
     };
 
-    Effect::new(load_document);
+    let load_document = move || {
+        load_document_with_focus(highlighted_file_id.get_untracked());
+    };
+
+    Effect::new(move || {
+        let initial_focus_file = match focus_target.get_untracked() {
+            Some(DocumentFocusTarget::File(fid)) => Some(fid),
+            _ => None,
+        };
+        load_document_with_focus(initial_focus_file);
+    });
 
     let dispatch_patch = move |initial_rev: u64, initial_req: UpdateContentDocumentRequest| {
         let Some(client) = api_store.try_get_value() else {
@@ -217,15 +240,24 @@ pub fn DocumentReaderView(
         }
     };
 
-    let start_edit = move |_| {
-        if lifecycle_busy.get_untracked() {
+    let start_edit = move || {
+        if lifecycle_busy.get_untracked()
+            || loading_full.get_untracked()
+            || secret_dirty.get_untracked()
+            || editor.get_untracked().is_some_and(|ed| ed.editing)
+        {
             return;
         }
         let Some(Ok(doc)) = doc_state.get_untracked() else {
             return;
         };
+        if !matches!(doc.my_access.as_str(), "owner" | "write") || doc.archived_at.is_some() {
+            return;
+        }
         if !doc.body_truncated {
             load_gen.bump();
+            edit_load_gen.bump();
+            set_active_panel.set(DocPanel::Reader);
             set_tag_error.set(None);
             set_editor.update(|slot| {
                 if let Some(ed) = slot.as_mut() {
@@ -240,23 +272,33 @@ pub fn DocumentReaderView(
         let Some(alive_tok) = alive.token() else {
             return;
         };
+        let Some((req_gen, gen_arc)) = edit_load_gen.next_token() else {
+            return;
+        };
         set_loading_full.set(true);
         let include_arch = doc.archived_at.is_some();
         spawn_local(async move {
             let res = client.document_full(id, Some(doc), include_arch).await;
-            if !alive_tok.load(Ordering::Acquire) {
+            if !alive_tok.load(Ordering::Acquire) || gen_arc.load(Ordering::Acquire) != req_gen {
                 return;
             }
             match res {
                 Ok(full_doc) => {
-                    load_gen.bump();
-                    let _ = set_doc_state.try_set(Some(Ok(full_doc.clone())));
-                    let _ = set_tag_error.try_set(None);
-                    let _ = set_editor.try_update(|slot| {
-                        if let Some(ed) = slot.as_mut() {
-                            ed.enter_edit(&full_doc);
-                        }
-                    });
+                    let already_editing = editor
+                        .try_get_untracked()
+                        .flatten()
+                        .is_some_and(|ed| ed.editing);
+                    if !already_editing {
+                        load_gen.bump();
+                        let _ = set_active_panel.try_set(DocPanel::Reader);
+                        let _ = set_doc_state.try_set(Some(Ok(full_doc.clone())));
+                        let _ = set_tag_error.try_set(None);
+                        let _ = set_editor.try_update(|slot| {
+                            if let Some(ed) = slot.as_mut() {
+                                ed.enter_edit(&full_doc);
+                            }
+                        });
+                    }
                 }
                 Err(err) => {
                     if err.is_unauthorized() || err.reauth_url.is_some() {
@@ -457,13 +499,94 @@ pub fn DocumentReaderView(
         });
     };
 
-    let open_panel = move |panel: DocPanel| {
+    let open_panel = move |panel: DocPanel| -> bool {
         if panel != DocPanel::Reader && is_editing.get_untracked() {
             on_flash("Finish editing before switching panels.".to_string());
-            return;
+            return false;
+        }
+        if panel != DocPanel::Secret && secret_dirty.get_untracked() {
+            on_flash("Save or clear unsaved secret edits before switching panels.".to_string());
+            return false;
         }
         set_active_panel.set(panel);
+        true
     };
+
+    // Jump directly to Files or Secret panel when opened from a search match hit, respecting
+    // active editing guards and promoting missing attachments via `focus_file`.
+    Effect::new(move || {
+        let Some(target) = focus_target.get() else {
+            return;
+        };
+        let Some(Ok(doc)) = doc_state.get() else {
+            return;
+        };
+        match target {
+            DocumentFocusTarget::File(fid) => {
+                if open_panel(DocPanel::Files) {
+                    set_highlighted_file_id.set(Some(fid));
+                    if !doc.files.iter().any(|f| f.id == fid) {
+                        load_document_with_focus(Some(fid));
+                    }
+                }
+            }
+            DocumentFocusTarget::SecretField(key) => {
+                if secrets_enabled
+                    && (doc.can_manage_secret || doc.can_reveal_secret)
+                    && open_panel(DocPanel::Secret)
+                {
+                    set_highlighted_secret_key.set(Some(key));
+                }
+            }
+        }
+        let _ = on_clear_focus.try_run(());
+    });
+
+    let overlay_state = use_context::<AppOverlayState>();
+    // Document-scoped keyboard shortcuts: `e` edit, `1`..`4` switch Document / History / Links / Files.
+    let reader_keydown = window_event_listener(ev::keydown, move |ev: web_sys::KeyboardEvent| {
+        if ev.meta_key()
+            || ev.ctrl_key()
+            || ev.alt_key()
+            || ev.repeat()
+            || has_blocking_dialog()
+            || overlay_state.is_some_and(|o| o.search_open.get_untracked())
+            || is_typing_target(ev.target())
+            || is_editing.get_untracked()
+            || secret_dirty.get_untracked()
+        {
+            return;
+        }
+        if !matches!(doc_state.get_untracked(), Some(Ok(_))) {
+            return;
+        }
+        match ev.key().as_str() {
+            "e" => {
+                ev.prevent_default();
+                start_edit();
+            }
+            "1" => {
+                ev.prevent_default();
+                open_panel(DocPanel::Reader);
+            }
+            "2" => {
+                ev.prevent_default();
+                open_panel(DocPanel::History);
+            }
+            "3" => {
+                ev.prevent_default();
+                open_panel(DocPanel::Relations);
+            }
+            "4" => {
+                ev.prevent_default();
+                open_panel(DocPanel::Files);
+            }
+            _ => {}
+        }
+    });
+    on_cleanup(move || {
+        reader_keydown.remove();
+    });
 
     view! {
         {move || match doc_state.get() {
@@ -523,7 +646,7 @@ pub fn DocumentReaderView(
                         type="button"
                         class="btn btn-sm"
                         class:btn-primary=move || active_panel.get() == DocPanel::Reader
-                        on:click=move |_| open_panel(DocPanel::Reader)
+                        on:click=move |_| { open_panel(DocPanel::Reader); }
                     >
                         "Document"
                     </button>
@@ -531,15 +654,23 @@ pub fn DocumentReaderView(
                         type="button"
                         class="btn btn-sm"
                         class:btn-primary=move || active_panel.get() == DocPanel::History
-                        on:click=move |_| open_panel(DocPanel::History)
+                        on:click=move |_| { open_panel(DocPanel::History); }
                     >
                         "History"
                     </button>
                     <button
                         type="button"
                         class="btn btn-sm"
+                        class:btn-primary=move || active_panel.get() == DocPanel::Relations
+                        on:click=move |_| { open_panel(DocPanel::Relations); }
+                    >
+                        "Links"
+                    </button>
+                    <button
+                        type="button"
+                        class="btn btn-sm"
                         class:btn-primary=move || active_panel.get() == DocPanel::Files
-                        on:click=move |_| open_panel(DocPanel::Files)
+                        on:click=move |_| { open_panel(DocPanel::Files); }
                     >
                         {move || {
                             let count = doc_state
@@ -557,16 +688,8 @@ pub fn DocumentReaderView(
                     <button
                         type="button"
                         class="btn btn-sm"
-                        class:btn-primary=move || active_panel.get() == DocPanel::Relations
-                        on:click=move |_| open_panel(DocPanel::Relations)
-                    >
-                        "Links"
-                    </button>
-                    <button
-                        type="button"
-                        class="btn btn-sm"
                         class:btn-primary=move || active_panel.get() == DocPanel::Access
-                        on:click=move |_| open_panel(DocPanel::Access)
+                        on:click=move |_| { open_panel(DocPanel::Access); }
                     >
                         "Access"
                     </button>
@@ -581,7 +704,7 @@ pub fn DocumentReaderView(
                             type="button"
                             class="btn btn-sm"
                             class:btn-primary=move || active_panel.get() == DocPanel::Secret
-                            on:click=move |_| open_panel(DocPanel::Secret)
+                            on:click=move |_| { open_panel(DocPanel::Secret); }
                         >
                             {move || {
                                 if doc_state.get().and_then(Result::ok).is_some_and(|d| d.has_secret) {
@@ -669,7 +792,7 @@ pub fn DocumentReaderView(
                                                 type="button"
                                                 class="btn btn-primary btn-sm"
                                                 disabled=move || loading_full.get() || lifecycle_busy.get()
-                                                on:click=start_edit
+                                                on:click=move |_| start_edit()
                                             >
                                                 {move || if loading_full.get() { "Loading..." } else { "Edit" }}
                                             </button>
@@ -875,6 +998,7 @@ pub fn DocumentReaderView(
 
                                 <textarea
                                     class="body-textarea"
+                                    aria-label="Document Markdown body"
                                     prop:value=move || editor.get().map(|ed| ed.draft_body).unwrap_or_default()
                                     on:input=move |ev| {
                                         let val = event_target_value(&ev);
@@ -917,6 +1041,7 @@ pub fn DocumentReaderView(
                                     document_id=id
                                     user_id=user_id_store.get_value()
                                     files=files_sig
+                                    highlight_file_id=highlighted_file_id.into()
                                     can_write=can_write
                                     is_owner=is_owner
                                     secrets_enabled=secrets_enabled
@@ -994,6 +1119,8 @@ pub fn DocumentReaderView(
                                 <SecretPanel
                                     api=api_store.get_value()
                                     doc=doc_sig
+                                    highlight_secret_key=highlighted_secret_key.into()
+                                    on_dirty_change=Callback::new(move |dirty| set_secret_dirty.set(dirty))
                                     on_reload_doc=Callback::new(move |()| load_document())
                                     on_flash=Callback::new(on_flash)
                                     on_auth_err=Callback::new(on_auth_err)

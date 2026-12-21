@@ -17,6 +17,8 @@ const EMPTY_SECRET_TEMPLATE: &str = "{\n  \n}";
 pub fn SecretPanel(
     api: ConsoleApi,
     doc: Signal<ContentDocumentDetailResponse>,
+    highlight_secret_key: Signal<Option<String>>,
+    on_dirty_change: Callback<bool>,
     on_reload_doc: Callback<()>,
     on_flash: Callback<String>,
     on_auth_err: Callback<ApiClientError>,
@@ -30,6 +32,15 @@ pub fn SecretPanel(
     let (draft_from_reveal, set_draft_from_reveal) = signal(false);
     let (reason, set_reason) = signal(String::new());
     let (busy, set_busy) = signal(false);
+
+    Effect::new(move || {
+        let dirty = draft_json.get().trim() != EMPTY_SECRET_TEMPLATE.trim()
+            || !reason.get().trim().is_empty();
+        let _ = on_dirty_change.try_run(dirty);
+    });
+    on_cleanup(move || {
+        let _ = on_dirty_change.try_run(false);
+    });
 
     let do_reveal = move |version: Option<i32>| {
         let Some(client) = api_store.try_get_value() else {
@@ -175,6 +186,16 @@ pub fn SecretPanel(
                     </Show>
                 </div>
             </div>
+
+            {move || highlight_secret_key.get().map(|key| view! {
+                <div class="banner banner-warn" role="status">
+                    <span>
+                        "Matched secret field: "
+                        <code class="mono">{key}</code>
+                        " (use Reveal secret above to inspect encrypted values)."
+                    </span>
+                </div>
+            })}
 
             <p class="muted" style="margin-top:0;">
                 {move || {

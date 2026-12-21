@@ -1,4 +1,5 @@
 use std::sync::atomic::Ordering;
+use std::time::Duration;
 
 use js_sys::Uint8Array;
 use leptos::ev;
@@ -12,7 +13,10 @@ use myctx_types::{
     SpaceName, UploadFilename, is_inline_preview_allowed, normalize_and_validate_mime_type,
     sniff_mime,
 };
-use myctx_ui::{AliveGuard, FilePreviewModal, GenCounter, PreviewTarget, format_bytes};
+use myctx_ui::{
+    AliveGuard, FilePreviewModal, FolderMascot, GenCounter, MascotScene, PreviewTarget,
+    format_bytes,
+};
 use myctx_wire::auth::UploadCapabilitiesView;
 use myctx_wire::content::{FileListEntry, FilesQuery};
 use strum::VariantArray;
@@ -20,7 +24,7 @@ use uuid::Uuid;
 use wasm_bindgen::JsCast;
 use wasm_bindgen_futures::JsFuture;
 
-use crate::routes::FileKindFilter;
+use crate::routes::{ConsoleRoute, FileKindFilter};
 
 #[derive(Debug, Clone)]
 struct PreflightFile {
@@ -34,13 +38,13 @@ struct PreflightFile {
 #[component]
 pub fn FilesView(
     api: ConsoleApi,
-    kind: FileKindFilter,
-    space: Option<SpaceName>,
-    query: Option<String>,
+    kind: Signal<FileKindFilter>,
+    space: Signal<Option<SpaceName>>,
+    query: Signal<Option<String>>,
     secrets_enabled: bool,
     can_access_vault: Signal<bool>,
     uploads: UploadCapabilitiesView,
-    on_kind: Callback<FileKindFilter>,
+    on_update_route: Callback<(ConsoleRoute, bool)>,
     on_open_doc: impl Fn(Uuid) + Copy + Send + Sync + 'static,
     on_flash: impl Fn(String) + Copy + Send + Sync + 'static,
     on_auth_err: impl Fn(ApiClientError) + Copy + Send + Sync + 'static,
@@ -61,6 +65,19 @@ pub fn FilesView(
     };
     let max_blob_bytes = uploads.max_blob_bytes;
     let upload_abort = StoredValue::new_local(Option::<web_sys::AbortController>::None);
+    let fetch_abort = StoredValue::new_local(Option::<web_sys::AbortController>::None);
+    let append_abort = StoredValue::new_local(Option::<web_sys::AbortController>::None);
+    let inline_debounce = StoredValue::new_local(Option::<TimeoutHandle>::None);
+    let last_committed_trimmed = StoredValue::new(
+        query
+            .get_untracked()
+            .as_deref()
+            .map(str::trim)
+            .unwrap_or_default()
+            .to_string(),
+    );
+    let last_failed = StoredValue::new(false);
+    let filter_input_ref = NodeRef::<leptos::html::Input>::new();
 
     let (items, set_items) = signal(Vec::<FileListEntry>::new());
     let (loading, set_loading) = signal(true);
@@ -73,20 +90,38 @@ pub fn FilesView(
     let (upload_secret, set_upload_secret) = signal(false);
     let (upload_desc, set_upload_desc) = signal(String::new());
     let (preview_target, set_preview_target) = signal(Option::<PreviewTarget>::None);
+    let (filter_input, set_filter_input) = signal(query.get_untracked().unwrap_or_default());
+    let (retry_nonce, set_retry_nonce) = signal(0u64);
 
-    let base_query = StoredValue::new(FilesQuery {
-        q: query,
-        kind: kind.query_value().map(str::to_owned),
-        space: space.map(SpaceName::into_inner),
-        before: None,
-        limit: None,
-    });
     let api_store = StoredValue::new(api);
 
+    let cancel_debounce = move || {
+        inline_debounce.update_value(|slot| {
+            if let Some(handle) = slot.take() {
+                handle.clear();
+            }
+        });
+    };
+
+    let abort_append = move || {
+        append_abort.update_value(|slot| {
+            if let Some(ctrl) = slot.take() {
+                ctrl.abort();
+            }
+        });
+    };
+
+    Effect::new(move || {
+        let route_q = query.get().unwrap_or_default();
+        let trimmed = route_q.trim().to_string();
+        if last_committed_trimmed.get_value() != trimmed {
+            cancel_debounce();
+            last_committed_trimmed.set_value(trimmed);
+            set_filter_input.set(route_q);
+        }
+    });
+
     let fetch_page = move |cursor: Option<String>, append: bool| {
-        let Some(mut req) = base_query.try_get_value() else {
-            return;
-        };
         let Some(client) = api_store.try_get_value() else {
             return;
         };
@@ -96,19 +131,44 @@ pub fn FilesView(
         let Some((req_gen, gen_arc)) = files_gen.next_token() else {
             return;
         };
+        let req = FilesQuery {
+            q: query.get_untracked(),
+            kind: kind.get_untracked().query_value().map(str::to_owned),
+            space: space.get_untracked().map(SpaceName::into_inner),
+            before: cursor,
+            limit: None,
+        };
         if append {
+            abort_append();
             set_loading_more.set(true);
         } else {
+            fetch_abort.update_value(|slot| {
+                if let Some(ctrl) = slot.take() {
+                    ctrl.abort();
+                }
+            });
+            abort_append();
+            set_items.set(Vec::new());
+            set_next_cursor.set(None);
+            set_loading_more.set(false);
+            set_error.set(None);
             set_loading.set(true);
         }
-        req.before = cursor;
+        let controller = web_sys::AbortController::new().ok();
+        let signal = controller.as_ref().map(|c| c.signal());
+        if append {
+            append_abort.set_value(controller);
+        } else {
+            fetch_abort.set_value(controller);
+        }
         spawn_local(async move {
-            let res = client.files(&req).await;
+            let res = client.files(&req).signal_opt(signal.as_ref()).await;
             if !alive_tok.load(Ordering::Acquire) || gen_arc.load(Ordering::Acquire) != req_gen {
                 return;
             }
             match res {
                 Ok(resp) => {
+                    last_failed.set_value(false);
                     let _ = set_error.try_set(None);
                     let _ = set_next_cursor.try_set(resp.next_cursor);
                     if append {
@@ -118,6 +178,10 @@ pub fn FilesView(
                     }
                 }
                 Err(err) => {
+                    if signal.as_ref().is_some_and(|s| s.aborted()) {
+                        return;
+                    }
+                    last_failed.set_value(true);
                     if err.is_unauthorized() || err.reauth_url.is_some() {
                         on_auth_err(err);
                     } else {
@@ -131,10 +195,21 @@ pub fn FilesView(
     };
 
     Effect::new(move || {
+        let _ = kind.get();
+        let _ = space.get();
+        let _ = query.get();
+        let _ = retry_nonce.get();
         fetch_page(None, false);
     });
 
     on_cleanup(move || {
+        cancel_debounce();
+        fetch_abort.update_value(|slot| {
+            if let Some(ctrl) = slot.take() {
+                ctrl.abort();
+            }
+        });
+        abort_append();
         upload_gen.bump();
         if let Some(ctrl) = upload_abort.try_get_value().flatten() {
             upload_abort.set_value(None);
@@ -308,10 +383,103 @@ pub fn FilesView(
         }
     };
 
+    let handle_inline_input = move |next: String| {
+        let trimmed = next.trim().to_string();
+        set_filter_input.set(next);
+        // Cancel pending timer BEFORE equality check so type-then-revert cannot fire obsolete query.
+        cancel_debounce();
+        let prev = last_committed_trimmed.get_value();
+        let failed = last_failed.get_value();
+        if trimmed == prev && !failed {
+            return;
+        }
+        if let Ok(handle) = set_timeout_with_handle(
+            move || {
+                inline_debounce.set_value(None);
+                if filter_input.get_untracked().trim() != trimmed {
+                    return;
+                }
+                let prev_now = last_committed_trimmed.get_value();
+                if trimmed == prev_now {
+                    if last_failed.get_value() {
+                        set_retry_nonce.update(|n| *n = n.saturating_add(1));
+                    }
+                    return;
+                }
+                last_committed_trimmed.set_value(trimmed.clone());
+                let _ = on_update_route.try_run((
+                    ConsoleRoute::Files {
+                        kind: kind.get_untracked(),
+                        space: space.get_untracked(),
+                        query: (!trimmed.is_empty()).then_some(trimmed),
+                    },
+                    true,
+                ));
+            },
+            Duration::from_millis(180),
+        ) {
+            inline_debounce.set_value(Some(handle));
+        }
+    };
+
+    let clear_inline_filter = move || {
+        cancel_debounce();
+        set_filter_input.set(String::new());
+        if !last_committed_trimmed.get_value().is_empty() {
+            last_committed_trimmed.set_value(String::new());
+            let _ = on_update_route.try_run((
+                ConsoleRoute::Files {
+                    kind: kind.get_untracked(),
+                    space: space.get_untracked(),
+                    query: None,
+                },
+                true,
+            ));
+        }
+    };
+
     view! {
         <div class="filter-bar">
             <h2 style="margin:0;">"Files"</h2>
-            <div class="pill-group">
+            <div class="pill-group" style="align-items:center;">
+                <div class="inline-search-wrap">
+                    <input
+                        node_ref=filter_input_ref
+                        type="text"
+                        class="text-input inline-search-input"
+                        data-inline-filter="true"
+                        placeholder="Filter files (/)..."
+                        aria-label="Filter files by filename or description"
+                        prop:value=move || filter_input.get()
+                        on:input=move |ev| handle_inline_input(event_target_value(&ev))
+                        on:keydown=move |ev: ev::KeyboardEvent| {
+                            if ev.key() == "Escape" {
+                                ev.prevent_default();
+                                ev.stop_propagation();
+                                if !filter_input.get_untracked().is_empty() {
+                                    clear_inline_filter();
+                                } else if let Some(el) = filter_input_ref.get_untracked() {
+                                    let _ = el.blur();
+                                }
+                            }
+                        }
+                    />
+                    <Show when=move || !filter_input.get().is_empty()>
+                        <button
+                            type="button"
+                            class="inline-search-clear"
+                            aria-label="Clear file filter"
+                            on:click=move |_| {
+                                clear_inline_filter();
+                                if let Some(el) = filter_input_ref.get_untracked() {
+                                    let _ = el.focus();
+                                }
+                            }
+                        >
+                            "x"
+                        </button>
+                    </Show>
+                </div>
                 {FileKindFilter::VARIANTS
                     .iter()
                     .copied()
@@ -320,9 +488,16 @@ pub fn FilesView(
                             <button
                                 type="button"
                                 class="btn btn-sm"
-                                class:btn-primary=move || kind == k
+                                class:btn-primary=move || kind.get() == k
                                 on:click=move |_| {
-                                    let _ = on_kind.try_run(k);
+                                    let _ = on_update_route.try_run((
+                                        ConsoleRoute::Files {
+                                            kind: k,
+                                            space: space.get_untracked(),
+                                            query: query.get_untracked(),
+                                        },
+                                        false,
+                                    ));
                                 }
                             >
                                 {k.label()}
@@ -450,13 +625,45 @@ pub fn FilesView(
         </Show>
 
         {move || error.get().map(|msg| view! {
-            <div class="banner banner-err"><span>{msg}</span></div>
+            <div class="banner banner-err" role="alert">
+                <span>{msg}</span>
+                <button
+                    type="button"
+                    class="btn btn-sm"
+                    on:click=move |_| set_retry_nonce.update(|n| *n = n.saturating_add(1))
+                >
+                    "Retry"
+                </button>
+            </div>
         })}
 
         <Show
             when=move || !loading.get()
             fallback=|| view! { <p class="muted">"Loading files..."</p> }
         >
+            <Show
+                when=move || !items.get().is_empty()
+                fallback=move || {
+                    let filtered = kind.get() != FileKindFilter::All
+                        || query.get().is_some()
+                        || space.get().is_some();
+                    view! {
+                        <div class="empty-state-card">
+                            <FolderMascot scene=if filtered { MascotScene::Search } else { MascotScene::Empty } />
+                            <h3 style="margin:0 0 6px;">
+                                {if filtered { "No matching files" } else { "No files yet" }}
+                            </h3>
+                            <p class="muted" style="margin:0;">
+                                {if filtered {
+                                    "Try clearing the search query or file type filter."
+                                } else {
+                                    "Upload a private file above or attach files inside any document."
+                                }}
+                            </p>
+                        </div>
+                    }
+                }
+            >
             <div class="table-card">
                 <table>
                     <thead>
@@ -525,6 +732,7 @@ pub fn FilesView(
                     </tbody>
                 </table>
             </div>
+            </Show>
 
             {move || next_cursor.get().map(|cursor| view! {
                 <div style="margin-top:14px;text-align:center;">

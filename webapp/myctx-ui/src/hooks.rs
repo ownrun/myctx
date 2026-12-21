@@ -2,6 +2,108 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 use leptos::prelude::*;
+use wasm_bindgen::JsCast;
+
+/// Return `true` when an event target is an interactive text-entry control (`input`, `textarea`,
+/// `select`, or `contenteditable`), so single-key shortcuts do not hijack typing.
+pub fn is_typing_target(target: Option<web_sys::EventTarget>) -> bool {
+    let Some(el) = target.and_then(|t| t.dyn_into::<web_sys::Element>().ok()) else {
+        return false;
+    };
+    let tag = el.tag_name();
+    if tag.eq_ignore_ascii_case("input")
+        || tag.eq_ignore_ascii_case("textarea")
+        || tag.eq_ignore_ascii_case("select")
+    {
+        return true;
+    }
+    if el
+        .dyn_ref::<web_sys::HtmlElement>()
+        .is_some_and(|h| h.is_content_editable())
+    {
+        return true;
+    }
+    el.closest("[contenteditable=\"true\"], [contenteditable=\"\"]")
+        .ok()
+        .flatten()
+        .is_some()
+}
+
+/// Return `true` if any modal dialog (`[role="dialog"][aria-modal="true"]`) is currently mounted.
+pub fn has_blocking_dialog() -> bool {
+    web_sys::window()
+        .and_then(|w| w.document())
+        .and_then(|d| {
+            d.query_selector("[role=\"dialog\"][aria-modal=\"true\"]")
+                .ok()
+        })
+        .flatten()
+        .is_some()
+}
+
+const FOCUSABLE_SELECTOR: &str = concat!(
+    "a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), ",
+    "textarea:not([disabled]), [tabindex]:not([tabindex=\"-1\"])"
+);
+
+/// Keep `Tab` / `Shift+Tab` keyboard focus circulating inside a dialog container.
+pub fn trap_dialog_tab(dialog: &web_sys::Element, ev: &web_sys::KeyboardEvent) {
+    if ev.key() != "Tab" {
+        return;
+    }
+    let Ok(list) = dialog.query_selector_all(FOCUSABLE_SELECTOR) else {
+        return;
+    };
+    let mut focusables = Vec::new();
+    for idx in 0..list.length() {
+        if let Some(node) = list.item(idx)
+            && let Ok(el) = node.dyn_into::<web_sys::HtmlElement>()
+        {
+            focusables.push(el);
+        }
+    }
+    if focusables.is_empty() {
+        ev.prevent_default();
+        return;
+    }
+    let active = web_sys::window()
+        .and_then(|w| w.document())
+        .and_then(|d| d.active_element());
+    let first = &focusables[0];
+    let last = &focusables[focusables.len() - 1];
+    let active_in_list = active.as_ref().and_then(|cur| {
+        let cur_node: &web_sys::Node = cur.as_ref();
+        focusables
+            .iter()
+            .position(|el| el.is_same_node(Some(cur_node)))
+    });
+
+    if ev.shift_key() {
+        if matches!(active_in_list, None | Some(0)) {
+            ev.prevent_default();
+            let _ = last.focus();
+        }
+    } else if active_in_list.is_none() || active_in_list == Some(focusables.len() - 1) {
+        ev.prevent_default();
+        let _ = first.focus();
+    }
+}
+
+/// Restore focus to a previously focused element on the next macrotask turn so any `inert`
+/// attribute removed from the background shell during unmount has already cleared in the DOM.
+pub fn restore_focus_deferred(target: Option<web_sys::HtmlElement>) {
+    let Some(el) = target else {
+        return;
+    };
+    let _ = set_timeout_with_handle(
+        move || {
+            if el.is_connected() {
+                let _ = el.focus();
+            }
+        },
+        std::time::Duration::ZERO,
+    );
+}
 
 /// `Copy` owner-scoped liveness guard. Snapshot `.token()` synchronously before `spawn_local`
 /// and check `.load(Ordering::Acquire)` after every `.await` without touching disposed arenas.

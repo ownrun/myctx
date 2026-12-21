@@ -508,3 +508,53 @@ fn strum_and_serde_enum_representations_stay_in_lockstep() -> Result<(), Box<dyn
     assert_lockstep::<ApprovalDecision>()?;
     Ok(())
 }
+
+#[test]
+fn search_match_parses_file_secret_file_and_secret_field_hits() -> TestResult {
+    use crate::content::{ContentDocumentSummary, SearchMatch};
+
+    let file_id = Uuid::now_v7();
+    let doc = ContentDocumentSummary {
+        id: Uuid::now_v7(),
+        space: "alice".to_string(),
+        title: "Home insurance".to_string(),
+        snippet: "Policy overview".to_string(),
+        snippet_segments: None,
+        tags: vec!["insurance".to_string()],
+        external_key: Some("email:42".to_string()),
+        starts_on: None,
+        ends_on: None,
+        days_left: None,
+        version: 1,
+        updated_at: "2026-12-20T00:00:00Z".to_string(),
+        archived_at: None,
+        file_count: 1,
+        has_secret: true,
+        my_access: "owner".to_string(),
+        score: Some(0.92),
+        matches: Some(serde_json::json!([
+            { "kind": "secret_field", "key": "policy_pin" },
+            { "kind": "secret_file", "file_id": file_id, "filename": "id-card.pdf", "page": 2 },
+            { "kind": "file", "file_id": file_id, "filename": "policy.pdf", "excerpt": "Coverage until 2027" },
+            { "kind": "unknown_future_kind", "foo": 1 }
+        ])),
+        match_type: Some("semantic".to_string()),
+    };
+
+    assert!(doc.is_email_document());
+    let hits = doc.parsed_matches();
+    assert_eq!(hits.len(), 3);
+    assert_eq!(
+        hits[0],
+        SearchMatch::SecretField {
+            key: "policy_pin".to_string()
+        }
+    );
+    assert_eq!(hits[0].label(), "Secret field: policy_pin");
+    assert!(hits[0].is_secret_field());
+    assert_eq!(hits[1].label(), "Secret file: id-card.pdf (page 2)");
+    assert_eq!(hits[1].file_id(), Some(file_id));
+    assert_eq!(hits[2].label(), "File: policy.pdf");
+    assert_eq!(hits[2].excerpt(), Some("Coverage until 2027"));
+    Ok(())
+}

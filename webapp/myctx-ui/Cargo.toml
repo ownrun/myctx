@@ -16,11 +16,13 @@ wasm-bindgen = { workspace = true }
 web-sys = { workspace = true, features = [
   "Document",
   "Element",
+  "EventTarget",
   "HtmlButtonElement",
   "HtmlElement",
   "KeyboardEvent",
   "Location",
   "Node",
+  "NodeList",
   "Window",
 ] }
 
