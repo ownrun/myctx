@@ -40,7 +40,6 @@ myctx-blobs = { workspace = true, features = ["test-util"] }
 myctx-files = { workspace = true, features = ["test-util"] }
 myctx-oauth = { workspace = true, features = ["test-util"] }
 rstest = { workspace = true }
-rustls = { workspace = true }
 secrecy = { workspace = true }
 sqlx = { workspace = true }
 tokio = { workspace = true, features = ["test-util"] }
