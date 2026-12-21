@@ -1,0 +1,44 @@
+check_dev = false
+check_build = true
+check_optional = true
+
+[[layer]]
+name = "domain"
+dir = "domain"
+may_depend_on = ["domain"]
+
+[[layer]]
+name = "server"
+dir = "server"
+may_depend_on = ["domain", "server"]
+
+[[layer]]
+name = "webapp"
+dir = "webapp"
+may_depend_on = ["domain", "webapp"]
+
+# Outbound clients may depend on http transitively.
+[[crate]]
+name = "myctx-core"
+deny = ["http"]
+
+[[crate]]
+name = "myctx-files"
+deny = ["http"]
+
+[[crate]]
+name = "myctx-oauth"
+deny = ["http"]
+
+# Only the mock server needs Axum.
+[[crate]]
+name = "myctx-blobs"
+allow = ["myctx-config", "myctx-types"]
+
+[[crate]]
+name = "myctx-config"
+allow = ["myctx-types"]
+
+[[crate]]
+name = "myctx-types"
+allow = []

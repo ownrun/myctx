@@ -140,7 +140,10 @@ jobs:
       - name: Check all licenses in the UI lockfile
         run: python3 scripts/check.py --npm
 
-      - name: Check portable crate and webapp dependency boundaries
+      - name: Check workspace layers and direct dependencies
+        run: cargo test --locked -p myctx-architecture
+
+      - name: Check isolated host and Wasm dependency trees
         run: bash .github/ci/dependencies.sh
 
       - name: Install cargo-machete and cargo-deny
