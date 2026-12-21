@@ -20,6 +20,8 @@ tracing = { workspace = true }
 uuid = { workspace = true }
 
 [dev-dependencies]
+axum = { workspace = true }
+myctx-postgres-tests = { path = "../../postgres" }
 tokio = { workspace = true, features = ["test-util"] }
 
 [lints]

@@ -41,6 +41,8 @@ zeroize = { workspace = true }
 [dev-dependencies]
 age = { workspace = true }
 jsonwebtoken = { workspace = true }
+myctx-api-tests = { path = "../myctx-api-tests" }
+myctx-postgres-tests = { path = "../../postgres" }
 myctx-blobs = { workspace = true, features = ["test-util"] }
 rstest = { workspace = true }
 

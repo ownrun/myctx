@@ -70,7 +70,7 @@ def path_cases():
         (".github/docker/verify_upgrade.sh", {"package"}),
         ("server/myctx/src/admin_cli/mod.rs", server | {"format", "package"}),
         ("server/myctx-config/src/files.rs", server | {"format", "package"}),
-        (".github/docker/restore_pg.sh", {"rust", "e2e", "package"}),
+        (".github/docker/restore_pg.sh", {"rust", "operations", "package"}),
         (".github/release.py", {"mcp", "package"}),
         ("server/myctx/src/pdf.rs", server | {"format", "package"}),
         (".github/actions/browser/action.yml", {"console", "demo", "webapp"}),
@@ -85,7 +85,10 @@ def path_cases():
         ("postgres/benchmarks/search_previews.sql", set()),
         ("postgres/tests/postgres.rs", {"format", "rust", "sql"}),
         ("postgres/src/lib.rs", server | {"format"}),
-        ("server/myctx-e2e/tests/e2e_pg18.rs", {"format", "rust", "e2e"}),
+        ("server/myctx-api-tests/tests/http/main.rs", {"format", "rust", "api"}),
+        ("server/myctx-api-tests/src/fixtures.rs", {"format", "rust", "api", "operations"}),
+        ("server/myctx/tests/ops/admin.rs", {"format", "rust", "operations"}),
+        ("server/myctx-store/tests/indexing/main.rs", {"format", "rust", "indexing"}),
         ("server/myctx-http/ui/tests/browser.ts", {"console"}),
         ("webapp/myctx-web/style.css", {"webapp"}),
         ("webapp/myctx-web/src/app.rs", {"format", "webapp"}),
@@ -178,8 +181,9 @@ class Routing(unittest.TestCase):
         for suite in changes.SUITES:
             with self.subTest(suite=suite):
                 flags[suite] = "true"
-                job = {"sql": "postgres", "e2e": "postgres",
-                       "preview": "demo", "agent": "demo"}.get(suite, suite)
+                job = "postgres" if suite in changes.LIVE else {
+                    "preview": "demo", "agent": "demo"
+                }.get(suite, suite)
                 with self.assertRaises(SystemExit):
                     changes.check(needs)
                 needs[job]["result"] = "success"

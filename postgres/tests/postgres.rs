@@ -2,51 +2,42 @@
 
 use std::env;
 use std::fs;
-use std::ops::AsyncFnOnce;
 use std::panic::AssertUnwindSafe;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use anyhow::{Context, Result, ensure};
 use futures_util::FutureExt as _;
-use myctx_postgres_tests::{TestDatabase, replace_db_and_creds, with_database};
+use myctx_postgres_tests::{TestDatabase, isolated, replace_db_and_creds};
 use percent_encoding::percent_decode_str;
 use sqlx::migrate::Migration;
 use sqlx::postgres::PgPoolOptions;
 use sqlx::{Connection, Executor, PgConnection};
-use tokio::sync::Mutex;
 use url::Url;
-use uuid::Uuid;
 
-async fn isolated(run: impl AsyncFnOnce(&TestDatabase) -> Result<()>) -> Result<()> {
-    // Roles are cluster-wide, even if the caller omits --test-threads=1.
-    static ROLES: Mutex<()> = Mutex::const_new(());
-    let _guard = ROLES.lock().await;
-    let url = env::var("MYCTX_TEST_ADMIN_URL")
-        .context("Set MYCTX_TEST_ADMIN_URL to a fresh disposable PostgreSQL 18 service")?;
-    let maintenance = replace_db_and_creds(&url, None, None, "postgres")?;
+#[tokio::test]
+async fn panic_drops_test_database() -> Result<()> {
+    let mut name = String::new();
+    let outcome = AssertUnwindSafe(isolated(async |db| {
+        name.clone_from(&db.name);
+        std::panic::resume_unwind(Box::new("exercise cleanup"));
+    }))
+    .catch_unwind()
+    .await;
+    assert!(outcome.is_err() && !name.is_empty());
+    let maintenance =
+        replace_db_and_creds(&env::var("MYCTX_TEST_ADMIN_URL")?, None, None, "postgres")?;
     let pool = PgPoolOptions::new()
         .max_connections(1)
         .connect(&maintenance)
         .await?;
-    let existing: Vec<String> = sqlx::query_scalar(
-        "SELECT rolname::text FROM pg_roles WHERE rolname IN ('context','myctx_user','myctx_vault','myctx_mcp')",
-    ).fetch_all(&pool).await?;
-    ensure!(
-        existing.is_empty(),
-        "Test cluster already has myctx roles: {existing:?}"
-    );
-    let password = Uuid::now_v7().simple().to_string();
-    pool.execute(sqlx::AssertSqlSafe(format!(
-        "CREATE ROLE context LOGIN PASSWORD '{password}'"
-    )))
-    .await?;
-    let result = AssertUnwindSafe(with_database(&pool, &url, &password, run))
-        .catch_unwind()
-        .await;
-    pool.execute("DROP ROLE IF EXISTS myctx_mcp, myctx_vault, myctx_user, context")
-        .await?;
-    result.unwrap_or_else(|panic| std::panic::resume_unwind(panic))
+    let exists: bool =
+        sqlx::query_scalar("SELECT EXISTS (SELECT FROM pg_database WHERE datname = $1)")
+            .bind(name)
+            .fetch_one(&pool)
+            .await?;
+    assert!(!exists);
+    Ok(())
 }
 
 #[tokio::test]

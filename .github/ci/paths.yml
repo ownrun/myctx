@@ -23,7 +23,8 @@ server:
   - '!examples/{demo,integrations/{docker,caddy,pdf,rauthy-external-as}}/**'
   - '!one-click-deploy/**'
   - '!server/myctx-http/ui/**'
-  - '!server/myctx-e2e/**'
+  - '!server/myctx-api-tests/**'
+  - '!server/{myctx,myctx-store}/tests/**'
   - '!postgres/{tests,benchmarks}/**'
   - '!webapp/**'
 manifest: '**/Cargo.toml'
@@ -55,8 +56,15 @@ rust:
 sql:
   - 'postgres/migrations/**'
   - 'postgres/tests/**'
-e2e:
-  - 'server/myctx-e2e/**'
+api:
+  - 'server/myctx-api-tests/**'
+  - '!**/*.[mM][dD]'
+indexing:
+  - 'server/myctx-store/tests/**'
+  - '!**/*.[mM][dD]'
+operations:
+  - 'server/myctx/tests/**'
+  - 'server/myctx-api-tests/src/**'
   - .github/docker/restore_pg.sh
   - '!**/*.[mM][dD]'
 mcp:

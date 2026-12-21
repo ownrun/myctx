@@ -2754,12 +2754,14 @@ dependencies = [
  "futures-util",
  "http",
  "jsonwebtoken",
+ "myctx-api-tests",
  "myctx-blobs",
  "myctx-core",
  "myctx-files",
  "myctx-http",
  "myctx-mcp",
  "myctx-oauth",
+ "myctx-postgres-tests",
  "myctx-sources",
  "myctx-store",
  "rand",
@@ -2778,6 +2780,35 @@ dependencies = [
  "tracing-subscriber",
  "uuid",
  "zeroize",
+]
+
+[[package]]
+name = "myctx-api-tests"
+version = "0.1.2"
+dependencies = [
+ "age",
+ "anyhow",
+ "axum",
+ "base64 0.23.1",
+ "chrono",
+ "cookie",
+ "futures-util",
+ "http",
+ "jsonwebtoken",
+ "myctx",
+ "myctx-blobs",
+ "myctx-postgres-tests",
+ "reqwest",
+ "secrecy",
+ "serde_json",
+ "sha2 0.11.3",
+ "sqlx",
+ "tokio",
+ "tower",
+ "tracing",
+ "tracing-subscriber",
+ "url",
+ "uuid",
 ]
 
 [[package]]
@@ -2862,36 +2893,6 @@ dependencies = [
  "thiserror 2.0.21",
  "tokio",
  "tracing",
- "uuid",
-]
-
-[[package]]
-name = "myctx-e2e"
-version = "0.1.2"
-dependencies = [
- "age",
- "anyhow",
- "axum",
- "base64 0.23.1",
- "chrono",
- "cookie",
- "futures-util",
- "http",
- "jsonwebtoken",
- "myctx",
- "myctx-blobs",
- "myctx-postgres-tests",
- "reqwest",
- "rustls",
- "secrecy",
- "serde_json",
- "sha2 0.11.3",
- "sqlx",
- "tokio",
- "tower",
- "tracing",
- "tracing-subscriber",
- "url",
  "uuid",
 ]
 
@@ -3042,6 +3043,7 @@ dependencies = [
  "myctx",
  "myctx-config",
  "percent-encoding",
+ "rustls",
  "serde_json",
  "sqlx",
  "tokio",
@@ -3088,9 +3090,11 @@ name = "myctx-store"
 version = "0.1.2"
 dependencies = [
  "anyhow",
+ "axum",
  "chrono",
  "hex",
  "myctx-core",
+ "myctx-postgres-tests",
  "reqwest",
  "serde",
  "serde_json",
