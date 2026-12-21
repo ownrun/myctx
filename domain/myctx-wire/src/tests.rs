@@ -3,12 +3,18 @@ use myctx_types::{
 };
 use uuid::Uuid;
 
-use crate::agents::{AgentDocumentsQuery, AgentLimitsRequest, AgentView, SecretApprovalView};
+use crate::agents::{
+    AgentDocumentsQuery, AgentLimitsRequest, AgentView, ApprovalDecision, SecretApprovalView,
+};
 use crate::auth::{LinkIdentityPayload, MeResponse, UploadCapabilitiesView};
-use crate::circles::{CreateCircleRequest, MoveDocumentSpaceRequest};
+use crate::circles::{
+    AclRole, CircleAccess, CreateCircleRequest, InviteCircleMemberRequest,
+    MoveDocumentSpaceRequest, SetCircleAccessRequest,
+};
 use crate::content::{
-    AgentNameRequest, CreateDocumentLinkRequest, PutSecretRequest, SecretRevealResponse,
-    UpdateContentDocumentRequest,
+    AgentNameRequest, ApprovalAction, ApprovalDecisionRequest, CreateDocumentLinkRequest,
+    FileStorageKind, MultipartInitRequest, PutSecretRequest, SecretRevealResponse,
+    UpdateContentDocumentRequest, UploadedFileView,
 };
 use crate::sources::{EmailImportStatusWire, ImapTlsModeWire, SourcePayload, SyncModeWire};
 use crate::{ApiErrorBody, ApiErrorEnvelope, DeletedResponse, OkResponse};
@@ -232,6 +238,80 @@ fn wire_nutype_fields_sanitize_and_reject_invalid_values() -> TestResult {
     }))?;
     assert_eq!(approval.connection_id, ConnectionId::try_new(&digest)?);
     assert_eq!(approval.field_id, SecretFieldId::try_new(&digest)?);
+    assert_eq!(approval.decision, ApprovalDecision::Pending);
     assert_eq!(approval.space.as_deref(), Some(long_space.as_str()));
+
+    let invite: InviteCircleMemberRequest = serde_json::from_value(serde_json::json!({
+        "member": "alice",
+        "role": "owner"
+    }))?;
+    assert_eq!(invite.role, AclRole::Owner);
+    assert!(
+        serde_json::from_value::<SetCircleAccessRequest>(serde_json::json!({ "access": "admin" }))
+            .is_err()
+    );
+    assert_eq!(
+        serde_json::from_value::<SetCircleAccessRequest>(serde_json::json!({ "access": "read" }))?
+            .access,
+        CircleAccess::Read
+    );
+
+    let decide: ApprovalDecisionRequest = serde_json::from_value(serde_json::json!({
+        "action": "revoke_connection",
+        "expected_ids": [Uuid::now_v7()]
+    }))?;
+    assert_eq!(decide.action, ApprovalAction::RevokeConnection);
+    assert!(
+        serde_json::from_value::<ApprovalDecisionRequest>(serde_json::json!({ "action": "allow" }))
+            .is_err()
+    );
+
+    let init: MultipartInitRequest = serde_json::from_value(serde_json::json!({
+        "filename": "  scan.pdf  ",
+        "total_size_bytes": 1024,
+        "description": "  Receipt  ",
+        "expected_sha256": digest
+    }))?;
+    assert_eq!(init.filename.as_str(), "scan.pdf");
+    assert_eq!(
+        init.description.as_ref().map(ShortDescription::as_str),
+        Some("Receipt")
+    );
+    assert!(
+        serde_json::from_value::<MultipartInitRequest>(serde_json::json!({
+            "filename": "bad\nname.pdf",
+            "total_size_bytes": 1024
+        }))
+        .is_err()
+    );
+
+    let uploaded: UploadedFileView = serde_json::from_value(serde_json::json!({
+        "file_id": Uuid::now_v7(),
+        "document_id": Uuid::now_v7(),
+        "space": "alice",
+        "filename": "scan.pdf",
+        "mime_type": "application/pdf",
+        "size_bytes": 1024,
+        "checksum": digest,
+        "storage": "blob",
+        "created_by": "alice",
+        "created_at": "2026-12-20T00:00:00Z"
+    }))?;
+    assert_eq!(uploaded.storage, FileStorageKind::Blob);
+    assert!(
+        serde_json::from_value::<UploadedFileView>(serde_json::json!({
+            "file_id": Uuid::now_v7(),
+            "document_id": Uuid::now_v7(),
+            "space": "alice",
+            "filename": "scan.pdf",
+            "mime_type": "application/pdf",
+            "size_bytes": 1024,
+            "checksum": digest,
+            "storage": "disk",
+            "created_by": "alice",
+            "created_at": "2026-12-20T00:00:00Z"
+        }))
+        .is_err()
+    );
     Ok(())
 }

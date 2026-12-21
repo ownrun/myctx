@@ -1,6 +1,7 @@
 use std::fmt;
 
-use myctx_types::{AgentName, LinkRelation, ShortDescription};
+pub use myctx_types::FileStorageKind;
+use myctx_types::{AgentName, LinkRelation, Sha256Hex, ShortDescription, UploadFilename};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
@@ -425,10 +426,49 @@ pub struct AgentNameRequest {
     pub name: AgentName,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ApprovalAction {
+    Once,
+    Always,
+    Deny,
+    Revoke,
+    RevokeAgent,
+    RevokeConnection,
+    RevokeField,
+}
+
+impl ApprovalAction {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Once => "once",
+            Self::Always => "always",
+            Self::Deny => "deny",
+            Self::Revoke => "revoke",
+            Self::RevokeAgent => "revoke_agent",
+            Self::RevokeConnection => "revoke_connection",
+            Self::RevokeField => "revoke_field",
+        }
+    }
+
+    pub fn parse_exact(raw: &str) -> Option<Self> {
+        match raw {
+            "once" => Some(Self::Once),
+            "always" => Some(Self::Always),
+            "deny" => Some(Self::Deny),
+            "revoke" => Some(Self::Revoke),
+            "revoke_agent" => Some(Self::RevokeAgent),
+            "revoke_connection" => Some(Self::RevokeConnection),
+            "revoke_field" => Some(Self::RevokeField),
+            _ => None,
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ApprovalDecisionRequest {
-    pub action: String,
+    pub action: ApprovalAction,
     #[serde(default)]
     pub expected_ids: Option<Vec<Uuid>>,
 }
@@ -549,14 +589,14 @@ pub struct RelatedDocumentView {
 pub struct MultipartInitRequest {
     #[serde(default)]
     pub is_secret: bool,
-    pub filename: String,
+    pub filename: UploadFilename,
     pub total_size_bytes: u64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub description: Option<String>,
+    pub description: Option<ShortDescription>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mime_type: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub expected_sha256: Option<String>,
+    pub expected_sha256: Option<Sha256Hex>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub replace_file_id: Option<Uuid>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -629,7 +669,7 @@ pub struct UploadedFileView {
     pub mime_type: String,
     pub size_bytes: u64,
     pub checksum: String,
-    pub storage: String,
+    pub storage: FileStorageKind,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub external_uri: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -639,10 +679,6 @@ pub struct UploadedFileView {
 }
 
 impl UploadedFileView {
-    pub fn is_valid_storage(&self) -> bool {
-        matches!(self.storage.as_str(), "blob" | "inline" | "external")
-    }
-
     pub fn validate(&self, expected_document_id: Option<Uuid>) -> Result<(), &'static str> {
         if self.filename.trim().is_empty() {
             return Err("Uploaded file response is missing filename.");
@@ -652,9 +688,6 @@ impl UploadedFileView {
         }
         if self.checksum.trim().is_empty() {
             return Err("Uploaded file response is missing checksum.");
-        }
-        if !self.is_valid_storage() {
-            return Err("Uploaded file response has an unrecognized storage kind.");
         }
         if let Some(expected) = expected_document_id
             && self.document_id != expected

@@ -2,6 +2,20 @@ use myctx_types::{AgentId, CircleName, ConnectionId, SecretFieldId};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ApprovalDecision {
+    Pending,
+    Once,
+    Always,
+}
+
+impl ApprovalDecision {
+    pub const fn is_pending(self) -> bool {
+        matches!(self, Self::Pending)
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AgentTokenView {
     pub until: String,
@@ -96,7 +110,7 @@ pub struct SecretApprovalView {
     pub reported_name: Option<String>,
     pub field_id: SecretFieldId,
     pub can_remember: bool,
-    pub decision: String,
+    pub decision: ApprovalDecision,
     pub requested_at: String,
     pub granted_at: Option<String>,
     pub expires_at: Option<String>,

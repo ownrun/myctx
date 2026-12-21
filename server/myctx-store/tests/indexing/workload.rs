@@ -36,6 +36,7 @@ pub async fn run(env: &StoreFixture) -> Result<()> {
 
     keyword_search(env).await?;
     attachment_window(env).await?;
+    mixed_evidence(env).await?;
     passage_search(env).await?;
     enroll_embeddings(&env.ephemeral_admin_pool, env.alice_id.as_uuid()).await?;
     queue_work(env).await?;
@@ -285,9 +286,9 @@ async fn passage_search(env: &StoreFixture) -> Result<()> {
     assert_eq!(hits.len(), 2);
     let mut stale = hits.clone();
     stale[0].version -= 1;
-    load_search_previews(&mut tx, &mut stale[..1]).await?;
+    load_search_previews(&mut tx, &mut stale[..1], query.query.as_deref()).await?;
     assert!(stale[0].snippet.is_none());
-    load_search_previews(&mut tx, &mut hits).await?;
+    load_search_previews(&mut tx, &mut hits, query.query.as_deref()).await?;
     assert_eq!(hits[0].title, "Observatory");
     assert_eq!(
         hits[0].snippet.as_deref(),
@@ -351,12 +352,13 @@ async fn keyword_search(env: &StoreFixture) -> Result<()> {
         1,
         "one document grant batch across all keyword sources"
     );
-    // One typo-expansion probe, then one document and one file per hit.
-    assert_eq!(ranked.4 - before.4, 2 * i64::from(query.sql_limit) + 1);
+    // One point policy per returned document. No typo or file point checks.
+    assert_eq!(ranked.4 - before.4, i64::from(query.sql_limit));
+    assert!(hits.iter().all(|hit| hit.matches.is_none()));
     tx.execute("SET LOCAL ROLE myctx_vault").await?;
 
     // Only the selected page should render, even with a cached plan.
-    load_search_previews(&mut tx, &mut hits[3..5]).await?;
+    load_search_previews(&mut tx, &mut hits[3..5], query.query.as_deref()).await?;
     for (pos, hit) in hits.iter().enumerate() {
         assert_eq!(
             hit.snippet.as_deref(),
@@ -365,9 +367,9 @@ async fn keyword_search(env: &StoreFixture) -> Result<()> {
     }
     // A changed version or narrower read scope must suppress the second read.
     hits[5].version -= 1;
-    load_search_previews(&mut tx, &mut hits[5..6]).await?;
+    load_search_previews(&mut tx, &mut hits[5..6], query.query.as_deref()).await?;
     tx.execute("SET LOCAL myctx.scopes = 'vault:read'").await?;
-    load_search_previews(&mut tx, &mut hits[6..7]).await?;
+    load_search_previews(&mut tx, &mut hits[6..7], query.query.as_deref()).await?;
     assert!(hits[5].snippet.is_none() && hits[6].snippet.is_none());
     let rendered: i64 = sqlx::query_scalar(calls).fetch_one(&mut *tx).await?;
     assert_eq!(rendered, 2, "render one headline per visible page row");
@@ -384,15 +386,23 @@ async fn keyword_search(env: &StoreFixture) -> Result<()> {
     );
     let after = checks(&mut tx).await?;
     tx.rollback().await?;
-    for hit in &hits {
+    for (pos, hit) in hits.iter().enumerate() {
         assert!(hit.my_access_level >= 1);
+        if !(3..5).contains(&pos) {
+            assert!(hit.matches.is_none());
+            continue;
+        }
         assert_eq!(hit.match_type.as_deref(), Some("title+fts"));
         assert_eq!(
             hit.matches.as_ref().map(|m| &m[0]["filename"]),
             Some(&serde_json::json!("review.txt"))
         );
     }
-    assert_eq!(after.4 - ranked.4, 2, "check the two current preview rows");
+    assert_eq!(
+        after.4 - ranked.4,
+        4,
+        "check only two documents and their files"
+    );
     Ok(())
 }
 
@@ -431,15 +441,19 @@ async fn attachment_window(env: &StoreFixture) -> Result<()> {
         space: None,
         tags: None,
         include_archived: false,
-        sql_limit: 1,
+        sql_limit: 2,
         expiring: None,
         origin: None,
         source_prefix: None,
         sort: DocumentSortOrder::Title,
     };
-    let hits = query_lexical_in_tx(&mut tx, &query, true, true).await?;
-    assert_eq!(hits.len(), 1);
+    let mut hits = query_lexical_in_tx(&mut tx, &query, true, true).await?;
+    assert_eq!(hits.len(), 2);
+    assert!(hits.iter().all(|hit| hit.matches.is_none()));
     assert_eq!(hits[0].title, "Review 1");
+    let mut mixed = hits[..1].to_vec();
+    load_search_previews(&mut tx, &mut hits[..1], query.query.as_deref()).await?;
+    assert!(hits[1].matches.is_none());
     let matches = hits[0]
         .matches
         .as_ref()
@@ -465,13 +479,112 @@ async fn attachment_window(env: &StoreFixture) -> Result<()> {
         i64::from(FILES),
         "one visible page per winning file"
     );
-    // One document and at most three access checks per file (file, page
-    // and page parent). Losing matches must not add point checks.
+    // Both ranked documents, one selected parent, and at most three
+    // access checks per selected file (file, page and page parent).
     let lookups = checks(&mut tx).await?.4 - grants;
     assert!(
-        lookups <= 1 + 3 * i64::from(FILES),
+        lookups <= 3 + 3 * i64::from(FILES),
         "{lookups} scalar grant lookups"
     );
+
+    // A semantic hit on a different page of the same file must survive
+    // fusion as one match, with the first matching keyword page preferred.
+    mixed[0].matches = Some(serde_json::json!([{
+        "kind":"file", "file_id":matches[0]["file_id"], "page":2
+    }]));
+    tx.execute("SET LOCAL ROLE myctx_vault").await?;
+    load_search_previews(&mut tx, &mut mixed, query.query.as_deref()).await?;
+    assert_eq!(mixed[0].matches, hits[0].matches);
+
+    let mut restricted = hits[1..].to_vec();
+    tx.execute("SET LOCAL myctx.scopes='context:read'").await?;
+    load_search_previews(&mut tx, &mut restricted, query.query.as_deref()).await?;
+    assert!(restricted[0].matches.is_none());
+
+    // A replacement extraction can keep the same checksum and document
+    // version. Do not return unrelated text at the old page coordinates.
+    tx.execute("RESET ROLE").await?;
+    sqlx::query(
+        "UPDATE vault.file_pages SET body='different text'
+         WHERE file_id IN (SELECT id FROM vault.files WHERE document_id=$1)",
+    )
+    .bind(hits[1].id)
+    .execute(&mut *tx)
+    .await?;
+    tx.execute("SET LOCAL ROLE myctx_vault; SET LOCAL myctx.scopes='context:read,vault:read'")
+        .await?;
+    load_search_previews(&mut tx, &mut hits[1..], query.query.as_deref()).await?;
+    assert!(hits[1].matches.is_none());
+    tx.rollback().await?;
+    Ok(())
+}
+
+// A stale ordinary preview must not erase an independently matched
+// protected name. A successful preview must preserve order without duplicates.
+async fn mixed_evidence(env: &StoreFixture) -> Result<()> {
+    let mut tx = env.begin_vault_tx().await?;
+    let doc: Uuid = sqlx::query_scalar(
+        "INSERT INTO context.documents(space,title) VALUES (context.acting_user(),'Mixed') RETURNING id",
+    )
+    .fetch_one(&mut *tx)
+    .await?;
+    sqlx::query(
+        "INSERT INTO vault.files(document_id,filename,mime_type,data,is_secret)
+         VALUES ($1,'cobalt.txt','text/plain','sample',false),
+                ($1,'cobalt.pdf','application/pdf','private',true)",
+    )
+    .bind(doc)
+    .execute(&mut *tx)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO vault.secrets(document_id,data) VALUES ($1,'{"cobalt":"private"}')"#,
+    )
+    .bind(doc)
+    .execute(&mut *tx)
+    .await?;
+    tx.execute("SET LOCAL myctx.scopes='context:read,vault:read'")
+        .await?;
+    let query = SearchDocumentsQuery {
+        query: Some("cobalt".into()),
+        space: None,
+        tags: None,
+        include_archived: false,
+        sql_limit: 1,
+        expiring: None,
+        origin: None,
+        source_prefix: None,
+        sort: DocumentSortOrder::Relevance,
+    };
+    let mut hits = query_lexical_in_tx(&mut tx, &query, true, true).await?;
+    assert_eq!(hits.len(), 1);
+    assert_eq!(hits[0].id, doc);
+    let mut stale = hits.clone();
+    stale[0].version -= 1;
+    load_search_previews(&mut tx, &mut stale, query.query.as_deref()).await?;
+    let names = stale[0]
+        .matches
+        .as_ref()
+        .and_then(Value::as_array)
+        .context("missing protected names")?;
+    assert_eq!(names.len(), 2);
+    assert_eq!(
+        names[0],
+        serde_json::json!({"kind":"secret_field","key":"cobalt"})
+    );
+    assert_eq!(names[1]["kind"], "secret_file");
+    assert_eq!(names[1]["filename"], "cobalt.pdf");
+    assert!(names[1].get("excerpt").is_none());
+
+    load_search_previews(&mut tx, &mut hits, query.query.as_deref()).await?;
+    let all = hits[0]
+        .matches
+        .as_ref()
+        .and_then(Value::as_array)
+        .context("missing mixed hits")?;
+    assert_eq!(all.len(), 3);
+    assert_eq!(all[0], names[0]);
+    assert_eq!(all[1]["filename"], "cobalt.txt");
+    assert_eq!(all[2], names[1]);
     tx.rollback().await?;
     Ok(())
 }

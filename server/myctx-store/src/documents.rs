@@ -63,6 +63,8 @@ pub struct DocumentListRow {
     pub title: String,
     pub snippet: Option<String>,
     pub(crate) preview: Option<SearchPreview>,
+    // Internal keyword hints must never be serialized as public matches.
+    pub(crate) evidence: Option<serde_json::Value>,
     pub tags: Vec<String>,
     pub external_key: Option<String>,
     pub starts_on: Option<DateTime<Utc>>,
@@ -299,6 +301,7 @@ pub(crate) fn map_document_list_row(
             r.get("snippet")
         },
         preview: None,
+        evidence: None,
         tags: r.get("tags"),
         external_key: r.get("external_key"),
         starts_on: r.get("starts_on"),
@@ -359,6 +362,7 @@ pub async fn query_search_documents(
     }
     let include_secrets = cfg.server.allow_secrets;
     let keywords = q.clone();
+    let query = q.query.clone();
     let start = Instant::now();
     let mut semantic_times = crate::embeddings::QueryTimes::default();
     let mut keyword_us = None;
@@ -402,12 +406,20 @@ pub async fn query_search_documents(
         let Some(page) = rows.get_mut(preview_range.start..end) else {
             return Ok(rows);
         };
-        if page.iter().any(|row| row.preview.is_some()) {
+        if page
+            .iter()
+            .any(|row| row.preview.is_some() || row.evidence.is_some())
+        {
             let started = Instant::now();
             let page = pools
                 .with_user_tx(ctx, move |tx| {
                     Box::pin(async move {
-                        load_search_previews(tx, &mut rows[preview_range.start..end]).await?;
+                        load_search_previews(
+                            tx,
+                            &mut rows[preview_range.start..end],
+                            query.as_deref(),
+                        )
+                        .await?;
                         Ok(rows)
                     })
                 })
@@ -438,42 +450,54 @@ pub async fn query_search_documents(
     result
 }
 
-/// Fetch all document snippets for a selected page in one statement.
+/// Fetch document snippets and ordinary file evidence for the final page together.
 /// Access revoked or a version changed since ranking leaves the snippet absent.
 pub async fn load_search_previews(
     tx: &mut Transaction<'_, Postgres>,
     rows: &mut [DocumentListRow],
+    query: Option<&str>,
 ) -> Result<(), AppError> {
     #[derive(Serialize)]
     struct Request {
         id: Uuid,
         version: i32,
         #[serde(flatten)]
-        preview: SearchPreview,
+        preview: Option<SearchPreview>,
+        evidence: Option<serde_json::Value>,
     }
 
     let requests: Vec<_> = rows
         .iter_mut()
-        .filter_map(|row| {
-            Some(Request {
-                id: row.id,
-                version: row.version,
-                preview: row.preview.take()?,
-            })
+        .filter(|row| row.preview.is_some() || row.evidence.is_some())
+        .map(|row| Request {
+            id: row.id,
+            version: row.version,
+            preview: row.preview.take(),
+            evidence: row.evidence.take(),
         })
         .collect();
     if requests.is_empty() {
         return Ok(());
     }
-    let mut snippets: HashMap<Uuid, String> = sqlx::query_as(include_str!("search_previews.sql"))
+    let mut previews: HashMap<Uuid, _> = sqlx::query(include_str!("search_previews.sql"))
         .bind(sqlx::types::Json(requests))
+        .bind(query)
+        .bind(crate::FILE_EXTRACTOR_VERSION)
         .fetch_all(&mut **tx)
         .await
         .map_err(AppError::from_sqlx)?
         .into_iter()
+        .map(|r| (r.get("id"), r))
         .collect();
     for row in rows {
-        row.snippet = snippets.remove(&row.id);
+        if let Some(preview) = previews.remove(&row.id) {
+            row.snippet = preview.get("snippet");
+            if let Some(matches) = preview.get::<Option<serde_json::Value>, _>("matches") {
+                // Merge in the original keyword-first order after fusion chose this page.
+                let semantic = row.matches.replace(matches);
+                crate::embeddings::merge_targets(row, semantic);
+            }
+        }
     }
     Ok(())
 }
@@ -531,6 +555,25 @@ async fn lexical_with_timing(
         .map(|r| {
             let terms: Option<String> = r.get("terms");
             let mut row = map_document_list_row(r, true);
+            if let Some(serde_json::Value::Array(hints)) = &row.matches
+                && hints.iter().any(|hit| hit["kind"] == "file")
+            {
+                // Only ordinary files need a second read. Keep the protected
+                // names already authorized by ranking, just as for a result
+                // with no ordinary file. Preserve the complete hint order
+                // for the successful read and subsequent semantic merge.
+                let names: Vec<_> = hints
+                    .iter()
+                    .filter(|hit| {
+                        matches!(hit["kind"].as_str(), Some("secret_file" | "secret_field"))
+                    })
+                    .cloned()
+                    .collect();
+                row.evidence = row.matches.take();
+                if !names.is_empty() {
+                    row.matches = Some(serde_json::Value::Array(names));
+                }
+            }
             row.preview = match (terms, row.match_type.as_deref()) {
                 (Some(terms), _) => Some(SearchPreview::Headline { terms }),
                 (None, Some("title+fts")) => Some(SearchPreview::Title),

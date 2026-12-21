@@ -610,6 +610,37 @@ mod tests {
             resolve_resumable_session(Some(session_a.clone()), &[], &identity_a_exact),
             Some(session_a)
         );
+
+        // Existing saved session with a 501-character description resumes with its original upload_id
+        // and new uploads truncate consistently with server ShortDescription::try_truncated.
+        let long_desc = "x".repeat(501);
+        let mut long_session = sample_session(
+            Some("user-1"),
+            doc_id,
+            Uuid::from_u128(99),
+            "report.pdf",
+            12_000_000,
+            2000,
+        );
+        long_session.description = long_desc.clone();
+        let long_identity = SessionIdentity {
+            user_id: "user-1",
+            document_id: doc_id,
+            filename: "report.pdf",
+            size: 12_000_000,
+            last_modified: 2000,
+            replace_file_id: None,
+            is_secret: false,
+            description: &long_desc,
+        };
+        let resumed = resolve_resumable_session(
+            Some(long_session.clone()),
+            std::slice::from_ref(&long_session),
+            &long_identity,
+        );
+        assert_eq!(resumed.map(|s| s.upload_id), Some(Uuid::from_u128(99)));
+        let truncated = myctx_types::ShortDescription::try_truncated(&long_desc);
+        assert_eq!(truncated.map(|d| d.as_str().len()), Ok(500));
     }
 
     #[test]
