@@ -2,6 +2,7 @@ use std::collections::BTreeSet;
 
 use chrono::{DateTime, Utc};
 use myctx_core::error::AppError;
+use myctx_core::types::AuthUser;
 use myctx_core::validated::{ImapFolder, Tag, UserId};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
@@ -55,6 +56,30 @@ impl SourceKind {
             ))),
         }
     }
+}
+
+/// A source belongs to an immutable user ID. Audit records also carry the current username.
+#[derive(Clone, Copy)]
+pub struct SourceOwner<'a> {
+    pub id: UserId,
+    pub username: &'a str,
+}
+
+impl<'a> From<&'a AuthUser> for SourceOwner<'a> {
+    fn from(auth: &'a AuthUser) -> Self {
+        Self {
+            id: auth.user_id,
+            username: auth.db_role.as_str(),
+        }
+    }
+}
+
+/// The store accepts encrypted credentials on create and an explicit mutation on update.
+pub struct SourceChange<C = CredentialUpdate> {
+    pub name: String,
+    pub config: SourceConfig,
+    pub credentials: C,
+    pub enabled: bool,
 }
 
 /// Credential mutation intent passed into transactional `update_source_tx`.

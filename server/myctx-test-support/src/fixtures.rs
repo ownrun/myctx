@@ -14,6 +14,7 @@ use myctx_blobs::test_helpers::TestTempDir;
 use myctx_blobs::{BlobStore, LocalFsBlobStore, encode_hex_lower};
 use myctx_core::config::{Config, EmbeddingBackend, RuntimeSecrets, StoreSecrets};
 use myctx_core::db::{DbPools, NewWebSession};
+use myctx_core::types::BlobPutResult;
 use myctx_core::validated::{StoreId, StoreName, UserId};
 use myctx_files::FilesState;
 use myctx_oauth::{OAuthState, generate_random_token, hash_token};
@@ -757,16 +758,29 @@ pub fn encryption_toml_block(
     )
 }
 
-#[allow(clippy::too_many_arguments)]
+pub struct VaultBlob<'a> {
+    pub uri: String,
+    pub size_bytes: u64,
+    pub checksum: &'a str,
+}
+
+impl<'a> From<&'a BlobPutResult> for VaultBlob<'a> {
+    fn from(put: &'a BlobPutResult) -> Self {
+        Self {
+            uri: put.blob_ref.to_uri(),
+            size_bytes: put.size_bytes,
+            checksum: &put.sha256_hex,
+        }
+    }
+}
+
 pub async fn insert_vault_file_owner(
     pool: &PgPool,
     file_id: Uuid,
     document_id: Uuid,
     filename: &str,
     mime_type: &str,
-    external_uri: &str,
-    size_bytes: u64,
-    checksum: &str,
+    blob: VaultBlob<'_>,
     archived: bool,
 ) -> Result<()> {
     let mut tx = pool.begin().await?;
@@ -789,9 +803,9 @@ pub async fn insert_vault_file_owner(
     .bind(document_id)
     .bind(filename)
     .bind(mime_type)
-    .bind(external_uri)
-    .bind(i64::try_from(size_bytes)?)
-    .bind(checksum)
+    .bind(blob.uri)
+    .bind(i64::try_from(blob.size_bytes)?)
+    .bind(blob.checksum)
     .bind(archived)
     .execute(&mut *tx)
     .await?;

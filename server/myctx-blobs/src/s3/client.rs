@@ -43,7 +43,7 @@ const RFC3986_ENCODE_SET: &AsciiSet = &NON_ALPHANUMERIC
 /// Minimum per-part total timeout applied to streaming uploads (`360 s`).
 const MIN_STREAMING_UPLOAD_TIMEOUT: Duration = Duration::from_secs(360);
 
-/// Pure-Rust AWS SigV4 S3 HTTP client over `reqwest 0.13` (`rustls-no-provider` + `ring` + `stream`).
+/// AWS SigV4 S3 HTTP client over `reqwest` with streaming support.
 #[derive(Clone)]
 pub struct S3Client {
     http: reqwest::Client,
@@ -73,8 +73,6 @@ impl fmt::Debug for S3Client {
 impl S3Client {
     /// Construct an `S3Client` from validated `S3StoreConfig` and `S3Credentials`.
     pub fn new(config: &S3StoreConfig, credentials: &S3Credentials) -> Result<Self> {
-        #[allow(deprecated)]
-        let _ = rustls::crypto::ring::default_provider().install_default();
         let endpoint_url = Url::parse(config.canonical_endpoint()).with_context(|| {
             format!("invalid S3 endpoint URL: {:?}", config.canonical_endpoint())
         })?;

@@ -99,8 +99,6 @@ impl OAuthState {
         _pools: DbPools,
         users: Vec<UserIdentity>,
     ) -> Result<Self> {
-        #[allow(deprecated)]
-        let _ = rustls::crypto::ring::default_provider().install_default();
         Self::with_repo(config, AuthRepo::in_memory(users))
     }
 

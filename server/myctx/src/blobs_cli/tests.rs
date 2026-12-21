@@ -224,7 +224,7 @@ fn recover_blob_offline_refuses_existing_output_and_writes_0600_atomically() -> 
 
     // 2. Corrupted blob fails AND leaves zero partial/output files behind!
     let bad_input = dir.join("bad.lcb2");
-    let mut bad_ct = blob_ct.clone();
+    let mut bad_ct = blob_ct;
     bad_ct[5] ^= 0xFF;
     fs::write(&bad_input, &bad_ct)?;
     let bad_res = run_recover_blob_offline(&RecoverBlobOfflineOptions {

@@ -1514,7 +1514,7 @@ pub fn CirclesView(
                                     let member_for_role = m.member.clone();
                                     let member_for_step = m.member.clone();
                                     let member_for_remove = m.member.clone();
-                                    let current_role = m.role.clone();
+                                    let current_role = m.role;
                                     let cname_role = circle.name.clone();
                                     let cname_step = circle.name.clone();
                                     let cname_remove = circle.name.clone();

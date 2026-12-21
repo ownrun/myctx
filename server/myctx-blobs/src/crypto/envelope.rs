@@ -157,22 +157,12 @@ pub fn verify_gen_kek_commitment(
     Ok(bool::from(actual_bytes.ct_eq(&expected_bytes)))
 }
 
-/// Localized wrapper isolating `#[allow(deprecated)]` strictly to legacy classical X25519 reads.
-struct LegacyClassicalIdentity(#[allow(deprecated)] age::x25519::Identity);
-
-#[allow(deprecated)]
-fn parse_legacy_classical_identity(line: &str) -> Result<LegacyClassicalIdentity> {
-    age::x25519::Identity::from_str(line)
-        .map(LegacyClassicalIdentity)
-        .map_err(|e| anyhow::anyhow!("invalid classical age x25519 identity: {e}"))
-}
-
 /// Parsed private `age` identities loaded temporarily during startup or CLI operations.
 ///
 /// Underlying `age::pq::Identity` and legacy `age::x25519::Identity` values zeroize on drop.
 pub struct ParsedIdentities {
     pq: Vec<age::pq::Identity>,
-    classical: Vec<LegacyClassicalIdentity>,
+    classical: Vec<age::x25519::Identity>,
 }
 
 impl fmt::Debug for ParsedIdentities {
@@ -220,9 +210,11 @@ impl ParsedIdentities {
                         idx + 1
                     );
                 }
-                let id = parse_legacy_classical_identity(line).with_context(|| {
-                    format!("invalid classical age identity on line {}", idx + 1)
-                })?;
+                let id = age::x25519::Identity::from_str(line)
+                    .map_err(|e| anyhow::anyhow!("invalid classical age x25519 identity: {e}"))
+                    .with_context(|| {
+                        format!("invalid classical age identity on line {}", idx + 1)
+                    })?;
                 classical.push(id);
             } else {
                 bail!(
@@ -308,7 +300,7 @@ impl ParsedIdentities {
             out.push(id as &dyn age::Identity);
         }
         for id in &self.classical {
-            out.push(&id.0 as &dyn age::Identity);
+            out.push(id as &dyn age::Identity);
         }
         out
     }

@@ -19,3 +19,12 @@ pub use thread::{
     prepare_email_thread_document_for_import, short_sender_name,
     subject_has_reply_or_forward_prefix,
 };
+use uuid::Uuid;
+
+/// Mailbox attribution shared by single-message and thread imports.
+#[derive(Clone, Copy)]
+pub struct EmailSource<'a> {
+    pub id: Uuid,
+    pub name: &'a str,
+    pub account_username: &'a str,
+}

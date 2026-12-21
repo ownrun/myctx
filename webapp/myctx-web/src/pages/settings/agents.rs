@@ -1393,7 +1393,6 @@ pub fn AgentsSettingsView(
                                                                             <td><span class="badge">{row.space}</span></td>
                                                                             <td class="muted">
                                                                                 {if is_edit {
-                                                                                    let circles_for_cell = row_circles.clone();
                                                                                     view! {
                                                                                         <span>
                                                                                             {move || {
@@ -1402,7 +1401,7 @@ pub fn AgentsSettingsView(
                                                                                                 } else {
                                                                                                     format_edit_inclusion(
                                                                                                         doc_id,
-                                                                                                        &circles_for_cell,
+                                                                                                        &row_circles,
                                                                                                         &edit_documents.get(),
                                                                                                         &edit_circles.get(),
                                                                                                     )

@@ -105,17 +105,7 @@ pub async fn complete_callback(
     let (user_id, via_label) =
         resolve_callback_user(state, &ctx.tx, ctx.provider, canonical_issuer, &verified).await?;
 
-    mint_callback_web_session(
-        state,
-        user_agent,
-        &ctx.tx,
-        ctx.provider,
-        canonical_issuer,
-        user_id,
-        via_label,
-        &verified,
-    )
-    .await
+    mint_callback_web_session(state, user_agent, &ctx, user_id, via_label, &verified).await
 }
 
 async fn consume_and_validate_callback_tx<'a>(
@@ -552,13 +542,10 @@ async fn resolve_callback_user(
     }
 }
 
-#[allow(clippy::too_many_arguments)]
 async fn mint_callback_web_session(
     state: &OAuthState,
     user_agent: Option<&str>,
-    tx: &AuthTransactionRecord,
-    provider: &OidcProviderRuntime,
-    canonical_issuer: &str,
+    ctx: &VerifiedCallbackTx<'_>,
     user_id: UserId,
     via_label: &'static str,
     verified: &VerifiedCallbackId,
@@ -581,7 +568,7 @@ async fn mint_callback_web_session(
         id: session_id,
         token_hash: hash_token(&raw_session_token),
         user_id,
-        identity_issuer: canonical_issuer.to_string(),
+        identity_issuer: ctx.provider.config.issuer_trimmed().to_string(),
         identity_subject: verified.claims.sub.clone(),
         upstream_sid: verified.claims.sid.clone(),
         csrf_secret: generate_random_bytes_32(),
@@ -594,7 +581,10 @@ async fn mint_callback_web_session(
     };
     if let Err(err) = state.repo.insert_web_session(&new_session).await {
         tracing::error!(error = %err, "failed persisting mcp.web_sessions row");
-        return Err(retry(&tx.return_to, "Failed to create browser session."));
+        return Err(retry(
+            &ctx.tx.return_to,
+            "Failed to create browser session.",
+        ));
     }
 
     state
@@ -603,19 +593,19 @@ async fn mint_callback_web_session(
             Some(user_id),
             AuthAuditAction::SessionLogin,
             "console-ui",
-            Some(provider.config.id_str()),
+            Some(ctx.provider.config.id_str()),
             Some(session_id),
             serde_json::json!({
                 "via": via_label,
                 "oidc_kid": verified.oidc_kid,
-                "fresh": tx.require_fresh_auth
+                "fresh": ctx.tx.require_fresh_auth
             }),
         )
         .await;
 
     let session_cookie = state.build_web_session_cookie(&raw_session_token);
     Ok(SignIn {
-        return_to: tx.return_to.clone(),
+        return_to: ctx.tx.return_to.clone(),
         session_cookie: Some(session_cookie),
     })
 }

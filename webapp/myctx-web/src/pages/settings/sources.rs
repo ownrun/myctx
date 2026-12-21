@@ -747,7 +747,7 @@ pub fn SourcesSettingsView(
         let Some(alive_tok) = alive.token() else {
             return;
         };
-        let name = src.name.clone();
+        let name = src.name;
         set_busy(id, Some(BusyAction::Sync));
         spawn_local(async move {
             let res = client.sync_source(id).await;
@@ -813,7 +813,7 @@ pub fn SourcesSettingsView(
         let Some(alive_tok) = alive.token() else {
             return;
         };
-        let name = src.name.clone();
+        let name = src.name;
         set_busy(id, Some(BusyAction::Toggle));
         spawn_local(async move {
             let res = client.toggle_source(id).await;
@@ -859,7 +859,7 @@ pub fn SourcesSettingsView(
         let Some(alive_tok) = alive.token() else {
             return;
         };
-        let name = src.name.clone();
+        let name = src.name;
         set_confirm_delete.set(None);
         set_busy(id, Some(BusyAction::Delete));
         spawn_local(async move {
@@ -1399,13 +1399,12 @@ pub fn SourcesSettingsView(
                     confirm_label: "Delete connector".to_string(),
                     danger: true,
                 };
-                let src_for_confirm = src.clone();
                 let busy_sig = Signal::derive(move || busy_by_source.get().contains_key(&del_id));
                 view! {
                     <ConfirmModal
                         spec=spec
                         busy=busy_sig
-                        on_confirm=Callback::new(move |()| execute_delete(src_for_confirm.clone()))
+                        on_confirm=Callback::new(move |()| execute_delete(src.clone()))
                         on_cancel=Callback::new(move |()| set_confirm_delete.set(None))
                     />
                 }

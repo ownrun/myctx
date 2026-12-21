@@ -250,7 +250,7 @@ fn find_matching_bracket(src: &str, open_idx: usize, state: &mut InlineScanState
     }
     let slice = src.get(open_idx..)?;
     let mut depth = 0usize;
-    let mut chars = slice.char_indices().peekable();
+    let mut chars = slice.char_indices();
     let mut scanned = 0usize;
     while let Some((rel, ch)) = chars.next() {
         scanned += 1;
@@ -281,7 +281,7 @@ fn find_matching_paren(src: &str, open_idx: usize, state: &mut InlineScanState) 
     }
     let slice = src.get(open_idx..)?;
     let mut depth = 0usize;
-    let mut chars = slice.char_indices().peekable();
+    let mut chars = slice.char_indices();
     let mut scanned = 0usize;
     while let Some((rel, ch)) = chars.next() {
         scanned += 1;

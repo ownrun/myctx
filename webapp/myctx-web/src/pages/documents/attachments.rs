@@ -1701,7 +1701,7 @@ pub fn AttachmentsPanel(
                                                 placeholder="Optional file description..."
                                                 class="text-input u-min-w-240"
                                                 disabled=is_resuming
-                                                prop:value=choice.description.clone()
+                                                prop:value=choice.description
                                                 on:input=move |ev| {
                                                     let val = event_target_value(&ev);
                                                     set_pending_choice.update(|slot| {

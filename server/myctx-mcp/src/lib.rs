@@ -853,9 +853,6 @@ mod tests {
         use secrecy::SecretString;
         use sqlx::postgres::PgPoolOptions;
 
-        #[allow(deprecated)]
-        let _ = rustls::crypto::ring::default_provider().install_default();
-
         let toml = r#"
 [server]
 public_base_url = "https://ctx.example.com/"
@@ -936,7 +933,7 @@ enabled = true
         let sources_handle = SourcesHandle { sync };
 
         let server_no_secrets = MyctxMcpServer::new(
-            cfg_no_secrets.clone(),
+            cfg_no_secrets,
             pools.clone(),
             blobs.clone(),
             Some(sources_handle.clone()),

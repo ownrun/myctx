@@ -5,7 +5,9 @@ use std::io::Cursor;
 use anyhow::{Context, Result, bail};
 use myctx_config::{MAX_IDENTITIES_BYTES, RecipientPolicy};
 use myctx_types::blob::{LCB2_FULL_RECORD_BYTES, lcb2_ciphertext_len};
-use myctx_types::validated::{AgeRecipient, BlobId, StoreId};
+use myctx_types::validated::{
+    AgeRecipient, BlobId, StoreId, test_classical_age_recipient, test_encode_bech32,
+};
 use rstest::rstest;
 use secrecy::ExposeSecret as _;
 use sha2::{Digest, Sha256};
@@ -82,8 +84,7 @@ fn pq_gen_kek_envelope_roundtrip_and_policy_enforcement() -> Result<()> {
 
     let store_id = test_store_id();
     let (env, kek, commitment) = GenKekEnvelope::generate(store_id, 1)?;
-    let ct =
-        encrypt_gen_kek_envelope(&env, &[r1.clone(), r2.clone()], RecipientPolicy::PqRequired)?;
+    let ct = encrypt_gen_kek_envelope(&env, &[r1.clone(), r2], RecipientPolicy::PqRequired)?;
     // Two PQ stanzas + GREASE + payload fits comfortably in 3-5 KiB
     assert!(ct.len() > 2500 && ct.len() < 8192);
 
@@ -119,14 +120,11 @@ fn pq_gen_kek_envelope_roundtrip_and_policy_enforcement() -> Result<()> {
     );
 
     // Classical & mixed PQ+classical recipients rejected
-    #[allow(deprecated)]
-    let classical_id = age::x25519::Identity::generate();
-    #[allow(deprecated)]
-    let classical_rec = AgeRecipient::try_new(classical_id.to_public().to_string())?;
+    let classical_rec = AgeRecipient::try_new(test_classical_age_recipient(9)?)?;
     assert!(
         encrypt_gen_kek_envelope(
             &env,
-            &[r1.clone(), classical_rec.clone()],
+            &[r1, classical_rec.clone()],
             RecipientPolicy::PqRequired
         )
         .is_err()
@@ -134,8 +132,7 @@ fn pq_gen_kek_envelope_roundtrip_and_policy_enforcement() -> Result<()> {
     assert!(encrypt_gen_kek_envelope(&env, &[classical_rec], RecipientPolicy::PqRequired).is_err());
 
     // Classical identity rejected when allow_legacy_classical == false, accepted when true
-    #[allow(deprecated)]
-    let classical_secret = classical_id.to_string().expose_secret().to_string();
+    let classical_secret = test_encode_bech32("age-secret-key-", &[0x42; 32])?.to_ascii_uppercase();
     assert!(ParsedIdentities::parse(&classical_secret, false).is_err());
     let legacy_parsed = ParsedIdentities::parse(&classical_secret, true)?;
     assert_eq!(legacy_parsed.classical_count(), 1);
@@ -174,16 +171,14 @@ fn deterministic_lcb2_vector_record_and_footer() -> Result<()> {
     let rec = encrypt_lcb2_record_with_nonce(&stream_key, &rec_nonce, &aad, plaintext)?;
     assert_eq!(rec.len(), 24 + plaintext.len() + 16);
 
-    let footer = seal_lcb2_footer_with_nonce(
-        &gen_kek,
-        &footer_nonce,
+    let header = Lcb2FooterHeader {
         store_id,
         gen_id,
         blob_id,
-        plaintext.len() as u64,
-        &per_blob_dek,
-        &pt_sha,
-    )?;
+        plaintext_len: plaintext.len() as u64,
+    };
+    let footer =
+        seal_lcb2_footer_with_nonce(&gen_kek, &footer_nonce, header, &per_blob_dek, &pt_sha)?;
     assert_eq!(footer.len(), 160);
     assert_eq!(&footer[0..4], b"LCB2");
     assert_eq!(&footer[4..6], &3u16.to_be_bytes());
@@ -200,16 +195,8 @@ fn deterministic_lcb2_vector_record_and_footer() -> Result<()> {
 
     // Encrypting with identical inputs is bit-for-bit deterministic
     let rec_repeat = encrypt_lcb2_record_with_nonce(&stream_key, &rec_nonce, &aad, plaintext)?;
-    let footer_repeat = seal_lcb2_footer_with_nonce(
-        &gen_kek,
-        &footer_nonce,
-        store_id,
-        gen_id,
-        blob_id,
-        plaintext.len() as u64,
-        &per_blob_dek,
-        &pt_sha,
-    )?;
+    let footer_repeat =
+        seal_lcb2_footer_with_nonce(&gen_kek, &footer_nonce, header, &per_blob_dek, &pt_sha)?;
     assert_eq!(rec, rec_repeat);
     assert_eq!(footer, footer_repeat);
 

@@ -1289,16 +1289,14 @@ async fn apply_merge_documents_sources_and_identities(
     Ok(())
 }
 
-#[allow(clippy::too_many_arguments)]
 async fn retire_merged_source_user_and_audit(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     src: &ResolvedUser,
     dst: &ResolvedUser,
     owner: &str,
     personal_documents_policy: MergePersonalDocumentsPolicy,
-    personal_documents_affected: i64,
+    plan: &MergeMembershipPlan,
     sources_reassigned: usize,
-    identities_count: i64,
 ) -> Result<(u64, usize)> {
     // Revoke all `src` sessions & pending invites, advance `tokens_valid_after`, and retire `src`.
     let web_sessions_revoked: i64 = sqlx::query_scalar(
@@ -1378,9 +1376,9 @@ async fn retire_merged_source_user_and_audit(
         MergePersonalDocumentsPolicy::Move => "move",
         MergePersonalDocumentsPolicy::Archive => "archive",
     })
-    .bind(personal_documents_affected)
+    .bind(plan.personal_documents_affected)
     .bind(sources_reassigned as i64)
-    .bind(identities_count)
+    .bind(plan.identities_count)
     .execute(&mut **tx)
     .await?;
 
@@ -1458,9 +1456,8 @@ pub async fn merge_users(
         &dst,
         &owner,
         args.personal_documents,
-        plan.personal_documents_affected,
+        &plan,
         src_source_ids.len(),
-        plan.identities_count,
     )
     .await?;
 

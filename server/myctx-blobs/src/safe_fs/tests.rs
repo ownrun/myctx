@@ -31,6 +31,24 @@ fn single_component_validation_rejects_traversal_and_separators() {
 }
 
 #[test]
+fn pinned_directory_identity_rejects_a_symlink_back_to_the_same_directory() -> Result<()> {
+    let base = TestTempDir::new("safefs-identity")?;
+    let root = base.join("root");
+    let safe = create_root_dir_0700_and_sync_parent(&root)?;
+    safe.verify_mount_identity()?;
+    assert_eq!(
+        safe.identity(),
+        DirIdentity::from_metadata(&fs::metadata(&root)?)
+    );
+
+    let moved = base.join("moved");
+    fs::rename(&root, &moved)?;
+    symlink(&moved, &root)?;
+    assert!(safe.verify_mount_identity().is_err());
+    Ok(())
+}
+
+#[test]
 fn safe_dir_rejects_symlinks_and_enforces_no_replace() -> Result<()> {
     let base = TestTempDir::new("safefs-symlinks")?;
     let root = base.join("root");
@@ -92,7 +110,7 @@ fn stage2_overlap_detects_identical_nested_and_symlink_aliases() -> Result<()> {
     // Disjoint directories pass
     validate_local_store_dirfd_overlaps(&[
         (name_a.clone(), dir_a.clone()),
-        (name_b.clone(), dir_b.clone()),
+        (name_b.clone(), dir_b),
     ])?;
 
     // Identical directories fail
@@ -108,7 +126,7 @@ fn stage2_overlap_detects_identical_nested_and_symlink_aliases() -> Result<()> {
     assert!(
         validate_local_store_dirfd_overlaps(&[
             (name_a.clone(), dir_a.clone()),
-            (name_b.clone(), dir_nested.clone()),
+            (name_b.clone(), dir_nested),
         ])
         .is_err()
     );
@@ -119,7 +137,7 @@ fn stage2_overlap_detects_identical_nested_and_symlink_aliases() -> Result<()> {
     assert!(
         validate_local_store_dirfd_overlaps(&[
             (name_a.clone(), dir_a.clone()),
-            (name_b.clone(), alias.clone()),
+            (name_b.clone(), alias),
         ])
         .is_err()
     );
@@ -188,7 +206,7 @@ fn stage2_post_open_overlap_validates_target_and_siblings() -> Result<()> {
         validate_opened_local_store_dirfd_overlaps(
             &target_name,
             &target_safe,
-            &[(sib_name.clone(), dir_inside_target.clone())],
+            &[(sib_name.clone(), dir_inside_target)],
         )
         .is_err()
     );
@@ -210,7 +228,7 @@ fn stage2_post_open_overlap_validates_target_and_siblings() -> Result<()> {
         validate_opened_local_store_dirfd_overlaps(
             &target_name,
             &target_safe,
-            &[(sib_name.clone(), dangling.clone())],
+            &[(sib_name.clone(), dangling)],
         )
         .is_err()
     );

@@ -421,8 +421,6 @@ impl S3BlobStore {
     ) -> Result<BlobPutResult, BlobError> {
         let store_id = self.runtime.store_id();
         let blob_id = BlobId::now_v7();
-        let key = self.store_config.blob_object_key(blob_id);
-
         let cutoff_usize = usize::try_from(self.upload_cutoff_bytes).unwrap_or(usize::MAX);
         let mut buf = Vec::new();
         let mut scratch = vec![0u8; 64 * 1024];
@@ -450,6 +448,7 @@ impl S3BlobStore {
         }
 
         if hit_eof && (buf.len() as u64) <= self.upload_cutoff_bytes {
+            let key = self.store_config.blob_object_key(blob_id);
             let plaintext_len = buf.len() as u64;
             let (ct, plaintext_sha256) =
                 encrypt_lcb2_bytes(&buf, store_id, gen_id, &gen_kek, blob_id).map_err(|e| {
@@ -525,22 +524,21 @@ impl S3BlobStore {
             });
         }
 
-        self.put_multipart_streaming(reader, buf, max_bytes, blob_id, key, gen_id, &gen_kek)
+        self.put_multipart_streaming(reader, buf, max_bytes, blob_id, gen_id, &gen_kek)
             .await
     }
 
-    #[allow(clippy::too_many_arguments)]
     async fn put_multipart_streaming(
         &self,
         reader: Pin<Box<dyn AsyncRead + Send>>,
         mut pending: Vec<u8>,
         max_bytes: u64,
         blob_id: BlobId,
-        key: String,
         gen_id: u32,
         gen_kek: &[u8; 32],
     ) -> Result<BlobPutResult, BlobError> {
         let store_id = self.runtime.store_id();
+        let key = self.store_config.blob_object_key(blob_id);
         let max_chunks = if max_bytes == 0 {
             1
         } else {

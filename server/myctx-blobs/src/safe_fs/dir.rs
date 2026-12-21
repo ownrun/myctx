@@ -40,19 +40,10 @@ pub struct DirIdentity {
 
 #[cfg(unix)]
 impl DirIdentity {
-    #[allow(clippy::useless_conversion)]
-    pub fn from_stat(st: &Stat) -> Self {
-        Self {
-            dev: u64::try_from(st.st_dev).unwrap_or(0),
-            ino: u64::try_from(st.st_ino).unwrap_or(0),
-        }
-    }
-
-    #[allow(clippy::useless_conversion)]
     pub fn from_metadata(meta: &fs::Metadata) -> Self {
         Self {
-            dev: u64::try_from(meta.dev()).unwrap_or(0),
-            ino: u64::try_from(meta.ino()).unwrap_or(0),
+            dev: meta.dev(),
+            ino: meta.ino(),
         }
     }
 }
@@ -97,7 +88,6 @@ pub fn checked_unix_timestamp(secs: i128, nanos: i128) -> Option<SystemTime> {
 /// Convert `fstat` signed `st_mtime`/`st_ctime` seconds + nanoseconds with checked arithmetic,
 /// returning `Some(max(mtime, ctime))` only when BOTH are valid (NEVER `UNIX_EPOCH` fallback).
 #[cfg(unix)]
-#[allow(clippy::useless_conversion)]
 pub fn checked_stat_effective_timestamp(st: &Stat) -> Option<SystemTime> {
     let mtime = checked_unix_timestamp(i128::from(st.st_mtime), i128::from(st.st_mtime_nsec))?;
     let ctime = checked_unix_timestamp(i128::from(st.st_ctime), i128::from(st.st_ctime_nsec))?;
@@ -124,8 +114,7 @@ pub fn checked_metadata_effective_timestamp(meta: &fs::Metadata) -> Option<Syste
 /// Return `true` when a macOS `fcntl_fullfsync` error indicates unsupported filesystem barrier
 /// semantics and should fall back to `fsync` (`ENOTSUP` / `EOPNOTSUPP`; Darwin distinguishes
 /// `ENOTSUP = 45` from `EOPNOTSUPP = 102`).
-#[cfg(unix)]
-#[allow(dead_code)]
+#[cfg(all(unix, any(test, target_os = "macos")))]
 pub fn should_fallback_fullfsync_to_fsync(err: Errno) -> bool {
     err == Errno::NOTSUP || err == Errno::OPNOTSUPP
 }
@@ -156,7 +145,7 @@ pub fn sync_fd<Fd: AsFd>(fd: Fd) -> io::Result<()> {
 #[cfg(unix)]
 #[derive(Clone)]
 pub struct SafeDir {
-    fd: Arc<OwnedFd>,
+    fd: Arc<File>,
     path: PathBuf,
     identity: DirIdentity,
 }
@@ -194,13 +183,14 @@ impl SafeDir {
     }
 
     fn from_opened_dir_fd(fd: OwnedFd, path: PathBuf, require_mode_0700: bool) -> Result<Self> {
-        let st = fstat(&fd)
-            .map_err(io::Error::from)
+        let fd = File::from(fd);
+        let metadata = fd
+            .metadata()
             .with_context(|| format!("failed fstat on directory {}", path.display()))?;
-        if FileType::from_raw_mode(st.st_mode) != FileType::Directory {
+        if !metadata.is_dir() {
             bail!("path {} is not a directory", path.display());
         }
-        let mode = st.st_mode & 0o777;
+        let mode = metadata.mode() & 0o777;
         if require_mode_0700 && mode != 0o700 {
             bail!(
                 "directory {} has mode {:04o} (expected 0700)",
@@ -208,7 +198,7 @@ impl SafeDir {
                 mode
             );
         }
-        let identity = DirIdentity::from_stat(&st);
+        let identity = DirIdentity::from_metadata(&metadata);
         Ok(Self {
             fd: Arc::new(fd),
             path,
@@ -226,13 +216,14 @@ impl SafeDir {
 
     /// Enforce mode `0700` on this pinned directory descriptor using `fstat` + `fchmod`.
     pub fn ensure_mode_0700(&self) -> Result<()> {
-        let st = fstat(&*self.fd)
-            .map_err(io::Error::from)
+        let metadata = self
+            .fd
+            .metadata()
             .with_context(|| format!("failed fstat on directory {}", self.path.display()))?;
-        if FileType::from_raw_mode(st.st_mode) != FileType::Directory {
+        if !metadata.is_dir() {
             bail!("path {} is not a directory", self.path.display());
         }
-        if (st.st_mode & 0o777) != 0o700 {
+        if (metadata.mode() & 0o777) != 0o700 {
             fchmod(&*self.fd, Mode::from_raw_mode(0o700))
                 .map_err(io::Error::from)
                 .with_context(|| {
@@ -248,21 +239,19 @@ impl SafeDir {
     /// Re-stat `self.path` without following symlinks and assert `(st_dev, st_ino)` still matches
     /// the pinned directory descriptor opened at startup (detects unmounted/replaced mounts).
     pub fn verify_mount_identity(&self) -> Result<()> {
-        let st = statat(CWD, &self.path, AtFlags::SYMLINK_NOFOLLOW)
-            .map_err(io::Error::from)
-            .with_context(|| {
-                format!(
-                    "local store root {} is no longer accessible",
-                    self.path.display()
-                )
-            })?;
-        if FileType::from_raw_mode(st.st_mode) != FileType::Directory {
+        let metadata = fs::symlink_metadata(&self.path).with_context(|| {
+            format!(
+                "local store root {} is no longer accessible",
+                self.path.display()
+            )
+        })?;
+        if !metadata.is_dir() {
             bail!(
                 "local store root {} is no longer a regular directory",
                 self.path.display()
             );
         }
-        let current = DirIdentity::from_stat(&st);
+        let current = DirIdentity::from_metadata(&metadata);
         if current != self.identity {
             bail!(
                 "local store root {} mount/inode changed (expected {:?}, observed {:?})",
@@ -752,29 +741,24 @@ impl SafeDir {
         let mut seen = HashSet::new();
         seen.insert(self.identity);
 
-        let mut cur_fd = openat(
-            &*self.fd,
-            ".",
-            OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC,
-            Mode::empty(),
-        )
-        .map_err(io::Error::from)?;
-
+        let mut current = self.fd.as_ref();
+        let mut parent;
         loop {
-            let parent_fd = openat(
-                &cur_fd,
-                "..",
-                OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC,
-                Mode::empty(),
-            )
-            .map_err(io::Error::from)?;
-            let st = fstat(&parent_fd).map_err(io::Error::from)?;
-            let parent_id = DirIdentity::from_stat(&st);
+            parent = File::from(
+                openat(
+                    current,
+                    "..",
+                    OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC,
+                    Mode::empty(),
+                )
+                .map_err(io::Error::from)?,
+            );
+            let parent_id = DirIdentity::from_metadata(&parent.metadata()?);
             if !seen.insert(parent_id) {
                 break;
             }
             ancestors.push(parent_id);
-            cur_fd = parent_fd;
+            current = &parent;
         }
 
         Ok(ancestors)

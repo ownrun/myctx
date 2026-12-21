@@ -5,6 +5,7 @@ use myctx_types::validated::{DocumentTitle, ValidationError};
 use sha2::{Digest as _, Sha256};
 use uuid::Uuid;
 
+use super::EmailSource;
 use super::html::clean_single_line;
 use super::parse::{
     EmailAttachment, KEY_SUBJECT_CHARS, ParsedEmail, PreparedEmailDocument,
@@ -255,11 +256,8 @@ pub fn parse_thread_message_keys_from_header(header_snippet: &str) -> HashSet<St
 
 /// Build a single `PreparedEmailThreadDocument` composing a chronological (`oldest -> newest`) email
 /// chain into one clean Markdown document with deduplicated attachments (capped `<= 20`).
-#[allow(clippy::too_many_arguments)]
 pub fn prepare_email_thread_document_for_import(
-    source_id: Uuid,
-    source_name: &str,
-    account_username: &str,
+    source: EmailSource<'_>,
     config: &ImapSourceConfig,
     messages_oldest_first: Vec<(String, u32, ParsedEmail)>,
     title_override: Option<DocumentTitle>,
@@ -272,7 +270,7 @@ pub fn prepare_email_thread_document_for_import(
 
     let member_external_keys: Vec<String> = messages_oldest_first
         .iter()
-        .map(|(_, _, parsed)| compute_external_key(source_id, parsed))
+        .map(|(_, _, parsed)| compute_external_key(source.id, parsed))
         .collect();
 
     let id_members: Vec<ThreadIdMember<'_>> = messages_oldest_first
@@ -287,22 +285,7 @@ pub fn prepare_email_thread_document_for_import(
             uid: *uid,
         })
         .collect();
-    let thread_external_key = compute_thread_id_for_sorted_members(source_id, &id_members);
-
-    let mut participants = Vec::new();
-    let mut seen_participants = HashSet::new();
-    let mut folders = Vec::new();
-    let mut seen_folders = HashSet::new();
-
-    for (folder, _, parsed) in &messages_oldest_first {
-        let sender = short_sender_name(&parsed.from_display);
-        if seen_participants.insert(sender.to_lowercase()) && participants.len() < 25 {
-            participants.push(sender);
-        }
-        if seen_folders.insert(folder.clone()) {
-            folders.push(folder.clone());
-        }
-    }
+    let thread_external_key = compute_thread_id_for_sorted_members(source.id, &id_members);
 
     let default_title = messages_oldest_first
         .last()
@@ -347,13 +330,9 @@ pub fn prepare_email_thread_document_for_import(
         .find_map(|(_, _, p)| p.date);
     let message_count = messages_oldest_first.len();
     let body = format_email_thread_markdown(
-        source_id,
-        source_name,
-        account_username,
-        &folders,
+        source,
         &title,
         &thread_external_key,
-        &participants,
         &member_external_keys,
         &deduped_attachments,
         &messages_oldest_first,
@@ -373,21 +352,31 @@ pub fn prepare_email_thread_document_for_import(
     })
 }
 
-#[allow(clippy::too_many_arguments)]
 fn format_email_thread_markdown(
-    source_id: Uuid,
-    source_name: &str,
-    account_username: &str,
-    folders: &[String],
+    source: EmailSource<'_>,
     title: &str,
     thread_external_key: &str,
-    participants: &[String],
     member_external_keys: &[String],
     deduped_attachments: &[EmailAttachment],
     messages_oldest_first: &[(String, u32, ParsedEmail)],
 ) -> String {
     let mut out = String::new();
     let count = messages_oldest_first.len();
+    let mut participants = Vec::new();
+    let mut seen_participants = HashSet::new();
+    let mut folders = Vec::new();
+    let mut seen_folders = HashSet::new();
+
+    for (folder, _, parsed) in messages_oldest_first {
+        let sender = short_sender_name(&parsed.from_display);
+        if seen_participants.insert(sender.to_lowercase()) && participants.len() < 25 {
+            participants.push(sender);
+        }
+        if seen_folders.insert(folder) {
+            folders.push(folder.as_str());
+        }
+    }
+
     let participants_line = if participants.is_empty() {
         "Unknown".to_string()
     } else {
@@ -403,13 +392,7 @@ fn format_email_thread_markdown(
     } else {
         folders.join(", ")
     };
-    append_source_meta_lines(
-        &mut out,
-        source_id,
-        source_name,
-        account_username,
-        &folders_str,
-    );
+    append_source_meta_lines(&mut out, source, &folders_str);
     let earliest_date = messages_oldest_first.iter().find_map(|(_, _, p)| p.date);
     let latest_date = messages_oldest_first
         .iter()

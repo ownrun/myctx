@@ -1094,7 +1094,7 @@ pub fn group_source_imap_members(
 /// Paperless documents are NEVER grouped; IMAP messages from different sources are NEVER merged.
 /// When `query` is non-empty, builds threads FIRST and retains any thread where at least one
 /// member matches (preserving sibling context messages with `matched: false`).
-#[allow(dead_code)]
+#[cfg(test)]
 pub fn group_email_threads(hits: Vec<RawFeedHit>, query: Option<&str>) -> Vec<RawFeedHit> {
     let trimmed_query = query.map(str::trim).filter(|q| !q.is_empty());
     let filter_to_matched = trimmed_query.is_some();

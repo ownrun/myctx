@@ -6,17 +6,9 @@ use super::{EmailImportStatus, SourceSyncEngine};
 use crate::crypto::{EndpointBinding, PaperlessEndpointBinding};
 use crate::paperless::PaperlessTestResult;
 use crate::store::{
-    self, AuditEvent, CredentialUpdate, SourceAuditAction, SourceAuditMeta, SourceConfig,
-    SourceKind, SourceRecord, SyncMode,
+    self, AuditEvent, CredentialUpdate, SourceAuditAction, SourceAuditMeta, SourceChange,
+    SourceConfig, SourceKind, SourceOwner, SourceRecord, SyncMode,
 };
-
-/// A validated connector change. An update can retain the stored credentials.
-pub struct SourceChange {
-    pub name: String,
-    pub config: SourceConfig,
-    pub credentials: CredentialUpdate,
-    pub enabled: bool,
-}
 
 pub enum ConnectionTest {
     Imap(Vec<String>),
@@ -74,13 +66,14 @@ impl SourceSyncEngine {
         let created = store::create_source_with_limit(
             self.pools.main_pool(),
             source_id,
-            auth.user_id,
-            auth.db_role.as_str(),
+            SourceOwner::from(auth),
             self.config.sources.max_sources_per_user,
-            &change.name,
-            &change.config,
-            &encrypted,
-            change.enabled,
+            SourceChange {
+                credentials: encrypted,
+                name: change.name,
+                config: change.config,
+                enabled: change.enabled,
+            },
             SourceAuditMeta {
                 enc_key_id: Some(self.cipher.key_id()),
                 ..audit
@@ -99,16 +92,12 @@ impl SourceSyncEngine {
         preserve_sync_mode: bool,
         audit: SourceAuditMeta<'_>,
     ) -> Result<(SourceRecord, String), AppError> {
-        let updated = store::update_source_tx_with_options(
+        let updated = store::update_source_tx(
             self.pools.main_pool(),
             &self.cipher,
-            auth.user_id,
-            auth.db_role.as_str(),
+            SourceOwner::from(auth),
             source_id,
-            &change.name,
-            &change.config,
-            change.credentials,
-            change.enabled,
+            change,
             SourceAuditMeta {
                 enc_key_id: Some(self.cipher.key_id()),
                 ..audit
@@ -197,8 +186,7 @@ impl SourceSyncEngine {
     ) -> Result<(String, EmailImportStatus), AppError> {
         let external_key = store::set_triage_with_audit(
             self.pools.main_pool(),
-            auth.user_id,
-            auth.db_role.as_str(),
+            SourceOwner::from(auth),
             source_id,
             target,
             dismiss,

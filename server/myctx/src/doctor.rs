@@ -778,9 +778,6 @@ blob_dir = "{}"
 
     #[tokio::test]
     async fn probe_oidc_discovery_and_jwks_verifies_headers_and_key_count() -> anyhow::Result<()> {
-        #[allow(deprecated)]
-        let _ = rustls::crypto::ring::default_provider().install_default();
-
         let jwk1 = ed25519_test_jwk(1, "k1", PublicKeyUse::Signature)?;
         let jwk2 = ed25519_test_jwk(2, "k2", PublicKeyUse::Signature)?;
         let jwk_enc = ed25519_test_jwk(3, "k-enc", PublicKeyUse::Encryption)?;
@@ -864,9 +861,6 @@ blob_dir = "{}"
     #[tokio::test]
     async fn probe_oidc_discovery_and_jwks_rejects_empty_or_enc_only_keyset() -> anyhow::Result<()>
     {
-        #[allow(deprecated)]
-        let _ = rustls::crypto::ring::default_provider().install_default();
-
         let jwk_enc = ed25519_test_jwk(9, "enc-only", PublicKeyUse::Encryption)?;
         let jwks_val = serde_json::json!({ "keys": [jwk_enc] });
         let app = Router::new()
@@ -1083,11 +1077,8 @@ enabled = {enabled}
 
         // 5. sources.enabled = false with 0644 sources_key_path -> FAIL
         fs::set_permissions(&src_key_file, fs::Permissions::from_mode(0o644))?;
-        let c_disabled_perm = check_config_and_secrets(&make_cfg(
-            false,
-            Some(valid_hex),
-            Some(src_key_file.clone()),
-        )?);
+        let c_disabled_perm =
+            check_config_and_secrets(&make_cfg(false, Some(valid_hex), Some(src_key_file))?);
         assert!(!c_disabled_perm.passed);
         assert!(
             c_disabled_perm

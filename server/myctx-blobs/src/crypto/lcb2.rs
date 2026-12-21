@@ -278,17 +278,19 @@ pub fn parse_lcb2_footer_header(footer_bytes: &[u8]) -> Result<Lcb2FooterHeader>
 }
 
 /// Seal the exact 160-byte authenticated `LCB2` EOF footer using an explicit 24-byte nonce.
-#[allow(clippy::too_many_arguments)]
 pub fn seal_lcb2_footer_with_nonce(
     gen_kek: &[u8; 32],
     footer_nonce: &[u8; LCB2_NONCE_BYTES],
-    store_id: StoreId,
-    gen_id: u32,
-    blob_id: BlobId,
-    plaintext_len: u64,
+    header: Lcb2FooterHeader,
     per_blob_dek: &[u8; 32],
     plaintext_sha256: &[u8; 32],
 ) -> Result<[u8; LCB2_FOOTER_BYTES as usize]> {
+    let Lcb2FooterHeader {
+        store_id,
+        gen_id,
+        blob_id,
+        plaintext_len,
+    } = header;
     if gen_id == 0 {
         bail!("LCB2 gen_id must be >= 1");
     }
@@ -334,7 +336,6 @@ pub fn seal_lcb2_footer_with_nonce(
 }
 
 /// Seal the 160-byte authenticated `LCB2` EOF footer with a fresh 192-bit OS CSPRNG nonce.
-#[allow(clippy::too_many_arguments)]
 pub fn seal_lcb2_footer(
     gen_kek: &[u8; 32],
     store_id: StoreId,
@@ -349,10 +350,12 @@ pub fn seal_lcb2_footer(
     seal_lcb2_footer_with_nonce(
         gen_kek,
         &nonce,
-        store_id,
-        gen_id,
-        blob_id,
-        plaintext_len,
+        Lcb2FooterHeader {
+            store_id,
+            gen_id,
+            blob_id,
+            plaintext_len,
+        },
         per_blob_dek,
         plaintext_sha256,
     )

@@ -31,7 +31,7 @@ license = "Apache-2.0"
 
 [workspace.dependencies]
 aes-gcm = { version = "0.11", features = ["zeroize"] }
-age = "0.13"
+age = { version = "0.13", default-features = false, features = ["legacy-decrypt"] }
 anyhow = "1"
 async-imap = { version = "0.12", default-features = false, features = ["runtime-tokio"] }
 aws-credential-types = "1"
@@ -83,11 +83,10 @@ nutype = { version = "0.8", features = ["serde"] }
 percent-encoding = "2"
 quick-xml = { version = "0.42", features = ["serialize", "overlapped-lists"] }
 rand = "0.10"
-reqwest = { version = "0.13", default-features = false, features = ["json", "rustls-no-provider", "stream"] }
+reqwest = { version = "0.13", default-features = false, features = ["json", "rustls", "stream"] }
 rmcp = { version = "3.13", features = ["server", "macros", "schemars", "transport-streamable-http-server"] }
 rstest = "0.29"
 rustix = { version = "1", features = ["fs"] }
-rustls = { version = "0.23", default-features = false, features = ["ring"] }
 schemars = "1"
 secrecy = { version = "0.10", features = ["serde"] }
 serde = { version = "1", features = ["derive"] }
@@ -96,7 +95,7 @@ hmac = "0.13"
 sha2 = "0.11"
 sqlx = { version = "0.9", default-features = false, features = [
   "runtime-tokio",
-  "tls-rustls-ring-webpki",
+  "tls-rustls-aws-lc-rs",
   "postgres",
 ] }
 strum = { version = "0.28", features = ["derive"] }
@@ -104,7 +103,7 @@ subtle = "2"
 tempfile = "3"
 thiserror = "2"
 tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
-tokio-rustls = { version = "0.26", default-features = false, features = ["logging", "tls12", "ring"] }
+tokio-rustls = { version = "0.26", default-features = false, features = ["logging", "tls12", "aws-lc-rs"] }
 tokio-util = { version = "0.7", features = ["io"] }
 toml = "1"
 tower = { version = "0.5", features = ["limit", "util"] }
@@ -131,8 +130,10 @@ unused_macro_rules = "warn"
 
 [workspace.lints.clippy]
 all = { level = "warn", priority = -1 }
+allow_attributes_without_reason = "deny"
 cast_lossless = "warn"
 cloned_instead_of_copied = "warn"
+collection_is_never_read = "warn"
 copy_iterator = "warn"
 dbg_macro = "warn"
 debug_assert_with_mut_call = "deny"
@@ -155,6 +156,7 @@ large_stack_frames = "deny"
 lossy_float_literal = "warn"
 macro_use_imports = "warn"
 manual_let_else = "warn"
+match_wild_err_arm = "deny"
 match_wildcard_for_single_variants = "warn"
 maybe_infinite_iter = "warn"
 mem_forget = "deny"
@@ -165,21 +167,28 @@ needless_continue = "warn"
 needless_pass_by_ref_mut = "warn"
 no_effect_underscore_binding = "warn"
 panic = "deny"
+path_buf_push_overwrite = "warn"
 rc_mutex = "deny"
 read_zero_byte_vec = "deny"
-redundant_pub_crate = "deny"
+redundant_clone = "warn"
 redundant_else = "warn"
+redundant_pub_crate = "deny"
 ref_option = "warn"
 same_functions_in_if_condition = "warn"
 semicolon_if_nothing_returned = "warn"
+should_panic_without_expect = "deny"
+significant_drop_in_scrutinee = "warn"
 suspicious_xor_used_as_pow = "warn"
 todo = "warn"
+try_err = "warn"
+unchecked_time_subtraction = "deny"
 unimplemented = "warn"
 uninlined_format_args = "warn"
 unnested_or_patterns = "warn"
 unreachable = "deny"
 unused_async = "warn"
 unused_async_trait_impl = "warn"
+unused_peekable = "warn"
 unused_result_ok = "deny"
 unused_rounding = "warn"
 unwrap_used = "deny"

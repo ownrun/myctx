@@ -190,9 +190,9 @@ recipients = ["{pub1}", "{pub_recovery}"]
     ));
     let transfers = files.transfers.clone();
     let app = build_app(ServerComponents {
-        config: config.clone(),
+        config,
         pools: env.pools.clone(),
-        oauth: oauth.clone(),
+        oauth,
         files,
         blobs,
         sources: None,

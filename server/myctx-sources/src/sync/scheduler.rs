@@ -9,14 +9,14 @@ use sqlx::Row;
 use tokio::sync::watch;
 use uuid::Uuid;
 
-use super::SourceSyncEngine;
 use super::import::{
     StagedAttachment, check_vault_files_insert_privilege_in_tx, insert_staged_attachments_in_tx,
     stage_attachments_for_import,
 };
 use super::locks::{InFlightGuard, PgAdvisoryLockGuard};
 use super::types::{SyncAuditContext, SyncOutcome};
-use crate::email::{PreparedEmailDocument, parse_rfc5322, prepare_email_document};
+use super::{SourceSyncEngine, SyncActor};
+use crate::email::{EmailSource, PreparedEmailDocument, parse_rfc5322, prepare_email_document};
 use crate::store::{
     ImapCursor, SourceAuditAction, SourceAuditActor, SourceConfig, SourceRecord,
     advance_imap_cursor, get_enabled_source_for_sync, get_imap_cursor, list_all_enabled_sources,
@@ -26,7 +26,7 @@ use crate::store::{
 /// Explicit least-privilege scopes used by background auto-sync (`email-sync`):
 /// reads/writes context documents, attaches vault files, and tracks source state
 /// (never `sharing:write` or `console:full`).
-fn background_sync_scopes() -> EffectiveScopes {
+fn background_sync_scopes() -> Result<EffectiveScopes> {
     EffectiveScopes::from_scopes([
         AuthScope::ContextRead,
         AuthScope::ContextWrite,
@@ -35,7 +35,7 @@ fn background_sync_scopes() -> EffectiveScopes {
         AuthScope::SourcesRead,
         AuthScope::SourcesWrite,
     ])
-    .unwrap_or_else(|_| EffectiveScopes::console_full())
+    .map_err(Into::into)
 }
 
 enum EmailPreflight {
@@ -450,9 +450,11 @@ impl SourceSyncEngine {
 
                 if let Some(parsed) = parsed {
                     if let Some(prepared) = prepare_email_document(
-                        source.id,
-                        &source.name,
-                        &creds.username,
+                        EmailSource {
+                            id: source.id,
+                            name: &source.name,
+                            account_username: &creds.username,
+                        },
                         folder,
                         imap_cfg,
                         parsed,
@@ -563,7 +565,7 @@ impl SourceSyncEngine {
         let reason = format!("Synced email from {} ({folder})", source.name);
         let has_attachments = !document.attachments.is_empty();
 
-        let sync_scopes = background_sync_scopes();
+        let sync_scopes = background_sync_scopes()?;
         let preflight_ctx = TxContext::read_only(
             source.owner_user_id,
             sync_scopes.clone(),
@@ -645,10 +647,10 @@ impl SourceSyncEngine {
         let previous = cursor.map(|c| (i64::from(c.uidvalidity), i64::from(c.last_uid)));
         let outcome = self
             .run_write_tx(
-                source.owner_user_id,
-                sync_scopes,
-                "email-sync".to_string(),
-                None,
+                SyncActor::Scheduler {
+                    owner: source.owner_user_id,
+                    scopes: sync_scopes,
+                },
                 reason,
                 has_inline_bytea,
                 move |tx| {
@@ -754,4 +756,27 @@ async fn insert_email_and_attachments_in_tx(
         inserted: true,
         attached_files,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn background_sync_has_only_document_file_and_source_access() -> Result<()> {
+        let scopes = background_sync_scopes()?;
+        assert!(!scopes.is_console_full());
+        assert!(!scopes.has(AuthScope::SharingWrite));
+        for grant in [
+            AuthScope::ContextRead,
+            AuthScope::ContextWrite,
+            AuthScope::VaultRead,
+            AuthScope::VaultWrite,
+            AuthScope::SourcesRead,
+            AuthScope::SourcesWrite,
+        ] {
+            assert!(scopes.has(grant), "missing {grant:?}");
+        }
+        Ok(())
+    }
 }

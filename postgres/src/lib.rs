@@ -165,8 +165,6 @@ async fn with_roles(
     ready: oneshot::Sender<TestDatabase>,
     released: oneshot::Receiver<()>,
 ) -> Result<()> {
-    #[allow(deprecated)]
-    let _ = rustls::crypto::ring::default_provider().install_default();
     let url = std::env::var("MYCTX_TEST_ADMIN_URL")
         .ok()
         .filter(|v| !v.trim().is_empty())

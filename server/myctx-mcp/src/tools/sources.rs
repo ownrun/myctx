@@ -6,8 +6,8 @@ use myctx_core::validated::{
 };
 use myctx_sources::store::{
     AuditEvent, CredentialUpdate, SourceAuditAction, SourceAuditActor, SourceAuditMeta,
-    SourceConfig, SourceKind, SyncMode, TriageTarget, get_user_source, insert_audit_event,
-    update_source_tx_with_options, validate_paperless_doc_id,
+    SourceChange, SourceConfig, SourceKind, SyncMode, TriageTarget, get_user_source,
+    insert_audit_event, validate_paperless_doc_id,
 };
 use myctx_sources::sync::{ImportLink, ImportOptions, ThreadMessages};
 use myctx_sources::{
@@ -1086,29 +1086,27 @@ async fn manage_source_update(
         enc_key_id: Some(enabled.sync.cipher().key_id()),
     };
 
-    let (updated, _) = update_source_tx_with_options(
-        deps.pools.main_pool(),
-        enabled.sync.cipher(),
-        auth.user_id,
-        auth.db_role.as_str(),
-        source_id,
-        &new_name,
-        &new_config,
-        cred_update,
-        new_enabled,
-        audit_meta,
-        parsed_sync_mode.is_none(),
-    )
-    .await?
-    .ok_or_else(|| AppError::tool(McpErrorCode::NotFound, "Source not found in your account."))?;
-
-    enabled.sync.invalidate_feed_cache(auth.user_id);
-    if updated.kind == SourceKind::Imap
-        && updated.enabled
-        && updated.config.sync_mode() == SyncMode::Auto
-    {
-        enabled.sync.wake_scheduler();
-    }
+    let (updated, _) = enabled
+        .sync
+        .update_source(
+            auth,
+            source_id,
+            SourceChange {
+                name: new_name,
+                config: new_config,
+                credentials: cred_update,
+                enabled: new_enabled,
+            },
+            parsed_sync_mode.is_none(),
+            audit_meta,
+        )
+        .await
+        .map_err(|err| match err {
+            AppError::NotFound(_) => {
+                AppError::tool(McpErrorCode::NotFound, "Source not found in your account.")
+            }
+            other => other,
+        })?;
 
     json_success(&ManageSourceUpdateOutput {
         action: input.action.as_str(),

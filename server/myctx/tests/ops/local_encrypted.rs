@@ -28,7 +28,7 @@ use myctx_blobs::{
     BlobStore, EncryptedStore, LocalEncryptedBlobStore, ParsedIdentities, StoreRegistry,
 };
 use myctx_test_support::fixtures::{
-    TEST_OIDC_ISSUER, TestServer, default_test_runtime_secrets, encryption_toml_block,
+    TEST_OIDC_ISSUER, TestServer, VaultBlob, default_test_runtime_secrets, encryption_toml_block,
     insert_vault_file_owner, sha256_hex,
 };
 use secrecy::SecretString;
@@ -398,9 +398,7 @@ async fn phase_seed_rotate_and_verify_gen2(ctx: &LocalEncryptedE2eCtx) -> Result
         ctx.document_id,
         "g1-active.pdf",
         "application/pdf",
-        &put1.blob_ref.to_uri(),
-        put1.size_bytes,
-        &put1.sha256_hex,
+        VaultBlob::from(&put1),
         false,
     )
     .await?;
@@ -410,9 +408,7 @@ async fn phase_seed_rotate_and_verify_gen2(ctx: &LocalEncryptedE2eCtx) -> Result
         ctx.document_id,
         "g1-archived.pdf",
         "application/pdf",
-        &put2.blob_ref.to_uri(),
-        put2.size_bytes,
-        &put2.sha256_hex,
+        VaultBlob::from(&put2),
         true,
     )
     .await?;
@@ -468,9 +464,10 @@ async fn phase_migrate_local_to_enc_and_recover(
         ctx.document_id,
         "legacy-empty-sha.pdf",
         "application/pdf",
-        &cas_put.blob_ref.to_uri(),
-        cas_put.size_bytes,
-        "",
+        VaultBlob {
+            checksum: "",
+            ..VaultBlob::from(&cas_put)
+        },
         false,
     )
     .await?;
@@ -764,9 +761,7 @@ async fn phase_identity_free_gc_local_enc(
         ctx.document_id,
         "keep-active.pdf",
         "application/pdf",
-        &put_keep_active.blob_ref.to_uri(),
-        put_keep_active.size_bytes,
-        &put_keep_active.sha256_hex,
+        VaultBlob::from(&put_keep_active),
         false,
     )
     .await?;
@@ -776,9 +771,7 @@ async fn phase_identity_free_gc_local_enc(
         ctx.document_id,
         "keep-archived.pdf",
         "application/pdf",
-        &put_keep_arch.blob_ref.to_uri(),
-        put_keep_arch.size_bytes,
-        &put_keep_arch.sha256_hex,
+        VaultBlob::from(&put_keep_arch),
         true,
     )
     .await?;

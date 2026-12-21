@@ -27,7 +27,8 @@ use myctx_blobs::{
     compute_gen_kek_commitment, run_s3_provider_qualification, wrap_session_dek,
 };
 use myctx_test_support::fixtures::{
-    TEST_OIDC_ISSUER, TestServer, encryption_toml_block, insert_vault_file_owner, sha256_hex,
+    TEST_OIDC_ISSUER, TestServer, VaultBlob, encryption_toml_block, insert_vault_file_owner,
+    sha256_hex,
 };
 use secrecy::SecretString;
 use serde_json::json;
@@ -36,24 +37,39 @@ use sqlx::postgres::PgPoolOptions;
 use tokio::io::AsyncReadExt as _;
 use uuid::Uuid;
 
-/// Helper to insert a non-terminal `mcp.blob_uploads` row obeying all CHECK constraints.
-#[allow(clippy::too_many_arguments)]
-async fn insert_blob_upload_row(
-    pool: &sqlx::PgPool,
+struct UploadRow<'a> {
     file_id: Uuid,
     user_id: Uuid,
     document_id: Uuid,
-    store_name: &StoreName,
+    store_name: &'a StoreName,
     store_id: StoreId,
     blob_id: BlobId,
-    s3_key: &str,
-    s3_upload_id: &str,
+    s3_key: &'a str,
+    s3_upload_id: &'a str,
     gen_id: u32,
-    gen_kek: &[u8; 32],
+    gen_kek: &'a [u8; 32],
     total_size_bytes: u64,
-    status: &str,
-    computed_sha256: Option<&str>,
-) -> Result<Uuid> {
+    status: &'a str,
+    computed_sha256: Option<&'a str>,
+}
+
+/// Insert a non-terminal upload obeying the database constraints.
+async fn insert_blob_upload_row(pool: &sqlx::PgPool, row: UploadRow<'_>) -> Result<Uuid> {
+    let UploadRow {
+        file_id,
+        user_id,
+        document_id,
+        store_name,
+        store_id,
+        blob_id,
+        s3_key,
+        s3_upload_id,
+        gen_id,
+        gen_kek,
+        total_size_bytes,
+        status,
+        computed_sha256,
+    } = row;
     let upload_id = Uuid::now_v7();
     let commitment = compute_gen_kek_commitment(store_id, gen_id, gen_kek)?;
     let dek = [0x42u8; 32];
@@ -116,24 +132,33 @@ async fn insert_blob_upload_row(
     Ok(upload_id)
 }
 
-#[allow(clippy::too_many_arguments)]
-fn build_store_toml_block(
-    store_name: &str,
-    mock: &MockS3Server,
-    prefix: &str,
-    store_id: StoreId,
-    active_gen: u32,
-    min_next_gen: u32,
-    generations: &[(u32, String)],
-    recipients: &[String],
-) -> String {
-    let gens_ref: Vec<(u32, &str)> = generations
-        .iter()
-        .map(|(id, c)| (*id, c.as_str()))
-        .collect();
-    let recs_ref: Vec<&str> = recipients.iter().map(String::as_str).collect();
-    format!(
-        "\n[files.stores.{store_name}]\n\
+struct TestStore<'a> {
+    name: &'a str,
+    mock: &'a MockS3Server,
+    prefix: &'a str,
+    id: StoreId,
+}
+
+impl TestStore<'_> {
+    fn toml(
+        &self,
+        active_gen: u32,
+        min_next_gen: u32,
+        generations: &[(u32, String)],
+        recipients: &[&str],
+    ) -> String {
+        let Self {
+            name: store_name,
+            mock,
+            prefix,
+            id: store_id,
+        } = *self;
+        let gens_ref: Vec<(u32, &str)> = generations
+            .iter()
+            .map(|(id, c)| (*id, c.as_str()))
+            .collect();
+        format!(
+            "\n[files.stores.{store_name}]\n\
          type = \"s3\"\n\
          endpoint = \"{ep}\"\n\
          region = \"us-east-1\"\n\
@@ -141,17 +166,18 @@ fn build_store_toml_block(
          prefix = \"{prefix}\"\n\
          path_style = true\n\
          allow_insecure_http = true\n\n{}",
-        encryption_toml_block(
-            store_name,
-            store_id,
-            active_gen,
-            min_next_gen,
-            &gens_ref,
-            &recs_ref
-        ),
-        ep = mock.endpoint(),
-        bkt = mock.bucket(),
-    )
+            encryption_toml_block(
+                store_name,
+                store_id,
+                active_gen,
+                min_next_gen,
+                &gens_ref,
+                recipients
+            ),
+            ep = mock.endpoint(),
+            bkt = mock.bucket(),
+        )
+    }
 }
 
 fn build_full_config(
@@ -282,7 +308,8 @@ pub async fn s3_operations(env: &TestServer) -> Result<()> {
     // ========================================================================
     // Scenario 4a: `s3-qualify` BEFORE `keys init` (proves bucket readiness & zero leftover keys)
     // ========================================================================
-    let (b2_gen1, r2_gen1, b2_gen2, qualify_client) = Box::pin(async {
+    let recipients = [pub_srv.as_str(), pub_rec.as_str()];
+    let (b2_gen1, r2_gen1, b2_gen2, qualify_client, b2_store) = Box::pin(async {
         let b2_boot_toml = format!(
             r#"
 [files]
@@ -367,18 +394,15 @@ recipients = ["{pub_srv}", "{pub_rec}"]
         assert_eq!(r2_gen1.gen_id, 1);
 
         // Mint healthy gen 2 on myb2 right away so we have an unrelated healthy gen 2 during Playbook B!
+        let b2_store = TestStore {
+            name: "myb2",
+            mock: &mock_b2,
+            prefix: "prod",
+            id: b2_gen1.store_id,
+        };
         let b2_toml_g1 = format!(
             "[files]\ndefault_store = \"myb2\"\n{}",
-            build_store_toml_block(
-                "myb2",
-                &mock_b2,
-                "prod",
-                b2_gen1.store_id,
-                1,
-                2,
-                &[(1, b2_gen1.commitment.to_string())],
-                &[pub_srv.clone(), pub_rec.clone()],
-            )
+            b2_store.toml(1, 2, &[(1, b2_gen1.commitment.to_string())], &recipients)
         );
         let b2_cli_g1 = Config::from_toml_for_encrypted_cli_with_env(
             &b2_toml_g1,
@@ -395,7 +419,7 @@ recipients = ["{pub_srv}", "{pub_rec}"]
         let b2_gen2 = run_keys_rotate_gen_init_encrypted(&b2_cli_g1, Some(&parsed_srv)).await?;
         assert_eq!(b2_gen2.gen_id, 2);
         assert_eq!(b2_gen2.min_next_gen, 3);
-        Ok::<_, anyhow::Error>((b2_gen1, r2_gen1, b2_gen2, qualify_client))
+        Ok::<_, anyhow::Error>((b2_gen1, r2_gen1, b2_gen2, qualify_client, b2_store))
     })
     .await?;
 
@@ -405,18 +429,14 @@ recipients = ["{pub_srv}", "{pub_rec}"]
     let (b2_gen3, s3_b2_g23) = Box::pin(async {
         let b2_toml_g12 = format!(
             "[files]\ndefault_store = \"myb2\"\n{}",
-            build_store_toml_block(
-                "myb2",
-                &mock_b2,
-                "prod",
-                b2_gen1.store_id,
+            b2_store.toml(
                 1,
                 3,
                 &[
                     (1, b2_gen1.commitment.to_string()),
                     (2, b2_gen2.commitment.to_string()),
                 ],
-                &[pub_srv.clone(), pub_rec.clone()],
+                &recipients
             )
         );
         let b2_cli_g12_enc = Config::from_toml_for_encrypted_cli_with_env(
@@ -478,9 +498,7 @@ recipients = ["{pub_srv}", "{pub_rec}"]
             document_playbook_b,
             "g1-active.pdf",
             "application/pdf",
-            &put_g1_active.blob_ref.to_uri(),
-            put_g1_active.size_bytes,
-            &put_g1_active.sha256_hex,
+            VaultBlob::from(&put_g1_active),
             false,
         )
         .await?;
@@ -490,9 +508,7 @@ recipients = ["{pub_srv}", "{pub_rec}"]
             document_playbook_b,
             "g1-archived.pdf",
             "application/pdf",
-            &put_g1_arch.blob_ref.to_uri(),
-            put_g1_arch.size_bytes,
-            &put_g1_arch.sha256_hex,
+            VaultBlob::from(&put_g1_arch),
             true,
         )
         .await?;
@@ -502,9 +518,7 @@ recipients = ["{pub_srv}", "{pub_rec}"]
             document_playbook_b,
             "g2-healthy.pdf",
             "application/pdf",
-            &put_g2_healthy.blob_ref.to_uri(),
-            put_g2_healthy.size_bytes,
-            &put_g2_healthy.sha256_hex,
+            VaultBlob::from(&put_g2_healthy),
             false,
         )
         .await?;
@@ -514,9 +528,7 @@ recipients = ["{pub_srv}", "{pub_rec}"]
             document_playbook_b,
             "g1-published-upload.pdf",
             "application/pdf",
-            &put_g1_pub_up.blob_ref.to_uri(),
-            put_g1_pub_up.size_bytes,
-            &put_g1_pub_up.sha256_hex,
+            VaultBlob::from(&put_g1_pub_up),
             false,
         )
         .await?;
@@ -561,19 +573,21 @@ recipients = ["{pub_srv}", "{pub_rec}"]
         assert_eq!(mock_b2.active_multipart_uploads(), 1);
         let open_upload_id = insert_blob_upload_row(
             &context_pool,
-            Uuid::now_v7(),
-            env.alice_id.as_uuid(),
-            document_playbook_b,
-            &myb2_name,
-            b2_gen1.store_id,
-            open_blob_id,
-            &open_key,
-            &open_mpu_id,
-            1,
-            &g1_kek,
-            6 * 1024 * 1024,
-            "open",
-            None,
+            UploadRow {
+                file_id: Uuid::now_v7(),
+                user_id: env.alice_id.as_uuid(),
+                document_id: document_playbook_b,
+                store_name: &myb2_name,
+                store_id: b2_gen1.store_id,
+                blob_id: open_blob_id,
+                s3_key: &open_key,
+                s3_upload_id: &open_mpu_id,
+                gen_id: 1,
+                gen_kek: &g1_kek,
+                total_size_bytes: 6 * 1024 * 1024,
+                status: "open",
+                computed_sha256: None,
+            },
         )
         .await?;
 
@@ -588,19 +602,21 @@ recipients = ["{pub_srv}", "{pub_rec}"]
         let pub_up_key = b2_g12_store_cfg.blob_object_key(pub_up_blob_id);
         let committed_upload_id = insert_blob_upload_row(
             &context_pool,
-            f_g1_pub_up,
-            env.alice_id.as_uuid(),
-            document_playbook_b,
-            &myb2_name,
-            b2_gen1.store_id,
-            pub_up_blob_id,
-            &pub_up_key,
-            "mpu-already-completed",
-            1,
-            &g1_kek,
-            put_g1_pub_up.size_bytes,
-            "object_committed",
-            Some(&put_g1_pub_up.sha256_hex),
+            UploadRow {
+                file_id: f_g1_pub_up,
+                user_id: env.alice_id.as_uuid(),
+                document_id: document_playbook_b,
+                store_name: &myb2_name,
+                store_id: b2_gen1.store_id,
+                blob_id: pub_up_blob_id,
+                s3_key: &pub_up_key,
+                s3_upload_id: "mpu-already-completed",
+                gen_id: 1,
+                gen_kek: &g1_kek,
+                total_size_bytes: put_g1_pub_up.size_bytes,
+                status: "object_committed",
+                computed_sha256: Some(&put_g1_pub_up.sha256_hex),
+            },
         )
         .await?;
 
@@ -624,19 +640,21 @@ recipients = ["{pub_srv}", "{pub_rec}"]
         let unpub_up_key = b2_g12_store_cfg.blob_object_key(unpub_up_blob_id);
         let unpub_committed_upload_id = insert_blob_upload_row(
             &context_pool,
-            Uuid::now_v7(),
-            env.alice_id.as_uuid(),
-            document_playbook_b,
-            &myb2_name,
-            b2_gen1.store_id,
-            unpub_up_blob_id,
-            &unpub_up_key,
-            "mpu-unpublished-committed",
-            1,
-            &g1_kek,
-            put_g1_unpub_up.size_bytes,
-            "object_committed",
-            Some(&put_g1_unpub_up.sha256_hex),
+            UploadRow {
+                file_id: Uuid::now_v7(),
+                user_id: env.alice_id.as_uuid(),
+                document_id: document_playbook_b,
+                store_name: &myb2_name,
+                store_id: b2_gen1.store_id,
+                blob_id: unpub_up_blob_id,
+                s3_key: &unpub_up_key,
+                s3_upload_id: "mpu-unpublished-committed",
+                gen_id: 1,
+                gen_kek: &g1_kek,
+                total_size_bytes: put_g1_unpub_up.size_bytes,
+                status: "object_committed",
+                computed_sha256: Some(&put_g1_unpub_up.sha256_hex),
+            },
         )
         .await?;
 
@@ -657,9 +675,7 @@ recipients = ["{pub_srv}", "{pub_rec}"]
             document_playbook_b,
             "g1-completing-published.pdf",
             "application/pdf",
-            &put_g1_comp_pub.blob_ref.to_uri(),
-            put_g1_comp_pub.size_bytes,
-            &put_g1_comp_pub.sha256_hex,
+            VaultBlob::from(&put_g1_comp_pub),
             false,
         )
         .await?;
@@ -673,30 +689,28 @@ recipients = ["{pub_srv}", "{pub_rec}"]
         let comp_pub_key = b2_g12_store_cfg.blob_object_key(comp_pub_blob_id);
         let comp_pub_upload_id = insert_blob_upload_row(
             &context_pool,
-            f_g1_comp_pub,
-            env.alice_id.as_uuid(),
-            document_playbook_b,
-            &myb2_name,
-            b2_gen1.store_id,
-            comp_pub_blob_id,
-            &comp_pub_key,
-            "mpu-completing-published",
-            1,
-            &g1_kek,
-            put_g1_comp_pub.size_bytes,
-            "completing",
-            Some(&put_g1_comp_pub.sha256_hex),
+            UploadRow {
+                file_id: f_g1_comp_pub,
+                user_id: env.alice_id.as_uuid(),
+                document_id: document_playbook_b,
+                store_name: &myb2_name,
+                store_id: b2_gen1.store_id,
+                blob_id: comp_pub_blob_id,
+                s3_key: &comp_pub_key,
+                s3_upload_id: "mpu-completing-published",
+                gen_id: 1,
+                gen_kek: &g1_kek,
+                total_size_bytes: put_g1_comp_pub.size_bytes,
+                status: "completing",
+                computed_sha256: Some(&put_g1_comp_pub.sha256_hex),
+            },
         )
         .await?;
 
         // Open store with gens `[1, 2, 3]` and `active_gen = 3`, `min_next_gen = 4`.
         let b2_toml_g123 = format!(
             "[files]\ndefault_store = \"myb2\"\n{}",
-            build_store_toml_block(
-                "myb2",
-                &mock_b2,
-                "prod",
-                b2_gen1.store_id,
+            b2_store.toml(
                 3,
                 4,
                 &[
@@ -704,7 +718,7 @@ recipients = ["{pub_srv}", "{pub_rec}"]
                     (2, b2_gen2.commitment.to_string()),
                     (3, b2_gen3.commitment.to_string()),
                 ],
-                &[pub_srv.clone(), pub_rec.clone()],
+                &recipients
             )
         );
         let b2_cli_g123 = Config::from_toml_for_cli_with_env(
@@ -942,18 +956,14 @@ recipients = ["{pub_srv}", "{pub_rec}"]
         // re-open store, and verify `--forbid-gen 1` passes across BOTH gen 2 AND gen 3!
         let b2_toml_g23 = format!(
             "[files]\ndefault_store = \"myb2\"\n{}",
-            build_store_toml_block(
-                "myb2",
-                &mock_b2,
-                "prod",
-                b2_gen1.store_id,
+            b2_store.toml(
                 3,
                 4,
                 &[
                     (2, b2_gen2.commitment.to_string()),
                     (3, b2_gen3.commitment.to_string()),
                 ],
-                &[pub_srv.clone(), pub_rec.clone()],
+                &recipients
             )
         );
         let b2_cli_g23 = Config::from_toml_for_encrypted_cli_with_env(
@@ -1115,31 +1125,24 @@ recipients = ["{pub_srv}", "{pub_rec}"]
         .await?;
 
     // Build full 3-store config (`local`, `myb2`, `my_r2`) and open `StoreRegistry`.
+    let r2_store = TestStore {
+        name: "my_r2",
+        mock: &mock_r2,
+        prefix: "archive",
+        id: r2_gen1.store_id,
+    };
     let stores_toml = format!(
         "{}\n{}",
-        build_store_toml_block(
-            "myb2",
-            &mock_b2,
-            "prod",
-            b2_gen1.store_id,
+        b2_store.toml(
             3,
             4,
             &[
                 (2, b2_gen2.commitment.to_string()),
                 (3, b2_gen3.commitment.to_string()),
             ],
-            &[pub_srv.clone(), pub_rec.clone()],
+            &recipients,
         ),
-        build_store_toml_block(
-            "my_r2",
-            &mock_r2,
-            "archive",
-            r2_gen1.store_id,
-            1,
-            2,
-            &[(1, r2_gen1.commitment.to_string())],
-            &[pub_srv.clone(), pub_rec.clone()],
-        ),
+        r2_store.toml(1, 2, &[(1, r2_gen1.commitment.to_string())], &recipients),
     );
     let mut store_secrets = HashMap::new();
     store_secrets.insert(
@@ -1267,9 +1270,7 @@ recipients = ["{pub_srv}", "{pub_rec}"]
         document_migrate_1,
         "b2-extra-1.pdf",
         "application/pdf",
-        &put_b2_extra.blob_ref.to_uri(),
-        put_b2_extra.size_bytes,
-        &put_b2_extra.sha256_hex,
+        VaultBlob::from(&put_b2_extra),
         false,
     )
     .await?;
@@ -1307,9 +1308,7 @@ recipients = ["{pub_srv}", "{pub_rec}"]
         document_migrate_1,
         "b2-extra-dup.pdf",
         "application/pdf",
-        &put_b2_dup.blob_ref.to_uri(),
-        put_b2_dup.size_bytes,
-        &put_b2_dup.sha256_hex,
+        VaultBlob::from(&put_b2_dup),
         false,
     )
     .await?;
@@ -1327,9 +1326,7 @@ recipients = ["{pub_srv}", "{pub_rec}"]
         document_migrate_2,
         "existing-local.pdf",
         "application/pdf",
-        &local_existing_put.blob_ref.to_uri(),
-        local_existing_put.size_bytes,
-        &local_existing_put.sha256_hex,
+        VaultBlob::from(&local_existing_put),
         false,
     )
     .await?;
@@ -1344,9 +1341,7 @@ recipients = ["{pub_srv}", "{pub_rec}"]
         document_migrate_2,
         "b2-colliding.pdf",
         "application/pdf",
-        &put_b2_collide.blob_ref.to_uri(),
-        put_b2_collide.size_bytes,
-        &put_b2_collide.sha256_hex,
+        VaultBlob::from(&put_b2_collide),
         false,
     )
     .await?;
@@ -1470,16 +1465,13 @@ recipients = ["{pub_srv}"]
             |_| Err(std::io::Error::new(std::io::ErrorKind::NotFound, "unused")),
         )?;
         let gc_gen1 = run_keys_init_encrypted(&gc_boot, Some(&parsed_srv), false).await?;
-        let gc_store_block = build_store_toml_block(
-            "my_gc",
-            &mock_gc,
-            "gcprod",
-            gc_gen1.store_id,
-            1,
-            2,
-            &[(1, gc_gen1.commitment.to_string())],
-            std::slice::from_ref(&pub_srv),
-        );
+        let gc_store_block = TestStore {
+            name: "my_gc",
+            mock: &mock_gc,
+            prefix: "gcprod",
+            id: gc_gen1.store_id,
+        }
+        .toml(1, 2, &[(1, gc_gen1.commitment.to_string())], &[&pub_srv]);
         let mut gc_secrets_with_id = HashMap::new();
         gc_secrets_with_id.insert(
             gc_name.clone(),
@@ -1509,9 +1501,7 @@ recipients = ["{pub_srv}"]
             document_gc,
             "gc-active.bin",
             "application/octet-stream",
-            &put_gc_active.blob_ref.to_uri(),
-            put_gc_active.size_bytes,
-            &put_gc_active.sha256_hex,
+            VaultBlob::from(&put_gc_active),
             false,
         )
         .await?;
@@ -1529,9 +1519,7 @@ recipients = ["{pub_srv}"]
             document_gc,
             "gc-archived.bin",
             "application/octet-stream",
-            &put_gc_arch.blob_ref.to_uri(),
-            put_gc_arch.size_bytes,
-            &put_gc_arch.sha256_hex,
+            VaultBlob::from(&put_gc_arch),
             true,
         )
         .await?;
@@ -1553,19 +1541,21 @@ recipients = ["{pub_srv}"]
         let gc_open_key = gc_s3.store_config().blob_object_key(gc_open_blob_id);
         insert_blob_upload_row(
             &context_pool,
-            Uuid::now_v7(),
-            env.alice_id.as_uuid(),
-            document_gc,
-            &gc_name,
-            gc_gen1.store_id,
-            gc_open_blob_id,
-            &gc_open_key,
-            "mpu-gc-open",
-            1,
-            &gc_kek,
-            6 * 1024 * 1024,
-            "open",
-            None,
+            UploadRow {
+                file_id: Uuid::now_v7(),
+                user_id: env.alice_id.as_uuid(),
+                document_id: document_gc,
+                store_name: &gc_name,
+                store_id: gc_gen1.store_id,
+                blob_id: gc_open_blob_id,
+                s3_key: &gc_open_key,
+                s3_upload_id: "mpu-gc-open",
+                gen_id: 1,
+                gen_kek: &gc_kek,
+                total_size_bytes: 6 * 1024 * 1024,
+                status: "open",
+                computed_sha256: None,
+            },
         )
         .await?;
 
@@ -1586,19 +1576,21 @@ recipients = ["{pub_srv}"]
         let gc_comm_key = gc_s3.store_config().blob_object_key(gc_comm_blob_id);
         insert_blob_upload_row(
             &context_pool,
-            Uuid::now_v7(),
-            env.alice_id.as_uuid(),
-            document_gc,
-            &gc_name,
-            gc_gen1.store_id,
-            gc_comm_blob_id,
-            &gc_comm_key,
-            "mpu-gc-committed",
-            1,
-            &gc_kek,
-            put_gc_committed.size_bytes,
-            "object_committed",
-            Some(&put_gc_committed.sha256_hex),
+            UploadRow {
+                file_id: Uuid::now_v7(),
+                user_id: env.alice_id.as_uuid(),
+                document_id: document_gc,
+                store_name: &gc_name,
+                store_id: gc_gen1.store_id,
+                blob_id: gc_comm_blob_id,
+                s3_key: &gc_comm_key,
+                s3_upload_id: "mpu-gc-committed",
+                gen_id: 1,
+                gen_kek: &gc_kek,
+                total_size_bytes: put_gc_committed.size_bytes,
+                status: "object_committed",
+                computed_sha256: Some(&put_gc_committed.sha256_hex),
+            },
         )
         .await?;
 
@@ -1624,19 +1616,21 @@ recipients = ["{pub_srv}"]
             let u_key = gc_s3.store_config().blob_object_key(u_blob_id);
             insert_blob_upload_row(
                 &context_pool,
-                Uuid::now_v7(),
-                env.alice_id.as_uuid(),
-                document_gc,
-                &gc_name,
-                gc_gen1.store_id,
-                u_blob_id,
-                &u_key,
-                &format!("mpu-{status}"),
-                1,
-                &gc_kek,
-                put_u.size_bytes,
-                status,
-                Some(&put_u.sha256_hex),
+                UploadRow {
+                    file_id: Uuid::now_v7(),
+                    user_id: env.alice_id.as_uuid(),
+                    document_id: document_gc,
+                    store_name: &gc_name,
+                    store_id: gc_gen1.store_id,
+                    blob_id: u_blob_id,
+                    s3_key: &u_key,
+                    s3_upload_id: &format!("mpu-{status}"),
+                    gen_id: 1,
+                    gen_kek: &gc_kek,
+                    total_size_bytes: put_u.size_bytes,
+                    status,
+                    computed_sha256: Some(&put_u.sha256_hex),
+                },
             )
             .await?;
             extra_upload_keys.push(u_key);
@@ -1855,19 +1849,21 @@ default_store = "my_gc"
         // 3e. Verify mismatched `store_id` in `mcp.blob_uploads` fails closed!
         let bad_store_id_upload = insert_blob_upload_row(
             &context_pool,
-            Uuid::now_v7(),
-            env.alice_id.as_uuid(),
-            document_gc,
-            &gc_name,
-            StoreId::now_v7(), // mismatched store_id!
-            BlobId::now_v7(),
-            "gcprod/blobs/00/00/mismatched",
-            "mpu-mismatched-store-id",
-            1,
-            &gc_kek,
-            6 * 1024 * 1024,
-            "open",
-            None,
+            UploadRow {
+                file_id: Uuid::now_v7(),
+                user_id: env.alice_id.as_uuid(),
+                document_id: document_gc,
+                store_name: &gc_name,
+                store_id: StoreId::now_v7(),
+                blob_id: BlobId::now_v7(),
+                s3_key: "gcprod/blobs/00/00/mismatched",
+                s3_upload_id: "mpu-mismatched-store-id",
+                gen_id: 1,
+                gen_kek: &gc_kek,
+                total_size_bytes: 6 * 1024 * 1024,
+                status: "open",
+                computed_sha256: None,
+            },
         )
         .await?;
         let mismatch_err = run_gc_blobs_with_options(
@@ -1903,9 +1899,11 @@ default_store = "my_gc"
             document_gc,
             "malformed-uri.bin",
             "application/octet-stream",
-            "store:my_gc/v1/not-a-uuid",
-            10,
-            "",
+            VaultBlob {
+                uri: "store:my_gc/v1/not-a-uuid".into(),
+                size_bytes: 10,
+                checksum: "",
+            },
             false,
         )
         .await?;

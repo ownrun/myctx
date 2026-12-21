@@ -14,7 +14,7 @@ use url::Url;
 use uuid::Uuid;
 
 use crate::crypto::PaperlessCredentials;
-use crate::imap::{install_default_crypto_provider, is_disallowed_ip};
+use crate::imap::is_disallowed_ip;
 use crate::store::{
     PaperlessSourceConfig, format_paperless_external_key, format_paperless_external_uri,
     validate_paperless_doc_id,
@@ -479,7 +479,6 @@ async fn build_pinned_client(
     base_url: &str,
     allowed_private_hosts: &[String],
 ) -> Result<reqwest::Client, AppError> {
-    install_default_crypto_provider();
     let (host, addrs) =
         resolve_and_validate_paperless_addr(base_url, allowed_private_hosts).await?;
 

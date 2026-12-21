@@ -12,16 +12,16 @@ use sha2::{Digest as _, Sha256};
 use sqlx::Row;
 use uuid::Uuid;
 
-use super::SourceSyncEngine;
 use super::feed::cmp_opt_dates_oldest_first;
 use super::types::{
     ImportEmailOutcome, ImportEmailRequest, ImportEmailStatus, ImportEmailThreadOutcome,
     ImportEmailThreadRequest, ImportLink, ImportOptions, SourceImportStats,
     SourceImportedEmailSummary, SyncAuditContext,
 };
+use super::{SourceSyncEngine, SyncActor};
 use crate::email::{
-    AttachmentSelection, ParseEmailWithSelectionError, ParsedEmail, PreparedEmailDocument,
-    parse_rfc5322_with_selection, parse_thread_message_keys_from_header,
+    AttachmentSelection, EmailSource, ParseEmailWithSelectionError, ParsedEmail,
+    PreparedEmailDocument, parse_rfc5322_with_selection, parse_thread_message_keys_from_header,
     prepare_email_document_for_import, prepare_email_thread_document_for_import,
 };
 use crate::store::{SourceAuditAction, SourceAuditActor};
@@ -108,9 +108,11 @@ impl SourceSyncEngine {
         .map_err(|e| AppError::Internal(anyhow!("email parser task failed: {e}")))??;
 
         let prepared = prepare_email_document_for_import(
-            source.id,
-            &source.name,
-            &creds.username,
+            EmailSource {
+                id: source.id,
+                name: &source.name,
+                account_username: &creds.username,
+            },
             &fetched.folder,
             &imap_cfg,
             parsed,
@@ -122,8 +124,7 @@ impl SourceSyncEngine {
             self,
             auth,
             &prepared.external_key,
-            &common.target_space,
-            common.link_spec.as_ref().map(|l| l.to_id),
+            &common,
             !prepared.attachments.is_empty(),
             "email",
             None,
@@ -175,7 +176,6 @@ impl SourceSyncEngine {
                         prepared,
                         can_access_vault && effective_save_attachments,
                         std::slice::from_ref(&clear_key),
-                        "failed auto-clearing dismissed triage row after email import",
                     )
                     .await?;
 
@@ -276,9 +276,11 @@ impl SourceSyncEngine {
         });
 
         let mut prepared = prepare_email_thread_document_for_import(
-            source.id,
-            &source.name,
-            &creds.username,
+            EmailSource {
+                id: source.id,
+                name: &source.name,
+                account_username: &creds.username,
+            },
             &imap_cfg,
             sorted_messages,
             title,
@@ -289,8 +291,7 @@ impl SourceSyncEngine {
             self,
             auth,
             &prepared.document.external_key,
-            &common.target_space,
-            common.link_spec.as_ref().map(|l| l.to_id),
+            &common,
             !prepared.document.attachments.is_empty(),
             "email thread",
             Some(prepared.member_external_keys.clone()),
@@ -358,10 +359,7 @@ impl SourceSyncEngine {
                 };
                 let outcome = self
                     .run_write_tx(
-                        auth.user_id,
-                        auth.scopes.clone(),
-                        auth.actor.clone(),
-                        auth.credential_id.clone(),
+                        SyncActor::User(auth),
                         common.reason,
                         has_inline_bytea,
                         move |tx| Box::pin(update_existing_thread_in_tx(tx, payload)),
@@ -404,7 +402,6 @@ impl SourceSyncEngine {
                         prepared.document,
                         can_access_vault && effective_save_attachments,
                         &member_keys,
-                        "failed auto-clearing dismissed triage row after email thread import",
                     )
                     .await?;
 
@@ -448,7 +445,6 @@ impl SourceSyncEngine {
         }
     }
 
-    #[allow(clippy::too_many_arguments)]
     async fn stage_and_insert_on_demand_email(
         &self,
         auth: &AuthUser,
@@ -457,7 +453,6 @@ impl SourceSyncEngine {
         mut document: PreparedEmailDocument,
         should_stage: bool,
         clear_keys: &[String],
-        clear_warn_ctx: &'static str,
     ) -> Result<ImportEmailOutcome, AppError> {
         let (staged, has_inline_bytea, write_lock) = stage_attachments_for_import(
             self,
@@ -479,10 +474,7 @@ impl SourceSyncEngine {
         };
         let outcome = self
             .run_write_tx(
-                auth.user_id,
-                auth.scopes.clone(),
-                auth.actor.clone(),
-                auth.credential_id.clone(),
+                SyncActor::User(auth),
                 common.reason,
                 has_inline_bytea,
                 move |tx| Box::pin(insert_on_demand_email_in_tx(tx, payload)),
@@ -497,8 +489,13 @@ impl SourceSyncEngine {
             outcome.outcome,
             ImportEmailStatus::Created | ImportEmailStatus::Existing
         ) {
-            self.clear_dismissed_triage_keys(auth.user_id, source_id, clear_keys, clear_warn_ctx)
-                .await;
+            self.clear_dismissed_triage_keys(
+                auth.user_id,
+                source_id,
+                clear_keys,
+                "failed auto-clearing dismissed triage row after email import",
+            )
+            .await;
         }
         Ok(outcome)
     }
@@ -514,20 +511,19 @@ fn import_context(engine: &SourceSyncEngine, auth: &AuthUser) -> TxContext {
     .with_credential_id(auth.credential_id.clone())
 }
 
-#[allow(clippy::too_many_arguments)]
 pub async fn preflight_import(
     engine: &SourceSyncEngine,
     auth: &AuthUser,
     external_key: &str,
-    target_space: &str,
-    link_to_id: Option<Uuid>,
+    common: &CommonImportParams,
     check_vault: bool,
     document_label: &'static str,
     thread_member_keys: Option<Vec<String>>,
 ) -> Result<ImportPreflight, AppError> {
     let preflight_ctx = import_context(engine, auth);
     let pf_key = external_key.to_string();
-    let pf_space = target_space.to_string();
+    let pf_space = common.target_space.clone();
+    let link_to_id = common.link_spec.as_ref().map(|link| link.to_id);
     let pf_role = auth.db_role.as_str().to_string();
     engine.pools
         .with_user_tx(&preflight_ctx, move |tx| {

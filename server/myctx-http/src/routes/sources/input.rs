@@ -8,12 +8,12 @@ use myctx_sources::ImapMessageFetchRef;
 use myctx_sources::crypto::{ImapCredentials, PaperlessCredentials};
 use myctx_sources::imap::ImapSearchRequest;
 use myctx_sources::store::{
-    CredentialUpdate, ImapSourceConfig, ImapTlsMode, PaperlessSourceConfig, SourceConfig,
-    SourceKind, SyncMode, parse_sender_rules_lines, validate_paperless_doc_id,
+    CredentialUpdate, ImapSourceConfig, ImapTlsMode, PaperlessSourceConfig, SourceChange,
+    SourceConfig, SourceKind, SyncMode, parse_sender_rules_lines, validate_paperless_doc_id,
 };
 use myctx_sources::sync::{
     EmailFeedRequest, ImportEmailRequest, ImportEmailThreadRequest, ImportLink, ImportOptions,
-    ImportPaperlessRequest, ImportThreadMessageInput, SourceChange, ThreadMessages,
+    ImportPaperlessRequest, ImportThreadMessageInput, ThreadMessages,
 };
 #[cfg(test)]
 pub use myctx_wire::sources::ThreadMessageInput;

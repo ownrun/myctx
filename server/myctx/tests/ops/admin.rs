@@ -1,6 +1,6 @@
 use anyhow::Result;
 use myctx::oauth::hash_token;
-use myctx::sources::store::create_source_with_limit;
+use myctx::sources::store::{SourceChange, SourceOwner, create_source_with_limit};
 use myctx::sources::{
     EndpointBinding, ImapCredentials, ImapSourceConfig, ImapTlsMode, SourceAuditActor,
     SourceAuditMeta, SourceCipher, SourceConfig, SyncMode,
@@ -190,13 +190,17 @@ pub async fn users_and_ownership(env: &TestServer) -> Result<()> {
     create_source_with_limit(
         &ctx_pool,
         src_id,
-        src_uid,
-        "dave_old",
+        SourceOwner {
+            id: src_uid,
+            username: "dave_old",
+        },
         5,
-        "Personal IMAP",
-        &SourceConfig::Imap(imap_cfg),
-        &enc,
-        true,
+        SourceChange {
+            name: "Personal IMAP".into(),
+            config: SourceConfig::Imap(imap_cfg),
+            credentials: enc,
+            enabled: true,
+        },
         SourceAuditMeta {
             actor: SourceAuditActor::Cli,
             auth_key_id: None,
