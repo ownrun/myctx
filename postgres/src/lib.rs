@@ -168,6 +168,7 @@ async fn with_roles(run: impl AsyncFnOnce(&TestDatabase) -> Result<()>) -> Resul
     } else {
         Ok(())
     };
+    drop(roles);
     finish(result, cleanup)
 }
 

@@ -2,7 +2,7 @@ use myctx_store::{DocumentCircleRow, DocumentMemberRow};
 pub use myctx_wire::content::*;
 pub use myctx_wire::{DocumentCircleView, DocumentMemberView};
 
-pub(crate) fn document_member_view(row: DocumentMemberRow) -> DocumentMemberView {
+pub fn document_member_view(row: DocumentMemberRow) -> DocumentMemberView {
     DocumentMemberView {
         member: row.member,
         role: row.role,
@@ -10,7 +10,7 @@ pub(crate) fn document_member_view(row: DocumentMemberRow) -> DocumentMemberView
     }
 }
 
-pub(crate) fn document_circle_view(row: DocumentCircleRow) -> DocumentCircleView {
+pub fn document_circle_view(row: DocumentCircleRow) -> DocumentCircleView {
     DocumentCircleView {
         circle: row.circle,
         access: row.access,

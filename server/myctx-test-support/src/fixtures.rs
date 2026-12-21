@@ -432,6 +432,10 @@ max_initial_messages = 25
     // No workers running here. A committed burst leaves one pending wake-up
     // per affected worker, observable without sleeping or polling the database.
     #[track_caller]
+    #[expect(
+        clippy::panic,
+        reason = "concurrent checks invalidate this test assertion"
+    )]
     pub fn check_indexing_wakeups(&self, embeddings: bool, extraction: bool) {
         let Ok(mut work) = self.embedding_work.try_lock() else {
             panic!("concurrent indexing checks");

@@ -928,6 +928,10 @@ impl AgeRecipient {
 }
 
 #[cfg(any(test, feature = "test-util"))]
+#[expect(
+    clippy::panic,
+    reason = "invalid fixture input must fail the calling test"
+)]
 pub fn test_encode_bech32(hrp: &str, payload: &[u8]) -> String {
     let hrp = match bech32::Hrp::parse(hrp) {
         Ok(h) => h,

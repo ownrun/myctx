@@ -96,6 +96,7 @@ def path_cases():
         ("webapp/myctx-web/Trunk.toml", {"webapp"}),
         ("domain/myctx-types/src/lib.rs", server | {"format", "webapp"}),
         ("Cargo.toml", changes.SUITES),
+        ("clippy.toml", changes.SUITES),
         ("webapp/myctx-web/Cargo.toml", server | {"format", "dependencies", "package", "webapp"}),
     ]
 
