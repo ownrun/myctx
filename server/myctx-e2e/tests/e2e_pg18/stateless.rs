@@ -492,6 +492,42 @@ async fn shared_state(env: &E2eEnv, peer: &Arc<FilesState>) -> anyhow::Result<()
             .header("x-filename", "replica.pdf")
             .body(Body::from("%PDF-1.4\n%one file\n%%EOF\n"))
     };
+
+    // Interrupt the claim after PostgreSQL updates the row but before it
+    // commits. Only the claiming connection in this test database exits.
+    sqlx::raw_sql(
+        "CREATE FUNCTION mcp.disconnect_test_claim() RETURNS trigger LANGUAGE plpgsql
+            SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $$
+            BEGIN
+                PERFORM pg_terminate_backend(pg_backend_pid());
+                RETURN NEW;
+            END;
+        $$;
+        CREATE TRIGGER disconnect_test_claim AFTER UPDATE OF attempt ON mcp.file_links
+            FOR EACH ROW WHEN (NEW.attempt IS NOT NULL)
+            EXECUTE FUNCTION mcp.disconnect_test_claim()",
+    )
+    .execute(&env.ephemeral_admin_pool)
+    .await?;
+    let interrupted = router(peer.clone()).oneshot(upload()?).await?;
+    sqlx::raw_sql(
+        "DROP TRIGGER disconnect_test_claim ON mcp.file_links;
+         DROP FUNCTION mcp.disconnect_test_claim()",
+    )
+    .execute(&env.ephemeral_admin_pool)
+    .await?;
+    assert_eq!(interrupted.status(), StatusCode::SERVICE_UNAVAILABLE);
+    assert_eq!(
+        issuer
+            .links()
+            .get_upload(token)
+            .await?
+            .context("rolled back claim")?
+            .state,
+        UploadState::Idle { failed_attempts: 1 }
+    );
+
+    // Retry the same link on both replicas. Only one file may be published.
     let form = Request::post(format!("/u/{token}"))
         .header(header::ORIGIN, env.config.server.public_base_url_trimmed())
         .header(
