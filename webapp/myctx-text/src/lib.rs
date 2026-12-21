@@ -5,4 +5,5 @@
 //! so all parsers, sanitizers, and diff algorithms stay fast to test natively.
 
 pub mod diff;
+pub mod email;
 pub mod markdown;

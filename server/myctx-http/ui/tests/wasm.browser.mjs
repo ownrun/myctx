@@ -2852,3 +2852,223 @@ test('rail expands space tags, switches to Settings rail with Back return, and s
   await page.getByRole('button', { name: 'Back', exact: true }).click();
   assert.match(page.url(), /space=family.*tag=insurance/);
 });
+
+test('documents list shows expiry banner, multi-tag filters, owner-only Select mode, and confirmed bulk archive with reason', async (t) => {
+  const page = await browserPage(t);
+  const ownedId = '01950000-0000-7000-8000-000000000911';
+  const readOnlyId = '01950000-0000-7000-8000-000000000912';
+  const bulkPayloads = [];
+  const docQueries = [];
+
+  await page.route('**/api/me', (route) => route.fulfill({ json: SIGNED_IN_ME }));
+  await page.route('**/api/content/overview*', (route) => route.fulfill({
+    json: {
+      ...EMPTY_OVERVIEW,
+      total_documents: 2,
+      expiring_soon_count: 1,
+    },
+  }));
+  await page.route('**/api/content/documents/bulk-archive', async (route) => {
+    bulkPayloads.push(route.request().postDataJSON());
+    return route.fulfill({
+      json: {
+        archived_ids: [ownedId],
+        already_archived_ids: [],
+        skipped_ids: [],
+      },
+    });
+  });
+  await page.route('**/api/content/documents*', (route) => {
+    const sp = new URL(route.request().url()).searchParams;
+    docQueries.push({
+      tag: sp.get('tag'),
+      tags: sp.get('tags'),
+      sort: sp.get('sort'),
+    });
+    return route.fulfill({
+      json: {
+        mode: 'browse',
+        sort: sp.get('sort') || 'updated',
+        documents: [
+          {
+            id: ownedId,
+            space: 'alice',
+            title: 'Owned Policy',
+            snippet: 'Coverage overview text',
+            snippet_segments: null,
+            tags: ['home', 'insurance'],
+            external_key: null,
+            starts_on: null,
+            ends_on: '2026-12-31',
+            days_left: 11,
+            version: 3,
+            updated_at: '2026-12-20T10:00:00Z',
+            archived_at: null,
+            has_secret: false,
+            file_count: 0,
+            my_access: 'owner',
+            match_type: null,
+            score: null,
+          },
+          {
+            id: readOnlyId,
+            space: 'family',
+            title: 'Shared Read-Only Note',
+            snippet: 'Read only notes',
+            snippet_segments: null,
+            tags: ['home'],
+            external_key: null,
+            starts_on: null,
+            ends_on: null,
+            days_left: null,
+            version: 1,
+            updated_at: '2026-12-19T10:00:00Z',
+            archived_at: null,
+            has_secret: false,
+            file_count: 0,
+            my_access: 'read',
+            match_type: null,
+            score: null,
+          },
+        ],
+        related_tags: [
+          { tag: 'home', document_count: 2 },
+          { tag: 'insurance', document_count: 1 },
+        ],
+        has_more: false,
+        next_offset: null,
+      },
+    });
+  });
+
+  await page.goto('http://127.0.0.1:4175/');
+  await page.getByText('1 document expiring within 30 days').waitFor();
+  await page.getByText('Showing 2 of 2').waitFor();
+  // Checkboxes are hidden until Select mode is enabled.
+  assert.equal(await page.locator('tbody input[type="checkbox"]').count(), 0);
+
+  // Multi-tag filtering adds both tags to URL (?tags=home,insurance).
+  await page.getByRole('button', { name: '#home (2)' }).click();
+  await page.getByRole('button', { name: '#insurance (1)' }).click();
+  assert.match(page.url(), /tags=home%2Cinsurance/);
+
+  // Enter Select mode: only the owner row gets a checkbox; bulk archive requires confirmation and sends reason.
+  await page.getByRole('button', { name: 'Select', exact: true }).click();
+  assert.equal(await page.locator('tbody input[type="checkbox"]').count(), 1);
+  await page.locator('tbody input[type="checkbox"]').first().check();
+  await page.getByRole('button', { name: 'Archive selected', exact: true }).click();
+  assert.equal(bulkPayloads.length, 0);
+  await page.getByLabel('Archive reason').fill('Expired policy');
+  await page.getByRole('button', { name: 'Confirm archive', exact: true }).click();
+  await page.getByText(/Archived 1 document/).waitFor();
+  assert.deepEqual(bulkPayloads, [{ ids: [ownedId], reason: 'Expired policy' }]);
+});
+
+test('document reader renders CSP-safe image text, email envelope, details inspector, inline secret bar, and owner-only archive confirm', async (t) => {
+  const page = await browserPage(t);
+  const docId = '01950000-0000-7000-8000-000000000921';
+  const archivePayloads = [];
+
+  await page.route('**/api/me', (route) => route.fulfill({ json: SIGNED_IN_SECRETS_ME }));
+  await page.route('**/api/content/overview*', (route) => route.fulfill({
+    json: { ...EMPTY_OVERVIEW, can_access_vault: true },
+  }));
+  await page.route(`**/api/content/documents/${docId}/secret/reveal`, (route) => route.fulfill({
+    json: {
+      document_id: docId,
+      space: 'alice',
+      version: 1,
+      latest_version: 1,
+      is_historical: false,
+      updated_by: 'alice',
+      updated_at: '2026-12-20T10:00:00Z',
+      data: { wifi_pin: '884422' },
+    },
+  }));
+  await page.route(`**/api/content/documents/${docId}/archive`, (route) => {
+    archivePayloads.push(route.request().postDataJSON());
+    return route.fulfill({
+      json: {
+        id: docId,
+        version: 3,
+        archived_at: '2026-12-20T11:00:00Z',
+        changed: true,
+      },
+    });
+  });
+  await page.route(`**/api/content/documents/${docId}*`, (route) => route.fulfill({
+    json: {
+      id: docId,
+      space: 'alice',
+      title: 'Router Setup Email',
+      body: [
+        'Email from Lee <lee@example.com> - Router Setup',
+        '',
+        '- **From:** Lee <lee@example.com>',
+        '- **To:** alice@example.com',
+        '- **Date:** 2026-12-20T09:00:00Z',
+        '',
+        '---',
+        '',
+        '## Setup Steps',
+        '',
+        'See ![Wiring diagram](https://example.com/wire.png) for details.',
+      ].join('\n'),
+      body_total_chars: 210,
+      body_offset: 0,
+      body_truncated: false,
+      next_body_offset: null,
+      tags: ['network'],
+      external_key: 'email:abc:42',
+      starts_on: null,
+      ends_on: null,
+      days_left: null,
+      version: 2,
+      created_at: '2026-12-20T09:00:00Z',
+      updated_at: '2026-12-20T10:00:00Z',
+      archived_at: null,
+      has_secret: true,
+      secret_version: 1,
+      can_reveal_secret: true,
+      can_manage_secret: true,
+      my_access: 'owner',
+      members: [],
+      circles: [],
+      files: [],
+    },
+  }));
+
+  await page.goto(`http://127.0.0.1:4175/?document=${docId}`);
+  await page.getByRole('heading', { name: 'Router Setup Email' }).waitFor();
+
+  // Image markdown renders as CSP-safe plain text placeholder, NOT an <a> link.
+  await page.getByText('[Image: Wiring diagram]').waitFor();
+  assert.equal(await page.locator('a[href*="wire.png"]').count(), 0);
+
+  // Email envelope headers appear in the right Details inspector alongside TOC.
+  const inspector = page.getByRole('complementary', { name: 'Document details' });
+  await inspector.waitFor();
+  await inspector.getByText('Setup Steps').waitFor();
+  await inspector.getByText('Lee <lee@example.com>').waitFor();
+
+  // `]` toggles the Details inspector closed and back open.
+  await page.keyboard.press(']');
+  await inspector.waitFor({ state: 'detached' });
+  await page.keyboard.press(']');
+  await inspector.waitFor();
+
+  // Inline Vault secret bar reveals fields with countdown and hides cleanly.
+  await page.getByRole('button', { name: 'Reveal secret' }).click();
+  await page.getByText('wifi_pin', { exact: true }).waitFor();
+  await page.getByText(/Hides in \d+s/).waitFor();
+  await page.getByRole('button', { name: 'Hide', exact: true }).click();
+  assert.equal(await page.getByText('wifi_pin', { exact: true }).count(), 0);
+
+  // Archive opens inline confirmation bar and sends optional audit reason.
+  await page.getByRole('button', { name: 'Archive', exact: true }).click();
+  assert.equal(archivePayloads.length, 0);
+  await page.getByLabel('Archive or restore reason').fill('Replaced router');
+  await page.getByRole('button', { name: 'Confirm archive', exact: true }).click();
+  await page.getByText('Document archived.').waitFor();
+  assert.deepEqual(archivePayloads, [{ expected_version: 2, reason: 'Replaced router' }]);
+});

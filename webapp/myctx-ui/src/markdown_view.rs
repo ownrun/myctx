@@ -1,6 +1,11 @@
+use std::collections::BTreeSet;
+use std::time::Duration;
+
 use leptos::ev;
 use leptos::prelude::*;
 use myctx_text::markdown::{BlockNode, InlineNode, InternalLinkCanonicalizer, parse_markdown_with};
+
+use crate::icon::{Icon, IconName, IconSize};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum ResolvedLink {
@@ -74,24 +79,188 @@ pub fn MarkdownBodyView(
     source: Signal<String>,
     on_navigate_href: Callback<String>,
     #[prop(optional)] canonicalize_internal: Option<InternalLinkCanonicalizer>,
+    #[prop(optional)] collapsible: bool,
+    #[prop(optional)] collapsed_sections: Option<Signal<BTreeSet<String>>>,
+    #[prop(optional)] on_toggle_section: Option<Callback<String>>,
 ) -> impl IntoView {
     let origin = current_browser_origin();
+    let (local_collapsed, set_local_collapsed) = signal(BTreeSet::<String>::new());
+    let collapsed_sig: Signal<BTreeSet<String>> =
+        collapsed_sections.unwrap_or_else(|| local_collapsed.into());
+    let toggle_cb = on_toggle_section.unwrap_or_else(|| {
+        Callback::new(move |id: String| {
+            set_local_collapsed.update(|set| {
+                if !set.remove(&id) {
+                    set.insert(id);
+                }
+            });
+        })
+    });
+
     view! {
         <div class="md-body">
             {move || {
                 let parsed = parse_markdown_with(&source.get(), canonicalize_internal);
                 let truncated = parsed.truncated;
+                let content = if collapsible {
+                    render_collapsible_blocks(
+                        parsed.blocks,
+                        on_navigate_href,
+                        origin.as_deref(),
+                        canonicalize_internal,
+                        collapsed_sig,
+                        toggle_cb,
+                    )
+                } else {
+                    render_blocks(
+                        parsed.blocks,
+                        on_navigate_href,
+                        origin.as_deref(),
+                        canonicalize_internal,
+                    )
+                };
                 view! {
                     {truncated.then(|| view! {
                         <div class="banner banner-warn">
                             <span>"Rendered Markdown was truncated for display. Switch to Source view to inspect the full text."</span>
                         </div>
                     })}
-                    {render_blocks(parsed.blocks, on_navigate_href, origin.as_deref(), canonicalize_internal)}
+                    {content}
                 }
             }}
         </div>
     }
+}
+
+enum MarkdownSection {
+    Loose(BlockNode),
+    Collapsible {
+        id: String,
+        level: u8,
+        inlines: Vec<InlineNode>,
+        children: Vec<BlockNode>,
+    },
+}
+
+fn group_collapsible_sections(blocks: Vec<BlockNode>) -> Vec<MarkdownSection> {
+    let mut sections: Vec<MarkdownSection> = Vec::new();
+    for block in blocks {
+        match block {
+            BlockNode::Heading { id, level, inlines } if level == 2 || level == 3 => {
+                sections.push(MarkdownSection::Collapsible {
+                    id,
+                    level,
+                    inlines,
+                    children: Vec::new(),
+                });
+            }
+            BlockNode::Heading { id, level, inlines } if level == 1 => {
+                sections.push(MarkdownSection::Loose(BlockNode::Heading {
+                    id,
+                    level,
+                    inlines,
+                }));
+            }
+            other => {
+                if let Some(MarkdownSection::Collapsible { children, .. }) = sections.last_mut() {
+                    children.push(other);
+                } else {
+                    sections.push(MarkdownSection::Loose(other));
+                }
+            }
+        }
+    }
+    sections
+}
+
+fn render_collapsible_blocks(
+    blocks: Vec<BlockNode>,
+    on_navigate_href: Callback<String>,
+    origin: Option<&str>,
+    canonicalize_internal: Option<InternalLinkCanonicalizer>,
+    collapsed_sections: Signal<BTreeSet<String>>,
+    on_toggle_section: Callback<String>,
+) -> AnyView {
+    let sections = group_collapsible_sections(blocks);
+    sections
+        .into_iter()
+        .map(|sec| match sec {
+            MarkdownSection::Loose(block) => {
+                render_block(block, on_navigate_href, origin, canonicalize_internal)
+            }
+            MarkdownSection::Collapsible {
+                id,
+                level,
+                inlines,
+                children,
+            } => {
+                let heading_children =
+                    render_inlines(inlines, on_navigate_href, origin, canonicalize_internal);
+                let body_view =
+                    render_blocks(children, on_navigate_href, origin, canonicalize_internal);
+                let id_toggle = id.clone();
+                let id_check = id.clone();
+                let is_collapsed = Signal::derive(move || collapsed_sections.get().contains(&id_check));
+                let heading_tag = if level == 2 {
+                    view! {
+                        <h2 id=id class="md-h2 md-section-heading">
+                            <button
+                                type="button"
+                                class="md-section-toggle"
+                                aria-expanded=move || if is_collapsed.get() { "false" } else { "true" }
+                                on:click=move |_| {
+                                    let _ = on_toggle_section.try_run(id_toggle.clone());
+                                }
+                            >
+                                <span
+                                    class="md-section-chevron"
+                                    class:md-section-chevron-collapsed=move || is_collapsed.get()
+                                    aria-hidden="true"
+                                >
+                                    <Icon name=IconName::Chevron size=IconSize::Sm />
+                                </span>
+                                <span>{heading_children}</span>
+                            </button>
+                        </h2>
+                    }
+                    .into_any()
+                } else {
+                    view! {
+                        <h3 id=id class="md-h3 md-section-heading">
+                            <button
+                                type="button"
+                                class="md-section-toggle"
+                                aria-expanded=move || if is_collapsed.get() { "false" } else { "true" }
+                                on:click=move |_| {
+                                    let _ = on_toggle_section.try_run(id_toggle.clone());
+                                }
+                            >
+                                <span
+                                    class="md-section-chevron"
+                                    class:md-section-chevron-collapsed=move || is_collapsed.get()
+                                    aria-hidden="true"
+                                >
+                                    <Icon name=IconName::Chevron size=IconSize::Sm />
+                                </span>
+                                <span>{heading_children}</span>
+                            </button>
+                        </h3>
+                    }
+                    .into_any()
+                };
+                view! {
+                    <section class="md-section" class:md-section-collapsed=move || is_collapsed.get()>
+                        {heading_tag}
+                        <div class="md-section-body" class:u-hidden=move || is_collapsed.get()>
+                            {body_view}
+                        </div>
+                    </section>
+                }
+                .into_any()
+            }
+        })
+        .collect_view()
+        .into_any()
 }
 
 fn render_blocks(
@@ -159,14 +328,7 @@ fn render_block(
             }
         }
         BlockNode::Code { lang, code } => {
-            let lang_label = (!lang.is_empty()).then_some(lang);
-            view! {
-                <div class="md-code-block">
-                    {lang_label.map(|l| view! { <div class="md-code-lang mono">{l}</div> })}
-                    <pre><code>{code}</code></pre>
-                </div>
-            }
-            .into_any()
+            view! { <MarkdownCodeBlock lang=lang code=code /> }.into_any()
         }
         BlockNode::Hr => view! { <hr class="md-hr" /> }.into_any(),
         BlockNode::Table { headers, rows } => {
@@ -198,6 +360,59 @@ fn render_block(
             }
             .into_any()
         }
+    }
+}
+
+#[component]
+fn MarkdownCodeBlock(lang: String, code: String) -> impl IntoView {
+    let (copied, set_copied) = signal(false);
+    let timer = StoredValue::new_local(Option::<TimeoutHandle>::None);
+    on_cleanup(move || {
+        timer.update_value(|slot| {
+            if let Some(h) = slot.take() {
+                h.clear();
+            }
+        });
+    });
+    let code_copy = code.clone();
+    let lang_label = (!lang.is_empty()).then_some(lang);
+    view! {
+        <div class="md-code-block">
+            <div class="md-code-head">
+                <span class="md-code-lang mono">
+                    {lang_label.unwrap_or_else(|| "text".to_string())}
+                </span>
+                <button
+                    type="button"
+                    class="btn btn-ghost btn-sm md-code-copy"
+                    aria-label="Copy code block"
+                    on:click=move |_| {
+                        if let Some(window) = web_sys::window() {
+                            let clipboard = window.navigator().clipboard();
+                            let _ = clipboard.write_text(&code_copy);
+                            set_copied.set(true);
+                            timer.update_value(|slot| {
+                                if let Some(h) = slot.take() {
+                                    h.clear();
+                                }
+                                if let Ok(h) = set_timeout_with_handle(
+                                    move || {
+                                        let _ = set_copied.try_set(false);
+                                    },
+                                    Duration::from_millis(1800),
+                                ) {
+                                    *slot = Some(h);
+                                }
+                            });
+                        }
+                    }
+                >
+                    <Icon name=if copied.get() { IconName::Check } else { IconName::Copy } size=IconSize::Sm />
+                    <span>{move || if copied.get() { "Copied" } else { "Copy" }}</span>
+                </button>
+            </div>
+            <pre><code>{code}</code></pre>
+        </div>
     }
 }
 

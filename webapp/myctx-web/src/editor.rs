@@ -1,6 +1,54 @@
 use myctx_types::{DocumentTitle, Tag};
 use myctx_wire::content::{ContentDocumentDetailResponse, UpdateContentDocumentRequest};
 
+#[derive(Debug, Clone, PartialEq)]
+pub struct LocalDraftBackup {
+    pub version: i32,
+    pub title: String,
+    pub body: String,
+    pub tags: Vec<String>,
+    pub tags_modified: bool,
+    pub saved_at_ms: f64,
+}
+
+impl LocalDraftBackup {
+    pub fn to_json_string(&self) -> Option<String> {
+        let obj = serde_json::json!({
+            "version": self.version,
+            "title": self.title,
+            "body": self.body,
+            "tags": self.tags,
+            "tags_modified": self.tags_modified,
+            "saved_at_ms": self.saved_at_ms,
+        });
+        serde_json::to_string(&obj).ok()
+    }
+
+    pub fn from_json_str(raw: &str) -> Option<Self> {
+        let val: serde_json::Value = serde_json::from_str(raw).ok()?;
+        let obj = val.as_object()?;
+        let version = i32::try_from(obj.get("version")?.as_i64()?).ok()?;
+        let title = obj.get("title")?.as_str()?.to_string();
+        let body = obj.get("body")?.as_str()?.to_string();
+        let tags = obj
+            .get("tags")?
+            .as_array()?
+            .iter()
+            .filter_map(|v| v.as_str().map(str::to_string))
+            .collect();
+        let tags_modified = obj.get("tags_modified")?.as_bool()?;
+        let saved_at_ms = obj.get("saved_at_ms")?.as_f64().unwrap_or(0.0);
+        Some(Self {
+            version,
+            title,
+            body,
+            tags,
+            tags_modified,
+            saved_at_ms,
+        })
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SaveBanner {
     Idle,
@@ -185,12 +233,29 @@ impl EditorState {
             return Ok(None);
         }
 
+        let mut parts: Vec<&'static str> = Vec::with_capacity(3);
+        if title_change.is_some() {
+            parts.push("title");
+        }
+        if body_change.is_some() {
+            parts.push("body");
+        }
+        if tags_change.is_some() {
+            parts.push("tags");
+        }
+        let reason_text = match parts.as_slice() {
+            [a] => format!("Updated {a}"),
+            [a, b] => format!("Updated {a} and {b}"),
+            [a, b, c] => format!("Updated {a}, {b}, and {c}"),
+            _ => "Updated document".to_string(),
+        };
+
         Ok(Some(UpdateContentDocumentRequest {
             expected_version: self.acked_version,
             title: title_change,
             body: body_change,
             tags: tags_change,
-            reason: None,
+            reason: Some(reason_text),
         }))
     }
 
@@ -295,6 +360,29 @@ impl EditorState {
     /// Discard unsaved edits and sync to a freshly fetched document.
     pub fn reload_from_document(&mut self, doc: &ContentDocumentDetailResponse) {
         self.enter_edit(doc);
+    }
+
+    pub fn to_backup(&self, now_ms: f64) -> LocalDraftBackup {
+        LocalDraftBackup {
+            version: self.acked_version,
+            title: self.draft_title.clone(),
+            body: self.draft_body.clone(),
+            tags: self.draft_tags.clone(),
+            tags_modified: self.tags_modified,
+            saved_at_ms: now_ms,
+        }
+    }
+
+    pub fn restore_backup(&mut self, backup: &LocalDraftBackup) {
+        self.draft_title = backup.title.clone();
+        if self.body_editable {
+            self.draft_body = backup.body.clone();
+        }
+        if backup.tags_modified {
+            self.draft_tags = backup.tags.clone();
+            self.tags_modified = true;
+        }
+        self.mark_dirty();
     }
 }
 

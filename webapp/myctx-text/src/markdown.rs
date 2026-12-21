@@ -402,7 +402,109 @@ fn parse_inlines_inner(
             continue;
         }
 
-        // Links: [label](href)
+        // Images: ![alt](href) -> CSP-safe plain text placeholder (never `!` + clickable link)
+        if ch == '!'
+            && src.as_bytes().get(i + 1) == Some(&b'[')
+            && let Some(close_bracket) = find_matching_bracket(src, i + 1, state)
+            && src.as_bytes().get(close_bracket + 1) == Some(&b'(')
+            && let Some(close_paren) = find_matching_paren(src, close_bracket + 1, state)
+        {
+            let alt = src[i + 2..close_bracket].trim();
+            if alt.is_empty() {
+                push_text(&mut out, "[Image]");
+            } else {
+                push_text(&mut out, &format!("[Image: {alt}]"));
+            }
+            i = close_paren + 1;
+            continue;
+        }
+
+        // Angle-bracket autolinks: <https://...>, <http://...>, <mailto:...>
+        if ch == '<'
+            && !in_link
+            && let Some(close_angle) = bounded_find(src, ">", i + 1, state)
+            && close_angle > i + 1
+        {
+            let inner = &src[i + 1..close_angle];
+            let lower = inner.to_ascii_lowercase();
+            if (lower.starts_with("https://")
+                || lower.starts_with("http://")
+                || lower.starts_with("mailto:"))
+                && !inner.chars().any(char::is_whitespace)
+                && let Some(safe) = sanitize_link_with(inner, canonicalize_internal)
+            {
+                let display = inner
+                    .strip_prefix("mailto:")
+                    .or_else(|| inner.strip_prefix("MAILTO:"))
+                    .unwrap_or(inner);
+                out.push(InlineNode::Link {
+                    href: safe.href,
+                    internal: safe.internal,
+                    children: vec![InlineNode::Text(display.to_string())],
+                });
+                i = close_angle + 1;
+                continue;
+            }
+        }
+
+        // Bare http:// or https:// autolinks
+        if !in_link
+            && (rest.starts_with("https://") || rest.starts_with("http://"))
+            && (i == 0
+                || src[..i]
+                    .chars()
+                    .next_back()
+                    .is_some_and(|prev| !prev.is_alphanumeric() && prev != '/'))
+        {
+            let mut end = i;
+            let mut scanned = 0usize;
+            for (rel, c) in rest.char_indices() {
+                scanned += 1;
+                if scanned > MAX_INLINE_SCAN || !state.consume(1) {
+                    break;
+                }
+                if c.is_whitespace() || matches!(c, '<' | '>' | '"' | '\'') {
+                    break;
+                }
+                end = i + rel + c.len_utf8();
+            }
+            let mut candidate = &src[i..end];
+            // Trim trailing sentence punctuation and unmatched closing parens/brackets.
+            while let Some(last) = candidate.chars().next_back() {
+                if matches!(last, '.' | ',' | ';' | ':' | '!' | '?') {
+                    candidate = &candidate[..candidate.len() - last.len_utf8()];
+                    continue;
+                }
+                if last == ')'
+                    && candidate.chars().filter(|&c| c == ')').count()
+                        > candidate.chars().filter(|&c| c == '(').count()
+                {
+                    candidate = &candidate[..candidate.len() - 1];
+                    continue;
+                }
+                if last == ']'
+                    && candidate.chars().filter(|&c| c == ']').count()
+                        > candidate.chars().filter(|&c| c == '[').count()
+                {
+                    candidate = &candidate[..candidate.len() - 1];
+                    continue;
+                }
+                break;
+            }
+            if candidate.len() > "http://".len()
+                && let Some(safe) = sanitize_link_with(candidate, canonicalize_internal)
+            {
+                out.push(InlineNode::Link {
+                    href: safe.href,
+                    internal: safe.internal,
+                    children: vec![InlineNode::Text(candidate.to_string())],
+                });
+                i += candidate.len();
+                continue;
+            }
+        }
+
+        // Links: [label](href) or [label](<href>)
         if ch == '['
             && !in_link
             && let Some(close_bracket) = find_matching_bracket(src, i, state)
@@ -410,8 +512,15 @@ fn parse_inlines_inner(
             && let Some(close_paren) = find_matching_paren(src, close_bracket + 1, state)
         {
             let label = &src[i + 1..close_bracket];
-            let raw_href = &src[close_bracket + 2..close_paren];
-            let href_token = raw_href.split_whitespace().next().unwrap_or_default();
+            let raw_href = src[close_bracket + 2..close_paren].trim();
+            let href_token = if let Some(inner) = raw_href
+                .strip_prefix('<')
+                .and_then(|s| s.split_once('>').map(|(u, _)| u))
+            {
+                inner.trim()
+            } else {
+                raw_href.split_whitespace().next().unwrap_or_default()
+            };
             if let Some(safe) = sanitize_link_with(href_token, canonicalize_internal) {
                 let children =
                     parse_inlines_inner(label, depth + 1, true, canonicalize_internal, state);
@@ -606,14 +715,30 @@ fn parse_list_marker(line: &str) -> Option<(usize, bool, &str)> {
     None
 }
 
-fn split_table_cells(line: &str) -> Vec<&str> {
+fn split_table_cells(line: &str) -> Vec<String> {
     let trimmed = line.trim();
-    let inner = trimmed
-        .strip_prefix('|')
-        .unwrap_or(trimmed)
-        .strip_suffix('|')
-        .unwrap_or(trimmed.strip_prefix('|').unwrap_or(trimmed));
-    inner.split('|').map(str::trim).collect()
+    let without_leading = trimmed.strip_prefix('|').unwrap_or(trimmed);
+    let inner = if without_leading.ends_with('|') && !without_leading.ends_with("\\|") {
+        &without_leading[..without_leading.len() - 1]
+    } else {
+        without_leading
+    };
+    let mut cells = Vec::new();
+    let mut cur = String::new();
+    let mut chars = inner.chars().peekable();
+    while let Some(ch) = chars.next() {
+        if ch == '\\' && chars.peek() == Some(&'|') {
+            let _ = chars.next();
+            cur.push('|');
+        } else if ch == '|' {
+            cells.push(cur.trim().to_string());
+            cur.clear();
+        } else {
+            cur.push(ch);
+        }
+    }
+    cells.push(cur.trim().to_string());
+    cells
 }
 
 fn is_table_separator(line: &str) -> bool {
@@ -768,8 +893,9 @@ fn parse_blocks(
         if i + 1 < lines.len() && line.contains('|') && is_table_separator(lines[i + 1]) {
             let headers = split_table_cells(line)
                 .into_iter()
-                .map(|c| parse_inlines_with(c, canonicalize_internal))
+                .map(|c| parse_inlines_with(&c, canonicalize_internal))
                 .collect::<Vec<_>>();
+            let col_count = headers.len();
             i += 2;
             let mut rows = Vec::new();
             while i < lines.len() {
@@ -777,10 +903,14 @@ fn parse_blocks(
                 if row_line.is_empty() || !row_line.contains('|') {
                     break;
                 }
-                let cells = split_table_cells(row_line)
+                let mut cells: Vec<Vec<InlineNode>> = split_table_cells(row_line)
                     .into_iter()
-                    .map(|c| parse_inlines_with(c, canonicalize_internal))
+                    .take(col_count)
+                    .map(|c| parse_inlines_with(&c, canonicalize_internal))
                     .collect();
+                while cells.len() < col_count {
+                    cells.push(Vec::new());
+                }
                 rows.push(cells);
                 i += 1;
             }
@@ -949,5 +1079,46 @@ let x = 1;
                 InlineNode::Em(vec![InlineNode::Text("italic".to_string())]),
             ]
         );
+    }
+
+    #[test]
+    fn images_render_as_csp_safe_text_and_autolinks_and_escaped_tables_parse() {
+        assert_eq!(
+            parse_inlines(
+                "See ![Policy chart](https://example.com/chart.png) and ![](https://example.com/a.png)"
+            ),
+            vec![InlineNode::Text(
+                "See [Image: Policy chart] and [Image]".to_string()
+            )]
+        );
+
+        let auto = parse_inlines(
+            "Visit https://example.com/help. Or <mailto:alice@example.com> and [docs](<https://example.com/a(1)>).",
+        );
+        let links: Vec<&str> = auto
+            .iter()
+            .filter_map(|n| match n {
+                InlineNode::Link { href, .. } => Some(href.as_str()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            links,
+            vec![
+                "https://example.com/help",
+                "mailto:alice@example.com",
+                "https://example.com/a(1)"
+            ]
+        );
+
+        let tbl = parse_markdown("| Expr | Note |\n| --- | --- |\n| a \\| b |\n");
+        assert!(matches!(tbl.blocks.first(), Some(BlockNode::Table { .. })));
+        if let Some(BlockNode::Table { headers, rows }) = tbl.blocks.first() {
+            assert_eq!(headers.len(), 2);
+            assert_eq!(rows.len(), 1);
+            assert_eq!(rows[0].len(), 2);
+            assert_eq!(flatten_inline_text(&rows[0][0]), "a | b");
+            assert!(rows[0][1].is_empty());
+        }
     }
 }
