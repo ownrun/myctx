@@ -912,7 +912,7 @@ mod tests {
         let store = S3BlobStore::open(
             StoreName::try_new("myb2")?,
             store_cfg,
-            &FilesConfig::default(),
+            &FilesConfig::try_default()?,
             &creds,
             &SecretString::from(pq_id.to_string().expose_secret().to_string()),
         )
@@ -973,7 +973,7 @@ mod tests {
         let writer = S3BlobStore::open(
             store_name.clone(),
             store_cfg.clone(),
-            &FilesConfig::default(),
+            &FilesConfig::try_default()?,
             &creds,
             &SecretString::from(pq_id.to_string().expose_secret().to_string()),
         )
@@ -1111,7 +1111,7 @@ mod tests {
         let writer = S3BlobStore::open(
             store_name.clone(),
             store_cfg.clone(),
-            &FilesConfig::default(),
+            &FilesConfig::try_default()?,
             &creds,
             &SecretString::from(pq_id.to_string().expose_secret().to_string()),
         )

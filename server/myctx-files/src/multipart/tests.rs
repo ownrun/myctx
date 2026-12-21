@@ -58,7 +58,7 @@ fn framing_matches_rfc_0006_r2_table_and_enforces_ceilings() -> Result<()> {
         max_blob_bytes: 700 * 1024 * 1024 * 1024, // 700 GiB
         multipart_chunks_per_part: 16,
         max_proxied_chunks_per_part: 64,
-        ..FilesConfig::default()
+        ..FilesConfig::try_default()?
     };
 
     let s3_r2 = test_s3_config(

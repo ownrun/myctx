@@ -157,7 +157,9 @@ impl FileTransfers {
                     "Upload generation commitment is invalid.",
                 )
             })?;
-        if !verify_gen_kek_commitment(store_id, gen_id, gen_kek, &expected_commitment) {
+        if !verify_gen_kek_commitment(store_id, gen_id, gen_kek, &expected_commitment)
+            .map_err(anyhow::Error::from)?
+        {
             return Err(AppError::upload(
                 UploadErrorCode::GenerationRevoked,
                 "Upload encryption generation commitment no longer matches live runtime.",

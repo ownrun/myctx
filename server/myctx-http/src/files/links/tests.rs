@@ -323,7 +323,7 @@ async fn managed_blob_head_ignores_range_with_zero_s3_calls_and_handles_zero_byt
         S3BlobStore::open(
             StoreName::try_new("myb2")?,
             store_cfg,
-            &FilesConfig::default(),
+            &FilesConfig::try_default()?,
             &creds,
             &SecretString::from(pq_id.to_string().expose_secret().to_string()),
         )

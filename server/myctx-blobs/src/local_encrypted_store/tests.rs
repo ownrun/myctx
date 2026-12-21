@@ -285,7 +285,7 @@ async fn fail_closed_on_missing_marker_sha256_mismatched_store_id_and_admin_rena
         RecipientPolicy::PqRequired,
     )
     .await?;
-    let files_cfg = FilesConfig::default();
+    let files_cfg = FilesConfig::try_default()?;
 
     // Missing root fails closed (serve NEVER auto-initializes)
     let missing_dir = TestTempDir::uncreated("local-enc-does-not-exist");
@@ -569,7 +569,7 @@ async fn tamper_truncation_fifo_symlink_oversize_mount_replacement_and_readonly_
     let ro_store = LocalEncryptedBlobStore::open(
         fx.store_name.clone(),
         ro_cfg,
-        &FilesConfig::default(),
+        &FilesConfig::try_default()?,
         &fx.identities_raw,
     )
     .await?;

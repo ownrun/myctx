@@ -58,14 +58,14 @@ pub const LCB2_WRAPPED_DEK_AND_HASH_BYTES: usize = 80;
 
 /// Derive the domain-separated 32-byte `LCB2` record stream key from `per_blob_dek` and `blob_id`:
 /// `HKDF-SHA256(ikm = per_blob_dek, salt = blob_id[16], info = b"myctx-lcb2-stream-v1")`.
-pub fn derive_lcb2_stream_key(per_blob_dek: &[u8; 32], blob_id: BlobId) -> Zeroizing<[u8; 32]> {
+pub fn derive_lcb2_stream_key(
+    per_blob_dek: &[u8; 32],
+    blob_id: BlobId,
+) -> Result<Zeroizing<[u8; 32]>, hkdf::InvalidLength> {
     let hk = Hkdf::<Sha256>::new(Some(blob_id.as_bytes()), per_blob_dek);
     let mut out = Zeroizing::new([0u8; 32]);
-    // Output length 32 <= 255 * 32 is always valid for HKDF-SHA256.
-    if hk.expand(LCB2_STREAM_KEY_INFO, &mut *out).is_err() {
-        unreachable!("32-byte HKDF-SHA256 output length is always valid");
-    }
-    out
+    hk.expand(LCB2_STREAM_KEY_INFO, &mut *out)?;
+    Ok(out)
 }
 
 /// Construct the exact 45-byte per-record Associated Data:
@@ -589,7 +589,7 @@ pub fn encrypt_lcb2_bytes(
 
     let mut per_blob_dek = Zeroizing::new([0u8; 32]);
     rand::rng().fill_bytes(&mut *per_blob_dek);
-    let stream_key = derive_lcb2_stream_key(&per_blob_dek, blob_id);
+    let stream_key = derive_lcb2_stream_key(&per_blob_dek, blob_id)?;
 
     let plaintext_sha256: [u8; 32] = Sha256::digest(plaintext).into();
     let mut out = Vec::with_capacity(usize::try_from(expected_ct_len).unwrap_or(0));
@@ -661,7 +661,7 @@ pub fn decrypt_lcb2_bytes(
 
     let num_chunks = lcb2_num_chunks(plaintext_len)?;
     let last_rec_len = lcb2_last_record_len(plaintext_len)?;
-    let stream_key = derive_lcb2_stream_key(&footer.per_blob_dek, expected_blob_id);
+    let stream_key = derive_lcb2_stream_key(&footer.per_blob_dek, expected_blob_id)?;
 
     let mut plaintext = Vec::with_capacity(usize::try_from(plaintext_len).unwrap_or(0));
     let mut hasher = Sha256::new();
@@ -773,7 +773,7 @@ where
 
     let num_chunks = lcb2_num_chunks(plaintext_len)?;
     let last_rec_len = lcb2_last_record_len(plaintext_len)?;
-    let stream_key = derive_lcb2_stream_key(&footer.per_blob_dek, expected_blob_id);
+    let stream_key = derive_lcb2_stream_key(&footer.per_blob_dek, expected_blob_id)?;
 
     reader
         .seek(SeekFrom::Start(0))

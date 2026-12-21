@@ -11,7 +11,9 @@ use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as BASE64_STANDARD;
 use chrono::{DateTime, Utc};
 use myctx_config::{MAX_IDENTITIES_BYTES, MAX_STORE_RECIPIENTS, RecipientPolicy};
-use myctx_types::validated::{AgeRecipient, GenerationCommitment, StoreId};
+use myctx_types::validated::{
+    AgeRecipient, GenerationCommitment, GenerationCommitmentError, StoreId,
+};
 use rand::Rng as _;
 use secrecy::{ExposeSecret as _, SecretString};
 use serde::{Deserialize, Serialize};
@@ -86,7 +88,7 @@ impl GenKekEnvelope {
         let mut kek = Zeroizing::new([0u8; 32]);
         rand::rng().fill_bytes(&mut *kek);
         let env = Self::new(store_id, gen_id, &kek)?;
-        let commitment = compute_gen_kek_commitment(store_id, gen_id, &kek);
+        let commitment = compute_gen_kek_commitment(store_id, gen_id, &kek)?;
         Ok((env, kek, commitment))
     }
 
@@ -131,7 +133,7 @@ pub fn compute_gen_kek_commitment(
     store_id: StoreId,
     gen_id: u32,
     gen_kek: &[u8; 32],
-) -> GenerationCommitment {
+) -> Result<GenerationCommitment, GenerationCommitmentError> {
     let digest = Sha256::new()
         .chain_update(GEN_KEK_COMMITMENT_DOMAIN)
         .chain_update(store_id.as_bytes())
@@ -139,7 +141,7 @@ pub fn compute_gen_kek_commitment(
         .chain_update(gen_kek)
         .finalize()
         .into();
-    GenerationCommitment::from_bytes(digest)
+    GenerationCommitment::try_from_bytes(digest)
 }
 
 /// Constant-time check that `(store_id, gen_id, gen_kek)` matches `expected`.
@@ -148,11 +150,11 @@ pub fn verify_gen_kek_commitment(
     gen_id: u32,
     gen_kek: &[u8; 32],
     expected: &GenerationCommitment,
-) -> bool {
-    let actual = compute_gen_kek_commitment(store_id, gen_id, gen_kek);
-    let actual_bytes = actual.as_bytes();
-    let expected_bytes = expected.as_bytes();
-    bool::from(actual_bytes.ct_eq(&expected_bytes))
+) -> Result<bool, GenerationCommitmentError> {
+    let actual = compute_gen_kek_commitment(store_id, gen_id, gen_kek)?;
+    let actual_bytes = actual.try_as_bytes()?;
+    let expected_bytes = expected.try_as_bytes()?;
+    Ok(bool::from(actual_bytes.ct_eq(&expected_bytes)))
 }
 
 /// Localized wrapper isolating `#[allow(deprecated)]` strictly to legacy classical X25519 reads.
@@ -419,7 +421,7 @@ pub fn decrypt_gen_kek_envelope_bootstrap(
     }
 
     let gen_kek = envelope.decode_kek()?;
-    let commitment = compute_gen_kek_commitment(envelope.store_id, envelope.gen_id, &gen_kek);
+    let commitment = compute_gen_kek_commitment(envelope.store_id, envelope.gen_id, &gen_kek)?;
     Ok((envelope, gen_kek, commitment))
 }
 
@@ -463,7 +465,7 @@ pub fn decrypt_gen_kek_envelope(
         expected_gen_id,
         &gen_kek,
         expected_commitment,
-    ) {
+    )? {
         bail!(
             "generation KEK commitment mismatch for store {expected_store_id} gen {expected_gen_id}: refusing unauthenticated key material"
         );

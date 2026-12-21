@@ -55,7 +55,7 @@ async fn insert_blob_upload_row(
     computed_sha256: Option<&str>,
 ) -> Result<Uuid> {
     let upload_id = Uuid::now_v7();
-    let commitment = compute_gen_kek_commitment(store_id, gen_id, gen_kek);
+    let commitment = compute_gen_kek_commitment(store_id, gen_id, gen_kek)?;
     let dek = [0x42u8; 32];
     let wrapped_dek = wrap_session_dek(gen_kek, store_id, gen_id, blob_id, total_size_bytes, &dek)?;
     let part_size_bytes: i64 = 5 * 1024 * 1024;

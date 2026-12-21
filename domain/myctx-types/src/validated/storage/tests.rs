@@ -277,10 +277,10 @@ fn generation_commitment_roundtrips_hex_and_bytes() -> Result<(), Box<dyn std::e
     let raw_hex = "0123456789abcdef".repeat(4);
     let c = GenerationCommitment::try_new(&raw_hex)?;
     assert_eq!(c.as_hex(), raw_hex);
-    let bytes = c.as_bytes();
+    let bytes = c.try_as_bytes()?;
     assert_eq!(bytes[0], 0x01);
     assert_eq!(bytes[7], 0xef);
-    assert_eq!(GenerationCommitment::from_bytes(bytes), c);
+    assert_eq!(GenerationCommitment::try_from_bytes(bytes)?, c);
 
     assert_eq!(
         GenerationCommitment::try_new("a".repeat(63)),

@@ -274,7 +274,7 @@ impl TestLocalEncFixture {
             },
         };
         let identities_raw = SecretString::from(pq_id.to_string().expose_secret().to_string());
-        let files_cfg = FilesConfig::default();
+        let files_cfg = FilesConfig::try_default()?;
         let store = LocalEncryptedBlobStore::open(
             store_name.clone(),
             config.clone(),
@@ -406,7 +406,7 @@ impl TestS3Fixture {
         let gen_key = config.gen_key_object_key(1);
         mock.put_raw_object(&gen_key, env_ct);
 
-        let files_cfg = FilesConfig::default();
+        let files_cfg = FilesConfig::try_default()?;
         let identities_raw = SecretString::from(pq_id.to_string().expose_secret().to_string());
         let store = S3BlobStore::open(
             store_name.clone(),
