@@ -23,28 +23,30 @@ WITH visible AS (
 ), best AS MATERIALIZED (
     SELECT document_id,min(distance) AS distance FROM per_target GROUP BY document_id
     ORDER BY min(distance),document_id LIMIT $3
-), hits AS MATERIALIZED (
-    -- Recheck and classify only the actual winning source and page.
-    SELECT t.*,CASE WHEN t.label IS NOT NULL THEN
-      context.search_target_kind(t.document_id,t.file_id,t.label,t.page_no) END AS kind
-    FROM per_target t JOIN best b USING (document_id)
 ), results AS (
-    SELECT document_id,min(distance) AS distance,
-           max(start_char) FILTER (WHERE label IS NULL) AS start_char,
-           max(end_char) FILTER (WHERE label IS NULL) AS end_char,
-           jsonb_agg(jsonb_strip_nulls(jsonb_build_object(
-             'kind',kind,'file_id',file_id,'page',CASE WHEN extractor<>$5 THEN nullif(page_no,0) END,
-             CASE WHEN kind='secret_field' THEN 'key' ELSE 'filename' END,label
-           )) ORDER BY distance,kind,label,file_id) FILTER (WHERE kind IS NOT NULL) AS matches
-    FROM hits WHERE label IS NULL OR kind IS NOT NULL GROUP BY document_id
+    -- The vector policies already verified the live source, including
+    -- protected passage approval. Carry private references through fusion.
+    -- Classify and format only those on the returned page.
+    SELECT t.document_id,b.distance,
+           max(t.start_char) FILTER (WHERE t.label IS NULL) AS start_char,
+           max(t.end_char) FILTER (WHERE t.label IS NULL) AS end_char,
+           jsonb_agg(jsonb_build_object(
+             'file_id',t.file_id,'label',t.label,'page_no',t.page_no,
+             'extractor',t.extractor,'distance',t.distance,
+             'protected',(SELECT (nullif(current_setting('myctx.embedding_search',true),'')::jsonb->>'protected')::boolean)
+           )) FILTER (WHERE t.label IS NOT NULL) AS semantic_evidence
+    FROM per_target t JOIN best b USING (document_id)
+    GROUP BY t.document_id,b.distance
 )
 SELECT i.id,i.space,i.title,b.start_char,b.end_char,
        i.tags,i.external_key,i.starts_on,i.ends_on,NULL::integer AS days_left,i.version,
-       i.updated_at,i.updated_by,i.archived_at,context.my_document_access(i.id) AS my_access_level,
-       false AS exact_title, (1-b.distance)::float8 AS score,'semantic'::text AS match_type,b.matches
+       i.updated_at,i.updated_by,i.archived_at,g.access_level AS my_access_level,
+       false AS exact_title, (1-b.distance)::float8 AS score,'semantic'::text AS match_type,
+       NULL::jsonb AS matches,b.semantic_evidence
 -- Keep parent RLS and metadata lookups bounded by the result limit
 -- even when a generic plan would prefer scanning all documents.
-FROM results b CROSS JOIN LATERAL (
+FROM results b JOIN context.search_document_levels() g ON g.doc=b.document_id
+CROSS JOIN LATERAL (
     SELECT * FROM context.documents WHERE id=b.document_id LIMIT 1
 ) i
 ORDER BY b.distance,i.id

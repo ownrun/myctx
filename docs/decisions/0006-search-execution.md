@@ -298,15 +298,24 @@ choosing the winners.
 
 One batch read checks that the caller still has access and that each
 selected document still has the version used for ranking. Omit the
-preview if either check fails. The same read resolves ordinary attachment
+preview if either check fails. The same read resolves ordinary keyword
 matches from the first matching page recorded during ranking. It checks
 the current file, checksum and page under the caller's permissions. If
 extraction replaced the text and the literal match disappeared, omit
 that passage. Keep the file if its current name or description still
 matches. This also prevents a rename from returning an unrelated filename.
-Protected names authorized during ranking are independent of the ordinary
-file preview. Rows used only for tag counts or to detect another page get
-no previews or attachment excerpts.
+Protected names found by keyword search are independent of the ordinary
+file preview.
+
+Semantic ranking checks each source through the embedding policies before
+scoring. It carries private references through fusion. For the selected
+page, PostgreSQL looks up ordinary files in one batch under the caller's
+current permissions. The file ID, parent and filename must still agree.
+For a protected match, it rechecks the field name or file and the
+permission required for the winning page. A name match alone never
+authorizes a passage. If both searches match the same file, keep the
+first matching keyword page when available. Rows used only for tag counts
+or to detect another page get no previews or attachment excerpts.
 
 **Find the part to highlight.** Suppose a long note mentions `repo review`
 only near the end. When the note is saved, PostgreSQL records which words
@@ -431,7 +440,9 @@ Protected file hits never include excerpts.
 
 **Semantic search uses separate snapshots.** Readiness and scoring
 each resolve readable documents in batches. Access can change while the
-encoder runs, so scoring checks again after encoding. The final preview
+encoder runs, so scoring checks again after encoding. The document
+policies and the result access levels also use batch lookups. Each
+check uses the caller's live grants. The final preview
 read checks access and versions for the selected page. A smaller page
 saves preview work but still requires ranking candidates.
 

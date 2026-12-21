@@ -3,7 +3,8 @@ use anyhow::{Context, Result};
 use myctx_core::types::{FILE_EXTRACTOR_VERSION, IMPORTED_OCR_VERSION};
 use myctx_postgres_tests::enroll_embeddings;
 use myctx_store::documents::{
-    DocumentSortOrder, SearchDocumentsQuery, load_search_previews, query_lexical_in_tx,
+    DocumentSortOrder, SEARCH_CANDIDATES, SearchDocumentsQuery, load_search_previews,
+    query_lexical_in_tx,
 };
 use serde_json::Value;
 use sqlx::Executor as _;
@@ -696,7 +697,9 @@ async fn rank(
     if tags.is_none() {
         assert_eq!(hits[0]["title"], "Review 1");
         assert_eq!(hits[1]["title"], "Review 2");
-        assert_eq!(hits[1]["matches"][0]["filename"], "review.txt");
+        assert!(hits[1]["matches"].is_null());
+        assert_eq!(hits[1]["semantic_evidence"][0]["label"], "review.txt");
+        assert_eq!(hits[1]["my_access_level"], 3);
         assert_eq!(hits.as_array().map(Vec::len), Some(2));
     }
 
@@ -726,24 +729,18 @@ async fn rank(
         tx.execute("SET LOCAL plan_cache_mode = force_generic_plan")
             .await?;
         tx.execute("SET LOCAL ROLE myctx_vault").await?;
-        let cached: Value = sqlx::query_scalar(concat!(
-            "SELECT jsonb_agg(r ORDER BY score DESC) FROM (",
-            include_str!("../../../myctx-store/src/embeddings/rank.sql"),
-            ") r"
-        ))
-        .bind(&[1.0_f32, 0.0, 0.0][..])
-        .bind(MODEL)
-        .bind(10_i32)
-        .bind(FILE_EXTRACTOR_VERSION)
-        .bind(IMPORTED_OCR_VERSION)
-        .fetch_one(&mut *tx)
-        .await?;
+        let cached = cached_rank(&mut tx, &[1.0, 0.0, 0.0], 10).await?;
         assert_eq!(cached, hits);
         tx.execute("RESET ROLE").await?;
         let total: i64 = sqlx::query_scalar(casts).fetch_one(&mut *tx).await?;
         assert_eq!(total - initial, 1, "convert query once on a cached plan");
         let cached_total: i64 = sqlx::query_scalar(distances).fetch_one(&mut *tx).await?;
         assert_eq!(cached_total - scored, scored - initial_distances);
+        // Change the query vector to match every file. The full candidate
+        // window should require the same grant passes as one result.
+        let single = grant_passes(&mut tx, 1).await?;
+        let full = grant_passes(&mut tx, SEARCH_CANDIDATES).await?;
+        assert_eq!(single, full, "grant passes grew with the window");
     }
     let (parents, sources, enrollments, batches, grants) = (
         after.0 - before.0,
@@ -757,14 +754,9 @@ async fn rank(
         "Space={space:?}, tags={tags:?}, chunks={chunks}, {batches} batches, {parents} parent checks, {sources} source checks, {enrollments} enrollment checks, {} ms",
         plan[0]["Execution Time"]
     );
-    // Only returned rows need scalar access levels and source kinds.
-    let rows = hits.as_array().map_or(0, Vec::len) as i64;
-    assert!(parents <= 2 * rows, "{parents} parent checks");
-    assert!(
-        grants <= 2 * rows + sources,
-        "{grants} scalar grant lookups"
-    );
-    assert_eq!(sources, 1, "classify only the winning attachment");
+    assert_eq!(parents, 0, "parent RLS must use the batch plan");
+    assert_eq!(grants, 0, "no scalar grant lookups during ranking");
+    assert_eq!(sources, 0, "no attachment classification before fusion");
     let statements = if tags.is_some() { 2 } else { 1 };
     assert_eq!(enrollments, statements, "one file enrollment per statement");
     assert!(
@@ -772,6 +764,43 @@ async fn rank(
         "{batches} batches"
     );
     Ok(hits)
+}
+
+async fn cached_rank(conn: &mut sqlx::PgConnection, vector: &[f32], limit: i32) -> Result<Value> {
+    Ok(sqlx::query_scalar(concat!(
+        "SELECT jsonb_agg(r ORDER BY score DESC) FROM (",
+        include_str!("../../../myctx-store/src/embeddings/rank.sql"),
+        ") r"
+    ))
+    .bind(vector)
+    .bind(MODEL)
+    .bind(limit)
+    .bind(FILE_EXTRACTOR_VERSION)
+    .bind(IMPORTED_OCR_VERSION)
+    .fetch_one(conn)
+    .await?)
+}
+
+async fn grant_passes(conn: &mut sqlx::PgConnection, limit: i32) -> Result<i64> {
+    let passes = "SELECT coalesce(pg_stat_get_xact_function_calls(
+        'context._search_access()'::regprocedure),0)";
+    let before = checks(conn).await?;
+    let initial: i64 = sqlx::query_scalar(passes).fetch_one(&mut *conn).await?;
+    conn.execute("SET LOCAL ROLE myctx_vault").await?;
+    let hits = cached_rank(conn, &[0.0, 1.0, 0.0], limit).await?;
+    conn.execute("RESET ROLE").await?;
+    let rows = hits.as_array().context("missing ranked documents")?;
+    assert_eq!(rows.len(), limit as usize);
+    assert!(rows.iter().all(|row| row["my_access_level"] == 3
+        && row["semantic_evidence"][0]["label"] == "review.txt"
+        && row["matches"].is_null()));
+    let after = checks(conn).await?;
+    assert_eq!(after.0, before.0, "scalar parent checks");
+    assert_eq!(after.1, before.1, "source checks before fusion");
+    assert_eq!(after.4, before.4, "scalar grant checks");
+    let total: i64 = sqlx::query_scalar(passes).fetch_one(conn).await?;
+    assert!(total > initial, "grant measurement inactive");
+    Ok(total - initial)
 }
 
 async fn checks(conn: &mut sqlx::PgConnection) -> Result<(i64, i64, i64, i64, i64)> {

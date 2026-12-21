@@ -198,7 +198,9 @@ async fn try_search(
             .map(|r| {
                 let start: Option<i32> = r.get("start_char");
                 let end: Option<i32> = r.get("end_char");
+                let evidence = r.get("semantic_evidence");
                 let mut row = map_document_list_row(r, true);
+                row.semantic_evidence = evidence;
                 row.preview = start
                     .zip(end)
                     .map(|(start_char, end_char)| SearchPreview::Passage {
@@ -213,8 +215,11 @@ async fn try_search(
 
 // A document can match keywords in its body and semantics on an attachment.
 fn merge_matches(hit: &mut DocumentListRow, other: DocumentListRow) {
-    if hit.preview.is_none() && hit.version == other.version {
-        hit.preview = other.preview;
+    if hit.version == other.version {
+        if hit.preview.is_none() {
+            hit.preview = other.preview;
+        }
+        hit.semantic_evidence = other.semantic_evidence;
     }
     merge_targets(hit, other.matches);
 }
@@ -331,6 +336,7 @@ mod tests {
             match_type: Some(source.into()),
             matches: None,
             evidence: None,
+            semantic_evidence: None,
         }
     }
 
@@ -347,6 +353,22 @@ mod tests {
             matches!(&result[0].preview, Some(SearchPreview::Headline { terms }) if terms == "fts")
         );
         assert_eq!(fuse(vec![hit(1, "fts")], vec![], 1)[0].score, Some(0.7));
+    }
+
+    #[test]
+    fn fusion_only_carries_semantic_evidence_for_the_same_version() {
+        let mut dense = hit(1, "semantic");
+        let evidence = Some(serde_json::json!([{"label":"report.pdf"}]));
+        dense.semantic_evidence = evidence.clone();
+        let result = fuse(vec![hit(1, "fts")], vec![dense.clone()], 1);
+        assert_eq!(result[0].semantic_evidence, evidence);
+        assert!(matches!(
+            result[0].preview,
+            Some(SearchPreview::Headline { .. })
+        ));
+        dense.version += 1;
+        let result = fuse(vec![hit(1, "fts")], vec![dense], 1);
+        assert!(result[0].semantic_evidence.is_none());
     }
 
     #[test]
