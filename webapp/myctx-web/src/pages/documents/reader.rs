@@ -132,7 +132,8 @@ pub fn DocumentReaderView(
                     let editing_now = editor
                         .try_get_untracked()
                         .flatten()
-                        .is_some_and(|ed| ed.editing);
+                        .is_some_and(|ed| ed.editing)
+                        || secret_dirty.try_get_untracked().unwrap_or(false);
                     if !editing_now {
                         let initial_editor = EditorState::from_document(&doc);
                         let _ = set_editor.try_set(Some(initial_editor));
@@ -284,13 +285,15 @@ pub fn DocumentReaderView(
             }
             match res {
                 Ok(full_doc) => {
-                    let already_editing = editor
+                    let blocked = editor
                         .try_get_untracked()
                         .flatten()
-                        .is_some_and(|ed| ed.editing);
-                    if !already_editing {
+                        .is_some_and(|ed| ed.editing)
+                        || secret_dirty.try_get_untracked().unwrap_or(false)
+                        || lifecycle_busy.try_get_untracked().unwrap_or(false)
+                        || active_panel.try_get_untracked() != Some(DocPanel::Reader);
+                    if !blocked {
                         load_gen.bump();
-                        let _ = set_active_panel.try_set(DocPanel::Reader);
                         let _ = set_doc_state.try_set(Some(Ok(full_doc.clone())));
                         let _ = set_tag_error.try_set(None);
                         let _ = set_editor.try_update(|slot| {
@@ -454,6 +457,14 @@ pub fn DocumentReaderView(
     let is_busy = Memo::new(move |_| editor.get().is_some_and(|ed| ed.is_busy()));
 
     let toggle_archive = move |_| {
+        if is_editing.get_untracked()
+            || secret_dirty.get_untracked()
+            || lifecycle_busy.get_untracked()
+        {
+            return;
+        }
+        edit_load_gen.bump();
+        set_loading_full.set(false);
         let Some(Ok(doc)) = doc_state.get_untracked() else {
             return;
         };
@@ -505,8 +516,12 @@ pub fn DocumentReaderView(
             return false;
         }
         if panel != DocPanel::Secret && secret_dirty.get_untracked() {
-            on_flash("Save or clear unsaved secret edits before switching panels.".to_string());
+            on_flash("Save or discard unsaved secret edits before switching panels.".to_string());
             return false;
+        }
+        if panel != DocPanel::Reader {
+            edit_load_gen.bump();
+            set_loading_full.set(false);
         }
         set_active_panel.set(panel);
         true
@@ -724,7 +739,7 @@ pub fn DocumentReaderView(
                         <button
                             type="button"
                             class="btn btn-sm"
-                            disabled=move || lifecycle_busy.get() || is_editing.get()
+                            disabled=move || lifecycle_busy.get() || is_editing.get() || secret_dirty.get()
                             on:click=toggle_archive
                         >
                             {move || {

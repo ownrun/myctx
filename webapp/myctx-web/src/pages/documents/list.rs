@@ -50,6 +50,8 @@ pub fn DocumentsView(
             .to_string(),
     );
     let last_failed = StoredValue::new(false);
+    let internal_commit = StoredValue::new(false);
+    let last_handoff_seq = StoredValue::new(preview_handoff.seq().get_untracked());
     let filter_input_ref = NodeRef::<leptos::html::Input>::new();
 
     let (items, set_items) = signal(Vec::<ContentDocumentSummary>::new());
@@ -94,17 +96,27 @@ pub fn DocumentsView(
         });
     };
 
-    // Sync external route query changes (Command Palette, Back/Forward, clear) into input.
+    // Sync external route changes (space/tag/expiring/archived/query/palette/Back/Forward) into
+    // local input and cancel any pending debounce timer so stale text cannot commit to a new scope.
     Effect::new(move || {
+        let _ = space.get();
+        let _ = tag.get();
+        let _ = expiring.get();
+        let _ = archived.get();
         let route_q = query.get().unwrap_or_default();
         let trimmed = route_q.trim().to_string();
-        if last_committed_trimmed.get_value() != trimmed {
-            cancel_debounce();
+        if internal_commit.get_value() {
+            internal_commit.set_value(false);
             last_committed_trimmed.set_value(trimmed);
+            return;
+        }
+        cancel_debounce();
+        if last_committed_trimmed.get_value() != trimmed && user_sort.get_untracked().is_some() {
+            set_user_sort.set(None);
+        }
+        last_committed_trimmed.set_value(trimmed);
+        if filter_input.get_untracked() != route_q {
             set_filter_input.set(route_q);
-            if user_sort.get_untracked().is_some() {
-                set_user_sort.set(None);
-            }
         }
     });
 
@@ -286,10 +298,32 @@ pub fn DocumentsView(
         let t = tag.get();
         let exp = expiring.get();
         let arch = archived.get();
-        let orig = origin.get();
-        let sort_val = effective_sort.get();
+        let cur_handoff_seq = preview_handoff.seq().get();
+        let handoff_bumped = cur_handoff_seq != last_handoff_seq.get_value();
+        let (orig, sort_val) = if handoff_bumped {
+            last_handoff_seq.set_value(cur_handoff_seq);
+            // Reset local origin/sort when accepting a global Command Palette search so the
+            // accepted preview is never discarded or narrowed by a previous filter.
+            if origin.get_untracked() != "all" {
+                set_origin.set("all".to_string());
+            }
+            if user_sort.get_untracked().is_some() {
+                set_user_sort.set(None);
+            }
+            let _ = origin.get();
+            let _ = effective_sort.get();
+            (
+                "all".to_string(),
+                if q.as_deref().is_some_and(|s| !s.trim().is_empty()) {
+                    "relevance".to_string()
+                } else {
+                    "updated".to_string()
+                },
+            )
+        } else {
+            (origin.get(), effective_sort.get())
+        };
         let _ = retry_nonce.get();
-        let _ = preview_handoff.seq().get();
 
         let default_handoff_eligible = sp.is_none()
             && t.is_none()
@@ -342,6 +376,7 @@ pub fn DocumentsView(
                     return;
                 }
                 last_committed_trimmed.set_value(trimmed.clone());
+                internal_commit.set_value(true);
                 emit_route(
                     ConsoleRoute::Documents {
                         space: space.get_untracked(),
@@ -710,6 +745,9 @@ pub fn DocumentsView(
             <Show
                 when=move || !items.get().is_empty()
                 fallback=move || {
+                    if error.get().is_some() {
+                        return view! { <span style="display:none;"></span> }.into_any();
+                    }
                     let filtered = has_any_filter();
                     view! {
                         <div class="empty-state-card">
@@ -741,7 +779,7 @@ pub fn DocumentsView(
                                 </button>
                             })}
                         </div>
-                    }
+                    }.into_any()
                 }
             >
                 <div class="table-card">

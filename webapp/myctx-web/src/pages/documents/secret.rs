@@ -34,13 +34,30 @@ pub fn SecretPanel(
     let (busy, set_busy) = signal(false);
 
     Effect::new(move || {
-        let dirty = draft_json.get().trim() != EMPTY_SECRET_TEMPLATE.trim()
-            || !reason.get().trim().is_empty();
+        let trimmed = draft_json.get().trim().to_string();
+        let draft_dirty = !trimmed.is_empty()
+            && trimmed != EMPTY_SECRET_TEMPLATE.trim()
+            && (trimmed != "{}" || draft_from_reveal.get());
+        let dirty = draft_dirty || !reason.get().trim().is_empty();
         let _ = on_dirty_change.try_run(dirty);
     });
     on_cleanup(move || {
         let _ = on_dirty_change.try_run(false);
     });
+
+    let is_dirty = Memo::new(move |_| {
+        let trimmed = draft_json.get().trim().to_string();
+        let draft_dirty = !trimmed.is_empty()
+            && trimmed != EMPTY_SECRET_TEMPLATE.trim()
+            && (trimmed != "{}" || draft_from_reveal.get());
+        draft_dirty || !reason.get().trim().is_empty()
+    });
+
+    let discard_secret_draft = move |_| {
+        set_draft_json.set(EMPTY_SECRET_TEMPLATE.to_string());
+        set_draft_from_reveal.set(false);
+        set_reason.set(String::new());
+    };
 
     let do_reveal = move |version: Option<i32>| {
         let Some(client) = api_store.try_get_value() else {
@@ -334,6 +351,16 @@ pub fn SecretPanel(
                         <button type="submit" class="btn btn-primary btn-sm" disabled=move || busy.get()>
                             "Save secret"
                         </button>
+                        <Show when=move || is_dirty.get()>
+                            <button
+                                type="button"
+                                class="btn btn-sm"
+                                disabled=move || busy.get()
+                                on:click=discard_secret_draft
+                            >
+                                "Discard"
+                            </button>
+                        </Show>
                     </div>
                 </form>
             </Show>

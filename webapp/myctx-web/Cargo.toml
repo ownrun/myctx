@@ -24,6 +24,7 @@ wasm-bindgen-futures = { workspace = true }
 web-sys = { workspace = true, features = [
   "AbortController",
   "AbortSignal",
+  "BeforeUnloadEvent",
   "Blob",
   "Clipboard",
   "DataTransfer",

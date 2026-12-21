@@ -317,8 +317,7 @@ impl ConsoleRoute {
                 }
                 if *expiring {
                     ser.append_pair("expiring", "1");
-                }
-                if *archived {
+                } else if *archived {
                     ser.append_pair("archived", "1");
                 }
             }
@@ -636,7 +635,7 @@ impl ConsoleRoute {
                 query: cleaned_query,
                 tag: tag.and_then(|t| Tag::try_new(t).ok()).map(Tag::into_inner),
                 expiring,
-                archived,
+                archived: archived && !expiring,
             },
         }
     }
@@ -807,6 +806,13 @@ mod tests {
                 query: Some("boiler".to_string()),
                 tag: Some("home".to_string()),
                 expiring: true,
+                archived: false,
+            },
+            ConsoleRoute::Documents {
+                space: None,
+                query: None,
+                tag: None,
+                expiring: false,
                 archived: true,
             },
             // Valid 40-char multibyte Unicode tag (> 64 UTF-8 bytes) round-trips cleanly.
@@ -961,6 +967,17 @@ mod tests {
         assert_eq!(
             ConsoleRoute::from_search("?tab=circles&circle=BAD!"),
             ConsoleRoute::Circles { circle: None }
+        );
+        // Conflicting `expiring=1&archived=1` deep links normalize to `expiring: true, archived: false`.
+        assert_eq!(
+            ConsoleRoute::from_search("?expiring=1&archived=1"),
+            ConsoleRoute::Documents {
+                space: None,
+                query: None,
+                tag: None,
+                expiring: true,
+                archived: false,
+            }
         );
     }
 

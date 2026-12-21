@@ -2099,25 +2099,34 @@ pub fn FeedView(
                 }
             }
             "i" => {
-                if ev.repeat() || any_mutation_busy || preview_loading.get_untracked() {
+                if ev.repeat() || any_mutation_busy {
                     return;
                 }
                 if let Some(hit) = active_idx.and_then(|i| visible.get(i).cloned())
                     && hit.import_status != EmailImportStatusWire::Imported
                 {
-                    let key = hit_key(&hit);
-                    let preview_ready = if hit.kind == SourceKindWire::Paperless {
-                        paperless_preview
-                            .get_untracked()
-                            .as_ref()
-                            .is_some_and(|p| paperless_preview_key(p) == key)
+                    let is_email_chain = hit.kind != SourceKindWire::Paperless
+                        && hit.thread_count > 1
+                        && !hit.thread_messages.is_empty();
+                    let ready = if is_email_chain {
+                        true
+                    } else if preview_loading.get_untracked() {
+                        false
                     } else {
-                        email_preview
-                            .get_untracked()
-                            .as_ref()
-                            .is_some_and(|p| email_preview_key(p) == key)
+                        let key = hit_key(&hit);
+                        if hit.kind == SourceKindWire::Paperless {
+                            paperless_preview
+                                .get_untracked()
+                                .as_ref()
+                                .is_some_and(|p| paperless_preview_key(p) == key)
+                        } else {
+                            email_preview
+                                .get_untracked()
+                                .as_ref()
+                                .is_some_and(|p| email_preview_key(p) == key)
+                        }
                     };
-                    if preview_ready {
+                    if ready {
                         ev.prevent_default();
                         run_import(hit, customize_open.get_untracked(), true);
                     }

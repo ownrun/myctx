@@ -75,21 +75,32 @@ fn read_browser_route() -> ConsoleRoute {
     ConsoleRoute::from_search_and_hash(&search, &hash)
 }
 
-fn push_browser_route(route: &ConsoleRoute) {
+fn read_history_idx() -> Option<i32> {
+    web_sys::window()
+        .and_then(|w| w.history().ok())
+        .and_then(|h| h.state().ok())
+        .and_then(|val| val.as_f64())
+        .map(|n| n as i32)
+}
+
+fn push_browser_route_indexed(route: &ConsoleRoute, next_idx: i32) {
     if let Some(window) = web_sys::window()
         && let Ok(history) = window.history()
     {
-        let _ =
-            history.push_state_with_url(&wasm_bindgen::JsValue::NULL, "", Some(&route.to_href()));
+        let _ = history.push_state_with_url(
+            &wasm_bindgen::JsValue::from_f64(f64::from(next_idx)),
+            "",
+            Some(&route.to_href()),
+        );
     }
 }
 
-fn replace_browser_route(route: &ConsoleRoute) {
+fn replace_browser_route_indexed(route: &ConsoleRoute, idx: i32) {
     if let Some(window) = web_sys::window()
         && let Ok(history) = window.history()
     {
         let _ = history.replace_state_with_url(
-            &wasm_bindgen::JsValue::NULL,
+            &wasm_bindgen::JsValue::from_f64(f64::from(idx)),
             "",
             Some(&route.to_href()),
         );
@@ -160,11 +171,13 @@ pub fn App() -> impl IntoView {
     let preview_handoff = PreviewHandoffSlot::new();
     let initial_route = read_browser_route();
     let initial_draft_token = read_initial_draft_token();
-    // Strip any `?draft=` token from the browser address bar synchronously before starting
-    // network requests so the token never lingers in the URL bar or history.
-    if initial_draft_token.is_some() {
-        replace_browser_route(&initial_route);
-    }
+    let initial_history_idx = read_history_idx().unwrap_or(0);
+    // Stamp the initial history entry with its index (and strip any `?draft=` token synchronously)
+    // so rejected Back/Forward traversals can reverse with `history.go(delta)` cleanly.
+    replace_browser_route_indexed(&initial_route, initial_history_idx);
+
+    let history_idx = StoredValue::new(initial_history_idx);
+    let suppress_next_popstate = StoredValue::new(false);
 
     let (me, set_me) = signal(Option::<Result<MeResponse, ApiClientError>>::None);
     let (route, set_route) = signal(initial_route);
@@ -295,7 +308,7 @@ pub fn App() -> impl IntoView {
                     if !sources_enabled {
                         if nav_unchanged() {
                             let fallback = ConsoleRoute::documents_all();
-                            replace_browser_route(&fallback);
+                            replace_browser_route_indexed(&fallback, history_idx.get_value());
                             let _ = set_route.try_set(fallback);
                         }
                         let _ = set_flash
@@ -314,7 +327,10 @@ pub fn App() -> impl IntoView {
                                             Some(target),
                                         ));
                                         let _ = set_pending_draft.try_set(Some(bound));
-                                        replace_browser_route(&next);
+                                        replace_browser_route_indexed(
+                                            &next,
+                                            history_idx.get_value(),
+                                        );
                                         let _ = set_route.try_set(next);
                                     }
                                     Err(err) => {
@@ -336,6 +352,32 @@ pub fn App() -> impl IntoView {
         });
     });
 
+    let open_palette_checked = move || {
+        if editor_unsaved.get_untracked() {
+            set_flash.set(Some(
+                "Finish or resolve unsaved edits before switching views.".to_string(),
+            ));
+            return;
+        }
+        if mobile_drawer_open.get_untracked() {
+            set_mobile_drawer_open.set(false);
+            if let Some(btn) = mobile_menu_btn_ref.get_untracked() {
+                let _ = btn.focus();
+            }
+        }
+        set_palette_open.set(true);
+    };
+
+    let open_shortcuts_checked = move || {
+        if mobile_drawer_open.get_untracked() {
+            set_mobile_drawer_open.set(false);
+            if let Some(btn) = mobile_menu_btn_ref.get_untracked() {
+                let _ = btn.focus();
+            }
+        }
+        set_shortcuts_open.set(true);
+    };
+
     let navigate_checked = move |next: ConsoleRoute| -> bool {
         if editor_unsaved.get_untracked() {
             set_flash.set(Some(
@@ -348,7 +390,9 @@ pub fn App() -> impl IntoView {
         }
         let _ = nav_gen.next_token();
         set_mobile_drawer_open.set(false);
-        push_browser_route(&next);
+        let next_idx = history_idx.get_value().saturating_add(1);
+        history_idx.set_value(next_idx);
+        push_browser_route_indexed(&next, next_idx);
         set_route.set(next);
         true
     };
@@ -363,7 +407,7 @@ pub fn App() -> impl IntoView {
         }
         let _ = nav_gen.next_token();
         set_mobile_drawer_open.set(false);
-        replace_browser_route(&next);
+        replace_browser_route_indexed(&next, history_idx.get_value());
         set_route.set(next);
     };
 
@@ -380,14 +424,33 @@ pub fn App() -> impl IntoView {
     };
 
     let sync_from_browser_location = move || {
+        if suppress_next_popstate.get_value() {
+            suppress_next_popstate.set_value(false);
+            return;
+        }
         let next = read_browser_route();
         let prev = route.get_untracked();
+        let observed_idx = read_history_idx();
+        let prev_idx = history_idx.get_value();
         if editor_unsaved.get_untracked() && next != prev {
-            push_browser_route(&prev);
+            // Reverse the traversal with `history.go(delta)` so the Forward stack stays intact.
+            let delta = observed_idx.map_or(1, |target_idx| {
+                let d = prev_idx.saturating_sub(target_idx);
+                if d == 0 { 1 } else { d }
+            });
+            suppress_next_popstate.set_value(true);
+            if let Some(window) = web_sys::window()
+                && let Ok(history) = window.history()
+            {
+                let _ = history.go_with_delta(delta);
+            }
             set_flash.set(Some(
                 "Finish or resolve unsaved edits before leaving this document.".to_string(),
             ));
             return;
+        }
+        if let Some(idx) = observed_idx {
+            history_idx.set_value(idx);
         }
         let _ = nav_gen.next_token();
         preview_handoff.clear();
@@ -397,6 +460,13 @@ pub fn App() -> impl IntoView {
         set_mobile_drawer_open.set(false);
         set_route.set(next);
     };
+    let beforeunload_handle =
+        window_event_listener(ev::beforeunload, move |ev: web_sys::BeforeUnloadEvent| {
+            if editor_unsaved.get_untracked() {
+                ev.prevent_default();
+                ev.set_return_value("");
+            }
+        });
     let resize_handle = window_event_listener(ev::resize, move |_| {
         set_is_mobile.set(is_mobile_viewport());
     });
@@ -418,8 +488,7 @@ pub fn App() -> impl IntoView {
             if palette_open.get_untracked() {
                 set_palette_open.set(false);
             } else if !shortcuts_open.get_untracked() && !has_blocking_dialog() {
-                set_mobile_drawer_open.set(false);
-                set_palette_open.set(true);
+                open_palette_checked();
             }
             return;
         }
@@ -477,8 +546,7 @@ pub fn App() -> impl IntoView {
 
         if key == "?" {
             ev.prevent_default();
-            set_mobile_drawer_open.set(false);
-            set_shortcuts_open.set(true);
+            open_shortcuts_checked();
             return;
         }
 
@@ -495,11 +563,12 @@ pub fn App() -> impl IntoView {
         if key == "/" {
             ev.prevent_default();
             if !focus_inline_filter_input() {
-                set_palette_open.set(true);
+                open_palette_checked();
             }
         }
     });
     on_cleanup(move || {
+        beforeunload_handle.remove();
         resize_handle.remove();
         popstate_handle.remove();
         hashchange_handle.remove();
@@ -1069,10 +1138,7 @@ pub fn App() -> impl IntoView {
                                     type="button"
                                     class="nav-item"
                                     aria-label="Keyboard shortcuts"
-                                    on:click=move |_| {
-                                        set_mobile_drawer_open.set(false);
-                                        set_shortcuts_open.set(true);
-                                    }
+                                    on:click=move |_| open_shortcuts_checked()
                                 >
                                     <span>"Shortcuts"</span>
                                     <kbd class="kbd">"?"</kbd>
@@ -1112,8 +1178,7 @@ pub fn App() -> impl IntoView {
                                     aria-label="Search everything and jump"
                                     on:click=move |_| {
                                         if !has_blocking_dialog() && !shortcuts_open.get_untracked() {
-                                            set_mobile_drawer_open.set(false);
-                                            set_palette_open.set(true);
+                                            open_palette_checked();
                                         }
                                     }
                                 >

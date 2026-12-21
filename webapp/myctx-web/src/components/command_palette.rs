@@ -70,7 +70,7 @@ pub struct PaletteEntry {
 struct RenderedPaletteRow {
     entry: PaletteEntry,
     option_id: String,
-    section_heading: Option<&'static str>,
+    render_key: String,
 }
 
 fn option_dom_id(key: &str) -> String {
@@ -549,21 +549,33 @@ pub fn CommandPalette(
     });
 
     let rendered_rows = Memo::new(move |_| {
-        let list = entries.get();
-        let mut prev_section: Option<PaletteSection> = None;
-        list.into_iter()
+        entries
+            .get()
+            .into_iter()
             .map(|entry| {
-                let section_heading = if prev_section != Some(entry.section) {
-                    prev_section = Some(entry.section);
-                    Some(entry.section.heading())
-                } else {
-                    None
-                };
                 let option_id = option_dom_id(&entry.key);
+                // Include mutable visual fields in the `<For>` key so updated badges, titles,
+                // or snippets always reconcile cleanly without stale cached row closures.
+                let render_key = match &entry.kind {
+                    PaletteEntryKind::Document { doc, hit } => format!(
+                        "{}:{}:{}:{:?}",
+                        entry.key,
+                        doc.title,
+                        doc.updated_at,
+                        hit.as_ref().map(SearchMatch::label)
+                    ),
+                    PaletteEntryKind::Nav { label, badge, .. } => {
+                        format!("{}:{}:{:?}", entry.key, label, badge)
+                    }
+                    PaletteEntryKind::SearchAll { query }
+                    | PaletteEntryKind::SearchEmail { query } => {
+                        format!("{}:{query}", entry.key)
+                    }
+                };
                 RenderedPaletteRow {
                     entry,
                     option_id,
-                    section_heading,
+                    render_key,
                 }
             })
             .collect::<Vec<_>>()
@@ -578,17 +590,24 @@ pub fn CommandPalette(
 
     let active_descendant = Memo::new(move |_| active_key.get().map(|k| option_dom_id(&k)));
 
-    // Keep active option visible inside the scrollable listbox when navigating via keyboard.
+    // Keep active option visible inside the scrollable listbox when navigating via keyboard OR
+    // when incoming search results insert rows above a preserved selection.
     Effect::new(move || {
+        let _ = entries.get().len();
         let Some(opt_id) = active_descendant.get() else {
             return;
         };
-        if let Some(el) = web_sys::window()
-            .and_then(|w| w.document())
-            .and_then(|d| d.get_element_by_id(&opt_id))
-        {
-            el.scroll_into_view();
-        }
+        let _ = set_timeout_with_handle(
+            move || {
+                if let Some(el) = web_sys::window()
+                    .and_then(|w| w.document())
+                    .and_then(|d| d.get_element_by_id(&opt_id))
+                {
+                    el.scroll_into_view();
+                }
+            },
+            Duration::ZERO,
+        );
     });
 
     let trigger_search_all = move |trimmed: String| {
@@ -786,167 +805,186 @@ pub fn CommandPalette(
                         view! { <span style="display:none;"></span> }.into_any()
                     }}
 
-                    <For
-                        each=move || rendered_rows.get()
-                        key=|row| row.entry.key.clone()
-                        children=move |row| {
-                            let row_key = row.entry.key.clone();
-                            let row_key_sel = row_key.clone();
-                            let row_key_aria = row_key.clone();
-                            let row_key_hover = row_key;
-                            let opt_id = row.option_id;
-                            let entry_click = row.entry.clone();
-                            let heading_view = row.section_heading.map(|h| {
-                                view! { <div class="palette-section-label">{h}</div> }
-                            });
-                            let is_active_class = move || {
-                                active_key.get().as_deref() == Some(row_key_sel.as_str())
-                            };
-                            let is_active_aria = move || {
-                                if active_key.get().as_deref() == Some(row_key_aria.as_str()) {
-                                    "true"
-                                } else {
-                                    "false"
-                                }
-                            };
-                            let on_hover = move |_| {
-                                set_selected_key.set(Some(row_key_hover.clone()));
-                                set_user_selected.set(true);
-                            };
+                    {[
+                        PaletteSection::Recent,
+                        PaletteSection::Results,
+                        PaletteSection::Jump,
+                        PaletteSection::Action,
+                    ]
+                    .into_iter()
+                    .map(|section| {
+                        let section_rows = Memo::new(move |_| {
+                            rendered_rows
+                                .get()
+                                .into_iter()
+                                .filter(|r| r.entry.section == section)
+                                .collect::<Vec<_>>()
+                        });
+                        view! {
+                            <Show when=move || !section_rows.get().is_empty()>
+                                <div class="palette-section-label">{section.heading()}</div>
+                                <For
+                                    each=move || section_rows.get()
+                                    key=|row| row.render_key.clone()
+                                    children=move |row| {
+                                        let row_key = row.entry.key.clone();
+                                        let row_key_sel = row_key.clone();
+                                        let row_key_aria = row_key.clone();
+                                        let row_key_hover = row_key;
+                                        let opt_id = row.option_id;
+                                        let entry_click = row.entry.clone();
+                                        let is_active_class = move || {
+                                            active_key.get().as_deref() == Some(row_key_sel.as_str())
+                                        };
+                                        let is_active_aria = move || {
+                                            if active_key.get().as_deref() == Some(row_key_aria.as_str()) {
+                                                "true"
+                                            } else {
+                                                "false"
+                                            }
+                                        };
+                                        let on_hover = move |_| {
+                                            set_selected_key.set(Some(row_key_hover.clone()));
+                                            set_user_selected.set(true);
+                                        };
 
-                            let row_view = match &row.entry.kind {
-                                PaletteEntryKind::Document { doc, hit } => {
-                                    let title = match hit {
-                                        Some(h) => h.label(),
-                                        None => doc.title.clone(),
-                                    };
-                                    let kind_badge = match hit {
-                                        Some(SearchMatch::SecretField { .. }) => "Secret",
-                                        Some(SearchMatch::SecretFile { .. }) => "Secret file",
-                                        Some(SearchMatch::File { .. }) => "File",
-                                        None if doc.is_email_document() => "Email",
-                                        None => "Doc",
-                                    };
-                                    let snippet_view = if row.entry.section == PaletteSection::Results {
-                                        if let Some(h) = hit {
-                                            let sub = match h.excerpt() {
-                                                Some(ex) => format!("{} - {ex}", doc.title),
-                                                None => doc.title.clone(),
-                                            };
-                                            Some(view! { <span class="palette-item-snippet">{sub}</span> }.into_any())
-                                        } else if let Some(segs) = &doc.snippet_segments && !segs.is_empty() {
-                                            let segs_owned = segs.clone();
-                                            Some(view! {
-                                                <span class="palette-item-snippet">
-                                                    {segs_owned.into_iter().map(|seg| {
-                                                        if seg.highlight {
-                                                            view! { <mark class="search-hit">{seg.text}</mark> }.into_any()
-                                                        } else {
-                                                            view! { <span>{seg.text}</span> }.into_any()
-                                                        }
-                                                    }).collect_view()}
-                                                </span>
-                                            }.into_any())
-                                        } else if !doc.snippet.trim().is_empty() {
-                                            let cleaned = clean_browse_snippet(&doc.snippet);
-                                            Some(view! { <span class="palette-item-snippet">{cleaned}</span> }.into_any())
-                                        } else {
-                                            None
+                                        match &row.entry.kind {
+                                            PaletteEntryKind::Document { doc, hit } => {
+                                                let title = match hit {
+                                                    Some(h) => h.label(),
+                                                    None => doc.title.clone(),
+                                                };
+                                                let kind_badge = match hit {
+                                                    Some(SearchMatch::SecretField { .. }) => "Secret",
+                                                    Some(SearchMatch::SecretFile { .. }) => "Secret file",
+                                                    Some(SearchMatch::File { .. }) => "File",
+                                                    None if doc.is_email_document() => "Email",
+                                                    None => "Doc",
+                                                };
+                                                let snippet_view = if row.entry.section == PaletteSection::Results {
+                                                    if let Some(h) = hit {
+                                                        let sub = match h.excerpt() {
+                                                            Some(ex) => format!("{} - {ex}", doc.title),
+                                                            None => doc.title.clone(),
+                                                        };
+                                                        Some(view! { <span class="palette-item-snippet">{sub}</span> }.into_any())
+                                                    } else if let Some(segs) = &doc.snippet_segments && !segs.is_empty() {
+                                                        let segs_owned = segs.clone();
+                                                        Some(view! {
+                                                            <span class="palette-item-snippet">
+                                                                {segs_owned.into_iter().map(|seg| {
+                                                                    if seg.highlight {
+                                                                        view! { <mark class="search-hit">{seg.text}</mark> }.into_any()
+                                                                    } else {
+                                                                        view! { <span>{seg.text}</span> }.into_any()
+                                                                    }
+                                                                }).collect_view()}
+                                                            </span>
+                                                        }.into_any())
+                                                    } else if !doc.snippet.trim().is_empty() {
+                                                        let cleaned = clean_browse_snippet(&doc.snippet);
+                                                        Some(view! { <span class="palette-item-snippet">{cleaned}</span> }.into_any())
+                                                    } else {
+                                                        None
+                                                    }
+                                                } else {
+                                                    None
+                                                };
+                                                let space = doc.space.clone();
+                                                let updated = doc.updated_at.clone();
+                                                view! {
+                                                    <button
+                                                        id=opt_id
+                                                        type="button"
+                                                        tabindex="-1"
+                                                        role="option"
+                                                        aria-selected=is_active_aria
+                                                        class="palette-row palette-row-item"
+                                                        class:palette-row-active=is_active_class
+                                                        on:mouseenter=on_hover
+                                                        on:click=move |_| execute_entry(entry_click.clone())
+                                                    >
+                                                        <span class="palette-item-main">
+                                                            <span class="palette-item-title-line">
+                                                                <span class="badge">{kind_badge}</span>
+                                                                <span class="palette-item-title">{title}</span>
+                                                            </span>
+                                                            {snippet_view}
+                                                        </span>
+                                                        <span class="palette-item-meta">
+                                                            <code class="palette-space">{space}</code>
+                                                            <span class="palette-when">{updated}</span>
+                                                        </span>
+                                                    </button>
+                                                }.into_any()
+                                            }
+                                            PaletteEntryKind::Nav { label, badge, .. } => {
+                                                let label_str = label.clone();
+                                                let badge_str = badge.clone();
+                                                view! {
+                                                    <button
+                                                        id=opt_id
+                                                        type="button"
+                                                        tabindex="-1"
+                                                        role="option"
+                                                        aria-selected=is_active_aria
+                                                        class="palette-row"
+                                                        class:palette-row-active=is_active_class
+                                                        on:mouseenter=on_hover
+                                                        on:click=move |_| execute_entry(entry_click.clone())
+                                                    >
+                                                        <span class="palette-nav-left">
+                                                            <span class="palette-nav-label">{label_str}</span>
+                                                        </span>
+                                                        {badge_str.map(|b| view! { <span class="badge">{b}</span> })}
+                                                    </button>
+                                                }.into_any()
+                                            }
+                                            PaletteEntryKind::SearchAll { query } => {
+                                                let label = format!("Show all results for \"{query}\"");
+                                                view! {
+                                                    <button
+                                                        id=opt_id
+                                                        type="button"
+                                                        tabindex="-1"
+                                                        role="option"
+                                                        aria-selected=is_active_aria
+                                                        class="palette-row palette-row-action"
+                                                        class:palette-row-active=is_active_class
+                                                        on:mouseenter=on_hover
+                                                        on:click=move |_| execute_entry(entry_click.clone())
+                                                    >
+                                                        <span class="palette-nav-label">{label}</span>
+                                                        <span class="muted">"Enter"</span>
+                                                    </button>
+                                                }.into_any()
+                                            }
+                                            PaletteEntryKind::SearchEmail { query } => {
+                                                let label = format!("Search live email for \"{query}\"");
+                                                view! {
+                                                    <button
+                                                        id=opt_id
+                                                        type="button"
+                                                        tabindex="-1"
+                                                        role="option"
+                                                        aria-selected=is_active_aria
+                                                        class="palette-row palette-row-action"
+                                                        class:palette-row-active=is_active_class
+                                                        on:mouseenter=on_hover
+                                                        on:click=move |_| execute_entry(entry_click.clone())
+                                                    >
+                                                        <span class="palette-nav-label">{label}</span>
+                                                        <span class="muted">"Feed"</span>
+                                                    </button>
+                                                }.into_any()
+                                            }
                                         }
-                                    } else {
-                                        None
-                                    };
-                                    let space = doc.space.clone();
-                                    let updated = doc.updated_at.clone();
-                                    view! {
-                                        <button
-                                            id=opt_id
-                                            type="button"
-                                            role="option"
-                                            aria-selected=is_active_aria
-                                            class="palette-row palette-row-item"
-                                            class:palette-row-active=is_active_class
-                                            on:mouseenter=on_hover
-                                            on:click=move |_| execute_entry(entry_click.clone())
-                                        >
-                                            <span class="palette-item-main">
-                                                <span class="palette-item-title-line">
-                                                    <span class="badge">{kind_badge}</span>
-                                                    <span class="palette-item-title">{title}</span>
-                                                </span>
-                                                {snippet_view}
-                                            </span>
-                                            <span class="palette-item-meta">
-                                                <code class="palette-space">{space}</code>
-                                                <span class="palette-when">{updated}</span>
-                                            </span>
-                                        </button>
-                                    }.into_any()
-                                }
-                                PaletteEntryKind::Nav { label, badge, .. } => {
-                                    let label_str = label.clone();
-                                    let badge_str = badge.clone();
-                                    view! {
-                                        <button
-                                            id=opt_id
-                                            type="button"
-                                            role="option"
-                                            aria-selected=is_active_aria
-                                            class="palette-row"
-                                            class:palette-row-active=is_active_class
-                                            on:mouseenter=on_hover
-                                            on:click=move |_| execute_entry(entry_click.clone())
-                                        >
-                                            <span class="palette-nav-left">
-                                                <span class="palette-nav-label">{label_str}</span>
-                                            </span>
-                                            {badge_str.map(|b| view! { <span class="badge">{b}</span> })}
-                                        </button>
-                                    }.into_any()
-                                }
-                                PaletteEntryKind::SearchAll { query } => {
-                                    let label = format!("Show all results for \"{query}\"");
-                                    view! {
-                                        <button
-                                            id=opt_id
-                                            type="button"
-                                            role="option"
-                                            aria-selected=is_active_aria
-                                            class="palette-row palette-row-action"
-                                            class:palette-row-active=is_active_class
-                                            on:mouseenter=on_hover
-                                            on:click=move |_| execute_entry(entry_click.clone())
-                                        >
-                                            <span class="palette-nav-label">{label}</span>
-                                            <span class="muted">"Enter"</span>
-                                        </button>
-                                    }.into_any()
-                                }
-                                PaletteEntryKind::SearchEmail { query } => {
-                                    let label = format!("Search live email for \"{query}\"");
-                                    view! {
-                                        <button
-                                            id=opt_id
-                                            type="button"
-                                            role="option"
-                                            aria-selected=is_active_aria
-                                            class="palette-row palette-row-action"
-                                            class:palette-row-active=is_active_class
-                                            on:mouseenter=on_hover
-                                            on:click=move |_| execute_entry(entry_click.clone())
-                                        >
-                                            <span class="palette-nav-label">{label}</span>
-                                            <span class="muted">"Feed"</span>
-                                        </button>
-                                    }.into_any()
-                                }
-                            };
-                            view! {
-                                {heading_view}
-                                {row_view}
-                            }
+                                    }
+                                />
+                            </Show>
                         }
-                    />
+                    })
+                    .collect_view()}
                 </div>
 
                 <div class="palette-footer">

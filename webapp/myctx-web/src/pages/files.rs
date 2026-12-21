@@ -77,6 +77,7 @@ pub fn FilesView(
             .to_string(),
     );
     let last_failed = StoredValue::new(false);
+    let internal_commit = StoredValue::new(false);
     let filter_input_ref = NodeRef::<leptos::html::Input>::new();
 
     let (items, set_items) = signal(Vec::<FileListEntry>::new());
@@ -112,11 +113,18 @@ pub fn FilesView(
     };
 
     Effect::new(move || {
+        let _ = kind.get();
+        let _ = space.get();
         let route_q = query.get().unwrap_or_default();
         let trimmed = route_q.trim().to_string();
-        if last_committed_trimmed.get_value() != trimmed {
-            cancel_debounce();
+        if internal_commit.get_value() {
+            internal_commit.set_value(false);
             last_committed_trimmed.set_value(trimmed);
+            return;
+        }
+        cancel_debounce();
+        last_committed_trimmed.set_value(trimmed);
+        if filter_input.get_untracked() != route_q {
             set_filter_input.set(route_q);
         }
     });
@@ -407,6 +415,7 @@ pub fn FilesView(
                     return;
                 }
                 last_committed_trimmed.set_value(trimmed.clone());
+                internal_commit.set_value(true);
                 let _ = on_update_route.try_run((
                     ConsoleRoute::Files {
                         kind: kind.get_untracked(),
@@ -644,6 +653,9 @@ pub fn FilesView(
             <Show
                 when=move || !items.get().is_empty()
                 fallback=move || {
+                    if error.get().is_some() {
+                        return view! { <span style="display:none;"></span> }.into_any();
+                    }
                     let filtered = kind.get() != FileKindFilter::All
                         || query.get().is_some()
                         || space.get().is_some();
@@ -661,7 +673,7 @@ pub fn FilesView(
                                 }}
                             </p>
                         </div>
-                    }
+                    }.into_any()
                 }
             >
             <div class="table-card">
