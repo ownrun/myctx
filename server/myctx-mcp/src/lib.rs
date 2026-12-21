@@ -486,6 +486,10 @@ impl MyctxMcpServer {
 }
 
 #[tool_handler(router = self.tool_router)]
+#[expect(
+    clippy::unused_async_trait_impl,
+    reason = "rmcp generates list_tools as an async method without await"
+)]
 impl ServerHandler for MyctxMcpServer {
     async fn initialize(
         &self,

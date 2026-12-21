@@ -60,6 +60,7 @@ ipnet = "2"
 js-sys = "0.3"
 jsonwebtoken = { version = "12", default-features = false, features = ["rust_crypto", "use_pem"] }
 leptos = { version = "0.8", features = ["csr"] }
+myctx = { path = "server/myctx" }
 myctx-blobs = { path = "server/myctx-blobs" }
 myctx-config = { path = "server/myctx-config" }
 myctx-core = { path = "server/myctx-core" }
@@ -68,6 +69,7 @@ myctx-http = { path = "server/myctx-http" }
 myctx-http-client = { path = "webapp/myctx-http-client" }
 myctx-mcp = { path = "server/myctx-mcp" }
 myctx-oauth = { path = "server/myctx-oauth" }
+myctx-postgres-tests = { path = "postgres" }
 myctx-sources = { path = "server/myctx-sources" }
 myctx-store = { path = "server/myctx-store" }
 myctx-test-support = { path = "server/myctx-test-support" }
@@ -117,6 +119,9 @@ web-sys = "0.3"
 webpki-roots = "1"
 zeroize = { version = "1", features = ["derive"] }
 
+[workspace.lints.cargo]
+unused_workspace_dependencies = "deny"
+
 [workspace.lints.rust]
 unsafe_code = "forbid"
 
@@ -151,6 +156,7 @@ uninlined_format_args = "warn"
 unnested_or_patterns = "warn"
 unreachable = "deny"
 unused_async = "warn"
+unused_async_trait_impl = "warn"
 unused_result_ok = "deny"
 unwrap_used = "deny"
 

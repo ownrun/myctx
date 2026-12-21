@@ -1,8 +1,13 @@
-# cargo-deny configuration: anti-GPL license allowlist, crates.io-only sources,
-# and RustSec vulnerability / yanked-crate checks.
-
 [graph]
 all-features = true
+
+[bans]
+multiple-versions = "allow"
+
+[bans.workspace-dependencies]
+duplicates = "deny"
+unused = "deny"
+include-path-dependencies = true
 
 [advisories]
 yanked = "deny"

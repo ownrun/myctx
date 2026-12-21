@@ -17,7 +17,7 @@ url = { workspace = true }
 uuid = { workspace = true }
 
 [dev-dependencies]
-myctx = { path = "../server/myctx" }
+myctx = { workspace = true }
 percent-encoding = { workspace = true }
 
 [lints]

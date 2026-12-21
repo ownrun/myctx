@@ -1329,7 +1329,7 @@ impl AuthRepoBackend for InMemoryAuthRepo {
             }))
     }
 
-    async fn prune_expired_auth_rows(&self) -> Result<AuthPruneCounts> {
-        Ok(AuthPruneCounts::default())
+    fn prune_expired_auth_rows(&self) -> impl Future<Output = Result<AuthPruneCounts>> {
+        std::future::ready(Ok(AuthPruneCounts::default()))
     }
 }
