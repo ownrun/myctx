@@ -130,6 +130,7 @@ pub fn DocumentReaderView(
     api: ConsoleApi,
     id: Uuid,
     user_id: String,
+    current_username: String,
     secrets_enabled: bool,
     can_access_vault: Signal<bool>,
     can_import_email: Signal<bool>,
@@ -190,6 +191,7 @@ pub fn DocumentReaderView(
 
     let api_store = StoredValue::new(api);
     let user_id_store = StoredValue::new(user_id);
+    let username_store = StoredValue::new(current_username);
     let uploads_store = StoredValue::new(uploads);
     let debounce_timer = StoredValue::new_local(Option::<TimeoutHandle>::None);
     let secret_tick_timer = StoredValue::new_local(Option::<IntervalHandle>::None);
@@ -1971,6 +1973,7 @@ pub fn DocumentReaderView(
                                     <AccessPanel
                                         api=api_store.get_value()
                                         doc=doc_sig
+                                        current_username=username_store.get_value()
                                         allowed_spaces=allowed_spaces
                                         on_reload_doc=Callback::new(move |()| load_document())
                                         on_flash=Callback::new(on_flash)
@@ -2244,13 +2247,27 @@ pub fn DocumentReaderView(
                 />
             })}
 
-            {move || preview_target.get().map(|target| view! {
-                <FilePreviewModal
-                    api=api_store.get_value()
-                    target=target
-                    on_close=Callback::new(move |()| set_preview_target.set(None))
-                    on_auth_err=Callback::new(on_auth_err)
-                />
+            {move || preview_target.get().map(|target| {
+                let gallery: Vec<PreviewTarget> = doc_state
+                    .get()
+                    .and_then(Result::ok)
+                    .map(|d| {
+                        d.files
+                            .into_iter()
+                            .filter(|f| f.downloadable && f.preview_kind.is_some())
+                            .map(|f| PreviewTarget::new(f, None))
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                view! {
+                    <FilePreviewModal
+                        api=api_store.get_value()
+                        target=target
+                        gallery=gallery
+                        on_close=Callback::new(move |()| set_preview_target.set(None))
+                        on_auth_err=Callback::new(on_auth_err)
+                    />
+                }
             })}
         </Show>
     }
