@@ -3,7 +3,6 @@ use myctx_core::error::{AppError, McpErrorCode};
 use myctx_core::types::{AuthUser, IMPORTED_OCR_VERSION};
 use uuid::Uuid;
 
-use super::SourceSyncEngine;
 use super::feed::{classify_email_status, resolve_email_statuses, truncate_preview_body};
 use super::import::{
     CommonImportParams, ImportPreflight, OnDemandDocumentMeta, OnDemandDocumentUpsert,
@@ -13,6 +12,7 @@ use super::types::{
     ImportEmailStatus, ImportLink, ImportOptions, ImportPaperlessOutcome, ImportPaperlessRequest,
     PaperlessPreviewOutcome, SyncAuditContext,
 };
+use super::{SourceSyncEngine, SyncActor};
 use crate::crypto::PaperlessCredentials;
 use crate::paperless::prepare_paperless_document_for_import;
 use crate::store::{
@@ -228,10 +228,7 @@ impl SourceSyncEngine {
 
                 let outcome = self
                     .run_write_tx(
-                        auth.user_id,
-                        auth.scopes.clone(),
-                        auth.actor.clone(),
-                        auth.credential_id.clone(),
+                        SyncActor::User(auth),
                         common.reason,
                         has_inline_pdf,
                         move |tx| Box::pin(insert_on_demand_paperless_in_tx(tx, payload)),

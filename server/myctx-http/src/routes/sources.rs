@@ -16,7 +16,7 @@ use myctx_oauth::WebSessionUser;
 use myctx_sources::draft::SourceDraft;
 use myctx_sources::store::{
     AUDIT_ACTOR_UI, ImapTlsMode, SourceAuditActor, SourceAuditMeta, SourceConfig, SourceKind,
-    SourceRecord, SyncMode, TriageTarget, delete_source_with_audit, get_user_source,
+    SourceOwner, SourceRecord, SyncMode, TriageTarget, delete_source_with_audit, get_user_source,
     list_user_sources, toggle_source_enabled_with_audit,
 };
 use myctx_sources::sync::{
@@ -426,8 +426,7 @@ async fn post_api_toggle_source(
 
     let Some(enabled) = toggle_source_enabled_with_audit(
         state.pools.main_pool(),
-        session.user_id,
-        session.db_role.as_str(),
+        SourceOwner::from(&auth),
         source_id,
         audit_meta,
     )
@@ -750,8 +749,7 @@ async fn delete_api_source(
 
     let deleted = delete_source_with_audit(
         state.pools.main_pool(),
-        session.user_id,
-        session.db_role.as_str(),
+        SourceOwner::from(&auth),
         source_id,
         audit_meta,
     )

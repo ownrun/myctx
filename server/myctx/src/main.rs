@@ -24,7 +24,9 @@ use myctx::files::{
 };
 use myctx::oauth::OAuthState;
 use myctx::server::{ServerComponents, build_app};
-use myctx::sources::store::{create_source_with_limit, list_user_sources, update_source_tx};
+use myctx::sources::store::{
+    SourceChange, SourceOwner, create_source_with_limit, list_user_sources, update_source_tx,
+};
 use myctx::sources::{
     CredentialUpdate, EndpointBinding, ImapCredentials, ImapSourceConfig, ImapTlsMode,
     ImapTransport as _, LiveImapTransport, SourceAuditActor, SourceAuditMeta, SourceCipher,
@@ -1554,6 +1556,10 @@ async fn cmd_upsert_source(args: UpsertSourceArgs) -> Result<()> {
         .into_iter()
         .find(|s| s.name.eq_ignore_ascii_case(&name));
 
+    let owner = SourceOwner {
+        id: owner_user_id,
+        username: owner_role.as_str(),
+    };
     let (record, created) = if let Some(prev) = existing {
         let Some(prev_imap) = prev.imap_config() else {
             pools.close().await;
@@ -1571,14 +1577,16 @@ async fn cmd_upsert_source(args: UpsertSourceArgs) -> Result<()> {
         let updated = update_source_tx(
             pools.main_pool(),
             &cipher,
-            owner_user_id,
-            owner_role.as_str(),
+            owner,
             prev.id,
-            &name,
-            &cfg_enum,
-            CredentialUpdate::Replace(creds),
-            true,
+            SourceChange {
+                name,
+                config: cfg_enum,
+                credentials: CredentialUpdate::Replace(creds),
+                enabled: true,
+            },
             audit_meta,
+            false,
         )
         .await
         .map_err(|e| anyhow::anyhow!("{e}"))?
@@ -1600,13 +1608,14 @@ async fn cmd_upsert_source(args: UpsertSourceArgs) -> Result<()> {
         let inserted = create_source_with_limit(
             pools.main_pool(),
             new_id,
-            owner_user_id,
-            owner_role.as_str(),
+            owner,
             config.sources.max_sources_per_user,
-            &name,
-            &cfg_enum,
-            &enc,
-            true,
+            SourceChange {
+                name,
+                config: cfg_enum,
+                credentials: enc,
+                enabled: true,
+            },
             audit_meta,
         )
         .await

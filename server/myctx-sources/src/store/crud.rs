@@ -4,7 +4,9 @@ use myctx_core::validated::UserId;
 use sqlx::{PgPool, Row};
 use uuid::Uuid;
 
-use super::types::{CredentialUpdate, ImapCursor, SourceConfig, SourceKind, SourceRecord};
+use super::types::{
+    CredentialUpdate, ImapCursor, SourceChange, SourceConfig, SourceKind, SourceOwner, SourceRecord,
+};
 use crate::crypto::{
     CredentialKeyVersion, EncryptedCredentials, EndpointBinding, PaperlessEndpointBinding,
     SourceCipher,
@@ -225,31 +227,28 @@ fn source_audit_details(
     details
 }
 
-#[expect(
-    clippy::too_many_arguments,
-    reason = "The caller supplies the actor, source and event fields for the same transaction"
-)]
 pub async fn insert_source_audit_in_tx(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
-    owner_user_id: UserId,
-    owner_username: &str,
+    owner: SourceOwner<'_>,
     source_id: Uuid,
     action: SourceAuditAction,
     audit_meta: SourceAuditMeta<'_>,
-    include_enc_key_id: bool,
     details: serde_json::Value,
 ) -> Result<(), AppError> {
     insert_audit_event_in_tx(
         tx,
         &AuditEvent {
-            owner_user_id: Some(owner_user_id),
-            owner_role: owner_username,
+            owner_user_id: Some(owner.id),
+            owner_role: owner.username,
             source_id: Some(source_id),
             action,
             actor: audit_meta.actor,
             auth_key_id: audit_meta.auth_key_id,
             session_jti: audit_meta.session_jti,
-            enc_key_id: if include_enc_key_id {
+            enc_key_id: if matches!(
+                action,
+                SourceAuditAction::SourceCreated | SourceAuditAction::SourceUpdated
+            ) {
                 audit_meta.enc_key_id
             } else {
                 None
@@ -261,30 +260,28 @@ pub async fn insert_source_audit_in_tx(
 }
 
 /// Atomically enforce `max_sources_per_user`, insert a new connector source (setting
-/// `aad_owner = owner_user_id.to_string()`), and append `source.created` to `ingest.audit_log`
+/// `aad_owner = owner.id.to_string()`), and append `source.created` to `ingest.audit_log`
 /// inside one transaction serialized per `owner_user_id` via advisory xact lock.
-#[expect(
-    clippy::too_many_arguments,
-    reason = "Check the owner quota and audit the new source in one transaction"
-)]
 pub async fn create_source_with_limit(
     pool: &PgPool,
     id: Uuid,
-    owner_user_id: UserId,
-    owner_username: &str,
+    owner: SourceOwner<'_>,
     max_sources_per_user: usize,
-    name: &str,
-    config: &SourceConfig,
-    creds: &EncryptedCredentials,
-    enabled: bool,
+    change: SourceChange<EncryptedCredentials>,
     audit_meta: SourceAuditMeta<'_>,
 ) -> Result<SourceRecord, AppError> {
+    let SourceChange {
+        name,
+        config,
+        credentials: creds,
+        enabled,
+    } = change;
     let config_json = config.to_json_value()?;
-    let aad_owner = owner_user_id.to_string();
+    let aad_owner = owner.id.to_string();
     let mut tx = pool.begin().await.map_err(AppError::from_sqlx)?;
 
     sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1::uuid::text, $2::bigint))")
-        .bind(owner_user_id.as_uuid())
+        .bind(owner.id.as_uuid())
         .bind(SOURCE_QUOTA_LOCK_SALT)
         .execute(&mut *tx)
         .await
@@ -292,7 +289,7 @@ pub async fn create_source_with_limit(
 
     let current_count: i64 =
         sqlx::query_scalar("SELECT count(*) FROM ingest.sources WHERE owner_user_id = $1")
-            .bind(owner_user_id.as_uuid())
+            .bind(owner.id.as_uuid())
             .fetch_one(&mut *tx)
             .await
             .map_err(AppError::from_sqlx)?;
@@ -314,9 +311,9 @@ pub async fn create_source_with_limit(
     );
     let row = sqlx::query(sql)
         .bind(id)
-        .bind(owner_user_id.as_uuid())
+        .bind(owner.id.as_uuid())
         .bind(&aad_owner)
-        .bind(name)
+        .bind(&name)
         .bind(config.kind().as_str())
         .bind(config_json)
         .bind(&creds.ciphertext)
@@ -325,17 +322,15 @@ pub async fn create_source_with_limit(
         .bind(enabled)
         .fetch_one(&mut *tx)
         .await
-        .map_err(|e| map_source_name_conflict(name, e))?;
+        .map_err(|e| map_source_name_conflict(&name, e))?;
     let created = parse_source_row(row)?;
 
     insert_source_audit_in_tx(
         &mut tx,
-        owner_user_id,
-        owner_username,
+        owner,
         created.id,
         SourceAuditAction::SourceCreated,
         audit_meta,
-        true,
         source_audit_details(&created, None),
     )
     .await?;
@@ -348,58 +343,22 @@ pub async fn create_source_with_limit(
 /// locked state, re-encrypt credentials when needed (preserving `aad_owner` verbatim), update the
 /// row, reset cursors if IMAP endpoint or credentials changed, and record `source.updated` in
 /// `ingest.audit_log`.
-#[expect(
-    clippy::too_many_arguments,
-    reason = "Keep credential changes separate from the source settings and audit metadata"
-)]
+/// Preserve the locked row's sync mode when the caller omitted it.
 pub async fn update_source_tx(
     pool: &PgPool,
     cipher: &SourceCipher,
-    owner_user_id: UserId,
-    owner_username: &str,
+    owner: SourceOwner<'_>,
     source_id: Uuid,
-    name: &str,
-    config: &SourceConfig,
-    cred_update: CredentialUpdate,
-    enabled: bool,
-    audit_meta: SourceAuditMeta<'_>,
-) -> Result<Option<(SourceRecord, String)>, AppError> {
-    update_source_tx_with_options(
-        pool,
-        cipher,
-        owner_user_id,
-        owner_username,
-        source_id,
-        name,
-        config,
-        cred_update,
-        enabled,
-        audit_meta,
-        false,
-    )
-    .await
-}
-
-/// Atomically updates an existing source under `FOR UPDATE`. When `preserve_existing_sync_mode`
-/// is true (e.g. a `PUT /api/sources/{id}` payload that omitted `sync_mode`), the locked row's
-/// existing `sync_mode` is preserved so callers cannot accidentally flip `manual` -> `auto`.
-#[expect(
-    clippy::too_many_arguments,
-    reason = "Apply the write options to the same source and audit fields as update_source_tx"
-)]
-pub async fn update_source_tx_with_options(
-    pool: &PgPool,
-    cipher: &SourceCipher,
-    owner_user_id: UserId,
-    owner_username: &str,
-    source_id: Uuid,
-    name: &str,
-    config: &SourceConfig,
-    cred_update: CredentialUpdate,
-    enabled: bool,
+    change: SourceChange,
     audit_meta: SourceAuditMeta<'_>,
     preserve_existing_sync_mode: bool,
 ) -> Result<Option<(SourceRecord, String)>, AppError> {
+    let SourceChange {
+        name,
+        config: mut effective_config,
+        credentials: cred_update,
+        enabled,
+    } = change;
     let mut tx = pool.begin().await.map_err(AppError::from_sqlx)?;
 
     let existing = sqlx::query(
@@ -409,7 +368,7 @@ pub async fn update_source_tx_with_options(
          FOR UPDATE",
     )
     .bind(source_id)
-    .bind(owner_user_id.as_uuid())
+    .bind(owner.id.as_uuid())
     .fetch_optional(&mut *tx)
     .await
     .map_err(AppError::from_sqlx)?;
@@ -421,7 +380,7 @@ pub async fn update_source_tx_with_options(
     let existing_aad_owner: String = existing_row.get("aad_owner");
     let existing_kind_raw: String = existing_row.get("kind");
     let existing_kind = SourceKind::parse(&existing_kind_raw)?;
-    if existing_kind != config.kind() {
+    if existing_kind != effective_config.kind() {
         return Err(AppError::BadRequest(
             "Cannot change a source's connector kind.".to_string(),
         ));
@@ -435,7 +394,6 @@ pub async fn update_source_tx_with_options(
         CredentialKeyVersion::try_from(existing_key_version_raw).map_err(AppError::Internal)?;
     let prev_config = SourceConfig::from_kind_and_json(existing_kind, existing_config_val).ok();
 
-    let mut effective_config = config.clone();
     if preserve_existing_sync_mode && let Some(prev) = &prev_config {
         effective_config.set_sync_mode(prev.sync_mode());
     }
@@ -608,8 +566,8 @@ pub async fn update_source_tx_with_options(
         source_returning_cols!()
     ))
     .bind(source_id)
-    .bind(owner_user_id.as_uuid())
-    .bind(name)
+    .bind(owner.id.as_uuid())
+    .bind(&name)
     .bind(config_json)
     .bind(new_creds.as_ref().map(|c| c.ciphertext.as_slice()))
     .bind(new_creds.as_ref().map(|c| c.nonce.as_slice()))
@@ -617,7 +575,7 @@ pub async fn update_source_tx_with_options(
     .bind(enabled)
     .fetch_optional(&mut *tx)
     .await
-    .map_err(|e| map_source_name_conflict(name, e))?;
+    .map_err(|e| map_source_name_conflict(&name, e))?;
 
     let Some(updated_row) = row else {
         return Ok(None);
@@ -634,12 +592,10 @@ pub async fn update_source_tx_with_options(
 
     insert_source_audit_in_tx(
         &mut tx,
-        owner_user_id,
-        owner_username,
+        owner,
         updated.id,
         SourceAuditAction::SourceUpdated,
         audit_meta,
-        true,
         source_audit_details(&updated, Some((secret_rotated, endpoint_changed))),
     )
     .await?;
@@ -650,8 +606,7 @@ pub async fn update_source_tx_with_options(
 
 pub async fn toggle_source_enabled_with_audit(
     pool: &PgPool,
-    owner_user_id: UserId,
-    owner_username: &str,
+    owner: SourceOwner<'_>,
     source_id: Uuid,
     audit_meta: SourceAuditMeta<'_>,
 ) -> Result<Option<bool>, AppError> {
@@ -665,7 +620,7 @@ pub async fn toggle_source_enabled_with_audit(
          RETURNING enabled",
     )
     .bind(source_id)
-    .bind(owner_user_id.as_uuid())
+    .bind(owner.id.as_uuid())
     .fetch_optional(&mut *tx)
     .await
     .map_err(AppError::from_sqlx)?;
@@ -676,12 +631,10 @@ pub async fn toggle_source_enabled_with_audit(
 
     insert_source_audit_in_tx(
         &mut tx,
-        owner_user_id,
-        owner_username,
+        owner,
         source_id,
         SourceAuditAction::SourceToggled,
         audit_meta,
-        false,
         serde_json::json!({ "enabled": new_enabled }),
     )
     .await?;
@@ -692,15 +645,14 @@ pub async fn toggle_source_enabled_with_audit(
 
 pub async fn delete_source_with_audit(
     pool: &PgPool,
-    owner_user_id: UserId,
-    owner_username: &str,
+    owner: SourceOwner<'_>,
     source_id: Uuid,
     audit_meta: SourceAuditMeta<'_>,
 ) -> Result<bool, AppError> {
     let mut tx = pool.begin().await.map_err(AppError::from_sqlx)?;
     let res = sqlx::query("DELETE FROM ingest.sources WHERE id = $1 AND owner_user_id = $2")
         .bind(source_id)
-        .bind(owner_user_id.as_uuid())
+        .bind(owner.id.as_uuid())
         .execute(&mut *tx)
         .await
         .map_err(AppError::from_sqlx)?;
@@ -711,12 +663,10 @@ pub async fn delete_source_with_audit(
 
     insert_source_audit_in_tx(
         &mut tx,
-        owner_user_id,
-        owner_username,
+        owner,
         source_id,
         SourceAuditAction::SourceDeleted,
         audit_meta,
-        false,
         serde_json::json!({}),
     )
     .await?;

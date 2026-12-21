@@ -7,7 +7,7 @@ use sqlx::{PgPool, Row};
 use uuid::Uuid;
 
 use super::crud::insert_source_audit_in_tx;
-use super::types::{MAX_PAPERLESS_DOC_ID, SourceKind};
+use super::types::{MAX_PAPERLESS_DOC_ID, SourceKind, SourceOwner};
 
 /// Exact ASCII byte length of a valid email `external_key`:
 /// `"email:"` (6) + 32 lowercase hex source UUID + `":"` (1) + 24 lowercase hex SHA-256 prefix = 63 bytes.
@@ -140,8 +140,7 @@ impl TriageTarget {
 /// Resolve ownership before checking the key and commit the change with its audit event.
 pub async fn set_triage_with_audit(
     pool: &PgPool,
-    owner_user_id: UserId,
-    owner_username: &str,
+    owner: SourceOwner<'_>,
     source_id: Uuid,
     target: TriageTarget,
     dismiss: bool,
@@ -151,7 +150,7 @@ pub async fn set_triage_with_audit(
     let kind: String =
         sqlx::query_scalar("SELECT kind FROM ingest.sources WHERE id = $1 AND owner_user_id = $2")
             .bind(source_id)
-            .bind(owner_user_id.as_uuid())
+            .bind(owner.id.as_uuid())
             .fetch_optional(&mut *tx)
             .await
             .map_err(AppError::from_sqlx)?
@@ -165,7 +164,7 @@ pub async fn set_triage_with_audit(
         (UNDISMISS_TRIAGE_SQL, SourceAuditAction::EmailUndismissed)
     };
     sqlx::query(sql)
-        .bind(owner_user_id.as_uuid())
+        .bind(owner.id.as_uuid())
         .bind(source_id)
         .bind(&external_key)
         .execute(&mut *tx)
@@ -174,12 +173,10 @@ pub async fn set_triage_with_audit(
 
     insert_source_audit_in_tx(
         &mut tx,
-        owner_user_id,
-        owner_username,
+        owner,
         source_id,
         action,
         audit_meta,
-        false,
         serde_json::json!({ "external_key": external_key }),
     )
     .await?;

@@ -6,6 +6,7 @@ use serde::Serialize;
 use sha2::{Digest as _, Sha256};
 use uuid::Uuid;
 
+use super::EmailSource;
 use super::html::{
     MAX_PARSE_PART_BYTES, clean_single_line, html_to_plain_text, normalize_single_line,
     normalize_whitespace, truncate_utf8_bytes,
@@ -331,9 +332,7 @@ pub fn merge_email_tags<'a>(
 /// Evaluate sender/subject rules and build the final Markdown document for `context.documents`.
 /// Returns `None` when `config.only_matching_rules` is `true` and no rule matched.
 pub fn prepare_email_document(
-    source_id: Uuid,
-    source_name: &str,
-    account_username: &str,
+    source: EmailSource<'_>,
     folder: &str,
     config: &ImapSourceConfig,
     parsed: ParsedEmail,
@@ -344,8 +343,8 @@ pub fn prepare_email_document(
     }
     let tags = merge_email_tags(config, rules, &[])?;
 
-    let external_key = compute_external_key(source_id, &parsed);
-    let body = format_email_markdown(source_id, source_name, account_username, folder, &parsed);
+    let external_key = compute_external_key(source.id, &parsed);
+    let body = format_email_markdown(source, folder, &parsed);
 
     Ok(Some(PreparedEmailDocument {
         external_key,
@@ -360,14 +359,8 @@ pub fn prepare_email_document(
 /// Build a `PreparedEmailDocument` for explicit on-demand import (always imports regardless of
 /// `config.only_matching_rules`, merging source `default_tags`, matching `sender_rules` tags,
 /// `"email"`, and caller-provided `extra_tags`).
-#[expect(
-    clippy::too_many_arguments,
-    reason = "Keep source metadata separate from the parsed message and import overrides"
-)]
 pub fn prepare_email_document_for_import(
-    source_id: Uuid,
-    source_name: &str,
-    account_username: &str,
+    source: EmailSource<'_>,
     folder: &str,
     config: &ImapSourceConfig,
     parsed: ParsedEmail,
@@ -376,8 +369,8 @@ pub fn prepare_email_document_for_import(
 ) -> Result<PreparedEmailDocument, ValidationError> {
     let tags = merge_email_tags(config, matching_rules(config, &parsed), extra_tags)?;
 
-    let external_key = compute_external_key(source_id, &parsed);
-    let body = format_email_markdown(source_id, source_name, account_username, folder, &parsed);
+    let external_key = compute_external_key(source.id, &parsed);
+    let body = format_email_markdown(source, folder, &parsed);
     let title = title_override
         .map(DocumentTitle::into_inner)
         .unwrap_or(parsed.subject);
@@ -541,13 +534,12 @@ where
         .collect()
 }
 
-pub fn append_source_meta_lines(
-    out: &mut String,
-    source_id: Uuid,
-    source_name: &str,
-    account_username: &str,
-    folder_label: &str,
-) {
+pub fn append_source_meta_lines(out: &mut String, source: EmailSource<'_>, folder_label: &str) {
+    let EmailSource {
+        id: source_id,
+        name: source_name,
+        account_username,
+    } = source;
     out.push_str(&format!("- **Source:** {source_name} (`{folder_label}`)\n"));
     out.push_str(&format!("- **Source-ID:** `{source_id}`\n"));
     out.push_str(&format!(
@@ -576,19 +568,13 @@ pub fn append_attachments_line(out: &mut String, attachments: &[EmailAttachment]
     }
 }
 
-fn format_email_markdown(
-    source_id: Uuid,
-    source_name: &str,
-    account_username: &str,
-    folder: &str,
-    parsed: &ParsedEmail,
-) -> String {
+fn format_email_markdown(source: EmailSource<'_>, folder: &str, parsed: &ParsedEmail) -> String {
     let mut out = String::new();
     out.push_str(&format!(
         "Email from {} - {}\n\n",
         parsed.from_display, parsed.subject
     ));
-    append_source_meta_lines(&mut out, source_id, source_name, account_username, folder);
+    append_source_meta_lines(&mut out, source, folder);
     append_address_meta_lines(&mut out, parsed);
     if let Some(dt) = parsed.date {
         out.push_str(&format!("- **Date:** {}\n", dt.to_rfc3339()));

@@ -76,9 +76,11 @@ fn parses_plain_email_with_pdf_attachment_and_rules() -> anyhow::Result<()> {
 
     let src_id = Uuid::now_v7();
     let document = prepare_email_document(
-        src_id,
-        "Personal Gmail",
-        "alice@example.com",
+        EmailSource {
+            id: src_id,
+            name: "Personal Gmail",
+            account_username: "alice@example.com",
+        },
         "INBOX",
         &cfg,
         parsed,
@@ -152,13 +154,24 @@ fn long_subjects_use_the_document_limit_without_changing_fallback_keys() -> anyh
     );
 
     let cfg: ImapSourceConfig = serde_json::from_str(r#"{"host":"imap.example.com"}"#)?;
-    let saved = prepare_email_document(id, "Inbox", "lee", "INBOX", &cfg, parsed.clone())?
-        .context("expected import")?;
+    let saved = prepare_email_document(
+        EmailSource {
+            id,
+            name: "Inbox",
+            account_username: "lee",
+        },
+        "INBOX",
+        &cfg,
+        parsed.clone(),
+    )?
+    .context("expected import")?;
     assert_eq!(saved.title, parsed.subject);
     let thread = prepare_email_thread_document_for_import(
-        id,
-        "Inbox",
-        "lee",
+        EmailSource {
+            id,
+            name: "Inbox",
+            account_username: "lee",
+        },
         &cfg,
         vec![("INBOX".into(), 1, parsed)],
         None,
@@ -175,7 +188,16 @@ fn email_imports_reject_invalid_and_excess_merged_tags() -> anyhow::Result<()> {
         parse_rfc5322(b"Subject: Trip\r\n\r\nItinerary", false, 1024).context("expected email")?;
     let id = Uuid::nil();
     let sync = |config: &ImapSourceConfig| {
-        prepare_email_document(id, "Inbox", "lee", "INBOX", config, parsed.clone())
+        prepare_email_document(
+            EmailSource {
+                id,
+                name: "Inbox",
+                account_username: "lee",
+            },
+            "INBOX",
+            config,
+            parsed.clone(),
+        )
     };
     // Several individually valid rules can exceed the document limit together.
     let names: Vec<_> = (1..Tag::MAX_PER_DOCUMENT)
@@ -195,9 +217,11 @@ fn email_imports_reject_invalid_and_excess_merged_tags() -> anyhow::Result<()> {
 
     let import = |tags: &[String]| {
         prepare_email_document_for_import(
-            id,
-            "Inbox",
-            "lee",
+            EmailSource {
+                id,
+                name: "Inbox",
+                account_username: "lee",
+            },
             "INBOX",
             &cfg,
             parsed.clone(),
@@ -217,9 +241,11 @@ fn email_imports_reject_invalid_and_excess_merged_tags() -> anyhow::Result<()> {
 
     let thread = |tags: &[String]| {
         prepare_email_thread_document_for_import(
-            id,
-            "Inbox",
-            "lee",
+            EmailSource {
+                id,
+                name: "Inbox",
+                account_username: "lee",
+            },
             &cfg,
             vec![
                 ("INBOX".into(), 1, parsed.clone()),
@@ -276,9 +302,11 @@ fn only_matching_rules_filters_out_non_matching_email() -> anyhow::Result<()> {
     };
     assert!(
         prepare_email_document(
-            Uuid::now_v7(),
-            "Gmail",
-            "alice@example.com",
+            EmailSource {
+                id: Uuid::now_v7(),
+                name: "Gmail",
+                account_username: "alice@example.com"
+            },
             "INBOX",
             &cfg,
             parsed
@@ -471,9 +499,11 @@ fn matches_subject_only_cyrillic_and_list_id_rules() -> anyhow::Result<()> {
         tags: vec!["finance".to_string()],
     }]);
     let document_subj = prepare_email_document(
-        Uuid::now_v7(),
-        "Work",
-        "u@example.com",
+        EmailSource {
+            id: Uuid::now_v7(),
+            name: "Work",
+            account_username: "u@example.com",
+        },
         "INBOX",
         &cfg_subj,
         parsed_subj,
@@ -497,9 +527,11 @@ fn matches_subject_only_cyrillic_and_list_id_rules() -> anyhow::Result<()> {
         tags: vec!["Школа".to_string()],
     }]);
     let document_cyr = prepare_email_document(
-        Uuid::now_v7(),
-        "Mail",
-        "u@example.ru",
+        EmailSource {
+            id: Uuid::now_v7(),
+            name: "Mail",
+            account_username: "u@example.ru",
+        },
         "INBOX",
         &cfg_cyr,
         parsed_cyr,
@@ -524,9 +556,11 @@ fn matches_subject_only_cyrillic_and_list_id_rules() -> anyhow::Result<()> {
         tags: vec!["pta".to_string()],
     }]);
     let document_list = prepare_email_document(
-        Uuid::now_v7(),
-        "Personal",
-        "u@example.com",
+        EmailSource {
+            id: Uuid::now_v7(),
+            name: "Personal",
+            account_username: "u@example.com",
+        },
         "INBOX",
         &cfg_list,
         parsed_list,
@@ -550,9 +584,11 @@ fn matches_subject_only_cyrillic_and_list_id_rules() -> anyhow::Result<()> {
     }]);
     assert!(
         prepare_email_document(
-            Uuid::now_v7(),
-            "Personal",
-            "u@example.com",
+            EmailSource {
+                id: Uuid::now_v7(),
+                name: "Personal",
+                account_username: "u@example.com"
+            },
             "INBOX",
             &cfg_spoof,
             parsed_spoof,
@@ -651,9 +687,11 @@ fn filters_oversized_disallowed_and_excess_attachments_and_truncates_80k_body() 
         sync_mode: crate::store::SyncMode::Auto,
     };
     let document = prepare_email_document(
-        Uuid::now_v7(),
-        "Gmail",
-        "a@example.com",
+        EmailSource {
+            id: Uuid::now_v7(),
+            name: "Gmail",
+            account_username: "a@example.com",
+        },
         "INBOX",
         &cfg,
         parsed_long,
@@ -1068,9 +1106,11 @@ fn prepare_email_thread_composes_chronological_markdown_and_deduplicates_attachm
     )?;
 
     let prepared = prepare_email_thread_document_for_import(
-        src_id,
-        "Personal Gmail",
-        "lee@example.com",
+        EmailSource {
+            id: src_id,
+            name: "Personal Gmail",
+            account_username: "lee@example.com",
+        },
         &cfg,
         vec![
             ("INBOX".to_string(), 101, m1),
@@ -1158,9 +1198,11 @@ fn prepare_email_thread_composes_chronological_markdown_and_deduplicates_attachm
         ));
     }
     let capped = prepare_email_thread_document_for_import(
-        src_id,
-        "Personal Gmail",
-        "lee@example.com",
+        EmailSource {
+            id: src_id,
+            name: "Personal Gmail",
+            account_username: "lee@example.com",
+        },
         &cfg,
         many_msgs,
         None,

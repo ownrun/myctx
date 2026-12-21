@@ -14,7 +14,7 @@ use std::sync::{Arc, Mutex};
 
 use anyhow::{Result, anyhow};
 pub use import::query_source_import_stats;
-pub use management::{ConnectionTest, SourceChange};
+pub use management::ConnectionTest;
 use myctx_blobs::{BlobStore, StoreRegistry};
 use myctx_core::config::Config;
 use myctx_core::db::{DbPools, TxContext};
@@ -57,6 +57,14 @@ pub struct SourceSyncEngine {
     in_flight: Mutex<HashSet<Uuid>>,
     feed_cache: Mutex<FeedHeaderCache>,
     wake: Notify,
+}
+
+enum SyncActor<'a> {
+    User(&'a AuthUser),
+    Scheduler {
+        owner: UserId,
+        scopes: EffectiveScopes,
+    },
 }
 
 impl SourceSyncEngine {
@@ -229,16 +237,9 @@ impl SourceSyncEngine {
         .await;
     }
 
-    #[expect(
-        clippy::too_many_arguments,
-        reason = "Pass the caller identity and audit context into the selected transaction pool"
-    )]
     async fn run_write_tx<T, F>(
         &self,
-        user_id: UserId,
-        scopes: EffectiveScopes,
-        actor: String,
-        credential_id: Option<String>,
+        actor: SyncActor<'_>,
         reason: String,
         use_file_pool: bool,
         f: F,
@@ -253,8 +254,19 @@ impl SourceSyncEngine {
         } else {
             self.pools.default_statement_timeout_ms()
         };
-        let ctx = TxContext::read_write(user_id, scopes, actor, Some(reason), timeout_ms)
-            .with_credential_id(credential_id);
+        let ctx = match actor {
+            SyncActor::User(auth) => TxContext::read_write(
+                auth.user_id,
+                auth.scopes.clone(),
+                auth.actor.clone(),
+                Some(reason),
+                timeout_ms,
+            )
+            .with_credential_id(auth.credential_id.clone()),
+            SyncActor::Scheduler { owner, scopes } => {
+                TxContext::read_write(owner, scopes, "email-sync".into(), Some(reason), timeout_ms)
+            }
+        };
         if use_file_pool {
             self.pools.with_file_user_tx(&ctx, f).await
         } else {
@@ -272,17 +284,9 @@ impl SourceSyncEngine {
         let Some(link) = link else {
             return Ok(false);
         };
-        self.run_write_tx(
-            auth.user_id,
-            auth.scopes.clone(),
-            auth.actor.clone(),
-            auth.credential_id.clone(),
-            reason,
-            false,
-            move |tx| {
-                Box::pin(async move { upsert_document_link_in_tx(tx, document_id, &link).await })
-            },
-        )
+        self.run_write_tx(SyncActor::User(auth), reason, false, move |tx| {
+            Box::pin(async move { upsert_document_link_in_tx(tx, document_id, &link).await })
+        })
         .await
     }
 
