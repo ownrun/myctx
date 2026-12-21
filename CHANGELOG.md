@@ -1,5 +1,13 @@
 # Changelog
 
+## v0.1.4
+
+Batched semantic search access checks in PostgreSQL and deferred attachment resolution until after hybrid rank fusion.
+
+Enforced Rust workspace dependency boundaries with `cargo-strata`, enabled additional Rust and Clippy correctness lints across all targets with zero lint suppressions, and matched S3 blob error variants explicitly.
+
+Expanded the Leptos WebAssembly frontend with strict-CSP styling, shell/auth parity, and upload guards, and sped up Compose startup verification and PR WebAssembly builds.
+
 ## v0.1.3
 
 Sped up keyword ranking by rendering attachment excerpts only for the final page, streamed semantic scores, and accelerated permission checks for small agent selections.
