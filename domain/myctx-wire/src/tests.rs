@@ -315,3 +315,141 @@ fn wire_nutype_fields_sanitize_and_reject_invalid_values() -> TestResult {
     );
     Ok(())
 }
+
+#[test]
+fn source_feed_preview_and_import_views_deserialize_cleanly()
+-> Result<(), Box<dyn std::error::Error>> {
+    use crate::sources::{
+        EmailFeedResponse, GetEmailOutcomeView, ImportEmailOutcomeView, ImportEmailStatusWire,
+        PaperlessPreviewOutcomeView, PaperlessTriageResponse, SourceTestResponse,
+    };
+
+    let src_id = Uuid::now_v7();
+    let doc_id = Uuid::now_v7();
+
+    let imap_test: SourceTestResponse =
+        serde_json::from_value(serde_json::json!({ "folders": ["INBOX", "Sent"] }))?;
+    assert_eq!(
+        imap_test.folders(),
+        Some(&["INBOX".to_string(), "Sent".to_string()][..])
+    );
+
+    let pl_test: SourceTestResponse = serde_json::from_value(serde_json::json!({
+        "ok": true,
+        "document_count": 12,
+        "tags": ["tax", "medical"]
+    }))?;
+    assert_eq!(pl_test.paperless().map(|p| p.document_count), Some(12));
+    assert_eq!(pl_test.paperless().map(|p| p.tags.len()), Some(2));
+
+    // Empty objects must not be accepted as valid test or feed responses.
+    assert!(serde_json::from_value::<SourceTestResponse>(serde_json::json!({})).is_err());
+    assert!(serde_json::from_value::<EmailFeedResponse>(serde_json::json!({})).is_err());
+
+    let feed: EmailFeedResponse = serde_json::from_value(serde_json::json!({
+        "cached": false,
+        "sources": [{
+            "source_id": src_id,
+            "source_name": "Personal Gmail",
+            "kind": "imap",
+            "folder": "INBOX",
+            "uidvalidity": 7,
+            "ok": true,
+            "error": null,
+            "hit_count": 1,
+            "new_count": 1
+        }],
+        "counts": { "new": 1, "imported": 0, "dismissed": 0, "archived": 0, "total": 1 },
+        "messages": [{
+            "source_id": src_id,
+            "source_name": "Personal Gmail",
+            "kind": "imap",
+            "folder": "INBOX",
+            "uidvalidity": 7,
+            "uid": 42,
+            "from": "Lee <lee@example.com>",
+            "to": "alice@example.com",
+            "subject": "Quarterly receipt",
+            "date": "2026-12-20T10:00:00Z",
+            "message_id": "<msg-1@example.com>",
+            "size_bytes": 4096,
+            "unseen": true,
+            "has_attachments": true,
+            "external_key": "email:abc",
+            "import_status": "new",
+            "existing_document_id": null,
+            "existing_space": null,
+            "thread_id": "t1",
+            "thread_count": 1,
+            "thread_participants": ["Lee"]
+        }],
+        "next_before": "2026-12-19",
+        "has_more": true
+    }))?;
+    assert_eq!(feed.messages.len(), 1);
+    assert_eq!(feed.messages[0].import_status, EmailImportStatusWire::New);
+    assert!(feed.has_more);
+
+    let email_prev: GetEmailOutcomeView = serde_json::from_value(serde_json::json!({
+        "source_id": src_id,
+        "source_name": "Personal Gmail",
+        "folder": "INBOX",
+        "uid": 42,
+        "uidvalidity": 7,
+        "from": "Lee <lee@example.com>",
+        "subject": "Quarterly receipt",
+        "external_key": "email:abc",
+        "import_status": "new",
+        "body": "Hello",
+        "body_total_chars": 5,
+        "body_truncated": false,
+        "attachments": [{
+            "filename": "receipt.pdf",
+            "mime_type": "application/pdf",
+            "size_bytes": 1024,
+            "importable": true,
+            "is_inline": false
+        }]
+    }))?;
+    assert_eq!(email_prev.attachments.len(), 1);
+
+    let pl_prev: PaperlessPreviewOutcomeView = serde_json::from_value(serde_json::json!({
+        "source_id": src_id,
+        "source_name": "Home Paperless",
+        "doc_id": 99,
+        "title": "Clinic Bill",
+        "correspondent": "City Clinic",
+        "document_type": "Invoice",
+        "tags": ["medical"],
+        "external_key": "paperless:99",
+        "external_uri": "paperless:doc/99",
+        "default_save_pdf": false,
+        "import_status": "new",
+        "content": "OCR text",
+        "content_total_chars": 8,
+        "content_truncated": false
+    }))?;
+    assert_eq!(pl_prev.doc_id, 99);
+
+    let imp: ImportEmailOutcomeView = serde_json::from_value(serde_json::json!({
+        "outcome": "created",
+        "document_id": doc_id,
+        "space": "alice",
+        "title": "Quarterly receipt",
+        "external_key": "email:abc",
+        "attachments_saved": 1,
+        "link_added": true,
+        "messages_imported": 3
+    }))?;
+    assert_eq!(imp.outcome, ImportEmailStatusWire::Created);
+    assert_eq!(imp.messages_imported, Some(3));
+
+    let triage: PaperlessTriageResponse = serde_json::from_value(serde_json::json!({
+        "source_id": src_id,
+        "doc_id": 99,
+        "external_key": "paperless:99",
+        "import_status": "dismissed"
+    }))?;
+    assert_eq!(triage.import_status, EmailImportStatusWire::Dismissed);
+    Ok(())
+}
