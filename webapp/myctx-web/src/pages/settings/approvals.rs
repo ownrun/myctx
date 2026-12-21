@@ -383,6 +383,7 @@ pub fn SecretApprovalsView(
     route: Signal<SettingsRoute>,
     embedded_agent_id: Signal<Option<AgentId>>,
     #[prop(optional)] shared: Option<SharedApprovals>,
+    #[prop(optional)] on_pending_count: Option<Callback<usize>>,
     on_select_route: Callback<SettingsRoute>,
     on_replace_route: Callback<SettingsRoute>,
     on_open_doc: Callback<Uuid>,
@@ -411,6 +412,25 @@ pub fn SecretApprovalsView(
     let loading: ReadSignal<bool> = shared.map_or(own_loading, |s| s.loading);
     let load_error: ReadSignal<Option<ApiClientError>> = shared.map_or(own_error, |s| s.error);
     let now_ms: ReadSignal<f64> = shared.map_or(own_now_ms, |s| s.now_ms);
+
+    Effect::new(move || {
+        if let Some(cb) = on_pending_count
+            && loaded.get()
+        {
+            let now = now_ms.get();
+            let pending = rows
+                .get()
+                .iter()
+                .filter(|a| {
+                    a.decision == ApprovalDecision::Pending
+                        && a.expires_at
+                            .as_deref()
+                            .is_none_or(|iso| js_sys::Date::parse(iso) > now)
+                })
+                .count();
+            let _ = cb.try_run(pending);
+        }
+    });
 
     // Clear filter text when switching between agents or fields.
     let last_scope = StoredValue::new((

@@ -6,7 +6,7 @@ use leptos::task::spawn_local;
 use myctx_http_client::upload::clear_stored_sessions;
 use myctx_http_client::{ApiClientError, ConsoleApi};
 use myctx_types::OidcProviderId;
-use myctx_ui::{AliveGuard, ConfirmDialogSpec, ConfirmModal, GenCounter};
+use myctx_ui::{AliveGuard, ConfirmDialogSpec, ConfirmModal, GenCounter, Icon, IconName, IconSize};
 use myctx_wire::auth::{
     AuthAuditEntryView, AuthInfoResponse, AuthProviderView, UserIdentityView, WebSessionView,
 };
@@ -488,18 +488,33 @@ pub fn AccountSettingsView(
             })}
 
             <section class="section-card" aria-label="Appearance">
-                <h3 class="u-mt-0">"Appearance"</h3>
-                <div class="pill-group">
-                    {ThemeMode::VARIANTS.iter().copied().map(|mode| view! {
-                        <button
-                            type="button"
-                            class="btn btn-sm"
-                            class:btn-primary=move || theme.get() == mode
-                            on:click=move |_| set_theme.set(mode)
-                        >
-                            {mode.label()}
-                        </button>
-                    }).collect_view()}
+                <div class="list-row u-border-none u-p-0">
+                    <div>
+                        <h3 class="u-m-0 u-text-13">"Theme"</h3>
+                        <p class="muted u-m-0 u-text-12">"Choose dark, light, or follow your system setting."</p>
+                    </div>
+                    <div class="theme-segment" role="radiogroup" aria-label="Theme">
+                        {ThemeMode::VARIANTS.iter().copied().map(|mode| {
+                            let icon = match mode {
+                                ThemeMode::System => IconName::Monitor,
+                                ThemeMode::Light => IconName::Sun,
+                                ThemeMode::Dark => IconName::Moon,
+                            };
+                            view! {
+                                <button
+                                    type="button"
+                                    role="radio"
+                                    aria-checked=move || if theme.get() == mode { "true" } else { "false" }
+                                    class="theme-segment-btn"
+                                    class:theme-segment-btn-active=move || theme.get() == mode
+                                    on:click=move |_| set_theme.set(mode)
+                                >
+                                    <Icon name=icon size=IconSize::Sm />
+                                    <span>{mode.label()}</span>
+                                </button>
+                            }
+                        }).collect_view()}
+                    </div>
                 </div>
             </section>
 

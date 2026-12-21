@@ -7,6 +7,7 @@ publish = false
 description = "Reusable Leptos CSR UI components and lifecycle hooks for myctx"
 
 [dependencies]
+js-sys = { workspace = true }
 leptos = { workspace = true }
 myctx-http-client = { workspace = true }
 myctx-text = { workspace = true }
@@ -15,12 +16,15 @@ uuid = { workspace = true }
 wasm-bindgen = { workspace = true }
 web-sys = { workspace = true, features = [
   "Document",
+  "DomRect",
   "Element",
   "EventTarget",
   "HtmlButtonElement",
   "HtmlElement",
   "KeyboardEvent",
   "Location",
+  "MediaQueryList",
+  "MouseEvent",
   "Node",
   "NodeList",
   "Window",

@@ -2525,11 +2525,25 @@ test('theme preserves myctx_console_theme, tracks OS prefers-color-scheme in Sys
       fresh_auth_until: '2026-12-20T13:00:00Z',
       sessions: [],
       identities: [],
-      audit_log: [],
+      audit_log: [
+        {
+          id: 1,
+          occurred_at: '2026-12-20T00:00:00Z',
+          action: 'session.login',
+          actor: 'alice',
+          provider_id: 'dex',
+          session_id: '01950000-0000-7000-8000-000000000100',
+          details: {},
+        },
+      ],
     },
   }));
   await page.route('**/api/auth/providers', (route) => route.fulfill({
     json: { providers: [{ id: 'dex', display_name: 'Demo', registration: 'open' }] },
+  }));
+
+  await page.route('**/api/content/documents*', (route) => route.fulfill({
+    json: { mode: 'browse', sort: 'updated', documents: [], related_tags: [], has_more: false, next_offset: null },
   }));
 
   // 1. Existing myctx_console_theme="dark" preference is respected and dark .btn-primary has high contrast.
@@ -2541,6 +2555,7 @@ test('theme preserves myctx_console_theme, tracks OS prefers-color-scheme in Sys
   });
   await page.goto('http://127.0.0.1:4175/?tab=auth');
   await page.getByRole('heading', { name: 'Account & Security' }).waitFor();
+  await page.locator('.btn-primary').first().waitFor();
   assert.equal(await page.evaluate(() => document.documentElement.getAttribute('data-theme')), 'dark');
 
   const contrast = await page.evaluate(() => {
@@ -2561,8 +2576,8 @@ test('theme preserves myctx_console_theme, tracks OS prefers-color-scheme in Sys
   });
   assert.ok(contrast >= 4.5, `expected dark .btn-primary contrast >= 4.5, got ${contrast.toFixed(2)}`);
 
-  // 2. Switching to System removes data-theme and live-tracks OS colorScheme changes.
-  await page.getByRole('button', { name: 'System', exact: true }).click();
+  // 2. Switching to System via the segmented radio control removes data-theme and live-tracks OS colorScheme changes.
+  await page.getByRole('radio', { name: 'System', exact: true }).click();
   assert.equal(await page.evaluate(() => document.documentElement.getAttribute('data-theme')), null);
   assert.equal(await page.evaluate(() => localStorage.getItem('myctx_console_theme')), null);
 
@@ -2679,4 +2694,161 @@ test('narrow mobile viewports avoid horizontal overflow on feed and source rule 
       `sources form overflowed at ${width}px by ${sourceOverflow}px`,
     );
   }
+});
+
+test('multi-provider sign-in, URL error flash, and /api/me Retry recovery work', async (t) => {
+  const page = await browserPage(t);
+  let meAttempts = 0;
+  await page.route('**/api/me', (route) => {
+    meAttempts += 1;
+    if (meAttempts === 1) {
+      return route.fulfill({ status: 503, json: { error: { message: 'Gateway timeout' } } });
+    }
+    return route.fulfill({
+      json: {
+        authenticated: false,
+        sources_enabled: false,
+        allow_secrets: false,
+        oidc_display_name: 'Demo',
+      },
+    });
+  });
+  await page.route('**/api/auth/providers', (route) => route.fulfill({
+    json: {
+      providers: [
+        { id: 'dex', display_name: 'Demo', registration: 'open' },
+        { id: 'github', display_name: 'GitHub', registration: 'invite' },
+      ],
+    },
+  }));
+
+  await page.goto('http://127.0.0.1:4175/?err=Session+expired');
+  await page.getByRole('heading', { name: 'Unable to connect' }).waitFor();
+  await page.getByRole('alert').getByText('Session expired').waitFor();
+  await page.getByRole('button', { name: 'Retry', exact: true }).click();
+
+  const demoLink = page.getByRole('link', { name: /Continue to Demo/ });
+  const ghLink = page.getByRole('link', { name: /Continue to GitHub/ });
+  await demoLink.waitFor();
+  await ghLink.waitFor();
+  assert.equal(await demoLink.getAttribute('href'), '/login?provider=dex');
+  assert.equal(await ghLink.getAttribute('href'), '/login?provider=github');
+});
+
+test('rail expands space tags, switches to Settings rail with Back return, and shows live pending approvals badge', async (t) => {
+  const page = await browserPage(t);
+  const approvalId = '01950000-0000-7000-8000-000000000777';
+  await page.route('**/api/me', (route) => route.fulfill({ json: SIGNED_IN_SECRETS_ME }));
+  await page.route('**/api/content/overview*', (route) => {
+    const space = new URL(route.request().url()).searchParams.get('space');
+    const sharedOverview = {
+      ...EMPTY_OVERVIEW,
+      spaces: [
+        { space: 'alice', document_count: 1, latest_updated_at: null },
+        { space: 'family', document_count: 2, latest_updated_at: null },
+      ],
+      circles: [
+        {
+          circle: 'family',
+          role: 'owner',
+          auto_co_own: false,
+          description: '',
+          member_count: 2,
+          document_count: 2,
+        },
+      ],
+    };
+    if (space === 'family') {
+      return route.fulfill({
+        json: {
+          ...sharedOverview,
+          tags: [
+            { tag: 'insurance', document_count: 2 },
+            { tag: 'home', document_count: 1 },
+          ],
+        },
+      });
+    }
+    return route.fulfill({
+      json: {
+        ...sharedOverview,
+        tags: [],
+      },
+    });
+  });
+  await page.route('**/api/content/documents*', (route) => route.fulfill({
+    json: { mode: 'browse', sort: 'updated', documents: [], related_tags: [], has_more: false, next_offset: null },
+  }));
+  const futureExpiry = new Date(Date.now() + 3_600_000).toISOString();
+  await page.route('**/api/secret-approvals', (route) => route.fulfill({
+    json: [
+      {
+        id: approvalId,
+        document_id: '01950000-0000-7000-8000-000000000888',
+        title: 'Router Config',
+        space: 'family',
+        key: 'wifi_password',
+        file_id: null,
+        issuer: 'https://idp.example.com',
+        client_id: 'dyn$claude',
+        connection_id: CONN_1,
+        agent_id: AGENT_1,
+        access_agent_id: AGENT_1,
+        default_name: 'Claude',
+        custom_name: null,
+        reported_name: null,
+        field_id: FIELD_1,
+        can_remember: true,
+        decision: 'pending',
+        requested_at: '2026-12-20T10:00:00Z',
+        granted_at: null,
+        expires_at: futureExpiry,
+        available: true,
+        nested: false,
+      },
+    ],
+  }));
+  await page.route('**/api/auth', (route) => route.fulfill({
+    json: {
+      user: 'alice',
+      user_id: SIGNED_IN_SECRETS_ME.user_id,
+      target_space: 'alice',
+      mcp_url: 'https://myctx.example.com/mcp',
+      external_as_issuer: 'https://idp.example.com',
+      current_session_id: '01950000-0000-7000-8000-000000000100',
+      authenticated_at: '2026-12-20T00:00:00Z',
+      fresh_auth_until: '2026-12-20T13:00:00Z',
+      sessions: [],
+      identities: [],
+      audit_log: [
+        {
+          id: 1,
+          occurred_at: '2026-12-20T00:00:00Z',
+          action: 'session.login',
+          actor: 'alice',
+          provider_id: 'dex',
+          session_id: '01950000-0000-7000-8000-000000000100',
+          details: {},
+        },
+      ],
+    },
+  }));
+  await page.route('**/api/auth/providers', (route) => route.fulfill({
+    json: { providers: [{ id: 'dex', display_name: 'Demo', registration: 'open' }] },
+  }));
+
+  await page.goto('http://127.0.0.1:4175/');
+  // Live pending approvals badge appears in the AI access rail section.
+  await page.locator('.rail-badge').getByText('1', { exact: true }).waitFor();
+
+  // Expand the `family` space to reveal `#insurance` tag and click it.
+  await page.getByRole('button', { name: 'Expand family topics', exact: true }).click();
+  await page.getByRole('button', { name: '#insurance' }).click();
+  assert.match(page.url(), /space=family.*tag=insurance/);
+
+  // Clicking the account footer opens the dedicated Settings rail; Back returns to the prior route.
+  await page.locator('.rail-account-trigger').click();
+  await page.getByRole('heading', { name: 'Account & Security' }).waitFor();
+  await page.getByRole('button', { name: 'Back', exact: true }).click();
+  assert.match(page.url(), /space=family.*tag=insurance/);
 });

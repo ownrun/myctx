@@ -1,6 +1,6 @@
 use leptos::ev;
 use leptos::prelude::*;
-use myctx_ui::{restore_focus_deferred, trap_dialog_tab};
+use myctx_ui::{Icon, IconName, IconSize, restore_focus_deferred, trap_dialog_tab};
 use wasm_bindgen::JsCast;
 
 struct ShortcutRow {
@@ -103,11 +103,11 @@ pub fn ShortcutsModal(on_close: Callback<()>) -> impl IntoView {
                     <button
                         node_ref=close_btn_ref
                         type="button"
-                        class="btn btn-sm"
+                        class="icon-btn"
                         aria-label="Close keyboard shortcuts"
                         on:click=move |_| { let _ = on_close.try_run(()); }
                     >
-                        "Close"
+                        <Icon name=IconName::Close size=IconSize::Sm />
                     </button>
                 </div>
 

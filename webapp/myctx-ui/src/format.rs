@@ -8,6 +8,196 @@ pub fn format_bytes(bytes: u64) -> String {
     }
 }
 
+const MONTHS: [&str; 12] = [
+    "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
+];
+
+/// Format an ISO-8601 date prefix (`YYYY-MM-DD...`) as `"Jan 5"` or `"Jan 5, 2025"` when in a different year.
+pub fn format_short_date_with_year(iso: &str, current_year: Option<i32>) -> String {
+    let trimmed = iso.trim();
+    if trimmed.len() < 10 {
+        return trimmed.to_string();
+    }
+    let bytes = trimmed.as_bytes();
+    if bytes[4] != b'-' || bytes[7] != b'-' {
+        return trimmed.to_string();
+    }
+    let (Ok(year), Ok(month), Ok(day)) = (
+        trimmed[0..4].parse::<i32>(),
+        trimmed[5..7].parse::<usize>(),
+        trimmed[8..10].parse::<u32>(),
+    ) else {
+        return trimmed.to_string();
+    };
+    let Some(month_name) = month.checked_sub(1).and_then(|idx| MONTHS.get(idx)) else {
+        return trimmed.to_string();
+    };
+    if current_year == Some(year) {
+        format!("{month_name} {day}")
+    } else {
+        format!("{month_name} {day}, {year}")
+    }
+}
+
+/// Pure relative-past helper matching Svelte's `formatRelativePast`.
+pub fn format_relative_past_from_ms(
+    ts_ms: f64,
+    now_ms: f64,
+    iso: &str,
+    current_year: Option<i32>,
+) -> String {
+    if !ts_ms.is_finite() || !now_ms.is_finite() {
+        return iso.to_string();
+    }
+    let diff_sec = ((now_ms - ts_ms) / 1000.0).floor() as i64;
+    if (0..60).contains(&diff_sec) {
+        return "just now".to_string();
+    }
+    if (60..3600).contains(&diff_sec) {
+        return format!("{}m ago", diff_sec / 60);
+    }
+    if (3600..86_400).contains(&diff_sec) {
+        return format!("{}h ago", diff_sec / 3600);
+    }
+    if (86_400..604_800).contains(&diff_sec) {
+        return format!("{}d ago", diff_sec / 86_400);
+    }
+    format_short_date_with_year(iso, current_year)
+}
+
+/// Pure relative-future helper matching Svelte's `formatRelativeFuture`.
+pub fn format_relative_future_from_ms(ts_ms: f64, now_ms: f64, iso: &str) -> String {
+    if !ts_ms.is_finite() || !now_ms.is_finite() {
+        return iso.to_string();
+    }
+    let diff_sec = ((ts_ms - now_ms) / 1000.0).floor() as i64;
+    if diff_sec <= 0 {
+        return "expired".to_string();
+    }
+    if diff_sec < 3600 {
+        return format!("in {}m", (diff_sec / 60).max(1));
+    }
+    if diff_sec < 86_400 {
+        return format!("in {}h", diff_sec / 3600);
+    }
+    format!("in {}d", diff_sec / 86_400)
+}
+
+#[cfg(target_arch = "wasm32")]
+pub fn format_relative_past(iso: Option<&str>, empty_label: &str) -> String {
+    let Some(raw) = iso.map(str::trim).filter(|s| !s.is_empty()) else {
+        return empty_label.to_string();
+    };
+    let ts_ms = js_sys::Date::parse(raw);
+    if ts_ms.is_nan() {
+        return raw.to_string();
+    }
+    let now = js_sys::Date::new_0();
+    let now_ms = now.get_time();
+    let current_year = i32::try_from(now.get_full_year()).ok();
+    format_relative_past_from_ms(ts_ms, now_ms, raw, current_year)
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+pub fn format_relative_past(iso: Option<&str>, empty_label: &str) -> String {
+    let Some(raw) = iso.map(str::trim).filter(|s| !s.is_empty()) else {
+        return empty_label.to_string();
+    };
+    format_short_date_with_year(raw, None)
+}
+
+#[cfg(target_arch = "wasm32")]
+pub fn format_relative_future(iso: &str) -> String {
+    let raw = iso.trim();
+    let ts_ms = js_sys::Date::parse(raw);
+    if ts_ms.is_nan() {
+        return raw.to_string();
+    }
+    format_relative_future_from_ms(ts_ms, js_sys::Date::now(), raw)
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+pub fn format_relative_future(iso: &str) -> String {
+    iso.trim().to_string()
+}
+
+#[cfg(target_arch = "wasm32")]
+pub fn format_short_date(iso: &str) -> String {
+    let now = js_sys::Date::new_0();
+    let current_year = i32::try_from(now.get_full_year()).ok();
+    format_short_date_with_year(iso, current_year)
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+pub fn format_short_date(iso: &str) -> String {
+    format_short_date_with_year(iso, None)
+}
+
+/// Concise human-readable file type pill label matching Svelte's `formatFileTypeLabel`.
+pub fn format_file_type_label(
+    mime_type: &str,
+    filename: &str,
+    downloadable: bool,
+    has_external_uri: bool,
+) -> String {
+    let mime = mime_type.trim().to_ascii_lowercase();
+    match mime.as_str() {
+        "application/pdf" => return "PDF".to_string(),
+        "image/jpeg" | "image/jpg" => return "JPEG".to_string(),
+        "image/png" => return "PNG".to_string(),
+        "image/webp" => return "WEBP".to_string(),
+        "image/gif" => return "GIF".to_string(),
+        "image/heic" | "image/heif" => return "HEIC".to_string(),
+        "text/markdown" => return "MD".to_string(),
+        "text/csv" => return "CSV".to_string(),
+        "application/json" => return "JSON".to_string(),
+        _ if mime.starts_with("text/") => return "TEXT".to_string(),
+        _ => {}
+    }
+    if has_external_uri && !downloadable {
+        return "LINK".to_string();
+    }
+    if let Some((_, ext)) = filename.rsplit_once('.') {
+        let ext_clean = ext.trim();
+        if !ext_clean.is_empty() && ext_clean.len() <= 6 && !filename.starts_with('.') {
+            return ext_clean.to_ascii_uppercase();
+        }
+    }
+    "FILE".to_string()
+}
+
+/// Truncate long filenames in the middle so the extension stays readable.
+pub fn middle_truncate_filename(name: &str, max_len: usize) -> String {
+    let trimmed = name.trim();
+    let chars: Vec<char> = trimmed.chars().collect();
+    if chars.len() <= max_len || max_len < 10 {
+        return trimmed.to_string();
+    }
+    let last_dot = chars.iter().rposition(|&c| c == '.');
+    let has_ext = last_dot.is_some_and(|d| d > 0 && d < chars.len() - 1 && chars.len() - d <= 10);
+    let (stem, ext): (&[char], &[char]) = match last_dot.filter(|_| has_ext) {
+        Some(d) => (&chars[..d], &chars[d..]),
+        None => (&chars[..], &[]),
+    };
+    let Some(budget) = max_len.checked_sub(ext.len() + 3) else {
+        let take = max_len.saturating_sub(3).max(4);
+        let head: String = chars.iter().take(take).collect();
+        return format!("{head}...");
+    };
+    if budget <= 4 {
+        let take = max_len.saturating_sub(3).max(4);
+        let head: String = chars.iter().take(take).collect();
+        return format!("{head}...");
+    }
+    let head_len = ((budget as f64) * 0.65).ceil() as usize;
+    let head_len = head_len.min(stem.len());
+    let tail_len = budget.saturating_sub(head_len).max(1).min(stem.len());
+    let head: String = stem.iter().take(head_len).collect();
+    let tail: String = stem[stem.len().saturating_sub(tail_len)..].iter().collect();
+    let ext_str: String = ext.iter().collect();
+    format!("{head}...{tail}{ext_str}")
+}
+
 /// Strip light Markdown punctuation from browse/search snippets so compact previews stay readable.
 pub fn clean_browse_snippet(raw: &str) -> String {
     // Replace inline markdown links `[label](url)` with `label`.
@@ -66,6 +256,94 @@ mod tests {
         assert_eq!(format_bytes(512), "512 B");
         assert_eq!(format_bytes(2048), "2.0 KB");
         assert_eq!(format_bytes(3 * 1024 * 1024), "3.0 MB");
+    }
+
+    #[test]
+    fn formats_relative_past_and_future_and_short_dates() {
+        let now = 1_700_000_000_000.0;
+        assert_eq!(
+            format_relative_past_from_ms(now - 25_000.0, now, "2026-12-20T00:00:00Z", Some(2026)),
+            "just now"
+        );
+        assert_eq!(
+            format_relative_past_from_ms(now - 300_000.0, now, "2026-12-20T00:00:00Z", Some(2026)),
+            "5m ago"
+        );
+        assert_eq!(
+            format_relative_past_from_ms(
+                now - 7_200_000.0,
+                now,
+                "2026-12-20T00:00:00Z",
+                Some(2026)
+            ),
+            "2h ago"
+        );
+        assert_eq!(
+            format_relative_past_from_ms(
+                now - 172_800_000.0,
+                now,
+                "2026-12-18T00:00:00Z",
+                Some(2026)
+            ),
+            "2d ago"
+        );
+        assert_eq!(
+            format_relative_past_from_ms(
+                now - 900_000_000.0,
+                now,
+                "2026-01-05T10:05:00Z",
+                Some(2026)
+            ),
+            "Jan 5"
+        );
+        assert_eq!(
+            format_short_date_with_year("2025-01-05T10:05:00Z", Some(2026)),
+            "Jan 5, 2025"
+        );
+        assert_eq!(
+            format_relative_future_from_ms(now - 1000.0, now, ""),
+            "expired"
+        );
+        assert_eq!(
+            format_relative_future_from_ms(now + 180_000.0, now, ""),
+            "in 3m"
+        );
+        assert_eq!(
+            format_relative_future_from_ms(now + 7_200_000.0, now, ""),
+            "in 2h"
+        );
+        assert_eq!(
+            format_relative_future_from_ms(now + 172_800_000.0, now, ""),
+            "in 2d"
+        );
+    }
+
+    #[test]
+    fn formats_file_type_labels_and_middle_truncates() {
+        assert_eq!(
+            format_file_type_label("application/pdf", "policy.pdf", true, false),
+            "PDF"
+        );
+        assert_eq!(
+            format_file_type_label("image/jpeg", "scan.jpg", true, false),
+            "JPEG"
+        );
+        assert_eq!(
+            format_file_type_label("text/plain", "notes.txt", true, false),
+            "TEXT"
+        );
+        assert_eq!(
+            format_file_type_label("application/octet-stream", "paperless", false, true),
+            "LINK"
+        );
+        assert_eq!(
+            format_file_type_label("application/octet-stream", "archive.zip", true, false),
+            "ZIP"
+        );
+        let trunc = middle_truncate_filename("very-long-home-insurance-declarations-2026.pdf", 24);
+        assert!(trunc.ends_with(".pdf"));
+        assert!(trunc.contains("..."));
+        assert!(trunc.chars().count() <= 24);
     }
 
     #[test]

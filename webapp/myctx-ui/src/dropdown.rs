@@ -1,0 +1,501 @@
+use leptos::ev;
+use leptos::prelude::*;
+use wasm_bindgen::JsCast;
+
+use crate::icon::{Icon, IconName, IconSize};
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DropdownOption {
+    pub value: String,
+    pub label: String,
+    pub hint: Option<String>,
+    pub detail: Option<String>,
+    pub group: Option<String>,
+    pub icon: Option<IconName>,
+    pub checked: bool,
+    pub disabled: bool,
+    pub danger: bool,
+}
+
+impl DropdownOption {
+    pub fn new(value: impl Into<String>, label: impl Into<String>) -> Self {
+        Self {
+            value: value.into(),
+            label: label.into(),
+            hint: None,
+            detail: None,
+            group: None,
+            icon: None,
+            checked: false,
+            disabled: false,
+            danger: false,
+        }
+    }
+
+    #[must_use]
+    pub fn hint(mut self, hint: impl Into<String>) -> Self {
+        self.hint = Some(hint.into());
+        self
+    }
+
+    #[must_use]
+    pub fn detail(mut self, detail: impl Into<String>) -> Self {
+        self.detail = Some(detail.into());
+        self
+    }
+
+    #[must_use]
+    pub fn group(mut self, group: impl Into<String>) -> Self {
+        self.group = Some(group.into());
+        self
+    }
+
+    #[must_use]
+    pub fn icon(mut self, icon: IconName) -> Self {
+        self.icon = Some(icon);
+        self
+    }
+
+    #[must_use]
+    pub fn checked(mut self, checked: bool) -> Self {
+        self.checked = checked;
+        self
+    }
+
+    #[must_use]
+    pub fn disabled(mut self, disabled: bool) -> Self {
+        self.disabled = disabled;
+        self
+    }
+
+    #[must_use]
+    pub fn danger(mut self, danger: bool) -> Self {
+        self.danger = danger;
+        self
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum DropdownVariant {
+    #[default]
+    Ghost,
+    Secondary,
+    Select,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum DropdownAlign {
+    Left,
+    #[default]
+    Right,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum DropdownSize {
+    #[default]
+    Sm,
+    Md,
+}
+
+#[component]
+pub fn DropdownMenu(
+    #[prop(into)] label: Signal<String>,
+    #[prop(into)] aria_label: Signal<String>,
+    #[prop(into)] options: Signal<Vec<DropdownOption>>,
+    #[prop(optional)] icon: Option<IconName>,
+    #[prop(default = false)] icon_only: bool,
+    #[prop(default = DropdownAlign::Right)] align: DropdownAlign,
+    #[prop(default = DropdownVariant::Ghost)] variant: DropdownVariant,
+    #[prop(default = DropdownSize::Sm)] size: DropdownSize,
+    #[prop(default = false)] full_width: bool,
+    #[prop(default = false)] placeholder: bool,
+    #[prop(default = false)] compact: bool,
+    #[prop(into, optional)] active: Option<Signal<bool>>,
+    #[prop(into, optional)] disabled: Option<Signal<bool>>,
+    #[prop(into, optional)] sheet_title: Option<Signal<String>>,
+    #[prop(into, optional)] title: Option<Signal<String>>,
+    on_select: Callback<String>,
+) -> impl IntoView {
+    let (open, set_open) = signal(false);
+    let (flip_up, set_flip_up) = signal(false);
+    let (is_mobile_sheet, set_is_mobile_sheet) = signal(false);
+    let (focus_idx, set_focus_idx) = signal(Option::<usize>::None);
+    let root_ref = NodeRef::<leptos::html::Div>::new();
+    let trigger_ref = NodeRef::<leptos::html::Button>::new();
+
+    let is_disabled = move || disabled.is_some_and(|d| d.get());
+    let is_disabled_untracked = move || disabled.is_some_and(|d| d.get_untracked());
+    let is_active = move || active.is_some_and(|a| a.get());
+
+    let compute_placement = move || {
+        let Some(window) = web_sys::window() else {
+            return;
+        };
+        let mobile = window
+            .match_media("(max-width: 639px)")
+            .ok()
+            .flatten()
+            .is_some_and(|mql| mql.matches());
+        set_is_mobile_sheet.set(mobile);
+        if mobile {
+            set_flip_up.set(false);
+            return;
+        }
+        let Some(trigger) = trigger_ref.get_untracked() else {
+            set_flip_up.set(false);
+            return;
+        };
+        let rect = trigger.get_bounding_client_rect();
+        let vh = window
+            .inner_height()
+            .ok()
+            .and_then(|v| v.as_f64())
+            .unwrap_or(800.0);
+        let space_below = vh - rect.bottom();
+        let space_above = rect.top();
+        set_flip_up.set(space_below < 240.0 && space_above > space_below);
+    };
+
+    let toggle_open = move |next: bool| {
+        if is_disabled_untracked() && next {
+            return;
+        }
+        if open.get_untracked() == next {
+            return;
+        }
+        if next {
+            compute_placement();
+            let opts = options.get_untracked();
+            let initial = opts
+                .iter()
+                .position(|o| o.checked && !o.disabled)
+                .or_else(|| opts.iter().position(|o| !o.disabled));
+            set_focus_idx.set(initial);
+        } else {
+            set_focus_idx.set(None);
+        }
+        set_open.set(next);
+    };
+
+    let mousedown_handle = window_event_listener(ev::mousedown, move |ev: web_sys::MouseEvent| {
+        if !open.get_untracked() || is_mobile_sheet.get_untracked() {
+            return;
+        }
+        let inside = root_ref
+            .get_untracked()
+            .zip(ev.target().and_then(|t| t.dyn_into::<web_sys::Node>().ok()))
+            .is_some_and(|(root, target)| root.contains(Some(&target)));
+        if !inside {
+            toggle_open(false);
+        }
+    });
+
+    let resize_handle = window_event_listener(ev::resize, move |_| {
+        if open.get_untracked() {
+            compute_placement();
+        }
+    });
+
+    let keydown_handle = window_event_listener(ev::keydown, move |ev: web_sys::KeyboardEvent| {
+        if !open.get_untracked() {
+            return;
+        }
+        let key = ev.key();
+        match key.as_str() {
+            "Escape" => {
+                ev.prevent_default();
+                ev.stop_propagation();
+                toggle_open(false);
+                if let Some(btn) = trigger_ref.get_untracked() {
+                    let _ = btn.focus();
+                }
+            }
+            "ArrowDown" | "ArrowUp" | "Home" | "End" => {
+                ev.prevent_default();
+                ev.stop_propagation();
+                let opts = options.get_untracked();
+                let enabled: Vec<usize> = opts
+                    .iter()
+                    .enumerate()
+                    .filter_map(|(i, o)| (!o.disabled).then_some(i))
+                    .collect();
+                let (Some(&first), Some(&last)) = (enabled.first(), enabled.last()) else {
+                    return;
+                };
+                let next = match key.as_str() {
+                    "Home" => first,
+                    "End" => last,
+                    "ArrowDown" => match focus_idx
+                        .get_untracked()
+                        .and_then(|cur| enabled.iter().position(|&idx| idx == cur))
+                    {
+                        Some(pos) => enabled[(pos + 1) % enabled.len()],
+                        None => first,
+                    },
+                    _ => match focus_idx
+                        .get_untracked()
+                        .and_then(|cur| enabled.iter().position(|&idx| idx == cur))
+                    {
+                        Some(0) | None => last,
+                        Some(pos) => enabled[pos - 1],
+                    },
+                };
+                set_focus_idx.set(Some(next));
+            }
+            "Enter" | " " => {
+                if let Some(idx) = focus_idx.get_untracked() {
+                    let opts = options.get_untracked();
+                    if let Some(chosen) = opts.get(idx).filter(|o| !o.disabled) {
+                        ev.prevent_default();
+                        ev.stop_propagation();
+                        let val = chosen.value.clone();
+                        toggle_open(false);
+                        let _ = on_select.try_run(val);
+                        if let Some(btn) = trigger_ref.get_untracked() {
+                            let _ = btn.focus();
+                        }
+                    }
+                }
+            }
+            _ => {}
+        }
+    });
+
+    on_cleanup(move || {
+        mousedown_handle.remove();
+        resize_handle.remove();
+        keydown_handle.remove();
+    });
+
+    let effective_sheet_title = move || {
+        sheet_title
+            .map(|s| s.get())
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| aria_label.get())
+    };
+
+    let is_select = variant == DropdownVariant::Select;
+    let role_list = if is_select { "listbox" } else { "menu" };
+    let role_item = if is_select { "option" } else { "menuitem" };
+
+    let render_options = move |sheet_mode: bool| {
+        let opts = options.get();
+        opts.iter()
+            .enumerate()
+            .map(|(i, opt)| {
+                let prev_group = i.checked_sub(1).and_then(|p| opts.get(p)).and_then(|o| o.group.as_deref());
+                let show_group = opt.group.as_deref().is_some_and(|g| prev_group != Some(g));
+                let group_label = opt.group.clone().unwrap_or_default();
+                let opt_value = opt.value.clone();
+                let opt_label = opt.label.clone();
+                let opt_hint = opt.hint.clone();
+                let opt_detail = opt.detail.clone();
+                let opt_icon = opt.icon;
+                let opt_checked = opt.checked;
+                let opt_disabled = opt.disabled;
+                let opt_danger = opt.danger;
+
+                view! {
+                    {show_group.then(|| {
+                        let cls = if i > 0 {
+                            "menu-group-label menu-group-label-spaced"
+                        } else {
+                            "menu-group-label"
+                        };
+                        view! { <div class=cls>{group_label}</div> }
+                    })}
+                    <button
+                        type="button"
+                        role=role_item
+                        aria-selected=is_select.then_some(if opt_checked { "true" } else { "false" })
+                        disabled=opt_disabled
+                        class=move || {
+                            let mut cls = String::from("menu-item");
+                            if sheet_mode {
+                                cls.push_str(" menu-sheet-item");
+                            }
+                            if opt_checked {
+                                cls.push_str(" menu-item-checked");
+                            }
+                            if opt_danger {
+                                cls.push_str(" menu-item-danger");
+                            }
+                            if focus_idx.get() == Some(i) {
+                                cls.push_str(" menu-item-focused");
+                            }
+                            cls
+                        }
+                        on:click=move |_| {
+                            if opt_disabled {
+                                return;
+                            }
+                            toggle_open(false);
+                            let _ = on_select.try_run(opt_value.clone());
+                            if let Some(btn) = trigger_ref.get_untracked() {
+                                let _ = btn.focus();
+                            }
+                        }
+                        on:mouseenter=move |_| {
+                            if !sheet_mode {
+                                set_focus_idx.set(Some(i));
+                            }
+                        }
+                    >
+                        <span class="menu-item-main">
+                            {opt_icon.map(|ic| view! { <Icon name=ic size=IconSize::Sm /> })}
+                            <span class="menu-item-copy">
+                                <span class="menu-item-label">{opt_label}</span>
+                                {opt_hint.map(|h| view! { <span class="menu-item-hint">{h}</span> })}
+                            </span>
+                        </span>
+                        <span class="menu-item-end">
+                            {opt_detail.map(|d| view! { <span class="menu-item-detail tabular">{d}</span> })}
+                            {opt_checked.then(|| view! {
+                                <span class="menu-item-check" aria-hidden="true">
+                                    <Icon name=IconName::Check size=IconSize::Sm />
+                                </span>
+                            })}
+                        </span>
+                    </button>
+                }
+            })
+            .collect_view()
+    };
+
+    view! {
+        <div
+            node_ref=root_ref
+            class=move || {
+                let mut cls = String::from("menu-anchor");
+                if full_width {
+                    cls.push_str(" menu-anchor-full");
+                }
+                if open.get() {
+                    cls.push_str(" menu-anchor-open");
+                }
+                cls
+            }
+        >
+            <button
+                node_ref=trigger_ref
+                type="button"
+                class=move || {
+                    let mut cls = String::from("menu-trigger");
+                    match variant {
+                        DropdownVariant::Secondary => cls.push_str(" menu-trigger-secondary"),
+                        DropdownVariant::Select => cls.push_str(" menu-trigger-select"),
+                        DropdownVariant::Ghost => {}
+                    }
+                    if size == DropdownSize::Md {
+                        cls.push_str(" menu-trigger-md");
+                    }
+                    if full_width {
+                        cls.push_str(" menu-trigger-full");
+                    }
+                    if placeholder {
+                        cls.push_str(" menu-trigger-placeholder");
+                    }
+                    if compact {
+                        cls.push_str(" menu-trigger-compact");
+                    }
+                    if icon_only {
+                        cls.push_str(" menu-trigger-icon-only");
+                    }
+                    if open.get() || is_active() {
+                        cls.push_str(" menu-trigger-open");
+                    }
+                    cls
+                }
+                aria-label=move || aria_label.get()
+                aria-haspopup=role_list
+                aria-expanded=move || if open.get() { "true" } else { "false" }
+                disabled=is_disabled
+                title=move || title.map(|t| t.get()).unwrap_or_default()
+                on:click=move |_| toggle_open(!open.get_untracked())
+                on:keydown=move |ev: web_sys::KeyboardEvent| {
+                    if is_disabled_untracked() || open.get_untracked() {
+                        return;
+                    }
+                    let key = ev.key();
+                    if key == "ArrowDown" || key == "ArrowUp" {
+                        ev.prevent_default();
+                        toggle_open(true);
+                    }
+                }
+            >
+                <span class="menu-trigger-body">
+                    {icon.map(|ic| view! { <Icon name=ic size=IconSize::Sm /> })}
+                    {(!icon_only).then(|| view! {
+                        <span class="menu-trigger-label">{move || label.get()}</span>
+                    })}
+                </span>
+                {(!icon_only).then(|| view! {
+                    <span class="menu-caret">
+                        <Icon name=IconName::ChevronDown size=IconSize::Sm />
+                    </span>
+                })}
+            </button>
+
+            <Show when=move || open.get()>
+                <Show
+                    when=move || is_mobile_sheet.get()
+                    fallback=move || {
+                        let popover_cls = move || {
+                            let mut cls = String::from("menu-popover");
+                            match align {
+                                DropdownAlign::Left => cls.push_str(" menu-popover-left"),
+                                DropdownAlign::Right => cls.push_str(" menu-popover-right"),
+                            }
+                            if flip_up.get() {
+                                cls.push_str(" menu-popover-up");
+                            }
+                            if full_width {
+                                cls.push_str(" menu-popover-match-width");
+                            }
+                            cls
+                        };
+                        view! {
+                            <div
+                                class=popover_cls
+                                role=role_list
+                                aria-label=move || aria_label.get()
+                            >
+                                {move || render_options(false)}
+                            </div>
+                        }
+                    }
+                >
+                    <div class="sheet-layer">
+                        <button
+                            type="button"
+                            class="scrim"
+                            tabindex="-1"
+                            aria-label=move || format!("Close {}", effective_sheet_title())
+                            on:click=move |_| toggle_open(false)
+                        ></button>
+                        <div
+                            class="menu-sheet"
+                            role=role_list
+                            aria-label=effective_sheet_title
+                        >
+                            <div class="menu-sheet-head">
+                                <span class="menu-sheet-title">{effective_sheet_title}</span>
+                                <button
+                                    type="button"
+                                    class="icon-btn"
+                                    aria-label="Close"
+                                    on:click=move |_| toggle_open(false)
+                                >
+                                    <Icon name=IconName::Close size=IconSize::Sm />
+                                </button>
+                            </div>
+                            <div class="menu-sheet-list">
+                                {move || render_options(true)}
+                            </div>
+                        </div>
+                    </div>
+                </Show>
+            </Show>
+        </div>
+    }
+}

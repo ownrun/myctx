@@ -105,9 +105,15 @@ pub fn ConfirmModal(
     });
 
     let confirm_class = if spec.danger {
-        "btn btn-danger btn-sm"
+        "btn btn-danger-solid btn-sm"
     } else {
         "btn btn-primary btn-sm"
+    };
+    let confirm_label = spec.confirm_label.clone();
+    let busy_label = if confirm_label.to_ascii_lowercase().starts_with("delete") {
+        "Deleting...".to_string()
+    } else {
+        "Working...".to_string()
     };
 
     let aria_title = spec.title.clone();
@@ -153,7 +159,7 @@ pub fn ConfirmModal(
                             let _ = on_confirm.try_run(());
                         }
                     >
-                        {spec.confirm_label}
+                        {move || if busy.get() { busy_label.clone() } else { confirm_label.clone() }}
                     </button>
                 </div>
             </div>
