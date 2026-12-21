@@ -366,7 +366,6 @@ async fn get_api_circles(
     let circles = circles_domain::list_circles(
         &state.pools,
         &tx_ctx,
-        session.user_id,
         include_archived,
         true,
         MemberOrder::RoleThenUsername,
@@ -398,7 +397,6 @@ async fn post_api_create_circle(
     let circle = circles_domain::create_circle(
         &state.pools,
         &tx_ctx,
-        session.user_id,
         name,
         description,
         req.auto_co_own.unwrap_or(false),
@@ -434,7 +432,6 @@ async fn put_api_update_circle(
     let circle = circles_domain::update_circle(
         &state.pools,
         &tx_ctx,
-        session.user_id,
         name,
         description,
         req.auto_co_own,
@@ -486,7 +483,6 @@ async fn mutate_circle_archive_state(
     let circle = circles_domain::set_circle_archived(
         &state.pools,
         &tx_ctx,
-        session.user_id,
         name,
         archive,
         CONSOLE_CIRCLE_DETAIL,
@@ -519,7 +515,6 @@ async fn post_api_invite_circle_member(
     let circle = circles_domain::invite_circle_member(
         &state.pools,
         &tx_ctx,
-        session.user_id,
         name,
         member,
         role,
@@ -554,7 +549,6 @@ async fn put_api_set_circle_member_role(
     let circle = circles_domain::set_circle_member_role(
         &state.pools,
         &tx_ctx,
-        session.user_id,
         name,
         member,
         new_role,
@@ -588,8 +582,7 @@ async fn delete_api_remove_circle_member(
     let tx_ctx = state.write_tx(session.user_id, reason);
 
     let resp = if is_self_leave {
-        let left =
-            circles_domain::leave_circle(&state.pools, &tx_ctx, session.user_id, name).await?;
+        let left = circles_domain::leave_circle(&state.pools, &tx_ctx, name).await?;
         RemoveCircleMemberResponse {
             removed: true,
             detached_document_count: left.detached_document_count,
@@ -599,7 +592,6 @@ async fn delete_api_remove_circle_member(
         let removed = circles_domain::remove_circle_member(
             &state.pools,
             &tx_ctx,
-            session.user_id,
             name,
             member,
             McpErrorCode::DocumentArchived,
@@ -666,7 +658,6 @@ async fn put_api_set_document_member_role(
     let acl = circles_domain::set_document_member_role(
         &state.pools,
         &tx_ctx,
-        session.user_id,
         document_id,
         member,
         new_role,

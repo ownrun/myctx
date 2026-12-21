@@ -58,6 +58,13 @@ struct Part1HeadResult {
     new_filename: Option<String>,
 }
 
+struct UploadedPart {
+    completed: CompletedPart,
+    hash: PartHashOutcome,
+    new_resolved_mime: Option<String>,
+    new_filename: Option<String>,
+}
+
 impl FileTransfers {
     /// Stream a single part and enforce its expected size before publication.
     pub async fn upload_part_stream<S>(
@@ -108,19 +115,14 @@ impl FileTransfers {
 
         // Step 2: Part 1 head read & MIME sniffing + strict allowlist enforcement.
         let head = if part_number == 1 {
-            match self
-                .read_and_enforce_part1_head(
-                    &claimed,
-                    part_number,
-                    spec.expected_pt_len,
-                    &mut body_stream,
-                    &mut lease_guard,
-                )
-                .await
-            {
-                Ok(h) => h,
-                Err(err) => return Err(err),
-            }
+            self.read_and_enforce_part1_head(
+                &claimed,
+                part_number,
+                spec.expected_pt_len,
+                &mut body_stream,
+                &mut lease_guard,
+            )
+            .await?
         } else {
             Part1HeadResult {
                 prefix: Vec::new(),
@@ -131,36 +133,20 @@ impl FileTransfers {
         };
 
         // Step 3: Acquire transfer semaphore, unwrap DEK, restore Sha256, stream-encrypt into S3.
-        let (completed_part, hash_outcome) = match self
+        let uploaded = self
             .stream_and_encrypt_part_to_s3(
                 &claimed,
                 &spec,
                 part_number,
-                head.prefix,
-                head.hit_eof,
+                head,
                 body_stream,
                 &mut lease_guard,
             )
-            .await
-        {
-            Ok(v) => v,
-            Err(err) => return Err(err),
-        };
+            .await?;
 
         // Step 4: Fenced atomic progress commit (strict lease expiry + supersession guard).
-        self.commit_uploaded_part(
-            upload_id,
-            part_number,
-            claimed.attempt_id,
-            claimed.lease_epoch,
-            &spec,
-            &completed_part,
-            hash_outcome,
-            head.new_resolved_mime.as_deref(),
-            head.new_filename.as_deref(),
-            &mut lease_guard,
-        )
-        .await
+        self.commit_uploaded_part(&claimed, &spec, uploaded, &mut lease_guard)
+            .await
     }
 
     async fn claim_part_upload_lease(
@@ -402,20 +388,15 @@ impl FileTransfers {
         })
     }
 
-    #[expect(
-        clippy::too_many_arguments,
-        reason = "The part stream borrows the active lease and carries the already read prefix"
-    )]
     async fn stream_and_encrypt_part_to_s3<S>(
         &self,
         claimed: &ClaimedPartUpload,
         spec: &PartFramingSpec,
         part_number: u32,
-        prefix: Vec<u8>,
-        hit_eof: bool,
+        head: Part1HeadResult,
         mut body_stream: S,
         lease_guard: &mut LeaseGuard,
-    ) -> Result<(CompletedPart, PartHashOutcome), AppError>
+    ) -> Result<UploadedPart, AppError>
     where
         S: Stream<Item = Result<Bytes, AppError>> + Send + Unpin,
     {
@@ -513,6 +494,12 @@ impl FileTransfers {
 
         let heartbeat_pool = self.pools.main_pool().clone();
         let gen_kek = &claimed.gen_kek;
+        let Part1HeadResult {
+            prefix,
+            hit_eof,
+            new_resolved_mime,
+            new_filename,
+        } = head;
         let producer_fut = async move {
             let mut hasher = initial_hasher;
             let mut chunk_idx = start_chunk_idx;
@@ -764,27 +751,24 @@ impl FileTransfers {
             }
         };
 
-        Ok((completed_part, hash_outcome))
+        Ok(UploadedPart {
+            completed: completed_part,
+            hash: hash_outcome,
+            new_resolved_mime,
+            new_filename,
+        })
     }
 
-    #[expect(
-        clippy::too_many_arguments,
-        reason = "Check the upload attempt and lease while saving the part and resolved metadata"
-    )]
     async fn commit_uploaded_part(
         &self,
-        upload_id: Uuid,
-        part_number: u32,
-        attempt_id: Uuid,
-        lease_epoch: i64,
+        claimed: &ClaimedPartUpload,
         spec: &PartFramingSpec,
-        completed_part: &CompletedPart,
-        hash_outcome: PartHashOutcome,
-        new_resolved_mime: Option<&str>,
-        new_filename: Option<&str>,
+        uploaded: UploadedPart,
         lease_guard: &mut LeaseGuard,
     ) -> Result<MultipartPartResponse, AppError> {
-        let (checkpoint_bytes, computed_sha256) = match hash_outcome {
+        let upload_id = claimed.session.id;
+        let part_number = uploaded.completed.part_number;
+        let (checkpoint_bytes, computed_sha256) = match uploaded.hash {
             PartHashOutcome::Checkpoint(cp) => (Some(cp.to_vec()), None),
             PartHashOutcome::Final(hex) => (None, Some(hex)),
         };
@@ -819,13 +803,13 @@ impl FileTransfers {
         )
         .bind(upload_id)
         .bind(next_part_after as i32)
-        .bind(new_resolved_mime)
-        .bind(new_filename)
+        .bind(uploaded.new_resolved_mime.as_deref())
+        .bind(uploaded.new_filename.as_deref())
         .bind(checkpoint_bytes.as_deref())
         .bind(computed_sha256.as_deref())
         .bind(part_number as i32)
-        .bind(attempt_id)
-        .bind(lease_epoch)
+        .bind(claimed.attempt_id)
+        .bind(claimed.lease_epoch)
         .fetch_optional(&mut *commit_tx)
         .await
         .map_err(AppError::from_sqlx)?;
@@ -855,7 +839,7 @@ impl FileTransfers {
         )
         .bind(upload_id)
         .bind(part_number as i32)
-        .bind(&completed_part.etag)
+        .bind(&uploaded.completed.etag)
         .bind(expected_pt_i64)
         .bind(expected_ct_i64)
         .execute(&mut *commit_tx)

@@ -68,7 +68,6 @@ pub async fn manage_circle(
             require_scopes(auth, &[AuthScope::ContextRead, AuthScope::SharingWrite])?;
         }
     }
-    let caller_user_id = auth.user_id;
     let caller_role = auth.db_role.as_str().to_string();
 
     if action == ManageCircleAction::List {
@@ -88,7 +87,6 @@ pub async fn manage_circle(
         let circles: Vec<CircleSummary> = circles_domain::list_circles(
             &deps.pools,
             &ro,
-            caller_user_id,
             include_archived,
             false,
             MemberOrder::UsernameAsc,
@@ -164,7 +162,6 @@ pub async fn manage_circle(
             let detail = circles_domain::create_circle(
                 &deps.pools,
                 &ctx,
-                caller_user_id,
                 circle,
                 description.unwrap_or_default(),
                 auto_co_own.unwrap_or(false),
@@ -185,7 +182,6 @@ pub async fn manage_circle(
             let detail = circles_domain::update_circle(
                 &deps.pools,
                 &ctx,
-                caller_user_id,
                 circle,
                 description,
                 auto_co_own,
@@ -208,7 +204,6 @@ pub async fn manage_circle(
             let detail = circles_domain::set_circle_archived(
                 &deps.pools,
                 &ctx,
-                caller_user_id,
                 circle,
                 action == ManageCircleAction::Archive,
                 MCP_CIRCLE_DETAIL,
@@ -230,7 +225,6 @@ pub async fn manage_circle(
                 circles_domain::invite_circle_member(
                     &deps.pools,
                     &ctx,
-                    caller_user_id,
                     circle,
                     member,
                     new_role.as_str(),
@@ -242,7 +236,6 @@ pub async fn manage_circle(
                 circles_domain::set_circle_member_role(
                     &deps.pools,
                     &ctx,
-                    caller_user_id,
                     circle,
                     member,
                     new_role.as_str(),
@@ -269,7 +262,6 @@ pub async fn manage_circle(
             let removed = circles_domain::remove_circle_member(
                 &deps.pools,
                 &ctx,
-                caller_user_id,
                 circle,
                 member,
                 McpErrorCode::InvalidInput,
@@ -286,8 +278,7 @@ pub async fn manage_circle(
                     || role.is_some(),
                 "`description`, `auto_co_own`, `member`, and `role` are not valid for `action: \"leave\"`.",
             )?;
-            let left =
-                circles_domain::leave_circle(&deps.pools, &ctx, caller_user_id, circle).await?;
+            let left = circles_domain::leave_circle(&deps.pools, &ctx, circle).await?;
             ManageCircleOutput {
                 circle: left.name,
                 action: act,
@@ -314,7 +305,6 @@ pub async fn manage_document_access(
     let reason = McpAuditReason::try_new(&input.reason)?.into_inner();
     let action = input.action;
     let act = action.as_str();
-    let caller_user_id = auth.user_id;
     let caller_role = auth.db_role.as_str().to_string();
     let confirm_share_secret = input.confirm_share_secret.unwrap_or(false);
 
@@ -371,7 +361,6 @@ pub async fn manage_document_access(
             circles_domain::set_document_member_role(
                 &deps.pools,
                 &ctx,
-                caller_user_id,
                 document_id,
                 member,
                 new_role.as_str(),

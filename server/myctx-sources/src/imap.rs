@@ -1323,7 +1323,7 @@ async fn connect_and_login(
 
 /// Ensure the process-wide `rustls` ring crypto provider is installed (idempotent).
 pub fn install_default_crypto_provider() {
-    #[allow(deprecated, reason = "Match the workspace TLS provider (ring)")]
+    #[expect(deprecated, reason = "Match the workspace TLS provider (ring)")]
     let _ = rustls::crypto::ring::default_provider().install_default();
 }
 
@@ -1331,7 +1331,7 @@ fn build_tls_connector() -> Result<TlsConnector> {
     let mut root_store = rustls::RootCertStore::empty();
     root_store.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
 
-    #[allow(deprecated, reason = "Match the workspace TLS provider (ring)")]
+    #[expect(deprecated, reason = "Match the workspace TLS provider (ring)")]
     let provider = Arc::new(rustls::crypto::ring::default_provider());
     let tls_config = rustls::ClientConfig::builder_with_provider(provider)
         .with_safe_default_protocol_versions()

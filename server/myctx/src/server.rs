@@ -474,8 +474,7 @@ mod tests {
     fn test_app_with_provider(
         addr: &str,
     ) -> anyhow::Result<(Router, Arc<Config>, myctx_blobs::test_helpers::TestTempDir)> {
-        #[allow(deprecated, reason = "Match the workspace TLS provider (ring)")]
-        let _ = rustls::crypto::ring::default_provider().install_default();
+        crate::install_test_tls_provider();
 
         let blob_dir = myctx_blobs::test_helpers::TestTempDir::uncreated("srv-test");
         let toml = format!(
@@ -1072,8 +1071,7 @@ blob_dir = "{}"
         use crate::config::{RecipientPolicy, StoreSecrets};
         use crate::validated::{AgeRecipient, StoreId, StoreName};
 
-        #[allow(deprecated, reason = "Match the workspace TLS provider (ring)")]
-        let _ = rustls::crypto::ring::default_provider().install_default();
+        crate::install_test_tls_provider();
 
         let base = myctx_blobs::test_helpers::TestTempDir::new("readyz-multi")?;
         let cas_dir = base.join("cas");

@@ -853,7 +853,7 @@ mod tests {
         use secrecy::SecretString;
         use sqlx::postgres::PgPoolOptions;
 
-        #[allow(deprecated, reason = "Match the workspace TLS provider (ring)")]
+        #[expect(deprecated, reason = "Match the workspace TLS provider (ring)")]
         let _ = rustls::crypto::ring::default_provider().install_default();
 
         let toml = r#"

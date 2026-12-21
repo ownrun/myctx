@@ -73,7 +73,7 @@ impl fmt::Debug for S3Client {
 impl S3Client {
     /// Construct an `S3Client` from validated `S3StoreConfig` and `S3Credentials`.
     pub fn new(config: &S3StoreConfig, credentials: &S3Credentials) -> Result<Self> {
-        #[allow(deprecated, reason = "Match the workspace TLS provider (ring)")]
+        #[expect(deprecated, reason = "Match the workspace TLS provider (ring)")]
         let _ = rustls::crypto::ring::default_provider().install_default();
         let endpoint_url = Url::parse(config.canonical_endpoint()).with_context(|| {
             format!("invalid S3 endpoint URL: {:?}", config.canonical_endpoint())

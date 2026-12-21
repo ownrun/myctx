@@ -122,8 +122,7 @@ impl SourceSyncEngine {
             self,
             auth,
             &prepared.external_key,
-            &common.target_space,
-            common.link_spec.as_ref().map(|l| l.to_id),
+            &common,
             !prepared.attachments.is_empty(),
             "email",
             None,
@@ -289,8 +288,7 @@ impl SourceSyncEngine {
             self,
             auth,
             &prepared.document.external_key,
-            &common.target_space,
-            common.link_spec.as_ref().map(|l| l.to_id),
+            &common,
             !prepared.document.attachments.is_empty(),
             "email thread",
             Some(prepared.member_external_keys.clone()),
@@ -517,23 +515,19 @@ fn import_context(engine: &SourceSyncEngine, auth: &AuthUser) -> TxContext {
     .with_credential_id(auth.credential_id.clone())
 }
 
-#[expect(
-    clippy::too_many_arguments,
-    reason = "Check the target, optional link and thread members together before fetching content"
-)]
 pub async fn preflight_import(
     engine: &SourceSyncEngine,
     auth: &AuthUser,
     external_key: &str,
-    target_space: &str,
-    link_to_id: Option<Uuid>,
+    common: &CommonImportParams,
     check_vault: bool,
     document_label: &'static str,
     thread_member_keys: Option<Vec<String>>,
 ) -> Result<ImportPreflight, AppError> {
     let preflight_ctx = import_context(engine, auth);
     let pf_key = external_key.to_string();
-    let pf_space = target_space.to_string();
+    let pf_space = common.target_space.clone();
+    let link_to_id = common.link_spec.as_ref().map(|link| link.to_id);
     let pf_role = auth.db_role.as_str().to_string();
     engine.pools
         .with_user_tx(&preflight_ctx, move |tx| {

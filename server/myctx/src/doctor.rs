@@ -778,8 +778,7 @@ blob_dir = "{}"
 
     #[tokio::test]
     async fn probe_oidc_discovery_and_jwks_verifies_headers_and_key_count() -> anyhow::Result<()> {
-        #[allow(deprecated, reason = "Match the workspace TLS provider (ring)")]
-        let _ = rustls::crypto::ring::default_provider().install_default();
+        crate::install_test_tls_provider();
 
         let jwk1 = ed25519_test_jwk(1, "k1", PublicKeyUse::Signature)?;
         let jwk2 = ed25519_test_jwk(2, "k2", PublicKeyUse::Signature)?;
@@ -864,8 +863,7 @@ blob_dir = "{}"
     #[tokio::test]
     async fn probe_oidc_discovery_and_jwks_rejects_empty_or_enc_only_keyset() -> anyhow::Result<()>
     {
-        #[allow(deprecated, reason = "Match the workspace TLS provider (ring)")]
-        let _ = rustls::crypto::ring::default_provider().install_default();
+        crate::install_test_tls_provider();
 
         let jwk_enc = ed25519_test_jwk(9, "enc-only", PublicKeyUse::Encryption)?;
         let jwks_val = serde_json::json!({ "keys": [jwk_enc] });

@@ -13,3 +13,9 @@ pub mod pdf;
 pub mod server;
 
 pub use admin_cli::*;
+
+#[cfg(test)]
+fn install_test_tls_provider() {
+    #[expect(deprecated, reason = "Use the same TLS provider as the CLI")]
+    let _ = rustls::crypto::ring::default_provider().install_default();
+}

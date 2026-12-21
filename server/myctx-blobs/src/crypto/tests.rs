@@ -118,15 +118,11 @@ fn pq_gen_kek_envelope_roundtrip_and_policy_enforcement() -> Result<()> {
     );
 
     // Classical & mixed PQ+classical recipients rejected
-    #[allow(
+    #[expect(
         deprecated,
-        reason = "Exercise the legacy X25519 policy with a real classical identity"
+        reason = "Generate a legacy identity to test the read-only policy"
     )]
     let classical_id = age::x25519::Identity::generate();
-    #[allow(
-        deprecated,
-        reason = "Exercise the legacy X25519 policy with a real classical identity"
-    )]
     let classical_rec = AgeRecipient::try_new(classical_id.to_public().to_string())?;
     assert!(
         encrypt_gen_kek_envelope(
@@ -139,10 +135,6 @@ fn pq_gen_kek_envelope_roundtrip_and_policy_enforcement() -> Result<()> {
     assert!(encrypt_gen_kek_envelope(&env, &[classical_rec], RecipientPolicy::PqRequired).is_err());
 
     // Classical identity rejected when allow_legacy_classical == false, accepted when true
-    #[allow(
-        deprecated,
-        reason = "Exercise the legacy X25519 policy with a real classical identity"
-    )]
     let classical_secret = classical_id.to_string().expose_secret().to_string();
     assert!(ParsedIdentities::parse(&classical_secret, false).is_err());
     let legacy_parsed = ParsedIdentities::parse(&classical_secret, true)?;

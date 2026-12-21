@@ -466,11 +466,11 @@ async fn mutate_scoped_member_role(
 pub async fn list_circles(
     pools: &DbPools,
     ctx: &TxContext,
-    caller_user_id: UserId,
     include_archived: bool,
     only_owner_archived: bool,
     order: MemberOrder,
 ) -> Result<Vec<CircleDetail>, AppError> {
+    let caller_user_id = ctx.user_id;
     pools
         .with_user_tx(ctx, move |tx| {
             Box::pin(async move {
@@ -545,12 +545,12 @@ pub async fn list_circles(
 pub async fn create_circle(
     pools: &DbPools,
     ctx: &TxContext,
-    caller_user_id: UserId,
     name: String,
     description: String,
     auto_co_own: bool,
     detail_options: CircleDetailOptions,
 ) -> Result<CircleDetail, AppError> {
+    let caller_user_id = ctx.user_id;
     pools
         .with_user_tx(ctx, move |tx| {
             Box::pin(async move {
@@ -569,20 +569,16 @@ pub async fn create_circle(
         .await
 }
 
-#[expect(
-    clippy::too_many_arguments,
-    reason = "Apply caller permissions and response options to the same circle update"
-)]
 pub async fn update_circle(
     pools: &DbPools,
     ctx: &TxContext,
-    caller_user_id: UserId,
     name: String,
     description: Option<String>,
     auto_co_own: Option<bool>,
     archived_err_code: McpErrorCode,
     detail_options: CircleDetailOptions,
 ) -> Result<CircleDetail, AppError> {
+    let caller_user_id = ctx.user_id;
     pools
         .with_user_tx(ctx, move |tx| {
             Box::pin(async move {
@@ -634,11 +630,11 @@ pub async fn update_circle(
 pub async fn set_circle_archived(
     pools: &DbPools,
     ctx: &TxContext,
-    caller_user_id: UserId,
     name: String,
     archive: bool,
     detail_options: CircleDetailOptions,
 ) -> Result<CircleDetail, AppError> {
+    let caller_user_id = ctx.user_id;
     pools
         .with_user_tx(ctx, move |tx| {
             Box::pin(async move {
@@ -676,20 +672,16 @@ pub async fn set_circle_archived(
         .await
 }
 
-#[expect(
-    clippy::too_many_arguments,
-    reason = "The caller selects the role, archived error and returned circle details"
-)]
 pub async fn invite_circle_member(
     pools: &DbPools,
     ctx: &TxContext,
-    caller_user_id: UserId,
     circle: String,
     member: String,
     role: &'static str,
     archived_err_code: McpErrorCode,
     detail_options: CircleDetailOptions,
 ) -> Result<CircleDetail, AppError> {
+    let caller_user_id = ctx.user_id;
     pools
         .with_user_tx(ctx, move |tx| {
             Box::pin(async move {
@@ -725,20 +717,16 @@ pub async fn invite_circle_member(
         .await
 }
 
-#[expect(
-    clippy::too_many_arguments,
-    reason = "The caller selects the role, archived error and returned circle details"
-)]
 pub async fn set_circle_member_role(
     pools: &DbPools,
     ctx: &TxContext,
-    caller_user_id: UserId,
     circle: String,
     member: String,
     new_role: &'static str,
     archived_err_code: McpErrorCode,
     detail_options: CircleDetailOptions,
 ) -> Result<CircleDetail, AppError> {
+    let caller_user_id = ctx.user_id;
     pools
         .with_user_tx(ctx, move |tx| {
             Box::pin(async move {
@@ -769,12 +757,12 @@ pub async fn set_circle_member_role(
 pub async fn remove_circle_member(
     pools: &DbPools,
     ctx: &TxContext,
-    caller_user_id: UserId,
     circle: String,
     member: String,
     archived_err_code: McpErrorCode,
     detail_options: CircleDetailOptions,
 ) -> Result<RemoveCircleMemberResult, AppError> {
+    let caller_user_id = ctx.user_id;
     pools
         .with_user_tx(ctx, move |tx| {
             Box::pin(async move {
@@ -832,9 +820,9 @@ pub async fn remove_circle_member(
 pub async fn leave_circle(
     pools: &DbPools,
     ctx: &TxContext,
-    caller_user_id: UserId,
     circle: String,
 ) -> Result<LeaveCircleResult, AppError> {
+    let caller_user_id = ctx.user_id;
     pools
         .with_user_tx(ctx, move |tx| {
             Box::pin(async move {
@@ -1050,12 +1038,12 @@ pub async fn add_document_member(
 pub async fn set_document_member_role(
     pools: &DbPools,
     ctx: &TxContext,
-    caller_user_id: UserId,
     document_id: Uuid,
     member: String,
     new_role: &'static str,
     order: MemberOrder,
 ) -> Result<DocumentAclResult, AppError> {
+    let caller_user_id = ctx.user_id;
     pools
         .with_user_tx(ctx, move |tx| {
             Box::pin(async move {

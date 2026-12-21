@@ -495,7 +495,7 @@ struct SyncSourcesArgs {
 async fn main() -> Result<()> {
     let _ = dotenvy::dotenv();
     // Share the `ring` crypto provider with sqlx (`tls-rustls-ring-webpki`) and reqwest (`rustls-no-provider`).
-    #[allow(deprecated, reason = "Match the workspace TLS provider (ring)")]
+    #[expect(deprecated, reason = "Match the workspace TLS provider (ring)")]
     let _ = rustls::crypto::ring::default_provider().install_default();
 
     let cli = Cli::parse();
