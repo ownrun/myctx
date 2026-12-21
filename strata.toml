@@ -90,3 +90,8 @@ patterns = [
   "fetch_with_request", "fetch_with_request_and_init",
 ]
 allow = ["webapp/myctx-http-client/src/transport.rs"]
+
+[[forbid]]
+name = "Rust lint suppressions"
+attributes = ["allow", "expect"]
+dirs = ["."]
