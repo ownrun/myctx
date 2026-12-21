@@ -1,4 +1,4 @@
-use anyhow::{Context, Result, anyhow, bail};
+use anyhow::{Context, Result, bail};
 use chrono::{DateTime, Utc};
 use myctx_core::audit::{NewAuthAuditEvent, insert_auth_audit_event};
 #[cfg(any(test, feature = "test-util"))]
@@ -26,6 +26,19 @@ pub struct InviteSummary {
     pub display_name: String,
     pub allowed_issuer: Option<String>,
     pub expires_at: DateTime<Utc>,
+}
+
+pub struct LogoutRequest<'a> {
+    pub issuer: &'a str,
+    pub jti: &'a str,
+    pub expires_at: DateTime<Utc>,
+    pub sid: Option<&'a str>,
+    pub subject: Option<&'a str>,
+}
+
+pub struct LogoutResult {
+    pub user_id: Option<UserId>,
+    pub revoked_sessions: u64,
 }
 
 trait AuthRepoBackend {
@@ -59,12 +72,6 @@ trait AuthRepoBackend {
 
     async fn touch_identity_login(&self, issuer: &str, subject: &str);
 
-    async fn advance_identity_tokens_valid_after(
-        &self,
-        issuer: &str,
-        subject: &str,
-    ) -> Result<Option<DateTime<Utc>>>;
-
     async fn create_auth_tx(&self, tx: &NewAuthTransaction) -> Result<AuthTransactionRecord>;
 
     async fn consume_auth_tx(
@@ -88,16 +95,8 @@ trait AuthRepoBackend {
 
     async fn revoke_web_session_owned(&self, session_id: Uuid, user_id: UserId) -> Result<bool>;
 
-    async fn revoke_sessions_by_sid(&self, issuer: &str, sid: &str) -> Result<u64>;
-
-    async fn revoke_sessions_by_identity(&self, issuer: &str, subject: &str) -> Result<u64>;
-
-    async fn record_bcl_jti(
-        &self,
-        issuer: &str,
-        jti: &str,
-        expires_at: DateTime<Utc>,
-    ) -> Result<bool>;
+    /// None means the notification was already applied.
+    async fn apply_logout(&self, request: &LogoutRequest<'_>) -> Result<Option<LogoutResult>>;
 
     async fn redeem_invite_row(
         &self,
@@ -170,7 +169,7 @@ impl AuthRepoBackend for PgAuthRepo {
         self.pools
             .lookup_identity_status(issuer, subject)
             .await
-            .map_err(|e| anyhow!("failed querying mcp.user_identities: {e}"))
+            .context("failed querying mcp.user_identities")
     }
 
     async fn lookup_user_identity(
@@ -182,7 +181,7 @@ impl AuthRepoBackend for PgAuthRepo {
         self.pools
             .lookup_user_identity(user_id, issuer, subject)
             .await
-            .map_err(|e| anyhow!("failed querying mcp.user_identities by user_id: {e}"))
+            .context("failed querying mcp.user_identities by user_id")
     }
 
     async fn provision_oidc_user(
@@ -198,22 +197,11 @@ impl AuthRepoBackend for PgAuthRepo {
         }
     }
 
-    async fn advance_identity_tokens_valid_after(
-        &self,
-        issuer: &str,
-        subject: &str,
-    ) -> Result<Option<DateTime<Utc>>> {
-        self.pools
-            .advance_identity_tokens_valid_after(issuer, subject)
-            .await
-            .map_err(|e| anyhow!("failed advancing identity tokens_valid_after: {e}"))
-    }
-
     async fn create_auth_tx(&self, tx: &NewAuthTransaction) -> Result<AuthTransactionRecord> {
         self.pools
             .create_auth_transaction(tx)
             .await
-            .map_err(|e| anyhow!("failed creating mcp.auth_transactions row: {e}"))
+            .context("failed creating mcp.auth_transactions row")
     }
 
     async fn consume_auth_tx(
@@ -224,21 +212,21 @@ impl AuthRepoBackend for PgAuthRepo {
         self.pools
             .consume_auth_transaction(tx_hash, state_hash)
             .await
-            .map_err(|e| anyhow!("failed consuming mcp.auth_transactions row: {e}"))
+            .context("failed consuming mcp.auth_transactions row")
     }
 
     async fn insert_web_session(&self, session: &NewWebSession) -> Result<WebSessionRecord> {
         self.pools
             .create_web_session(session)
             .await
-            .map_err(|e| anyhow!("failed creating mcp.web_sessions row: {e}"))
+            .context("failed creating mcp.web_sessions row")
     }
 
     async fn lookup_web_session(&self, token_hash: &[u8; 32]) -> Result<Option<WebSessionRecord>> {
         self.pools
             .lookup_web_session_by_hash(token_hash)
             .await
-            .map_err(|e| anyhow!("failed looking up mcp.web_sessions row: {e}"))
+            .context("failed looking up mcp.web_sessions row")
     }
 
     async fn touch_web_session_row(
@@ -264,40 +252,69 @@ impl AuthRepoBackend for PgAuthRepo {
         self.pools
             .revoke_web_session_by_id(session_id)
             .await
-            .map_err(|e| anyhow!("failed revoking web session: {e}"))
+            .context("failed revoking web session")
     }
 
     async fn revoke_web_session_owned(&self, session_id: Uuid, user_id: UserId) -> Result<bool> {
         self.pools
             .revoke_web_session(session_id, user_id)
             .await
-            .map_err(|e| anyhow!("failed revoking owned web session: {e}"))
+            .context("failed revoking owned web session")
     }
 
-    async fn revoke_sessions_by_sid(&self, issuer: &str, sid: &str) -> Result<u64> {
-        self.pools
-            .revoke_web_sessions_by_upstream_sid(issuer, sid)
-            .await
-            .map_err(|e| anyhow!("failed revoking sessions by sid: {e}"))
-    }
+    async fn apply_logout(&self, request: &LogoutRequest<'_>) -> Result<Option<LogoutResult>> {
+        // A failed revocation must leave the notification available for retry.
+        let mut tx = self.pools.main_pool().begin().await?;
+        let fresh = sqlx::query(
+            "INSERT INTO mcp.logout_token_jtis (issuer, jti, expires_at)
+             VALUES ($1, $2, $3) ON CONFLICT (issuer, jti) DO NOTHING",
+        )
+        .bind(request.issuer)
+        .bind(request.jti)
+        .bind(request.expires_at)
+        .execute(&mut *tx)
+        .await?;
+        if fresh.rows_affected() == 0 {
+            tx.rollback().await?;
+            return Ok(None);
+        }
+        let revoked_sessions = sqlx::query(
+            "UPDATE mcp.web_sessions SET revoked_at = now()
+             WHERE identity_issuer = $1 AND revoked_at IS NULL
+               AND (upstream_sid = $2 OR identity_subject = $3)",
+        )
+        .bind(request.issuer)
+        .bind(request.sid)
+        .bind(request.subject)
+        .execute(&mut *tx)
+        .await?
+        .rows_affected();
 
-    async fn revoke_sessions_by_identity(&self, issuer: &str, subject: &str) -> Result<u64> {
-        self.pools
-            .revoke_web_sessions_by_identity(issuer, subject)
-            .await
-            .map_err(|e| anyhow!("failed revoking sessions by identity: {e}"))
-    }
-
-    async fn record_bcl_jti(
-        &self,
-        issuer: &str,
-        jti: &str,
-        expires_at: DateTime<Utc>,
-    ) -> Result<bool> {
-        self.pools
-            .record_logout_token_jti(issuer, jti, expires_at)
-            .await
-            .map_err(|e| anyhow!("failed recording logout_token jti: {e}"))
+        let user_id = if let Some(subject) = request.subject {
+            sqlx::query("SELECT mcp.advance_identity_tokens_valid_after($1, $2)")
+                .bind(request.issuer)
+                .bind(subject)
+                .execute(&mut *tx)
+                .await?;
+            sqlx::query_scalar::<_, Uuid>(
+                "SELECT u.user_id FROM mcp.user_identities i
+                 JOIN mcp.users_ro u ON u.user_id = i.user_id
+                 WHERE i.issuer = $1 AND i.subject = $2 AND u.enabled",
+            )
+            .bind(request.issuer)
+            .bind(subject)
+            .fetch_optional(&mut *tx)
+            .await?
+            .map(UserId::from_non_nil)
+            .transpose()?
+        } else {
+            None
+        };
+        tx.commit().await?;
+        Ok(Some(LogoutResult {
+            user_id,
+            revoked_sessions,
+        }))
     }
 
     async fn redeem_invite_row(
@@ -370,7 +387,7 @@ impl AuthRepoBackend for PgAuthRepo {
                 })
             })
             .await
-            .map_err(|e| anyhow!("failed executing context.revoke_my_sessions(): {e}"))?;
+            .context("failed executing context.revoke_my_sessions()")?;
 
         Ok((active_before, cutoff))
     }
@@ -594,14 +611,6 @@ impl AuthRepo {
         dispatch_repo!(self, touch_identity_login(issuer, subject));
     }
 
-    pub async fn advance_identity_tokens_valid_after(
-        &self,
-        issuer: &str,
-        subject: &str,
-    ) -> Result<Option<DateTime<Utc>>> {
-        dispatch_repo!(self, advance_identity_tokens_valid_after(issuer, subject))
-    }
-
     pub async fn create_auth_tx(&self, tx: &NewAuthTransaction) -> Result<AuthTransactionRecord> {
         dispatch_repo!(self, create_auth_tx(tx))
     }
@@ -649,21 +658,8 @@ impl AuthRepo {
         dispatch_repo!(self, revoke_web_session_owned(session_id, user_id))
     }
 
-    pub async fn revoke_sessions_by_sid(&self, issuer: &str, sid: &str) -> Result<u64> {
-        dispatch_repo!(self, revoke_sessions_by_sid(issuer, sid))
-    }
-
-    pub async fn revoke_sessions_by_identity(&self, issuer: &str, subject: &str) -> Result<u64> {
-        dispatch_repo!(self, revoke_sessions_by_identity(issuer, subject))
-    }
-
-    pub async fn record_bcl_jti(
-        &self,
-        issuer: &str,
-        jti: &str,
-        expires_at: DateTime<Utc>,
-    ) -> Result<bool> {
-        dispatch_repo!(self, record_bcl_jti(issuer, jti, expires_at))
+    pub async fn apply_logout(&self, request: &LogoutRequest<'_>) -> Result<Option<LogoutResult>> {
+        dispatch_repo!(self, apply_logout(request))
     }
 
     pub async fn redeem_invite_row(
@@ -898,28 +894,6 @@ impl AuthRepoBackend for InMemoryAuthRepo {
 
     async fn touch_identity_login(&self, _issuer: &str, _subject: &str) {}
 
-    async fn advance_identity_tokens_valid_after(
-        &self,
-        issuer: &str,
-        subject: &str,
-    ) -> Result<Option<DateTime<Utc>>> {
-        let mut store = self.store.write().await;
-        let now_ts = Utc::now().timestamp() + 1;
-        let cutoff = DateTime::from_timestamp(now_ts, 0).unwrap_or_else(Utc::now);
-        let mut updated = None;
-        for entry in &mut store.users {
-            if entry.issuer == issuer && entry.subject == subject {
-                let next = entry
-                    .tokens_valid_after
-                    .map(|prev| prev.max(cutoff))
-                    .unwrap_or(cutoff);
-                entry.tokens_valid_after = Some(next);
-                updated = Some(next);
-            }
-        }
-        Ok(updated)
-    }
-
     async fn create_auth_tx(&self, tx: &NewAuthTransaction) -> Result<AuthTransactionRecord> {
         let rec = AuthTransactionRecord {
             id: tx.id,
@@ -1034,54 +1008,53 @@ impl AuthRepoBackend for InMemoryAuthRepo {
         Ok(false)
     }
 
-    async fn revoke_sessions_by_sid(&self, issuer: &str, sid: &str) -> Result<u64> {
-        let mut store = self.store.write().await;
-        let mut n = 0u64;
-        for (_, s) in &mut store.sessions {
-            if s.identity_issuer == issuer
-                && s.upstream_sid.as_deref() == Some(sid)
-                && s.revoked_at.is_none()
-            {
-                s.revoked_at = Some(Utc::now());
-                n += 1;
-            }
-        }
-        Ok(n)
-    }
-
-    async fn revoke_sessions_by_identity(&self, issuer: &str, subject: &str) -> Result<u64> {
-        let mut store = self.store.write().await;
-        let mut n = 0u64;
-        for (_, s) in &mut store.sessions {
-            if s.identity_issuer == issuer
-                && s.identity_subject == subject
-                && s.revoked_at.is_none()
-            {
-                s.revoked_at = Some(Utc::now());
-                n += 1;
-            }
-        }
-        Ok(n)
-    }
-
-    async fn record_bcl_jti(
-        &self,
-        issuer: &str,
-        jti: &str,
-        expires_at: DateTime<Utc>,
-    ) -> Result<bool> {
+    async fn apply_logout(&self, request: &LogoutRequest<'_>) -> Result<Option<LogoutResult>> {
         let mut store = self.store.write().await;
         if store
             .logout_jtis
             .iter()
-            .any(|(i, j, _)| i == issuer && j == jti)
+            .any(|(issuer, jti, _)| issuer == request.issuer && jti == request.jti)
         {
-            return Ok(false);
+            return Ok(None);
         }
-        store
-            .logout_jtis
-            .push((issuer.to_string(), jti.to_string(), expires_at));
-        Ok(true)
+        store.logout_jtis.push((
+            request.issuer.into(),
+            request.jti.into(),
+            request.expires_at,
+        ));
+        let now = Utc::now();
+        let mut revoked_sessions = 0;
+        for (_, session) in &mut store.sessions {
+            if session.identity_issuer == request.issuer
+                && session.revoked_at.is_none()
+                && (request
+                    .sid
+                    .is_some_and(|sid| session.upstream_sid.as_deref() == Some(sid))
+                    || request.subject == Some(session.identity_subject.as_str()))
+            {
+                session.revoked_at = Some(now);
+                revoked_sessions += 1;
+            }
+        }
+        let mut user_id = None;
+        if let Some(subject) = request.subject
+            && let Some(identity) = store
+                .users
+                .iter_mut()
+                .find(|i| i.issuer == request.issuer && i.subject == subject)
+        {
+            let cutoff = DateTime::from_timestamp(now.timestamp() + 1, 0).unwrap_or(now);
+            identity.tokens_valid_after = Some(
+                identity
+                    .tokens_valid_after
+                    .map_or(cutoff, |prev| prev.max(cutoff)),
+            );
+            user_id = identity.user.enabled.then_some(identity.user.user_id);
+        }
+        Ok(Some(LogoutResult {
+            user_id,
+            revoked_sessions,
+        }))
     }
 
     async fn redeem_invite_row(

@@ -891,30 +891,48 @@ pub async fn console_providers(env: &TestServer) -> Result<()> {
         }),
     )?;
     let bcl_body = format!("logout_token={bcl_tok}");
-    let bcl_resp = srv
-        .http
-        .post(format!(
-            "{}/oauth/backchannel-logout/rauthy",
-            srv.server_url
-        ))
-        .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
-        .body(bcl_body.clone())
-        .send()
-        .await?;
-    assert_eq!(bcl_resp.status(), StatusCode::OK);
+    let logout = || {
+        srv.http
+            .post(format!(
+                "{}/oauth/backchannel-logout/rauthy",
+                srv.server_url
+            ))
+            .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
+            .body(bcl_body.clone())
+            .send()
+    };
 
-    // Replay rejected with 400.
-    let bcl_replay = srv
-        .http
-        .post(format!(
-            "{}/oauth/backchannel-logout/rauthy",
-            srv.server_url
-        ))
-        .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
-        .body(bcl_body)
-        .send()
-        .await?;
-    assert_eq!(bcl_replay.status(), StatusCode::BAD_REQUEST);
+    // Fail after the session update. The replay marker and revocation must
+    // roll back together so the provider can retry the same notification.
+    sqlx::raw_sql(
+        "CREATE FUNCTION mcp.reject_test_cutoff() RETURNS trigger LANGUAGE plpgsql AS $$
+           BEGIN RAISE EXCEPTION 'test cutoff failure'; END;
+         $$;
+         CREATE TRIGGER reject_test_cutoff BEFORE UPDATE OF tokens_valid_after ON mcp.user_identities
+           FOR EACH ROW WHEN (NEW.subject = 'sub-carol')
+           EXECUTE FUNCTION mcp.reject_test_cutoff()",
+    )
+    .execute(&env.ephemeral_admin_pool)
+    .await?;
+    let failed = logout().await?;
+    assert_eq!(failed.status(), StatusCode::INTERNAL_SERVER_ERROR);
+    assert!(!failed.text().await?.contains("test cutoff failure"));
+    sqlx::raw_sql(
+        "DROP TRIGGER reject_test_cutoff ON mcp.user_identities;
+         DROP FUNCTION mcp.reject_test_cutoff()",
+    )
+    .execute(&env.ephemeral_admin_pool)
+    .await?;
+    let still_active: bool = sqlx::query_scalar(
+        "SELECT EXISTS (SELECT FROM mcp.web_sessions
+            WHERE identity_issuer = $1 AND upstream_sid = 'sid-carol-2' AND revoked_at IS NULL)",
+    )
+    .bind(&srv.idp.issuer1)
+    .fetch_one(&env.ephemeral_admin_pool)
+    .await?;
+    assert!(still_active);
+    assert_eq!(logout().await?.status(), StatusCode::OK);
+    assert_eq!(logout().await?.status(), StatusCode::BAD_REQUEST);
 
     // Session & prior MCP JWT are both invalidated immediately!
     let me_after_bcl: Value = srv
