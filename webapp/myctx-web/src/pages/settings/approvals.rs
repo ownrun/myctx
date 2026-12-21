@@ -8,8 +8,8 @@ use leptos::task::spawn_local;
 use myctx_http_client::{ApiClientError, ConsoleApi, build_file_download_url};
 use myctx_types::{AgentId, SecretFieldId};
 use myctx_ui::{AliveGuard, ConfirmDialogSpec, ConfirmModal, GenCounter};
-use myctx_wire::agents::SecretApprovalView;
-use myctx_wire::content::ApprovalDecisionRequest;
+use myctx_wire::agents::{ApprovalDecision, SecretApprovalView};
+use myctx_wire::content::{ApprovalAction, ApprovalDecisionRequest};
 use uuid::Uuid;
 use wasm_bindgen::closure::Closure;
 use wasm_bindgen::{JsCast, JsValue};
@@ -105,7 +105,7 @@ pub(super) fn next_deadline_delay_ms(
 struct PendingRevokeAll {
     spec: ConfirmDialogSpec,
     target_id: Uuid,
-    action: &'static str,
+    action: ApprovalAction,
     expected_ids: Vec<Uuid>,
 }
 
@@ -242,7 +242,7 @@ where
         let mut seen_related: Vec<RelId> = Vec::new();
 
         for row in &group_rows {
-            if row.decision == "pending" {
+            if row.decision.is_pending() {
                 pending += 1;
             } else {
                 granted += 1;
@@ -335,13 +335,13 @@ fn build_revoke_all_spec(
     target: &SecretApprovalView,
     active_count: usize,
     visible_count: usize,
-) -> (&'static str, ConfirmDialogSpec) {
+) -> (ApprovalAction, ConfirmDialogSpec) {
     let action = if !is_embedded {
-        "revoke_field"
+        ApprovalAction::RevokeField
     } else if has_connection {
-        "revoke_connection"
+        ApprovalAction::RevokeConnection
     } else {
-        "revoke_agent"
+        ApprovalAction::RevokeAgent
     };
     let name = agent_label(target);
     let hidden = active_count.saturating_sub(visible_count);
@@ -578,7 +578,7 @@ pub fn SecretApprovalsView(
                 rs.iter()
                     .find(|r| {
                         r.id == grant_id
-                            && r.decision != "pending"
+                            && !r.decision.is_pending()
                             && !is_expired_iso(r.expires_at.as_deref(), cur_now)
                     })
                     .map(|r| r.field_id.clone())
@@ -595,7 +595,7 @@ pub fn SecretApprovalsView(
         });
     }
 
-    let decide = move |row_id: Uuid, action: &'static str| {
+    let decide = move |row_id: Uuid, action: ApprovalAction| {
         if busy.get_untracked() {
             return;
         }
@@ -609,7 +609,7 @@ pub fn SecretApprovalsView(
         let call = client.decide_secret_approval(
             row_id,
             &ApprovalDecisionRequest {
-                action: action.to_string(),
+                action,
                 expected_ids: None,
             },
         );
@@ -621,9 +621,14 @@ pub fn SecretApprovalsView(
             match res {
                 Ok(_) => {
                     let msg = match action {
-                        "deny" => "Secret request denied.",
-                        "revoke" => "Secret access revoked.",
-                        _ => "Approved. Go back to the chat and retry the request.",
+                        ApprovalAction::Deny => "Secret request denied.",
+                        ApprovalAction::Revoke
+                        | ApprovalAction::RevokeAgent
+                        | ApprovalAction::RevokeConnection
+                        | ApprovalAction::RevokeField => "Secret access revoked.",
+                        ApprovalAction::Once | ApprovalAction::Always => {
+                            "Approved. Go back to the chat and retry the request."
+                        }
                     };
                     on_flash(msg.to_string());
                     if alive_tok.load(Ordering::Acquire) {
@@ -662,7 +667,7 @@ pub fn SecretApprovalsView(
         let call = client.decide_secret_approval(
             pending.target_id,
             &ApprovalDecisionRequest {
-                action: pending.action.to_string(),
+                action: pending.action,
                 expected_ids: Some(pending.expected_ids),
             },
         );
@@ -795,7 +800,7 @@ pub fn SecretApprovalsView(
                         }.into_any();
                     };
 
-                    let pending_read = row.decision == "pending";
+                    let pending_read = row.decision.is_pending();
                     let row_id = row.id;
                     let doc_id = row.document_id;
                     let agent_id_link = access_agent_id(&row).clone();
@@ -833,7 +838,7 @@ pub fn SecretApprovalsView(
                                 </button>
                                 {(!pending_read).then(|| view! {
                                     <span class="badge">
-                                        {if row.decision == "once" { "One read available" } else { "Always allowed" }}
+                                        {if row.decision == ApprovalDecision::Once { "One read available" } else { "Always allowed" }}
                                     </span>
                                 })}
                             </div>
@@ -927,7 +932,7 @@ pub fn SecretApprovalsView(
                                                     type="button"
                                                     class="btn btn-primary btn-sm"
                                                     disabled=move || busy.get()
-                                                    on:click=move |_| decide(row_id, "once")
+                                                    on:click=move |_| decide(row_id, ApprovalAction::Once)
                                                 >
                                                     "Allow once"
                                                 </button>
@@ -937,7 +942,7 @@ pub fn SecretApprovalsView(
                                                     type="button"
                                                     class="btn btn-sm"
                                                     disabled=move || busy.get()
-                                                    on:click=move |_| decide(row_id, "always")
+                                                    on:click=move |_| decide(row_id, ApprovalAction::Always)
                                                 >
                                                     "Always allow"
                                                 </button>
@@ -946,7 +951,7 @@ pub fn SecretApprovalsView(
                                                 type="button"
                                                 class="btn btn-sm btn-danger"
                                                 disabled=move || busy.get()
-                                                on:click=move |_| decide(row_id, "deny")
+                                                on:click=move |_| decide(row_id, ApprovalAction::Deny)
                                             >
                                                 "Deny"
                                             </button>
@@ -958,7 +963,7 @@ pub fn SecretApprovalsView(
                                             type="button"
                                             class="btn btn-sm btn-danger"
                                             disabled=move || busy.get()
-                                            on:click=move |_| decide(row_id, "revoke")
+                                            on:click=move |_| decide(row_id, ApprovalAction::Revoke)
                                         >
                                             "Revoke access"
                                         </button>
@@ -966,7 +971,7 @@ pub fn SecretApprovalsView(
                                 }}
                             </div>
 
-                            {(row.decision == "always" || (pending_read && row.available && row.can_remember)).then(|| view! {
+                            {(row.decision == ApprovalDecision::Always || (pending_read && row.available && row.can_remember)).then(|| view! {
                                 <p class="muted" style="margin-top:10px;font-size:12px;">
                                     "Always allow applies to this agent across devices on this account. It ends if you revoke it, the secret changes, or you lose document access."
                                 </p>
@@ -1026,7 +1031,7 @@ pub fn SecretApprovalsView(
                 // Scope pending rows consistently with the active agent/connection or selected field.
                 let pending_rows: Vec<SecretApprovalView> = scoped_rows
                     .iter()
-                    .filter(|r| r.decision == "pending")
+                    .filter(|r| r.decision.is_pending())
                     .filter(|r| {
                         selected_field
                             .as_ref()
@@ -1039,7 +1044,7 @@ pub fn SecretApprovalsView(
                 if embedded_id.is_some() || selected_field.is_some() {
                     let active_grants: Vec<SecretApprovalView> = scoped_rows
                         .iter()
-                        .filter(|r| r.decision != "pending")
+                        .filter(|r| !r.decision.is_pending())
                         .filter(|r| {
                             selected_field
                                 .as_ref()
@@ -1217,7 +1222,7 @@ pub fn SecretApprovalsView(
                                                     .unwrap_or_else(|| "Unavailable document".to_string());
                                                 let sec_label = secret_label(&g);
                                                 let ag_label = agent_label(&g);
-                                                let is_once = g.decision == "once";
+                                                let is_once = g.decision == ApprovalDecision::Once;
                                                 let is_available = g.available;
                                                 let dup_disambiguator = (!is_embedded
                                                     && disambiguate_source
@@ -1299,7 +1304,7 @@ pub fn SecretApprovalsView(
                                                                 type="button"
                                                                 class="btn btn-sm btn-danger"
                                                                 disabled=move || busy.get()
-                                                                on:click=move |_| decide(gid, "revoke")
+                                                                on:click=move |_| decide(gid, ApprovalAction::Revoke)
                                                             >
                                                                 "Revoke"
                                                             </button>
@@ -1487,7 +1492,7 @@ mod tests {
 
     fn sample_approval(
         id: u128,
-        decision: &str,
+        decision: ApprovalDecision,
         field_id: &str,
     ) -> Result<SecretApprovalView, Box<dyn std::error::Error>> {
         Ok(SecretApprovalView {
@@ -1507,7 +1512,7 @@ mod tests {
             reported_name: Some("Claude Desktop".to_string()),
             field_id: SecretFieldId::try_new(field_id)?,
             can_remember: true,
-            decision: decision.to_string(),
+            decision,
             requested_at: "2026-12-20T00:00:00Z".to_string(),
             granted_at: None,
             expires_at: None,
@@ -1519,7 +1524,7 @@ mod tests {
     #[test]
     fn formats_agent_and_field_labels_and_groups_approvals()
     -> Result<(), Box<dyn std::error::Error>> {
-        let mut row = sample_approval(1, "always", FIELD_1)?;
+        let mut row = sample_approval(1, ApprovalDecision::Always, FIELD_1)?;
         assert_eq!(agent_label(&row), "Assistant (Claude Desktop)");
         assert_eq!(secret_label(&row), "wifi_password");
         assert_eq!(access_agent_id(&row).as_str(), ACCESS_A);
@@ -1527,7 +1532,7 @@ mod tests {
         row.custom_name = Some("Work Laptop".to_string());
         assert_eq!(agent_label(&row), "Work Laptop");
 
-        let pending = sample_approval(2, "pending", FIELD_2)?;
+        let pending = sample_approval(2, ApprovalDecision::Pending, FIELD_2)?;
         let field_groups = group_approvals_by_field(&[row.clone(), pending.clone()]);
         assert_eq!(field_groups.len(), 1);
         assert_eq!(field_groups[0].id.as_str(), FIELD_1);
@@ -1569,19 +1574,19 @@ mod tests {
 
     #[test]
     fn builds_explicit_bulk_revoke_scope_and_actions() -> Result<(), Box<dyn std::error::Error>> {
-        let row = sample_approval(1, "always", FIELD_1)?;
+        let row = sample_approval(1, ApprovalDecision::Always, FIELD_1)?;
         let (action, spec) = build_revoke_all_spec(false, false, &row, 3, 2);
-        assert_eq!(action, "revoke_field");
+        assert_eq!(action, ApprovalAction::RevokeField);
         assert!(spec.body.contains("wifi_password"));
         assert!(spec.body.contains("Home Network"));
         assert!(spec.body.contains("1 hidden by search"));
 
         let (action, spec) = build_revoke_all_spec(true, true, &row, 2, 2);
-        assert_eq!(action, "revoke_connection");
+        assert_eq!(action, ApprovalAction::RevokeConnection);
         assert!(spec.body.contains("requested with this token"));
 
         let (action, spec) = build_revoke_all_spec(true, false, &row, 2, 2);
-        assert_eq!(action, "revoke_agent");
+        assert_eq!(action, ApprovalAction::RevokeAgent);
         assert!(spec.body.contains("on all devices using this account"));
         Ok(())
     }

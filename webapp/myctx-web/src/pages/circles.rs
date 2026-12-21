@@ -8,7 +8,7 @@ use myctx_http_client::{ApiClientError, ConsoleApi};
 use myctx_types::{CircleName, ShortDescription, SpaceName, Username};
 use myctx_ui::{AliveGuard, ConfirmDialogSpec, ConfirmModal, GenCounter};
 use myctx_wire::circles::{
-    CircleMemberView, CircleView, CirclesListResponse, CreateCircleRequest,
+    AclRole, CircleMemberView, CircleView, CirclesListResponse, CreateCircleRequest,
     InviteCircleMemberRequest, SetRoleRequest, UpdateCircleRequest,
 };
 use wasm_bindgen::JsCast;
@@ -647,6 +647,18 @@ pub fn CirclesView(
     };
 
     let execute_invite = move |circle_name: String, member: String, role: String| {
+        let Ok(typed_circle) = CircleName::try_new(&circle_name) else {
+            set_member_error.set(Some("Invalid circle name.".to_string()));
+            return;
+        };
+        let Ok(typed_member) = Username::parse_normalized(&member) else {
+            set_member_error.set(Some("Invalid username.".to_string()));
+            return;
+        };
+        let Some(typed_role) = AclRole::parse_case_insensitive(&role) else {
+            set_member_error.set(Some("Invalid role.".to_string()));
+            return;
+        };
         let Some(client) = api_store.try_get_value() else {
             return;
         };
@@ -656,17 +668,17 @@ pub fn CirclesView(
         let Some((sel_gen, sel_arc)) = selection_gen.current_token() else {
             return;
         };
-        let Some(epoch) = try_lock_circle(&circle_name) else {
+        let Some(epoch) = try_lock_circle(typed_circle.as_str()) else {
             return;
         };
         set_member_error.set(None);
         spawn_local(async move {
             let res = client
                 .invite_circle_member(
-                    &circle_name,
+                    &typed_circle,
                     &InviteCircleMemberRequest {
-                        member: member.clone(),
-                        role: role.clone(),
+                        member: typed_member.clone(),
+                        role: typed_role,
                         reason: None,
                     },
                 )
@@ -677,7 +689,7 @@ pub fn CirclesView(
                 Ok(env) => {
                     let mut should_apply = false;
                     let _ = coordinator.state.try_update(|m| {
-                        should_apply = m.finish_success(&circle_name, epoch);
+                        should_apply = m.finish_success(typed_circle.as_str(), epoch);
                     });
                     if should_apply {
                         coordinator.apply_circle_update(env.circle);
@@ -688,17 +700,19 @@ pub fn CirclesView(
                         let _ = set_invite_member.try_set(String::new());
                         let _ = set_invite_role.try_set("write".to_string());
                     }
-                    on_flash(format!("Added {member} to \"{circle_name}\" as {role}."));
+                    on_flash(format!(
+                        "Added {typed_member} to \"{typed_circle}\" as {typed_role}."
+                    ));
                 }
                 Err(err) => {
                     handle_mutation_error(
-                        &circle_name,
+                        typed_circle.as_str(),
                         epoch,
                         err,
                         is_alive,
                         same_selection,
                         set_member_error,
-                        &format!("Inviting {member} to \"{circle_name}\""),
+                        &format!("Inviting {typed_member} to \"{typed_circle}\""),
                     );
                 }
             }
@@ -706,6 +720,18 @@ pub fn CirclesView(
     };
 
     let execute_role_change = move |circle_name: String, member: String, next_role: String| {
+        let Ok(typed_circle) = CircleName::try_new(&circle_name) else {
+            set_member_error.set(Some("Invalid circle name.".to_string()));
+            return;
+        };
+        let Ok(typed_member) = Username::parse_normalized(&member) else {
+            set_member_error.set(Some("Invalid username.".to_string()));
+            return;
+        };
+        let Some(typed_role) = AclRole::parse_case_insensitive(&next_role) else {
+            set_member_error.set(Some("Invalid role.".to_string()));
+            return;
+        };
         let Some(client) = api_store.try_get_value() else {
             return;
         };
@@ -715,17 +741,17 @@ pub fn CirclesView(
         let Some((sel_gen, sel_arc)) = selection_gen.current_token() else {
             return;
         };
-        let Some(epoch) = try_lock_circle(&circle_name) else {
+        let Some(epoch) = try_lock_circle(typed_circle.as_str()) else {
             return;
         };
         set_member_error.set(None);
         spawn_local(async move {
             let res = client
                 .set_circle_member_role(
-                    &circle_name,
-                    &member,
+                    &typed_circle,
+                    &typed_member,
                     &SetRoleRequest {
-                        role: next_role.clone(),
+                        role: typed_role,
                         reason: None,
                     },
                 )
@@ -736,7 +762,7 @@ pub fn CirclesView(
                 Ok(env) => {
                     let mut should_apply = false;
                     let _ = coordinator.state.try_update(|m| {
-                        should_apply = m.finish_success(&circle_name, epoch);
+                        should_apply = m.finish_success(typed_circle.as_str(), epoch);
                     });
                     if should_apply {
                         coordinator.apply_circle_update(env.circle);
@@ -744,18 +770,18 @@ pub fn CirclesView(
                     let _ = on_mutated.try_run(());
                     coordinator.notify_changed();
                     on_flash(format!(
-                        "Updated {member}'s role in \"{circle_name}\" to {next_role}."
+                        "Updated {typed_member}'s role in \"{typed_circle}\" to {typed_role}."
                     ));
                 }
                 Err(err) => {
                     handle_mutation_error(
-                        &circle_name,
+                        typed_circle.as_str(),
                         epoch,
                         err,
                         is_alive,
                         same_selection,
                         set_member_error,
-                        &format!("Updating {member}'s role in \"{circle_name}\""),
+                        &format!("Updating {typed_member}'s role in \"{typed_circle}\""),
                     );
                 }
             }
@@ -763,6 +789,14 @@ pub fn CirclesView(
     };
 
     let execute_remove_member = move |circle_name: String, member: String, is_self: bool| {
+        let Ok(typed_circle) = CircleName::try_new(&circle_name) else {
+            set_member_error.set(Some("Invalid circle name.".to_string()));
+            return;
+        };
+        let Ok(typed_member) = Username::parse_normalized(&member) else {
+            set_member_error.set(Some("Invalid username.".to_string()));
+            return;
+        };
         let Some(client) = api_store.try_get_value() else {
             return;
         };
@@ -772,13 +806,13 @@ pub fn CirclesView(
         let Some((sel_gen, sel_arc)) = selection_gen.current_token() else {
             return;
         };
-        let Some(epoch) = try_lock_circle(&circle_name) else {
+        let Some(epoch) = try_lock_circle(typed_circle.as_str()) else {
             return;
         };
         set_member_error.set(None);
         spawn_local(async move {
             let res = client
-                .remove_circle_member(&circle_name, &member, None)
+                .remove_circle_member(&typed_circle, &typed_member, None)
                 .await;
             let is_alive = alive_tok.load(Ordering::Acquire);
             let same_selection = is_alive && sel_arc.load(Ordering::Acquire) == sel_gen;
@@ -786,15 +820,15 @@ pub fn CirclesView(
                 Ok(resp) => {
                     let mut should_apply = false;
                     let _ = coordinator.state.try_update(|m| {
-                        should_apply = m.finish_success(&circle_name, epoch);
+                        should_apply = m.finish_success(typed_circle.as_str(), epoch);
                     });
                     if should_apply {
                         if is_self {
-                            coordinator.apply_circle_removal(&circle_name);
+                            coordinator.apply_circle_removal(typed_circle.as_str());
                         } else if let Some(updated) = resp.circle {
                             coordinator.apply_circle_update(updated);
                         } else {
-                            coordinator.apply_circle_removal(&circle_name);
+                            coordinator.apply_circle_removal(typed_circle.as_str());
                         }
                     }
                     let _ = on_mutated.try_run(());
@@ -816,19 +850,19 @@ pub fn CirclesView(
                         } else {
                             String::new()
                         };
-                        on_flash(format!("Left circle \"{circle_name}\"{detached}."));
+                        on_flash(format!("Left circle \"{typed_circle}\"{detached}."));
                     } else {
-                        on_flash(format!("Removed {member} from \"{circle_name}\"."));
+                        on_flash(format!("Removed {typed_member} from \"{typed_circle}\"."));
                     }
                 }
                 Err(err) => {
                     let label = if is_self {
-                        format!("Leaving circle \"{circle_name}\"")
+                        format!("Leaving circle \"{typed_circle}\"")
                     } else {
-                        format!("Removing {member} from \"{circle_name}\"")
+                        format!("Removing {typed_member} from \"{typed_circle}\"")
                     };
                     handle_mutation_error(
-                        &circle_name,
+                        typed_circle.as_str(),
                         epoch,
                         err,
                         is_alive,
@@ -842,6 +876,10 @@ pub fn CirclesView(
     };
 
     let execute_archive_toggle = move |circle_name: String, archive: bool| {
+        let Ok(typed_circle) = CircleName::try_new(&circle_name) else {
+            set_member_error.set(Some("Invalid circle name.".to_string()));
+            return;
+        };
         let Some(client) = api_store.try_get_value() else {
             return;
         };
@@ -851,15 +889,15 @@ pub fn CirclesView(
         let Some((sel_gen, sel_arc)) = selection_gen.current_token() else {
             return;
         };
-        let Some(epoch) = try_lock_circle(&circle_name) else {
+        let Some(epoch) = try_lock_circle(typed_circle.as_str()) else {
             return;
         };
         set_member_error.set(None);
         spawn_local(async move {
             let res = if archive {
-                client.archive_circle(&circle_name, None).await
+                client.archive_circle(&typed_circle, None).await
             } else {
-                client.restore_circle(&circle_name, None).await
+                client.restore_circle(&typed_circle, None).await
             };
             let is_alive = alive_tok.load(Ordering::Acquire);
             let same_selection = is_alive && sel_arc.load(Ordering::Acquire) == sel_gen;
@@ -867,7 +905,7 @@ pub fn CirclesView(
                 Ok(env) => {
                     let mut should_apply = false;
                     let _ = coordinator.state.try_update(|m| {
-                        should_apply = m.finish_success(&circle_name, epoch);
+                        should_apply = m.finish_success(typed_circle.as_str(), epoch);
                     });
                     if should_apply {
                         coordinator.apply_circle_update(env.circle);
@@ -878,21 +916,21 @@ pub fn CirclesView(
                         navigate_target(None);
                     }
                     on_flash(if archive {
-                        format!("Archived circle \"{circle_name}\".")
+                        format!("Archived circle \"{typed_circle}\".")
                     } else {
-                        format!("Restored circle \"{circle_name}\".")
+                        format!("Restored circle \"{typed_circle}\".")
                     });
                 }
                 Err(err) => {
                     let verb = if archive { "Archiving" } else { "Restoring" };
                     handle_mutation_error(
-                        &circle_name,
+                        typed_circle.as_str(),
                         epoch,
                         err,
                         is_alive,
                         same_selection,
                         set_member_error,
-                        &format!("{verb} circle \"{circle_name}\""),
+                        &format!("{verb} circle \"{typed_circle}\""),
                     );
                 }
             }
@@ -1050,8 +1088,11 @@ pub fn CirclesView(
         let Some((sel_gen, sel_arc)) = selection_gen.current_token() else {
             return;
         };
-        let cname = circle.name;
-        let Some(epoch) = try_lock_circle(&cname) else {
+        let Ok(cname) = CircleName::try_new(&circle.name) else {
+            set_settings_error.set(Some("Invalid circle name.".to_string()));
+            return;
+        };
+        let Some(epoch) = try_lock_circle(cname.as_str()) else {
             return;
         };
         set_settings_error.set(None);
@@ -1063,7 +1104,7 @@ pub fn CirclesView(
                 Ok(env) => {
                     let mut should_apply = false;
                     let _ = coordinator.state.try_update(|m| {
-                        should_apply = m.finish_success(&cname, epoch);
+                        should_apply = m.finish_success(cname.as_str(), epoch);
                     });
                     if should_apply {
                         coordinator.apply_circle_update(env.circle);
@@ -1074,7 +1115,7 @@ pub fn CirclesView(
                 }
                 Err(err) => {
                     handle_mutation_error(
-                        &cname,
+                        cname.as_str(),
                         epoch,
                         err,
                         is_alive,
