@@ -216,7 +216,11 @@ fn merge_matches(hit: &mut DocumentListRow, other: DocumentListRow) {
     if hit.preview.is_none() && hit.version == other.version {
         hit.preview = other.preview;
     }
-    let Some(serde_json::Value::Array(extra)) = other.matches else {
+    merge_targets(hit, other.matches);
+}
+
+pub(crate) fn merge_targets(hit: &mut DocumentListRow, other: Option<serde_json::Value>) {
+    let Some(serde_json::Value::Array(extra)) = other else {
         return;
     };
     let existing = hit.matches.get_or_insert_with(|| serde_json::json!([]));
@@ -326,6 +330,7 @@ mod tests {
             score: Some(0.7),
             match_type: Some(source.into()),
             matches: None,
+            evidence: None,
         }
     }
 
