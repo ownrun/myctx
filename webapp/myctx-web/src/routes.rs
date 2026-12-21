@@ -1,5 +1,6 @@
 use myctx_http_client::ApiClientError;
 use myctx_types::{AgentId, CircleName, ConnectionId, SecretFieldId, SpaceName};
+use strum::{AsRefStr, EnumString, IntoStaticStr, VariantArray};
 use url::{Url, form_urlencoded};
 use uuid::Uuid;
 
@@ -15,7 +16,10 @@ pub enum SourceRouteTarget {
     Edit(Uuid),
 }
 
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(
+    Debug, Clone, Copy, Default, PartialEq, Eq, AsRefStr, IntoStaticStr, EnumString, VariantArray,
+)]
+#[strum(serialize_all = "lowercase", ascii_case_insensitive)]
 pub enum FeedStatusFilter {
     #[default]
     New,
@@ -25,8 +29,6 @@ pub enum FeedStatusFilter {
 }
 
 impl FeedStatusFilter {
-    pub const ALL: [Self; 4] = [Self::New, Self::Imported, Self::Dismissed, Self::All];
-
     pub const fn label(self) -> &'static str {
         match self {
             Self::New => "New",
@@ -36,22 +38,15 @@ impl FeedStatusFilter {
         }
     }
 
-    pub const fn query_value(self) -> Option<&'static str> {
+    pub fn query_value(self) -> Option<&'static str> {
         match self {
             Self::New => None,
-            Self::Imported => Some("imported"),
-            Self::Dismissed => Some("dismissed"),
-            Self::All => Some("all"),
+            other => Some(other.into()),
         }
     }
 
     pub fn from_query(raw: Option<&str>) -> Self {
-        match raw.map(|s| s.trim().to_ascii_lowercase()).as_deref() {
-            Some("imported") => Self::Imported,
-            Some("dismissed") => Self::Dismissed,
-            Some("all") => Self::All,
-            _ => Self::New,
-        }
+        raw.and_then(|s| s.trim().parse().ok()).unwrap_or_default()
     }
 }
 
@@ -63,17 +58,20 @@ pub enum SettingsTab {
     Secrets,
 }
 
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(
+    Debug, Clone, Copy, Default, PartialEq, Eq, AsRefStr, IntoStaticStr, EnumString, VariantArray,
+)]
+#[strum(serialize_all = "lowercase", ascii_case_insensitive)]
 pub enum AuditFilter {
     #[default]
     All,
+    #[strum(serialize = "sessions", serialize = "session", serialize = "auth")]
     Sessions,
+    #[strum(serialize = "identities", serialize = "identity")]
     Identities,
 }
 
 impl AuditFilter {
-    pub const ALL: [Self; 3] = [Self::All, Self::Sessions, Self::Identities];
-
     pub const fn label(self) -> &'static str {
         match self {
             Self::All => "All",
@@ -82,7 +80,7 @@ impl AuditFilter {
         }
     }
 
-    pub const fn query_value(self) -> Option<&'static str> {
+    pub fn query_value(self) -> Option<&'static str> {
         match self {
             Self::All => None,
             Self::Sessions => Some("sessions"),
@@ -91,11 +89,7 @@ impl AuditFilter {
     }
 
     pub fn from_query(raw: Option<&str>) -> Self {
-        match raw.map(|s| s.trim().to_ascii_lowercase()).as_deref() {
-            Some("sessions" | "session" | "auth") => Self::Sessions,
-            Some("identities" | "identity") => Self::Identities,
-            _ => Self::All,
-        }
+        raw.and_then(|s| s.trim().parse().ok()).unwrap_or_default()
     }
 }
 
@@ -196,22 +190,20 @@ impl SettingsRoute {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(
+    Debug, Clone, Copy, Default, PartialEq, Eq, AsRefStr, IntoStaticStr, EnumString, VariantArray,
+)]
+#[strum(serialize_all = "lowercase")]
 pub enum ThemeMode {
+    #[default]
     System,
     Light,
     Dark,
 }
 
 impl ThemeMode {
-    pub const ALL: [Self; 3] = [Self::System, Self::Light, Self::Dark];
-
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            Self::System => "system",
-            Self::Light => "light",
-            Self::Dark => "dark",
-        }
+    pub fn as_str(self) -> &'static str {
+        self.into()
     }
 
     pub const fn label(self) -> &'static str {
@@ -223,16 +215,16 @@ impl ThemeMode {
     }
 
     pub fn from_str_lossy(raw: &str) -> Self {
-        match raw {
-            "light" => Self::Light,
-            "dark" => Self::Dark,
-            _ => Self::System,
-        }
+        raw.parse().unwrap_or_default()
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(
+    Debug, Clone, Copy, Default, PartialEq, Eq, AsRefStr, IntoStaticStr, EnumString, VariantArray,
+)]
+#[strum(serialize_all = "lowercase")]
 pub enum FileKindFilter {
+    #[default]
     All,
     Pdf,
     Image,
@@ -241,8 +233,6 @@ pub enum FileKindFilter {
 }
 
 impl FileKindFilter {
-    pub const ALL: [Self; 5] = [Self::All, Self::Pdf, Self::Image, Self::Text, Self::Other];
-
     pub const fn label(self) -> &'static str {
         match self {
             Self::All => "All",
@@ -253,24 +243,15 @@ impl FileKindFilter {
         }
     }
 
-    pub const fn query_value(self) -> Option<&'static str> {
+    pub fn query_value(self) -> Option<&'static str> {
         match self {
             Self::All => None,
-            Self::Pdf => Some("pdf"),
-            Self::Image => Some("image"),
-            Self::Text => Some("text"),
-            Self::Other => Some("other"),
+            other => Some(other.into()),
         }
     }
 
     pub fn from_query(raw: Option<&str>) -> Self {
-        match raw {
-            Some("pdf") => Self::Pdf,
-            Some("image") => Self::Image,
-            Some("text") => Self::Text,
-            Some("other") => Self::Other,
-            _ => Self::All,
-        }
+        raw.and_then(|s| s.parse().ok()).unwrap_or_default()
     }
 }
 

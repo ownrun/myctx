@@ -453,3 +453,58 @@ fn source_feed_preview_and_import_views_deserialize_cleanly()
     assert_eq!(triage.import_status, EmailImportStatusWire::Dismissed);
     Ok(())
 }
+
+#[test]
+fn strum_and_serde_enum_representations_stay_in_lockstep() -> Result<(), Box<dyn std::error::Error>>
+{
+    use std::fmt::{Debug, Display};
+    use std::str::FromStr;
+
+    use serde::Serialize;
+    use serde::de::DeserializeOwned;
+    use strum::VariantArray;
+
+    use crate::sources::{ImportEmailStatusWire, SourceKindWire};
+
+    fn assert_lockstep<T>() -> Result<(), Box<dyn std::error::Error>>
+    where
+        T: VariantArray
+            + Copy
+            + Eq
+            + Debug
+            + Display
+            + AsRef<str>
+            + Into<&'static str>
+            + FromStr
+            + Serialize
+            + DeserializeOwned,
+        <T as FromStr>::Err: std::error::Error + 'static,
+    {
+        for &variant in T::VARIANTS {
+            let as_ref_str = variant.as_ref();
+            let into_static: &'static str = variant.into();
+            assert_eq!(as_ref_str, into_static);
+            assert_eq!(variant.to_string(), as_ref_str);
+            assert_eq!(as_ref_str.parse::<T>()?, variant);
+            let serialized = serde_json::to_value(variant)?;
+            assert_eq!(
+                serialized,
+                serde_json::Value::String(as_ref_str.to_string())
+            );
+            let roundtripped: T = serde_json::from_value(serialized)?;
+            assert_eq!(roundtripped, variant);
+        }
+        Ok(())
+    }
+
+    assert_lockstep::<SourceKindWire>()?;
+    assert_lockstep::<ImapTlsModeWire>()?;
+    assert_lockstep::<SyncModeWire>()?;
+    assert_lockstep::<EmailImportStatusWire>()?;
+    assert_lockstep::<ImportEmailStatusWire>()?;
+    assert_lockstep::<AclRole>()?;
+    assert_lockstep::<CircleAccess>()?;
+    assert_lockstep::<ApprovalAction>()?;
+    assert_lockstep::<ApprovalDecision>()?;
+    Ok(())
+}

@@ -10,6 +10,7 @@ use myctx_ui::{AliveGuard, ConfirmDialogSpec, ConfirmModal, GenCounter};
 use myctx_wire::auth::{
     AuthAuditEntryView, AuthInfoResponse, AuthProviderView, UserIdentityView, WebSessionView,
 };
+use strum::VariantArray;
 use uuid::Uuid;
 use wasm_bindgen_futures::JsFuture;
 
@@ -489,7 +490,7 @@ pub fn AccountSettingsView(
             <section class="section-card" aria-label="Appearance">
                 <h3 style="margin-top:0;">"Appearance"</h3>
                 <div class="pill-group">
-                    {ThemeMode::ALL.into_iter().map(|mode| view! {
+                    {ThemeMode::VARIANTS.iter().copied().map(|mode| view! {
                         <button
                             type="button"
                             class="btn btn-sm"
@@ -821,7 +822,7 @@ pub fn AccountSettingsView(
                                     </h3>
                                     {(total_audit > 0).then(|| view! {
                                         <div class="pill-group" role="group" aria-label="Filter security activity">
-                                            {AuditFilter::ALL.into_iter().map(|filter| view! {
+                                            {AuditFilter::VARIANTS.iter().copied().map(|filter| view! {
                                                 <button
                                                     type="button"
                                                     class="btn btn-sm"
