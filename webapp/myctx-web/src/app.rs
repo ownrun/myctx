@@ -1898,6 +1898,7 @@ pub fn App() -> impl IntoView {
                                                     api=api
                                                     id=id
                                                     user_id=current_user_id.clone()
+                                                    current_username=current_username.clone()
                                                     secrets_enabled=allow_secrets
                                                     can_access_vault=can_access_vault
                                                     can_import_email=can_import
@@ -1955,6 +1956,7 @@ pub fn App() -> impl IntoView {
                                                 kind=files_kind
                                                 space=files_space
                                                 query=files_query
+                                                allowed_spaces=allowed_spaces
                                                 secrets_enabled=allow_secrets
                                                 can_access_vault=can_access_vault
                                                 uploads=uploads.clone()

@@ -1,4 +1,6 @@
+use std::collections::HashMap;
 use std::sync::atomic::Ordering;
+use std::time::Duration;
 
 use leptos::ev;
 use leptos::prelude::*;
@@ -8,23 +10,46 @@ use myctx_wire::content::{ContentFileTextResponse, ContentFileView};
 use uuid::Uuid;
 use wasm_bindgen::JsCast;
 
-use crate::format::format_bytes;
-use crate::hooks::{AliveGuard, restore_focus_deferred, trap_dialog_tab};
+use crate::format::{format_bytes, format_file_type_label};
+use crate::hooks::{AliveGuard, GenCounter, restore_focus_deferred, trap_dialog_tab};
+use crate::icon::{Icon, IconName, IconSize};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PreviewTarget {
     pub file: ContentFileView,
     pub history_of: Option<Uuid>,
+    pub page: Option<u32>,
+}
+
+impl PreviewTarget {
+    pub const fn new(file: ContentFileView, history_of: Option<Uuid>) -> Self {
+        Self {
+            file,
+            history_of,
+            page: None,
+        }
+    }
+
+    #[must_use]
+    pub const fn with_page(mut self, page: Option<u32>) -> Self {
+        self.page = page;
+        self
+    }
 }
 
 #[component]
 pub fn FilePreviewModal(
     api: ConsoleApi,
     target: PreviewTarget,
+    #[prop(optional)] gallery: Vec<PreviewTarget>,
     on_close: Callback<()>,
     on_auth_err: Callback<ApiClientError>,
 ) -> impl IntoView {
     let alive = AliveGuard::new();
+    let text_gen = GenCounter::new();
+    let api_store = StoredValue::new(api);
+    let text_cache = StoredValue::new_local(HashMap::<Uuid, ContentFileTextResponse>::new());
+    let copy_timer = StoredValue::new_local(Option::<TimeoutHandle>::None);
     let dialog_ref = NodeRef::<leptos::html::Div>::new();
     let close_btn_ref = NodeRef::<leptos::html::Button>::new();
     let previous_focus = StoredValue::new_local(
@@ -33,14 +58,47 @@ pub fn FilePreviewModal(
             .and_then(|d| d.active_element())
             .and_then(|el| el.dyn_into::<web_sys::HtmlElement>().ok()),
     );
+
+    let items: Vec<PreviewTarget> = if gallery.len() > 1 {
+        gallery
+    } else {
+        vec![target.clone()]
+    };
+    let initial_idx = items
+        .iter()
+        .position(|t| t.file.id == target.file.id && t.history_of == target.history_of)
+        .unwrap_or(0);
+    let items_store = StoredValue::new_local(items);
+    let total_items = items_store.try_with_value(Vec::len).unwrap_or(1);
+
+    let (active_idx, set_active_idx) = signal(initial_idx);
     let (text_data, set_text_data) =
         signal(Option::<Result<ContentFileTextResponse, ApiClientError>>::None);
+    let (copied, set_copied) = signal(false);
 
-    let file = target.file.clone();
-    let history_of = target.history_of;
-    let kind = file.preview_kind.clone().unwrap_or_default();
-    let inline_url = build_file_download_url(file.id, true, history_of);
-    let download_url = build_file_download_url(file.id, false, history_of);
+    let current_target = Memo::new(move |_| {
+        let idx = active_idx.get();
+        items_store
+            .try_with_value(|list| list.get(idx).cloned())
+            .flatten()
+            .unwrap_or_else(|| target.clone())
+    });
+
+    let step_prev = move || {
+        if total_items > 1 {
+            set_active_idx.update(|i| {
+                *i = if *i == 0 { total_items - 1 } else { *i - 1 };
+            });
+        }
+    };
+
+    let step_next = move || {
+        if total_items > 1 {
+            set_active_idx.update(|i| {
+                *i = (*i + 1) % total_items;
+            });
+        }
+    };
 
     Effect::new(move || {
         if let Some(btn) = close_btn_ref.get() {
@@ -48,59 +106,111 @@ pub fn FilePreviewModal(
         }
     });
 
-    let close_handle = window_event_listener(ev::keydown, move |ev: web_sys::KeyboardEvent| {
-        if ev.key() == "Escape" {
+    let key_handle = window_event_listener(ev::keydown, move |ev: web_sys::KeyboardEvent| match ev
+        .key()
+        .as_str()
+    {
+        "Escape" => {
             ev.prevent_default();
             ev.stop_propagation();
             let _ = on_close.try_run(());
-            return;
         }
-        if ev.key() == "Tab"
-            && let Some(dialog) = dialog_ref.get_untracked()
-        {
-            trap_dialog_tab(dialog.as_ref(), &ev);
+        "ArrowLeft" if total_items > 1 => {
+            ev.prevent_default();
+            step_prev();
         }
+        "ArrowRight" if total_items > 1 => {
+            ev.prevent_default();
+            step_next();
+        }
+        "Tab" => {
+            if let Some(dialog) = dialog_ref.get_untracked() {
+                trap_dialog_tab(dialog.as_ref(), &ev);
+            }
+        }
+        _ => {}
     });
     on_cleanup(move || {
-        close_handle.remove();
+        key_handle.remove();
+        copy_timer.update_value(|slot| {
+            if let Some(h) = slot.take() {
+                h.clear();
+            }
+        });
         restore_focus_deferred(previous_focus.try_get_value().flatten());
     });
 
-    if kind == "text" {
-        let fid = file.id;
-        Effect::new(move || {
-            let Some(alive_tok) = alive.token() else {
+    // Load or read cached text preview whenever active target changes to a text file.
+    Effect::new(move || {
+        let cur = current_target.get();
+        set_copied.set(false);
+        if cur.file.preview_kind.as_deref() != Some("text") {
+            set_text_data.set(None);
+            return;
+        }
+        let fid = cur.file.id;
+        let history_of = cur.history_of;
+        if let Some(cached) = text_cache
+            .try_with_value(|m| m.get(&fid).cloned())
+            .flatten()
+        {
+            set_text_data.set(Some(Ok(cached)));
+            return;
+        }
+        let Some(client) = api_store.try_get_value() else {
+            return;
+        };
+        let Some(alive_tok) = alive.token() else {
+            return;
+        };
+        let Some((req_gen, gen_arc)) = text_gen.next_token() else {
+            return;
+        };
+        set_text_data.set(None);
+        spawn_local(async move {
+            let res = client.file_text_preview(fid, history_of).await;
+            if !alive_tok.load(Ordering::Acquire) || gen_arc.load(Ordering::Acquire) != req_gen {
                 return;
-            };
-            let client = api.clone();
-            spawn_local(async move {
-                let res = client.file_text_preview(fid, history_of).await;
-                if !alive_tok.load(Ordering::Acquire) {
-                    return;
+            }
+            match res {
+                Ok(resp) => {
+                    text_cache.update_value(|m| {
+                        m.insert(fid, resp.clone());
+                    });
+                    let _ = set_text_data.try_set(Some(Ok(resp)));
                 }
-                match res {
-                    Ok(resp) => {
-                        let _ = set_text_data.try_set(Some(Ok(resp)));
+                Err(err) => {
+                    if err.is_unauthorized() || err.reauth_url.is_some() {
+                        let _ = on_auth_err.try_run(err);
+                    } else {
+                        let _ = set_text_data.try_set(Some(Err(err)));
                     }
-                    Err(err) => {
-                        if err.is_unauthorized() || err.reauth_url.is_some() {
-                            let _ = on_auth_err.try_run(err);
-                        } else {
-                            let _ = set_text_data.try_set(Some(Err(err)));
-                        }
-                    }
+                }
+            }
+        });
+    });
+
+    let copy_text_preview = move |_| {
+        if let Some(Ok(resp)) = text_data.get_untracked()
+            && let Some(window) = web_sys::window()
+        {
+            let _ = window.navigator().clipboard().write_text(&resp.text);
+            set_copied.set(true);
+            copy_timer.update_value(|slot| {
+                if let Some(h) = slot.take() {
+                    h.clear();
+                }
+                if let Ok(h) = set_timeout_with_handle(
+                    move || {
+                        let _ = set_copied.try_set(false);
+                    },
+                    Duration::from_millis(1600),
+                ) {
+                    *slot = Some(h);
                 }
             });
-        });
-    }
-
-    let size_text = file
-        .size_bytes
-        .map_or_else(|| "-".to_string(), format_bytes);
-    let filename = file.filename.clone();
-    let preview_label = format!("Preview {filename}");
-    let mime = file.mime_type.clone();
-    let is_secret = file.is_secret;
+        }
+    };
 
     view! {
         <div
@@ -114,86 +224,176 @@ pub fn FilePreviewModal(
                 class="modal-card modal-preview"
                 role="dialog"
                 aria-modal="true"
-                aria-label=preview_label
+                aria-label=move || format!("Preview {}", current_target.get().file.filename)
                 on:click=move |ev: ev::MouseEvent| ev.stop_propagation()
             >
-                <div class="sheet-header u-mb-12">
-                    <div>
-                        <div class="u-flex u-items-center u-gap-8 u-flex-wrap">
-                            <strong>{filename.clone()}</strong>
-                            {is_secret.then(|| view! { <span class="badge badge-warn">"Secret"</span> })}
-                        </div>
-                        <div class="muted mono u-text-12 u-mt-2">
-                            {format!("{mime} - {size_text}")}
-                        </div>
-                    </div>
-                    <div class="pill-group">
-                        {file.downloadable.then(|| view! {
-                            <a
-                                href=download_url.clone()
-                                download=filename.clone()
-                                class="btn btn-sm"
-                            >
-                                "Download"
-                            </a>
-                        })}
-                        <button
-                            node_ref=close_btn_ref
-                            type="button"
-                            class="btn btn-sm"
-                            aria-label="Close file preview"
-                            on:click=move |_| {
-                                let _ = on_close.try_run(());
-                            }
-                        >
-                            "Close"
-                        </button>
-                    </div>
-                </div>
+                {move || {
+                    let cur = current_target.get();
+                    let file = cur.file;
+                    let history_of = cur.history_of;
+                    let page = cur.page;
+                    let kind = file.preview_kind.clone().unwrap_or_default();
+                    let base_inline_url = build_file_download_url(file.id, true, history_of);
+                    let inline_url = if kind == "pdf"
+                        && let Some(p) = page
+                    {
+                        format!("{base_inline_url}#page={p}")
+                    } else {
+                        base_inline_url
+                    };
+                    let download_url = build_file_download_url(file.id, false, history_of);
+                    let size_text = file
+                        .size_bytes
+                        .map_or_else(|| "-".to_string(), format_bytes);
+                    let type_label = format_file_type_label(
+                        &file.mime_type,
+                        &file.filename,
+                        file.downloadable,
+                        file.external_uri.is_some(),
+                    );
+                    let filename = file.filename.clone();
+                    let desc = file.description.trim().to_string();
+                    let is_secret = file.is_secret;
+                    let can_dl = file.downloadable;
+                    let is_text = kind == "text";
 
-                {if kind == "image" {
                     view! {
-                        <div class="preview-stage">
-                            <img src=inline_url alt=filename class="preview-image" />
-                        </div>
-                    }
-                    .into_any()
-                } else if kind == "pdf" {
-                    view! {
-                        <div class="preview-stage">
-                            <iframe src=inline_url title=filename class="preview-pdf"></iframe>
-                        </div>
-                    }
-                    .into_any()
-                } else if kind == "text" {
-                    view! {
-                        <div class="preview-stage preview-text-stage">
-                            {move || match text_data.get() {
-                                None => view! { <p class="muted">"Loading text preview..."</p> }.into_any(),
-                                Some(Err(err)) => view! {
-                                    <div class="banner banner-err"><span>{err.message}</span></div>
-                                }.into_any(),
-                                Some(Ok(resp)) => view! {
-                                    <div>
-                                        {resp.truncated.then(|| view! {
-                                            <div class="banner banner-warn">
-                                                <span>{format!("Showing first excerpt of {} total.", format_bytes(resp.total_bytes))}</span>
-                                            </div>
+                        <div>
+                            <div class="sheet-header u-mb-10">
+                                <div>
+                                    <div class="u-flex u-items-center u-gap-8 u-flex-wrap">
+                                        <strong>{filename.clone()}</strong>
+                                        {is_secret.then(|| view! { <span class="badge badge-warn">"Secret"</span> })}
+                                        {(total_items > 1).then(|| view! {
+                                            <span class="badge tabular">
+                                                {format!("{} / {total_items}", active_idx.get() + 1)}
+                                            </span>
                                         })}
-                                        <pre class="preview-pre">{resp.text}</pre>
                                     </div>
-                                }.into_any(),
+                                    <div class="muted mono u-text-12 u-mt-2">
+                                        {format!("{type_label} ({}) - {size_text}", file.mime_type)}
+                                    </div>
+                                </div>
+                                <div class="pill-group">
+                                    {(total_items > 1).then(|| view! {
+                                        <>
+                                            <button
+                                                type="button"
+                                                class="btn btn-sm"
+                                                aria-label="Previous file"
+                                                title="Previous file (Left arrow)"
+                                                on:click=move |_| step_prev()
+                                            >
+                                                <Icon name=IconName::ArrowLeft size=IconSize::Sm />
+                                            </button>
+                                            <button
+                                                type="button"
+                                                class="btn btn-sm"
+                                                aria-label="Next file"
+                                                title="Next file (Right arrow)"
+                                                on:click=move |_| step_next()
+                                            >
+                                                <Icon name=IconName::ArrowRight size=IconSize::Sm />
+                                            </button>
+                                        </>
+                                    })}
+                                    {is_text.then(|| view! {
+                                        <button
+                                            type="button"
+                                            class="btn btn-sm"
+                                            disabled=move || !matches!(text_data.get(), Some(Ok(_)))
+                                            on:click=copy_text_preview
+                                        >
+                                            <Icon name=if copied.get() { IconName::Check } else { IconName::Copy } size=IconSize::Sm />
+                                            <span>{move || if copied.get() { "Copied" } else { "Copy" }}</span>
+                                        </button>
+                                    })}
+                                    {(can_dl && !kind.is_empty()).then(|| view! {
+                                        <a
+                                            href=inline_url.clone()
+                                            target="_blank"
+                                            rel="noopener noreferrer"
+                                            class="btn btn-sm"
+                                        >
+                                            <Icon name=IconName::External size=IconSize::Sm />
+                                            <span>"New tab"</span>
+                                        </a>
+                                    })}
+                                    {can_dl.then(|| view! {
+                                        <a
+                                            href=download_url.clone()
+                                            download=filename.clone()
+                                            class="btn btn-sm"
+                                        >
+                                            <Icon name=IconName::Download size=IconSize::Sm />
+                                            <span>"Download"</span>
+                                        </a>
+                                    })}
+                                    <button
+                                        node_ref=close_btn_ref
+                                        type="button"
+                                        class="btn btn-sm"
+                                        aria-label="Close file preview"
+                                        on:click=move |_| {
+                                            let _ = on_close.try_run(());
+                                        }
+                                    >
+                                        <Icon name=IconName::Close size=IconSize::Sm />
+                                        <span>"Close"</span>
+                                    </button>
+                                </div>
+                            </div>
+
+                            {(!desc.is_empty()).then(|| view! {
+                                <div class="muted u-text-13 u-mb-10">{desc}</div>
+                            })}
+
+                            {if kind == "image" {
+                                view! {
+                                    <div class="preview-stage">
+                                        <img src=inline_url alt=filename class="preview-image" />
+                                    </div>
+                                }
+                                .into_any()
+                            } else if kind == "pdf" {
+                                view! {
+                                    <div class="preview-stage">
+                                        <iframe src=inline_url title=filename class="preview-pdf"></iframe>
+                                    </div>
+                                }
+                                .into_any()
+                            } else if kind == "text" {
+                                view! {
+                                    <div class="preview-stage preview-text-stage">
+                                        {move || match text_data.get() {
+                                            None => view! { <p class="muted">"Loading text preview..."</p> }.into_any(),
+                                            Some(Err(err)) => view! {
+                                                <div class="banner banner-err"><span>{err.message}</span></div>
+                                            }.into_any(),
+                                            Some(Ok(resp)) => view! {
+                                                <div>
+                                                    {resp.truncated.then(|| view! {
+                                                        <div class="banner banner-warn">
+                                                            <span>{format!("Showing first excerpt of {} total.", format_bytes(resp.total_bytes))}</span>
+                                                        </div>
+                                                    })}
+                                                    <pre class="preview-pre">{resp.text}</pre>
+                                                </div>
+                                            }.into_any(),
+                                        }}
+                                    </div>
+                                }
+                                .into_any()
+                            } else {
+                                view! {
+                                    <div class="preview-stage">
+                                        <p class="muted">"Inline preview is unavailable for this file type. Download to inspect locally."</p>
+                                    </div>
+                                }
+                                .into_any()
                             }}
                         </div>
                     }
-                    .into_any()
-                } else {
-                    view! {
-                        <div class="preview-stage">
-                            <p class="muted">"Inline preview is unavailable for this file type. Download to inspect locally."</p>
-                        </div>
-                    }
-                    .into_any()
                 }}
             </div>
         </div>

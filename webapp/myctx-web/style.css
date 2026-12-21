@@ -2060,6 +2060,33 @@ tbody tr.clickable:hover { background: var(--surface-alt); }
   white-space: nowrap;
 }
 
+/* PR C: Secret KV editor & Files full-view drop shell */
+.secret-kv-editor {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.secret-kv-row {
+  display: grid;
+  grid-template-columns: minmax(140px, 220px) minmax(0, 1fr) auto;
+  gap: 8px;
+  align-items: center;
+}
+.files-drop-shell {
+  min-height: 100%;
+}
+.files-drop-over {
+  outline: 2px dashed var(--text);
+  outline-offset: -4px;
+  border-radius: 8px;
+}
+.u-mr-4 {
+  margin-right: 4px;
+}
+.u-justify-center {
+  justify-content: center;
+}
+
 @media (max-width: 1079px) {
   .reader-layout-inspector {
     grid-template-columns: minmax(0, 1fr);
