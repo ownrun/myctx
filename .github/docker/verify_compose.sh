@@ -27,9 +27,9 @@ MYCTX_EMBEDDING_URL=https://encoder.example.com MYCTX_EMBEDDING_MODEL=demo MYCTX
 cat > docker-compose.override.yml <<'YAML'
 services:
   postgres:
-    healthcheck: {start_period: 10s, start_interval: 1s}
+    healthcheck: &startup {start_period: 10s, start_interval: 1s}
   myctx:
-    healthcheck: {start_interval: 1s}
+    healthcheck: *startup
     ports: !override ["127.0.0.1::8090"]
 YAML
 docker compose config --format json | jq -e '

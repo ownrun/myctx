@@ -31,6 +31,7 @@ fi
 cd "$scratch/bundle"
 export MYCTX_IMAGE=${1:-ghcr.io/ownrun/myctx:latest}
 export COMPOSE_PROJECT_NAME="myctx-click-$$"
+docker compose config -q
 # Match a literal Caddy placeholder, before Compose expands dollar escapes.
 # shellcheck disable=SC2016
 sed '/^        {\$\$PUBLIC_URL} {/i\
@@ -41,9 +42,9 @@ sed '/^        {\$\$PUBLIC_URL} {/i\
 cat >ports.yaml <<'YAML'
 services:
   postgres:
-    healthcheck: {start_period: 10s, start_interval: 1s}
+    healthcheck: &startup {start_period: 10s, start_interval: 1s}
   myctx:
-    healthcheck: {start_interval: 1s}
+    healthcheck: *startup
     ports: !override ["127.0.0.1::8090"]
   caddy:
     ports: !override ["127.0.0.1::443"]
