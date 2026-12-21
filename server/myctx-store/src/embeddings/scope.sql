@@ -8,6 +8,8 @@ WITH selected AS (
 )
 SELECT name,model,trusted_local,
        'context.embedding_search_documents(boolean)'::regprocedure,
+       -- Enable set-based parent RLS only in this search transaction.
+       set_config('myctx.keyword_search','on',true) IS NOT NULL AND
        set_config('myctx.embedding_search',jsonb_build_object(
          'model',model,'space',$2::text,'tags',coalesce($3::text[],'{}'),
          'extractors',ARRAY[0,$4::integer,$5::integer],

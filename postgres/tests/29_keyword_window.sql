@@ -68,6 +68,7 @@ BEGIN
     PERFORM set_config('myctx.agent_id',aid,true);
     SET LOCAL myctx.scopes='context:read,vault:read';
     IF EXISTS (SELECT FROM pg_temp.keyword('receipt')) OR EXISTS (SELECT FROM pg_temp.keyword('needle'))
+       OR EXISTS (SELECT FROM context.search_ordinary_files(ARRAY[attachment]))
         THEN RAISE EXCEPTION 'agent file ceiling ignored'; END IF;
     SET LOCAL myctx.agent_id='';
     SET LOCAL myctx.scopes='console:full';
@@ -75,6 +76,12 @@ BEGIN
         THEN RAISE EXCEPTION 'file selection failed'; END IF;
     PERFORM set_config('myctx.agent_id',aid,true);
     SET LOCAL myctx.scopes='context:read,vault:read';
+    -- The semantic page shares the same live grants, but classifies only
+    -- ordinary attachments in the batch. Protected matches have separate rules.
+    IF ARRAY(SELECT doc FROM context.search_document_levels()) IS DISTINCT FROM ARRAY[selected]
+       OR ARRAY(SELECT id FROM context.search_ordinary_files(ARRAY[attachment,secret]))
+          IS DISTINCT FROM ARRAY[attachment]
+       THEN RAISE EXCEPTION 'wrong semantic selection or attachment kind'; END IF;
     IF ARRAY(SELECT id FROM pg_temp.keyword('repo review')) IS DISTINCT FROM ARRAY[selected]
        OR EXISTS (SELECT FROM pg_temp.keyword('repo review','window_unselected'))
        OR EXISTS (SELECT FROM pg_temp.keyword('protectedwords'))
@@ -85,16 +92,19 @@ BEGIN
        THEN RAISE EXCEPTION 'selection, labels or protected match changed'; END IF;
     SET LOCAL ROLE myctx_user;
     IF EXISTS (SELECT FROM pg_temp.keyword('receipt')) OR EXISTS (SELECT FROM pg_temp.keyword('needle'))
+       OR EXISTS (SELECT FROM context.search_ordinary_files(ARRAY[attachment]))
         THEN RAISE EXCEPTION 'ordinary match without vault role'; END IF;
     SET LOCAL ROLE myctx_vault;
     SET LOCAL myctx.scopes='context:read';
     IF EXISTS (SELECT FROM pg_temp.keyword('needle')) OR context.keyword_evidence(selected,hint,'needle',1) IS NOT NULL
+       OR EXISTS (SELECT FROM context.search_ordinary_files(ARRAY[attachment]))
         THEN RAISE EXCEPTION 'ordinary match without vault scope'; END IF;
     SET LOCAL myctx.agent_id='';
     SET LOCAL myctx.scopes='context:read,vault:read';
     PERFORM set_config('myctx.user_id',reader::text,true);
     SELECT * INTO STRICT hit FROM pg_temp.keyword('repo review');
-    IF hit.level<>2 OR hit.level IS DISTINCT FROM context.my_document_access(selected)
+    IF hit.level IS DISTINCT FROM (SELECT access_level FROM context.search_document_levels() WHERE doc=selected)
+       OR hit.level<>2 OR hit.level IS DISTINCT FROM context.my_document_access(selected)
         THEN RAISE EXCEPTION 'combined access level mismatch'; END IF;
     RESET ROLE;
     DELETE FROM context.circle_members WHERE circle='window_circle' AND user_id=reader;
@@ -107,6 +117,8 @@ BEGIN
     IF EXISTS (SELECT FROM pg_temp.keyword('repo review'))
        OR EXISTS (SELECT FROM pg_temp.keyword('needle'))
        OR context.keyword_evidence(selected,hint,'needle',1) IS NOT NULL
+       OR EXISTS (SELECT FROM context.search_document_levels() WHERE doc=selected)
+       OR EXISTS (SELECT FROM context.search_ordinary_files(ARRAY[attachment]))
        THEN RAISE EXCEPTION 'stale grant or evidence after revocation'; END IF;
 END;
 $$;

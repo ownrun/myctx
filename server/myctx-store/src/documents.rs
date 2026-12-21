@@ -63,8 +63,9 @@ pub struct DocumentListRow {
     pub title: String,
     pub snippet: Option<String>,
     pub(crate) preview: Option<SearchPreview>,
-    // Internal keyword hints must never be serialized as public matches.
+    // Internal search hints must never be serialized as public matches.
     pub(crate) evidence: Option<serde_json::Value>,
+    pub(crate) semantic_evidence: Option<serde_json::Value>,
     pub tags: Vec<String>,
     pub external_key: Option<String>,
     pub starts_on: Option<DateTime<Utc>>,
@@ -82,6 +83,10 @@ pub struct DocumentListRow {
 }
 
 impl DocumentListRow {
+    fn needs_preview(&self) -> bool {
+        self.preview.is_some() || self.evidence.is_some() || self.semantic_evidence.is_some()
+    }
+
     pub fn my_access_name(&self) -> Option<&'static str> {
         access_level_name(self.my_access_level)
     }
@@ -302,6 +307,7 @@ pub(crate) fn map_document_list_row(
         },
         preview: None,
         evidence: None,
+        semantic_evidence: None,
         tags: r.get("tags"),
         external_key: r.get("external_key"),
         starts_on: r.get("starts_on"),
@@ -406,10 +412,7 @@ pub async fn query_search_documents(
         let Some(page) = rows.get_mut(preview_range.start..end) else {
             return Ok(rows);
         };
-        if page
-            .iter()
-            .any(|row| row.preview.is_some() || row.evidence.is_some())
-        {
+        if page.iter().any(DocumentListRow::needs_preview) {
             let started = Instant::now();
             let page = pools
                 .with_user_tx(ctx, move |tx| {
@@ -450,7 +453,7 @@ pub async fn query_search_documents(
     result
 }
 
-/// Fetch document snippets and ordinary file evidence for the final page together.
+/// Fetch document snippets and attachment evidence for the final page together.
 /// Access revoked or a version changed since ranking leaves the snippet absent.
 pub async fn load_search_previews(
     tx: &mut Transaction<'_, Postgres>,
@@ -464,16 +467,18 @@ pub async fn load_search_previews(
         #[serde(flatten)]
         preview: Option<SearchPreview>,
         evidence: Option<serde_json::Value>,
+        semantic_evidence: Option<serde_json::Value>,
     }
 
     let requests: Vec<_> = rows
         .iter_mut()
-        .filter(|row| row.preview.is_some() || row.evidence.is_some())
+        .filter(|row| row.needs_preview())
         .map(|row| Request {
             id: row.id,
             version: row.version,
             preview: row.preview.take(),
             evidence: row.evidence.take(),
+            semantic_evidence: row.semantic_evidence.take(),
         })
         .collect();
     if requests.is_empty() {
@@ -483,6 +488,7 @@ pub async fn load_search_previews(
         .bind(sqlx::types::Json(requests))
         .bind(query)
         .bind(crate::FILE_EXTRACTOR_VERSION)
+        .bind(myctx_core::types::IMPORTED_OCR_VERSION)
         .fetch_all(&mut **tx)
         .await
         .map_err(AppError::from_sqlx)?
@@ -493,10 +499,11 @@ pub async fn load_search_previews(
         if let Some(preview) = previews.remove(&row.id) {
             row.snippet = preview.get("snippet");
             if let Some(matches) = preview.get::<Option<serde_json::Value>, _>("matches") {
-                // Merge in the original keyword-first order after fusion chose this page.
-                let semantic = row.matches.replace(matches);
-                crate::embeddings::merge_targets(row, semantic);
+                let previous = row.matches.replace(matches);
+                crate::embeddings::merge_targets(row, previous);
             }
+            // Preserve keyword order and let semantic hits fill missing pages.
+            crate::embeddings::merge_targets(row, preview.get("semantic_matches"));
         }
     }
     Ok(())

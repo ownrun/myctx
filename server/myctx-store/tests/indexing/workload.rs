@@ -696,7 +696,9 @@ async fn rank(
     if tags.is_none() {
         assert_eq!(hits[0]["title"], "Review 1");
         assert_eq!(hits[1]["title"], "Review 2");
-        assert_eq!(hits[1]["matches"][0]["filename"], "review.txt");
+        assert!(hits[1]["matches"].is_null());
+        assert_eq!(hits[1]["semantic_evidence"][0]["label"], "review.txt");
+        assert_eq!(hits[1]["my_access_level"], 3);
         assert_eq!(hits.as_array().map(Vec::len), Some(2));
     }
 
@@ -757,14 +759,9 @@ async fn rank(
         "Space={space:?}, tags={tags:?}, chunks={chunks}, {batches} batches, {parents} parent checks, {sources} source checks, {enrollments} enrollment checks, {} ms",
         plan[0]["Execution Time"]
     );
-    // Only returned rows need scalar access levels and source kinds.
-    let rows = hits.as_array().map_or(0, Vec::len) as i64;
-    assert!(parents <= 2 * rows, "{parents} parent checks");
-    assert!(
-        grants <= 2 * rows + sources,
-        "{grants} scalar grant lookups"
-    );
-    assert_eq!(sources, 1, "classify only the winning attachment");
+    assert_eq!(parents, 0, "parent RLS must use the batch plan");
+    assert_eq!(grants, 0, "no scalar grant lookups during ranking");
+    assert_eq!(sources, 0, "no attachment classification before fusion");
     let statements = if tags.is_some() { 2 } else { 1 };
     assert_eq!(enrollments, statements, "one file enrollment per statement");
     assert!(

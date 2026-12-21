@@ -9,7 +9,9 @@ use myctx_core::config::{Config, EmbeddingBackend, EmbeddingMode, RuntimeSecrets
 use myctx_core::db::{DbPools, TxContext};
 use myctx_core::validated::EffectiveScopes;
 use myctx_postgres_tests::enroll_embeddings;
-use myctx_store::documents::{DocumentSortOrder, SearchDocumentsQuery, query_search_documents};
+use myctx_store::documents::{
+    DocumentSortOrder, SearchDocumentsQuery, load_search_previews, query_search_documents,
+};
 use myctx_store::embeddings::model_identity;
 use rstest::rstest;
 use serde_json::{Value, json};
@@ -125,6 +127,125 @@ mode = "hybrid"
 #[ignore = "requires disposable PostgreSQL 18 and pgvector"]
 async fn revoked_document_disappears_during_inference() -> Result<()> {
     with_search(check_revocation).await
+}
+
+async fn seed_attachment_pages(env: &StoreFixture, protected: bool) -> Result<TxContext> {
+    let mut tx = env.begin_vault_tx().await?;
+    sqlx::query(
+        "INSERT INTO vault.files(document_id,filename,mime_type,data,is_secret)
+         SELECT id,'review.txt','text/plain','sample',$1 FROM context.documents",
+    )
+    .bind(protected)
+    .execute(&mut *tx)
+    .await?;
+    tx.commit().await?;
+    sqlx::query(
+        "INSERT INTO context.target_embeddings
+            (document_id,model,file_id,label,page_no,extractor,chunk_no,start_char,end_char,embedding)
+            SELECT d.document_id,d.model,f.id,f.filename,3,$1,0,0,6,ARRAY[0,0,0,1]::real[]
+            FROM context.document_embeddings d JOIN vault.files f USING (document_id)",
+    )
+    .bind(myctx_store::FILE_EXTRACTOR_VERSION)
+    .execute(&env.ephemeral_admin_pool)
+    .await?;
+    Ok(TxContext::read_only(
+        env.alice_id,
+        EffectiveScopes::console_full(),
+        "search-test".into(),
+        env.pools.default_statement_timeout_ms(),
+    ))
+}
+
+#[tokio::test]
+#[ignore = "requires disposable PostgreSQL 18 and pgvector"]
+async fn protected_passage_requires_approval_at_display_time() -> Result<()> {
+    with_search(async |env, config, _, _| {
+        let ctx = seed_attachment_pages(env, true).await?;
+        let mut config = config.clone();
+        config.server.allow_secrets = true;
+        let mut pending =
+            query_search_documents(&env.pools, &ctx, &config, search_query("nebula", 2), 0..0)
+                .await?;
+        assert_eq!(pending.len(), 2);
+        let mut tx = env.begin_vault_tx().await?;
+        let mut allowed = pending.clone();
+        load_search_previews(&mut tx, &mut allowed, Some("nebula")).await?;
+        for row in allowed {
+            let matches = row.matches.context("missing protected passage")?;
+            assert_eq!(matches[0]["kind"], "secret_file");
+            assert_eq!(matches[0]["page"], 3);
+            assert!(matches[0].get("excerpt").is_none());
+        }
+        // The filename remains discoverable. A passage requires its own approval.
+        tx.execute("SET LOCAL myctx.scopes='context:read,vault:read'")
+            .await?;
+        load_search_previews(&mut tx, &mut pending, Some("nebula")).await?;
+        assert!(pending.iter().all(|row| row.matches.is_none()));
+        Ok(())
+    })
+    .await
+}
+
+#[tokio::test]
+#[ignore = "requires disposable PostgreSQL 18 and pgvector"]
+async fn semantic_attachments_follow_the_fused_page() -> Result<()> {
+    with_search(check_attachments).await
+}
+
+async fn check_attachments(
+    env: &StoreFixture,
+    config: &Config,
+    _: &EncoderGate,
+    _: (Uuid, Uuid),
+) -> Result<()> {
+    let ctx = seed_attachment_pages(env, false).await?;
+    let hits =
+        query_search_documents(&env.pools, &ctx, config, search_query("review", 2), 1..2).await?;
+    assert_eq!(hits.len(), 2);
+    assert!(hits[0].matches.is_none());
+    let matches = hits[1].matches.as_ref().context("missing page matches")?;
+    let id = matches[0]["file_id"].as_str().context("missing file id")?;
+    assert_eq!(
+        matches,
+        &json!([{"kind":"file","file_id":id,"filename":"review.txt","page":3}])
+    );
+
+    // Hold the ranked rows while permissions or filenames change before display.
+    let pending =
+        query_search_documents(&env.pools, &ctx, config, search_query("nebula", 2), 0..0).await?;
+    assert_eq!(pending.len(), 2);
+    let mut tx = env.begin_vault_tx().await?;
+    tx.execute(
+        "RESET ROLE; SET LOCAL track_functions='all'; SET LOCAL ROLE myctx_vault;
+         SET LOCAL myctx.keyword_search='off'",
+    )
+    .await?;
+    let mut page = pending.clone();
+    load_search_previews(&mut tx, &mut page, Some("nebula")).await?;
+    assert!(page.iter().all(|row| row.matches.is_some()));
+    let counts: (i64, i64, String) = sqlx::query_as(
+        "SELECT coalesce(pg_stat_get_xact_function_calls(
+                    'context.search_ordinary_files(uuid[])'::regprocedure),0),
+                coalesce(pg_stat_get_xact_function_calls(
+                    'context.search_target_kind(uuid,uuid,text,integer)'::regprocedure),0),
+                current_setting('myctx.keyword_search')",
+    )
+    .fetch_one(&mut *tx)
+    .await?;
+    assert_eq!(counts, (1, 0, "off".into()));
+
+    tx.execute("SET LOCAL myctx.scopes='context:read'").await?;
+    let mut restricted = pending.clone();
+    load_search_previews(&mut tx, &mut restricted, Some("nebula")).await?;
+    assert!(restricted.iter().all(|row| row.matches.is_none()));
+    tx.execute(
+        "SET LOCAL myctx.scopes='console:full'; UPDATE vault.files SET filename='other.txt'",
+    )
+    .await?;
+    let mut renamed = pending;
+    load_search_previews(&mut tx, &mut renamed, Some("nebula")).await?;
+    assert!(renamed.iter().all(|row| row.matches.is_none()));
+    Ok(())
 }
 
 #[rstest]

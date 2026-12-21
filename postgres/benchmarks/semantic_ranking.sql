@@ -46,6 +46,8 @@ ANALYZE context.documents,context.document_members,context.document_embeddings,
 
 SET LOCAL ROLE myctx_vault;
 SET LOCAL myctx.scopes='context:read,vault:read';
+-- Match the batch parent policy selected by embeddings/scope.sql.
+SET LOCAL myctx.keyword_search='on';
 SET LOCAL myctx.embedding_search='{"model":"compatible/v1/768/fixture","tags":[],"extractors":[0,1,2],"protected":true,"archived":false}';
 CREATE TEMP TABLE samples(ms double precision, temp_blocks bigint);
 DO $$
