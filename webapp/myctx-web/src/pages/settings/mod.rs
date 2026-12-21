@@ -33,6 +33,7 @@ pub fn SettingsView(
     on_open_feed_source: Callback<Option<Uuid>>,
     on_sources_synced: Callback<()>,
     on_signed_out: Callback<()>,
+    on_pending_count: Callback<usize>,
     theme: ReadSignal<ThemeMode>,
     set_theme: WriteSignal<ThemeMode>,
     on_flash: impl Fn(String) + Copy + Send + Sync + 'static,
@@ -45,63 +46,6 @@ pub fn SettingsView(
 
     view! {
         <div class="sheet">
-            <div class="filter-bar u-mb-18">
-                <div class="pill-group" role="tablist" aria-label="Settings sections">
-                    <button
-                        type="button"
-                        role="tab"
-                        class="btn btn-sm"
-                        class:btn-primary=move || active_tab.get() == SettingsTab::Account
-                        aria-selected=move || if active_tab.get() == SettingsTab::Account { "true" } else { "false" }
-                        on:click=move |_| {
-                            let _ = on_select_route.try_run(SettingsRoute::account());
-                        }
-                    >
-                        "Account & Sessions"
-                    </button>
-                    {sources_enabled.then(|| view! {
-                        <button
-                            type="button"
-                            role="tab"
-                            class="btn btn-sm"
-                            class:btn-primary=move || active_tab.get() == SettingsTab::Sources
-                            aria-selected=move || if active_tab.get() == SettingsTab::Sources { "true" } else { "false" }
-                            on:click=move |_| {
-                                let _ = on_select_route.try_run(SettingsRoute::sources(None));
-                            }
-                        >
-                            "Connectors"
-                        </button>
-                    })}
-                    <button
-                        type="button"
-                        role="tab"
-                        class="btn btn-sm"
-                        class:btn-primary=move || active_tab.get() == SettingsTab::Agents
-                        aria-selected=move || if active_tab.get() == SettingsTab::Agents { "true" } else { "false" }
-                        on:click=move |_| {
-                            let _ = on_select_route.try_run(SettingsRoute::agents(None));
-                        }
-                    >
-                        "Agent Access"
-                    </button>
-                    {secrets_enabled.then(|| view! {
-                        <button
-                            type="button"
-                            role="tab"
-                            class="btn btn-sm"
-                            class:btn-primary=move || active_tab.get() == SettingsTab::Secrets
-                            aria-selected=move || if active_tab.get() == SettingsTab::Secrets { "true" } else { "false" }
-                            on:click=move |_| {
-                                let _ = on_select_route.try_run(SettingsRoute::secrets(None, None));
-                            }
-                        >
-                            "Secret Access"
-                        </button>
-                    })}
-                </div>
-            </div>
-
             {move || match active_tab.get() {
                 SettingsTab::Account => view! {
                     <AccountSettingsView
@@ -160,6 +104,7 @@ pub fn SettingsView(
                         api=api.clone()
                         secrets_enabled=secrets_enabled
                         route=route
+                        on_pending_count=on_pending_count
                         on_select_route=on_select_route
                         on_replace_route=on_replace_route
                         on_open_doc=on_open_doc
@@ -190,6 +135,7 @@ pub fn SettingsView(
                             api=api.clone()
                             route=route
                             embedded_agent_id=no_embedded_agent
+                            on_pending_count=on_pending_count
                             on_select_route=on_select_route
                             on_replace_route=on_replace_route
                             on_open_doc=on_open_doc

@@ -9,7 +9,7 @@ use myctx_types::{AgentId, AgentName, CircleName};
 use myctx_ui::{AliveGuard, ConfirmDialogSpec, ConfirmModal, GenCounter};
 use myctx_wire::agents::{
     AgentDocumentView, AgentDocumentsPage, AgentDocumentsQuery, AgentLimitsRequest, AgentView,
-    InactiveAgentView, SecretApprovalView,
+    ApprovalDecision, InactiveAgentView, SecretApprovalView,
 };
 use uuid::Uuid;
 use wasm_bindgen::JsCast;
@@ -201,6 +201,7 @@ pub fn AgentsSettingsView(
     api: ConsoleApi,
     secrets_enabled: bool,
     route: Signal<SettingsRoute>,
+    #[prop(optional)] on_pending_count: Option<Callback<usize>>,
     on_select_route: Callback<SettingsRoute>,
     on_replace_route: Callback<SettingsRoute>,
     on_open_doc: Callback<Uuid>,
@@ -225,6 +226,26 @@ pub fn AgentsSettingsView(
     let (loading, set_loading) = signal(true);
     let (load_error, set_load_error) = signal(Option::<ApiClientError>::None);
     let (now_ms, set_now_ms) = signal(js_sys::Date::now());
+
+    Effect::new(move || {
+        if let Some(cb) = on_pending_count
+            && secrets_enabled
+            && approvals_loaded.get()
+        {
+            let now = now_ms.get();
+            let pending = approvals
+                .get()
+                .iter()
+                .filter(|a| {
+                    a.decision == ApprovalDecision::Pending
+                        && a.expires_at
+                            .as_deref()
+                            .is_none_or(|iso| js_sys::Date::parse(iso) > now)
+                })
+                .count();
+            let _ = cb.try_run(pending);
+        }
+    });
 
     // Directory search
     let (dir_query, set_dir_query) = signal(String::new());

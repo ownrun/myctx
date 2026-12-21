@@ -647,6 +647,91 @@ impl ConsoleRoute {
         let href = Self::from_search(search).to_href();
         (href != "/").then_some(href)
     }
+
+    /// True when the route belongs to the dedicated Settings sidebar rail (Account, Connectors, Circles).
+    pub const fn is_settings_rail_route(&self) -> bool {
+        matches!(
+            self,
+            Self::Circles { .. }
+                | Self::Settings(SettingsRoute {
+                    tab: SettingsTab::Account | SettingsTab::Sources,
+                    ..
+                })
+        )
+    }
+
+    /// Human-readable title displayed in the contextual topbar.
+    pub fn topbar_title(&self) -> String {
+        match self {
+            Self::Documents {
+                space: Some(sp),
+                tag: Some(tag),
+                ..
+            } => format!("{sp} / #{tag}"),
+            Self::Documents {
+                space: Some(sp), ..
+            } => sp.to_string(),
+            Self::Documents { tag: Some(tag), .. } => format!("All spaces / #{tag}"),
+            Self::Documents { expiring: true, .. } => "Expiring soon".to_string(),
+            Self::Documents { archived: true, .. } => "Archived documents".to_string(),
+            Self::Documents { .. } => "All documents".to_string(),
+            Self::Document { .. } => "Document".to_string(),
+            Self::Files {
+                space: Some(sp), ..
+            } => format!("Files / {sp}"),
+            Self::Files { .. } => "Files".to_string(),
+            Self::Feed { .. } => "Feed".to_string(),
+            Self::Circles {
+                circle: Some(CircleRouteTarget::Detail(name)),
+            } => format!("Circles / {name}"),
+            Self::Circles { .. } => "Circles".to_string(),
+            Self::Settings(SettingsRoute {
+                tab: SettingsTab::Account,
+                ..
+            }) => "Account".to_string(),
+            Self::Settings(SettingsRoute {
+                tab: SettingsTab::Sources,
+                ..
+            }) => "Connectors".to_string(),
+            Self::Settings(SettingsRoute {
+                tab: SettingsTab::Agents,
+                ..
+            }) => "Agents".to_string(),
+            Self::Settings(SettingsRoute {
+                tab: SettingsTab::Secrets,
+                ..
+            }) => "Secret access".to_string(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FlashKind {
+    Ok,
+    Err,
+}
+
+/// Extract an initial flash message from `?err=` or `?msg=` query parameters (e.g. after OIDC redirect).
+pub fn extract_url_flash(search: &str) -> Option<(FlashKind, String)> {
+    let raw = search.strip_prefix('?').unwrap_or(search);
+    let mut err_msg = None;
+    let mut ok_msg = None;
+    for (k, v) in form_urlencoded::parse(raw.as_bytes()) {
+        let trimmed = v.trim();
+        if trimmed.is_empty() || trimmed.len() > 500 || trimmed.chars().any(char::is_control) {
+            continue;
+        }
+        if k == "err" && err_msg.is_none() {
+            err_msg = Some(trimmed.to_string());
+        } else if k == "msg" && ok_msg.is_none() {
+            ok_msg = Some(trimmed.to_string());
+        }
+    }
+    if let Some(msg) = err_msg {
+        Some((FlashKind::Err, msg))
+    } else {
+        ok_msg.map(|msg| (FlashKind::Ok, msg))
+    }
 }
 
 /// Returns `true` when an API error requires transitioning to sign-in or fresh reauthentication
@@ -703,6 +788,21 @@ pub fn build_login_href_with_draft(route: &ConsoleRoute, draft_token: Option<&st
         .append_pair("return_to", &return_to)
         .finish();
     format!("/login?{encoded}")
+}
+
+/// Build `/login?provider=<id>&return_to=...` for multi-provider OIDC sign-in.
+pub fn build_login_href_for_provider(
+    provider_id: &str,
+    route: &ConsoleRoute,
+    draft_token: Option<&str>,
+) -> String {
+    let return_to = build_return_to(route, draft_token);
+    let mut ser = form_urlencoded::Serializer::new(String::new());
+    ser.append_pair("provider", provider_id);
+    if return_to != "/" {
+        ser.append_pair("return_to", &return_to);
+    }
+    format!("/login?{}", ser.finish())
 }
 
 /// Validate a strict same-origin relative path (no protocol-relative `//`, no backslashes,
@@ -1033,5 +1133,76 @@ mod tests {
         let mut unauth_err = ApiClientError::local("Unauthorized");
         unauth_err.status = 401;
         assert!(is_auth_redirect_error(&unauth_err));
+    }
+
+    #[test]
+    fn url_flash_topbar_title_settings_rail_and_provider_login_work()
+    -> Result<(), Box<dyn std::error::Error>> {
+        assert_eq!(
+            extract_url_flash("?err=Access+denied&msg=Ignored"),
+            Some((FlashKind::Err, "Access denied".to_string()))
+        );
+        assert_eq!(
+            extract_url_flash("?msg=Signed+out"),
+            Some((FlashKind::Ok, "Signed out".to_string()))
+        );
+        assert_eq!(extract_url_flash("?err=%20%20&msg=bad\nline"), None);
+
+        assert!(ConsoleRoute::Settings(SettingsRoute::account()).is_settings_rail_route());
+        assert!(ConsoleRoute::Settings(SettingsRoute::sources(None)).is_settings_rail_route());
+        assert!(ConsoleRoute::Circles { circle: None }.is_settings_rail_route());
+        assert!(!ConsoleRoute::Settings(SettingsRoute::agents(None)).is_settings_rail_route());
+        assert!(
+            !ConsoleRoute::Settings(SettingsRoute::secrets(None, None)).is_settings_rail_route()
+        );
+        assert!(!ConsoleRoute::documents_all().is_settings_rail_route());
+
+        let family = SpaceName::try_new("family")?;
+        assert_eq!(
+            ConsoleRoute::documents_all().topbar_title(),
+            "All documents"
+        );
+        assert_eq!(
+            ConsoleRoute::Documents {
+                space: Some(family.clone()),
+                query: None,
+                tag: Some("home".to_string()),
+                expiring: false,
+                archived: false,
+            }
+            .topbar_title(),
+            "family / #home"
+        );
+        assert_eq!(
+            ConsoleRoute::Files {
+                kind: FileKindFilter::All,
+                space: Some(family),
+                query: None,
+            }
+            .topbar_title(),
+            "Files / family"
+        );
+        assert_eq!(
+            ConsoleRoute::Settings(SettingsRoute::sources(None)).topbar_title(),
+            "Connectors"
+        );
+
+        assert_eq!(
+            build_login_href_for_provider("dex", &ConsoleRoute::documents_all(), None),
+            "/login?provider=dex"
+        );
+        assert_eq!(
+            build_login_href_for_provider(
+                "github",
+                &ConsoleRoute::Settings(SettingsRoute::account()),
+                None
+            ),
+            "/login?provider=github&return_to=%2F%3Ftab%3Dauth"
+        );
+        assert_eq!(
+            build_login_href_for_provider("dex", &ConsoleRoute::documents_all(), Some("tok123")),
+            "/login?provider=dex&return_to=%2F%3Fdraft%3Dtok123"
+        );
+        Ok(())
     }
 }

@@ -5,13 +5,17 @@ use leptos::ev;
 use leptos::prelude::*;
 use myctx_http_client::{ApiClientError, ConsoleApi};
 use myctx_types::SpaceName;
-use myctx_ui::{clean_browse_snippet, restore_focus_deferred, trap_dialog_tab};
+use myctx_ui::{
+    Icon, IconName, IconSize, clean_browse_snippet, format_relative_past, restore_focus_deferred,
+    trap_dialog_tab,
+};
 use myctx_wire::content::{ContentDocumentSummary, ContentOverviewResponse, SearchMatch};
 use uuid::Uuid;
 use wasm_bindgen::JsCast;
 
 use crate::routes::{
-    ConsoleRoute, FeedStatusFilter, FileKindFilter, SettingsRoute, is_auth_redirect_error,
+    ConsoleRoute, FeedStatusFilter, FileKindFilter, SettingsRoute, SettingsTab,
+    is_auth_redirect_error,
 };
 use crate::search_preview::{PreviewFetchState, PreviewHandoffSlot, SearchPreviewHandle};
 
@@ -703,7 +707,9 @@ pub fn CommandPalette(
                 on:click=|ev| ev.stop_propagation()
             >
                 <div class="palette-input-bar">
-                    <span class="palette-search-glyph" aria-hidden="true">"?"</span>
+                    <span class="palette-search-glyph" aria-hidden="true">
+                        <Icon name=IconName::Search size=IconSize::Sm />
+                    </span>
                     <input
                         node_ref=input_ref
                         type="text"
@@ -762,7 +768,7 @@ pub fn CommandPalette(
                     <Show when=move || !query.get().is_empty()>
                         <button
                             type="button"
-                            class="btn btn-sm"
+                            class="icon-btn"
                             aria-label="Clear query"
                             on:click=move |_| {
                                 clear_search_state();
@@ -771,7 +777,7 @@ pub fn CommandPalette(
                                 }
                             }
                         >
-                            "Clear"
+                            <Icon name=IconName::Close size=IconSize::Sm />
                         </button>
                     </Show>
                     <kbd class="kbd" aria-hidden="true">"Esc"</kbd>
@@ -854,12 +860,20 @@ pub fn CommandPalette(
                                                     Some(h) => h.label(),
                                                     None => doc.title.clone(),
                                                 };
-                                                let kind_badge = match hit {
-                                                    Some(SearchMatch::SecretField { .. }) => "Secret",
-                                                    Some(SearchMatch::SecretFile { .. }) => "Secret file",
-                                                    Some(SearchMatch::File { .. }) => "File",
-                                                    None if doc.is_email_document() => "Email",
-                                                    None => "Doc",
+                                                let item_icon = match hit {
+                                                    Some(
+                                                        SearchMatch::SecretField { .. }
+                                                        | SearchMatch::SecretFile { .. },
+                                                    ) => {
+                                                        IconName::Lock
+                                                    }
+                                                    Some(SearchMatch::File { .. }) => {
+                                                        IconName::Paperclip
+                                                    }
+                                                    None if doc.is_email_document() => {
+                                                        IconName::Mail
+                                                    }
+                                                    None => IconName::FileText,
                                                 };
                                                 let snippet_view = if row.entry.section == PaletteSection::Results {
                                                     if let Some(h) = hit {
@@ -891,7 +905,7 @@ pub fn CommandPalette(
                                                     None
                                                 };
                                                 let space = doc.space.clone();
-                                                let updated = doc.updated_at.clone();
+                                                let updated = format_relative_past(Some(&doc.updated_at), "");
                                                 view! {
                                                     <button
                                                         id=opt_id
@@ -906,7 +920,7 @@ pub fn CommandPalette(
                                                     >
                                                         <span class="palette-item-main">
                                                             <span class="palette-item-title-line">
-                                                                <span class="badge">{kind_badge}</span>
+                                                                <Icon name=item_icon size=IconSize::Sm />
                                                                 <span class="palette-item-title">{title}</span>
                                                             </span>
                                                             {snippet_view}
@@ -918,9 +932,30 @@ pub fn CommandPalette(
                                                     </button>
                                                 }.into_any()
                                             }
-                                            PaletteEntryKind::Nav { label, badge, .. } => {
+                                            PaletteEntryKind::Nav { label, badge, route, .. } => {
                                                 let label_str = label.clone();
                                                 let badge_str = badge.clone();
+                                                let nav_icon = match route {
+                                                    ConsoleRoute::Documents { expiring: true, .. } => IconName::Clock,
+                                                    ConsoleRoute::Documents { archived: true, .. } => IconName::Archive,
+                                                    ConsoleRoute::Documents { space: Some(_), .. } => {
+                                                        if badge.as_deref() == Some("Circle") {
+                                                            IconName::Users
+                                                        } else {
+                                                            IconName::User
+                                                        }
+                                                    }
+                                                    ConsoleRoute::Documents { .. } | ConsoleRoute::Document { .. } => IconName::FileText,
+                                                    ConsoleRoute::Files { .. } => IconName::Paperclip,
+                                                    ConsoleRoute::Feed { .. } => IconName::Mail,
+                                                    ConsoleRoute::Circles { .. } => IconName::Users,
+                                                    ConsoleRoute::Settings(s) => match s.tab {
+                                                        SettingsTab::Agents => IconName::Shield,
+                                                        SettingsTab::Secrets => IconName::Key,
+                                                        SettingsTab::Sources => IconName::Layers,
+                                                        SettingsTab::Account => IconName::Settings,
+                                                    },
+                                                };
                                                 view! {
                                                     <button
                                                         id=opt_id
@@ -934,6 +969,7 @@ pub fn CommandPalette(
                                                         on:click=move |_| execute_entry(entry_click.clone())
                                                     >
                                                         <span class="palette-nav-left">
+                                                            <Icon name=nav_icon size=IconSize::Sm />
                                                             <span class="palette-nav-label">{label_str}</span>
                                                         </span>
                                                         {badge_str.map(|b| view! { <span class="badge">{b}</span> })}
@@ -954,7 +990,10 @@ pub fn CommandPalette(
                                                         on:mouseenter=on_hover
                                                         on:click=move |_| execute_entry(entry_click.clone())
                                                     >
-                                                        <span class="palette-nav-label">{label}</span>
+                                                        <span class="palette-nav-left">
+                                                            <Icon name=IconName::Search size=IconSize::Sm />
+                                                            <span class="palette-nav-label">{label}</span>
+                                                        </span>
                                                         <span class="muted">"Enter"</span>
                                                     </button>
                                                 }.into_any()
