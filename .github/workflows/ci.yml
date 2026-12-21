@@ -240,6 +240,7 @@ jobs:
         run: |
           set -euo pipefail
           cargo test --workspace --exclude myctx-http-client --exclude myctx-text --exclude myctx-ui --exclude myctx-web --exclude myctx-api-tests --exclude myctx-postgres-tests --locked -- --nocapture
+          cargo test --locked -p myctx-postgres-tests -p myctx-api-tests --lib
           cargo test -p myctx-types --no-default-features --locked
 
   webapp:

@@ -79,6 +79,7 @@ CARGO_INCREMENTAL=0 cargo clippy -p myctx-text -p myctx-http-client -p myctx-ui 
 CARGO_INCREMENTAL=0 cargo clippy -p myctx-config --all-targets --locked -- -D warnings
 CARGO_INCREMENTAL=0 cargo clippy -p myctx-blobs --all-targets --locked -- -D warnings
 CARGO_INCREMENTAL=0 cargo test --workspace --exclude myctx-http-client --exclude myctx-text --exclude myctx-ui --exclude myctx-web --exclude myctx-api-tests --exclude myctx-postgres-tests --locked
+CARGO_INCREMENTAL=0 cargo test --locked -p myctx-postgres-tests -p myctx-api-tests --lib
 CARGO_INCREMENTAL=0 cargo test -p myctx-text -p myctx-http-client -p myctx-ui -p myctx-web --locked
 (cd webapp/myctx-web && trunk build --locked --release)
 # Use a fresh PostgreSQL 18 service with a UTF-8 LC_CTYPE such as en_US.UTF-8.

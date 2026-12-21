@@ -954,6 +954,7 @@ pub async fn encrypted_store(env: &TestServer) -> Result<()> {
 }
 
 #[test]
+#[ignore = "run with the encrypted storage recovery suite"]
 fn local_encrypted_e2e_futures_stay_under_stack_budget() -> Result<()> {
     fn ret_size_1<A, R, F: FnOnce(A) -> R>(_: F) -> usize {
         std::mem::size_of::<R>()
