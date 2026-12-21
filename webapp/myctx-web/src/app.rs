@@ -107,12 +107,27 @@ fn replace_browser_route_indexed(route: &ConsoleRoute, idx: i32) {
     }
 }
 
+const THEME_STORAGE_KEY: &str = "myctx_console_theme";
+const LEGACY_THEME_STORAGE_KEY: &str = "myctx_theme";
+
 fn load_saved_theme() -> ThemeMode {
-    web_sys::window()
-        .and_then(|w| w.local_storage().ok().flatten())
-        .and_then(|s| s.get_item("myctx_theme").ok().flatten())
-        .map(|v| ThemeMode::from_str_lossy(&v))
-        .unwrap_or(ThemeMode::System)
+    let Some(storage) = web_sys::window().and_then(|w| w.local_storage().ok().flatten()) else {
+        return ThemeMode::System;
+    };
+    if let Some(value) = storage.get_item(THEME_STORAGE_KEY).ok().flatten() {
+        return ThemeMode::from_str_lossy(&value);
+    }
+    if let Some(legacy) = storage.get_item(LEGACY_THEME_STORAGE_KEY).ok().flatten() {
+        let mode = ThemeMode::from_str_lossy(&legacy);
+        if mode == ThemeMode::System {
+            let _ = storage.remove_item(THEME_STORAGE_KEY);
+        } else {
+            let _ = storage.set_item(THEME_STORAGE_KEY, mode.as_str());
+        }
+        let _ = storage.remove_item(LEGACY_THEME_STORAGE_KEY);
+        return mode;
+    }
+    ThemeMode::System
 }
 
 fn apply_theme(mode: ThemeMode) {
@@ -121,24 +136,26 @@ fn apply_theme(mode: ThemeMode) {
     };
     if let Ok(Some(storage)) = window.local_storage() {
         if mode == ThemeMode::System {
-            let _ = storage.remove_item("myctx_theme");
+            let _ = storage.remove_item(THEME_STORAGE_KEY);
         } else {
-            let _ = storage.set_item("myctx_theme", mode.as_str());
+            let _ = storage.set_item(THEME_STORAGE_KEY, mode.as_str());
         }
+        let _ = storage.remove_item(LEGACY_THEME_STORAGE_KEY);
     }
-    let dark = match mode {
-        ThemeMode::Dark => true,
-        ThemeMode::Light => false,
-        ThemeMode::System => window
-            .match_media("(prefers-color-scheme: dark)")
-            .ok()
-            .flatten()
-            .is_some_and(|mql| mql.matches()),
-    };
     if let Some(doc) = window.document()
         && let Some(root) = doc.document_element()
     {
-        let _ = root.set_attribute("data-theme", if dark { "dark" } else { "light" });
+        match mode {
+            ThemeMode::Dark => {
+                let _ = root.set_attribute("data-theme", "dark");
+            }
+            ThemeMode::Light => {
+                let _ = root.set_attribute("data-theme", "light");
+            }
+            ThemeMode::System => {
+                let _ = root.remove_attribute("data-theme");
+            }
+        }
     }
 }
 
@@ -591,7 +608,7 @@ pub fn App() -> impl IntoView {
         {move || match me.get() {
             None => view! {
                 <div class="auth-card">
-                    <h2 style="margin-top:0;">"myctx"</h2>
+                    <h2 class="u-mt-0">"myctx"</h2>
                     <p class="muted">"Loading session..."</p>
                 </div>
             }.into_any(),
@@ -609,7 +626,7 @@ pub fn App() -> impl IntoView {
                 let login_href = safe_reauth.unwrap_or(fallback_login);
                 view! {
                     <div class="auth-card">
-                        <h2 style="margin-top:0;">"myctx"</h2>
+                        <h2 class="u-mt-0">"myctx"</h2>
                         <div class="banner banner-err"><span>{err.message}</span></div>
                         <a class="btn btn-primary" href=login_href>{action_label}</a>
                     </div>
@@ -621,12 +638,12 @@ pub fn App() -> impl IntoView {
                 };
                 view! {
                     <div class="auth-card">
-                        <h2 style="margin-top:0;">"Sign in to myctx"</h2>
+                        <h2 class="u-mt-0">"Sign in to myctx"</h2>
                         <p class="muted">
                             {format!("Authenticate with {oidc_display_name} to access your workspace.")}
                         </p>
                         <a class="btn btn-primary" href=login_href>
-                            {format!("Continue with {oidc_display_name}")}
+                            {format!("Continue to {oidc_display_name}")}
                         </a>
                     </div>
                 }.into_any()
@@ -939,16 +956,15 @@ pub fn App() -> impl IntoView {
                                 <div class="nav-group">
                                     <div class="nav-label">"Spaces"</div>
                                     {move || match overview.get() {
-                                        None => view! { <div class="muted" style="padding:4px 8px;">"Loading spaces..."</div> }.into_any(),
+                                        None => view! { <div class="muted u-p-4-8">"Loading spaces..."</div> }.into_any(),
                                         Some(Err(err)) => {
                                             let token = csrf_for_retry.clone();
                                             view! {
-                                                <div style="padding:4px 8px;">
+                                                <div class="u-p-4-8">
                                                     <div class="field-error">{err.message}</div>
                                                     <button
                                                         type="button"
-                                                        class="btn btn-sm"
-                                                        style="margin-top:6px;"
+                                                        class="btn btn-sm u-mt-6"
                                                         on:click=move |_| load_overview(token.clone())
                                                     >
                                                         "Retry"
@@ -1293,7 +1309,7 @@ pub fn App() -> impl IntoView {
                                                 return view! {
                                                     <div class="sheet">
                                                         <div class="section-card">
-                                                            <h3 style="margin-top:0;">"Sources are disabled"</h3>
+                                                            <h3 class="u-mt-0">"Sources are disabled"</h3>
                                                             <p class="muted">"External sources are not enabled on this server."</p>
                                                             <button
                                                                 type="button"

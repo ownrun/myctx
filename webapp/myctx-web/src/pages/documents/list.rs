@@ -472,8 +472,8 @@ pub fn DocumentsView(
 
     view! {
         <div class="filter-bar">
-            <h2 style="margin:0;">{heading}</h2>
-            <div class="pill-group" style="align-items:center;">
+            <h2 class="u-m-0">{heading}</h2>
+            <div class="pill-group u-items-center">
                 <div class="inline-search-wrap">
                     <input
                         node_ref=filter_input_ref
@@ -746,16 +746,16 @@ pub fn DocumentsView(
                 when=move || !items.get().is_empty()
                 fallback=move || {
                     if error.get().is_some() {
-                        return view! { <span style="display:none;"></span> }.into_any();
+                        return view! { <span class="u-hidden"></span> }.into_any();
                     }
                     let filtered = has_any_filter();
                     view! {
                         <div class="empty-state-card">
                             <FolderMascot scene=if filtered { MascotScene::Search } else { MascotScene::Empty } />
-                            <h3 style="margin:0 0 6px;">
+                            <h3 class="u-mb-6-only">
                                 {if filtered { "No matching documents" } else { "No documents yet" }}
                             </h3>
-                            <p class="muted" style="margin:0 0 12px;">
+                            <p class="muted u-mb-12-only">
                                 {if filtered {
                                     "Try broadening your keyword, space, or topic filters."
                                 } else {
@@ -786,7 +786,7 @@ pub fn DocumentsView(
                     <table>
                         <thead>
                             <tr>
-                                <th style="width:36px;"></th>
+                                <th class="u-w-36"></th>
                                 <th>"Title"</th>
                                 <th>"Space"</th>
                                 <th>"Tags"</th>
@@ -860,7 +860,7 @@ pub fn DocumentsView(
                                                     <div>
                                                         <a
                                                             href=href
-                                                            style="color:inherit;text-decoration:none;font-weight:600;"
+                                                            class="u-text-inherit u-no-underline u-font-semibold"
                                                             on:click=move |ev| {
                                                                 if !ev.meta_key() && !ev.ctrl_key() && !ev.shift_key() && ev.button() == 0 {
                                                                     ev.prevent_default();
@@ -871,13 +871,13 @@ pub fn DocumentsView(
                                                             {doc.title}
                                                         </a>
                                                         {is_email.then(|| view! {
-                                                            <span class="badge" style="margin-left:6px;">"Email"</span>
+                                                            <span class="badge u-ml-6">"Email"</span>
                                                         })}
                                                         {is_archived.then(|| view! {
-                                                            <span class="badge" style="margin-left:6px;">"Archived"</span>
+                                                            <span class="badge u-ml-6">"Archived"</span>
                                                         })}
                                                         {has_secret.then(|| view! {
-                                                            <span class="badge badge-warn" style="margin-left:6px;">"Secret"</span>
+                                                            <span class="badge badge-warn u-ml-6">"Secret"</span>
                                                         })}
                                                         {days_left.filter(|d| *d <= 30).map(|d| {
                                                             let lbl = if d < 0 {
@@ -888,11 +888,11 @@ pub fn DocumentsView(
                                                                 format!("Expires in {d}d")
                                                             };
                                                             view! {
-                                                                <span class="badge badge-warn" style="margin-left:6px;">{lbl}</span>
+                                                                <span class="badge badge-warn u-ml-6">{lbl}</span>
                                                             }
                                                         })}
                                                         {(file_count > 0).then(|| view! {
-                                                            <span class="muted" style="margin-left:6px;">{format!("{file_count} file(s)")}</span>
+                                                            <span class="muted u-ml-6">{format!("{file_count} file(s)")}</span>
                                                         })}
                                                     </div>
                                                     {snippet_view}
@@ -958,7 +958,7 @@ pub fn DocumentsView(
                 </div>
 
                 {move || next_offset.get().map(|offset| view! {
-                    <div style="margin-top:14px;text-align:center;">
+                    <div class="u-mt-14 u-text-center">
                         <button
                             type="button"
                             class="btn btn-sm"

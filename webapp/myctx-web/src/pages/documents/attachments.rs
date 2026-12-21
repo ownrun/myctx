@@ -354,6 +354,7 @@ pub fn AttachmentsPanel(
     secrets_enabled: bool,
     can_access_vault: Signal<bool>,
     uploads: UploadCapabilitiesView,
+    on_upload_busy: Callback<bool>,
     on_preview: Callback<PreviewTarget>,
     on_reload_doc: Callback<()>,
     on_flash: Callback<String>,
@@ -415,7 +416,12 @@ pub fn AttachmentsPanel(
         signal(Option::<Result<FileVersionsResponse, ApiClientError>>::None);
     let (loading_more_hist, set_loading_more_hist) = signal(false);
 
+    Effect::new(move || {
+        let _ = on_upload_busy.try_run(upload_state.get().phase.is_busy());
+    });
+
     on_cleanup(move || {
+        let _ = on_upload_busy.try_run(false);
         let was_single_shot = run_tracker
             .try_get_value()
             .is_some_and(|t| abort_run(&t, UploadAbortReason::Cancel));
@@ -1567,8 +1573,8 @@ pub fn AttachmentsPanel(
 
     view! {
         <div class="panel-box">
-            <div class="sheet-header" style="margin-bottom:12px;">
-                <h3 style="margin:0;">"Attached files"</h3>
+            <div class="sheet-header u-mb-12">
+                <h3 class="u-m-0">"Attached files"</h3>
             </div>
 
             <Show when=can_upload>
@@ -1591,7 +1597,7 @@ pub fn AttachmentsPanel(
                         }
                     }
                 >
-                    <div style="display:flex;gap:10px;align-items:center;justify-content:center;flex-wrap:wrap;margin-bottom:8px;">
+                    <div class="u-flex u-gap-10 u-items-center u-justify-center u-flex-wrap u-mb-8">
                         <label class="btn btn-primary btn-sm">
                             <span>
                                 {move || {
@@ -1615,8 +1621,9 @@ pub fn AttachmentsPanel(
                             </span>
                             <input
                                 type="file"
+                                aria-label="Choose file to attach"
                                 disabled=move || upload_state.get().phase.is_busy()
-                                style="display:none;"
+                                class="u-hidden"
                                 on:change=move |ev: ev::Event| {
                                     if let Some(target) = ev.target()
                                         && let Ok(input) = target.dyn_into::<web_sys::HtmlInputElement>()
@@ -1630,7 +1637,7 @@ pub fn AttachmentsPanel(
                             />
                         </label>
                     </div>
-                    <div class="muted" style="font-size:12px;">
+                    <div class="muted u-text-12">
                         {if is_single_shot {
                             "Drop a file here or choose from disk to attach directly to this document."
                         } else {
@@ -1666,7 +1673,7 @@ pub fn AttachmentsPanel(
                                                 choice.filename
                                             )}
                                         </strong>
-                                        <div class="muted" style="margin-top:4px;">
+                                        <div class="muted u-mt-4">
                                             {if is_secret {
                                                 "This file stays secret. Agents will need fresh approval."
                                             } else {
@@ -1679,22 +1686,21 @@ pub fn AttachmentsPanel(
                                 view! {
                                     <div>
                                         <strong class="mono">{choice.filename.clone()}</strong>
-                                        <span class="muted" style="margin-left:8px;">
+                                        <span class="muted u-ml-8">
                                             {format_bytes(choice.size_bytes)}
                                         </span>
                                         {is_resuming.then(|| view! {
-                                            <span class="badge" style="margin-left:6px;">"Resuming saved upload"</span>
+                                            <span class="badge u-ml-6">"Resuming saved upload"</span>
                                         })}
                                         {is_secret.then(|| view! {
-                                            <span class="badge badge-warn" style="margin-left:6px;">"Secret"</span>
+                                            <span class="badge badge-warn u-ml-6">"Secret"</span>
                                         })}
-                                        <div class="inline-form" style="margin-top:8px;margin-bottom:0;">
+                                        <div class="inline-form u-mt-8 u-mb-0">
                                             <input
                                                 type="text"
                                                 placeholder="Optional file description..."
-                                                class="text-input"
+                                                class="text-input u-min-w-240"
                                                 disabled=is_resuming
-                                                style="min-width:240px;"
                                                 prop:value=choice.description.clone()
                                                 on:input=move |ev| {
                                                     let val = event_target_value(&ev);
@@ -1773,13 +1779,13 @@ pub fn AttachmentsPanel(
                                                 {format!(" ({})", format_bytes(saved.size))}
                                             </span>
                                             {saved.is_secret.then(|| view! {
-                                                <span class="badge badge-warn" style="margin-left:6px;">"Secret"</span>
+                                                <span class="badge badge-warn u-ml-6">"Secret"</span>
                                             })}
                                             {replace_label.map(|r| view! {
-                                                <span class="badge" style="margin-left:6px;">{format!("Replaces {r}")}</span>
+                                                <span class="badge u-ml-6">{format!("Replaces {r}")}</span>
                                             })}
                                             {(!saved.description.trim().is_empty()).then(|| view! {
-                                                <div class="muted" style="margin-top:2px;">
+                                                <div class="muted u-mt-2">
                                                     {format!("Description: {}", saved.description)}
                                                 </div>
                                             })}
@@ -1789,7 +1795,7 @@ pub fn AttachmentsPanel(
                                                 <span>"Resume..."</span>
                                                 <input
                                                     type="file"
-                                                    style="display:none;"
+                                                    class="u-hidden"
                                                     on:change=move |ev: ev::Event| {
                                                         if let Some(target) = ev.target()
                                                             && let Ok(input) = target.dyn_into::<web_sys::HtmlInputElement>()
@@ -1974,14 +1980,14 @@ pub fn AttachmentsPanel(
                                                 <div>
                                                     <strong>{file.filename.clone()}</strong>
                                                     {is_secret.then(|| view! {
-                                                        <span class="badge badge-warn" style="margin-left:6px;">"Secret"</span>
+                                                        <span class="badge badge-warn u-ml-6">"Secret"</span>
                                                     })}
                                                     {(rev > 1).then(|| view! {
-                                                        <span class="badge" style="margin-left:6px;">{format!("rev {rev}")}</span>
+                                                        <span class="badge u-ml-6">{format!("rev {rev}")}</span>
                                                     })}
                                                 </div>
                                                 {(!file.description.is_empty()).then(|| view! {
-                                                    <div class="muted" style="font-size:12px;">{file.description.clone()}</div>
+                                                    <div class="muted u-text-12">{file.description.clone()}</div>
                                                 })}
                                             </td>
                                             <td class="mono muted">{file.mime_type.clone()}</td>
@@ -2002,10 +2008,18 @@ pub fn AttachmentsPanel(
                                                             </button>
                                                         }
                                                     })}
-                                                    {file.downloadable.then(|| view! {
-                                                        <a href=dl_url download=file.filename.clone() class="btn btn-sm">
-                                                            "Download"
-                                                        </a>
+                                                    {file.downloadable.then(|| {
+                                                        let dl_label = format!("Download {}", file.filename);
+                                                        view! {
+                                                            <a
+                                                                href=dl_url
+                                                                download=file.filename.clone()
+                                                                aria-label=dl_label
+                                                                class="btn btn-sm"
+                                                            >
+                                                                "Download"
+                                                            </a>
+                                                        }
                                                     })}
                                                     {(is_owner && secrets_enabled).then(|| view! {
                                                         <button
@@ -2057,7 +2071,7 @@ pub fn AttachmentsPanel(
                                                                 <input
                                                                     type="file"
                                                                     disabled=move || upload_state.get().phase.is_busy()
-                                                                    style="display:none;"
+                                                                    class="u-hidden"
                                                                     on:change=move |ev: ev::Event| {
                                                                         if let Some(target) = ev.target()
                                                                             && let Ok(input) = target.dyn_into::<web_sys::HtmlInputElement>()
@@ -2098,7 +2112,7 @@ pub fn AttachmentsPanel(
 
             {move || open_history_file.get().map(|root_fid| view! {
                 <div class="subpanel">
-                    <div class="sheet-header" style="margin-bottom:8px;">
+                    <div class="sheet-header u-mb-8">
                         <strong>"File revision history"</strong>
                         <button
                             type="button"
@@ -2187,7 +2201,7 @@ pub fn AttachmentsPanel(
                                         </table>
                                     </div>
                                     {(has_more && oldest_rev.is_some()).then(|| view! {
-                                        <div style="margin-top:8px;text-align:center;">
+                                        <div class="u-mt-8 u-text-center">
                                             <button
                                                 type="button"
                                                 class="btn btn-sm"

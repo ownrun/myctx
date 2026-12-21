@@ -450,7 +450,7 @@ pub fn AccountSettingsView(
         <div>
             <div class="sheet-header">
                 <div>
-                    <h2 style="margin:0;">"Account & Security"</h2>
+                    <h2 class="u-m-0">"Account & Security"</h2>
                     <div class="muted">"Manage appearance, active browser sessions, linked sign-in providers, and recent security activity."</div>
                 </div>
                 <div class="pill-group">
@@ -488,7 +488,7 @@ pub fn AccountSettingsView(
             })}
 
             <section class="section-card" aria-label="Appearance">
-                <h3 style="margin-top:0;">"Appearance"</h3>
+                <h3 class="u-mt-0">"Appearance"</h3>
                 <div class="pill-group">
                     {ThemeMode::VARIANTS.iter().copied().map(|mode| view! {
                         <button
@@ -529,7 +529,7 @@ pub fn AccountSettingsView(
                     view! {
                         <div>
                             <section class="section-card" aria-label="Profile and MCP endpoint">
-                                <h3 style="margin-top:0;">"Profile"</h3>
+                                <h3 class="u-mt-0">"Profile"</h3>
                                 <div class="list-row">
                                     <div>
                                         <div class="muted">"Signed-in user"</div>
@@ -541,9 +541,9 @@ pub fn AccountSettingsView(
                                     </div>
                                 </div>
                                 <div class="list-row">
-                                    <div style="min-width:0;flex:1;">
+                                    <div class="u-min-w-0 u-flex-1">
                                         <div class="muted">"MCP endpoint URL"</div>
-                                        <div class="mono" style="overflow-wrap:anywhere;">{info.mcp_url.clone()}</div>
+                                        <div class="mono u-wrap-anywhere">{info.mcp_url.clone()}</div>
                                     </div>
                                     <button
                                         type="button"
@@ -577,11 +577,11 @@ pub fn AccountSettingsView(
                                     <div class="list-row">
                                         <div>
                                             <div class="muted">"External authorization issuer"</div>
-                                            <div class="mono" style="overflow-wrap:anywhere;">{info.external_as_issuer.clone()}</div>
+                                            <div class="mono u-wrap-anywhere">{info.external_as_issuer.clone()}</div>
                                         </div>
                                     </div>
                                 })}
-                                <div class="muted" style="margin-top:8px;font-size:12px;">
+                                <div class="muted u-mt-8 u-text-12">
                                     {format!(
                                         "Authenticated at {} - Fresh auth valid until {}",
                                         info.authenticated_at, info.fresh_auth_until
@@ -590,8 +590,8 @@ pub fn AccountSettingsView(
                             </section>
 
                             <section class="section-card" aria-label="Active browser sessions">
-                                <div class="filter-bar" style="margin-bottom:10px;">
-                                    <h3 style="margin:0;">{format!("Active browser sessions ({session_count})")}</h3>
+                                <div class="filter-bar u-mb-10">
+                                    <h3 class="u-m-0">{format!("Active browser sessions ({session_count})")}</h3>
                                     <button
                                         type="button"
                                         class="btn btn-sm btn-danger"
@@ -632,9 +632,9 @@ pub fn AccountSettingsView(
                                                 };
                                                 view! {
                                                     <div class="list-row">
-                                                        <div style="min-width:0;flex:1;">
-                                                            <div class="pill-group" style="align-items:center;">
-                                                                <strong style="overflow-wrap:anywhere;">{ua}</strong>
+                                                        <div class="u-min-w-0 u-flex-1">
+                                                            <div class="pill-group u-items-center">
+                                                                <strong class="u-wrap-anywhere">{ua}</strong>
                                                                 {is_current.then(|| view! {
                                                                     <span class="badge">"Current"</span>
                                                                 })}
@@ -642,7 +642,7 @@ pub fn AccountSettingsView(
                                                                     <span class="badge">{s.provider_id.clone()}</span>
                                                                 })}
                                                             </div>
-                                                            <div class="muted" style="font-size:12px;">
+                                                            <div class="muted u-text-12">
                                                                 {format!(
                                                                     "Last seen {} - Idle expires {} - Created {}",
                                                                     s.last_seen_at, s.idle_expires_at, s.created_at
@@ -689,7 +689,7 @@ pub fn AccountSettingsView(
                             </section>
 
                             <section class="section-card" aria-label="Linked sign-in identities">
-                                <h3 style="margin-top:0;">{format!("Linked sign-in identities ({identity_count})")}</h3>
+                                <h3 class="u-mt-0">{format!("Linked sign-in identities ({identity_count})")}</h3>
                                 {if info.identities.is_empty() {
                                     view! { <p class="muted">"No linked identities found."</p> }.into_any()
                                 } else {
@@ -706,14 +706,14 @@ pub fn AccountSettingsView(
                                                 let label_confirm = label.clone();
                                                 view! {
                                                     <div class="list-row">
-                                                        <div style="min-width:0;flex:1;">
-                                                            <div class="pill-group" style="align-items:center;">
+                                                        <div class="u-min-w-0 u-flex-1">
+                                                            <div class="pill-group u-items-center">
                                                                 <strong>{label}</strong>
                                                                 {ident.email_verified.then(|| view! {
                                                                     <span class="badge">"Verified"</span>
                                                                 })}
                                                             </div>
-                                                            <div class="muted mono" style="font-size:12px;overflow-wrap:anywhere;">
+                                                            <div class="muted mono u-text-12 u-wrap-anywhere">
                                                                 {format!(
                                                                     "{} - sub={}{}",
                                                                     ident.issuer,
@@ -766,7 +766,7 @@ pub fn AccountSettingsView(
                                 }}
 
                                 {prov_err.map(|msg| view! {
-                                    <div class="banner banner-warn" style="margin-top:12px;">
+                                    <div class="banner banner-warn u-mt-12">
                                         <span>{format!("Could not load sign-in providers: {msg}")}</span>
                                         <button
                                             type="button"
@@ -780,8 +780,8 @@ pub fn AccountSettingsView(
                                 })}
 
                                 {(!provider_list.is_empty()).then(|| view! {
-                                    <div style="margin-top:14px;padding-top:12px;border-top:1px solid var(--border);">
-                                        <div class="muted" style="margin-bottom:8px;font-size:12px;">
+                                    <div class="u-mt-14 u-pt-12 u-border-t">
+                                        <div class="muted u-mb-8 u-text-12">
                                             "Link another sign-in provider (requires fresh authentication):"
                                         </div>
                                         <div class="pill-group">
@@ -816,8 +816,8 @@ pub fn AccountSettingsView(
                             </section>
 
                             <section class="section-card" aria-label="Recent security activity">
-                                <div class="filter-bar" style="margin-bottom:10px;">
-                                    <h3 style="margin:0;">
+                                <div class="filter-bar u-mb-10">
+                                    <h3 class="u-m-0">
                                         {format!("Recent security activity ({total_audit})")}
                                     </h3>
                                     {(total_audit > 0).then(|| view! {
@@ -869,18 +869,18 @@ pub fn AccountSettingsView(
                                                         });
                                                         view! {
                                                             <tr>
-                                                                <td class="mono muted" style="white-space:nowrap;">{entry.occurred_at}</td>
+                                                                <td class="mono muted u-nowrap">{entry.occurred_at}</td>
                                                                 <td><span class="badge">{entry.action}</span></td>
                                                                 <td class="mono">{entry.actor}</td>
-                                                                <td class="mono muted" style="white-space:nowrap;">
+                                                                <td class="mono muted u-nowrap">
                                                                     {entry.provider_id.map(|p| view! {
-                                                                        <span class="badge" style="margin-right:4px;">{p}</span>
+                                                                        <span class="badge u-mr-4">{p}</span>
                                                                     })}
                                                                     {session_short.map(|short| view! {
                                                                         <span>{format!("sid:{short}")}</span>
                                                                     })}
                                                                 </td>
-                                                                <td class="muted" style="overflow-wrap:anywhere;">
+                                                                <td class="muted u-wrap-anywhere">
                                                                     {if summary.is_empty() { "-".to_string() } else { summary }}
                                                                 </td>
                                                             </tr>

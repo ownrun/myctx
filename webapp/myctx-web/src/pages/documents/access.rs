@@ -199,8 +199,8 @@ pub fn AccessPanel(
 
     view! {
         <div class="panel-box">
-            <h3 style="margin-top:0;">"Access & Sharing"</h3>
-            <p class="muted" style="margin-top:0;">
+            <h3 class="u-mt-0">"Access & Sharing"</h3>
+            <p class="muted u-mt-0">
                 {move || {
                     let d = doc.get();
                     format!("Space: {} - Your access: {}", d.space, d.my_access)
@@ -246,32 +246,33 @@ pub fn AccessPanel(
                 </form>
             </Show>
 
-            <h4 style="margin:14px 0 8px;">"Members"</h4>
-            <Show when=is_owner>
-                <form on:submit=add_member class="inline-form">
-                    <input
-                        type="text"
-                        placeholder="Username (e.g. alice)"
-                        class="text-input"
-                        prop:value=move || member_name.get()
-                        on:input=move |ev| set_member_name.set(event_target_value(&ev))
-                    />
-                    <select
-                        class="text-input"
-                        prop:value=move || member_role.get()
-                        on:change=move |ev| set_member_role.set(event_target_value(&ev))
-                    >
-                        <option value="read">"read"</option>
-                        <option value="write">"write"</option>
-                        <option value="owner">"owner"</option>
-                    </select>
-                    <button type="submit" class="btn btn-primary btn-sm" disabled=move || busy.get()>
-                        "Add member"
-                    </button>
-                </form>
-            </Show>
+            <section aria-label="People with access">
+                <h4 class="u-my-14-8">"Members"</h4>
+                <Show when=is_owner>
+                    <form on:submit=add_member class="inline-form">
+                        <input
+                            type="text"
+                            placeholder="Username..."
+                            class="text-input"
+                            prop:value=move || member_name.get()
+                            on:input=move |ev| set_member_name.set(event_target_value(&ev))
+                        />
+                        <select
+                            class="text-input"
+                            prop:value=move || member_role.get()
+                            on:change=move |ev| set_member_role.set(event_target_value(&ev))
+                        >
+                            <option value="read">"read"</option>
+                            <option value="write">"write"</option>
+                            <option value="owner">"owner"</option>
+                        </select>
+                        <button type="submit" class="btn btn-primary btn-sm" disabled=move || busy.get()>
+                            "Add"
+                        </button>
+                    </form>
+                </Show>
 
-            <div class="table-card" style="margin-bottom:14px;">
+            <div class="table-card u-mb-14">
                 <table>
                     <thead>
                         <tr>
@@ -296,9 +297,11 @@ pub fn AccessPanel(
                                         <td>
                                             {if owner {
                                                 let prev_role = cur_role.clone();
+                                                let role_label = format!("Access role for {name_role}");
                                                 view! {
                                                     <select
                                                         class="text-input"
+                                                        aria-label=role_label
                                                         prop:value=cur_role
                                                         on:change=move |ev| {
                                                             let select_el = ev
@@ -406,8 +409,9 @@ pub fn AccessPanel(
                     </tbody>
                 </table>
             </div>
+            </section>
 
-            <h4 style="margin:14px 0 8px;">"Linked circles"</h4>
+            <h4 class="u-my-14-8">"Linked circles"</h4>
             <Show when=is_owner>
                 <form on:submit=link_circle class="inline-form">
                     <input

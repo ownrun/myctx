@@ -13,10 +13,10 @@ pub fn DiffView(
 
     view! {
         <div>
-            <div class="pill-group" style="margin-bottom:10px;">
+            <div class="pill-group u-mb-10">
                 <span class="badge badge-ok">{format!("+{} lines", diff.added)}</span>
                 <span class="badge badge-warn">{format!("-{} lines", diff.removed)}</span>
-                <span class="muted" style="font-size:12px;">{comparison_label}</span>
+                <span class="muted u-text-12">{comparison_label}</span>
             </div>
 
             {(!meta_changes.is_empty()).then(|| view! {

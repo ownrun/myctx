@@ -802,7 +802,7 @@ pub fn CommandPalette(
                                 </div>
                             }.into_any();
                         }
-                        view! { <span style="display:none;"></span> }.into_any()
+                        view! { <span class="u-hidden"></span> }.into_any()
                     }}
 
                     {[

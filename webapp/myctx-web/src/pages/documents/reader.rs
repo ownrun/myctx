@@ -69,6 +69,7 @@ pub fn DocumentReaderView(
     let (preview_target, set_preview_target) = signal(Option::<PreviewTarget>::None);
     let (lifecycle_busy, set_lifecycle_busy) = signal(false);
     let (secret_dirty, set_secret_dirty) = signal(false);
+    let (upload_busy, set_upload_busy) = signal(false);
     let (highlighted_file_id, set_highlighted_file_id) = signal(Option::<Uuid>::None);
     let (highlighted_secret_key, set_highlighted_secret_key) = signal(Option::<String>::None);
 
@@ -99,7 +100,8 @@ pub fn DocumentReaderView(
         let dirty_or_busy = editor
             .get()
             .is_some_and(|ed| ed.editing && (ed.is_dirty() || ed.is_busy()))
-            || secret_dirty.get();
+            || secret_dirty.get()
+            || upload_busy.get();
         on_unsaved(dirty_or_busy);
     });
 
@@ -245,6 +247,7 @@ pub fn DocumentReaderView(
         if lifecycle_busy.get_untracked()
             || loading_full.get_untracked()
             || secret_dirty.get_untracked()
+            || upload_busy.get_untracked()
             || editor.get_untracked().is_some_and(|ed| ed.editing)
         {
             return;
@@ -459,6 +462,7 @@ pub fn DocumentReaderView(
     let toggle_archive = move |_| {
         if is_editing.get_untracked()
             || secret_dirty.get_untracked()
+            || upload_busy.get_untracked()
             || lifecycle_busy.get_untracked()
         {
             return;
@@ -519,6 +523,10 @@ pub fn DocumentReaderView(
             on_flash("Save or discard unsaved secret edits before switching panels.".to_string());
             return false;
         }
+        if panel != DocPanel::Files && upload_busy.get_untracked() {
+            on_flash("Wait for or cancel the active upload before switching panels.".to_string());
+            return false;
+        }
         if panel != DocPanel::Reader {
             edit_load_gen.bump();
             set_loading_full.set(false);
@@ -569,6 +577,7 @@ pub fn DocumentReaderView(
             || is_typing_target(ev.target())
             || is_editing.get_untracked()
             || secret_dirty.get_untracked()
+            || upload_busy.get_untracked()
         {
             return;
         }
@@ -614,11 +623,11 @@ pub fn DocumentReaderView(
                     </button>
                 </div>
             }.into_any(),
-            Some(Ok(_)) => view! { <span style="display:none;"></span> }.into_any(),
+            Some(Ok(_)) => view! { <span class="u-hidden"></span> }.into_any(),
         }}
 
         <Show when=move || is_loaded_ok.get()>
-            <div style="margin-bottom:12px;display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;">
+            <div class="u-mb-12 u-flex u-justify-between u-items-center u-gap-10 u-flex-wrap">
                 <div class="crumb-row">
                     <button
                         type="button"
@@ -684,6 +693,7 @@ pub fn DocumentReaderView(
                     <button
                         type="button"
                         class="btn btn-sm"
+                        aria-label="Attached files"
                         class:btn-primary=move || active_panel.get() == DocPanel::Files
                         on:click=move |_| { open_panel(DocPanel::Files); }
                     >
@@ -703,6 +713,7 @@ pub fn DocumentReaderView(
                     <button
                         type="button"
                         class="btn btn-sm"
+                        aria-label="Access and sharing"
                         class:btn-primary=move || active_panel.get() == DocPanel::Access
                         on:click=move |_| { open_panel(DocPanel::Access); }
                     >
@@ -739,7 +750,7 @@ pub fn DocumentReaderView(
                         <button
                             type="button"
                             class="btn btn-sm"
-                            disabled=move || lifecycle_busy.get() || is_editing.get() || secret_dirty.get()
+                            disabled=move || lifecycle_busy.get() || is_editing.get() || secret_dirty.get() || upload_busy.get()
                             on:click=toggle_archive
                         >
                             {move || {
@@ -894,7 +905,7 @@ pub fn DocumentReaderView(
                                         />
                                     </Show>
                                     <Show when=move || doc_state.get().and_then(Result::ok).is_some_and(|d| d.body_truncated)>
-                                        <div class="banner banner-warn" style="margin-top:16px;">
+                                        <div class="banner banner-warn u-mt-16">
                                             <span>"Showing first part of a long document."</span>
                                             <button
                                                 type="button"
@@ -955,7 +966,7 @@ pub fn DocumentReaderView(
                                     let raw = editor.get().map(|ed| ed.draft_title).unwrap_or_default();
                                     match DocumentTitle::try_new(&raw) {
                                         Ok(_) => view! {
-                                            <div class="muted" style="margin-top:4px;">
+                                            <div class="muted u-mt-4">
                                                 {format!("{}/{} chars", raw.chars().count(), DocumentTitle::MAX_CHARS)}
                                             </div>
                                         }.into_any(),
@@ -965,7 +976,7 @@ pub fn DocumentReaderView(
                                     }
                                 }}
 
-                                <div class="tag-list" style="margin-top:12px;">
+                                <div class="tag-list u-mt-12">
                                     {move || editor
                                         .get()
                                         .map(|ed| ed.draft_tags)
@@ -978,7 +989,7 @@ pub fn DocumentReaderView(
                                                     <span>{label}</span>
                                                     <button
                                                         type="button"
-                                                        style="border:none;background:none;color:inherit;cursor:pointer;padding:0 2px;"
+                                                        class="u-border-none u-bg-none u-text-inherit u-pointer u-px-2"
                                                         on:click=move |_| {
                                                             load_gen.bump();
                                                             set_editor.update(|slot| {
@@ -997,19 +1008,18 @@ pub fn DocumentReaderView(
                                         .collect_view()}
                                 </div>
 
-                                <form on:submit=add_tag style="display:flex;gap:8px;margin-bottom:14px;">
+                                <form on:submit=add_tag class="u-flex u-gap-8 u-mb-14">
                                     <input
                                         type="text"
                                         placeholder="Add tag..."
                                         maxlength=Tag::MAX_CHARS.to_string()
-                                        class="text-input"
-                                        style="min-width:240px;"
+                                        class="text-input u-min-w-240"
                                         prop:value=move || tag_input.get()
                                         on:input=move |ev| set_tag_input.set(event_target_value(&ev))
                                     />
                                     <button type="submit" class="btn btn-sm">"Add tag"</button>
                                 </form>
-                                {move || tag_error.get().map(|e| view! { <div class="field-error" style="margin-bottom:10px;">{e}</div> })}
+                                {move || tag_error.get().map(|e| view! { <div class="field-error u-mb-10">{e}</div> })}
 
                                 <textarea
                                     class="body-textarea"
@@ -1062,6 +1072,7 @@ pub fn DocumentReaderView(
                                     secrets_enabled=secrets_enabled
                                     can_access_vault=can_access_vault
                                     uploads=uploads_store.get_value()
+                                    on_upload_busy=Callback::new(move |busy| set_upload_busy.set(busy))
                                     on_preview=Callback::new(move |t| set_preview_target.set(Some(t)))
                                     on_reload_doc=Callback::new(move |()| load_document())
                                     on_flash=Callback::new(on_flash)

@@ -8,7 +8,7 @@ test('the release Wasm bundle boots and renders the signed-out session', async (
     authenticated: false, sources_enabled: false, allow_secrets: false, oidc_display_name: 'Demo',
   } }));
   await page.goto('http://127.0.0.1:4175/');
-  const link = page.getByRole('link', { name: 'Continue with Demo' });
+  const link = page.getByRole('link', { name: 'Continue to Demo' });
   await link.waitFor();
   assert.match(await link.getAttribute('href'), /^\/login(?:\?return_to=.+)?$/);
 });
@@ -484,7 +484,7 @@ test('settings agents tab edits access limits, enforces optimistic revision, and
   await page.goto('http://127.0.0.1:4175/?tab=agents');
   await page.getByRole('heading', { name: 'Agent access' }).waitFor();
   await page.locator('tr', { hasText: 'Research Bot' }).getByRole('button', { name: 'Manage' }).click();
-  // Svelte canonical permalink uses `agent=<digest>`.
+  // Canonical permalink uses `agent=<digest>`.
   assert.equal(new URL(page.url()).searchParams.get('agent'), AGENT_1);
   await page.getByRole('button', { name: 'Tax Return' }).waitFor();
   assert.equal(await page.getByRole('button', { name: 'Private Diary' }).count(), 0);
@@ -2328,4 +2328,355 @@ test('palette search resets origin filter, reuses preview in one request, and fi
   assert.equal(await page.getByText('No matching files').count(), 0);
   await page.getByRole('button', { name: 'Retry', exact: true }).click();
   await page.getByText('invoice-2026.pdf', { exact: true }).waitFor();
+});
+
+test('Wasm bundle boots cleanly under strict CSP with zero securitypolicyviolation events', async (t) => {
+  const page = await browserPage(t);
+  await page.addInitScript(() => {
+    window.__cspViolations = [];
+    window.addEventListener('securitypolicyviolation', (event) => {
+      window.__cspViolations.push({
+        directive: event.violatedDirective,
+        blockedURI: event.blockedURI,
+      });
+    });
+  });
+  await page.route('**/api/me', (route) => route.fulfill({ json: SIGNED_IN_ME }));
+  await page.route('**/api/content/overview*', (route) => route.fulfill({ json: EMPTY_OVERVIEW }));
+  await page.route('**/api/content/documents*', (route) => route.fulfill({
+    json: { mode: 'browse', sort: 'updated', documents: [], related_tags: [], has_more: false, next_offset: null },
+  }));
+
+  const STRICT_CSP = "default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self'; img-src 'self'; frame-src 'self'; connect-src 'self'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'";
+  await page.route('http://127.0.0.1:4175/', (route) => route.fulfill({
+    status: 200,
+    headers: {
+      'content-type': 'text/html; charset=utf-8',
+      'content-security-policy': STRICT_CSP,
+    },
+    body: [
+      '<!doctype html>',
+      '<html lang="en"><head><meta charset="utf-8" /><title>myctx</title>',
+      '<link rel="stylesheet" href="/style.css" />',
+      '<script type="module" src="/csp-boot.js"></script>',
+      '</head><body></body></html>',
+    ].join(''),
+  }));
+  await page.route('http://127.0.0.1:4175/csp-boot.js', (route) => route.fulfill({
+    status: 200,
+    headers: { 'content-type': 'text/javascript; charset=utf-8' },
+    body: 'import init from "/myctx-web.js"; init({ module_or_path: "/myctx-web_bg.wasm" });\n',
+  }));
+
+  await page.goto('http://127.0.0.1:4175/');
+  await page.getByText('No documents yet').waitFor();
+  await page.keyboard.press('Control+k');
+  await page.getByRole('dialog', { name: 'Quick jump and search' }).waitFor();
+  await page.keyboard.press('Escape');
+  await page.keyboard.press('?');
+  await page.getByRole('dialog', { name: 'Keyboard shortcuts' }).waitFor();
+  await page.keyboard.press('Escape');
+  assert.deepEqual(await page.evaluate(() => window.__cspViolations), []);
+});
+
+test('delayed attachment upload guards panel switches until upload persists and hides file input', async (t) => {
+  const page = await browserPage(t);
+  const docId = '01950000-0000-7000-8000-000000000901';
+  const fileId = '01950000-0000-7000-8000-000000000902';
+  let uploadedFile = null;
+  let releaseUpload;
+  const uploadStarted = new Promise((resolve) => {
+    releaseUpload = resolve;
+  });
+  let allowFinish;
+  const uploadGate = new Promise((resolve) => {
+    allowFinish = resolve;
+  });
+
+  await page.route('**/api/me', (route) => route.fulfill({
+    json: {
+      ...SIGNED_IN_ME,
+      uploads: {
+        multipart_enabled: false,
+        single_shot_enabled: true,
+        upload_cutoff_bytes: 5 * 1024 * 1024,
+        max_blob_bytes: 5 * 1024 * 1024,
+      },
+    },
+  }));
+  await page.route('**/api/content/overview*', (route) => route.fulfill({
+    json: { ...EMPTY_OVERVIEW, can_access_vault: true },
+  }));
+  await page.route(`**/api/content/documents/${docId}/files`, async (route) => {
+    if (route.request().method() === 'POST') {
+      releaseUpload();
+      await uploadGate;
+      uploadedFile = {
+        id: fileId,
+        filename: 'delayed-note.txt',
+        mime_type: 'text/plain',
+        size_bytes: 12,
+        description: '',
+        is_secret: false,
+        storage_kind: 'managed',
+        external_uri: null,
+        downloadable: true,
+        preview_kind: 'text',
+        revision: 1,
+        has_previous_versions: false,
+        created_at: '2026-12-20T10:00:00Z',
+      };
+      return route.fulfill({
+        status: 201,
+        json: {
+          file_id: fileId,
+          document_id: docId,
+          space: 'alice',
+          filename: 'delayed-note.txt',
+          description: '',
+          mime_type: 'text/plain',
+          size_bytes: 12,
+          checksum: '0'.repeat(64),
+          storage: 'blob',
+          created_by: 'alice',
+          created_at: '2026-12-20T10:00:00Z',
+        },
+      });
+    }
+    return route.continue();
+  });
+  await page.route(`**/api/content/documents/${docId}*`, (route) => route.fulfill({
+    json: {
+      id: docId,
+      space: 'alice',
+      title: 'Delayed Upload Doc',
+      body: 'Body text',
+      body_total_chars: 9,
+      body_offset: 0,
+      body_truncated: false,
+      next_body_offset: null,
+      tags: [],
+      external_key: null,
+      starts_on: null,
+      ends_on: null,
+      days_left: null,
+      version: 1,
+      created_at: '2026-12-20T10:00:00Z',
+      updated_at: '2026-12-20T10:00:00Z',
+      archived_at: null,
+      has_secret: false,
+      secret_version: null,
+      can_reveal_secret: false,
+      can_manage_secret: false,
+      my_access: 'owner',
+      members: [],
+      circles: [],
+      files: uploadedFile ? [uploadedFile] : [],
+    },
+  }));
+
+  await page.goto(`http://127.0.0.1:4175/?document=${docId}`);
+  await page.getByRole('heading', { name: 'Delayed Upload Doc', exact: true }).waitFor();
+  await page.getByRole('button', { name: 'Attached files', exact: true }).click();
+
+  const fileInput = page.getByLabel('Choose file to attach');
+  const display = await fileInput.evaluate((el) => getComputedStyle(el).display);
+  assert.equal(display, 'none', 'hidden file input with .u-hidden must compute to display: none');
+
+  await fileInput.setInputFiles({
+    name: 'delayed-note.txt',
+    mimeType: 'text/plain',
+    buffer: Buffer.from('hello world!'),
+  });
+  await page.getByRole('button', { name: 'Confirm upload', exact: true }).click();
+  await uploadStarted;
+
+  // Filename appears in progress card immediately, before persistence completes.
+  await page.getByText('delayed-note.txt', { exact: true }).first().waitFor();
+  assert.equal(
+    await page.getByRole('link', { name: 'Download delayed-note.txt', exact: true }).count(),
+    0,
+  );
+
+  // Attempting to switch panels during an active upload is guarded rather than aborting silently.
+  await page.getByRole('button', { name: 'Access and sharing', exact: true }).click();
+  await page.getByText('Wait for or cancel the active upload before switching panels.').waitFor();
+
+  // Once the upload resolves, the Download link appears and panel switching succeeds.
+  allowFinish();
+  await page.getByRole('link', { name: 'Download delayed-note.txt', exact: true }).waitFor();
+  await page.getByRole('button', { name: 'Access and sharing', exact: true }).click();
+  await page.getByRole('region', { name: 'People with access' }).waitFor();
+});
+
+test('theme preserves myctx_console_theme, tracks OS prefers-color-scheme in System mode, and keeps dark primary button contrast', async (t) => {
+  const page = await browserPage(t);
+  await page.route('**/api/me', (route) => route.fulfill({ json: SIGNED_IN_ME }));
+  await page.route('**/api/content/overview*', (route) => route.fulfill({ json: EMPTY_OVERVIEW }));
+  await page.route('**/api/auth', (route) => route.fulfill({
+    json: {
+      user: 'alice',
+      user_id: SIGNED_IN_ME.user_id,
+      target_space: 'alice',
+      mcp_url: 'https://myctx.example.com/mcp',
+      external_as_issuer: 'https://idp.example.com',
+      current_session_id: '01950000-0000-7000-8000-000000000100',
+      authenticated_at: '2026-12-20T00:00:00Z',
+      fresh_auth_until: '2026-12-20T13:00:00Z',
+      sessions: [],
+      identities: [],
+      audit_log: [],
+    },
+  }));
+  await page.route('**/api/auth/providers', (route) => route.fulfill({
+    json: { providers: [{ id: 'dex', display_name: 'Demo', registration: 'open' }] },
+  }));
+
+  // 1. Existing myctx_console_theme="dark" preference is respected and dark .btn-primary has high contrast.
+  await page.addInitScript(() => {
+    if (!window.__themeTestSeeded) {
+      window.__themeTestSeeded = true;
+      localStorage.setItem('myctx_console_theme', 'dark');
+    }
+  });
+  await page.goto('http://127.0.0.1:4175/?tab=auth');
+  await page.getByRole('heading', { name: 'Account & Security' }).waitFor();
+  assert.equal(await page.evaluate(() => document.documentElement.getAttribute('data-theme')), 'dark');
+
+  const contrast = await page.evaluate(() => {
+    const btn = document.querySelector('.btn-primary');
+    if (!btn) return 0;
+    const parseRgb = (str) => str.match(/\d+/g).slice(0, 3).map(Number);
+    const lum = ([r, g, b]) => {
+      const ch = [r, g, b].map((v) => {
+        const s = v / 255;
+        return s <= 0.03928 ? s / 12.92 : ((s + 0.055) / 1.055) ** 2.4;
+      });
+      return 0.2126 * ch[0] + 0.7152 * ch[1] + 0.0722 * ch[2];
+    };
+    const cs = getComputedStyle(btn);
+    const l1 = lum(parseRgb(cs.color));
+    const l2 = lum(parseRgb(cs.backgroundColor));
+    return (Math.max(l1, l2) + 0.05) / (Math.min(l1, l2) + 0.05);
+  });
+  assert.ok(contrast >= 4.5, `expected dark .btn-primary contrast >= 4.5, got ${contrast.toFixed(2)}`);
+
+  // 2. Switching to System removes data-theme and live-tracks OS colorScheme changes.
+  await page.getByRole('button', { name: 'System', exact: true }).click();
+  assert.equal(await page.evaluate(() => document.documentElement.getAttribute('data-theme')), null);
+  assert.equal(await page.evaluate(() => localStorage.getItem('myctx_console_theme')), null);
+
+  await page.emulateMedia({ colorScheme: 'dark' });
+  const darkBg = await page.evaluate(() => getComputedStyle(document.body).backgroundColor);
+  await page.emulateMedia({ colorScheme: 'light' });
+  const lightBg = await page.evaluate(() => getComputedStyle(document.body).backgroundColor);
+  assert.notEqual(darkBg, lightBg, 'System theme must respond live to prefers-color-scheme changes');
+});
+
+test('narrow mobile viewports avoid horizontal overflow on feed and source rule forms', async (t) => {
+  const page = await browserPage(t);
+  const srcId = '01950000-0000-7000-8000-000000000950';
+  const imapSource = {
+    id: srcId,
+    kind: 'imap',
+    name: 'Household Mail',
+    host: 'imap.example.com',
+    port: 993,
+    tls_mode: 'implicit',
+    username: 'alice@example.com',
+    folders: ['INBOX'],
+    default_tags: ['email'],
+    sender_rules_text: 'billing@utility.example=bills',
+    only_matching_rules: false,
+    save_attachments: true,
+    max_initial_messages: 50,
+    poll_interval_secs: 300,
+    sync_mode: 'manual',
+    enabled: true,
+    last_sync_at: null,
+    last_success_at: null,
+    next_sync_at: null,
+    last_sync_count: 0,
+    consecutive_errors: 0,
+    last_error: null,
+  };
+  await page.route('**/api/me', (route) => route.fulfill({
+    json: {
+      ...SIGNED_IN_ME,
+      sources_enabled: true,
+      defaults: { max_initial_messages: 50, poll_interval_secs: 300 },
+      sources: [imapSource],
+    },
+  }));
+  await page.route('**/api/content/overview*', (route) => route.fulfill({ json: EMPTY_OVERVIEW }));
+  await page.route('**/api/sources/feed', (route) => route.fulfill({
+    json: {
+      cached: false,
+      sources: [
+        {
+          source_id: srcId,
+          source_name: 'Household Mail',
+          kind: 'imap',
+          folder: 'INBOX',
+          uidvalidity: 7,
+          ok: true,
+          error: null,
+          hit_count: 1,
+          new_count: 1,
+        },
+      ],
+      counts: { new: 1, imported: 0, dismissed: 0, archived: 0, total: 1 },
+      messages: [
+        {
+          source_id: srcId,
+          source_name: 'Household Mail',
+          kind: 'imap',
+          folder: 'INBOX',
+          uidvalidity: 7,
+          uid: 42,
+          from: 'Billing <billing@utility.example>',
+          to: 'alice@example.com',
+          subject: 'Monthly utility bill statement with long subject line for mobile layout verification',
+          date: '2026-12-20T09:00:00Z',
+          message_id: '<m950@example.com>',
+          size_bytes: 2048,
+          unseen: true,
+          has_attachments: true,
+          external_key: 'email:42',
+          import_status: 'new',
+          existing_document_id: null,
+          existing_space: null,
+          thread_id: null,
+          thread_count: 1,
+          thread_participants: [],
+          thread_messages: [],
+        },
+      ],
+      has_more: false,
+    },
+  }));
+
+  for (const width of [320, 375, 820]) {
+    await page.setViewportSize({ width, height: 800 });
+    await page.goto('http://127.0.0.1:4175/?tab=feed');
+    await page.getByText('Monthly utility bill statement').waitFor();
+    const feedOverflow = await page.evaluate(
+      () => document.documentElement.scrollWidth - window.innerWidth,
+    );
+    assert.ok(
+      feedOverflow <= 1,
+      `feed overflowed at ${width}px by ${feedOverflow}px`,
+    );
+
+    await page.goto('http://127.0.0.1:4175/?tab=sources');
+    await page.getByRole('button', { name: 'Edit', exact: true }).first().click();
+    await page.getByPlaceholder('billing@utility.example').or(page.getByRole('button', { name: /Add rule/i })).first().waitFor();
+    const sourceOverflow = await page.evaluate(
+      () => document.documentElement.scrollWidth - window.innerWidth,
+    );
+    assert.ok(
+      sourceOverflow <= 1,
+      `sources form overflowed at ${width}px by ${sourceOverflow}px`,
+    );
+  }
 });

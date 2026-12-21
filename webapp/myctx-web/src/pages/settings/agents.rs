@@ -539,7 +539,7 @@ pub fn AgentsSettingsView(
         });
     });
 
-    // Refresh directory on window focus when idle (matching Svelte).
+    // Refresh directory on window focus when idle.
     let focus_handle = window_event_listener(ev::focus, move |_| {
         if !loading.get_untracked()
             && !saving.get_untracked()
@@ -804,7 +804,7 @@ pub fn AgentsSettingsView(
         <div>
             <div class="sheet-header">
                 <div>
-                    <h2 style="margin:0;">"Agent access"</h2>
+                    <h2 class="u-m-0">"Agent access"</h2>
                     <div class="muted">"Control which documents, ordinary files, and circles each connected AI assistant can access."</div>
                 </div>
                 <button
@@ -893,7 +893,7 @@ pub fn AgentsSettingsView(
                             return view! {
                                 <div>
                                     <div class="filter-bar">
-                                        <div class="pill-group" style="align-items:center;">
+                                        <div class="pill-group u-items-center">
                                             <button
                                                 type="button"
                                                 class="btn btn-sm"
@@ -903,7 +903,7 @@ pub fn AgentsSettingsView(
                                             >
                                                 "All agents"
                                             </button>
-                                            <h3 style="margin:0;">{agent_label(&fallback)}</h3>
+                                            <h3 class="u-m-0">{agent_label(&fallback)}</h3>
                                             <span class="badge">"Approvals only"</span>
                                         </div>
                                     </div>
@@ -917,8 +917,7 @@ pub fn AgentsSettingsView(
                             <div class="section-card">
                                 <button
                                     type="button"
-                                    class="btn btn-sm"
-                                    style="margin-bottom:10px;"
+                                    class="btn btn-sm u-mb-10"
                                     on:click=move |_| {
                                         let _ = on_select_route.try_run(SettingsRoute::agents(None));
                                     }
@@ -970,7 +969,7 @@ pub fn AgentsSettingsView(
                     return view! {
                         <div>
                             <div class="filter-bar">
-                                <div class="pill-group" style="align-items:center;">
+                                <div class="pill-group u-items-center">
                                     <button
                                         type="button"
                                         class="btn btn-sm"
@@ -980,7 +979,7 @@ pub fn AgentsSettingsView(
                                     >
                                         "All agents"
                                     </button>
-                                    <h3 style="margin:0;">{agent.name.clone()}</h3>
+                                    <h3 class="u-m-0">{agent.name.clone()}</h3>
                                     <span class="badge">
                                         {if connected { "Connected" } else { "Disconnected" }}
                                     </span>
@@ -1078,13 +1077,13 @@ pub fn AgentsSettingsView(
                             })}
 
                             {is_external_as.then(|| view! {
-                                <p class="muted" style="font-size:13px;">
+                                <p class="muted u-text-13">
                                     "These limits apply to all unidentified apps on this account."
                                 </p>
                             })}
 
                             <section class="section-card" aria-label="Agent connection details">
-                                <div class="muted" style="font-size:12px;">
+                                <div class="muted u-text-12">
                                     {format!(
                                         "Client: {} - Issuer: {} - Last seen: {} - Active tokens: {}",
                                         agent.client, agent.issuer, agent.seen, token_count
@@ -1094,7 +1093,7 @@ pub fn AgentsSettingsView(
                                     let mut sorted: Vec<String> = active_scopes.into_iter().collect();
                                     sorted.sort();
                                     view! {
-                                        <div class="pill-group" style="margin-top:8px;">
+                                        <div class="pill-group u-mt-8">
                                             {sorted.into_iter().map(|s| view! {
                                                 <span class="badge mono">{s}</span>
                                             }).collect_view()}
@@ -1110,13 +1109,13 @@ pub fn AgentsSettingsView(
                                 let page_ready = page.get().is_some_and(|p| Some(p.revision) == snap_rev);
                                 view! {
                                     <section class="section-card" aria-label="Edit agent access limits">
-                                        <h3 style="margin-top:0;">"Access scope"</h3>
+                                        <h3 class="u-mt-0">"Access scope"</h3>
                                         {(!is_external_as).then(|| view! {
-                                            <p class="muted" style="margin-top:0;font-size:13px;">
+                                            <p class="muted u-mt-0 u-text-13">
                                                 "Changes apply to this agent on all devices using this account."
                                             </p>
                                         })}
-                                        <div class="pill-group" style="margin-bottom:10px;">
+                                        <div class="pill-group u-mb-10">
                                             <button
                                                 type="button"
                                                 class="btn btn-sm"
@@ -1143,13 +1142,13 @@ pub fn AgentsSettingsView(
                                             let doc_word = if doc_count == 1 { "document" } else { "documents" };
                                             let circ_word = if circ_count == 1 { "circle" } else { "circles" };
                                             view! {
-                                                <div style="margin-bottom:12px;">
-                                                    <p class="muted" style="margin:0 0 8px 0;font-size:12px;">
+                                                <div class="u-mb-12">
+                                                    <p class="muted u-mb-8-only u-text-12">
                                                         "Includes future documents in selected circles. The agent cannot create documents, change sharing, or use external sources."
                                                     </p>
                                                     {(!available_circles.is_empty()).then(|| view! {
-                                                        <div style="margin-bottom:8px;">
-                                                            <div class="muted" style="font-size:12px;margin-bottom:6px;">
+                                                        <div class="u-mb-8">
+                                                            <div class="muted u-text-12 u-mb-6">
                                                                 "Include circles:"
                                                             </div>
                                                             <div class="pill-group">
@@ -1174,20 +1173,20 @@ pub fn AgentsSettingsView(
                                                             </div>
                                                         </div>
                                                     })}
-                                                    <div style="font-size:13px;margin-bottom:6px;">
+                                                    <div class="u-text-13 u-mb-6">
                                                         {format!("{doc_count} {doc_word} and {circ_count} {circ_word} selected.")}
                                                         {(doc_count == 0 && circ_count == 0).then(|| view! {
-                                                            <strong style="margin-left:6px;">"No documents will be accessible."</strong>
+                                                            <strong class="u-ml-6">"No documents will be accessible."</strong>
                                                         })}
                                                     </div>
-                                                    <div class="banner banner-warn" style="margin-bottom:8px;">
+                                                    <div class="banner banner-warn u-mb-8">
                                                         <span>"Saving removes secret approvals and pending requests for excluded documents."</span>
                                                     </div>
                                                 </div>
                                             }
                                         })}
 
-                                        <label class="checkbox-label" style="margin-bottom:4px;">
+                                        <label class="checkbox-label u-mb-4">
                                             <input
                                                 type="checkbox"
                                                 disabled=move || saving.get()
@@ -1202,7 +1201,7 @@ pub fn AgentsSettingsView(
                                             />
                                             <span>"Allow ordinary file access"</span>
                                         </label>
-                                        <div class="muted" style="font-size:12px;margin-bottom:12px;">
+                                        <div class="muted u-text-12 u-mb-12">
                                             "Secret files and fields still require your approval."
                                         </div>
 
@@ -1248,15 +1247,14 @@ pub fn AgentsSettingsView(
 
                             <section class="section-card" aria-label="Accessible documents">
                                 <div class="filter-bar">
-                                    <h3 style="margin:0;">
+                                    <h3 class="u-m-0">
                                         {move || if editing.get() { "Select documents" } else { "Accessible documents" }}
                                     </h3>
                                     {(connected || editing.get()).then(|| {
                                         let aid_s = agent_id_search.clone();
                                         view! {
                                             <form
-                                                class="inline-form"
-                                                style="margin:0;"
+                                                class="inline-form u-m-0"
                                                 on:submit=move |ev: ev::SubmitEvent| {
                                                     ev.prevent_default();
                                                     let exp_rev = edit_snapshot
@@ -1405,7 +1403,7 @@ pub fn AgentsSettingsView(
                                             }}
 
                                             {(cur_offset > 0 || has_more).then(|| view! {
-                                                <div class="pill-group" style="margin-top:10px;">
+                                                <div class="pill-group u-mt-10">
                                                     <button
                                                         type="button"
                                                         class="btn btn-sm"
@@ -1503,7 +1501,7 @@ pub fn AgentsSettingsView(
                         {if directory.is_empty() {
                             view! {
                                 <div class="section-card">
-                                    <p class="muted" style="margin:0;">
+                                    <p class="muted u-m-0">
                                         "Connected agents appear here after their first MCP request."
                                     </p>
                                 </div>
@@ -1562,13 +1560,13 @@ pub fn AgentsSettingsView(
                                                         }
                                                     >
                                                         <td>
-                                                            <div class="pill-group" style="align-items:center;">
+                                                            <div class="pill-group u-items-center">
                                                                 <strong>{entry.name}</strong>
                                                                 {(!connected).then(|| view! {
                                                                     <span class="badge">"Disconnected"</span>
                                                                 })}
                                                             </div>
-                                                            <div class="muted" style="font-size:12px;">{subtitle}</div>
+                                                            <div class="muted u-text-12">{subtitle}</div>
                                                         </td>
                                                         <td class="muted">{limit_label}</td>
                                                         {secrets_enabled.then(|| view! {
@@ -1608,8 +1606,8 @@ pub fn AgentsSettingsView(
                         }}
 
                         {(!older_inactive.is_empty()).then(|| view! {
-                            <section class="section-card" style="margin-top:16px;" aria-label="Saved inactive agent names">
-                                <h3 style="margin-top:0;">{format!("Saved names ({})", older_inactive.len())}</h3>
+                            <section class="section-card u-mt-16" aria-label="Saved inactive agent names">
+                                <h3 class="u-mt-0">{format!("Saved names ({})", older_inactive.len())}</h3>
                                 {older_inactive.into_iter().map(|saved| {
                                     let aid = saved.agent_id;
                                     let name = saved.name;

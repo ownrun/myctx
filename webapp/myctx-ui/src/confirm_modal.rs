@@ -129,8 +129,8 @@ pub fn ConfirmModal(
                 on:click=|ev| ev.stop_propagation()
             >
                 <div class="confirm-modal-body">
-                    <h3 style="margin:0 0 8px 0;">{spec.title}</h3>
-                    <p class="muted" style="margin:0;line-height:1.5;font-size:13px;">{spec.body}</p>
+                    <h3 class="u-mb-8-only">{spec.title}</h3>
+                    <p class="muted u-m-0 u-leading-normal u-text-13">{spec.body}</p>
                 </div>
                 <div class="confirm-modal-footer">
                     <button
