@@ -141,7 +141,13 @@ jobs:
       - name: Check all licenses in the UI lockfile
         run: python3 scripts/check.py --npm
 
-      - name: Check portable crate and webapp dependency boundaries
+      - name: Install cargo-strata
+        run: cargo install --locked --version 0.5.2 cargo-strata
+
+      - name: Check workspace layers and direct dependencies
+        run: cargo strata check --strict
+
+      - name: Check isolated host and Wasm dependency trees
         run: bash .github/ci/dependencies.sh
 
       - name: Install cargo-machete and cargo-deny

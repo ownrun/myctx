@@ -15,7 +15,7 @@ server:
   - '**'
   - '!**/*.[mM][dD]'
   - '!docs/assets/**'
-  - '!{LICENSE,deny.toml,rustfmt.toml,server.json}'
+  - '!{LICENSE,deny.toml,rustfmt.toml,server.json,strata.toml}'
   - '!scripts/{fmt.sh,docs.py}'
   - '!.github/{ci,docker,actions}/**'
   - '!.github/workflows/{demo,release,package,publish-mcp,providers}.yml'
@@ -34,6 +34,7 @@ format:
   - scripts/fmt.sh
 dependencies:
   - deny.toml
+  - strata.toml
   - .github/ci/dependencies.sh
   - &npm 'server/myctx-http/ui/package{,-lock}.json'
 console:

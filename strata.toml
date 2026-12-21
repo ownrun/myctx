@@ -1,0 +1,49 @@
+# Check dependency declarations here. Use .github/ci/dependencies.sh for
+# resolved trees per target and feature set.
+check_dev = false
+check_build = true
+check_optional = true
+
+# Both applications share domain contracts and build independently.
+[[layer]]
+name = "domain"
+dir = "domain"
+may_depend_on = ["domain"]
+
+[[layer]]
+name = "server"
+dir = "server"
+may_depend_on = ["domain", "server"]
+
+[[layer]]
+name = "webapp"
+dir = "webapp"
+may_depend_on = ["domain", "webapp"]
+
+# These services use HTTP through outbound clients. Keep protocol types
+# out of their direct dependencies.
+[[crate]]
+name = "myctx-core"
+deny = ["http"]
+
+[[crate]]
+name = "myctx-files"
+deny = ["http"]
+
+[[crate]]
+name = "myctx-oauth"
+deny = ["http"]
+
+# Keep the blob engine and its workspace dependencies independently reusable.
+# Axum is optional for the mock server. Check its absence in the normal tree.
+[[crate]]
+name = "myctx-blobs"
+allow = ["myctx-config", "myctx-types"]
+
+[[crate]]
+name = "myctx-config"
+allow = ["myctx-types"]
+
+[[crate]]
+name = "myctx-types"
+allow = []
