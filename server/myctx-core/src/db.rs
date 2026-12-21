@@ -782,23 +782,6 @@ impl DbPools {
         Ok(())
     }
 
-    /// Advance identity-scoped `tokens_valid_after` monotonically (used by OIDC Back-Channel Logout)
-    /// via `mcp.advance_identity_tokens_valid_after(TEXT, TEXT)`.
-    pub async fn advance_identity_tokens_valid_after(
-        &self,
-        issuer: &str,
-        subject: &str,
-    ) -> Result<Option<DateTime<Utc>>, AppError> {
-        let cutoff: Option<DateTime<Utc>> =
-            sqlx::query_scalar("SELECT mcp.advance_identity_tokens_valid_after($1, $2)")
-                .bind(issuer)
-                .bind(subject)
-                .fetch_one(&self.main)
-                .await
-                .map_err(AppError::from_sqlx)?;
-        Ok(cutoff)
-    }
-
     /// Look up an enabled user in `mcp.users_ro` by immutable `user_id` UUID.
     pub async fn lookup_user_by_id(&self, user_id: UserId) -> Result<Option<DbUser>, AppError> {
         let row = sqlx::query(
@@ -1048,46 +1031,6 @@ impl DbPools {
         Ok(res.rows_affected())
     }
 
-    pub async fn revoke_web_sessions_by_upstream_sid(
-        &self,
-        issuer: &str,
-        upstream_sid: &str,
-    ) -> Result<u64, AppError> {
-        let res = sqlx::query(
-            "UPDATE mcp.web_sessions
-             SET revoked_at = now()
-             WHERE identity_issuer = $1
-               AND upstream_sid = $2
-               AND revoked_at IS NULL",
-        )
-        .bind(issuer)
-        .bind(upstream_sid)
-        .execute(&self.main)
-        .await
-        .map_err(AppError::from_sqlx)?;
-        Ok(res.rows_affected())
-    }
-
-    pub async fn revoke_web_sessions_by_identity(
-        &self,
-        issuer: &str,
-        subject: &str,
-    ) -> Result<u64, AppError> {
-        let res = sqlx::query(
-            "UPDATE mcp.web_sessions
-             SET revoked_at = now()
-             WHERE identity_issuer = $1
-               AND identity_subject = $2
-               AND revoked_at IS NULL",
-        )
-        .bind(issuer)
-        .bind(subject)
-        .execute(&self.main)
-        .await
-        .map_err(AppError::from_sqlx)?;
-        Ok(res.rows_affected())
-    }
-
     pub async fn prune_expired_web_sessions(&self) -> Result<u64, AppError> {
         let res = sqlx::query(
             "DELETE FROM mcp.web_sessions
@@ -1181,28 +1124,6 @@ impl DbPools {
     // ========================================================================
     // OIDC Back-Channel Logout JTI Replay Cache (`mcp.logout_token_jtis`)
     // ========================================================================
-
-    /// Atomically record a Back-Channel Logout `jti`. Returns `Ok(true)` if inserted (fresh)
-    /// or `Ok(false)` if already seen (replay).
-    pub async fn record_logout_token_jti(
-        &self,
-        issuer: &str,
-        jti: &str,
-        expires_at: DateTime<Utc>,
-    ) -> Result<bool, AppError> {
-        let res = sqlx::query(
-            "INSERT INTO mcp.logout_token_jtis (issuer, jti, expires_at)
-             VALUES ($1, $2, $3)
-             ON CONFLICT (issuer, jti) DO NOTHING",
-        )
-        .bind(issuer)
-        .bind(jti)
-        .bind(expires_at)
-        .execute(&self.main)
-        .await
-        .map_err(AppError::from_sqlx)?;
-        Ok(res.rows_affected() > 0)
-    }
 
     pub async fn prune_expired_logout_token_jtis(&self) -> Result<u64, AppError> {
         let res = sqlx::query("DELETE FROM mcp.logout_token_jtis WHERE expires_at <= now()")

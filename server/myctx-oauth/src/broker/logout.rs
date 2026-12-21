@@ -1,5 +1,4 @@
 use chrono::{DateTime, Duration, Utc};
-use myctx_core::db::IdentityLookupStatus;
 use myctx_core::types::AuthAuditAction;
 
 use super::OAuthState;
@@ -7,6 +6,7 @@ use super::oidc::{
     JWT_CLOCK_SKEW_SECS, OidcProviderRuntime, discover_oidc_provider,
     verify_backchannel_logout_token,
 };
+use super::repo::LogoutRequest;
 
 const BCL_JTI_RETENTION_SECS: i64 = 86_400;
 
@@ -66,67 +66,42 @@ impl Backchannel<'_> {
             .and_then(|ts| DateTime::from_timestamp(ts + JWT_CLOCK_SKEW_SECS as i64, 0))
             .unwrap_or_else(|| Utc::now() + Duration::seconds(BCL_JTI_RETENTION_SECS));
 
-        match state
-            .repo
-            .record_bcl_jti(canonical_issuer, claims.jti.trim(), jti_expires_at)
-            .await
-        {
-            Ok(true) => {}
-            Ok(false) => {
+        let request = LogoutRequest {
+            issuer: canonical_issuer,
+            jti: claims.jti.trim(),
+            expires_at: jti_expires_at,
+            sid: claims
+                .sid
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty()),
+            subject: claims
+                .sub
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty()),
+        };
+        let outcome = match state.repo.apply_logout(&request).await {
+            Ok(Some(outcome)) => outcome,
+            Ok(None) => {
                 return Err(LogoutError::Invalid("Replayed logout_token jti."));
             }
             Err(err) => {
                 tracing::error!(error = %err, "failed persisting BCL logout_token jti");
                 return Err(LogoutError::Persistence);
             }
-        }
-
-        let mut revoked_sessions = 0u64;
-        if let Some(ref sid) = claims.sid
-            && !sid.trim().is_empty()
-            && let Ok(n) = state
-                .repo
-                .revoke_sessions_by_sid(canonical_issuer, sid.trim())
-                .await
-        {
-            revoked_sessions = revoked_sessions.saturating_add(n);
-        }
-
-        let mut affected_user_id = None;
-        if let Some(ref sub) = claims.sub
-            && !sub.trim().is_empty()
-        {
-            let sub_trimmed = sub.trim();
-            if let Ok(IdentityLookupStatus::Enabled(id)) = state
-                .repo
-                .lookup_identity_status(canonical_issuer, sub_trimmed)
-                .await
-            {
-                affected_user_id = Some(id.user.user_id);
-            }
-            if let Ok(n) = state
-                .repo
-                .revoke_sessions_by_identity(canonical_issuer, sub_trimmed)
-                .await
-            {
-                revoked_sessions = revoked_sessions.saturating_add(n);
-            }
-            let _ = state
-                .repo
-                .advance_identity_tokens_valid_after(canonical_issuer, sub_trimmed)
-                .await;
-        }
+        };
 
         state
             .repo
             .record_auth_audit(
-                affected_user_id,
+                outcome.user_id,
                 AuthAuditAction::BackchannelLogout,
                 "backchannel-logout",
                 Some(provider.config.id_str()),
                 None,
                 serde_json::json!({
-                    "revoked_sessions": revoked_sessions,
+                    "revoked_sessions": outcome.revoked_sessions,
                     "has_sid": claims.sid.is_some(),
                     "has_sub": claims.sub.is_some(),
                 }),
