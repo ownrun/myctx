@@ -2966,6 +2966,7 @@ version = "0.1.2"
 dependencies = [
  "gloo-net 0.8.0",
  "js-sys",
+ "myctx-types",
  "myctx-wire",
  "serde",
  "serde_json",

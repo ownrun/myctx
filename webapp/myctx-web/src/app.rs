@@ -378,7 +378,7 @@ pub fn App() -> impl IntoView {
                 ..
             })) => {
                 let current_user_id = user_id.to_string();
-                let current_username = user;
+                let current_username = user.into_inner();
                 let api = ConsoleApi::new(csrf_token.clone());
                 let csrf_for_retry = csrf_token.clone();
                 let circles_coordinator = CirclesCoordinator::new();

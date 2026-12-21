@@ -4,6 +4,7 @@ use leptos::ev;
 use leptos::prelude::*;
 use leptos::task::spawn_local;
 use myctx_http_client::{ApiClientError, ConsoleApi};
+use myctx_types::{LinkRelation, ShortDescription};
 use myctx_ui::AliveGuard;
 use myctx_wire::content::{
     ContentDocumentRelationsResponse, CreateDocumentLinkRequest, DeleteDocumentLinkRequest,
@@ -64,22 +65,35 @@ pub fn RelationsPanel(
             let _ = on_flash.try_run("Enter a valid target document UUID.".to_string());
             return;
         };
-        let relation = relation_input.get().trim().to_string();
-        if relation.is_empty() {
-            let _ = on_flash.try_run("Relation label is required.".to_string());
-            return;
-        }
+        let relation = match LinkRelation::try_new(relation_input.get()) {
+            Ok(rel) => rel,
+            Err(err) => {
+                let _ = on_flash.try_run(err.to_string());
+                return;
+            }
+        };
+        let raw_note = note_input.get();
+        let note = if raw_note.trim().is_empty() {
+            None
+        } else {
+            match ShortDescription::try_new(raw_note) {
+                Ok(n) => Some(n),
+                Err(err) => {
+                    let _ = on_flash.try_run(err.to_string());
+                    return;
+                }
+            }
+        };
         let Some(client) = api_store.try_get_value() else {
             return;
         };
         let Some(alive_tok) = alive.token() else {
             return;
         };
-        let note = note_input.get();
         let req = CreateDocumentLinkRequest {
             to_id,
             relation,
-            note: (!note.trim().is_empty()).then(|| note.trim().to_string()),
+            note,
             reason: None,
         };
         set_busy.set(true);
@@ -194,9 +208,13 @@ pub fn RelationsPanel(
                                                                         let Some(alive_tok) = alive.token() else {
                                                                             return;
                                                                         };
+                                                                        let Ok(relation) = LinkRelation::try_new(rel.clone()) else {
+                                                                            let _ = on_flash.try_run("Invalid link relation.".to_string());
+                                                                            return;
+                                                                        };
                                                                         let req = DeleteDocumentLinkRequest {
                                                                             to_id: tid,
-                                                                            relation: rel.clone(),
+                                                                            relation,
                                                                             direction: Some(dir.clone()),
                                                                             reason: None,
                                                                         };

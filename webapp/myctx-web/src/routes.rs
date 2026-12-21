@@ -1,5 +1,5 @@
 use myctx_http_client::ApiClientError;
-use myctx_types::{CircleName, SpaceName};
+use myctx_types::{AgentId, CircleName, ConnectionId, SecretFieldId, SpaceName};
 use url::{Url, form_urlencoded};
 use uuid::Uuid;
 
@@ -55,8 +55,9 @@ impl AuditFilter {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SettingsRoute {
     pub tab: SettingsTab,
-    pub selected: Option<String>,
-    pub connection: Option<String>,
+    pub agent: Option<AgentId>,
+    pub field: Option<SecretFieldId>,
+    pub connection: Option<ConnectionId>,
     pub focus_approval: Option<Uuid>,
     pub shared_grant: Option<Uuid>,
     pub audit_filter: AuditFilter,
@@ -70,7 +71,8 @@ impl SettingsRoute {
     pub fn account_with_audit(audit_filter: AuditFilter) -> Self {
         Self {
             tab: SettingsTab::Account,
-            selected: None,
+            agent: None,
+            field: None,
             connection: None,
             focus_approval: None,
             shared_grant: None,
@@ -78,10 +80,11 @@ impl SettingsRoute {
         }
     }
 
-    pub fn agents(selected: Option<String>) -> Self {
+    pub fn agents(agent: Option<AgentId>) -> Self {
         Self {
             tab: SettingsTab::Agents,
-            selected,
+            agent,
+            field: None,
             connection: None,
             focus_approval: None,
             shared_grant: None,
@@ -89,10 +92,11 @@ impl SettingsRoute {
         }
     }
 
-    pub fn agents_connection(selected: String, connection: String) -> Self {
+    pub fn agents_connection(agent: AgentId, connection: ConnectionId) -> Self {
         Self {
             tab: SettingsTab::Agents,
-            selected: Some(selected),
+            agent: Some(agent),
+            field: None,
             connection: Some(connection),
             focus_approval: None,
             shared_grant: None,
@@ -100,10 +104,11 @@ impl SettingsRoute {
         }
     }
 
-    pub fn secrets(selected: Option<String>, focus_approval: Option<Uuid>) -> Self {
+    pub fn secrets(field: Option<SecretFieldId>, focus_approval: Option<Uuid>) -> Self {
         Self {
             tab: SettingsTab::Secrets,
-            selected,
+            agent: None,
+            field,
             connection: None,
             focus_approval,
             shared_grant: None,
@@ -115,19 +120,14 @@ impl SettingsRoute {
     pub fn secrets_shared(shared_grant: Uuid) -> Self {
         Self {
             tab: SettingsTab::Secrets,
-            selected: None,
+            agent: None,
+            field: None,
             connection: None,
             focus_approval: None,
             shared_grant: Some(shared_grant),
             audit_filter: AuditFilter::All,
         }
     }
-}
-
-/// Returns `true` when `raw` is a lowercase 64-character SHA-256 hex digest (used for agent,
-/// field, and connection identifiers in Console permalinks).
-pub fn is_hex_digest(raw: &str) -> bool {
-    raw.len() == 64 && raw.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -277,20 +277,10 @@ impl ConsoleRoute {
                 }
                 SettingsTab::Agents => {
                     ser.append_pair("tab", "agents");
-                    if let Some(sel) = settings
-                        .selected
-                        .as_deref()
-                        .map(str::trim)
-                        .filter(|s| is_hex_digest(s))
-                    {
-                        ser.append_pair("agent", sel);
-                        if let Some(conn) = settings
-                            .connection
-                            .as_deref()
-                            .map(str::trim)
-                            .filter(|s| is_hex_digest(s))
-                        {
-                            ser.append_pair("connection", conn);
+                    if let Some(agent) = &settings.agent {
+                        ser.append_pair("agent", agent.as_str());
+                        if let Some(conn) = &settings.connection {
+                            ser.append_pair("connection", conn.as_str());
                         }
                     }
                 }
@@ -304,13 +294,8 @@ impl ConsoleRoute {
                         let encoded = ser.finish();
                         return format!("/?{encoded}#shared-{id}");
                     }
-                    if let Some(field) = settings
-                        .selected
-                        .as_deref()
-                        .map(str::trim)
-                        .filter(|s| is_hex_digest(s))
-                    {
-                        ser.append_pair("field", field);
+                    if let Some(field) = &settings.field {
+                        ser.append_pair("field", field.as_str());
                     }
                 }
             },
@@ -377,9 +362,14 @@ impl ConsoleRoute {
         let cleaned_query = query
             .map(|q| q.trim().to_string())
             .filter(|q| !q.is_empty());
-        let digest_param = |raw: Option<String>| -> Option<String> {
-            raw.map(|s| s.trim().to_string())
-                .filter(|s| is_hex_digest(s))
+        let parse_agent = |raw: Option<String>| -> Option<AgentId> {
+            raw.and_then(|s| AgentId::try_new(s.trim()).ok())
+        };
+        let parse_field = |raw: Option<String>| -> Option<SecretFieldId> {
+            raw.and_then(|s| SecretFieldId::try_new(s.trim()).ok())
+        };
+        let parse_conn = |raw: Option<String>| -> Option<ConnectionId> {
+            raw.and_then(|s| ConnectionId::try_new(s.trim()).ok())
         };
 
         let trimmed_hash = hash.trim();
@@ -423,15 +413,16 @@ impl ConsoleRoute {
                 }
             }
             Some("agents") => {
-                let sel = digest_param(agent.or(selected));
+                let sel = parse_agent(agent.or(selected));
                 let conn = if sel.is_some() {
-                    digest_param(connection)
+                    parse_conn(connection)
                 } else {
                     None
                 };
                 Self::Settings(SettingsRoute {
                     tab: SettingsTab::Agents,
-                    selected: sel,
+                    agent: sel,
+                    field: None,
                     connection: conn,
                     focus_approval: None,
                     shared_grant: None,
@@ -439,8 +430,8 @@ impl ConsoleRoute {
                 })
             }
             Some("secrets") => {
-                let field_sel = digest_param(field.or(selected));
-                let agent_sel = digest_param(agent);
+                let field_sel = parse_field(field.or(selected));
+                let agent_sel = parse_agent(agent);
                 // Legacy Svelte secret-directory agent links (`?tab=secrets&agent=<digest>`) open the Agents tab.
                 if focus_approval.is_none()
                     && shared_grant.is_none()
@@ -448,10 +439,11 @@ impl ConsoleRoute {
                     && field_sel.is_none()
                     && view.as_deref() != Some("shared")
                 {
-                    let conn = digest_param(connection);
+                    let conn = parse_conn(connection);
                     Self::Settings(SettingsRoute {
                         tab: SettingsTab::Agents,
-                        selected: agent_sel,
+                        agent: agent_sel,
+                        field: None,
                         connection: conn,
                         focus_approval: None,
                         shared_grant: None,
@@ -460,7 +452,8 @@ impl ConsoleRoute {
                 } else {
                     Self::Settings(SettingsRoute {
                         tab: SettingsTab::Secrets,
-                        selected: if focus_approval.is_some() || shared_grant.is_some() {
+                        agent: None,
+                        field: if focus_approval.is_some() || shared_grant.is_some() {
                             None
                         } else {
                             field_sel
@@ -478,7 +471,8 @@ impl ConsoleRoute {
             None if focus_approval.is_some() || shared_grant.is_some() => {
                 Self::Settings(SettingsRoute {
                     tab: SettingsTab::Secrets,
-                    selected: None,
+                    agent: None,
+                    field: None,
                     connection: None,
                     focus_approval,
                     shared_grant,
@@ -646,12 +640,15 @@ mod tests {
             },
             ConsoleRoute::Settings(SettingsRoute::account()),
             ConsoleRoute::Settings(SettingsRoute::account_with_audit(AuditFilter::Sessions)),
-            ConsoleRoute::Settings(SettingsRoute::agents(Some(AGENT_DIGEST.to_string()))),
+            ConsoleRoute::Settings(SettingsRoute::agents(Some(AgentId::try_new(AGENT_DIGEST)?))),
             ConsoleRoute::Settings(SettingsRoute::agents_connection(
-                AGENT_DIGEST.to_string(),
-                CONN_DIGEST.to_string(),
+                AgentId::try_new(AGENT_DIGEST)?,
+                ConnectionId::try_new(CONN_DIGEST)?,
             )),
-            ConsoleRoute::Settings(SettingsRoute::secrets(Some(FIELD_DIGEST.to_string()), None)),
+            ConsoleRoute::Settings(SettingsRoute::secrets(
+                Some(SecretFieldId::try_new(FIELD_DIGEST)?),
+                None,
+            )),
             ConsoleRoute::Settings(SettingsRoute::secrets(None, Some(doc_id))),
             ConsoleRoute::Settings(SettingsRoute::secrets_shared(doc_id)),
         ];
@@ -669,19 +666,18 @@ mod tests {
     }
 
     #[test]
-    fn route_matches_svelte_canonical_and_legacy_permalinks() {
+    fn route_matches_svelte_canonical_and_legacy_permalinks()
+    -> Result<(), Box<dyn std::error::Error>> {
         let id = Uuid::from_u128(0x5555_5555_5555_4555_8555_5555_5555_5555);
+        let agent = AgentId::try_new(AGENT_DIGEST)?;
+        let conn = ConnectionId::try_new(CONN_DIGEST)?;
+        let field = SecretFieldId::try_new(FIELD_DIGEST)?;
         assert_eq!(
-            ConsoleRoute::Settings(SettingsRoute::agents_connection(
-                AGENT_DIGEST.to_string(),
-                CONN_DIGEST.to_string(),
-            ))
-            .to_href(),
+            ConsoleRoute::Settings(SettingsRoute::agents_connection(agent.clone(), conn)).to_href(),
             format!("/?tab=agents&agent={AGENT_DIGEST}&connection={CONN_DIGEST}")
         );
         assert_eq!(
-            ConsoleRoute::Settings(SettingsRoute::secrets(Some(FIELD_DIGEST.to_string()), None))
-                .to_href(),
+            ConsoleRoute::Settings(SettingsRoute::secrets(Some(field), None)).to_href(),
             format!("/?tab=secrets&field={FIELD_DIGEST}")
         );
         assert_eq!(
@@ -690,7 +686,7 @@ mod tests {
         );
         assert_eq!(
             ConsoleRoute::from_search(&format!("?tab=secrets&agent={AGENT_DIGEST}")),
-            ConsoleRoute::Settings(SettingsRoute::agents(Some(AGENT_DIGEST.to_string())))
+            ConsoleRoute::Settings(SettingsRoute::agents(Some(agent)))
         );
         assert_eq!(
             ConsoleRoute::from_search_and_hash("?tab=secrets", &format!("#shared-{id}")),
@@ -705,6 +701,7 @@ mod tests {
             ConsoleRoute::from_search("?tab=auth&audit=identity"),
             ConsoleRoute::Settings(SettingsRoute::account_with_audit(AuditFilter::Identities))
         );
+        Ok(())
     }
 
     #[test]

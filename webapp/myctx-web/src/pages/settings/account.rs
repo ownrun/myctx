@@ -5,6 +5,7 @@ use leptos::prelude::*;
 use leptos::task::spawn_local;
 use myctx_http_client::upload::clear_stored_sessions;
 use myctx_http_client::{ApiClientError, ConsoleApi};
+use myctx_types::OidcProviderId;
 use myctx_ui::{AliveGuard, ConfirmDialogSpec, ConfirmModal, GenCounter};
 use myctx_wire::auth::{
     AuthAuditEntryView, AuthInfoResponse, AuthProviderView, UserIdentityView, WebSessionView,
@@ -119,7 +120,7 @@ pub fn AccountSettingsView(
 
     let (busy_sessions, set_busy_sessions) = signal(HashSet::<Uuid>::new());
     let (unlinking_identity, set_unlinking_identity) = signal(Option::<String>::None);
-    let (linking_provider, set_linking_provider) = signal(Option::<String>::None);
+    let (linking_provider, set_linking_provider) = signal(Option::<OidcProviderId>::None);
     let (logging_out, set_logging_out) = signal(false);
     let (logging_out_all, set_logging_out_all) = signal(false);
     let (confirm_modal, set_confirm_modal) = signal(Option::<PendingAccountConfirm>::None);
@@ -323,7 +324,7 @@ pub fn AccountSettingsView(
         });
     };
 
-    let execute_link_provider = move |provider_id: String| {
+    let execute_link_provider = move |provider_id: OidcProviderId| {
         if linking_provider.get_untracked().is_some()
             || unlinking_identity.get_untracked().is_some()
             || logging_out_all.get_untracked()
@@ -531,7 +532,7 @@ pub fn AccountSettingsView(
                                 <div class="list-row">
                                     <div>
                                         <div class="muted">"Signed-in user"</div>
-                                        <strong class="mono">{info.user.clone()}</strong>
+                                        <strong class="mono">{info.user.as_str().to_string()}</strong>
                                     </div>
                                     <div>
                                         <div class="muted">"Default space"</div>
@@ -800,7 +801,7 @@ pub fn AccountSettingsView(
                                                         }
                                                         on:click=move |_| execute_link_provider(pid.clone())
                                                     >
-                                                        {move || if linking_provider.get().as_deref() == Some(pid_busy.as_str()) {
+                                                        {move || if linking_provider.get().as_ref() == Some(&pid_busy) {
                                                             format!("Redirecting to {display}...")
                                                         } else {
                                                             format!("Link {display} ({pid_label})")
@@ -934,15 +935,15 @@ mod tests {
     }
 
     #[test]
-    fn filters_linkable_providers_and_audit_entries() {
+    fn filters_linkable_providers_and_audit_entries() -> Result<(), Box<dyn std::error::Error>> {
         let providers = vec![
             AuthProviderView {
-                id: "dex".to_string(),
+                id: OidcProviderId::try_new("dex")?,
                 display_name: "Demo".to_string(),
                 registration: "open".to_string(),
             },
             AuthProviderView {
-                id: "github".to_string(),
+                id: OidcProviderId::try_new("github")?,
                 display_name: "GitHub".to_string(),
                 registration: "open".to_string(),
             },
@@ -959,7 +960,7 @@ mod tests {
         }];
         let linkable = linkable_providers(&providers, &identities);
         assert_eq!(linkable.len(), 1);
-        assert_eq!(linkable[0].id, "github");
+        assert_eq!(linkable[0].id.as_str(), "github");
 
         let login_entry = AuthAuditEntryView {
             id: 1,
@@ -996,5 +997,6 @@ mod tests {
             &link_entry,
             AuditFilter::Sessions
         ));
+        Ok(())
     }
 }

@@ -351,6 +351,33 @@ fn optional_space_defaults_only_for_missing_or_blank_input() -> Result<(), Space
 }
 
 #[test]
+fn agent_name_and_digest_ids_enforce_domain_rules() -> Result<(), ValidationError> {
+    let name = AgentName::try_new("  Research Assistant  ")?;
+    assert_eq!(name.as_str(), "Research Assistant");
+    assert_eq!(AgentName::try_new("  \t "), Err(AgentNameError::Empty));
+    assert_eq!(
+        AgentName::try_new("a".repeat(AgentName::MAX_CHARS + 1)),
+        Err(AgentNameError::TooLong {
+            max: AgentName::MAX_CHARS,
+            actual: AgentName::MAX_CHARS + 1,
+        })
+    );
+    assert_eq!(
+        AgentName::try_new("line1\nline2"),
+        Err(AgentNameError::ControlCharacters)
+    );
+
+    let digest = "0123456789abcdef".repeat(4);
+    assert_eq!(AgentId::try_new(&digest)?.as_str(), digest);
+    assert_eq!(SecretFieldId::try_new(&digest)?.as_str(), digest);
+    assert_eq!(ConnectionId::try_new(&digest)?.as_str(), digest);
+    assert!(AgentId::try_new("not-a-digest").is_err());
+    assert!(SecretFieldId::try_new("A".repeat(64)).is_err());
+    assert!(ConnectionId::try_new("0".repeat(63)).is_err());
+    Ok(())
+}
+
+#[test]
 fn tag_limits_apply_before_normalization() -> Result<(), ValidationError> {
     let tags = [" Work ".into(), "work".into(), " ".into(), "HOME".into()];
     assert_eq!(Tag::normalize_list(&tags, 4)?, ["home", "work"]);

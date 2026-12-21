@@ -104,6 +104,8 @@ pub enum ValidationError {
     #[error(transparent)]
     DocumentTitle(#[from] DocumentTitleError),
     #[error(transparent)]
+    AgentName(#[from] AgentNameError),
+    #[error(transparent)]
     SecretFieldKey(#[from] SecretFieldKeyError),
     #[error(transparent)]
     ExternalKey(#[from] ExternalKeyError),

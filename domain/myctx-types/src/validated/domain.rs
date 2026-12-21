@@ -681,7 +681,19 @@ single_line_validator!(DocumentTitle, DocumentTitleError, "Document title");
 #[nutype(
     sanitize(trim),
     validate(with = DocumentTitle::validate, error = DocumentTitleError),
-    derive(Debug, Clone, PartialEq, Eq, AsRef, Deref, TryFrom, Serialize, Deserialize)
+    derive(
+        Debug,
+        Clone,
+        PartialEq,
+        Eq,
+        Display,
+        AsRef,
+        Deref,
+        TryFrom,
+        FromStr,
+        Serialize,
+        Deserialize,
+    )
 )]
 pub struct DocumentTitle(String);
 
@@ -692,6 +704,123 @@ impl DocumentTitle {
 
     truncated_text!(DocumentTitleError);
 
+    pub fn as_str(&self) -> &str {
+        self.as_ref()
+    }
+}
+
+single_line_validator!(AgentName, AgentNameError, "agent name");
+
+/// User-visible MCP agent display name (`1..=80` single-line Unicode chars, trimmed, no control chars).
+#[nutype(
+    sanitize(trim),
+    validate(with = AgentName::validate, error = AgentNameError),
+    derive(
+        Debug,
+        Clone,
+        PartialEq,
+        Eq,
+        PartialOrd,
+        Ord,
+        Hash,
+        Display,
+        AsRef,
+        Deref,
+        TryFrom,
+        FromStr,
+        Serialize,
+        Deserialize,
+    )
+)]
+pub struct AgentName(String);
+
+impl AgentName {
+    pub const MAX_CHARS: usize = 80;
+
+    pub fn as_str(&self) -> &str {
+        self.as_ref()
+    }
+}
+
+/// Strictly validated 64-character lowercase SHA-256 hex digest identifying an MCP agent.
+#[nutype(
+    validate(with = Sha256Hex::validate, error = Sha256HexError),
+    derive(
+        Debug,
+        Clone,
+        PartialEq,
+        Eq,
+        PartialOrd,
+        Ord,
+        Hash,
+        Display,
+        AsRef,
+        Deref,
+        TryFrom,
+        FromStr,
+        Serialize,
+        Deserialize,
+    )
+)]
+pub struct AgentId(String);
+
+impl AgentId {
+    pub fn as_str(&self) -> &str {
+        self.as_ref()
+    }
+}
+
+/// Strictly validated 64-character lowercase SHA-256 hex digest identifying a secret field or file target.
+#[nutype(
+    validate(with = Sha256Hex::validate, error = Sha256HexError),
+    derive(
+        Debug,
+        Clone,
+        PartialEq,
+        Eq,
+        PartialOrd,
+        Ord,
+        Hash,
+        Display,
+        AsRef,
+        Deref,
+        TryFrom,
+        FromStr,
+        Serialize,
+        Deserialize,
+    )
+)]
+pub struct SecretFieldId(String);
+
+impl SecretFieldId {
+    pub fn as_str(&self) -> &str {
+        self.as_ref()
+    }
+}
+
+/// Strictly validated 64-character lowercase SHA-256 hex digest identifying an agent token connection.
+#[nutype(
+    validate(with = Sha256Hex::validate, error = Sha256HexError),
+    derive(
+        Debug,
+        Clone,
+        PartialEq,
+        Eq,
+        PartialOrd,
+        Ord,
+        Hash,
+        Display,
+        AsRef,
+        Deref,
+        TryFrom,
+        FromStr,
+        Serialize,
+        Deserialize,
+    )
+)]
+pub struct ConnectionId(String);
+
+impl ConnectionId {
     pub fn as_str(&self) -> &str {
         self.as_ref()
     }

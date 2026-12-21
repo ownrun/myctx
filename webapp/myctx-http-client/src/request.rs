@@ -352,6 +352,7 @@ impl<T> ApiRequest<T> {
 
 #[cfg(test)]
 mod tests {
+    use myctx_types::ShortDescription;
     use myctx_wire::circles::{CircleEnvelope, UpdateCircleRequest};
 
     use super::*;
@@ -424,9 +425,12 @@ mod tests {
         assert!(!get_req.requires_csrf());
         assert!(get_req.json_body().is_none());
 
+        let Ok(desc) = ShortDescription::try_new("Home") else {
+            panic!("valid description");
+        };
         let put_req: ApiRequest<CircleEnvelope> = ApiRequest::put("/api/circles/family")
             .json(&UpdateCircleRequest {
-                description: Some("Home".to_string()),
+                description: Some(desc),
                 auto_co_own: None,
                 reason: None,
             })
