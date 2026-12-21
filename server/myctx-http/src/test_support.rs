@@ -11,7 +11,6 @@ use sqlx::postgres::PgPoolOptions;
 use crate::ConsoleState;
 
 pub fn test_state(config: Config) -> anyhow::Result<ConsoleState> {
-    myctx_core::install_tls_provider();
     let config = Arc::new(config);
     let pool = PgPoolOptions::new().connect_lazy("postgres://myctx_mcp:pw@127.0.0.1/context")?;
     let pools = DbPools::from_pools(pool.clone(), pool, 5_000, 30_000);

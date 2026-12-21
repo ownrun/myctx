@@ -15,7 +15,6 @@ chrono = { workspace = true }
 myctx-config = { workspace = true }
 myctx-types = { workspace = true }
 rand = { workspace = true }
-rustls = { workspace = true }
 secrecy = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }

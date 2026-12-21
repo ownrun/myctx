@@ -15,11 +15,11 @@ use ipnet::{Ipv4Net, Ipv6Net};
 use myctx_core::error::AppError;
 use myctx_core::types::BoxFuture;
 use myctx_core::validated::ImapFolder;
-use rustls::pki_types::ServerName;
 use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 use tokio::net::TcpStream;
 use tokio::time::{Instant as TokioInstant, timeout, timeout_at};
 use tokio_rustls::TlsConnector;
+use tokio_rustls::rustls::{self, pki_types::ServerName};
 
 use crate::crypto::ImapCredentials;
 use crate::email::parse_rfc5322_header_preview;
@@ -208,7 +208,7 @@ pub trait ImapTransport: Send + Sync {
     }
 }
 
-/// Production pure-Rust IMAPS / STARTTLS client using `async-imap` + `tokio-rustls` + `webpki-roots`.
+/// Production IMAPS / STARTTLS client using `async-imap` + `tokio-rustls` + `webpki-roots`.
 #[derive(Debug, Default)]
 pub struct LiveImapTransport;
 
@@ -1325,8 +1325,7 @@ fn build_tls_connector() -> Result<TlsConnector> {
     let mut root_store = rustls::RootCertStore::empty();
     root_store.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
 
-    #[expect(deprecated, reason = "Match the workspace TLS provider (ring)")]
-    let provider = Arc::new(rustls::crypto::ring::default_provider());
+    let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
     let tls_config = rustls::ClientConfig::builder_with_provider(provider)
         .with_safe_default_protocol_versions()
         .context("failed to initialize rustls TLS protocol versions")?
@@ -1465,6 +1464,19 @@ mod tests {
     use rstest::rstest;
 
     use super::*;
+
+    #[test]
+    fn imap_tls_supports_hybrid_key_exchange() -> anyhow::Result<()> {
+        let connector = build_tls_connector()?;
+        let provider = connector.config().crypto_provider();
+        assert!(
+            provider
+                .kx_groups
+                .iter()
+                .any(|group| group.name() == rustls::NamedGroup::X25519MLKEM768)
+        );
+        Ok(())
+    }
 
     #[rstest]
     // Private / loopback / link-local IPv4

@@ -31,7 +31,6 @@ percent-encoding = { workspace = true }
 quick-xml = { workspace = true }
 rand = { workspace = true }
 reqwest = { workspace = true }
-rustls = { workspace = true }
 secrecy = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
@@ -52,6 +51,7 @@ rustix = { workspace = true }
 [dev-dependencies]
 axum = { workspace = true }
 http-range-header = { workspace = true }
+myctx-types = { workspace = true, features = ["test-util"] }
 rstest = { workspace = true }
 tempfile = { workspace = true }
 tokio = { workspace = true, features = ["net"] }

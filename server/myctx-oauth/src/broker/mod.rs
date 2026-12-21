@@ -99,7 +99,6 @@ impl OAuthState {
         _pools: DbPools,
         users: Vec<UserIdentity>,
     ) -> Result<Self> {
-        myctx_core::install_tls_provider();
         Self::with_repo(config, AuthRepo::in_memory(users))
     }
 

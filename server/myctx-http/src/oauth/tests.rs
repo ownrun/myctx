@@ -1882,8 +1882,6 @@ fresh_auth_ttl_secs = 300
 
 #[tokio::test]
 async fn oidc_discovery_blocks_redirects_oversized_and_bad_jwks() -> anyhow::Result<()> {
-    // This probe builds its client directly, without OAuthState::with_test_users.
-    myctx_core::install_tls_provider();
     let es_enc = EncodingKey::from_ec_pem(TEST_ES256_PEM.as_bytes())?;
     let mut sig_jwk = Jwk::from_encoding_key(&es_enc, Algorithm::ES256)?;
     sig_jwk.common.key_id = Some("dup-kid".to_string());

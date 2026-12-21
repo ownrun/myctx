@@ -479,7 +479,6 @@ async fn build_pinned_client(
     base_url: &str,
     allowed_private_hosts: &[String],
 ) -> Result<reqwest::Client, AppError> {
-    myctx_core::install_tls_provider();
     let (host, addrs) =
         resolve_and_validate_paperless_addr(base_url, allowed_private_hosts).await?;
 

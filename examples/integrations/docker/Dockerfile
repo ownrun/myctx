@@ -1,5 +1,5 @@
 # syntax=docker/dockerfile:1
-# Multi-stage container build for myctx (Edition 2024, pure-Rust rustls+ring).
+# Multi-stage container build for myctx.
 # Build from repository root:
 #   docker build -f examples/integrations/docker/Dockerfile -t myctx:latest .
 

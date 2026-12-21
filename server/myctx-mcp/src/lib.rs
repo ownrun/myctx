@@ -853,8 +853,6 @@ mod tests {
         use secrecy::SecretString;
         use sqlx::postgres::PgPoolOptions;
 
-        myctx_core::install_tls_provider();
-
         let toml = r#"
 [server]
 public_base_url = "https://ctx.example.com/"

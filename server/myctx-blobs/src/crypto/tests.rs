@@ -5,7 +5,9 @@ use std::io::Cursor;
 use anyhow::{Context, Result, bail};
 use myctx_config::{MAX_IDENTITIES_BYTES, RecipientPolicy};
 use myctx_types::blob::{LCB2_FULL_RECORD_BYTES, lcb2_ciphertext_len};
-use myctx_types::validated::{AgeRecipient, BlobId, StoreId};
+use myctx_types::validated::{
+    AgeRecipient, BlobId, StoreId, test_classical_age_recipient, test_encode_bech32,
+};
 use rstest::rstest;
 use secrecy::ExposeSecret as _;
 use sha2::{Digest, Sha256};
@@ -118,12 +120,7 @@ fn pq_gen_kek_envelope_roundtrip_and_policy_enforcement() -> Result<()> {
     );
 
     // Classical & mixed PQ+classical recipients rejected
-    #[expect(
-        deprecated,
-        reason = "Generate a legacy identity to test the read-only policy"
-    )]
-    let classical_id = age::x25519::Identity::generate();
-    let classical_rec = AgeRecipient::try_new(classical_id.to_public().to_string())?;
+    let classical_rec = AgeRecipient::try_new(test_classical_age_recipient(9)?)?;
     assert!(
         encrypt_gen_kek_envelope(
             &env,
@@ -135,7 +132,7 @@ fn pq_gen_kek_envelope_roundtrip_and_policy_enforcement() -> Result<()> {
     assert!(encrypt_gen_kek_envelope(&env, &[classical_rec], RecipientPolicy::PqRequired).is_err());
 
     // Classical identity rejected when allow_legacy_classical == false, accepted when true
-    let classical_secret = classical_id.to_string().expose_secret().to_string();
+    let classical_secret = test_encode_bech32("age-secret-key-", &[0x42; 32])?.to_ascii_uppercase();
     assert!(ParsedIdentities::parse(&classical_secret, false).is_err());
     let legacy_parsed = ParsedIdentities::parse(&classical_secret, true)?;
     assert_eq!(legacy_parsed.classical_count(), 1);
