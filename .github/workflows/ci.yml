@@ -326,21 +326,17 @@ jobs:
           shared-key: ci-debug-${{ github.job }}
           cache-on-failure: true
 
-      # Run in sequence. The live tests use separate databases but change cluster roles.
-      - name: SQL, migrations and upgrades
-        if: needs.checks.outputs.sql == 'true'
-        run: cargo test --locked -p myctx-postgres-tests
-      - name: HTTP and MCP contracts
-        if: needs.checks.outputs.api == 'true'
-        run: cargo test --locked -p myctx-api-tests -- --nocapture
-      - name: Indexing and search workloads
-        if: needs.checks.outputs.indexing == 'true'
-        run: cargo test --locked -p myctx-store --test indexing -- --ignored --nocapture
-      - name: Administrative operations and storage recovery
-        if: needs.checks.outputs.operations == 'true'
+      # Cargo builds one dependency graph and runs integration binaries in sequence.
+      - name: Run selected PostgreSQL suites
         env:
           MYCTX_TEST_POSTGRES_CONTAINER: ${{ job.services.postgres.id }}
-        run: cargo test --locked -p myctx --test operations -- --ignored --nocapture
+        run: >-
+          cargo test --locked
+          ${{ needs.checks.outputs.sql == 'true' && '-p myctx-postgres-tests' || '' }}
+          ${{ needs.checks.outputs.api == 'true' && '-p myctx-api-tests' || '' }}
+          ${{ needs.checks.outputs.indexing == 'true' && '-p myctx-store' || '' }}
+          ${{ needs.checks.outputs.operations == 'true' && '-p myctx' || '' }}
+          --test '*' -- --include-ignored --nocapture
 
   mcp:
     needs: checks

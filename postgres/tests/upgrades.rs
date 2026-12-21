@@ -2,13 +2,13 @@ use anyhow::{Context, Result};
 use myctx::audit::list_user_auth_audit_log;
 use myctx::validated::UserId;
 use myctx::{RevertArgs, SearchLanguagesArgs, cmd_migrate, cmd_revert, cmd_search_languages};
-use myctx_postgres_tests::isolated;
+use myctx_postgres_tests::exclusive;
 use sqlx::Executor;
 use uuid::Uuid;
 
 #[tokio::test]
 async fn migrator_and_revert() -> Result<()> {
-    isolated(async |db| {
+    exclusive(async |db| {
         // Exercise migration before role bootstrap, as in the CLI lifecycle test.
         let eph_admin = &db.admin;
         let ctx_url = &db.owner_url;

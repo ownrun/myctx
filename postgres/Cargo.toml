@@ -12,14 +12,13 @@ futures-util = { workspace = true }
 myctx-config = { workspace = true }
 sqlx = { workspace = true, features = ["migrate", "uuid"] }
 rustls = { workspace = true }
-tokio = { workspace = true, features = ["sync"] }
+tokio = { workspace = true, features = ["sync", "time"] }
 url = { workspace = true }
 uuid = { workspace = true }
 
 [dev-dependencies]
 myctx = { path = "../server/myctx" }
 percent-encoding = { workspace = true }
-serde_json = { workspace = true }
 
 [lints]
 workspace = true

@@ -1,0 +1,32 @@
+use std::time::Duration;
+
+use anyhow::Result;
+use myctx_postgres_tests::{exclusive, isolated};
+use sqlx::{Connection, PgConnection};
+
+#[tokio::test]
+async fn prepared_database_tracks_migrations_and_releases_roles() -> Result<()> {
+    isolated(async |db| {
+        let proxy_url = db.prepare().await?;
+        let applied: i64 =
+            sqlx::query_scalar("SELECT count(*) FROM _sqlx_migrations WHERE success")
+                .fetch_one(&db.admin)
+                .await?;
+        assert_eq!(applied as usize, myctx::up_migrations().count());
+        // A second fixture must be able to finish while the first is still live.
+        let nested = isolated(async |other| {
+            assert_ne!(db.name, other.name);
+            other.prepare().await?;
+            Ok(())
+        });
+        tokio::time::timeout(Duration::from_secs(60), nested).await??;
+        PgConnection::connect(&proxy_url).await?.close().await?;
+        db.with_sibling(async |other| {
+            assert_ne!(db.name, other.name);
+            Ok(())
+        })
+        .await
+    })
+    .await?;
+    exclusive(async |_| Ok(())).await
+}

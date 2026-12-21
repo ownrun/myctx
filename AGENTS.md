@@ -9,7 +9,7 @@ Repo conventions and verification gates for contributors and coding agents worki
 - `server/myctx/` - unified `myctx` binary (`myctx --help`) and embedded role bootstrap (`sql/roles.sql`).
 - `server/myctx-api-tests/` - HTTP and MCP contract tests.
 - `server/myctx-test-support/` - service fixtures, clients and test doubles for API and administrative tests.
-- `server/myctx/tests/` - administrative operations and storage recovery tests.
+- `server/myctx/tests/` - CLI, administrative operations and storage recovery tests.
 - `server/myctx-store/tests/` - indexing worker and search workload tests.
 - `server/myctx-config/` - configuration parsing, validation, and runtime prerequisite checks (zero `axum`/`sqlx`/`tokio`).
 - `server/myctx-core/` - PostgreSQL pools (`with_user_tx`), audit, runtime types, and error mapping.

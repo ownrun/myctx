@@ -55,6 +55,7 @@ pub async fn with_fixture(
                 async move { axum::serve(listener, app).await },
             ))
         } else {
+            drop(listener);
             None
         };
         let outcome = AssertUnwindSafe(Box::pin(run(&env))).catch_unwind().await;

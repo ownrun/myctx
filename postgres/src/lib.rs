@@ -6,7 +6,7 @@ use futures_util::FutureExt as _;
 use myctx_config::normalize_database_url;
 use sqlx::postgres::PgPoolOptions;
 use sqlx::{Executor, PgPool, Postgres, Transaction};
-use tokio::sync::Mutex;
+use tokio::sync::{Mutex, Semaphore};
 use url::Url;
 use uuid::Uuid;
 
@@ -64,9 +64,26 @@ async fn with_database(
             "DROP DATABASE {name} WITH (FORCE)"
         )))
         .await;
-    outcome.unwrap_or_else(|panic| std::panic::resume_unwind(panic))?;
-    cleanup?;
-    Ok(())
+    finish(
+        outcome,
+        cleanup.map(|_| ()).context("dropping test database"),
+    )
+}
+
+fn finish(outcome: std::thread::Result<Result<()>>, cleanup: Result<()>) -> Result<()> {
+    match outcome {
+        Ok(Ok(())) => cleanup,
+        Ok(Err(error)) => match cleanup {
+            Ok(()) => Err(error),
+            Err(other) => Err(error.context(format!("cleanup also failed: {other:#}"))),
+        },
+        Err(panic) => {
+            if let Err(error) = cleanup {
+                eprintln!("cleanup also failed: {error:#}");
+            }
+            std::panic::resume_unwind(panic)
+        }
+    }
 }
 
 pub fn replace_db_and_creds(
@@ -89,10 +106,35 @@ pub fn replace_db_and_creds(
     Ok(url.to_string())
 }
 
+// Bound the combined admin, owner and application pools on a stock PostgreSQL service.
+const DATABASE_SLOTS: u32 = 4;
+static SLOTS: Semaphore = Semaphore::const_new(DATABASE_SLOTS as usize);
+
+struct Roles {
+    active: usize,
+    owner: String,
+    proxy: Option<String>,
+}
+
+static ROLES: Mutex<Roles> = Mutex::const_new(Roles {
+    active: 0,
+    owner: String::new(),
+    proxy: None,
+});
+
+/// Use a private database and share cluster roles with overlapping fixtures.
 pub async fn isolated(run: impl AsyncFnOnce(&TestDatabase) -> Result<()>) -> Result<()> {
-    // Roles are cluster-wide, even if the caller omits --test-threads=1.
-    static ROLES: Mutex<()> = Mutex::const_new(());
-    let _guard = ROLES.lock().await;
+    let _slot = SLOTS.acquire().await?;
+    with_roles(run).await
+}
+
+/// Migration and bootstrap tests need a cluster with no other myctx roles.
+pub async fn exclusive(run: impl AsyncFnOnce(&TestDatabase) -> Result<()>) -> Result<()> {
+    let _slots = SLOTS.acquire_many(DATABASE_SLOTS).await?;
+    with_roles(run).await
+}
+
+async fn with_roles(run: impl AsyncFnOnce(&TestDatabase) -> Result<()>) -> Result<()> {
     #[allow(deprecated)]
     let _ = rustls::crypto::ring::default_provider().install_default();
     let url = std::env::var("MYCTX_TEST_ADMIN_URL")
@@ -104,9 +146,35 @@ pub async fn isolated(run: impl AsyncFnOnce(&TestDatabase) -> Result<()>) -> Res
         .max_connections(1)
         .connect(&maintenance)
         .await?;
+    let password = {
+        let mut roles = ROLES.lock().await;
+        if roles.active == 0 {
+            roles.owner = create_owner(&pool).await?;
+            roles.proxy = None;
+        }
+        roles.active += 1;
+        roles.owner.clone()
+    };
+    let result = AssertUnwindSafe(with_database(&pool, &url, &password, run))
+        .catch_unwind()
+        .await;
+    let mut roles = ROLES.lock().await;
+    roles.active -= 1;
+    let cleanup = if roles.active == 0 {
+        pool.execute("DROP ROLE IF EXISTS myctx_mcp, myctx_vault, myctx_user, context")
+            .await
+            .map(|_| ())
+            .context("dropping test roles")
+    } else {
+        Ok(())
+    };
+    finish(result, cleanup)
+}
+
+async fn create_owner(pool: &PgPool) -> Result<String> {
     let existing: Vec<String> = sqlx::query_scalar(
         "SELECT rolname::text FROM pg_roles WHERE rolname IN ('context','myctx_user','myctx_vault','myctx_mcp')",
-    ).fetch_all(&pool).await?;
+    ).fetch_all(pool).await?;
     anyhow::ensure!(
         existing.is_empty(),
         "Test cluster already has myctx roles: {existing:?}"
@@ -116,12 +184,16 @@ pub async fn isolated(run: impl AsyncFnOnce(&TestDatabase) -> Result<()>) -> Res
         "CREATE ROLE context LOGIN PASSWORD '{password}'"
     )))
     .await?;
-    let result = AssertUnwindSafe(with_database(&pool, &url, &password, run))
-        .catch_unwind()
-        .await;
-    pool.execute("DROP ROLE IF EXISTS myctx_mcp, myctx_vault, myctx_user, context")
-        .await?;
-    result.unwrap_or_else(|panic| std::panic::resume_unwind(panic))
+    Ok(password)
+}
+
+pub fn irreversible(m: &sqlx::migrate::Migration) -> bool {
+    m.migration_type.is_down_migration()
+        && m.sql
+            .as_ref()
+            .split_whitespace()
+            .collect::<String>()
+            .contains("ERRCODE='0A000'")
 }
 
 pub async fn begin_role_tx<'a>(
@@ -169,17 +241,22 @@ impl TestDatabase {
         migrations.run(&owner).await?;
         owner.close().await;
 
+        // roles.sql grants access in each database but also updates cluster-wide settings.
+        let mut roles = ROLES.lock().await;
         self.admin.execute(ROLES_SQL).await?;
-        let proxy_pw = Uuid::now_v7().simple().to_string();
-        self.admin
-            .execute(sqlx::AssertSqlSafe(format!(
-                "ALTER ROLE myctx_mcp PASSWORD '{proxy_pw}' CONNECTION LIMIT 100"
-            )))
-            .await?;
+        if roles.proxy.is_none() {
+            let password = Uuid::now_v7().simple().to_string();
+            self.admin
+                .execute(sqlx::AssertSqlSafe(format!(
+                    "ALTER ROLE myctx_mcp PASSWORD '{password}' CONNECTION LIMIT 100"
+                )))
+                .await?;
+            roles.proxy = Some(password);
+        }
         replace_db_and_creds(
             &self.owner_url,
             Some("myctx_mcp"),
-            Some(&proxy_pw),
+            roles.proxy.as_deref(),
             &self.name,
         )
     }

@@ -2,7 +2,6 @@ use anyhow::{Context, Result};
 use http::{StatusCode, header};
 use myctx_api_tests::with_server;
 use myctx_test_support::fixtures::header_str;
-use rstest::rstest;
 use serde_json::json;
 
 #[tokio::test]
@@ -59,27 +58,26 @@ async fn health_and_readiness() -> Result<()> {
     .await
 }
 
-#[rstest]
-#[case::forwarded_for("X-Forwarded-For", "203.0.113.1")]
-#[case::forwarded_proto("X-Forwarded-Proto", "https")]
-#[case::forwarded("Forwarded", "for=203.0.113.1;proto=https")]
 #[tokio::test]
-async fn readiness_rejects_proxy_headers(
-    #[case] hdr_name: &str,
-    #[case] hdr_val: &str,
-) -> Result<()> {
+async fn readiness_rejects_proxy_headers() -> Result<()> {
     with_server(async |env| {
-        let proxied = env
-            .http
-            .get(env.url("/readyz"))
-            .header(hdr_name, hdr_val)
-            .send()
-            .await?;
-        assert_eq!(
-            proxied.status(),
-            StatusCode::NOT_FOUND,
-            "/readyz must return 404 when {hdr_name} is set"
-        );
+        for (hdr_name, hdr_val) in [
+            ("X-Forwarded-For", "203.0.113.1"),
+            ("X-Forwarded-Proto", "https"),
+            ("Forwarded", "for=203.0.113.1;proto=https"),
+        ] {
+            let proxied = env
+                .http
+                .get(env.url("/readyz"))
+                .header(hdr_name, hdr_val)
+                .send()
+                .await?;
+            assert_eq!(
+                proxied.status(),
+                StatusCode::NOT_FOUND,
+                "/readyz must return 404 when {hdr_name} is set"
+            );
+        }
         Ok(())
     })
     .await
@@ -106,15 +104,21 @@ async fn protected_resource_metadata() -> Result<()> {
     .await
 }
 
-#[rstest]
-#[case::metadata("/.well-known/oauth-authorization-server")]
-#[case::authorize("/oauth/authorize")]
-#[case::register("/oauth/register")]
-#[case::admin("/api/admin/users")]
 #[tokio::test]
-async fn legacy_routes_are_absent(#[case] path: &str) -> Result<()> {
+async fn legacy_routes_are_absent() -> Result<()> {
     with_server(async |env| {
-        assert_eq!(env.get(path).await?.status(), StatusCode::NOT_FOUND);
+        for path in [
+            "/.well-known/oauth-authorization-server",
+            "/oauth/authorize",
+            "/oauth/register",
+            "/api/admin/users",
+        ] {
+            assert_eq!(
+                env.get(path).await?.status(),
+                StatusCode::NOT_FOUND,
+                "{path}"
+            );
+        }
         Ok(())
     })
     .await

@@ -1,0 +1,95 @@
+use std::env;
+use std::process::Command;
+
+use anyhow::{Context, Result, ensure};
+use myctx_postgres_tests::{TestDatabase, exclusive, irreversible};
+use sqlx::Executor;
+
+fn cli(db: &TestDatabase, args: &[&str], error: Option<&str>) -> Result<String> {
+    let result = Command::new(env!("CARGO_BIN_EXE_myctx"))
+        .env_clear()
+        .env("PATH", env::var_os("PATH").context("PATH")?)
+        .env("DATABASE_URL", &db.owner_url)
+        .args(args)
+        .output()?;
+    let output = format!(
+        "{}{}",
+        String::from_utf8(result.stdout)?,
+        String::from_utf8(result.stderr)?
+    );
+    ensure!(
+        result.status.success() == error.is_none(),
+        "{args:?}: {output}"
+    );
+    if let Some(expected) = error {
+        ensure!(
+            output.contains(expected),
+            "{args:?}: expected {expected}, got {output}"
+        );
+    }
+    Ok(output)
+}
+
+#[tokio::test]
+#[ignore = "requires disposable PostgreSQL 18"]
+async fn cli_lifecycle() -> Result<()> {
+    exclusive(async |db| {
+        let run = |args: &[&str]| cli(db, args, None);
+        let check_failure = |reason: &str| -> Result<()> {
+            let message = cli(db, &["db", "check"], Some(reason))?;
+            ensure!(message.contains("Database check failed"), "{message}");
+            Ok(())
+        };
+        check_failure("missing table context.users")?;
+        run(&["db", "migrate"])?;
+        let status = run(&["db", "status"])?;
+        assert_eq!(status, run(&["status"])?);
+        assert_eq!(
+            status.lines().filter(|l| l.starts_with("applied ")).count(),
+            myctx::up_migrations().count()
+        );
+
+        let roles = run(&["db", "roles-sql"])?;
+        let mut tx = db.admin.begin().await?;
+        tx.execute(sqlx::AssertSqlSafe(roles.as_str())).await?;
+        tx.rollback().await?;
+        check_failure("MISSING [")?;
+        for _ in 0..2 {
+            db.admin
+                .execute(sqlx::AssertSqlSafe(roles.as_str()))
+                .await?;
+        }
+        run(&["db", "check"])?;
+        db.admin
+            .execute("ALTER VIEW mcp.users_ro RENAME TO missing_users_ro")
+            .await?;
+        check_failure("missing view mcp.users_ro")?;
+        db.admin
+            .execute("ALTER VIEW mcp.missing_users_ro RENAME TO users_ro")
+            .await?;
+        run(&["db", "check"])?;
+
+        run(&["db", "revert", "--dry-run"])?;
+        cli(
+            db,
+            &["db", "revert", "--steps", "1"],
+            Some("Refusing to revert without --yes"),
+        )?;
+        assert_eq!(run(&["db", "status"])?, status);
+        let barrier = myctx::MIGRATOR
+            .iter()
+            .filter(|m| irreversible(m))
+            .map(|m| m.version)
+            .max()
+            .unwrap_or(0);
+        if myctx::up_migrations().any(|m| m.version > barrier) {
+            run(&["db", "revert", "--to", &barrier.to_string(), "--yes"])?;
+            assert_ne!(run(&["db", "status"])?, status);
+            run(&["db", "migrate"])?;
+            run(&["db", "check"])?;
+            assert_eq!(run(&["db", "status"])?, status);
+        }
+        Ok(())
+    })
+    .await
+}

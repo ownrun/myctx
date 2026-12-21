@@ -1,62 +1,63 @@
-//! CLI and SQL contracts on a disposable PostgreSQL 18 service without pgvector.
+//! SQL contracts on a disposable PostgreSQL 18 service without pgvector.
 
 use std::env;
 use std::fs;
 use std::panic::AssertUnwindSafe;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::Command;
 
 use anyhow::{Context, Result, ensure};
 use futures_util::FutureExt as _;
-use myctx_postgres_tests::{TestDatabase, isolated, replace_db_and_creds};
+use myctx_postgres_tests::{exclusive, irreversible, replace_db_and_creds};
 use percent_encoding::percent_decode_str;
 use sqlx::migrate::Migration;
-use sqlx::postgres::PgPoolOptions;
 use sqlx::{Connection, Executor, PgConnection};
 use url::Url;
 
 #[tokio::test]
 async fn panic_drops_test_database() -> Result<()> {
     let mut name = String::new();
-    let outcome = AssertUnwindSafe(isolated(async |db| {
+    let outcome = AssertUnwindSafe(exclusive(async |db| {
         name.clone_from(&db.name);
         std::panic::resume_unwind(Box::new("exercise cleanup"));
     }))
     .catch_unwind()
     .await;
-    assert!(outcome.is_err() && !name.is_empty());
-    let maintenance =
-        replace_db_and_creds(&env::var("MYCTX_TEST_ADMIN_URL")?, None, None, "postgres")?;
-    let pool = PgPoolOptions::new()
-        .max_connections(1)
-        .connect(&maintenance)
-        .await?;
+    assert!(
+        matches!(outcome, Err(panic) if panic.downcast_ref::<&str>() == Some(&"exercise cleanup"))
+    );
+    assert!(!name.is_empty());
+    let mut conn = maintenance().await?;
     let exists: bool =
         sqlx::query_scalar("SELECT EXISTS (SELECT FROM pg_database WHERE datname = $1)")
             .bind(name)
-            .fetch_one(&pool)
+            .fetch_one(&mut conn)
             .await?;
     assert!(!exists);
     Ok(())
 }
 
+async fn maintenance() -> Result<PgConnection> {
+    let url = replace_db_and_creds(&env::var("MYCTX_TEST_ADMIN_URL")?, None, None, "postgres")?;
+    Ok(PgConnection::connect(&url).await?)
+}
+
 #[tokio::test]
-async fn prepared_database_tracks_migrations_and_releases_roles() -> Result<()> {
-    isolated(async |db| {
-        db.prepare().await?;
-        let applied: i64 =
-            sqlx::query_scalar("SELECT count(*) FROM _sqlx_migrations WHERE success")
-                .fetch_one(&db.admin)
-                .await?;
-        assert_eq!(applied as usize, myctx::up_migrations().count());
-        db.with_sibling(async |other| {
-            assert_ne!(db.name, other.name);
-            Ok(())
-        })
-        .await
+async fn cleanup_failure_preserves_test_error() -> Result<()> {
+    let result = exclusive(async |db| {
+        // Dropping the database here forces the fixture's own DROP to fail.
+        db.admin.close().await;
+        maintenance()
+            .await?
+            .execute(sqlx::AssertSqlSafe(format!("DROP DATABASE {}", db.name)))
+            .await?;
+        anyhow::bail!("original test error")
     })
-    .await?;
-    isolated(async |_| Ok(())).await
+    .await;
+    let error = result.err().context("expected test and cleanup errors")?;
+    assert_eq!(error.root_cause().to_string(), "original test error");
+    assert!(error.to_string().contains("dropping test database"));
+    Ok(())
 }
 
 #[tokio::test]
@@ -68,7 +69,7 @@ async fn transactional_sql() -> Result<()> {
     suites.sort();
     ensure!(!suites.is_empty(), "No transactional SQL suites found");
 
-    isolated(async |db| {
+    exclusive(async |db| {
         db.admin.execute(myctx::ROLES_SQL).await?;
         let owner = myctx::connect(&db.owner_url).await?;
         myctx::cmd_migrate(&owner).await?;
@@ -108,169 +109,6 @@ async fn transactional_sql() -> Result<()> {
     .await
 }
 
-// A nested Cargo invocation inherits the test package's metadata. Build scripts
-// track these values, so passing them through invalidates shared dependencies.
-fn workspace_cargo() -> Command {
-    let mut cargo = Command::new(env!("CARGO"));
-    for (key, _) in env::vars_os() {
-        let name = key.to_string_lossy();
-        if name.starts_with("CARGO_PKG_")
-            || name.starts_with("CARGO_MANIFEST_")
-            || name == "OUT_DIR"
-        {
-            cargo.env_remove(key);
-        }
-    }
-    cargo
-}
-
-#[test]
-fn cli_build_does_not_inherit_test_package_metadata() {
-    let cargo = workspace_cargo();
-    for key in [
-        "CARGO_MANIFEST_DIR",
-        "CARGO_PKG_NAME",
-        "CARGO_PKG_VERSION_MAJOR",
-    ] {
-        assert!(
-            cargo
-                .get_envs()
-                .any(|(k, value)| k == key && value.is_none()),
-            "{key}"
-        );
-    }
-}
-
-// Cargo only provides CARGO_BIN_EXE for binaries in the same package. Ask Cargo
-// for the actual executable, including custom target directories and profiles.
-fn build_cli() -> Result<PathBuf> {
-    let build = workspace_cargo()
-        .args([
-            "build",
-            "--locked",
-            "-p",
-            "myctx",
-            "--bin",
-            "myctx",
-            "--message-format=json-render-diagnostics",
-        ])
-        .stderr(std::process::Stdio::inherit())
-        .output()?;
-    ensure!(build.status.success(), "building myctx failed");
-    for line in build
-        .stdout
-        .split(|&b| b == b'\n')
-        .filter(|l| !l.is_empty())
-    {
-        let msg: serde_json::Value = serde_json::from_slice(line)?;
-        if msg["target"]["name"] == "myctx"
-            && let Some(path) = msg["executable"].as_str()
-        {
-            return Ok(path.into());
-        }
-    }
-    anyhow::bail!("Cargo did not report a myctx executable")
-}
-
-fn cli(bin: &Path, db: &TestDatabase, args: &[&str], error: Option<&str>) -> Result<String> {
-    let result = Command::new(bin)
-        .env_clear()
-        .env("PATH", env::var_os("PATH").context("PATH")?)
-        .env("DATABASE_URL", &db.owner_url)
-        .args(args)
-        .output()?;
-    let output = format!(
-        "{}{}",
-        String::from_utf8(result.stdout)?,
-        String::from_utf8(result.stderr)?
-    );
-    ensure!(
-        result.status.success() == error.is_none(),
-        "{args:?}: {output}"
-    );
-    if let Some(expected) = error {
-        ensure!(
-            output.contains(expected),
-            "{args:?}: expected {expected}, got {output}"
-        );
-    }
-    Ok(output)
-}
-
-#[tokio::test]
-async fn cli_lifecycle() -> Result<()> {
-    let bin = build_cli()?;
-    isolated(async |db| {
-        let run = |args: &[&str]| cli(&bin, db, args, None);
-        let check_failure = |reason: &str| -> Result<()> {
-            let message = cli(&bin, db, &["db", "check"], Some(reason))?;
-            ensure!(message.contains("Database check failed"), "{message}");
-            Ok(())
-        };
-        check_failure("missing table context.users")?;
-        run(&["db", "migrate"])?;
-        let status = run(&["db", "status"])?;
-        assert_eq!(status, run(&["status"])?);
-        assert_eq!(
-            status.lines().filter(|l| l.starts_with("applied ")).count(),
-            myctx::up_migrations().count()
-        );
-
-        let roles = run(&["db", "roles-sql"])?;
-        let mut tx = db.admin.begin().await?;
-        tx.execute(sqlx::AssertSqlSafe(roles.as_str())).await?;
-        tx.rollback().await?;
-        check_failure("MISSING [")?;
-        for _ in 0..2 {
-            db.admin
-                .execute(sqlx::AssertSqlSafe(roles.as_str()))
-                .await?;
-        }
-        run(&["db", "check"])?;
-        db.admin
-            .execute("ALTER VIEW mcp.users_ro RENAME TO missing_users_ro")
-            .await?;
-        check_failure("missing view mcp.users_ro")?;
-        db.admin
-            .execute("ALTER VIEW mcp.missing_users_ro RENAME TO users_ro")
-            .await?;
-        run(&["db", "check"])?;
-
-        run(&["db", "revert", "--dry-run"])?;
-        cli(
-            &bin,
-            db,
-            &["db", "revert", "--steps", "1"],
-            Some("Refusing to revert without --yes"),
-        )?;
-        assert_eq!(run(&["db", "status"])?, status);
-        let barrier = myctx::MIGRATOR
-            .iter()
-            .filter(|m| irreversible(m))
-            .map(|m| m.version)
-            .max()
-            .unwrap_or(0);
-        if myctx::up_migrations().any(|m| m.version > barrier) {
-            run(&["db", "revert", "--to", &barrier.to_string(), "--yes"])?;
-            assert_ne!(run(&["db", "status"])?, status);
-            run(&["db", "migrate"])?;
-            run(&["db", "check"])?;
-            assert_eq!(run(&["db", "status"])?, status);
-        }
-        Ok(())
-    })
-    .await
-}
-
-fn irreversible(m: &Migration) -> bool {
-    m.migration_type.is_down_migration()
-        && m.sql
-            .as_ref()
-            .split_whitespace()
-            .collect::<String>()
-            .contains("ERRCODE='0A000'")
-}
-
 async fn apply(conn: &mut PgConnection, m: &Migration) -> sqlx::Result<()> {
     let mut tx = conn.begin().await?;
     tx.execute(sqlx::AssertSqlSafe(m.sql.as_ref())).await?;
@@ -293,7 +131,7 @@ async fn replay(conn: &mut PgConnection, run: &[(&Migration, &Migration)]) -> Re
 
 #[tokio::test]
 async fn migration_reversibility() -> Result<()> {
-    isolated(async |db| {
+    exclusive(async |db| {
         db.admin.execute(myctx::ROLES_SQL).await?;
         let mut conn = PgConnection::connect(&db.owner_url).await?;
         let mut run = Vec::new();
