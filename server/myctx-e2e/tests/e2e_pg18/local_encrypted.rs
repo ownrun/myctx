@@ -591,6 +591,8 @@ async fn restore_snapshot(
         let mut lock = fs::File::options();
         #[cfg(unix)]
         {
+            // The manifest archives the store contents, so tar creates their parent.
+            fs::set_permissions(&local.blob_dir, fs::Permissions::from_mode(0o700))?;
             tmp.mode(0o700);
             lock.mode(0o600);
         }
