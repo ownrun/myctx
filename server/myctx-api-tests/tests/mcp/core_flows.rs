@@ -4,7 +4,8 @@ use myctx::types::parse_blob_sha256_uri;
 use myctx::validated::UserId;
 use myctx_postgres_tests::begin_role_tx;
 use myctx_test_support::fixtures::{
-    TestServer, build_multipart_body, extract_set_cookie_pair, header_str, json_arr, json_str,
+    TestServer, build_multipart_body, count_disk_blobs, extract_set_cookie_pair, header_str,
+    json_arr, json_str,
 };
 use myctx_test_support::mocks::TINY_PNG;
 use serde_json::{Value, json};
@@ -967,6 +968,7 @@ pub async fn file_transfers(
 
     // POST /u/<tok> with disallowed HTML -> 415 AND token NOT burned!
     let boundary = "----lc-e2e-boundary";
+    let before = count_disk_blobs(&env.blob_dir);
     let bad_mp = build_multipart_body(
         boundary,
         &[("description", "Evil HTML")],
@@ -984,30 +986,39 @@ pub async fn file_transfers(
         StatusCode::UNSUPPORTED_MEDIA_TYPE
     );
 
-    // Retry same upload_url with valid PDF -> 200 OK
+    assert_eq!(count_disk_blobs(&env.blob_dir), before);
+
     let pdf_bytes = b"%PDF-1.4\n%e2e-blob-content-payload-0123456789\n%%EOF\n";
-    let ok_mp = build_multipart_body(
-        boundary,
-        &[("description", "Clean PDF scan")],
-        Some(("file", "passport.pdf", "application/pdf", pdf_bytes)),
-    );
+    let pdf_form = |bytes: &[u8]| {
+        build_multipart_body(
+            boundary,
+            &[("description", "Clean PDF scan")],
+            Some(("file", "passport.pdf", "application/pdf", bytes)),
+        )
+    };
     assert_eq!(
-        env.post_multipart(&upload_url, boundary, ok_mp.clone())
+        env.post_multipart(&upload_url, boundary, pdf_form(pdf_bytes))
             .await?
             .status(),
         StatusCode::OK
     );
+    assert_eq!(count_disk_blobs(&env.blob_dir), before + 1);
 
-    // Replay consumed upload token -> rejected!
-    let replay_post = env.post_multipart(&upload_url, boundary, ok_mp).await?;
-    assert!(
-        matches!(
-            replay_post.status(),
-            StatusCode::CONFLICT | StatusCode::NOT_FOUND | StatusCode::GONE
-        ),
-        "replaying consumed upload token must fail, got {}",
-        replay_post.status()
-    );
+    // Different bytes expose orphan writes that content deduplication could hide.
+    for bytes in [pdf_bytes.as_slice(), b"%PDF-1.4\n%replay\n%%EOF\n"] {
+        let status = env
+            .post_multipart(&upload_url, boundary, pdf_form(bytes))
+            .await?
+            .status();
+        assert!(
+            matches!(
+                status,
+                StatusCode::CONFLICT | StatusCode::NOT_FOUND | StatusCode::GONE
+            ),
+            "replaying consumed upload token must fail, got {status}"
+        );
+        assert_eq!(count_disk_blobs(&env.blob_dir), before + 1);
+    }
 
     let priv_got = env
         .tool_ok(alice_jwt, "get_document", json!({ "id": priv_document_id }))
@@ -1274,6 +1285,7 @@ pub async fn file_transfers(
     assert_eq!(arch_f["archived"], true);
     assert_eq!(arch_f["changed"], true);
 
+    assert_eq!(count_disk_blobs(&env.blob_dir), before + 2);
     Ok((priv_document_id, priv_document_uuid))
 }
 
