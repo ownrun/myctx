@@ -1159,19 +1159,18 @@ pub fn App() -> impl IntoView {
                         && !space_tags.get_untracked().contains_key(&space_name)
                         && !loading_space_tags.get_untracked().contains(&space_name)
                     {
-                        let key = space_name.clone();
                         set_loading_space_tags.update(|s| {
-                            s.insert(key.clone());
+                            s.insert(space_name.clone());
                         });
                         let client = api_for_space_tags.clone();
                         spawn_local(async move {
-                            let res = client.overview(Some(&key)).await;
+                            let res = client.overview(Some(&space_name)).await;
                             let _ = set_loading_space_tags.try_update(|s| {
-                                s.remove(&key);
+                                s.remove(&space_name);
                             });
                             if let Ok(ov) = res {
                                 let _ = set_space_tags.try_update(|m| {
-                                    m.insert(key, ov.tags);
+                                    m.insert(space_name, ov.tags);
                                 });
                             }
                         });
