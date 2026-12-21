@@ -49,18 +49,15 @@ webapp:
   - 'domain/**'
   - '!**/*.[mM][dD]'
 rust:
-  - server/myctx-e2e/tests/postgres.rs
+  - 'postgres/tests/*.rs'
   - examples/demo/demo.toml
   - 'examples/integrations/rauthy-external-as/{myctx.toml,bootstrap/**}'
 sql:
   - 'postgres/migrations/**'
   - 'postgres/tests/**'
-  - server/myctx-e2e/tests/postgres.rs
-  - server/myctx-e2e/build.rs
-  - 'server/myctx-e2e/tests/support/**'
 e2e:
   - 'server/myctx-e2e/**'
-  - '!server/myctx-e2e/tests/postgres.rs'
+  - .github/docker/restore_pg.sh
   - '!**/*.[mM][dD]'
 mcp:
   - server.json
@@ -76,7 +73,6 @@ package:
   - .github/actions/setup-grype/**
   - .github/docker/**
   - '!.github/docker/scan-providers.sh'
-  - server/myctx-e2e/tests/restore_pg.sh
   - server/myctx/src/pdf.rs
   - 'server/myctx/src/admin_cli/**'
   - 'server/myctx-config/src/**'

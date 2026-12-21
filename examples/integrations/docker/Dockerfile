@@ -20,6 +20,8 @@ WORKDIR /src
 
 # Copy workspace manifests and crates required to build the unified myctx binary.
 COPY Cargo.toml Cargo.lock ./
+COPY postgres/Cargo.toml ./postgres/
+COPY postgres/src/lib.rs ./postgres/src/
 COPY postgres/migrations ./postgres/migrations
 COPY domain ./domain
 # Only the fresh console build belongs in the Rust stage.

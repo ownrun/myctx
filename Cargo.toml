@@ -2,6 +2,7 @@
 members = [
   "domain/myctx-types",
   "domain/myctx-wire",
+  "postgres",
   "server/myctx",
   "server/myctx-blobs",
   "server/myctx-config",

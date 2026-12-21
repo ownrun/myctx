@@ -3,7 +3,7 @@ use std::panic::AssertUnwindSafe;
 
 use anyhow::{Context, Result};
 use futures_util::FutureExt as _;
-use myctx::config::normalize_database_url;
+use myctx_config::normalize_database_url;
 use sqlx::postgres::PgPoolOptions;
 use sqlx::{Executor, PgPool};
 use url::Url;

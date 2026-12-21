@@ -46,7 +46,7 @@ SQL
   "${old[@]}" check
   sql installed -v seed=true < .github/docker/fixtures/persistence.sql
   sql recovered -c 'CREATE EXTENSION pg_trgm; CREATE EXTENSION unaccent'
-  bash server/myctx-e2e/tests/restore_pg.sh "$pg" installed recovered
+  bash .github/docker/restore_pg.sh "$pg" installed recovered
 
   # Upgrade the original with the standalone binary at the glibc floor.
   # Independently migrate the restored backup using the production image.

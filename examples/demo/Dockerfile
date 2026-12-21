@@ -13,6 +13,8 @@ COPY webapp/myctx-ui/Cargo.toml ./webapp/myctx-ui/
 COPY webapp/myctx-ui/src/lib.rs ./webapp/myctx-ui/src/
 COPY webapp/myctx-web/Cargo.toml ./webapp/myctx-web/
 COPY webapp/myctx-web/src/main.rs ./webapp/myctx-web/src/
+COPY postgres/Cargo.toml ./postgres/
+COPY postgres/src/lib.rs ./postgres/src/
 COPY postgres/migrations ./postgres/migrations
 ENV CARGO_PROFILE_DEV_DEBUG=0 CARGO_INCREMENTAL=0
 # A reused COPY layer can predate artifacts from another branch in the target cache.

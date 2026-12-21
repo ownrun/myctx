@@ -14,8 +14,8 @@ Repo conventions and verification gates for contributors and coding agents worki
 - `server/myctx-{oauth,blobs,files,sources,store,http}/` - OAuth 2.1/OIDC broker, PQ-encrypted blob storage engine, file transfers and capability links, external source connectors, PostgreSQL RLS domain store, and HTTP routes with embedded Svelte Web Console (`server/myctx-http/ui/`).
 - `webapp/` - Leptos CSR WebAssembly frontend split into `myctx-text` (pure Markdown AST + diff), `myctx-http-client` (typed `/api/*` fetch/upload client), `myctx-ui` (reusable Leptos widgets and hooks), and `myctx-web` (Trunk CSR binary using `domain/myctx-types` and `domain/myctx-wire`).
 - `postgres/migrations/` - paired `sqlx` PostgreSQL 18 migrations (`<ts>_<desc>.up.sql` + `<ts>_<desc>.down.sql`; run as DB owner `context`).
-- `postgres/tests/` - transactional SQL suites discovered by `server/myctx-e2e/tests/postgres.rs`. Keep manual benchmarks in `postgres/benchmarks/`.
-- `.github/docker/` - build, verify and publish release artifacts. The upgrade check shares the restore helper in `server/myctx-e2e/tests/`.
+- `postgres/` - the `myctx-postgres-tests` crate provides disposable databases and discovers `tests/*.sql` at runtime. Keep manual benchmarks in `postgres/benchmarks/`.
+- `.github/docker/` - build, verify and publish release artifacts. The upgrade and encrypted-store recovery checks share `restore_pg.sh`.
 - `scripts/` - repository conventions and guide maintenance. CI routing and regression tests live in `.github/ci/`.
 - `docs/` - Markdown guides, [architecture decisions](docs/decisions/) and research. See [how to propose a design](CONTRIBUTING.md#propose-a-design).
 - `one-click-deploy/` - standalone installer, Compose stacks, provider templates and deployment tests.
@@ -75,13 +75,13 @@ CARGO_INCREMENTAL=0 cargo clippy -p myctx-text -p myctx-http-client -p myctx-ui 
 CARGO_INCREMENTAL=0 cargo clippy -p myctx-text -p myctx-http-client -p myctx-ui -p myctx-web --tests --locked -- -D warnings
 CARGO_INCREMENTAL=0 cargo clippy -p myctx-config --all-targets --locked -- -D warnings
 CARGO_INCREMENTAL=0 cargo clippy -p myctx-blobs --all-targets --locked -- -D warnings
-CARGO_INCREMENTAL=0 cargo test --workspace --exclude myctx-http-client --exclude myctx-text --exclude myctx-ui --exclude myctx-web --exclude myctx-e2e --locked
+CARGO_INCREMENTAL=0 cargo test --workspace --exclude myctx-http-client --exclude myctx-text --exclude myctx-ui --exclude myctx-web --exclude myctx-e2e --exclude myctx-postgres-tests --locked
 CARGO_INCREMENTAL=0 cargo test -p myctx-text -p myctx-http-client -p myctx-ui -p myctx-web --locked
 (cd webapp/myctx-web && trunk build --locked --release)
 # Use a fresh PostgreSQL 18 service with a UTF-8 LC_CTYPE such as en_US.UTF-8.
 # Set MYCTX_TEST_ADMIN_URL to its TCP administrator URL. Run these checks before
 # the pgvector suite. They create and drop cluster roles and temporary databases.
-cargo test --locked -p myctx-e2e --test postgres -- --test-threads=1
+cargo test --locked -p myctx-postgres-tests
 # Set MYCTX_TEST_ADMIN_URL to a disposable PostgreSQL 18 cluster and MYCTX_TEST_PGVECTOR=1.
 # For the encrypted restore drill also set MYCTX_TEST_POSTGRES_CONTAINER to that disposable service's container ID.
 CARGO_INCREMENTAL=0 cargo test -p myctx-e2e --test e2e_pg18 --locked

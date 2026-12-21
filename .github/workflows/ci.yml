@@ -103,7 +103,7 @@ jobs:
           echo "8aca8db96f1b94770f1b0d72b6dddcb1ebb8123cb3712530b08cc387b349a3d8  $RUNNER_TEMP/actionlint.tar.gz" | sha256sum -c -
           tar xzf "$RUNNER_TEMP/actionlint.tar.gz" -C "$RUNNER_TEMP" actionlint
           "$RUNNER_TEMP/actionlint"
-          shellcheck .github/ci/*.sh .github/docker/*.sh examples/demo/compose.sh scripts/fmt.sh server/myctx-e2e/tests/*.sh
+          shellcheck .github/ci/*.sh .github/docker/*.sh examples/demo/compose.sh scripts/fmt.sh
           shellcheck one-click-deploy/tests/*.sh
 
       - name: Check deployment templates, installer and catalog exports
@@ -237,7 +237,7 @@ jobs:
       - name: Run Rust workspace and no-default-features tests
         run: |
           set -euo pipefail
-          cargo test --workspace --exclude myctx-http-client --exclude myctx-text --exclude myctx-ui --exclude myctx-web --exclude myctx-e2e --locked -- --nocapture
+          cargo test --workspace --exclude myctx-http-client --exclude myctx-text --exclude myctx-ui --exclude myctx-web --exclude myctx-e2e --exclude myctx-postgres-tests --locked -- --nocapture
           cargo test -p myctx-types --no-default-features --locked
 
   webapp:
@@ -325,7 +325,7 @@ jobs:
       # Run in sequence. The live tests use separate databases but change cluster roles.
       - name: Run PostgreSQL suites without the vector extension
         if: needs.checks.outputs.sql == 'true'
-        run: cargo test --locked -p myctx-e2e --test postgres -- --test-threads=1
+        run: cargo test --locked -p myctx-postgres-tests
       - name: Run live PostgreSQL 18 integration tests including pgvector
         if: needs.checks.outputs.e2e == 'true'
         env:

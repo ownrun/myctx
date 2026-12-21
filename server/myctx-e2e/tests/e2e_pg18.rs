@@ -5,7 +5,6 @@
 
 #[path = "e2e_pg18/mod.rs"]
 mod suite;
-mod support;
 
 use anyhow::Result;
 

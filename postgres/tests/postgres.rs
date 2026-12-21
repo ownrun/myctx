@@ -1,7 +1,7 @@
 //! CLI and SQL contracts on a disposable PostgreSQL 18 service without pgvector.
-mod support;
 
 use std::env;
+use std::fs;
 use std::ops::AsyncFnOnce;
 use std::panic::AssertUnwindSafe;
 use std::path::{Path, PathBuf};
@@ -9,16 +9,14 @@ use std::process::Command;
 
 use anyhow::{Context, Result, ensure};
 use futures_util::FutureExt as _;
+use myctx_postgres_tests::{TestDatabase, replace_db_and_creds, with_database};
 use percent_encoding::percent_decode_str;
-use rstest::rstest;
 use sqlx::migrate::Migration;
 use sqlx::postgres::PgPoolOptions;
 use sqlx::{Connection, Executor, PgConnection};
 use tokio::sync::Mutex;
 use url::Url;
 use uuid::Uuid;
-
-use crate::support::{TestDatabase, replace_db_and_creds, with_database};
 
 async fn isolated(run: impl AsyncFnOnce(&TestDatabase) -> Result<()>) -> Result<()> {
     // Roles are cluster-wide, even if the caller omits --test-threads=1.
@@ -51,13 +49,15 @@ async fn isolated(run: impl AsyncFnOnce(&TestDatabase) -> Result<()>) -> Result<
     result.unwrap_or_else(|panic| std::panic::resume_unwind(panic))
 }
 
-#[rstest]
 #[tokio::test]
-async fn sql(
-    #[files("*.sql")]
-    #[base_dir = "../../postgres/tests"]
-    suite: PathBuf,
-) -> Result<()> {
+async fn transactional_sql() -> Result<()> {
+    let mut suites = fs::read_dir(Path::new(env!("CARGO_MANIFEST_DIR")).join("tests"))?
+        .map(|entry| entry.map(|e| e.path()))
+        .collect::<std::io::Result<Vec<_>>>()?;
+    suites.retain(|path| path.extension().is_some_and(|ext| ext == "sql"));
+    suites.sort();
+    ensure!(!suites.is_empty(), "No transactional SQL suites found");
+
     isolated(async |db| {
         db.admin.execute(myctx::ROLES_SQL).await?;
         let owner = myctx::connect(&db.owner_url).await?;
@@ -65,31 +65,34 @@ async fn sql(
         owner.close().await;
 
         let url = Url::parse(&env::var("MYCTX_TEST_ADMIN_URL")?)?;
-        let status = Command::new("psql")
-            .env_clear()
-            .env("PATH", env::var_os("PATH").context("PATH")?)
-            .env("PGHOST", url.host_str().context("expected a TCP host")?)
-            .env("PGPORT", url.port().unwrap_or(5432).to_string())
-            .env(
-                "PGUSER",
-                percent_decode_str(url.username()).decode_utf8()?.as_ref(),
-            )
-            .env(
-                "PGPASSWORD",
-                percent_decode_str(url.password().unwrap_or_default())
-                    .decode_utf8()?
-                    .as_ref(),
-            )
-            .env("PGDATABASE", &db.name)
-            .args(["-X", "-v", "ON_ERROR_STOP=1", "-f"])
-            .arg(&suite)
-            .output()?;
-        ensure!(
-            status.status.success(),
-            "{}: {}",
-            suite.display(),
-            String::from_utf8_lossy(&status.stderr)
-        );
+        for suite in suites {
+            let output = Command::new("psql")
+                .env_clear()
+                .env("PATH", env::var_os("PATH").context("PATH")?)
+                .env("PGHOST", url.host_str().context("expected a TCP host")?)
+                .env("PGPORT", url.port().unwrap_or(5432).to_string())
+                .env(
+                    "PGUSER",
+                    percent_decode_str(url.username()).decode_utf8()?.as_ref(),
+                )
+                .env(
+                    "PGPASSWORD",
+                    percent_decode_str(url.password().unwrap_or_default())
+                        .decode_utf8()?
+                        .as_ref(),
+                )
+                .env("PGDATABASE", &db.name)
+                .args(["-X", "-v", "ON_ERROR_STOP=1", "-f"])
+                .arg(&suite)
+                .output()
+                .with_context(|| format!("running psql on {}", suite.display()))?;
+            ensure!(
+                output.status.success(),
+                "{}: {}",
+                suite.display(),
+                String::from_utf8_lossy(&output.stderr)
+            );
+        }
         Ok(())
     })
     .await
@@ -118,7 +121,6 @@ fn cli_build_does_not_inherit_test_package_metadata() {
         "CARGO_MANIFEST_DIR",
         "CARGO_PKG_NAME",
         "CARGO_PKG_VERSION_MAJOR",
-        "OUT_DIR",
     ] {
         assert!(
             cargo

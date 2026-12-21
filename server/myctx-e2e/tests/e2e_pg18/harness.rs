@@ -19,6 +19,7 @@ use myctx::sources::{SourceCipher, SourceSyncEngine, SourcesHandle};
 use myctx::validated::{StoreId, StoreName, UserId};
 use myctx_blobs::test_helpers::TestTempDir;
 use myctx_blobs::{BlobStore, LocalFsBlobStore, encode_hex_lower};
+use myctx_postgres_tests::{TestDatabase, replace_db_and_creds, with_database};
 use reqwest::redirect::Policy;
 use reqwest::{Client, Method, Response};
 use secrecy::SecretString;
@@ -33,7 +34,6 @@ use url::Url;
 use uuid::Uuid;
 
 use super::mocks::{MockImapTransport, MockPaperlessTransport, MockRauthy};
-use crate::support::{TestDatabase, replace_db_and_creds, with_database};
 
 pub const FULL_MCP_SCOPES: &str =
     "context:read context:write sharing:write vault:read vault:write sources:read sources:write";
