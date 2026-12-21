@@ -15,8 +15,9 @@ use rmcp::handler::server::router::tool::ToolRouter;
 use rmcp::handler::server::tool::Extension;
 use rmcp::handler::server::wrapper::Parameters;
 use rmcp::model::{
-    CallToolResult, ContentBlock, Icon, Implementation, InitializeRequestParams, InitializeResult,
-    ServerCapabilities, ServerConfig,
+    CacheScope, CallToolResult, ContentBlock, Icon, Implementation, InitializeRequestParams,
+    InitializeResult, ListToolsResult, PaginatedRequestParams, ProtocolVersion, ServerCapabilities,
+    ServerConfig,
 };
 use rmcp::service::RequestContext;
 use rmcp::transport::streamable_http_server::session::never::NeverSessionManager;
@@ -109,6 +110,20 @@ impl MyctxMcpServer {
     pub fn with_registry(mut self, registry: Arc<StoreRegistry>) -> Self {
         self.deps.registry = Some(registry);
         self
+    }
+
+    // Keep rmcp's unpaginated response and version-dependent cache hints.
+    fn tool_list(
+        &self,
+        request: Option<&PaginatedRequestParams>,
+        version: Option<ProtocolVersion>,
+    ) -> Result<ListToolsResult, McpError> {
+        rmcp::handler::server::common::reject_cursor(request)?;
+        let result = ListToolsResult::with_all_items(self.tool_router.list_all());
+        if version.is_some_and(|v| v >= ProtocolVersion::V_2026_07_28) {
+            return Ok(result.with_ttl_ms(0).with_cache_scope(CacheScope::Public));
+        }
+        Ok(result)
     }
 
     fn extract_auth(parts: &Parts) -> Result<&AuthUser, AppError> {
@@ -486,11 +501,15 @@ impl MyctxMcpServer {
 }
 
 #[tool_handler(router = self.tool_router)]
-#[expect(
-    clippy::unused_async_trait_impl,
-    reason = "rmcp generates list_tools as an async method without await"
-)]
 impl ServerHandler for MyctxMcpServer {
+    fn list_tools(
+        &self,
+        request: Option<PaginatedRequestParams>,
+        context: RequestContext<RoleServer>,
+    ) -> impl Future<Output = Result<ListToolsResult, McpError>> + Send + '_ {
+        std::future::ready(self.tool_list(request.as_ref(), context.protocol_version()))
+    }
+
     async fn initialize(
         &self,
         request: InitializeRequestParams,
@@ -883,7 +902,16 @@ required_scopes = ["context:read"]
             blob_dir.path().to_path_buf(),
         )?);
         let server = MyctxMcpServer::new(config.clone(), pools.clone(), blobs.clone(), None);
-        assert_eq!(server.tool_router.list_all().len(), 13);
+        let legacy = server.tool_list(None, None)?;
+        assert_eq!(legacy.tools.len(), 13);
+        assert_eq!((legacy.ttl_ms, legacy.cache_scope), (None, None));
+        let current = server.tool_list(None, Some(ProtocolVersion::V_2026_07_28))?;
+        assert_eq!(current.tools, legacy.tools);
+        assert!(current.next_cursor.is_none());
+        assert_eq!(current.ttl_ms, Some(0));
+        assert_eq!(current.cache_scope, Some(CacheScope::Public));
+        let request = PaginatedRequestParams::default().with_cursor(Some("invalid".into()));
+        assert!(server.tool_list(Some(&request), None).is_err());
 
         let toml_no_secrets = format!(
             r#"
