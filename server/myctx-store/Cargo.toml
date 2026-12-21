@@ -29,3 +29,7 @@ tracing-subscriber = { workspace = true }
 
 [lints]
 workspace = true
+
+[[bench]]
+name = "search"
+harness = false

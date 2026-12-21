@@ -1,0 +1,74 @@
+name: Search benchmarks
+
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/search-benchmarks.yml'
+      - 'postgres/benchmarks/**'
+      - 'postgres/migrations/**'
+      - 'server/myctx-store/**'
+      - 'server/myctx-core/src/db*'
+      - 'server/myctx-api-tests/tests/search.rs'
+      - 'server/myctx/sql/roles.sql'
+      - 'examples/compose.postgres.yaml'
+      - 'Cargo.lock'
+  schedule:
+    - cron: '20 5 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  actions: read
+
+concurrency:
+  group: search-benchmarks-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  search:
+    runs-on: blacksmith-8vcpu-ubuntu-2604
+    timeout-minutes: 30
+    env:
+      CARGO_INCREMENTAL: 0
+    steps:
+      - uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1.8.3
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
+        with:
+          toolchain: stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          shared-key: search-benchmarks
+      - name: Load history only from successful scheduled runs
+        if: github.event_name == 'schedule'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          last=$(gh run list --workflow search-benchmarks.yml --event schedule --status success \
+            --limit 1 --json databaseId --jq '.[0].databaseId // empty')
+          if [[ -n "$last" ]]; then
+            gh run download "$last" -n search-results -D "$RUNNER_TEMP/previous" ||
+              echo "::warning::Nightly history unavailable. Starting a new series."
+          fi
+      - name: Measure search latency and database work
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: |
+          set -euo pipefail
+          args=()
+          if [[ -n "$BASE_SHA" ]]; then
+            args=(--base "$BASE_SHA")
+          elif [[ "$GITHUB_EVENT_NAME" == schedule ]]; then
+            args=(--history "$RUNNER_TEMP/previous/history.json")
+          fi
+          cargo bench --locked -p myctx-store --bench search -- "${args[@]}"
+          cat target/search-results/summary.md >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: search-results
+          path: target/search-results/
+          if-no-files-found: error
+          retention-days: 30
