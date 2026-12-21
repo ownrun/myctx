@@ -8,7 +8,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import release
 
 JOBS = {"format", "rust", "dependencies", "webapp", "console", "mcp", "postgres", "package", "demo", "pdf"}
-LIVE = {"sql", "api", "operations", "indexing"}
+LIVE = {"sql", "api", "operations", "components"}
 SUITES = (JOBS - {"postgres"}) | LIVE | {"preview", "agent"}
 SERVER = {"rust"} | LIVE
 

@@ -229,6 +229,15 @@ impl TestDatabase {
         with_database(&self.cluster, &self.admin_url, password, run).await
     }
 
+    pub async fn create_user(&self, name: &str) -> Result<Uuid> {
+        Ok(
+            sqlx::query_scalar("INSERT INTO context.users (username) VALUES ($1) RETURNING id")
+                .bind(name)
+                .fetch_one(&self.admin)
+                .await?,
+        )
+    }
+
     pub async fn prepare(&self) -> Result<String> {
         let migrations = sqlx::migrate::Migrator::new(
             std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("migrations"),

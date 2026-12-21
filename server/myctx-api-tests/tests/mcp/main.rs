@@ -43,7 +43,7 @@ async fn tools_and_row_level_access() -> Result<()> {
 async fn uploads_downloads_and_inline_files() -> Result<()> {
     with_server(async |env| {
         let alice = env.alice_jwt()?;
-        let (id, uuid) = core_flows::blobs_and_gc(env, &alice, &env.bob_jwt()?).await?;
+        let (id, uuid) = core_flows::file_transfers(env, &alice, &env.bob_jwt()?).await?;
         core_flows::inline_files_and_archive(env, &alice, &id, uuid).await
     })
     .await
