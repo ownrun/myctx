@@ -39,3 +39,15 @@ async fn encrypted_store_recovery() -> Result<()> {
     ))
     .await
 }
+
+#[tokio::test]
+#[ignore = "requires disposable PostgreSQL 18"]
+async fn local_gc_preserves_active_and_archived_files() -> Result<()> {
+    with_fixture(
+        "",
+        Default::default(),
+        Some(TestServer::mcp_router),
+        ops::gc::local_gc,
+    )
+    .await
+}

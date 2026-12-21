@@ -38,6 +38,7 @@ webpki-roots = { workspace = true }
 zeroize = { workspace = true }
 
 [dev-dependencies]
+myctx-postgres-tests = { path = "../../postgres" }
 rstest = { workspace = true }
 
 [lints]

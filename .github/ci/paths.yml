@@ -24,7 +24,7 @@ server:
   - '!one-click-deploy/**'
   - '!server/myctx-http/ui/**'
   - '!server/{myctx-api-tests,myctx-test-support}/**'
-  - '!server/{myctx,myctx-store}/tests/**'
+  - '!server/{myctx,myctx-files,myctx-sources,myctx-store}/tests/**'
   - '!postgres/{tests,benchmarks}/**'
   - '!webapp/**'
 manifest: '**/Cargo.toml'
@@ -60,8 +60,8 @@ api:
   - 'server/myctx-api-tests/**'
   - 'server/myctx-test-support/**'
   - '!**/*.[mM][dD]'
-indexing:
-  - 'server/myctx-store/tests/**'
+components:
+  - 'server/{myctx-files,myctx-sources,myctx-store}/tests/**'
   - '!**/*.[mM][dD]'
 operations:
   - 'server/myctx/tests/**'

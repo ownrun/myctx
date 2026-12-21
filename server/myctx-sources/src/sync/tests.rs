@@ -215,7 +215,7 @@ fn feed_header_cache_enforces_tenant_isolation_ttl_caps_and_invalidation() -> Re
     cache.insert(bob_k.clone(), dummy_cached_payload("bob-src"), t0);
 
     let mut edited = alice_k.clone();
-    edited.revisions.push((Uuid::new_v4(), Utc::now()));
+    edited.revisions.push((Uuid::now_v7(), Utc::now()));
     assert!(cache.get(&edited, t0).is_none());
     cache.insert(edited.clone(), dummy_cached_payload("new mailbox"), t0);
     edited.revisions[0].1 += chrono::Duration::seconds(1);

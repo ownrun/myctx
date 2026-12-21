@@ -1,13 +1,11 @@
-use std::time::{Duration, SystemTime};
-
 use anyhow::{Context, Result};
 use http::{StatusCode, header};
-use myctx::files::{GcBlobsOptions, run_gc_blobs, run_gc_blobs_with_options};
 use myctx::types::parse_blob_sha256_uri;
 use myctx::validated::UserId;
 use myctx_postgres_tests::begin_role_tx;
 use myctx_test_support::fixtures::{
-    TestServer, build_multipart_body, extract_set_cookie_pair, header_str, json_arr, json_str,
+    TestServer, build_multipart_body, count_disk_blobs, extract_set_cookie_pair, header_str,
+    json_arr, json_str,
 };
 use myctx_test_support::mocks::TINY_PNG;
 use serde_json::{Value, json};
@@ -918,8 +916,8 @@ pub async fn tools_and_rls(
     Ok(())
 }
 
-// Server-Owned blob_dir Upload, Unfurler-Safe Download & gc-blobs
-pub async fn blobs_and_gc(
+// Server-Owned blob_dir Upload, Unfurler-Safe Download
+pub async fn file_transfers(
     env: &TestServer,
     alice_jwt: &str,
     bob_jwt: &str,
@@ -970,6 +968,7 @@ pub async fn blobs_and_gc(
 
     // POST /u/<tok> with disallowed HTML -> 415 AND token NOT burned!
     let boundary = "----lc-e2e-boundary";
+    let before = count_disk_blobs(&env.blob_dir);
     let bad_mp = build_multipart_body(
         boundary,
         &[("description", "Evil HTML")],
@@ -987,30 +986,39 @@ pub async fn blobs_and_gc(
         StatusCode::UNSUPPORTED_MEDIA_TYPE
     );
 
-    // Retry same upload_url with valid PDF -> 200 OK
+    assert_eq!(count_disk_blobs(&env.blob_dir), before);
+
     let pdf_bytes = b"%PDF-1.4\n%e2e-blob-content-payload-0123456789\n%%EOF\n";
-    let ok_mp = build_multipart_body(
-        boundary,
-        &[("description", "Clean PDF scan")],
-        Some(("file", "passport.pdf", "application/pdf", pdf_bytes)),
-    );
+    let pdf_form = |bytes: &[u8]| {
+        build_multipart_body(
+            boundary,
+            &[("description", "Clean PDF scan")],
+            Some(("file", "passport.pdf", "application/pdf", bytes)),
+        )
+    };
     assert_eq!(
-        env.post_multipart(&upload_url, boundary, ok_mp.clone())
+        env.post_multipart(&upload_url, boundary, pdf_form(pdf_bytes))
             .await?
             .status(),
         StatusCode::OK
     );
+    assert_eq!(count_disk_blobs(&env.blob_dir), before + 1);
 
-    // Replay consumed upload token -> rejected!
-    let replay_post = env.post_multipart(&upload_url, boundary, ok_mp).await?;
-    assert!(
-        matches!(
-            replay_post.status(),
-            StatusCode::CONFLICT | StatusCode::NOT_FOUND | StatusCode::GONE
-        ),
-        "replaying consumed upload token must fail, got {}",
-        replay_post.status()
-    );
+    // Different bytes expose orphan writes that content deduplication could hide.
+    for bytes in [pdf_bytes.as_slice(), b"%PDF-1.4\n%replay\n%%EOF\n"] {
+        let status = env
+            .post_multipart(&upload_url, boundary, pdf_form(bytes))
+            .await?
+            .status();
+        assert!(
+            matches!(
+                status,
+                StatusCode::CONFLICT | StatusCode::NOT_FOUND | StatusCode::GONE
+            ),
+            "replaying consumed upload token must fail, got {status}"
+        );
+        assert_eq!(count_disk_blobs(&env.blob_dir), before + 1);
+    }
 
     let priv_got = env
         .tool_ok(alice_jwt, "get_document", json!({ "id": priv_document_id }))
@@ -1020,9 +1028,8 @@ pub async fn blobs_and_gc(
     let uploaded_file_id = json_str(&files_arr[0], "id")?.to_string();
     assert_eq!(files_arr[0]["storage"], "blob");
     assert_eq!(files_arr[0]["size_bytes"], pdf_bytes.len() as u64);
-    let active_blob_hex = parse_blob_sha256_uri(json_str(&files_arr[0], "external_uri")?)
-        .context("invalid blob sha256 external_uri")?
-        .to_string();
+    parse_blob_sha256_uri(json_str(&files_arr[0], "external_uri")?)
+        .context("invalid blob sha256 external_uri")?;
 
     // get_file -> unfurler-safe /f/<tok> flow + Range 206 + HEAD
     let gf_out = env
@@ -1235,7 +1242,7 @@ pub async fn blobs_and_gc(
     )
     .await?;
 
-    // Upload a second distinct PDF and soft-archive it via manage_document(archive) to test gc-blobs
+    // Upload a second distinct PDF and soft-archive it via manage_document(archive)
     let ul2 = env
         .tool_ok(
             alice_jwt,
@@ -1264,9 +1271,8 @@ pub async fn blobs_and_gc(
         .find(|f| f["filename"] == "old.pdf")
         .context("missing old.pdf in priv_got2 files")?;
     let archived_file_id = json_str(archived_file, "id")?.to_string();
-    let archived_blob_hex = parse_blob_sha256_uri(json_str(archived_file, "external_uri")?)
-        .context("invalid blob sha256 external_uri on archived_file")?
-        .to_string();
+    parse_blob_sha256_uri(json_str(archived_file, "external_uri")?)
+        .context("invalid blob sha256 external_uri on archived_file")?;
 
     let arch_f = env
         .tool_ok(
@@ -1279,66 +1285,7 @@ pub async fn blobs_and_gc(
     assert_eq!(arch_f["archived"], true);
     assert_eq!(arch_f["changed"], true);
 
-    // Plant an unreferenced orphan blob on disk with a backdated 48h-old mtime
-    let orphan_hex = "deadbeef".repeat(8);
-    let blob_path = |hex: &str| {
-        env.blob_dir
-            .join("sha256")
-            .join(&hex[0..2])
-            .join(&hex[2..4])
-            .join(hex)
-    };
-    let orphan_path = blob_path(&orphan_hex);
-    std::fs::create_dir_all(orphan_path.parent().context("orphan parent dir")?)?;
-    std::fs::write(&orphan_path, b"orphan-garbage")?;
-    let old_time = SystemTime::now() - Duration::from_secs(48 * 3600);
-    std::fs::File::options()
-        .write(true)
-        .open(&orphan_path)?
-        .set_modified(old_time)?;
-
-    // gc-blobs MUST refuse to run as myctx_mcp!
-    assert!(
-        run_gc_blobs(&env.config, &env.proxy_url).await.is_err(),
-        "gc-blobs must refuse myctx_mcp"
-    );
-
-    // Default 24h GC uses max(mtime, ctime) on Unix (RFC 0008), so a freshly created orphan
-    // with backdated mtime is preserved while its ctime is still within the grace period.
-    let default_gc_stats = run_gc_blobs(&env.config, &env.context_url).await?;
-    assert_eq!(default_gc_stats.deleted, 0);
-    assert_eq!(default_gc_stats.skipped_grace, 1);
-    assert!(
-        orphan_path.exists(),
-        "freshly created orphan with backdated mtime must be preserved by default 24h grace"
-    );
-
-    // Wait briefly so ctime < cutoff_now even on coarse filesystem clocks, then reap with
-    // explicit zero-grace override (`allow_short_grace: true`).
-    tokio::time::sleep(Duration::from_millis(50)).await;
-    let gc_report = run_gc_blobs_with_options(
-        &env.config,
-        &env.context_url,
-        GcBlobsOptions {
-            all_stores: true,
-            store: None,
-            grace_period: Some(Duration::ZERO),
-            allow_short_grace: true,
-            dry_run: false,
-        },
-    )
-    .await?;
-    assert_eq!(gc_report.totals.deleted, 1);
-    assert!(!orphan_path.exists());
-    assert!(
-        blob_path(&active_blob_hex).exists(),
-        "active referenced blob must be preserved"
-    );
-    assert!(
-        blob_path(&archived_blob_hex).exists(),
-        "soft-archived referenced blob must be preserved"
-    );
-
+    assert_eq!(count_disk_blobs(&env.blob_dir), before + 2);
     Ok((priv_document_id, priv_document_uuid))
 }
 
