@@ -5,19 +5,33 @@ BEGIN;
 SET LOCAL plan_cache_mode=force_generic_plan;
 INSERT INTO context.users(username) VALUES ('batch_owner'),('batch_reader');
 
-CREATE FUNCTION pg_temp.grant_rows() RETURNS bigint LANGUAGE sql AS $$
-    SELECT sum(pg_stat_get_xact_tuples_returned(rel))::bigint
-    FROM (
-        SELECT 'context.document_members'::regclass AS rel
-        UNION ALL SELECT indexrelid FROM pg_index WHERE indrelid='context.document_members'::regclass
-    ) r
+CREATE FUNCTION pg_temp.grant_rows(tbl regclass) RETURNS bigint LANGUAGE sql AS $$
+    SELECT pg_stat_get_xact_tuples_returned(tbl)
+         + coalesce(sum(pg_stat_get_xact_tuples_returned(indexrelid)),0)::bigint
+    FROM pg_index WHERE indrelid=tbl
 $$;
 
-CREATE FUNCTION pg_temp.check_access(expected integer) RETURNS void LANGUAGE plpgsql AS $$
-DECLARE actual jsonb; reference jsonb;
+CREATE FUNCTION pg_temp.check_access(expected integer, narrow boolean DEFAULT NULL) RETURNS void LANGUAGE plpgsql AS $$
+DECLARE
+    actual jsonb;
+    reference jsonb;
+    direct_rows bigint := pg_temp.grant_rows('context.document_members');
+    circle_rows bigint := pg_temp.grant_rows('context.document_circles');
 BEGIN
     SELECT jsonb_agg(jsonb_build_array(doc,access_level) ORDER BY doc)
     INTO actual FROM context._search_access();
+    -- Measure only the batch, before the independent per-document checks.
+    -- Each probe touches a handful of tuples. The bulk plan reads grants
+    -- for at least 509 documents on each side of this fixture.
+    direct_rows := pg_temp.grant_rows('context.document_members')-direct_rows;
+    circle_rows := pg_temp.grant_rows('context.document_circles')-circle_rows;
+    IF narrow AND (direct_rows>3*expected OR circle_rows>3*expected) THEN
+        RAISE EXCEPTION 'Expected probes for % documents, read % direct and % circle links',
+            expected,direct_rows,circle_rows;
+    ELSIF NOT narrow AND (direct_rows<509 OR circle_rows<509) THEN
+        RAISE EXCEPTION 'Expected bulk grants for % documents, read % direct and % circle links',
+            expected,direct_rows,circle_rows;
+    END IF;
     SELECT jsonb_agg(jsonb_build_array(id,level) ORDER BY id)
     INTO reference FROM (
         SELECT id,context.my_document_access(id) AS level FROM context.documents OFFSET 0
@@ -36,7 +50,6 @@ DECLARE
     shared uuid;
     combined uuid;
     aid text;
-    prior bigint;
     revision bigint := 2;
     n integer;
 BEGIN
@@ -71,12 +84,7 @@ BEGIN
     SET LOCAL myctx.scopes='context:read';
     PERFORM set_config('myctx.agent_id',aid,true);
     RESET ROLE;
-    prior := pg_temp.grant_rows();
-    SELECT count(*) INTO n FROM context._search_access();
-    IF n<>3 OR pg_temp.grant_rows()-prior>12 THEN
-        RAISE EXCEPTION 'Small selection read % direct grant rows for % results',pg_temp.grant_rows()-prior,n;
-    END IF;
-    PERFORM pg_temp.check_access(3);
+    PERFORM pg_temp.check_access(3,true);
     IF (SELECT access_level FROM context._search_access() WHERE doc=combined) IS DISTINCT FROM 2
         THEN RAISE EXCEPTION 'Lost stronger circle grant'; END IF;
 
@@ -108,7 +116,7 @@ BEGIN
         RESET ROLE;
         PERFORM set_config('myctx.agent_id',aid,true);
         SET LOCAL myctx.scopes='context:read';
-        PERFORM pg_temp.check_access(n);
+        PERFORM pg_temp.check_access(n,n=128);
         revision := revision+1;
     END LOOP;
     SET LOCAL myctx.scopes='vault:read';
