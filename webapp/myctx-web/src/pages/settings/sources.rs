@@ -8,7 +8,10 @@ use leptos::prelude::*;
 use leptos::task::spawn_local;
 use myctx_http_client::{ApiClientError, ConsoleApi};
 use myctx_types::{SourceName, SourceNameError};
-use myctx_ui::{AliveGuard, ConfirmDialogSpec, ConfirmModal, GenCounter};
+use myctx_ui::{
+    AliveGuard, ConfirmDialogSpec, ConfirmModal, GenCounter, Icon, IconName, IconSize,
+    format_relative_past,
+};
 use myctx_wire::sources::{
     ImapTlsModeWire, SourceDefaultsView, SourceDraftView, SourceKindWire, SourcePayload,
     SourceView, SyncModeWire,
@@ -617,6 +620,7 @@ pub fn SourcesSettingsView(
     let target_space_store = StoredValue::new_local(target_space);
 
     let (add_kind, set_add_kind) = signal(Option::<SourceKindWire>::None);
+    let (focus_secret_target, set_focus_secret_target) = signal(Option::<Uuid>::None);
     let (busy_by_source, set_busy_by_source) = signal(HashMap::<Uuid, BusyAction>::new());
     let (discovered_folders, set_discovered_folders) = signal(HashMap::<Uuid, Vec<String>>::new());
     let (discovered_tags, set_discovered_tags) = signal(HashMap::<Uuid, Vec<String>>::new());
@@ -655,6 +659,9 @@ pub fn SourcesSettingsView(
         let _ = editor_gen.next_token();
         if !matches!(cur, ActiveEditorView::Picker | ActiveEditorView::Add(_)) {
             set_add_kind.set(None);
+        }
+        if !matches!(cur, ActiveEditorView::Edit(..)) {
+            set_focus_secret_target.set(None);
         }
         set_editor_error.set(None);
         set_saving.set(false);
@@ -1116,15 +1123,28 @@ pub fn SourcesSettingsView(
                                                         </div>
                                                         <div class="muted u-text-13 u-mt-4">
                                                             <code>{subtitle}</code>
-                                                            {src.last_sync_at.as_ref().map(|ts| format!(" | Last sync: {ts}"))}
+                                                            {src.last_sync_at.as_deref().map(|ts| format!(" | Last sync: {}", format_relative_past(Some(ts), "Never")))}
                                                         </div>
-                                                        {last_err.map(|e| view! {
+                                                        {last_err.as_ref().map(|e| view! {
                                                             <div class="field-error u-mt-6">
                                                                 {format!("Last error: {e}")}
                                                             </div>
                                                         })}
                                                     </div>
                                                     <div class="btn-row">
+                                                        {last_err.is_some().then(|| view! {
+                                                            <button
+                                                                type="button"
+                                                                class="btn btn-danger btn-sm"
+                                                                on:click=move |_| {
+                                                                    set_pending_draft.set(None);
+                                                                    set_focus_secret_target.set(Some(src_id));
+                                                                    let _ = on_select_route.try_run(SettingsRoute::sources(Some(SourceRouteTarget::Edit(src_id))));
+                                                                }
+                                                            >
+                                                                "Fix"
+                                                            </button>
+                                                        })}
                                                         <button
                                                             type="button"
                                                             class="btn btn-sm"
@@ -1180,6 +1200,7 @@ pub fn SourcesSettingsView(
                                                             class="btn btn-sm"
                                                             on:click=move |_| {
                                                                 set_pending_draft.set(None);
+                                                                set_focus_secret_target.set(None);
                                                                 let _ = on_select_route.try_run(SettingsRoute::sources(Some(SourceRouteTarget::Edit(src_id))));
                                                             }
                                                         >
@@ -1266,10 +1287,11 @@ pub fn SourcesSettingsView(
                                 draft=matching_draft
                                 show_draft_banner=show_draft_banner
                                 clear_secret_nonce=clear_secret_nonce
+                                focus_secret=false
                                 saving=saving
                                 server_error=editor_error
                                 busy=Signal::derive(|| None)
-                                discovered_tags=Signal::derive(Vec::new)
+                                discovered_tags=Signal::derive(|| None)
                                 on_back=back_to_list
                                 on_submit=submit_payload
                                 on_test=run_test
@@ -1285,12 +1307,13 @@ pub fn SourcesSettingsView(
                                 draft=matching_draft
                                 show_draft_banner=show_draft_banner
                                 clear_secret_nonce=clear_secret_nonce
+                                focus_secret=false
                                 defaults=defaults.clone()
                                 target_space=target_space_store.try_get_value().unwrap_or_default()
                                 saving=saving
                                 server_error=editor_error
                                 busy=Signal::derive(|| None)
-                                discovered_folders=Signal::derive(Vec::new)
+                                discovered_folders=Signal::derive(|| None)
                                 on_back=back_to_list
                                 on_submit=submit_payload
                                 on_test=run_test
@@ -1320,10 +1343,11 @@ pub fn SourcesSettingsView(
                             .is_some_and(|b| b.target == SourceRouteTarget::Edit(edit_id) && b.kind == kind)
                     });
                     let busy_sig = Signal::derive(move || busy_by_source.get().get(&edit_id).copied());
+                    let should_focus_secret = focus_secret_target.get_untracked() == Some(edit_id);
                     match kind {
                         SourceKindWire::Paperless => {
                             let tags_sig = Signal::derive(move || {
-                                discovered_tags.get().get(&edit_id).cloned().unwrap_or_default()
+                                discovered_tags.get().get(&edit_id).cloned()
                             });
                             view! {
                                 <PaperlessSourceEditor
@@ -1332,6 +1356,7 @@ pub fn SourcesSettingsView(
                                     draft=matching_draft
                                     show_draft_banner=show_draft_banner
                                     clear_secret_nonce=clear_secret_nonce
+                                    focus_secret=should_focus_secret
                                     saving=saving
                                     server_error=editor_error
                                     busy=busy_sig
@@ -1347,7 +1372,7 @@ pub fn SourcesSettingsView(
                         }
                         SourceKindWire::Imap => {
                             let folders_sig = Signal::derive(move || {
-                                discovered_folders.get().get(&edit_id).cloned().unwrap_or_default()
+                                discovered_folders.get().get(&edit_id).cloned()
                             });
                             view! {
                                 <ImapSourceEditor
@@ -1356,6 +1381,7 @@ pub fn SourcesSettingsView(
                                     draft=matching_draft
                                     show_draft_banner=show_draft_banner
                                     clear_secret_nonce=clear_secret_nonce
+                                    focus_secret=should_focus_secret
                                     defaults=defaults.clone()
                                     target_space=target_space_store.try_get_value().unwrap_or_default()
                                     saving=saving
@@ -1420,10 +1446,11 @@ fn PaperlessSourceEditor(
     draft: Option<SourceDraftView>,
     show_draft_banner: Signal<bool>,
     clear_secret_nonce: ReadSignal<u64>,
+    focus_secret: bool,
     saving: ReadSignal<bool>,
     server_error: ReadSignal<Option<String>>,
     busy: Signal<Option<BusyAction>>,
-    discovered_tags: Signal<Vec<String>>,
+    discovered_tags: Signal<Option<Vec<String>>>,
     on_back: Callback<()>,
     on_submit: Callback<(Option<Uuid>, SourcePayload)>,
     on_test: Callback<SourceView>,
@@ -1485,6 +1512,13 @@ fn PaperlessSourceEditor(
     let (save_pdf, set_save_pdf) = signal(init_save_pdf);
     let (enabled, set_enabled) = signal(init_enabled);
     let (validation_error, set_validation_error) = signal(Option::<String>::None);
+    let token_input_ref = NodeRef::<leptos::html::Input>::new();
+
+    Effect::new(move || {
+        if focus_secret && let Some(el) = token_input_ref.get() {
+            let _ = el.focus();
+        }
+    });
 
     // Sync enabled flag when toggled from action bar without discarding dirty inputs.
     Effect::new(move || {
@@ -1624,6 +1658,7 @@ fn PaperlessSourceEditor(
                     <label class="field-label" for="pl-token">"API Token"</label>
                     <input
                         id="pl-token"
+                        node_ref=token_input_ref
                         type="password"
                         class="text-input u-w-full"
                         placeholder=if is_edit {
@@ -1669,33 +1704,38 @@ fn PaperlessSourceEditor(
                 </div>
 
                 {move || {
-                    let tags = discovered_tags.get();
-                    if tags.is_empty() {
+                    let Some(tags) = discovered_tags.get() else {
                         return ().into_any();
-                    }
+                    };
                     let active = parse_csv_list(&include_tags.get(), true);
                     view! {
                         <div>
                             <div class="muted u-text-12 u-mb-6">
-                                "Discovered Paperless tags (click to filter):"
+                                {format!("Discovered Paperless tags ({}) - click to filter:", tags.len())}
                             </div>
-                            <div class="pill-group">
-                                {tags.into_iter().take(24).map(|tag| {
-                                    let lower = tag.to_ascii_lowercase();
-                                    let is_active = active.contains(&lower);
-                                    let t_click = tag.clone();
-                                    view! {
-                                        <button
-                                            type="button"
-                                            class="btn btn-sm"
-                                            class:btn-primary=is_active
-                                            on:click=move |_| toggle_discovered_tag(t_click.clone())
-                                        >
-                                            {format!("#{tag}")}
-                                        </button>
-                                    }
-                                }).collect_view()}
-                            </div>
+                            {if tags.is_empty() {
+                                view! { <div class="muted u-text-12">"No Paperless tags returned."</div> }.into_any()
+                            } else {
+                                view! {
+                                    <div class="pill-group">
+                                        {tags.into_iter().map(|tag| {
+                                            let lower = tag.to_ascii_lowercase();
+                                            let is_active = active.contains(&lower);
+                                            let t_click = tag.clone();
+                                            view! {
+                                                <button
+                                                    type="button"
+                                                    class="btn btn-sm"
+                                                    class:btn-primary=is_active
+                                                    on:click=move |_| toggle_discovered_tag(t_click.clone())
+                                                >
+                                                    {format!("#{tag}")}
+                                                </button>
+                                            }
+                                        }).collect_view()}
+                                    </div>
+                                }.into_any()
+                            }}
                         </div>
                     }.into_any()
                 }}
@@ -1816,12 +1856,13 @@ fn ImapSourceEditor(
     draft: Option<SourceDraftView>,
     show_draft_banner: Signal<bool>,
     clear_secret_nonce: ReadSignal<u64>,
+    focus_secret: bool,
     defaults: SourceDefaultsView,
     target_space: String,
     saving: ReadSignal<bool>,
     server_error: ReadSignal<Option<String>>,
     busy: Signal<Option<BusyAction>>,
-    discovered_folders: Signal<Vec<String>>,
+    discovered_folders: Signal<Option<Vec<String>>>,
     on_back: Callback<()>,
     on_submit: Callback<(Option<Uuid>, SourcePayload)>,
     on_test: Callback<SourceView>,
@@ -1974,7 +2015,26 @@ fn ImapSourceEditor(
     let (validation_error, set_validation_error) = signal(Option::<String>::None);
 
     let orig_host_store = StoredValue::new_local(orig_host);
+    let max_initial_bound = defaults.max_initial_messages.max(init_max_initial).max(1);
+    let default_max_initial = defaults.max_initial_messages;
+    let default_poll_secs = defaults.poll_interval_secs;
+    let password_input_ref = NodeRef::<leptos::html::Input>::new();
     let is_busy = move || saving.get() || busy.get().is_some();
+
+    let live_connection_changed = Memo::new(move |_| {
+        if !is_edit {
+            return false;
+        }
+        let orig_h = orig_host_store.try_get_value().unwrap_or_default();
+        let cur_port = port_raw.get().trim().parse::<u16>().unwrap_or(0);
+        host.get().trim() != orig_h || cur_port != orig_port || tls_mode.get() != orig_tls
+    });
+
+    Effect::new(move || {
+        if focus_secret && let Some(el) = password_input_ref.get() {
+            let _ = el.focus();
+        }
+    });
 
     Effect::new(move || {
         if let Some(src) = live_source.get() {
@@ -2113,29 +2173,27 @@ fn ImapSourceEditor(
             })}
 
             <form on:submit=handle_submit class="u-flex u-flex-col u-gap-12">
-                {(!is_edit).then(|| view! {
-                    <div>
-                        <div class="field-label u-mb-6">"Email provider"</div>
-                        <div class="pill-group">
-                            {ImapPreset::VARIANTS.iter().copied().map(|p| {
-                                view! {
-                                    <button
-                                        type="button"
-                                        class="btn btn-sm"
-                                        class:btn-primary=move || preset.get() == p
-                                        disabled=is_busy
-                                        on:click=move |_| apply_preset(p, true)
-                                    >
-                                        {p.label()}
-                                    </button>
-                                }
-                            }).collect_view()}
-                        </div>
-                        <div class="muted u-text-12 u-mt-6">
-                            {move || preset.get().hint()}
-                        </div>
+                <div>
+                    <div class="field-label u-mb-6">"Email provider"</div>
+                    <div class="pill-group">
+                        {ImapPreset::VARIANTS.iter().copied().map(|p| {
+                            view! {
+                                <button
+                                    type="button"
+                                    class="btn btn-sm"
+                                    class:btn-primary=move || preset.get() == p
+                                    disabled=is_busy
+                                    on:click=move |_| apply_preset(p, true)
+                                >
+                                    {p.label()}
+                                </button>
+                            }
+                        }).collect_view()}
                     </div>
-                })}
+                    <div class="muted u-text-12 u-mt-6">
+                        {move || preset.get().hint()}
+                    </div>
+                </div>
 
                 <div class="u-grid u-grid-auto-220 u-gap-12">
                     <div>
@@ -2169,10 +2227,15 @@ fn ImapSourceEditor(
                         <label class="field-label" for="imap-password">"Password / App Password"</label>
                         <input
                             id="imap-password"
+                            node_ref=password_input_ref
                             type="password"
                             class="text-input u-w-full"
-                            placeholder=if is_edit {
-                                "Leave blank to keep existing password"
+                            placeholder=move || if is_edit {
+                                if live_connection_changed.get() {
+                                    "Required because server settings changed"
+                                } else {
+                                    "Leave blank to keep existing password"
+                                }
                             } else {
                                 "App Password"
                             }
@@ -2181,6 +2244,11 @@ fn ImapSourceEditor(
                             prop:value=move || password.get()
                             on:input=move |ev| set_password.set(event_target_value(&ev))
                         />
+                        {move || (live_connection_changed.get() && password.get().is_empty()).then(|| view! {
+                            <div class="field-error u-text-12 u-mt-4">
+                                "Re-enter password because host, port, or TLS mode changed."
+                            </div>
+                        })}
                     </div>
                 </div>
 
@@ -2288,33 +2356,45 @@ fn ImapSourceEditor(
                     </div>
                 </div>
 
+                <div class="muted u-text-12 u-flex u-items-center u-gap-6">
+                    <Icon name=IconName::Lock size=IconSize::Sm />
+                    <span>
+                        "Encrypted with AES-256-GCM and never readable by AI agents. Syncs read-only (IMAP EXAMINE)."
+                    </span>
+                </div>
+
                 {move || {
-                    let folders = discovered_folders.get();
-                    if folders.is_empty() {
+                    let Some(folders) = discovered_folders.get() else {
                         return ().into_any();
-                    }
+                    };
                     let selected: HashSet<String> = parse_csv_list(&folders_csv.get(), false).into_iter().collect();
                     view! {
                         <div>
                             <div class="muted u-text-12 u-mb-6">
-                                "Discovered mailbox folders (click to toggle):"
+                                {format!("Discovered mailbox folders ({}) - click to toggle:", folders.len())}
                             </div>
-                            <div class="pill-group">
-                                {folders.into_iter().take(24).map(|folder| {
-                                    let active = selected.contains(&folder);
-                                    let f_click = folder.clone();
-                                    view! {
-                                        <button
-                                            type="button"
-                                            class="btn btn-sm"
-                                            class:btn-primary=active
-                                            on:click=move |_| toggle_folder(f_click.clone())
-                                        >
-                                            {folder}
-                                        </button>
-                                    }
-                                }).collect_view()}
-                            </div>
+                            {if folders.is_empty() {
+                                view! { <div class="muted u-text-12">"No selectable IMAP folders returned."</div> }.into_any()
+                            } else {
+                                view! {
+                                    <div class="pill-group">
+                                        {folders.into_iter().map(|folder| {
+                                            let active = selected.contains(&folder);
+                                            let f_click = folder.clone();
+                                            view! {
+                                                <button
+                                                    type="button"
+                                                    class="btn btn-sm"
+                                                    class:btn-primary=active
+                                                    on:click=move |_| toggle_folder(f_click.clone())
+                                                >
+                                                    {folder}
+                                                </button>
+                                            }
+                                        }).collect_view()}
+                                    </div>
+                                }.into_any()
+                            }}
                         </div>
                     }.into_any()
                 }}
@@ -2341,21 +2421,38 @@ fn ImapSourceEditor(
                             <option value="auto">"Auto-import to Documents"</option>
                         </select>
                     </div>
-                    <label class="u-flex u-items-center u-gap-8 u-pointer u-mt-16">
-                        <input
-                            type="checkbox"
-                            prop:checked=move || save_attachments.get()
-                            disabled=is_busy
-                            on:change=move |ev| {
-                                if let Some(target) = ev.target()
-                                    && let Ok(inp) = target.dyn_into::<web_sys::HtmlInputElement>()
-                                {
-                                    set_save_attachments.set(inp.checked());
+                    <div class="u-flex u-flex-col u-gap-6 u-mt-12">
+                        <label class="u-flex u-items-center u-gap-8 u-pointer">
+                            <input
+                                type="checkbox"
+                                prop:checked=move || save_attachments.get()
+                                disabled=is_busy
+                                on:change=move |ev| {
+                                    if let Some(target) = ev.target()
+                                        && let Ok(inp) = target.dyn_into::<web_sys::HtmlInputElement>()
+                                    {
+                                        set_save_attachments.set(inp.checked());
+                                    }
                                 }
-                            }
-                        />
-                        <span>"Save PDF and image attachments"</span>
-                    </label>
+                            />
+                            <span>"Save PDF and image attachments"</span>
+                        </label>
+                        <label class="u-flex u-items-center u-gap-8 u-pointer">
+                            <input
+                                type="checkbox"
+                                prop:checked=move || enabled.get()
+                                disabled=is_busy
+                                on:change=move |ev| {
+                                    if let Some(target) = ev.target()
+                                        && let Ok(inp) = target.dyn_into::<web_sys::HtmlInputElement>()
+                                    {
+                                        set_enabled.set(inp.checked());
+                                    }
+                                }
+                            />
+                            <span>"Enabled (allow on-demand AI search and syncing)"</span>
+                        </label>
+                    </div>
                 </div>
 
                 <div>
@@ -2378,10 +2475,14 @@ fn ImapSourceEditor(
                                     type="number"
                                     class="text-input u-w-full"
                                     min="1"
+                                    max=max_initial_bound.to_string()
                                     disabled=is_busy
                                     prop:value=move || max_initial_raw.get()
                                     on:input=move |ev| set_max_initial_raw.set(event_target_value(&ev))
                                 />
+                                <div class="muted u-text-12 u-mt-4">
+                                    {format!("Max {default_max_initial} messages per folder.")}
+                                </div>
                             </div>
                             <div>
                                 <label class="field-label" for="imap-poll">"Poll interval (seconds)"</label>
@@ -2395,6 +2496,9 @@ fn ImapSourceEditor(
                                     prop:value=move || poll_interval_raw.get()
                                     on:input=move |ev| set_poll_interval_raw.set(event_target_value(&ev))
                                 />
+                                <div class="muted u-text-12 u-mt-4">
+                                    {format!("Default {default_poll_secs}s.")}
+                                </div>
                             </div>
                         </div>
 

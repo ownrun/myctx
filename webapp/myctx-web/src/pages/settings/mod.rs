@@ -18,6 +18,7 @@ use crate::routes::{SettingsRoute, SettingsTab, ThemeMode};
 #[component]
 pub fn SettingsView(
     api: ConsoleApi,
+    display_name: String,
     secrets_enabled: bool,
     sources_enabled: bool,
     sources: ReadSignal<Vec<SourceView>>,
@@ -43,6 +44,7 @@ pub fn SettingsView(
     let no_embedded_agent = Signal::derive(|| Option::<AgentId>::None);
     let defaults_store = StoredValue::new_local(source_defaults);
     let target_space_store = StoredValue::new_local(target_space);
+    let display_name_store = StoredValue::new_local(display_name);
 
     view! {
         <div class="sheet">
@@ -50,6 +52,7 @@ pub fn SettingsView(
                 SettingsTab::Account => view! {
                     <AccountSettingsView
                         api=api.clone()
+                        display_name=display_name_store.try_get_value().unwrap_or_default()
                         route=route
                         on_select_route=on_select_route
                         theme=theme
@@ -103,6 +106,7 @@ pub fn SettingsView(
                     <AgentsSettingsView
                         api=api.clone()
                         secrets_enabled=secrets_enabled
+                        sources_enabled=sources_enabled
                         route=route
                         on_pending_count=on_pending_count
                         on_select_route=on_select_route

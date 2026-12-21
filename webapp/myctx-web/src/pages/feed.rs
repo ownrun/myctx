@@ -2,6 +2,7 @@ use std::collections::{HashMap, HashSet};
 use std::error::Error;
 use std::fmt;
 use std::sync::atomic::Ordering;
+use std::time::Duration;
 
 use leptos::ev;
 use leptos::prelude::*;
@@ -11,14 +12,17 @@ use myctx_types::{
     DocumentTitle, DocumentTitleError, LinkRelation, LinkRelationError, ShortDescription,
     ShortDescriptionError, SpaceName, SpaceNameError,
 };
-use myctx_ui::{AliveGuard, GenCounter, format_bytes, has_blocking_dialog, is_typing_target};
+use myctx_ui::{
+    AliveGuard, GenCounter, Icon, IconName, IconSize, MarkdownBodyView, format_bytes,
+    format_relative_past, has_blocking_dialog, is_typing_target,
+};
 use myctx_wire::content::{ContentDocumentSummary, DocumentsQuery};
 use myctx_wire::sources::{
     EmailFeedCountsView, EmailFeedHitView, EmailFeedPayload, EmailFeedSourceStatusView,
     EmailImportPayload, EmailImportStatusWire, EmailPreviewPayload, EmailThreadImportPayload,
     EmailThreadMemberView, EmailTriagePayload, GetEmailOutcomeView, ImportEmailOutcomeView,
     ImportEmailStatusWire, PaperlessImportPayload, PaperlessPreviewOutcomeView,
-    PaperlessPreviewPayload, PaperlessTriagePayload, SourceKindWire, SourceView,
+    PaperlessPreviewPayload, PaperlessTriagePayload, SourceKindWire, SourceView, SyncModeWire,
     ThreadMessageInput,
 };
 use strum::VariantArray;
@@ -30,7 +34,58 @@ use crate::pages::settings::sources::parse_csv_list;
 use crate::routes::{FeedStatusFilter, is_auth_redirect_error};
 
 pub const MAX_THREAD_IMPORT_MESSAGES: usize = 25;
+pub const MAX_BATCH_SELECT: usize = 50;
 const DEFAULT_PREVIEW_BODY_CHARS: usize = 20_000;
+
+fn default_attachment_selection(
+    attachments: &[myctx_wire::sources::EmailAttachmentMetaView],
+) -> HashSet<usize> {
+    attachments
+        .iter()
+        .enumerate()
+        .filter(|(_, a)| a.importable && !a.is_inline)
+        .map(|(idx, _)| idx)
+        .collect()
+}
+
+fn next_triage_candidate(
+    visible: &[EmailFeedHitView],
+    current_key: &FeedItemKey,
+) -> Option<EmailFeedHitView> {
+    let pos = visible.iter().position(|h| &hit_key(h) == current_key)?;
+    visible
+        .get(pos + 1)
+        .or_else(|| pos.checked_sub(1).and_then(|prev| visible.get(prev)))
+        .cloned()
+}
+
+fn feed_date_group_label_from_ms(ts_ms: f64, now_ms: f64) -> &'static str {
+    if !ts_ms.is_finite() || !now_ms.is_finite() {
+        return "EARLIER";
+    }
+    let diff_ms = now_ms - ts_ms;
+    if diff_ms < 86_400_000.0 {
+        "TODAY"
+    } else if diff_ms < 7.0 * 86_400_000.0 {
+        "THIS WEEK"
+    } else {
+        "EARLIER"
+    }
+}
+
+#[cfg(target_arch = "wasm32")]
+fn feed_date_group_label(iso: Option<&str>) -> &'static str {
+    let Some(raw) = iso.map(str::trim).filter(|s| !s.is_empty()) else {
+        return "EARLIER";
+    };
+    let ts_ms = js_sys::Date::parse(raw);
+    feed_date_group_label_from_ms(ts_ms, js_sys::Date::now())
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn feed_date_group_label(_iso: Option<&str>) -> &'static str {
+    "EARLIER"
+}
 
 /// Typed validation errors for Feed import customization options.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -703,10 +758,19 @@ pub fn FeedView(
     let (select_mode, set_select_mode) = signal(false);
     let (batch_keys, set_batch_keys) = signal(HashSet::<FeedItemKey>::new());
     let (batch_busy, set_batch_busy) = signal(false);
+    let (batch_progress, set_batch_progress) = signal(String::new());
     let (mutating, set_mutating) = signal(false);
     let (row_busy_key, set_row_busy_key) = signal(Option::<FeedItemKey>::None);
     let (action_error, set_action_error) = signal(Option::<String>::None);
     let (toast, set_toast) = signal(Option::<FeedToast>::None);
+    let doc_search_timer = StoredValue::new_local(Option::<TimeoutHandle>::None);
+    on_cleanup(move || {
+        doc_search_timer.update_value(|slot| {
+            if let Some(h) = slot.take() {
+                h.clear();
+            }
+        });
+    });
 
     // Sync route query / link_id into local inputs when those specific Memo signals change.
     Effect::new(move || {
@@ -991,7 +1055,7 @@ pub fn FeedView(
         set_selected_attachments.set(HashSet::new());
         set_preview_error.set(None);
         set_action_error.set(None);
-        set_customize_open.set(false);
+        set_customize_open.set(route_link_id.get_untracked().is_some());
         set_import_title.set(hit.subject.clone());
         set_import_tags.set(String::new());
         set_expanded_members.set(HashSet::new());
@@ -1048,25 +1112,35 @@ pub fn FeedView(
 
         if is_email_chain(&hit) {
             set_preview_loading.set(false);
-            if let Some(last_member) = hit.thread_messages.last().cloned() {
-                let m_key = member_preview_key(hit.source_id, &last_member);
+            let has_query = route_query
+                .get_untracked()
+                .is_some_and(|q| !q.trim().is_empty());
+            let matched_members: Vec<EmailThreadMemberView> = if has_query {
+                hit.thread_messages
+                    .iter()
+                    .filter(|m| m.matched)
+                    .cloned()
+                    .collect()
+            } else {
+                Vec::new()
+            };
+            let to_expand = if !matched_members.is_empty() {
+                matched_members
+            } else {
+                hit.thread_messages.last().cloned().into_iter().collect()
+            };
+            for member in to_expand {
+                let m_key = member_preview_key(hit.source_id, &member);
                 set_expanded_members.update(|s| {
                     s.insert(m_key);
                 });
-                load_thread_member_preview(hit.source_id, last_member);
+                load_thread_member_preview(hit.source_id, member);
             }
             return;
         }
 
         if let Some(cached) = email_cache.get_untracked().get(&key).cloned() {
-            let defaults: HashSet<usize> = cached
-                .attachments
-                .iter()
-                .enumerate()
-                .filter(|(_, a)| a.importable)
-                .map(|(idx, _)| idx)
-                .collect();
-            set_selected_attachments.set(defaults);
+            set_selected_attachments.set(default_attachment_selection(&cached.attachments));
             set_email_preview.set(Some(cached));
             set_preview_loading.set(false);
             return;
@@ -1095,14 +1169,8 @@ pub fn FeedView(
             let _ = set_preview_loading.try_set(false);
             match res {
                 Ok(out) => {
-                    let defaults: HashSet<usize> = out
-                        .attachments
-                        .iter()
-                        .enumerate()
-                        .filter(|(_, a)| a.importable)
-                        .map(|(idx, _)| idx)
-                        .collect();
-                    let _ = set_selected_attachments.try_set(defaults);
+                    let _ = set_selected_attachments
+                        .try_set(default_attachment_selection(&out.attachments));
                     let _ = set_email_cache.try_update(|c| {
                         c.insert(key, out.clone());
                     });
@@ -1260,6 +1328,13 @@ pub fn FeedView(
             HashSet::new()
         };
 
+        let next_after_triage =
+            if use_preview_opts && selected_key.get_untracked().as_ref() == Some(&key) {
+                next_triage_candidate(&visible_messages.get_untracked(), &key)
+            } else {
+                None
+            };
+
         set_action_error.set(None);
         if use_preview_opts {
             set_mutating.set(true);
@@ -1376,6 +1451,19 @@ pub fn FeedView(
                         open_document_id: Some(out.document_id),
                     }));
                     let _ = set_customize_open.try_set(false);
+                    if use_preview_opts
+                        && selected_key.get_untracked().as_ref() == Some(&key)
+                        && !matches!(
+                            status_filter.get_untracked(),
+                            FeedStatusFilter::All | FeedStatusFilter::Imported
+                        )
+                    {
+                        if let Some(next_hit) = next_after_triage {
+                            select_hit(next_hit);
+                        } else {
+                            clear_preview();
+                        }
+                    }
                 }
                 Err(err) => {
                     if is_auth_redirect_error(&err) {
@@ -1469,6 +1557,12 @@ pub fn FeedView(
         let key = hit_key(&hit);
         let active_prev = email_preview.get_untracked();
         let cache_snapshot = email_cache.get_untracked();
+        let next_after_skip = if from_preview && selected_key.get_untracked().as_ref() == Some(&key)
+        {
+            next_triage_candidate(&visible_messages.get_untracked(), &key)
+        } else {
+            None
+        };
         if from_preview {
             set_mutating.set(true);
             set_action_error.set(None);
@@ -1526,6 +1620,19 @@ pub fn FeedView(
                     undo_items: out.undo_entries,
                     open_document_id: None,
                 }));
+                if from_preview
+                    && selected_key.get_untracked().as_ref() == Some(&key)
+                    && !matches!(
+                        status_filter.get_untracked(),
+                        FeedStatusFilter::All | FeedStatusFilter::Dismissed
+                    )
+                {
+                    if let Some(next_hit) = next_after_skip {
+                        select_hit(next_hit);
+                    } else {
+                        clear_preview();
+                    }
+                }
             }
         });
     };
@@ -1540,6 +1647,12 @@ pub fn FeedView(
         let key = hit_key(&hit);
         let active_prev = email_preview.get_untracked();
         let cache_snapshot = email_cache.get_untracked();
+        let next_after_restore =
+            if from_preview && selected_key.get_untracked().as_ref() == Some(&key) {
+                next_triage_candidate(&visible_messages.get_untracked(), &key)
+            } else {
+                None
+            };
         if from_preview {
             set_mutating.set(true);
             set_action_error.set(None);
@@ -1677,7 +1790,22 @@ pub fn FeedView(
                 mark_mutation_completed();
             }
             match result {
-                Ok(()) => on_flash("Restored to New.".to_string()),
+                Ok(()) => {
+                    on_flash("Restored to New.".to_string());
+                    if from_preview
+                        && selected_key.get_untracked().as_ref() == Some(&key)
+                        && !matches!(
+                            status_filter.get_untracked(),
+                            FeedStatusFilter::All | FeedStatusFilter::New
+                        )
+                    {
+                        if let Some(next_hit) = next_after_restore {
+                            select_hit(next_hit);
+                        } else {
+                            clear_preview();
+                        }
+                    }
+                }
                 Err(err) => {
                     if is_auth_redirect_error(&err) {
                         on_auth_err(err);
@@ -1818,13 +1946,31 @@ pub fn FeedView(
         let active_prev = email_preview.get_untracked();
         let cache_snapshot = email_cache.get_untracked();
 
+        let total_hits = hits.len();
         set_batch_busy.set(true);
+        set_batch_progress.set(format!(
+            "{} 0 of {total_hits}...",
+            if import_action {
+                "Importing"
+            } else {
+                "Skipping"
+            }
+        ));
         set_feed_error.set(None);
         spawn_local(async move {
             let mut done = 0usize;
             let mut failed = 0usize;
             let mut all_undo = Vec::new();
-            for hit in hits {
+            for (idx, hit) in hits.into_iter().enumerate() {
+                let _ = set_batch_progress.try_set(format!(
+                    "{} {} of {total_hits}...",
+                    if import_action {
+                        "Importing"
+                    } else {
+                        "Skipping"
+                    },
+                    idx + 1,
+                ));
                 let key = hit_key(&hit);
                 if import_action {
                     let is_chain = is_email_chain(&hit) && hit.thread_messages.len() >= 2;
@@ -1976,6 +2122,7 @@ pub fn FeedView(
                 mark_mutation_completed();
             }
             let _ = set_batch_busy.try_set(false);
+            let _ = set_batch_progress.try_set(String::new());
             let _ = set_batch_keys.try_set(HashSet::new());
             let _ = set_select_mode.try_set(false);
             if import_action && done > 0 {
@@ -2054,7 +2201,7 @@ pub fn FeedView(
             || row_busy_key.get_untracked().is_some();
 
         match ev.key().as_str() {
-            "j" => {
+            "j" | "ArrowDown" => {
                 if visible.is_empty() {
                     return;
                 }
@@ -2070,7 +2217,7 @@ pub fn FeedView(
                     select_hit(hit);
                 }
             }
-            "k" => {
+            "k" | "ArrowUp" => {
                 if visible.is_empty() {
                     return;
                 }
@@ -2084,6 +2231,16 @@ pub fn FeedView(
                 }
                 if let Some(hit) = visible.get(prev_idx).cloned() {
                     select_hit(hit);
+                }
+            }
+            "Escape" => {
+                if select_mode.get_untracked() {
+                    ev.prevent_default();
+                    set_select_mode.set(false);
+                    set_batch_keys.set(HashSet::new());
+                } else if active_key.is_some() {
+                    ev.prevent_default();
+                    clear_preview();
                 }
             }
             "r" => {
@@ -2456,12 +2613,52 @@ pub fn FeedView(
                         </div>
 
                         {move || select_mode.get().then(|| {
+                            let eligible: Vec<FeedItemKey> = visible_messages
+                                .get()
+                                .iter()
+                                .filter(|m| is_batch_selectable(m))
+                                .take(MAX_BATCH_SELECT)
+                                .map(hit_key)
+                                .collect();
+                            let eligible_count = eligible.len();
                             let count = selected_visible_hits.get().len();
                             let dest = import_space.get();
+                            let progress = batch_progress.get();
                             view! {
                                 <div class="banner u-mb-12">
-                                    <span>{format!("{count} selected (destination: {dest})")}</span>
+                                    <span>
+                                        {if !progress.is_empty() {
+                                            progress
+                                        } else {
+                                            format!("{count} selected (destination: {dest})")
+                                        }}
+                                    </span>
                                     <div class="btn-row">
+                                        {(eligible_count > 0 && count < eligible_count).then(|| {
+                                            let all_keys = eligible.clone();
+                                            view! {
+                                                <button
+                                                    type="button"
+                                                    class="btn btn-sm"
+                                                    disabled=move || batch_busy.get()
+                                                    on:click=move |_| {
+                                                        set_batch_keys.set(all_keys.iter().cloned().collect());
+                                                    }
+                                                >
+                                                    {format!("Select all ({eligible_count})")}
+                                                </button>
+                                            }
+                                        })}
+                                        {(count > 0).then(|| view! {
+                                            <button
+                                                type="button"
+                                                class="btn btn-sm"
+                                                disabled=move || batch_busy.get()
+                                                on:click=move |_| set_batch_keys.set(HashSet::new())
+                                            >
+                                                "Clear"
+                                            </button>
+                                        })}
                                         <button
                                             type="button"
                                             class="btn btn-primary btn-sm"
@@ -2528,6 +2725,14 @@ pub fn FeedView(
                         {move || feed_error.get().map(|err| view! {
                             <div class="banner banner-err u-mb-12" role="alert">
                                 <span>{err}</span>
+                                <button
+                                    type="button"
+                                    class="btn btn-sm"
+                                    disabled=move || loading.get() || refreshing.get()
+                                    on:click=move |_| fetch_feed(true, false)
+                                >
+                                    "Retry"
+                                </button>
                             </div>
                         })}
 
@@ -2547,6 +2752,15 @@ pub fn FeedView(
                                             }
                                         }).collect_view()}
                                     </div>
+                                    <button
+                                        type="button"
+                                        class="btn btn-sm"
+                                        on:click=move |_| {
+                                            let _ = on_open_sources_settings.try_run(());
+                                        }
+                                    >
+                                        "Fix in Connectors"
+                                    </button>
                                 </div>
                             })
                         }}
@@ -2559,15 +2773,55 @@ pub fn FeedView(
                                     }
                                     let rows = visible_messages.get();
                                     if rows.is_empty() {
+                                        let cur_status = status_filter.get();
+                                        let counts = status_counts.get();
+                                        let all_auto = {
+                                            let srcs = sources.get();
+                                            !srcs.is_empty()
+                                                && srcs.iter().all(|s| {
+                                                    !s.is_paperless() && s.sync_mode == SyncModeWire::Auto
+                                                })
+                                        };
+                                        let has_search = route_query.get().is_some() || has_attachments_only.get();
+                                        let (heading, copy) = if !has_search
+                                            && cur_status == FeedStatusFilter::New
+                                            && all_auto
+                                        {
+                                            (
+                                                "Auto-import is active",
+                                                "New messages from auto-import mailboxes are saved directly into Documents instead of waiting in Feed.",
+                                            )
+                                        } else if !has_search
+                                            && cur_status == FeedStatusFilter::New
+                                            && counts.total > 0
+                                        {
+                                            (
+                                                "All caught up",
+                                                "Every item in this feed has been imported or skipped.",
+                                            )
+                                        } else {
+                                            (
+                                                "No matching items",
+                                                "No items match the current filters.",
+                                            )
+                                        };
                                         return view! {
-                                            <p class="muted u-my-8">
-                                                "No items match the current filters."
-                                            </p>
+                                            <div class="u-py-12">
+                                                <strong class="u-text-13">{heading}</strong>
+                                                <p class="muted u-my-6 u-text-13">{copy}</p>
+                                            </div>
                                         }.into_any();
                                     }
+                                    let active_search = route_query
+                                        .get()
+                                        .is_some_and(|q| !q.trim().is_empty());
+                                    let mut last_group: Option<&'static str> = None;
                                     view! {
                                         <div class="u-flex u-flex-col u-gap-8">
                                             {rows.into_iter().map(|hit| {
+                                                let grp = feed_date_group_label(hit.date.as_deref());
+                                                let show_grp = last_group != Some(grp);
+                                                last_group = Some(grp);
                                                 let key = hit_key(&hit);
                                                 let key_for_active = key.clone();
                                                 let key_for_check = key.clone();
@@ -2575,6 +2829,11 @@ pub fn FeedView(
                                                 let selectable = is_batch_selectable(&hit);
                                                 let is_chain = is_email_chain(&hit);
                                                 let c_count = chain_count(&hit);
+                                                let matched_in_chain = if active_search && is_chain {
+                                                    hit.thread_messages.iter().filter(|m| m.matched).count()
+                                                } else {
+                                                    0
+                                                };
                                                 let sender = hit_sender_label(&hit);
                                                 let subject = if hit.subject.trim().is_empty() {
                                                     "(No subject)".to_string()
@@ -2590,109 +2849,122 @@ pub fn FeedView(
                                                 let is_paperless = hit.kind == SourceKindWire::Paperless;
                                                 let folder_meta = (!is_paperless && !hit.folder.is_empty())
                                                     .then(|| format!(" / {}", hit.folder));
+                                                let date_raw = hit.date.clone();
+                                                let date_rel = hit
+                                                    .date
+                                                    .as_deref()
+                                                    .map(|d| format!(" | {}", format_relative_past(Some(d), d)));
                                                 view! {
-                                                    <div
-                                                        class="section-card feed-row-card"
-                                                        class:feed-row-active=move || {
-                                                            selected_key.get().as_ref() == Some(&key_for_active)
-                                                        }
-                                                        on:click=move |_| select_hit(hit_select.clone())
-                                                    >
-                                                        <div class="u-flex u-items-start u-gap-8 u-justify-between">
-                                                            <div class="u-flex u-items-start u-gap-8 u-min-w-0 u-flex-1">
-                                                                {move || (select_mode.get() && selectable).then(|| {
-                                                                    let k_chk = key_for_check.clone();
-                                                                    let k_chg = key_for_toggle.clone();
-                                                                    view! {
-                                                                        <input
-                                                                            type="checkbox"
-                                                                            class="u-mt-3"
-                                                                            prop:checked=move || batch_keys.get().contains(&k_chk)
-                                                                            on:click=|ev| ev.stop_propagation()
-                                                                            on:change=move |_| {
-                                                                                set_batch_keys.update(|set| {
-                                                                                    if !set.remove(&k_chg) {
-                                                                                        set.insert(k_chg.clone());
-                                                                                    }
-                                                                                });
-                                                                            }
-                                                                        />
-                                                                    }
-                                                                })}
-                                                                <div class="u-min-w-0 u-flex-1">
-                                                                    <div class="u-flex u-items-center u-gap-6 u-flex-wrap u-text-12">
-                                                                        <span class="badge">
-                                                                            {if is_paperless { "Paperless" } else { "IMAP" }}
-                                                                        </span>
-                                                                        <strong>{sender}</strong>
-                                                                        {is_chain.then(|| view! {
-                                                                            <span class="badge">{format!("{c_count} msgs")}</span>
-                                                                        })}
-                                                                        {hit.has_attachments.then(|| view! {
-                                                                            <span class="badge">"Attachment"</span>
-                                                                        })}
-                                                                        <span class="badge">{import_status_badge(status)}</span>
-                                                                    </div>
-                                                                    <div class="u-font-semibold u-mt-4 u-break-word">
-                                                                        {subject}
-                                                                    </div>
-                                                                    <div class="muted u-text-12 u-mt-2">
-                                                                        {hit.source_name.clone()}
-                                                                        {folder_meta}
-                                                                        {hit.date.as_ref().map(|d| format!(" | {d}"))}
+                                                    <div>
+                                                        {show_grp.then(|| view! {
+                                                            <div class="feed-date-group">{grp}</div>
+                                                        })}
+                                                        <div
+                                                            class="section-card feed-row-card"
+                                                            class:feed-row-active=move || {
+                                                                selected_key.get().as_ref() == Some(&key_for_active)
+                                                            }
+                                                            on:click=move |_| select_hit(hit_select.clone())
+                                                        >
+                                                            <div class="u-flex u-items-start u-gap-8 u-justify-between">
+                                                                <div class="u-flex u-items-start u-gap-8 u-min-w-0 u-flex-1">
+                                                                    {move || (select_mode.get() && selectable).then(|| {
+                                                                        let k_chk = key_for_check.clone();
+                                                                        let k_chg = key_for_toggle.clone();
+                                                                        view! {
+                                                                            <input
+                                                                                type="checkbox"
+                                                                                class="u-mt-3"
+                                                                                prop:checked=move || batch_keys.get().contains(&k_chk)
+                                                                                on:click=|ev| ev.stop_propagation()
+                                                                                on:change=move |_| {
+                                                                                    set_batch_keys.update(|set| {
+                                                                                        if !set.remove(&k_chg) && set.len() < MAX_BATCH_SELECT {
+                                                                                            set.insert(k_chg.clone());
+                                                                                        }
+                                                                                    });
+                                                                                }
+                                                                            />
+                                                                        }
+                                                                    })}
+                                                                    <div class="u-min-w-0 u-flex-1">
+                                                                        <div class="u-flex u-items-center u-gap-6 u-flex-wrap u-text-12">
+                                                                            <span class="badge">
+                                                                                {if is_paperless { "Paperless" } else { "IMAP" }}
+                                                                            </span>
+                                                                            <strong>{sender}</strong>
+                                                                            {is_chain.then(|| view! {
+                                                                                <span class="badge">{format!("{c_count} msgs")}</span>
+                                                                            })}
+                                                                            {(matched_in_chain > 0).then(|| view! {
+                                                                                <span class="badge badge-warn">{format!("{matched_in_chain} matched")}</span>
+                                                                            })}
+                                                                            {hit.has_attachments.then(|| view! {
+                                                                                <span class="badge">"Attachment"</span>
+                                                                            })}
+                                                                            <span class="badge">{import_status_badge(status)}</span>
+                                                                        </div>
+                                                                        <div class="u-font-semibold u-mt-4 u-break-word">
+                                                                            {subject}
+                                                                        </div>
+                                                                        <div class="muted u-text-12 u-mt-2" title=date_raw.unwrap_or_default()>
+                                                                            {hit.source_name.clone()}
+                                                                            {folder_meta}
+                                                                            {date_rel}
+                                                                        </div>
                                                                     </div>
                                                                 </div>
-                                                            </div>
-                                                            <div class="btn-row" on:click=|ev| ev.stop_propagation()>
-                                                                {existing_id.map(|doc_id| view! {
-                                                                    <button
-                                                                        type="button"
-                                                                        class="btn btn-sm"
-                                                                        on:click=move |_| {
-                                                                            let _ = on_open_doc.try_run(doc_id);
+                                                                <div class="btn-row" on:click=|ev| ev.stop_propagation()>
+                                                                    {existing_id.map(|doc_id| view! {
+                                                                        <button
+                                                                            type="button"
+                                                                            class="btn btn-sm"
+                                                                            on:click=move |_| {
+                                                                                let _ = on_open_doc.try_run(doc_id);
+                                                                            }
+                                                                        >
+                                                                            "Open"
+                                                                        </button>
+                                                                    })}
+                                                                    {(status == EmailImportStatusWire::New).then(|| {
+                                                                        let h_imp = hit_import.clone();
+                                                                        let h_dis = hit_dismiss.clone();
+                                                                        let k_b1 = key.clone();
+                                                                        let k_b2 = key.clone();
+                                                                        view! {
+                                                                            <button
+                                                                                type="button"
+                                                                                class="btn btn-primary btn-sm"
+                                                                                disabled=move || row_busy_key.get().as_ref() == Some(&k_b1)
+                                                                                on:click=move |_| run_import(h_imp.clone(), false, false)
+                                                                            >
+                                                                                "Import"
+                                                                            </button>
+                                                                            <button
+                                                                                type="button"
+                                                                                class="btn btn-sm"
+                                                                                disabled=move || row_busy_key.get().as_ref() == Some(&k_b2)
+                                                                                on:click=move |_| run_dismiss(h_dis.clone(), false)
+                                                                            >
+                                                                                "Skip"
+                                                                            </button>
                                                                         }
-                                                                    >
-                                                                        "Open"
-                                                                    </button>
-                                                                })}
-                                                                {(status == EmailImportStatusWire::New).then(|| {
-                                                                    let h_imp = hit_import.clone();
-                                                                    let h_dis = hit_dismiss.clone();
-                                                                    let k_b1 = key.clone();
-                                                                    let k_b2 = key.clone();
-                                                                    view! {
-                                                                        <button
-                                                                            type="button"
-                                                                            class="btn btn-primary btn-sm"
-                                                                            disabled=move || row_busy_key.get().as_ref() == Some(&k_b1)
-                                                                            on:click=move |_| run_import(h_imp.clone(), false, false)
-                                                                        >
-                                                                            "Import"
-                                                                        </button>
-                                                                        <button
-                                                                            type="button"
-                                                                            class="btn btn-sm"
-                                                                            disabled=move || row_busy_key.get().as_ref() == Some(&k_b2)
-                                                                            on:click=move |_| run_dismiss(h_dis.clone(), false)
-                                                                        >
-                                                                            "Skip"
-                                                                        </button>
-                                                                    }
-                                                                })}
-                                                                {(status == EmailImportStatusWire::Dismissed).then(|| {
-                                                                    let h_res = hit_restore.clone();
-                                                                    let k_b3 = key.clone();
-                                                                    view! {
-                                                                        <button
-                                                                            type="button"
-                                                                            class="btn btn-sm"
-                                                                            disabled=move || row_busy_key.get().as_ref() == Some(&k_b3)
-                                                                            on:click=move |_| run_undismiss(h_res.clone(), false)
-                                                                        >
-                                                                            "Restore"
-                                                                        </button>
-                                                                    }
-                                                                })}
+                                                                    })}
+                                                                    {(status == EmailImportStatusWire::Dismissed).then(|| {
+                                                                        let h_res = hit_restore.clone();
+                                                                        let k_b3 = key.clone();
+                                                                        view! {
+                                                                            <button
+                                                                                type="button"
+                                                                                class="btn btn-sm"
+                                                                                disabled=move || row_busy_key.get().as_ref() == Some(&k_b3)
+                                                                                on:click=move |_| run_undismiss(h_res.clone(), false)
+                                                                            >
+                                                                                "Restore"
+                                                                            </button>
+                                                                        }
+                                                                    })}
+                                                                </div>
                                                             </div>
                                                         </div>
                                                     </div>
@@ -2726,11 +2998,24 @@ pub fn FeedView(
                                     let is_chain = is_email_chain(&hit);
                                     let total_chain_msgs = hit.thread_messages.len();
                                     let status = hit.import_status;
+                                    let is_already_saved = matches!(
+                                        status,
+                                        EmailImportStatusWire::Imported | EmailImportStatusWire::Archived
+                                    );
                                     let existing_doc = hit.existing_document_id;
                                     let source_name_label = hit.source_name.clone();
                                     let hit_for_import = hit.clone();
                                     let hit_for_dismiss = hit.clone();
                                     let hit_for_restore = hit.clone();
+                                    let hit_for_retry = hit.clone();
+                                    let cur_key = hit_key(&hit);
+                                    let vis_snapshot = visible_messages.get();
+                                    let cur_pos = vis_snapshot.iter().position(|h| hit_key(h) == cur_key);
+                                    let prev_hit = cur_pos
+                                        .and_then(|i| i.checked_sub(1))
+                                        .and_then(|i| vis_snapshot.get(i).cloned());
+                                    let next_hit = cur_pos
+                                        .and_then(|i| vis_snapshot.get(i + 1).cloned());
 
                                     view! {
                                         <div>
@@ -2749,10 +3034,38 @@ pub fn FeedView(
                                                     </div>
                                                 </div>
                                                 <div class="btn-row">
+                                                    <button
+                                                        type="button"
+                                                        class="btn btn-sm"
+                                                        aria-label="Previous item"
+                                                        title="Previous item (k)"
+                                                        disabled=prev_hit.is_none()
+                                                        on:click=move |_| {
+                                                            if let Some(h) = prev_hit.clone() {
+                                                                select_hit(h);
+                                                            }
+                                                        }
+                                                    >
+                                                        <Icon name=IconName::ArrowLeft size=IconSize::Sm />
+                                                    </button>
+                                                    <button
+                                                        type="button"
+                                                        class="btn btn-sm"
+                                                        aria-label="Next item"
+                                                        title="Next item (j)"
+                                                        disabled=next_hit.is_none()
+                                                        on:click=move |_| {
+                                                            if let Some(h) = next_hit.clone() {
+                                                                select_hit(h);
+                                                            }
+                                                        }
+                                                    >
+                                                        <Icon name=IconName::ArrowRight size=IconSize::Sm />
+                                                    </button>
                                                     {existing_doc.map(|doc_id| view! {
                                                         <button
                                                             type="button"
-                                                            class="btn btn-sm"
+                                                            class="btn btn-primary btn-sm"
                                                             on:click=move |_| {
                                                                 let _ = on_open_doc.try_run(doc_id);
                                                             }
@@ -2760,27 +3073,31 @@ pub fn FeedView(
                                                             "Open document"
                                                         </button>
                                                     })}
-                                                    <button
-                                                        type="button"
-                                                        class="btn btn-primary btn-sm"
-                                                        disabled=move || mutating.get() || preview_loading.get()
-                                                        on:click=move |_| run_import(hit_for_import.clone(), customize_open.get_untracked(), true)
-                                                    >
-                                                        {move || if mutating.get() {
-                                                            "Importing..."
-                                                        } else if is_chain {
-                                                            "Import chain"
-                                                        } else {
-                                                            "Import"
-                                                        }}
-                                                    </button>
-                                                    <button
-                                                        type="button"
-                                                        class="btn btn-sm"
-                                                        on:click=move |_| set_customize_open.update(|v| *v = !*v)
-                                                    >
-                                                        {move || if customize_open.get() { "Hide options" } else { "Customize" }}
-                                                    </button>
+                                                    {(!is_already_saved).then(|| view! {
+                                                        <>
+                                                            <button
+                                                                type="button"
+                                                                class="btn btn-primary btn-sm"
+                                                                disabled=move || mutating.get() || preview_loading.get()
+                                                                on:click=move |_| run_import(hit_for_import.clone(), customize_open.get_untracked(), true)
+                                                            >
+                                                                {move || if mutating.get() {
+                                                                    "Importing..."
+                                                                } else if is_chain {
+                                                                    "Import chain"
+                                                                } else {
+                                                                    "Import"
+                                                                }}
+                                                            </button>
+                                                            <button
+                                                                type="button"
+                                                                class="btn btn-sm"
+                                                                on:click=move |_| set_customize_open.update(|v| *v = !*v)
+                                                            >
+                                                                {move || if customize_open.get() { "Hide options" } else { "Customize" }}
+                                                            </button>
+                                                        </>
+                                                    })}
                                                     {(status == EmailImportStatusWire::New).then(|| view! {
                                                         <button
                                                             type="button"
@@ -2873,7 +3190,25 @@ pub fn FeedView(
                                                                     class="text-input u-flex-1"
                                                                     placeholder="Search documents to link..."
                                                                     prop:value=move || doc_search_q.get()
-                                                                    on:input=move |ev| set_doc_search_q.set(event_target_value(&ev))
+                                                                    on:input=move |ev| {
+                                                                        let next_q = event_target_value(&ev);
+                                                                        set_doc_search_q.set(next_q.clone());
+                                                                        doc_search_timer.update_value(|slot| {
+                                                                            if let Some(h) = slot.take() {
+                                                                                h.clear();
+                                                                            }
+                                                                            if next_q.trim().is_empty() {
+                                                                                set_doc_search_results.set(Vec::new());
+                                                                                return;
+                                                                            }
+                                                                            if let Ok(h) = set_timeout_with_handle(
+                                                                                move || run_doc_search(next_q.clone()),
+                                                                                Duration::from_millis(220),
+                                                                            ) {
+                                                                                *slot = Some(h);
+                                                                            }
+                                                                        });
+                                                                    }
                                                                 />
                                                                 <button
                                                                     type="button"
@@ -2940,9 +3275,17 @@ pub fn FeedView(
                                                     return view! { <p class="muted">"Loading preview..."</p> }.into_any();
                                                 }
                                                 if let Some(err) = preview_error.get() {
+                                                    let h_retry = hit_for_retry.clone();
                                                     return view! {
                                                         <div class="banner banner-err" role="alert">
                                                             <span>{err}</span>
+                                                            <button
+                                                                type="button"
+                                                                class="btn btn-sm"
+                                                                on:click=move |_| select_hit(h_retry.clone())
+                                                            >
+                                                                "Retry"
+                                                            </button>
                                                         </div>
                                                     }.into_any();
                                                 }
@@ -2955,6 +3298,8 @@ pub fn FeedView(
                                                             <div class="muted u-text-13">
                                                                 {pl.correspondent.as_ref().map(|c| format!("Correspondent: {c} | "))}
                                                                 {pl.document_type.as_ref().map(|dt| format!("Type: {dt} | "))}
+                                                                {pl.created.as_deref().map(|dt| format!("Created: {} | ", format_relative_past(Some(dt), dt)))}
+                                                                {pl.original_file_name.as_ref().map(|f| format!("File: {f} | "))}
                                                                 <code>{pl.external_uri.clone()}</code>
                                                             </div>
                                                             {(!pl.tags.is_empty()).then(|| view! {
@@ -2962,20 +3307,22 @@ pub fn FeedView(
                                                                     {pl.tags.iter().map(|t| view! { <span class="badge">{format!("#{t}")}</span> }).collect_view()}
                                                                 </div>
                                                             })}
-                                                            <label class="u-flex u-items-center u-gap-8 u-text-13 u-pointer">
-                                                                <input
-                                                                    type="checkbox"
-                                                                    prop:checked=move || paperless_save_pdf.get()
-                                                                    on:change=move |ev| {
-                                                                        if let Some(target) = ev.target()
-                                                                            && let Ok(inp) = target.dyn_into::<web_sys::HtmlInputElement>()
-                                                                        {
-                                                                            set_paperless_save_pdf.set(inp.checked());
+                                                            {(!is_already_saved).then(|| view! {
+                                                                <label class="u-flex u-items-center u-gap-8 u-text-13 u-pointer">
+                                                                    <input
+                                                                        type="checkbox"
+                                                                        prop:checked=move || paperless_save_pdf.get()
+                                                                        on:change=move |ev| {
+                                                                            if let Some(target) = ev.target()
+                                                                                && let Ok(inp) = target.dyn_into::<web_sys::HtmlInputElement>()
+                                                                            {
+                                                                                set_paperless_save_pdf.set(inp.checked());
+                                                                            }
                                                                         }
-                                                                    }
-                                                                />
-                                                                <span>"Also save PDF copy to vault"</span>
-                                                            </label>
+                                                                    />
+                                                                    <span>"Also save PDF copy to vault"</span>
+                                                                </label>
+                                                            })}
                                                             <pre class="u-pre-wrap u-font-inherit u-text-13 u-max-h-460 u-overflow-auto u-p-10 u-bg-alt u-rounded-6 u-m-0">
                                                                 {pl.content}
                                                             </pre>
@@ -2992,6 +3339,9 @@ pub fn FeedView(
                                                     let hit_for_chain = hit.clone();
                                                     let members = hit.thread_messages.clone();
                                                     let src_id = hit.source_id;
+                                                    let has_search = route_query
+                                                        .get()
+                                                        .is_some_and(|q| !q.trim().is_empty());
                                                     return view! {
                                                         <div class="u-flex u-flex-col u-gap-8">
                                                             {members.into_iter().map(|member| {
@@ -2999,10 +3349,21 @@ pub fn FeedView(
                                                                 let m_key_exp = m_key.clone();
                                                                 let m_key_click = m_key.clone();
                                                                 let m_click = member.clone();
+                                                                let m_retry = member.clone();
                                                                 let m_imp = member.clone();
                                                                 let h_imp = hit_for_chain.clone();
                                                                 let m_status = member.import_status;
                                                                 let m_doc = member.existing_document_id;
+                                                                let m_matched = has_search && member.matched;
+                                                                let m_saved = matches!(
+                                                                    m_status,
+                                                                    EmailImportStatusWire::Imported | EmailImportStatusWire::Archived
+                                                                );
+                                                                let m_date = member
+                                                                    .date
+                                                                    .as_deref()
+                                                                    .map(|d| format_relative_past(Some(d), d))
+                                                                    .unwrap_or_else(|| "Unknown date".to_string());
                                                                 view! {
                                                                     <div class="section-card u-p-10">
                                                                         <div class="filter-bar u-justify-between u-gap-8">
@@ -3026,10 +3387,13 @@ pub fn FeedView(
                                                                                 {format!(
                                                                                     "{} - {} [{}]",
                                                                                     extract_sender_display(&member.from),
-                                                                                    member.date.as_deref().unwrap_or("Unknown date"),
+                                                                                    m_date,
                                                                                     import_status_badge(m_status),
                                                                                 )}
                                                                             </button>
+                                                                            {m_matched.then(|| view! {
+                                                                                <span class="badge badge-warn">"Matched"</span>
+                                                                            })}
                                                                             {m_doc.map(|doc_id| view! {
                                                                                 <button
                                                                                     type="button"
@@ -3041,17 +3405,20 @@ pub fn FeedView(
                                                                                     "Open"
                                                                                 </button>
                                                                             })}
-                                                                            <button
-                                                                                type="button"
-                                                                                class="btn btn-sm"
-                                                                                disabled=move || mutating.get()
-                                                                                on:click=move |_| run_import_single_member(h_imp.clone(), m_imp.clone())
-                                                                            >
-                                                                                "Import message"
-                                                                            </button>
+                                                                            {(!m_saved).then(|| view! {
+                                                                                <button
+                                                                                    type="button"
+                                                                                    class="btn btn-sm"
+                                                                                    disabled=move || mutating.get()
+                                                                                    on:click=move |_| run_import_single_member(h_imp.clone(), m_imp.clone())
+                                                                                >
+                                                                                    "Import message"
+                                                                                </button>
+                                                                            })}
                                                                         </div>
                                                                         {move || expanded_members.get().contains(&m_key_exp).then(|| {
                                                                             let mk = m_key.clone();
+                                                                            let m_retry_inner = m_retry.clone();
                                                                             let is_load = thread_loading.get().contains(&mk);
                                                                             let err_opt = thread_errors.get().get(&mk).cloned();
                                                                             let prev_opt = thread_previews.get().get(&mk).cloned();
@@ -3060,12 +3427,52 @@ pub fn FeedView(
                                                                                     {if is_load {
                                                                                         view! { <p class="muted u-m-0">"Loading message..."</p> }.into_any()
                                                                                     } else if let Some(err) = err_opt {
-                                                                                        view! { <div class="field-error">{err}</div> }.into_any()
+                                                                                        view! {
+                                                                                            <div class="banner banner-err">
+                                                                                                <span>{err}</span>
+                                                                                                <button
+                                                                                                    type="button"
+                                                                                                    class="btn btn-sm"
+                                                                                                    on:click=move |_| load_thread_member_preview(src_id, m_retry_inner.clone())
+                                                                                                >
+                                                                                                    "Retry"
+                                                                                                </button>
+                                                                                            </div>
+                                                                                        }.into_any()
                                                                                     } else if let Some(prev) = prev_opt {
                                                                                         view! {
-                                                                                            <pre class="u-pre-wrap u-font-inherit u-text-13 u-max-h-300 u-overflow-auto u-p-8 u-bg-alt u-rounded-6 u-m-0">
-                                                                                                {prev.body}
-                                                                                            </pre>
+                                                                                            <div class="u-flex u-flex-col u-gap-8">
+                                                                                                <div class="muted u-text-12">
+                                                                                                    <div>{format!("From: {}", prev.from)}</div>
+                                                                                                    {prev.to.as_ref().map(|t| view! { <div>{format!("To: {t}")}</div> })}
+                                                                                                    {prev.date.as_ref().map(|d| view! { <div>{format!("Date: {d}")}</div> })}
+                                                                                                </div>
+                                                                                                {(!prev.attachments.is_empty()).then(|| view! {
+                                                                                                    <div class="pill-group">
+                                                                                                        {prev.attachments.iter().map(|a| view! {
+                                                                                                            <span class="badge">
+                                                                                                                {format!("{} ({})", a.filename, format_bytes(a.size_bytes as u64))}
+                                                                                                            </span>
+                                                                                                        }).collect_view()}
+                                                                                                    </div>
+                                                                                                })}
+                                                                                                <div class="feed-md-body">
+                                                                                                    <MarkdownBodyView
+                                                                                                        source=Signal::derive({
+                                                                                                            let body = prev.body;
+                                                                                                            move || body.clone()
+                                                                                                        })
+                                                                                                        canonicalize_internal=crate::routes::ConsoleRoute::canonicalize_search
+                                                                                                        on_navigate_href=Callback::new(move |href: String| {
+                                                                                                            if let crate::routes::ConsoleRoute::Document { id, .. } = crate::routes::ConsoleRoute::from_search(href.trim_start_matches('/')) {
+                                                                                                                let _ = on_open_doc.try_run(id);
+                                                                                                            } else if let Some(w) = web_sys::window() {
+                                                                                                                let _ = w.location().assign(&href);
+                                                                                                            }
+                                                                                                        })
+                                                                                                    />
+                                                                                                </div>
+                                                                                            </div>
                                                                                         }.into_any()
                                                                                     } else {
                                                                                         ().into_any()
@@ -3083,56 +3490,92 @@ pub fn FeedView(
                                                 let Some(prev) = email_preview.get() else {
                                                     return ().into_any();
                                                 };
+                                                let total_importable = prev.attachments.iter().filter(|a| a.importable).count();
                                                 view! {
                                                     <div class="u-flex u-flex-col u-gap-10">
                                                         <div class="muted u-text-13">
                                                             <div>{format!("From: {}", prev.from)}</div>
                                                             {prev.to.as_ref().map(|t| view! { <div>{format!("To: {t}")}</div> })}
                                                             {prev.cc.as_ref().map(|c| view! { <div>{format!("Cc: {c}")}</div> })}
+                                                            {prev.reply_to.as_ref().map(|r| view! { <div>{format!("Reply-To: {r}")}</div> })}
                                                             {prev.date.as_ref().map(|d| view! { <div>{format!("Date: {d}")}</div> })}
+                                                            {prev.message_id.as_ref().map(|mid| view! {
+                                                                <div class="mono u-text-12">{format!("Message-ID: {mid}")}</div>
+                                                            })}
                                                             <div>{format!("Folder: {}", prev.folder)}</div>
                                                         </div>
 
                                                         {(!prev.attachments.is_empty()).then(|| view! {
                                                             <div class="section-card u-p-10">
-                                                                <div class="field-label u-mb-6">
-                                                                    {format!("Attachments ({})", prev.attachments.len())}
+                                                                <div class="filter-bar u-justify-between u-mb-6">
+                                                                    <span class="field-label u-m-0">
+                                                                        {format!("Attachments ({})", prev.attachments.len())}
+                                                                    </span>
+                                                                    {(!is_already_saved && total_importable > 0).then(|| view! {
+                                                                        <span class="muted u-text-12">
+                                                                            {move || format!("{} of {total_importable} selected", selected_attachments.get().len())}
+                                                                        </span>
+                                                                    })}
                                                                 </div>
                                                                 {prev.attachments.iter().enumerate().map(|(idx, att)| {
                                                                     let importable = att.importable;
+                                                                    let is_inline = att.is_inline;
                                                                     let label = format!(
                                                                         "{} ({}, {})",
                                                                         att.filename,
                                                                         att.mime_type,
                                                                         format_bytes(att.size_bytes as u64)
                                                                     );
-                                                                    view! {
-                                                                        <label class="u-flex u-items-center u-gap-8 u-text-13 u-mb-4">
-                                                                            <input
-                                                                                type="checkbox"
-                                                                                disabled=!importable
-                                                                                prop:checked=move || importable && selected_attachments.get().contains(&idx)
-                                                                                on:change=move |_| {
-                                                                                    set_selected_attachments.update(|set| {
-                                                                                        if !set.remove(&idx) {
-                                                                                            set.insert(idx);
-                                                                                        }
-                                                                                    });
-                                                                                }
-                                                                            />
-                                                                            <span>
-                                                                                {label}
-                                                                                {(!importable).then_some(" (not importable)")}
-                                                                            </span>
-                                                                        </label>
+                                                                    if is_already_saved {
+                                                                        view! {
+                                                                            <div class="u-flex u-items-center u-gap-6 u-text-13 u-mb-4">
+                                                                                <span>{label}</span>
+                                                                                {is_inline.then(|| view! { <span class="badge">"Inline"</span> })}
+                                                                            </div>
+                                                                        }.into_any()
+                                                                    } else {
+                                                                        view! {
+                                                                            <label class="u-flex u-items-center u-gap-8 u-text-13 u-mb-4">
+                                                                                <input
+                                                                                    type="checkbox"
+                                                                                    disabled=!importable
+                                                                                    prop:checked=move || importable && selected_attachments.get().contains(&idx)
+                                                                                    on:change=move |_| {
+                                                                                        set_selected_attachments.update(|set| {
+                                                                                            if !set.remove(&idx) {
+                                                                                                set.insert(idx);
+                                                                                            }
+                                                                                        });
+                                                                                    }
+                                                                                />
+                                                                                <span>
+                                                                                    {label}
+                                                                                    {(!importable).then_some(" (not importable)")}
+                                                                                </span>
+                                                                                {is_inline.then(|| view! { <span class="badge">"Inline"</span> })}
+                                                                            </label>
+                                                                        }.into_any()
                                                                     }
                                                                 }).collect_view()}
                                                             </div>
                                                         })}
 
-                                                        <pre class="u-pre-wrap u-font-inherit u-text-13 u-max-h-460 u-overflow-auto u-p-10 u-bg-alt u-rounded-6 u-m-0">
-                                                            {prev.body}
-                                                        </pre>
+                                                        <div class="feed-md-body">
+                                                            <MarkdownBodyView
+                                                                source=Signal::derive({
+                                                                    let body = prev.body;
+                                                                    move || body.clone()
+                                                                })
+                                                                canonicalize_internal=crate::routes::ConsoleRoute::canonicalize_search
+                                                                on_navigate_href=Callback::new(move |href: String| {
+                                                                    if let crate::routes::ConsoleRoute::Document { id, .. } = crate::routes::ConsoleRoute::from_search(href.trim_start_matches('/')) {
+                                                                        let _ = on_open_doc.try_run(id);
+                                                                    } else if let Some(w) = web_sys::window() {
+                                                                        let _ = w.location().assign(&href);
+                                                                    }
+                                                                })
+                                                            />
+                                                        </div>
                                                         {prev.body_truncated.then(|| view! {
                                                             <div class="muted u-text-12">
                                                                 {format!("Preview truncated (total {} chars).", prev.body_total_chars)}
@@ -3414,5 +3857,48 @@ mod tests {
             link_note_raw: "",
         });
         assert!(matches!(err, Err(FeedImportError::Space(_))));
+    }
+
+    #[test]
+    fn default_attachment_selection_skips_inline_and_non_importable_attachments() {
+        let atts = vec![
+            myctx_wire::sources::EmailAttachmentMetaView {
+                filename: "invoice.pdf".to_string(),
+                mime_type: "application/pdf".to_string(),
+                size_bytes: 1024,
+                importable: true,
+                is_inline: false,
+            },
+            myctx_wire::sources::EmailAttachmentMetaView {
+                filename: "logo.png".to_string(),
+                mime_type: "image/png".to_string(),
+                size_bytes: 512,
+                importable: true,
+                is_inline: true,
+            },
+            myctx_wire::sources::EmailAttachmentMetaView {
+                filename: "archive.zip".to_string(),
+                mime_type: "application/zip".to_string(),
+                size_bytes: 2048,
+                importable: false,
+                is_inline: false,
+            },
+        ];
+        let selected = default_attachment_selection(&atts);
+        assert_eq!(selected, HashSet::from([0]));
+
+        let now = 1_700_000_000_000.0;
+        assert_eq!(
+            feed_date_group_label_from_ms(now - 3_600_000.0, now),
+            "TODAY"
+        );
+        assert_eq!(
+            feed_date_group_label_from_ms(now - 3.0 * 86_400_000.0, now),
+            "THIS WEEK"
+        );
+        assert_eq!(
+            feed_date_group_label_from_ms(now - 14.0 * 86_400_000.0, now),
+            "EARLIER"
+        );
     }
 }

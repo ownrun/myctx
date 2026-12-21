@@ -6,7 +6,10 @@ use leptos::prelude::*;
 use leptos::task::spawn_local;
 use myctx_http_client::{ApiClientError, ConsoleApi};
 use myctx_types::{AgentId, AgentName, CircleName};
-use myctx_ui::{AliveGuard, ConfirmDialogSpec, ConfirmModal, GenCounter};
+use myctx_ui::{
+    AliveGuard, ConfirmDialogSpec, ConfirmModal, GenCounter, format_relative_future,
+    format_relative_past,
+};
 use myctx_wire::agents::{
     AgentDocumentView, AgentDocumentsPage, AgentDocumentsQuery, AgentLimitsRequest, AgentView,
     ApprovalDecision, InactiveAgentView, SecretApprovalView,
@@ -200,6 +203,7 @@ fn format_document_access(
 pub fn AgentsSettingsView(
     api: ConsoleApi,
     secrets_enabled: bool,
+    sources_enabled: bool,
     route: Signal<SettingsRoute>,
     #[prop(optional)] on_pending_count: Option<Callback<usize>>,
     on_select_route: Callback<SettingsRoute>,
@@ -602,15 +606,14 @@ pub fn AgentsSettingsView(
         }
     });
 
-    let on_rename_submit = move |ev: ev::SubmitEvent| {
-        ev.prevent_default();
+    let submit_rename = move |raw: String| {
         if saving.get_untracked() || loading.get_untracked() {
             return;
         }
         let Some(agent_id) = selected_agent_id.get_untracked() else {
             return;
         };
-        let next_name = match AgentName::try_new(rename_value.get_untracked()) {
+        let next_name = match AgentName::try_new(raw) {
             Ok(n) => n,
             Err(err) => {
                 set_action_error.set(Some(err.to_string()));
@@ -651,6 +654,11 @@ pub fn AgentsSettingsView(
                 }
             }
         });
+    };
+
+    let on_rename_submit = move |ev: ev::SubmitEvent| {
+        ev.prevent_default();
+        submit_rename(rename_value.get_untracked());
     };
 
     let save_access = move || {
@@ -985,7 +993,82 @@ pub fn AgentsSettingsView(
 
                     let agent_for_rows = agent.clone();
                     let scopes_for_rows = active_scopes.clone();
-                    let token_count = agent.tokens.len();
+                    let empty_selection =
+                        agent.selected && agent.documents.is_empty() && agent.circles.is_empty();
+                    let has_notes = !empty_selection && active_scopes.contains("context:read");
+                    let has_downloads = !empty_selection && active_scopes.contains("vault:read");
+                    let has_secrets_cap = secrets_enabled && (has_notes || has_downloads);
+                    let granted_secrets_count = live_approvals
+                        .iter()
+                        .filter(|r| {
+                            (access_agent_id(r) == &agent.id || r.agent_id == agent.id)
+                                && r.available
+                                && !r.decision.is_pending()
+                        })
+                        .count();
+                    let docs_cap_label = if has_notes && active_scopes.contains("context:write") {
+                        "Read and edit"
+                    } else if has_notes {
+                        "Read"
+                    } else {
+                        "No access"
+                    };
+                    let files_cap_label = if has_downloads && active_scopes.contains("vault:write") {
+                        "Read and upload"
+                    } else if has_downloads {
+                        "Read"
+                    } else {
+                        "No access"
+                    };
+                    let secrets_cap_label = if !has_secrets_cap {
+                        "No access".to_string()
+                    } else if granted_secrets_count > 0 {
+                        format!("{granted_secrets_count} approved")
+                    } else {
+                        "Ask first".to_string()
+                    };
+                    let sources_notice = (sources_enabled && active_scopes.contains("sources:read"))
+                        .then(|| {
+                            if active_scopes.contains("sources:write") {
+                                "Connected sources can be read and managed."
+                            } else {
+                                "Connected sources can be read."
+                            }
+                        });
+                    let scope_summary_text = if empty_selection {
+                        "No documents or circles selected. This agent cannot access your documents."
+                            .to_string()
+                    } else if agent.selected {
+                        if agent.circles.is_empty() {
+                            "Selected documents only.".to_string()
+                        } else {
+                            let cnames: Vec<&str> =
+                                agent.circles.iter().map(CircleName::as_str).collect();
+                            format!(
+                                "Selected documents only. Included through {}.",
+                                cnames.join(", ")
+                            )
+                        }
+                    } else {
+                        "All documents you can access, subject to your role on each one."
+                            .to_string()
+                    };
+                    let reset_default_name = fallback_approval
+                        .as_ref()
+                        .filter(|fb| {
+                            fb.custom_name
+                                .as_deref()
+                                .is_some_and(|c| !c.trim().is_empty())
+                        })
+                        .and_then(|fb| {
+                            fb.default_name
+                                .as_deref()
+                                .map(str::trim)
+                                .filter(|d| !d.is_empty())
+                                .map(str::to_string)
+                        });
+                    let seen_rel = format_relative_past(Some(&agent.seen), "-");
+                    let seen_raw = agent.seen.clone();
 
                     return view! {
                         <div>
@@ -1069,32 +1152,52 @@ pub fn AgentsSettingsView(
                                 </div>
                             </div>
 
-                            {move || renaming.get().then(|| view! {
-                                <form class="section-card inline-form" on:submit=on_rename_submit>
-                                    <input
-                                        type="text"
-                                        class="text-input"
-                                        aria-label="Agent display name"
-                                        disabled=move || saving.get()
-                                        prop:value=move || rename_value.get()
-                                        on:input=move |ev| set_rename_value.set(event_target_value(&ev))
-                                    />
-                                    <button
-                                        type="submit"
-                                        class="btn btn-primary btn-sm"
-                                        disabled=move || saving.get() || rename_value.get().trim().is_empty()
-                                    >
-                                        "Save name"
-                                    </button>
-                                    <button
-                                        type="button"
-                                        class="btn btn-sm"
-                                        disabled=move || saving.get()
-                                        on:click=move |_| set_renaming.set(false)
-                                    >
-                                        "Cancel"
-                                    </button>
-                                </form>
+                            {move || renaming.get().then(|| {
+                                let reset_name = reset_default_name.clone();
+                                view! {
+                                    <form class="section-card inline-form" on:submit=on_rename_submit>
+                                        <input
+                                            type="text"
+                                            class="text-input"
+                                            aria-label="Agent display name"
+                                            maxlength="80"
+                                            disabled=move || saving.get()
+                                            prop:value=move || rename_value.get()
+                                            on:input=move |ev| set_rename_value.set(event_target_value(&ev))
+                                        />
+                                        <button
+                                            type="submit"
+                                            class="btn btn-primary btn-sm"
+                                            disabled=move || saving.get() || rename_value.get().trim().is_empty()
+                                        >
+                                            "Save name"
+                                        </button>
+                                        {reset_name.map(|def_name| {
+                                            let def_click = def_name.clone();
+                                            view! {
+                                                <button
+                                                    type="button"
+                                                    class="btn btn-sm"
+                                                    disabled=move || saving.get()
+                                                    on:click=move |_| {
+                                                        set_rename_value.set(def_click.clone());
+                                                        submit_rename(def_click.clone());
+                                                    }
+                                                >
+                                                    {format!("Reset to {def_name}")}
+                                                </button>
+                                            }
+                                        })}
+                                        <button
+                                            type="button"
+                                            class="btn btn-sm"
+                                            disabled=move || saving.get()
+                                            on:click=move |_| set_renaming.set(false)
+                                        >
+                                            "Cancel"
+                                        </button>
+                                    </form>
+                                }
                             })}
 
                             {is_external_as.then(|| view! {
@@ -1103,25 +1206,85 @@ pub fn AgentsSettingsView(
                                 </p>
                             })}
 
-                            <section class="section-card" aria-label="Agent connection details">
-                                <div class="muted u-text-12">
-                                    {format!(
-                                        "Client: {} - Issuer: {} - Last seen: {} - Active tokens: {}",
-                                        agent.client, agent.issuer, agent.seen, token_count
-                                    )}
+                            <details class="section-card" aria-label="Sign-in and permissions">
+                                <summary class="u-pointer muted u-text-13">"Sign-in and permissions"</summary>
+                                <div class="muted u-text-12 u-mt-8 u-flex u-flex-col u-gap-4">
+                                    <div class="mono">{format!("{} / {}", agent.issuer, agent.client)}</div>
+                                    <div title=seen_raw>
+                                        {format!(
+                                            "Last seen {seen_rel}. Permissions reflect tokens seen here until their expiry. Signing out or revoking a token can end access sooner."
+                                        )}
+                                    </div>
+                                    {agent
+                                        .tokens
+                                        .iter()
+                                        .filter(|t| js_sys::Date::parse(&t.until) > cur_now)
+                                        .map(|tok| {
+                                            let scope_line = if tok.scopes.is_empty() {
+                                                "No permissions".to_string()
+                                            } else {
+                                                tok.scopes.join(", ")
+                                            };
+                                            let exp_rel = format_relative_future(&tok.until);
+                                            let exp_raw = tok.until.clone();
+                                            view! {
+                                                <div class="u-mt-4">
+                                                    <code class="mono">{scope_line}</code>
+                                                    <span class="u-ml-8" title=exp_raw>{format!("Expires {exp_rel}")}</span>
+                                                </div>
+                                            }
+                                        })
+                                        .collect_view()}
                                 </div>
-                                {(!active_scopes.is_empty()).then(|| {
-                                    let mut sorted: Vec<String> = active_scopes.into_iter().collect();
-                                    sorted.sort();
-                                    view! {
-                                        <div class="pill-group u-mt-8">
-                                            {sorted.into_iter().map(|s| view! {
-                                                <span class="badge mono">{s}</span>
-                                            }).collect_view()}
-                                        </div>
-                                    }
-                                })}
-                            </section>
+                            </details>
+
+                            {move || (!editing.get()).then(|| {
+                                let seen_r = seen_rel.clone();
+                                let sec_lbl = secrets_cap_label.clone();
+                                let scope_txt = scope_summary_text.clone();
+                                view! {
+                                    <section class="section-card" aria-label="Agent capability summary">
+                                        {if !connected {
+                                            view! {
+                                                <div>
+                                                    <p class="u-mt-0">
+                                                        <strong>"Disconnected"</strong>
+                                                        {format!(" - Last seen {seen_r}")}
+                                                    </p>
+                                                    <p class="muted u-text-13 u-mb-0">
+                                                        "Saved limits and approvals apply when this agent reconnects."
+                                                    </p>
+                                                </div>
+                                            }.into_any()
+                                        } else {
+                                            view! {
+                                                <div>
+                                                    <div class="agent-summary-grid">
+                                                        <div class="agent-summary-cell">
+                                                            <span class="muted u-text-12">"Documents"</span>
+                                                            <strong>{docs_cap_label}</strong>
+                                                        </div>
+                                                        <div class="agent-summary-cell">
+                                                            <span class="muted u-text-12">"Ordinary files"</span>
+                                                            <strong>{files_cap_label}</strong>
+                                                        </div>
+                                                        {secrets_enabled.then(|| view! {
+                                                            <div class="agent-summary-cell">
+                                                                <span class="muted u-text-12">"Secrets"</span>
+                                                                <strong>{sec_lbl}</strong>
+                                                            </div>
+                                                        })}
+                                                    </div>
+                                                    {sources_notice.map(|msg| view! {
+                                                        <p class="muted u-text-13 u-mt-8 u-mb-0">{msg}</p>
+                                                    })}
+                                                </div>
+                                            }.into_any()
+                                        }}
+                                        <p class="muted u-text-13 u-mt-8 u-mb-0">{scope_txt}</p>
+                                    </section>
+                                }
+                            })}
 
                             {move || editing.get().then(|| {
                                 let aid_cancel = agent_id_cancel.clone();
@@ -1266,209 +1429,264 @@ pub fn AgentsSettingsView(
                                 }
                             })}
 
-                            <section class="section-card" aria-label="Accessible documents">
-                                <div class="filter-bar">
-                                    <h3 class="u-m-0">
-                                        {move || if editing.get() { "Select documents" } else { "Accessible documents" }}
-                                    </h3>
-                                    {(connected || editing.get()).then(|| {
-                                        let aid_s = agent_id_search.clone();
-                                        view! {
-                                            <form
-                                                class="inline-form u-m-0"
-                                                on:submit=move |ev: ev::SubmitEvent| {
-                                                    ev.prevent_default();
-                                                    let exp_rev = edit_snapshot
-                                                        .get_untracked()
-                                                        .map_or(agent_revision, |s| s.revision);
-                                                    browse_agent_docs(
-                                                        aid_s.clone(),
-                                                        exp_rev,
-                                                        doc_query.get_untracked(),
-                                                        0,
-                                                        editing.get_untracked(),
-                                                    );
-                                                }
-                                            >
-                                                <input
-                                                    type="search"
-                                                    class="text-input"
-                                                    placeholder="Filter documents..."
-                                                    aria-label="Filter documents"
-                                                    prop:value=move || doc_query.get()
-                                                    on:input=move |ev| set_doc_query.set(event_target_value(&ev))
-                                                />
-                                                <button type="submit" class="btn btn-sm" disabled=move || browse_loading.get()>
-                                                    "Filter"
-                                                </button>
-                                            </form>
-                                        }
-                                    })}
-                                </div>
-
-                                {move || browse_error.get().map(|err| view! {
-                                    <div class="banner banner-err"><span>{err}</span></div>
-                                })}
-
-                                {move || {
-                                    if !connected && !editing.get() {
-                                        return view! {
-                                            <p class="muted">"This agent has no active tokens. Click Edit access to configure its limits for future sessions."</p>
-                                        }.into_any();
-                                    }
-                                    if browse_loading.get() && page.get().is_none() {
-                                        return view! { <p class="muted">"Loading documents..."</p> }.into_any();
-                                    }
-                                    let Some(p) = page.get() else {
-                                        return view! { <p class="muted">"No documents loaded."</p> }.into_any();
-                                    };
-                                    let has_more = p.documents.len() > AGENTS_PER_PAGE as usize;
-                                    let visible_docs: Vec<AgentDocumentView> = p
-                                        .documents
-                                        .into_iter()
-                                        .take(AGENTS_PER_PAGE as usize)
-                                        .collect();
-                                    let cur_offset = doc_offset.get();
-                                    let aid_p = agent_id_prev.clone();
-                                    let aid_n = agent_id_next.clone();
-                                    let is_edit = editing.get();
-                                    let show_checkboxes = is_edit && edit_selected_only.get();
-
-                                    view! {
-                                        <div>
-                                            {if visible_docs.is_empty() {
-                                                view! { <p class="muted">"No documents match the current view."</p> }.into_any()
-                                            } else {
-                                                view! {
-                                                    <div class="table-card">
-                                                        <table>
-                                                            <thead>
-                                                                <tr>
-                                                                    {show_checkboxes.then(|| view! { <th>"Direct"</th> })}
-                                                                    <th>"Document"</th>
-                                                                    <th>"Space"</th>
-                                                                    <th>{if is_edit { "Included by" } else { "Access" }}</th>
-                                                                </tr>
-                                                            </thead>
-                                                            <tbody>
-                                                                {visible_docs.into_iter().map(|row| {
-                                                                    let doc_id = row.id;
-                                                                    let row_circles = row.circles.clone();
-                                                                    let access_text = format_document_access(
-                                                                        &agent_for_rows,
-                                                                        &scopes_for_rows,
-                                                                        &row,
-                                                                        secrets_enabled,
-                                                                        approved_doc_ids.contains(&doc_id),
-                                                                        connected,
-                                                                    );
-                                                                    view! {
-                                                                        <tr>
-                                                                            {show_checkboxes.then(|| view! {
-                                                                                <td>
-                                                                                    <input
-                                                                                        type="checkbox"
-                                                                                        aria-label=format!("Include {}", row.title)
-                                                                                        disabled=move || saving.get()
-                                                                                        prop:checked=move || {
-                                                                                            edit_documents.with(|list| list.contains(&doc_id))
-                                                                                        }
-                                                                                        on:change=move |_| {
-                                                                                            set_edit_documents.update(|list| toggle_item(list, doc_id));
-                                                                                        }
-                                                                                    />
-                                                                                </td>
-                                                                            })}
-                                                                            <td>
-                                                                                <button
-                                                                                    type="button"
-                                                                                    class="btn btn-sm"
-                                                                                    on:click=move |_| {
-                                                                                        let _ = on_open_doc.try_run(doc_id);
-                                                                                    }
-                                                                                >
-                                                                                    {row.title}
-                                                                                </button>
-                                                                            </td>
-                                                                            <td><span class="badge">{row.space}</span></td>
-                                                                            <td class="muted">
-                                                                                {if is_edit {
-                                                                                    view! {
-                                                                                        <span>
-                                                                                            {move || {
-                                                                                                if !edit_selected_only.get() {
-                                                                                                    "All documents".to_string()
-                                                                                                } else {
-                                                                                                    format_edit_inclusion(
-                                                                                                        doc_id,
-                                                                                                        &row_circles,
-                                                                                                        &edit_documents.get(),
-                                                                                                        &edit_circles.get(),
-                                                                                                    )
-                                                                                                }
-                                                                                            }}
-                                                                                        </span>
-                                                                                    }.into_any()
-                                                                                } else {
-                                                                                    view! { <span>{access_text}</span> }.into_any()
-                                                                                }}
-                                                                            </td>
-                                                                        </tr>
-                                                                    }
-                                                                }).collect_view()}
-                                                            </tbody>
-                                                        </table>
-                                                    </div>
-                                                }.into_any()
-                                            }}
-
-                                            {(cur_offset > 0 || has_more).then(|| view! {
-                                                <div class="pill-group u-mt-10">
-                                                    <button
-                                                        type="button"
-                                                        class="btn btn-sm"
-                                                        disabled=move || browse_loading.get() || cur_offset == 0
-                                                        on:click=move |_| {
-                                                            let prev_offset = cur_offset.saturating_sub(AGENTS_PER_PAGE);
-                                                            let exp_rev = edit_snapshot
-                                                                .get_untracked()
-                                                                .map_or(agent_revision, |s| s.revision);
-                                                            browse_agent_docs(
-                                                                aid_p.clone(),
-                                                                exp_rev,
-                                                                doc_query.get_untracked(),
-                                                                prev_offset,
-                                                                editing.get_untracked(),
-                                                            );
-                                                        }
-                                                    >
-                                                        "Previous"
+                            {move || {
+                                let show_section = if editing.get() {
+                                    edit_selected_only.get()
+                                } else {
+                                    connected
+                                };
+                                let has_browse_err = browse_error.get().is_some();
+                                if !show_section && !has_browse_err {
+                                    return ().into_any();
+                                }
+                                let aid_s = agent_id_search.clone();
+                                let aid_p = agent_id_prev.clone();
+                                let aid_n = agent_id_next.clone();
+                                let agent_rows = agent_for_rows.clone();
+                                let scopes_rows = scopes_for_rows.clone();
+                                let approved_ids = approved_doc_ids.clone();
+                                view! {
+                                    <section class="section-card" aria-label="Accessible documents">
+                                        <div class="filter-bar">
+                                            <h3 class="u-m-0">
+                                                {move || if editing.get() { "Select documents" } else { "Documents in scope" }}
+                                            </h3>
+                                            {show_section.then(|| view! {
+                                                <form
+                                                    class="inline-form u-m-0"
+                                                    on:submit=move |ev: ev::SubmitEvent| {
+                                                        ev.prevent_default();
+                                                        let exp_rev = edit_snapshot
+                                                            .get_untracked()
+                                                            .map_or(agent_revision, |s| s.revision);
+                                                        browse_agent_docs(
+                                                            aid_s.clone(),
+                                                            exp_rev,
+                                                            doc_query.get_untracked(),
+                                                            0,
+                                                            editing.get_untracked(),
+                                                        );
+                                                    }
+                                                >
+                                                    <input
+                                                        type="search"
+                                                        class="text-input"
+                                                        placeholder="Filter documents..."
+                                                        aria-label="Filter documents"
+                                                        prop:value=move || doc_query.get()
+                                                        on:input=move |ev| set_doc_query.set(event_target_value(&ev))
+                                                    />
+                                                    <button type="submit" class="btn btn-sm" disabled=move || browse_loading.get()>
+                                                        "Filter"
                                                     </button>
-                                                    <button
-                                                        type="button"
-                                                        class="btn btn-sm"
-                                                        disabled=move || browse_loading.get() || !has_more
-                                                        on:click=move |_| {
-                                                            let exp_rev = edit_snapshot
-                                                                .get_untracked()
-                                                                .map_or(agent_revision, |s| s.revision);
-                                                            browse_agent_docs(
-                                                                aid_n.clone(),
-                                                                exp_rev,
-                                                                doc_query.get_untracked(),
-                                                                cur_offset.saturating_add(AGENTS_PER_PAGE),
-                                                                editing.get_untracked(),
-                                                            );
-                                                        }
-                                                    >
-                                                        "Next"
-                                                    </button>
-                                                </div>
+                                                </form>
                                             })}
                                         </div>
-                                    }.into_any()
-                                }}
-                            </section>
+
+                                        {move || browse_error.get().map(|err| view! {
+                                            <div class="banner banner-err"><span>{err}</span></div>
+                                        })}
+
+                                        {move || {
+                                            if !show_section {
+                                                return ().into_any();
+                                            }
+                                            if browse_loading.get() && page.get().is_none() {
+                                                return view! { <p class="muted">"Loading documents..."</p> }.into_any();
+                                            }
+                                            let Some(p) = page.get() else {
+                                                return view! { <p class="muted">"No documents loaded."</p> }.into_any();
+                                            };
+                                            let has_more = p.documents.len() > AGENTS_PER_PAGE as usize;
+                                            let visible_docs: Vec<AgentDocumentView> = p
+                                                .documents
+                                                .into_iter()
+                                                .take(AGENTS_PER_PAGE as usize)
+                                                .collect();
+                                            let cur_offset = doc_offset.get();
+                                            let aid_prev_btn = aid_p.clone();
+                                            let aid_next_btn = aid_n.clone();
+                                            let is_edit = editing.get();
+                                            let show_checkboxes = is_edit && edit_selected_only.get();
+
+                                            view! {
+                                                <div>
+                                                    {if visible_docs.is_empty() {
+                                                        view! { <p class="muted">"No documents match the current view."</p> }.into_any()
+                                                    } else {
+                                                        view! {
+                                                            <div class="table-card">
+                                                                <table>
+                                                                    <thead>
+                                                                        <tr>
+                                                                            {show_checkboxes.then(|| view! { <th>"Direct"</th> })}
+                                                                            <th>"Document"</th>
+                                                                            <th>"Space"</th>
+                                                                            <th>{if is_edit { "Included by" } else { "Access" }}</th>
+                                                                        </tr>
+                                                                    </thead>
+                                                                    <tbody>
+                                                                        {visible_docs.into_iter().map(|row| {
+                                                                            let doc_id = row.id;
+                                                                            let row_circles = row.circles.clone();
+                                                                            let row_files = row.files.clone();
+                                                                            let row_archived = row.archived;
+                                                                            let access_text = format_document_access(
+                                                                                &agent_rows,
+                                                                                &scopes_rows,
+                                                                                &row,
+                                                                                secrets_enabled,
+                                                                                approved_ids.contains(&doc_id),
+                                                                                connected,
+                                                                            );
+                                                                            let doc_href = format!("/?document={doc_id}");
+                                                                            view! {
+                                                                                <tr>
+                                                                                    {show_checkboxes.then(|| view! {
+                                                                                        <td>
+                                                                                            <input
+                                                                                                type="checkbox"
+                                                                                                aria-label=format!("Include {}", row.title)
+                                                                                                disabled=move || saving.get()
+                                                                                                prop:checked=move || {
+                                                                                                    edit_documents.with(|list| list.contains(&doc_id))
+                                                                                                }
+                                                                                                on:change=move |_| {
+                                                                                                    set_edit_documents.update(|list| toggle_item(list, doc_id));
+                                                                                                }
+                                                                                            />
+                                                                                        </td>
+                                                                                    })}
+                                                                                    <td>
+                                                                                        {if is_edit {
+                                                                                            view! {
+                                                                                                <a
+                                                                                                    href=doc_href
+                                                                                                    target="_blank"
+                                                                                                    rel="noopener noreferrer"
+                                                                                                    class="inline-link"
+                                                                                                >
+                                                                                                    {row.title}
+                                                                                                </a>
+                                                                                            }.into_any()
+                                                                                        } else {
+                                                                                            view! {
+                                                                                                <button
+                                                                                                    type="button"
+                                                                                                    class="btn btn-sm"
+                                                                                                    on:click=move |_| {
+                                                                                                        let _ = on_open_doc.try_run(doc_id);
+                                                                                                    }
+                                                                                                >
+                                                                                                    {row.title}
+                                                                                                </button>
+                                                                                            }.into_any()
+                                                                                        }}
+                                                                                    </td>
+                                                                                    <td>
+                                                                                        <span class="badge">{row.space}</span>
+                                                                                        {row_archived.then(|| view! {
+                                                                                            <span class="badge badge-warn u-ml-4">"Archived"</span>
+                                                                                        })}
+                                                                                    </td>
+                                                                                    <td class="muted">
+                                                                                        {if is_edit {
+                                                                                            view! {
+                                                                                                <span>
+                                                                                                    {move || {
+                                                                                                        if !edit_selected_only.get() {
+                                                                                                            "All documents".to_string()
+                                                                                                        } else {
+                                                                                                            format_edit_inclusion(
+                                                                                                                doc_id,
+                                                                                                                &row_circles,
+                                                                                                                &edit_documents.get(),
+                                                                                                                &edit_circles.get(),
+                                                                                                            )
+                                                                                                        }
+                                                                                                    }}
+                                                                                                </span>
+                                                                                            }.into_any()
+                                                                                        } else {
+                                                                                            let show_files = has_downloads && !row_archived && !row_files.is_empty();
+                                                                                            let fcount = row_files.len();
+                                                                                            view! {
+                                                                                                <div>
+                                                                                                    <span>{access_text}</span>
+                                                                                                    {show_files.then(|| view! {
+                                                                                                        <details class="u-mt-4">
+                                                                                                            <summary class="u-pointer u-text-12">
+                                                                                                                {format!("{fcount} {}", if fcount == 1 { "file" } else { "files" })}
+                                                                                                            </summary>
+                                                                                                            <div class="u-flex u-flex-col u-gap-2 u-mt-4">
+                                                                                                                {row_files.into_iter().map(|fname| view! {
+                                                                                                                    <small class="mono">{fname}</small>
+                                                                                                                }).collect_view()}
+                                                                                                            </div>
+                                                                                                        </details>
+                                                                                                    })}
+                                                                                                </div>
+                                                                                            }.into_any()
+                                                                                        }}
+                                                                                    </td>
+                                                                                </tr>
+                                                                            }
+                                                                        }).collect_view()}
+                                                                    </tbody>
+                                                                </table>
+                                                            </div>
+                                                        }.into_any()
+                                                    }}
+
+                                                    {(cur_offset > 0 || has_more).then(|| view! {
+                                                        <div class="pill-group u-mt-10">
+                                                            <button
+                                                                type="button"
+                                                                class="btn btn-sm"
+                                                                disabled=move || browse_loading.get() || cur_offset == 0
+                                                                on:click=move |_| {
+                                                                    let prev_offset = cur_offset.saturating_sub(AGENTS_PER_PAGE);
+                                                                    let exp_rev = edit_snapshot
+                                                                        .get_untracked()
+                                                                        .map_or(agent_revision, |s| s.revision);
+                                                                    browse_agent_docs(
+                                                                        aid_prev_btn.clone(),
+                                                                        exp_rev,
+                                                                        doc_query.get_untracked(),
+                                                                        prev_offset,
+                                                                        editing.get_untracked(),
+                                                                    );
+                                                                }
+                                                            >
+                                                                "Previous"
+                                                            </button>
+                                                            <button
+                                                                type="button"
+                                                                class="btn btn-sm"
+                                                                disabled=move || browse_loading.get() || !has_more
+                                                                on:click=move |_| {
+                                                                    let exp_rev = edit_snapshot
+                                                                        .get_untracked()
+                                                                        .map_or(agent_revision, |s| s.revision);
+                                                                    browse_agent_docs(
+                                                                        aid_next_btn.clone(),
+                                                                        exp_rev,
+                                                                        doc_query.get_untracked(),
+                                                                        cur_offset.saturating_add(AGENTS_PER_PAGE),
+                                                                        editing.get_untracked(),
+                                                                    );
+                                                                }
+                                                            >
+                                                                "Next"
+                                                            </button>
+                                                        </div>
+                                                    })}
+                                                </div>
+                                            }.into_any()
+                                        }}
+                                    </section>
+                                }.into_any()
+                            }}
                         </div>
                     }.into_any();
                 }
@@ -1548,7 +1766,7 @@ pub fn AgentsSettingsView(
                                                 let aid_forget = entry.id.clone();
                                                 let name_forget = entry.name.clone();
                                                 let is_inactive = inactive_ids.contains(&entry.id);
-                                                let (connected, subtitle, limit_label, seen_label) = match entry.agent {
+                                                let (connected, subtitle, limit_label, seen_label, seen_raw) = match entry.agent {
                                                     Some(ref a) => {
                                                         let conn = is_agent_connected(a, cur_now);
                                                         let limit = if !a.selected {
@@ -1558,9 +1776,26 @@ pub fn AgentsSettingsView(
                                                         } else {
                                                             "None"
                                                         };
-                                                        (conn, a.client.clone(), limit, a.seen.clone())
+                                                        let sub = if a.client == "external-as" {
+                                                            a.issuer.clone()
+                                                        } else {
+                                                            a.client.clone()
+                                                        };
+                                                        (
+                                                            conn,
+                                                            sub,
+                                                            limit,
+                                                            format_relative_past(Some(&a.seen), "-"),
+                                                            a.seen.clone(),
+                                                        )
                                                     }
-                                                    None => (false, "Approvals only".to_string(), "-", "-".to_string()),
+                                                    None => (
+                                                        false,
+                                                        "Approvals only".to_string(),
+                                                        "-",
+                                                        "-".to_string(),
+                                                        String::new(),
+                                                    ),
                                                 };
                                                 let group = by_agent.get(&entry.id);
                                                 let secrets_summary = if has_approvals_error {
@@ -1592,7 +1827,7 @@ pub fn AgentsSettingsView(
                                                         {secrets_enabled.then(|| view! {
                                                             <td class="muted">{secrets_summary}</td>
                                                         })}
-                                                        <td class="mono muted">{seen_label}</td>
+                                                        <td class="muted" title=seen_raw>{seen_label}</td>
                                                         <td on:click=|ev| ev.stop_propagation()>
                                                             <div class="pill-group">
                                                                 <button

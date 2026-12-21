@@ -7,7 +7,10 @@ use leptos::prelude::*;
 use leptos::task::spawn_local;
 use myctx_http_client::{ApiClientError, ConsoleApi, build_file_download_url};
 use myctx_types::{AgentId, SecretFieldId};
-use myctx_ui::{AliveGuard, ConfirmDialogSpec, ConfirmModal, GenCounter};
+use myctx_ui::{
+    AliveGuard, ConfirmDialogSpec, ConfirmModal, GenCounter, Icon, IconName, IconSize,
+    format_relative_past,
+};
 use myctx_wire::agents::{ApprovalDecision, SecretApprovalView};
 use myctx_wire::content::{ApprovalAction, ApprovalDecisionRequest};
 use uuid::Uuid;
@@ -124,11 +127,22 @@ pub fn access_agent_id(row: &SecretApprovalView) -> &AgentId {
     row.access_agent_id.as_ref().unwrap_or(&row.agent_id)
 }
 
-pub fn mapped_reported_name(row: &SecretApprovalView) -> Option<&str> {
+pub fn normalized_reported_name(row: &SecretApprovalView) -> Option<&str> {
     let reported = row.reported_name.as_deref()?.trim();
     if reported.is_empty() {
         return None;
     }
+    if reported.eq_ignore_ascii_case("pi") {
+        return Some("Pi");
+    }
+    if reported.eq_ignore_ascii_case("codex-mcp-client") {
+        return Some("Codex");
+    }
+    Some(reported)
+}
+
+pub fn mapped_reported_name(row: &SecretApprovalView) -> Option<&str> {
+    let reported = normalized_reported_name(row)?;
     let default = row.default_name.as_deref().unwrap_or("").trim();
     if !default.is_empty() && reported.eq_ignore_ascii_case(default) {
         return None;
@@ -156,32 +170,34 @@ pub fn agent_label(row: &SecretApprovalView) -> String {
             None => default.to_string(),
         };
     }
-    if let Some(reported) = row
-        .reported_name
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-    {
+    if let Some(reported) = normalized_reported_name(row) {
         return reported.to_string();
     }
-    if row.can_remember {
-        row.client_id.clone()
+    if row.client_id == "external-as" || !row.can_remember {
+        "Unknown app".to_string()
+    } else if row.client_id.starts_with("dyn$") {
+        "Registered app".to_string()
     } else {
-        "Unidentified app".to_string()
+        row.client_id.clone()
     }
 }
 
 pub fn field_label(key: &str) -> String {
-    if let Some(rest) = key.strip_prefix("secret.") {
-        rest.to_string()
+    let stripped = key.strip_prefix("secret.").unwrap_or(key);
+    let safe_plain = !stripped.is_empty()
+        && stripped
+            .chars()
+            .all(|c| c.is_alphanumeric() || matches!(c, '_' | '.' | '-'));
+    if safe_plain {
+        stripped.to_string()
     } else {
-        key.to_string()
+        serde_json::to_string(stripped).unwrap_or_else(|_| stripped.to_string())
     }
 }
 
 pub fn secret_label(row: &SecretApprovalView) -> String {
     if row.file_id.is_some() {
-        row.key.clone()
+        format!("File: {}", field_label(&row.key))
     } else {
         field_label(&row.key)
     }
@@ -221,6 +237,11 @@ where
     let mut buckets: HashMap<Id, Vec<SecretApprovalView>> = HashMap::new();
 
     for row in rows {
+        // For the shared-secrets field directory, ignore pending rows before grouping so
+        // `first` always represents a granted secret key rather than a pending request.
+        if !include_pending_only && row.decision.is_pending() {
+            continue;
+        }
         let key = key_fn(row);
         if !buckets.contains_key(&key) {
             order.push(key.clone());
@@ -1014,10 +1035,18 @@ pub fn SecretApprovalsView(
                                         <div>"Client ID: "<span class="mono">{row.client_id.clone()}</span></div>
                                     })}
                                     <div>"Provider: "<span class="mono">{row.issuer.clone()}</span></div>
-                                    {row.granted_at.clone().map(|g| view! {
-                                        <div>"Approved: "<span class="mono">{g}</span></div>
+                                    {row.granted_at.clone().map(|g| {
+                                        let rel = format_relative_past(Some(&g), "-");
+                                        view! {
+                                            <div>"Approved: "<span title=g>{rel}</span></div>
+                                        }
                                     })}
-                                    <div>"Requested: "<span class="mono">{row.requested_at.clone()}</span></div>
+                                    <div>
+                                        "Requested: "
+                                        <span title=row.requested_at.clone()>
+                                            {format_relative_past(Some(&row.requested_at), "-")}
+                                        </span>
+                                    </div>
                                     {has_same_token_siblings.then(|| view! {
                                         <div class="u-mt-4">
                                             <button
@@ -1094,19 +1123,57 @@ pub fn SecretApprovalsView(
 
                     return view! {
                         <div>
-                            {(!is_embedded).then(|| view! {
-                                <div class="filter-bar">
-                                    <button
-                                        type="button"
-                                        class="btn btn-sm"
-                                        on:click=move |_| {
-                                            set_search.set(String::new());
-                                            let _ = on_select_route.try_run(SettingsRoute::secrets(None, None));
-                                        }
-                                    >
-                                        "All secrets"
-                                    </button>
-                                </div>
+                            {(!is_embedded).then(|| {
+                                let subject_row = revoke_target.clone();
+                                view! {
+                                    <div>
+                                        <div class="filter-bar">
+                                            <button
+                                                type="button"
+                                                class="btn btn-sm"
+                                                on:click=move |_| {
+                                                    set_search.set(String::new());
+                                                    let _ = on_select_route.try_run(SettingsRoute::secrets(None, None));
+                                                }
+                                            >
+                                                <Icon name=IconName::ArrowLeft size=IconSize::Sm />
+                                                <span>"All secrets"</span>
+                                            </button>
+                                        </div>
+                                        {subject_row.map(|first| {
+                                            let is_file = first.file_id.is_some();
+                                            let doc_id = first.document_id;
+                                            let title = first.title.clone();
+                                            let space = first.space.clone();
+                                            view! {
+                                                <div class="approval-subject u-mb-12">
+                                                    <span class="approval-symbol">
+                                                        <Icon name=if is_file { IconName::Paperclip } else { IconName::Key } size=IconSize::Sm />
+                                                    </span>
+                                                    <div>
+                                                        <h3 class="u-m-0 mono">{secret_label(&first)}</h3>
+                                                        <div class="muted u-text-12">
+                                                            {match title {
+                                                                Some(t) => view! {
+                                                                    <button
+                                                                        type="button"
+                                                                        class="inline-link"
+                                                                        on:click=move |_| {
+                                                                            let _ = on_open_doc.try_run(doc_id);
+                                                                        }
+                                                                    >
+                                                                        {format!("{t}{}", space.as_deref().map(|s| format!(" / {s}")).unwrap_or_default())}
+                                                                    </button>
+                                                                }.into_any(),
+                                                                None => view! { <span>"Document unavailable"</span> }.into_any(),
+                                                            }}
+                                                        </div>
+                                                    </div>
+                                                </div>
+                                            }
+                                        })}
+                                    </div>
+                                }
                             })}
 
                             {(is_embedded && has_connection).then(|| {
@@ -1214,9 +1281,20 @@ pub fn SecretApprovalsView(
                                     view! {
                                         <p class="muted">
                                             {if active_count == 0 {
-                                                "No approved secret grants."
+                                                view! { <span>"No approved secret grants."</span> }.into_any()
                                             } else {
-                                                "No matching grants."
+                                                view! {
+                                                    <span>
+                                                        "No matching grants. "
+                                                        <button
+                                                            type="button"
+                                                            class="btn btn-sm"
+                                                            on:click=move |_| set_search.set(String::new())
+                                                        >
+                                                            "Clear search"
+                                                        </button>
+                                                    </span>
+                                                }.into_any()
                                             }}
                                         </p>
                                     }.into_any()
@@ -1398,7 +1476,16 @@ pub fn SecretApprovalsView(
                                 }.into_any()
                             } else if matched_groups.is_empty() {
                                 view! {
-                                    <p class="muted">"No shared secrets match your filter."</p>
+                                    <p class="muted">
+                                        "No shared secrets match your filter. "
+                                        <button
+                                            type="button"
+                                            class="btn btn-sm"
+                                            on:click=move |_| set_search.set(String::new())
+                                        >
+                                            "Clear search"
+                                        </button>
+                                    </p>
                                 }.into_any()
                             } else {
                                 view! {
@@ -1408,29 +1495,25 @@ pub fn SecretApprovalsView(
                                                 <tr>
                                                     <th>"Secret"</th>
                                                     <th>"Document"</th>
-                                                    <th>"Agents"</th>
+                                                    <th>"Your agents"</th>
                                                     <th>"Action"</th>
                                                 </tr>
                                             </thead>
                                             <tbody>
                                                 {matched_groups.into_iter().map(|g| {
                                                     let field_id = g.id.clone();
+                                                    let field_id_extra = g.id.clone();
                                                     let doc_id = g.first.document_id;
                                                     let doc_title = g.first.title.clone();
-                                                    let agent_names: Vec<String> = g
-                                                        .related
-                                                        .iter()
-                                                        .take(3)
-                                                        .map(agent_label)
-                                                        .collect();
+                                                    let is_file = g.first.file_id.is_some();
                                                     let extra = g.related.len().saturating_sub(3);
                                                     view! {
                                                         <tr>
                                                             <td>
-                                                                <strong class="mono">{g.label}</strong>
-                                                                {g.first.file_id.is_some().then(|| view! {
-                                                                    <span class="badge u-ml-6">"File"</span>
-                                                                })}
+                                                                <span class="u-flex u-items-center u-gap-6">
+                                                                    <Icon name=if is_file { IconName::Paperclip } else { IconName::Key } size=IconSize::Sm />
+                                                                    <strong class="mono">{g.label}</strong>
+                                                                </span>
                                                             </td>
                                                             <td>
                                                                 {match doc_title {
@@ -1448,12 +1531,50 @@ pub fn SecretApprovalsView(
                                                                     None => view! { <span class="muted">"Unavailable"</span> }.into_any(),
                                                                 }}
                                                             </td>
-                                                            <td class="muted">
-                                                                {if extra > 0 {
-                                                                    format!("{}, +{extra} more", agent_names.join(", "))
-                                                                } else {
-                                                                    agent_names.join(", ")
-                                                                }}
+                                                            <td>
+                                                                <div class="pill-group">
+                                                                    {g.related.iter().take(3).map(|r| {
+                                                                        let aid = access_agent_id(r).clone();
+                                                                        let lbl = agent_label(r);
+                                                                        let href = format!("/?tab=agents&agent={}", aid.as_str());
+                                                                        view! {
+                                                                            <a
+                                                                                class="tag"
+                                                                                href=href
+                                                                                on:click=move |ev: ev::MouseEvent| {
+                                                                                    if ev.button() != 0
+                                                                                        || ev.meta_key()
+                                                                                        || ev.ctrl_key()
+                                                                                        || ev.shift_key()
+                                                                                        || ev.alt_key()
+                                                                                    {
+                                                                                        return;
+                                                                                    }
+                                                                                    ev.prevent_default();
+                                                                                    set_search.set(String::new());
+                                                                                    let _ = on_select_route.try_run(SettingsRoute::agents(Some(aid.clone())));
+                                                                                }
+                                                                            >
+                                                                                {lbl}
+                                                                            </a>
+                                                                        }
+                                                                    }).collect_view()}
+                                                                    {(extra > 0).then(|| view! {
+                                                                        <button
+                                                                            type="button"
+                                                                            class="inline-link"
+                                                                            on:click=move |_| {
+                                                                                set_search.set(String::new());
+                                                                                let _ = on_select_route.try_run(SettingsRoute::secrets(
+                                                                                    Some(field_id_extra.clone()),
+                                                                                    None,
+                                                                                ));
+                                                                            }
+                                                                        >
+                                                                            {format!("+{extra} more")}
+                                                                        </button>
+                                                                    })}
+                                                                </div>
                                                             </td>
                                                             <td>
                                                                 <button
@@ -1555,10 +1676,39 @@ mod tests {
         assert_eq!(field_groups[0].id.as_str(), FIELD_1);
         assert_eq!(field_groups[0].granted, 1);
 
-        let agent_groups = group_approvals_by_agent(&[row, pending]);
+        let agent_groups = group_approvals_by_agent(&[row.clone(), pending]);
         assert_eq!(agent_groups.len(), 1);
         assert_eq!(agent_groups[0].granted, 1);
         assert_eq!(agent_groups[0].pending, 1);
+
+        // When a pending row and a granted row share the same field_id, the shared-secrets
+        // field directory must pick the granted row's key, never the pending row's key.
+        let mut pending_same_field = sample_approval(3, ApprovalDecision::Pending, FIELD_1)?;
+        pending_same_field.key = "policy_number".to_string();
+        let mut granted_same_field = sample_approval(4, ApprovalDecision::Always, FIELD_1)?;
+        granted_same_field.key = "agent_pin".to_string();
+        let shared_groups = group_approvals_by_field(&[pending_same_field, granted_same_field]);
+        assert_eq!(shared_groups.len(), 1);
+        assert_eq!(shared_groups[0].label, "agent_pin");
+        assert_eq!(shared_groups[0].first.key, "agent_pin");
+
+        // File secrets get "File: " prefix and unusual keys with spaces/control chars are JSON-escaped.
+        let mut file_row = row;
+        file_row.file_id = Some(Uuid::from_u128(99));
+        file_row.key = "tax return\n2026.pdf".to_string();
+        assert_eq!(secret_label(&file_row), "File: \"tax return\\n2026.pdf\"");
+
+        // Reported names normalize known MCP clients; dyn$/external-as fall back cleanly.
+        let mut norm = sample_approval(5, ApprovalDecision::Always, FIELD_1)?;
+        norm.default_name = None;
+        norm.reported_name = Some("codex-mcp-client".to_string());
+        assert_eq!(agent_label(&norm), "Codex");
+        norm.reported_name = Some("pi".to_string());
+        assert_eq!(agent_label(&norm), "Pi");
+        norm.reported_name = None;
+        assert_eq!(agent_label(&norm), "Registered app");
+        norm.client_id = "external-as".to_string();
+        assert_eq!(agent_label(&norm), "Unknown app");
         Ok(())
     }
 

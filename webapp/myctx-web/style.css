@@ -2083,8 +2083,103 @@ tbody tr.clickable:hover { background: var(--surface-alt); }
 .u-mr-4 {
   margin-right: 4px;
 }
+.u-ml-4 {
+  margin-left: 4px;
+}
+.u-mt-12 {
+  margin-top: 12px;
+}
+.u-py-12 {
+  padding-top: 12px;
+  padding-bottom: 12px;
+}
+.u-my-6 {
+  margin-top: 6px;
+  margin-bottom: 6px;
+}
 .u-justify-center {
   justify-content: center;
+}
+.text-danger {
+  color: var(--err);
+}
+.account-card-id {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+.account-avatar {
+  width: 36px;
+  height: 36px;
+  border-radius: 999px;
+  background: var(--surface-alt);
+  border: 1px solid var(--border);
+  color: var(--text);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-weight: 600;
+  font-size: 14px;
+  flex-shrink: 0;
+}
+.approval-subject {
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+}
+.approval-symbol {
+  width: 36px;
+  height: 36px;
+  border-radius: 10px;
+  background: var(--surface-alt);
+  border: 1px solid var(--border);
+  color: var(--muted);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+.agent-summary-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+  gap: 12px;
+  padding-bottom: 8px;
+  border-bottom: 1px solid var(--border);
+}
+.agent-summary-cell {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+.feed-date-group {
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
+  color: var(--muted);
+  padding: 6px 2px 4px;
+}
+.feed-md-body {
+  padding: 10px 12px;
+  background: var(--surface-alt);
+  border-radius: 6px;
+  max-height: 460px;
+  overflow-y: auto;
+  font-size: 13px;
+  line-height: 1.55;
+}
+.inline-link {
+  background: none;
+  border: none;
+  padding: 0;
+  color: var(--text);
+  font: inherit;
+  cursor: pointer;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+.inline-link:hover {
+  opacity: 0.8;
 }
 
 @media (max-width: 1079px) {
