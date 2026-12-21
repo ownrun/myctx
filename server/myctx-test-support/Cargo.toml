@@ -1,0 +1,36 @@
+[package]
+name = "myctx-test-support"
+version = { workspace = true }
+edition = { workspace = true }
+license = { workspace = true }
+publish = false
+description = "Shared fixtures for HTTP, MCP and administrative tests"
+
+[dependencies]
+anyhow = { workspace = true }
+axum = { workspace = true }
+chrono = { workspace = true }
+cookie = { workspace = true }
+futures-util = { workspace = true }
+http = { workspace = true }
+jsonwebtoken = { workspace = true }
+myctx-blobs = { workspace = true, features = ["test-util"] }
+myctx-core = { workspace = true }
+myctx-files = { workspace = true }
+myctx-http = { workspace = true }
+myctx-mcp = { workspace = true }
+myctx-oauth = { workspace = true }
+myctx-postgres-tests = { path = "../../postgres" }
+myctx-sources = { workspace = true }
+reqwest = { workspace = true }
+secrecy = { workspace = true }
+serde_json = { workspace = true }
+sha2 = { workspace = true }
+sqlx = { workspace = true, features = ["chrono", "uuid", "json"] }
+tokio = { workspace = true, features = ["io-util", "net", "sync", "time"] }
+tower = { workspace = true }
+url = { workspace = true }
+uuid = { workspace = true }
+
+[lints]
+workspace = true

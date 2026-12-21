@@ -3,7 +3,7 @@ use http::{StatusCode, header};
 use myctx::db::{DbPools, TxContext};
 use myctx::error::AppError;
 use myctx::validated::EffectiveScopes;
-use myctx_api_tests::fixtures::{TestServer, build_multipart_body, count_disk_blobs, json_str};
+use myctx_test_support::fixtures::{TestServer, build_multipart_body, count_disk_blobs, json_str};
 use serde_json::json;
 
 pub const CONFIG: &str = r#"

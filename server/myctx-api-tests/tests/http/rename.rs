@@ -7,7 +7,7 @@ use myctx::sources::{
     SourceCipher,
 };
 use myctx::{UsersUpdateArgs, update_user};
-use myctx_api_tests::fixtures::{
+use myctx_test_support::fixtures::{
     TestServer, extract_set_cookie_pair, header_str, json_arr, json_str, json_uuid,
 };
 use serde_json::json;

@@ -3,17 +3,17 @@ use base64::Engine as _;
 use base64::engine::general_purpose::{STANDARD as B64_STD, URL_SAFE_NO_PAD as B64_URL};
 use http::{StatusCode, header};
 use myctx::validated::{ShortDescription, UserId};
-use myctx_api_tests::fixtures::{
+use myctx_postgres_tests::begin_role_tx;
+use myctx_test_support::fixtures::{
     TestServer, build_multipart_body, count_disk_blobs, header_str, json_arr, json_str, json_uuid,
 };
-use myctx_api_tests::mocks::TINY_PNG;
-use myctx_postgres_tests::begin_role_tx;
+use myctx_test_support::mocks::TINY_PNG;
 use serde_json::json;
 use sqlx::PgPool;
 use uuid::Uuid;
 
-/// Flow 10: SQL-Managed Circles, Joint Ownership & Fine-Grained Document ACLs
-pub async fn run_flow_10_circles_and_acls(
+/// SQL-Managed Circles, Joint Ownership & Fine-Grained Document ACLs
+pub async fn circles_and_acls(
     env: &TestServer,
     alice_jwt: &str,
     bob_jwt: &str,
@@ -938,8 +938,8 @@ pub async fn run_flow_10_circles_and_acls(
     Ok(())
 }
 
-/// Flow 11: 2-Tier MCP File Uploads (`upload_file` + `PUT /u/{tok}/raw`)
-pub async fn run_flow_11_mcp_uploads(
+/// 2-Tier MCP File Uploads (`upload_file` + `PUT /u/{tok}/raw`)
+pub async fn mcp_uploads(
     env: &TestServer,
     alice_jwt: &str,
     bob_jwt: &str,
@@ -1341,12 +1341,7 @@ pub async fn run_flow_11_mcp_uploads(
     Ok(())
 }
 
-/// Flow 12: Native Typed Document Links (`context.document_links` + `manage_document_links`)
-pub async fn run_flow_12_document_links(
-    env: &TestServer,
-    alice_jwt: &str,
-    bob_jwt: &str,
-) -> Result<(String, String)> {
+pub async fn family_documents(env: &TestServer, alice_jwt: &str) -> Result<(String, String)> {
     let dossier_res = env
         .tool_ok(
             alice_jwt,
@@ -1379,6 +1374,11 @@ pub async fn run_flow_12_document_links(
         .await?;
     let exhibit_id = json_str(&exhibit_res, "id")?.to_string();
 
+    Ok((dossier_id, exhibit_id))
+}
+
+pub async fn document_links(env: &TestServer, alice_jwt: &str, bob_jwt: &str) -> Result<()> {
+    let (dossier_id, exhibit_id) = family_documents(env, alice_jwt).await?;
     let old_doc_res = env
         .tool_ok(
             alice_jwt,
@@ -1750,7 +1750,7 @@ pub async fn run_flow_12_document_links(
     )
     .await?;
 
-    Ok((dossier_id, exhibit_id))
+    Ok(())
 }
 
 async fn verify_private_link_audit_visibility(

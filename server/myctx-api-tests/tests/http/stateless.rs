@@ -9,8 +9,8 @@ use myctx::files::{FilesState, hash_capability_token};
 use myctx::http::file_links::router;
 use myctx::types::{ApprovedDownload, MintUploadRequest, UploadState, UploadTarget};
 use myctx::validated::{AuthScope, EffectiveScopes};
-use myctx_api_tests::fixtures::TestServer;
 use myctx_blobs::LocalFsBlobStore;
+use myctx_test_support::fixtures::TestServer;
 use tower::ServiceExt as _;
 use uuid::Uuid;
 
@@ -299,7 +299,7 @@ async fn put_upload_raw_enforces_origin_headers_and_token_checks(
     assert_eq!(resp_unknown.status(), StatusCode::NOT_FOUND);
 
     assert_eq!(
-        myctx_api_tests::fixtures::count_disk_blobs(&env.blob_dir),
+        myctx_test_support::fixtures::count_disk_blobs(&env.blob_dir),
         0
     );
     Ok(())
@@ -416,7 +416,7 @@ async fn cap_multipart_init_route_enforces_csrf_schema_and_reverts_cap_on_local_
 async fn shared_state(env: &TestServer, peer: &Arc<FilesState>) -> anyhow::Result<()> {
     use myctx::sources::SourceDraft;
     use myctx::types::DownloadState;
-    use myctx_api_tests::fixtures::{json_str, json_uuid};
+    use myctx_test_support::fixtures::{json_str, json_uuid};
     use serde_json::json;
 
     let owner = env.alice_id;
@@ -535,16 +535,18 @@ async fn shared_state(env: &TestServer, peer: &Arc<FilesState>) -> anyhow::Resul
             header::CONTENT_TYPE,
             "multipart/form-data; boundary=replica",
         )
-        .body(Body::from(myctx_api_tests::fixtures::build_multipart_body(
-            "replica",
-            &[],
-            Some((
-                "file",
-                "replica.pdf",
-                "application/pdf",
-                b"%PDF-1.4\n%one file\n%%EOF\n",
-            )),
-        )))?;
+        .body(Body::from(
+            myctx_test_support::fixtures::build_multipart_body(
+                "replica",
+                &[],
+                Some((
+                    "file",
+                    "replica.pdf",
+                    "application/pdf",
+                    b"%PDF-1.4\n%one file\n%%EOF\n",
+                )),
+            ),
+        ))?;
     let (first, second) = tokio::try_join!(
         router(peer.clone()).oneshot(form),
         router(Arc::new(issuer.clone())).oneshot(upload()?)

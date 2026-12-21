@@ -5,210 +5,22 @@ use http::{StatusCode, header};
 use myctx::files::{GcBlobsOptions, run_gc_blobs, run_gc_blobs_with_options};
 use myctx::types::parse_blob_sha256_uri;
 use myctx::validated::UserId;
-use myctx_api_tests::fixtures::{
+use myctx_postgres_tests::begin_role_tx;
+use myctx_test_support::fixtures::{
     TestServer, build_multipart_body, extract_set_cookie_pair, header_str, json_arr, json_str,
 };
-use myctx_api_tests::mocks::TINY_PNG;
-use myctx_postgres_tests::begin_role_tx;
+use myctx_test_support::mocks::TINY_PNG;
 use serde_json::{Value, json};
 use sqlx::PgPool;
 use uuid::Uuid;
 
-use super::circles_and_links::{
-    run_flow_10_circles_and_acls, run_flow_11_mcp_uploads, run_flow_12_document_links,
-};
-use super::console_circles_api::run_flow_15_circles_and_access_ui;
-use super::email_and_archive::{run_flow_13_on_demand_email, run_flow_14_archive_restore};
-use super::sources_and_preview::run_flow_9_sources_ui_and_sync;
-
-pub async fn run_all_flows(env: &TestServer) -> Result<()> {
-    run_flow_1_health_and_readyz(env).await?;
-    let (mut alice_jwt, bob_jwt, kid_jwt) = run_flow_2_external_as_prm(env).await?;
-    let document_id = run_flow_3_mcp_tools_and_rls(env, &alice_jwt, &bob_jwt, &kid_jwt).await?;
-    let (priv_document_id, priv_document_uuid) =
-        run_flow_4_blobs_and_gc(env, &alice_jwt, &bob_jwt).await?;
-    run_flow_5_inline_files_and_archive(env, &alice_jwt, &priv_document_id, priv_document_uuid)
-        .await?;
-
-    // Flow 9 logs out & triggers revoke-all, returning a freshly minted Alice JWT.
-    alice_jwt = Box::pin(run_flow_9_sources_ui_and_sync(env, alice_jwt, &bob_jwt)).await?;
-
-    Box::pin(run_flow_10_circles_and_acls(
-        env,
-        &alice_jwt,
-        &bob_jwt,
-        &kid_jwt,
-        &priv_document_id,
-    ))
-    .await?;
-    Box::pin(run_flow_11_mcp_uploads(
-        env,
-        &alice_jwt,
-        &bob_jwt,
-        &kid_jwt,
-        &document_id,
-        &priv_document_id,
-    ))
-    .await?;
-    let (dossier_id, exhibit_id) =
-        Box::pin(run_flow_12_document_links(env, &alice_jwt, &bob_jwt)).await?;
-    Box::pin(run_flow_13_on_demand_email(
-        env,
-        &alice_jwt,
-        &bob_jwt,
-        &dossier_id,
-        &exhibit_id,
-    ))
-    .await?;
-    Box::pin(run_flow_14_archive_restore(
-        env, &alice_jwt, &bob_jwt, &kid_jwt,
-    ))
-    .await?;
-    Box::pin(run_flow_15_circles_and_access_ui(
-        env, &alice_jwt, &bob_jwt, &kid_jwt,
-    ))
-    .await?;
-
-    // Instant <1ms Kill-Switch: disabling user in context.users blocks Bearer JWT immediately.
-    sqlx::query("UPDATE context.users SET enabled = FALSE WHERE username = $1")
-        .bind(&env.bob_role)
-        .execute(&env.ephemeral_admin_pool)
-        .await?;
-    let bob_disabled_resp = env
-        .mcp_raw(
-            &bob_jwt,
-            "tools/call",
-            json!({ "name": "orient", "arguments": {} }),
-        )
-        .await?;
-    assert_eq!(
-        bob_disabled_resp.status(),
-        StatusCode::FORBIDDEN,
-        "valid JWT must be rejected with 403 immediately after disabling user in context.users"
-    );
-
-    Ok(())
-}
-
-// Flow 1: Boot self-check + /healthz + /readyz proxy guard
-async fn run_flow_1_health_and_readyz(env: &TestServer) -> Result<()> {
-    let enabled_users = env
-        .pools
-        .boot_self_check()
-        .await
-        .context("Flow 1: boot_self_check failed")?;
-    assert_eq!(
-        enabled_users.len(),
-        3,
-        "expected 3 enabled users in mcp.users_ro"
-    );
-
-    let hz_json = env.get_json("/healthz").await?;
-    assert_eq!(hz_json["status"], "ok");
-
-    let rz_json = env.get_json("/readyz").await?;
-    assert_eq!(rz_json["status"], "ready");
-    assert_eq!(rz_json["db"], "ok");
-    assert_eq!(rz_json["blob_store"], "ok");
-
-    for (hdr_name, hdr_val) in [
-        ("X-Forwarded-For", "203.0.113.1"),
-        ("X-Forwarded-Proto", "https"),
-        ("Forwarded", "for=203.0.113.1;proto=https"),
-    ] {
-        let proxied = env
-            .http
-            .get(env.url("/readyz"))
-            .header(hdr_name, hdr_val)
-            .send()
-            .await?;
-        assert_eq!(
-            proxied.status(),
-            StatusCode::NOT_FOUND,
-            "/readyz must return 404 when {hdr_name} is set"
-        );
-    }
-    Ok(())
-}
-
-// Flow 2: RFC 9728 Protected Resource Metadata + External-AS Bearer JWT Validation
-async fn run_flow_2_external_as_prm(env: &TestServer) -> Result<(String, String, String)> {
-    // 1. Both root and /mcp PRM endpoints advertise the external AS and resource URI.
-    for path in [
-        "/.well-known/oauth-protected-resource",
-        "/.well-known/oauth-protected-resource/mcp",
-    ] {
-        let prm = env.get_json(path).await?;
-        assert_eq!(prm["resource"], env.config.server.mcp_resource_uri());
-        assert_eq!(
-            prm["authorization_servers"],
-            json!([env.rauthy.issuer_url()])
-        );
-        assert_eq!(prm["bearer_methods_supported"], json!(["header"]));
-    }
-
-    // 2. Removed built-in OAuth AS broker & legacy Console admin routes must return 404.
-    for removed in [
-        "/.well-known/oauth-authorization-server",
-        "/oauth/authorize",
-        "/oauth/register",
-        "/api/admin/users",
-    ] {
-        let resp = env.get(removed).await?;
-        assert_eq!(
-            resp.status(),
-            StatusCode::NOT_FOUND,
-            "removed route {removed} must return 404"
-        );
-    }
-
-    // 3. Unauthenticated POST /mcp returns 401 with RFC 9728 WWW-Authenticate challenge.
-    let unauth = env
-        .http
-        .post(env.url("/mcp"))
-        .json(&json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/list" }))
-        .send()
-        .await?;
-    assert_eq!(unauth.status(), StatusCode::UNAUTHORIZED);
-    let www_auth = header_str(&unauth, &header::WWW_AUTHENTICATE)?;
-    assert!(
-        www_auth.contains("resource_metadata=")
-            && www_auth.contains("/.well-known/oauth-protected-resource/mcp"),
-        "expected RFC 9728 resource_metadata in WWW-Authenticate, got {www_auth}"
-    );
-    assert!(
-        www_auth.contains(r#"scope="context:read""#),
-        "expected initial scope=\"context:read\" in WWW-Authenticate, got {www_auth}"
-    );
-
-    // 4. Wrong-audience external-AS JWT must be rejected with 401.
-    let wrong_aud_jwt = env.rauthy.sign_access_token(
-        "https://other-service.example/mcp",
-        "rauthy-sub-alice",
-        "context:read",
-    )?;
-    let wrong_aud_resp = env
-        .mcp_raw(
-            &wrong_aud_jwt,
-            "tools/call",
-            json!({ "name": "orient", "arguments": {} }),
-        )
-        .await?;
-    assert_eq!(wrong_aud_resp.status(), StatusCode::UNAUTHORIZED);
-
-    let alice_jwt = env.alice_jwt()?;
-    let bob_jwt = env.bob_jwt()?;
-    let kid_jwt = env.kid_jwt()?;
-    Ok((alice_jwt, bob_jwt, kid_jwt))
-}
-
-// Flow 3: All MCP Tools over POST /mcp + RLS + Pre-Commit Secret Gate
-async fn run_flow_3_mcp_tools_and_rls(
+// All MCP Tools over POST /mcp + RLS + Pre-Commit Secret Gate
+pub async fn tools_and_rls(
     env: &TestServer,
     alice_jwt: &str,
     bob_jwt: &str,
     kid_jwt: &str,
-) -> Result<String> {
+) -> Result<()> {
     // Losing the deployment key must not reject a valid bearer or allow a
     // secret request. After repair, a warm worker and a fresh one must agree.
     env.mcp_call(alice_jwt, "tools/list", json!({})).await?;
@@ -1103,11 +915,11 @@ async fn run_flow_3_mcp_tools_and_rls(
         .await?;
     assert_eq!(versions["versions"][0]["version"], 4);
 
-    Ok(document_id)
+    Ok(())
 }
 
-// Flow 4: Server-Owned blob_dir Upload, Unfurler-Safe Download & gc-blobs
-async fn run_flow_4_blobs_and_gc(
+// Server-Owned blob_dir Upload, Unfurler-Safe Download & gc-blobs
+pub async fn blobs_and_gc(
     env: &TestServer,
     alice_jwt: &str,
     bob_jwt: &str,
@@ -1530,8 +1342,8 @@ async fn run_flow_4_blobs_and_gc(
     Ok((priv_document_id, priv_document_uuid))
 }
 
-// Flow 5: Legacy Inline vault.files.data (No Accept-Ranges) + XSS Guard + Inline Image
-async fn run_flow_5_inline_files_and_archive(
+// Legacy Inline vault.files.data (No Accept-Ranges) + XSS Guard + Inline Image
+pub async fn inline_files_and_archive(
     env: &TestServer,
     alice_jwt: &str,
     priv_document_id: &str,

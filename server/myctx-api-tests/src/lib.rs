@@ -1,4 +1,35 @@
-//! Shared server fixtures and HTTP clients for live API and administrative tests.
-mod client;
-pub mod fixtures;
-pub mod mocks;
+//! Run contract tests against the same router as the application.
+use std::collections::BTreeMap;
+use std::ops::AsyncFnOnce;
+
+use anyhow::Result;
+use axum::Router;
+use myctx::config::EmbeddingBackend;
+use myctx::server::{ServerComponents, build_app};
+use myctx::sources::SourcesHandle;
+use myctx_test_support::fixtures::{TestServer, with_fixture};
+
+fn app(env: &TestServer) -> Result<Router> {
+    build_app(ServerComponents {
+        config: env.config.clone(),
+        pools: env.pools.clone(),
+        oauth: env.oauth.clone(),
+        files: env.files.clone(),
+        blobs: env.blobs.clone(),
+        sources: Some(SourcesHandle {
+            sync: env.sync_engine.clone(),
+        }),
+    })
+}
+
+pub async fn with_server(run: impl AsyncFnOnce(&TestServer) -> Result<()>) -> Result<()> {
+    with_configured_server("", BTreeMap::new(), run).await
+}
+
+pub async fn with_configured_server(
+    config: &str,
+    profiles: BTreeMap<String, EmbeddingBackend>,
+    run: impl AsyncFnOnce(&TestServer) -> Result<()>,
+) -> Result<()> {
+    with_fixture(config, profiles, Some(app), run).await
+}

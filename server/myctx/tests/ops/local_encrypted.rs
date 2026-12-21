@@ -22,16 +22,15 @@ use myctx::files::{
 };
 use myctx::types::BlobRef;
 use myctx::validated::{StoreId, StoreName};
-use myctx_api_tests::fixtures::{
-    TEST_OIDC_ISSUER, TestServer, default_test_runtime_secrets, encryption_toml_block,
-    insert_vault_file_owner, sha256_hex,
-};
 use myctx_blobs::MockS3Server;
 use myctx_blobs::test_helpers::{TestTempDir, test_s3_credentials};
 use myctx_blobs::{
     BlobStore, EncryptedStore, LocalEncryptedBlobStore, ParsedIdentities, StoreRegistry,
 };
-use myctx_postgres_tests::with_test_database;
+use myctx_test_support::fixtures::{
+    TEST_OIDC_ISSUER, TestServer, default_test_runtime_secrets, encryption_toml_block,
+    insert_vault_file_owner, sha256_hex,
+};
 use secrecy::SecretString;
 use sqlx::PgPool;
 use sqlx::postgres::PgPoolOptions;
@@ -561,72 +560,66 @@ async fn restore_snapshot(
     file: Uuid,
     expected: &[u8],
 ) -> Result<()> {
-    if std::env::var_os("MYCTX_TEST_POSTGRES_CONTAINER").is_none() {
-        anyhow::ensure!(
-            std::env::var_os("GITHUB_ACTIONS").is_none(),
-            "missing restore service"
-        );
-        return Ok(());
-    }
-
-    with_test_database("restore_snapshot", async |db| {
-        let source = env.db_name.clone();
-        let target = db.name.clone();
-        let toml = build_full_toml(env, "local_enc", &ctx.stores_toml);
-        let root = tokio::task::spawn_blocking(move || backup_and_restore(&source, &target, &toml))
-            .await??;
-        let restored = |path: &Path| -> Result<PathBuf> {
-            Ok(root.join("restored").join(path.strip_prefix("/")?))
-        };
-        let files = Config::from_toml_files_only(&fs::read_to_string(restored(
-            &root.join("config.toml"),
-        )?)?)?;
-        let name = &ctx.local_enc_name;
-        let mut local = files
-            .local_encrypted_store(name)
-            .context("missing restored store")?
-            .clone();
-        local.blob_dir = restored(&local.blob_dir)?;
-        let mut tmp = fs::DirBuilder::new();
-        let mut lock = fs::File::options();
-        #[cfg(unix)]
-        {
-            // The manifest archives the store contents, so tar creates their parent.
-            fs::set_permissions(&local.blob_dir, fs::Permissions::from_mode(0o700))?;
-            tmp.mode(0o700);
-            lock.mode(0o600);
-        }
-        tmp.create(local.blob_dir.join(".tmp"))?;
-        lock.write(true)
-            .create_new(true)
-            .open(local.blob_dir.join(".maintenance.lock"))?;
-        let identities = ctx
-            .full_cfg
-            .secrets
-            .store_identities(name)
-            .context("missing recovery identity")?;
-        let reopened =
-            LocalEncryptedBlobStore::open(name.clone(), local, &files, identities).await?;
-        let store = EncryptedStore::Local(Arc::new(reopened));
-        let pool = myctx::connect(&db.owner_url).await?;
-        let report = Box::pin(run_verify_blobs_encrypted(
-            &store,
-            &pool,
-            VerifyBlobsOptions {
-                forbid_gen: Some(1),
-                ..Default::default()
-            },
-        ))
-        .await?;
-        anyhow::ensure!(
-            report.failed == 0 && report.verified == 3,
-            "restored blob verification failed: {report:?}"
-        );
-        check_attachment(&pool, &store, ctx.document_id, file, expected).await?;
-        pool.close().await;
-        Ok(())
-    })
-    .await
+    env.db
+        .with_sibling(async |db| {
+            let source = env.db.name.clone();
+            let target = db.name.clone();
+            let toml = build_full_toml(env, "local_enc", &ctx.stores_toml);
+            let root =
+                tokio::task::spawn_blocking(move || backup_and_restore(&source, &target, &toml))
+                    .await??;
+            let restored = |path: &Path| -> Result<PathBuf> {
+                Ok(root.join("restored").join(path.strip_prefix("/")?))
+            };
+            let files = Config::from_toml_files_only(&fs::read_to_string(restored(
+                &root.join("config.toml"),
+            )?)?)?;
+            let name = &ctx.local_enc_name;
+            let mut local = files
+                .local_encrypted_store(name)
+                .context("missing restored store")?
+                .clone();
+            local.blob_dir = restored(&local.blob_dir)?;
+            let mut tmp = fs::DirBuilder::new();
+            let mut lock = fs::File::options();
+            #[cfg(unix)]
+            {
+                // The manifest archives the store contents, so tar creates their parent.
+                fs::set_permissions(&local.blob_dir, fs::Permissions::from_mode(0o700))?;
+                tmp.mode(0o700);
+                lock.mode(0o600);
+            }
+            tmp.create(local.blob_dir.join(".tmp"))?;
+            lock.write(true)
+                .create_new(true)
+                .open(local.blob_dir.join(".maintenance.lock"))?;
+            let identities = ctx
+                .full_cfg
+                .secrets
+                .store_identities(name)
+                .context("missing recovery identity")?;
+            let reopened =
+                LocalEncryptedBlobStore::open(name.clone(), local, &files, identities).await?;
+            let store = EncryptedStore::Local(Arc::new(reopened));
+            let pool = myctx::connect(&db.owner_url).await?;
+            let report = Box::pin(run_verify_blobs_encrypted(
+                &store,
+                &pool,
+                VerifyBlobsOptions {
+                    forbid_gen: Some(1),
+                    ..Default::default()
+                },
+            ))
+            .await?;
+            anyhow::ensure!(
+                report.failed == 0 && report.verified == 3,
+                "restored blob verification failed: {report:?}"
+            );
+            check_attachment(&pool, &store, ctx.document_id, file, expected).await?;
+            pool.close().await;
+            Ok(())
+        })
+        .await
 }
 
 fn backup_and_restore(source: &str, target: &str, toml: &str) -> Result<TestTempDir> {
@@ -665,7 +658,8 @@ fn backup_and_restore(source: &str, target: &str, toml: &str) -> Result<TestTemp
                 env!("CARGO_MANIFEST_DIR"),
                 "/../../.github/docker/restore_pg.sh"
             ),
-            &std::env::var("MYCTX_TEST_POSTGRES_CONTAINER")?,
+            &std::env::var("MYCTX_TEST_POSTGRES_CONTAINER")
+                .context("set MYCTX_TEST_POSTGRES_CONTAINER for encrypted restore")?,
             source,
             target,
         ],

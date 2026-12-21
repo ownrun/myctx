@@ -1,7 +1,7 @@
 //! Measure work in the caller's transaction. Wall time is diagnostic only.
 use anyhow::{Context, Result};
 use myctx_core::types::{FILE_EXTRACTOR_VERSION, IMPORTED_OCR_VERSION};
-use myctx_postgres_tests::{enroll_embeddings, pgvector_enabled};
+use myctx_postgres_tests::enroll_embeddings;
 use myctx_store::documents::{
     DocumentSortOrder, SearchDocumentsQuery, load_search_previews, query_lexical_in_tx,
 };
@@ -37,9 +37,6 @@ pub async fn run(env: &StoreFixture) -> Result<()> {
     keyword_search(env).await?;
     attachment_window(env).await?;
     passage_search(env).await?;
-    if !pgvector_enabled("semantic search workload")? {
-        return Ok(());
-    }
     enroll_embeddings(&env.ephemeral_admin_pool, env.alice_id.as_uuid()).await?;
     queue_work(env).await?;
 

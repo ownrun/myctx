@@ -10,16 +10,15 @@ use axum::{Router, body, middleware};
 use cookie::Cookie;
 use futures_util::FutureExt as _;
 use http::{StatusCode, header};
-use myctx::config::{Config, EmbeddingBackend, RuntimeSecrets, StoreSecrets};
-use myctx::db::{DbPools, NewWebSession};
-use myctx::files::FilesState;
-use myctx::oauth::{OAuthState, generate_random_token, hash_token};
-use myctx::server::{ServerComponents, build_app};
-use myctx::sources::{SourceCipher, SourceSyncEngine, SourcesHandle};
-use myctx::validated::{StoreId, StoreName, UserId};
 use myctx_blobs::test_helpers::TestTempDir;
 use myctx_blobs::{BlobStore, LocalFsBlobStore, encode_hex_lower};
-use myctx_postgres_tests::{TestDatabase, begin_role_tx, with_test_database};
+use myctx_core::config::{Config, EmbeddingBackend, RuntimeSecrets, StoreSecrets};
+use myctx_core::db::{DbPools, NewWebSession};
+use myctx_core::validated::{StoreId, StoreName, UserId};
+use myctx_files::FilesState;
+use myctx_oauth::{OAuthState, generate_random_token, hash_token};
+use myctx_postgres_tests::{TestDatabase, begin_role_tx, isolated};
+use myctx_sources::{SourceCipher, SourceSyncEngine};
 use reqwest::redirect::Policy;
 use reqwest::{Client, Method, Response};
 use secrecy::SecretString;
@@ -42,26 +41,28 @@ pub const NO_VAULT_MCP_SCOPES: &str =
 
 pub const TEST_OIDC_ISSUER: &str = "https://id.ts.example.com/auth/v1";
 
-pub async fn with_server<F>(test_name: &str, run: F) -> Result<()>
-where
-    F: AsyncFnOnce(&TestServer) -> Result<()>,
-{
-    with_configured_server(test_name, "", Default::default(), run).await
-}
-
-pub async fn with_configured_server<F>(
-    test_name: &str,
+pub async fn with_fixture(
     config: &str,
     profiles: BTreeMap<String, EmbeddingBackend>,
-    run: F,
-) -> Result<()>
-where
-    F: AsyncFnOnce(&TestServer) -> Result<()>,
-{
-    with_test_database(test_name, async |db| {
-        let env = Box::pin(TestServer::setup(db, config, profiles)).await?;
+    router: Option<fn(&TestServer) -> Result<Router>>,
+    run: impl AsyncFnOnce(&TestServer) -> Result<()>,
+) -> Result<()> {
+    isolated(async |db| {
+        let (env, listener) = Box::pin(TestServer::setup(db, config, profiles)).await?;
+        let server = if let Some(build) = router {
+            let app = build(&env)?;
+            Some(tokio::spawn(
+                async move { axum::serve(listener, app).await },
+            ))
+        } else {
+            None
+        };
         let outcome = AssertUnwindSafe(Box::pin(run(&env))).catch_unwind().await;
-        env.teardown().await;
+        if let Some(task) = server {
+            task.abort();
+        }
+        env.rauthy.task.abort();
+        env.pools.close().await;
         outcome.unwrap_or_else(|panic| std::panic::resume_unwind(panic))
     })
     .await
@@ -216,7 +217,7 @@ pub async fn mint_web_cookie(
 
 pub struct TestServer {
     pub ephemeral_admin_pool: PgPool,
-    pub db_name: String,
+    pub db: TestDatabase,
     pub alice_id: UserId,
     pub bob_id: UserId,
     pub kid_id: UserId,
@@ -235,7 +236,8 @@ pub struct TestServer {
     embedding_work: Mutex<tokio::sync::watch::Receiver<()>>,
     pub oauth: Arc<OAuthState>,
     pub rauthy: MockRauthy,
-    pub server_task: tokio::task::JoinHandle<()>,
+    pub files: Arc<FilesState>,
+    pub blobs: Arc<dyn BlobStore>,
     pub http: Client,
 }
 
@@ -244,8 +246,8 @@ impl TestServer {
         db: &TestDatabase,
         extra_config: &str,
         profiles: BTreeMap<String, EmbeddingBackend>,
-    ) -> Result<Self> {
-        let db_name = db.name.clone();
+    ) -> Result<(Self, TcpListener)> {
+        let db_name = &db.name;
         let suffix = &db_name[db_name.len() - 12..];
         let alice_role = format!("e2e_alice_{suffix}");
         let bob_role = format!("e2e_bob_{suffix}");
@@ -382,50 +384,39 @@ max_initial_messages = 25
             Arc::new(MockImapTransport),
             Arc::new(MockPaperlessTransport),
         ));
-        let app = build_app(ServerComponents {
-            config: config.clone(),
-            pools: pools.clone(),
-            oauth: oauth.clone(),
-            files,
-            blobs,
-            sources: Some(SourcesHandle {
-                sync: sync_engine.clone(),
-            }),
-        })?;
-
-        let server_task = tokio::spawn(async move {
-            let _ = axum::serve(listener, app).await;
-        });
-
         let http = Client::builder()
             .redirect(Policy::none())
             .timeout(Duration::from_secs(15))
             .build()?;
 
-        Ok(Self {
-            ephemeral_admin_pool,
-            db_name,
-            alice_id,
-            bob_id,
-            kid_id,
-            alice_role,
-            bob_role,
-            kid_role,
-            alice_space,
-            proxy_url,
-            context_url,
-            blob_dir,
-            _blob_dir_guard: blob_dir_guard,
-            base_url,
-            config,
-            sync_engine,
-            embedding_work: Mutex::new(pools.subscribe_embedding_work()),
-            pools,
-            oauth,
-            rauthy,
-            server_task,
-            http,
-        })
+        Ok((
+            Self {
+                ephemeral_admin_pool,
+                db: db.clone(),
+                alice_id,
+                bob_id,
+                kid_id,
+                alice_role,
+                bob_role,
+                kid_role,
+                alice_space,
+                proxy_url,
+                context_url,
+                blob_dir,
+                _blob_dir_guard: blob_dir_guard,
+                base_url,
+                config,
+                sync_engine,
+                embedding_work: Mutex::new(pools.subscribe_embedding_work()),
+                pools,
+                oauth,
+                rauthy,
+                files,
+                blobs,
+                http,
+            },
+            listener,
+        ))
     }
 
     pub fn url(&self, path: &str) -> String {
@@ -624,10 +615,9 @@ max_initial_messages = 25
         Ok((is_error, payload, result))
     }
 
-    // Independent auth cache and MCP service backed by the same deployment.
-    pub async fn retry_on_replica(&self, jwt: &str, arguments: Value) -> Result<Value> {
+    pub fn mcp_router(&self) -> Result<Router> {
         let oauth = Arc::new(OAuthState::new(self.config.clone(), self.pools.clone())?);
-        let mcp = myctx::mcp::streamable_http_service(
+        let mcp = myctx_mcp::streamable_http_service(
             self.config.clone(),
             self.pools.clone(),
             Arc::new(LocalFsBlobStore::open(self.blob_dir.clone())?),
@@ -638,8 +628,14 @@ max_initial_messages = 25
                 .route_service("/mcp", mcp)
                 .route_layer(middleware::from_fn_with_state(
                     oauth,
-                    myctx::http::oauth::bearer_auth_middleware,
+                    myctx_http::oauth::bearer_auth_middleware,
                 ));
+        Ok(app)
+    }
+
+    // Independent auth cache and MCP service backed by the same deployment.
+    pub async fn retry_on_replica(&self, jwt: &str, arguments: Value) -> Result<Value> {
+        let app = self.mcp_router()?;
         let request = http::Request::post("/mcp")
             .header(header::HOST, self.config.server.public_host()?)
             .header(header::AUTHORIZATION, format!("Bearer {jwt}"))
@@ -707,12 +703,6 @@ max_initial_messages = 25
             .header(header::COOKIE, ck)
             .send()
             .await?)
-    }
-
-    pub async fn teardown(self) {
-        self.server_task.abort();
-        self.rauthy.task.abort();
-        self.pools.close().await;
     }
 }
 

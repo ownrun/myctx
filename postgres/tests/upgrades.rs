@@ -2,7 +2,7 @@ use anyhow::{Context, Result};
 use myctx::audit::list_user_auth_audit_log;
 use myctx::validated::UserId;
 use myctx::{RevertArgs, SearchLanguagesArgs, cmd_migrate, cmd_revert, cmd_search_languages};
-use myctx_postgres_tests::{isolated, pgvector_enabled};
+use myctx_postgres_tests::isolated;
 use sqlx::Executor;
 use uuid::Uuid;
 
@@ -98,9 +98,7 @@ async fn migrator_and_revert() -> Result<()> {
         let ctx_pool = myctx::connect(ctx_url).await?;
         verify_approval_migration(&ctx_pool).await?;
         verify_document_rename(&ctx_pool, eph_admin).await?;
-        if pgvector_enabled("native embedding migrations")? {
-            verify_native_embeddings(&ctx_pool, eph_admin).await?;
-        }
+        verify_native_embeddings(&ctx_pool, eph_admin).await?;
         ctx_pool.close().await;
         Ok(())
     })

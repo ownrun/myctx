@@ -8,15 +8,15 @@ use axum::{Form, Json, Router};
 use http::{HeaderMap, StatusCode, header};
 use jsonwebtoken::jwk::{Jwk, PublicKeyUse};
 use jsonwebtoken::{Algorithm, EncodingKey, Header};
-use myctx::error::AppError;
-use myctx::sources::{
+use myctx_core::error::AppError;
+use myctx_core::types::BoxFuture;
+use myctx_sources::{
     FetchedMessage, FetchedSingleMessage, FolderFetchResult, ImapCredentials, ImapCursor,
     ImapMessageFetchRef, ImapSearchHit, ImapSearchRequest, ImapSearchResult, ImapSourceConfig,
     ImapTransport, PaperlessCredentials, PaperlessDocumentDetail, PaperlessDocumentSummary,
     PaperlessDownloadedPdf, PaperlessListResult, PaperlessSourceConfig, PaperlessTestResult,
     PaperlessTransport,
 };
-use myctx::types::BoxFuture;
 use serde_json::json;
 use tokio::net::TcpListener;
 use tokio::sync::Mutex;

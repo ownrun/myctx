@@ -295,7 +295,6 @@ jobs:
       needs.checks.outputs.operations == 'true' || needs.checks.outputs.indexing == 'true'
     runs-on: blacksmith-8vcpu-ubuntu-2604
     env:
-      MYCTX_TEST_PGVECTOR: "1"
       MYCTX_TEST_ADMIN_URL: postgresql://postgres:postgres@127.0.0.1:5432/postgres
     services:
       postgres:

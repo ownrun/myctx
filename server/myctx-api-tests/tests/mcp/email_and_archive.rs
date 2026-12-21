@@ -3,7 +3,7 @@ use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as B64_STD;
 use http::StatusCode;
 use myctx::sources::store::list_due_sources;
-use myctx_api_tests::fixtures::{TestServer, json_arr, json_str};
+use myctx_test_support::fixtures::{TestServer, json_arr, json_str};
 use reqwest::Method;
 use serde_json::{Value, json};
 use uuid::Uuid;
@@ -27,8 +27,8 @@ fn manual_imap_payload(name: &str, default_tags: &[&str]) -> Value {
     })
 }
 
-/// Flow 13: On-Demand Email MCP, Paperless-ngx MCP, and Console HTTP Selective Email & Feed API
-pub async fn run_flow_13_on_demand_email(
+/// On-Demand Email MCP, Paperless-ngx MCP, and Console HTTP Selective Email & Feed API
+pub async fn on_demand_email(
     env: &TestServer,
     alice_jwt: &str,
     bob_jwt: &str,
@@ -1258,8 +1258,8 @@ pub async fn run_flow_13_on_demand_email(
     Ok(())
 }
 
-/// Flow 14: Web Content Archive/Restore/Bulk-Archive + MCP Bulk Archive & Restore
-pub async fn run_flow_14_archive_restore(
+/// Web Content Archive/Restore/Bulk-Archive + MCP Bulk Archive & Restore
+pub async fn archive_restore(
     env: &TestServer,
     alice_jwt: &str,
     bob_jwt: &str,

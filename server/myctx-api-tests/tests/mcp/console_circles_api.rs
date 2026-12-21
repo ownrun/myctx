@@ -1,12 +1,12 @@
 use anyhow::{Context, Result};
 use http::{StatusCode, header};
-use myctx_api_tests::fixtures::{TestServer, WebClient, json_arr, json_str};
+use myctx_test_support::fixtures::{TestServer, WebClient, json_arr, json_str};
 use reqwest::Method;
 use serde_json::{Value, json};
 use uuid::Uuid;
 
-/// Flow 15: Circles & Document Access Web Console API + Secrets + Document Links API
-pub async fn run_flow_15_circles_and_access_ui(
+/// Circles & Document Access Web Console API + Secrets + Document Links API
+pub async fn circles_and_access_ui(
     env: &TestServer,
     alice_jwt: &str,
     bob_jwt: &str,

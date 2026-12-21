@@ -1,4 +1,5 @@
 use std::collections::{HashMap, HashSet};
+use std::ops::AsyncFnOnce;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -17,11 +18,13 @@ use myctx::oauth::OAuthState;
 use myctx::server::{ServerComponents, build_app};
 use myctx::types::{BlobRef, LCB2_FULL_RECORD_BYTES, lcb2_ciphertext_len};
 use myctx::validated::{EffectiveScopes, StoreName};
-use myctx_api_tests::fixtures::{
-    FULL_MCP_SCOPES, TEST_OIDC_ISSUER, TestServer, mint_web_cookie, sha256_hex,
-};
 use myctx_blobs::MockS3Server;
 use myctx_blobs::{BlobStore, ParsedIdentities, StoreRegistry};
+use myctx_test_support::fixtures::with_fixture;
+use myctx_test_support::fixtures::{
+    FULL_MCP_SCOPES, TEST_OIDC_ISSUER, TestServer, mint_web_cookie, sha256_hex,
+};
+use rstest::rstest;
 use secrecy::SecretString;
 use serde_json::{Value, json};
 use sqlx::Row as _;
@@ -64,21 +67,21 @@ impl Drop for LiveS3Server {
     }
 }
 
-struct S3ServerOpts<'a> {
-    store_name: &'a StoreName,
+struct S3ServerOpts {
+    store_name: StoreName,
     store_id: Uuid,
-    commitment: &'a str,
-    pub1: &'a str,
-    pub_recovery: &'a str,
-    id1_raw: &'a SecretString,
-    access_key: &'a str,
-    secret_key: &'a str,
+    commitment: String,
+    pub1: String,
+    pub_recovery: String,
+    id1_raw: SecretString,
+    access_key: &'static str,
+    secret_key: &'static str,
 }
 
 async fn start_s3_server(
     env: &TestServer,
     mock_s3: &MockS3Server,
-    opts: &S3ServerOpts<'_>,
+    opts: &S3ServerOpts,
 ) -> Result<LiveS3Server> {
     let listener = TcpListener::bind("127.0.0.1:0").await?;
     let addr = listener.local_addr()?;
@@ -279,22 +282,20 @@ async fn wait_for_in_flight_part(
     anyhow::bail!("timed out waiting for in_flight_part == {expected_part} on {upload_id}")
 }
 
-/// Comprehensive live PG 18.7 + `MockS3Server` E2E suite for RFC 0006 Phase 2 resumable multipart uploads.
-///
-/// Covers all 8 Phase 2 scenarios:
-/// 1. Multi-part R2 equal-size uploads (`12 MiB` M=3, `10 MiB` exact M=2, `5 MiB` M=1) via Console & `/u/{tok}`,
-///    plus `vault.files` metadata, full `GET`, interior `Range 206`, and `verify-blobs`.
-/// 2. Retry-with-mutated-plaintext nonce uniqueness (zero 24B nonce reuse) + malicious S3 splicing detection.
-/// 3. Server crash/restart resume for BOTH Console AND `/u/{tok}` with the same database.
-/// 4. Fenced lease & concurrency (`PART_IN_FLIGHT`, `PART_ALREADY_UPLOADED`, `OUT_OF_ORDER_PART`,
-///    `LEASE_EXPIRED`, and `DELETE` during active part upload clearing lease).
-/// 5. RLS-hidden `mcp.check_file_published` preservation when user is disabled + sweeper-first
-///    `abort_requested` blocking late `commit_staged_upload_with_file_id` (`409 UPLOAD_ABORTED`).
-/// 6. Mid-upload user disable (`403`) & mid-upload document write revocation (`403`).
-/// 7. Transient S3 `503` during `completing` + `NoSuchUpload` authenticated 160B EOF footer reconciliation.
-/// 8. Capability token CSRF (`Origin` rejection vs CLI missing `Origin`), expired `expires_at` (`410`),
-///    and failed `CreateMultipartUpload` during `init` releasing `UploadCap` for clean retry.
-pub async fn multipart_uploads(env: &TestServer) -> Result<()> {
+struct UploadFixture {
+    mock_s3: MockS3Server,
+    server_opts: S3ServerOpts,
+    srv: LiveS3Server,
+    alice_cookie: String,
+    alice_csrf: String,
+    alice_jwt: String,
+    bob_jwt: String,
+    document_a: Uuid,
+    document_b: Uuid,
+    bob_document: Uuid,
+}
+
+async fn setup(env: &TestServer) -> Result<UploadFixture> {
     let mock_s3 = MockS3Server::start("myctx-api-mp").await?;
     let store_name = StoreName::parse_strict("myb2")?;
 
@@ -342,12 +343,12 @@ recipients = ["{pub1}", "{pub_recovery}"]
     let init_outcome = run_keys_init_encrypted(&bootstrap_bundle, Some(&parsed_id1), false).await?;
 
     let server_opts = S3ServerOpts {
-        store_name: &store_name,
+        store_name,
         store_id: init_outcome.store_id.as_uuid(),
-        commitment: init_outcome.commitment.as_str(),
-        pub1: &pub1,
-        pub_recovery: &pub_recovery,
-        id1_raw: &id1_raw,
+        commitment: init_outcome.commitment.as_str().to_owned(),
+        pub1,
+        pub_recovery,
+        id1_raw,
         access_key,
         secret_key,
     };
@@ -445,11 +446,53 @@ recipients = ["{pub1}", "{pub_recovery}"]
 
     // Drain the coalesced wake-up from the three document saves.
     env.check_indexing_wakeups(true, false);
+    Ok(UploadFixture {
+        mock_s3,
+        server_opts,
+        srv,
+        alice_cookie,
+        alice_csrf,
+        alice_jwt,
+        bob_jwt,
+        document_a,
+        document_b,
+        bob_document,
+    })
+}
 
-    // ========================================================================
-    // SCENARIO 1: Multi-part R2 equal-size uploads (12 MiB M=3, 10 MiB exact M=2,
-    // 5 MiB M=1) via Console API & `/u/{tok}`, full GET, Range 206, and verify-blobs
-    // ========================================================================
+#[rstest]
+#[case::part_boundaries(part_boundaries)]
+#[case::retry_after_interrupted_part(retry_after_interrupted_part)]
+#[case::resume_after_restart(resume_after_restart)]
+#[case::concurrent_parts(concurrent_parts)]
+#[case::publisher_and_sweeper(publisher_and_sweeper)]
+#[case::access_revocation(access_revocation)]
+#[case::completion_reconciliation(completion_reconciliation)]
+#[case::capability_expiry(capability_expiry)]
+#[case::lease_recovery(lease_recovery)]
+#[tokio::test]
+async fn upload<F>(#[case] scenario: F) -> Result<()>
+where
+    F: AsyncFnOnce(&TestServer, UploadFixture) -> Result<()>,
+{
+    with_fixture("", Default::default(), None, async |env| {
+        let fixture = Box::pin(setup(env)).await?;
+        Box::pin(scenario(env, fixture)).await
+    })
+    .await
+}
+
+async fn part_boundaries(env: &TestServer, fixture: UploadFixture) -> Result<()> {
+    let UploadFixture {
+        server_opts,
+        srv,
+        alice_cookie,
+        alice_csrf,
+        alice_jwt,
+        document_a,
+        document_b,
+        ..
+    } = fixture;
     let payload_12m = make_pdf_payload(12 * MIB, 0x11);
     let sha_12m = sha256_hex(&payload_12m);
 
@@ -830,7 +873,7 @@ recipients = ["{pub1}", "{pub_recovery}"]
     // 1d. `verify-blobs` verifies all 3 multipart S3 objects (footers + full streaming decryption + SHA-256).
     let enc_store = srv
         .registry
-        .encrypted_store(&store_name)
+        .encrypted_store(&server_opts.store_name)
         .context("missing encrypted store myb2")?;
     let owner_pool = PgPoolOptions::new()
         .max_connections(2)
@@ -842,10 +885,18 @@ recipients = ["{pub1}", "{pub_recovery}"]
     assert_eq!(verify_report.checked, 3);
     assert_eq!(verify_report.verified, 3);
     assert_eq!(verify_report.failed, 0);
+    Ok(())
+}
 
-    // ========================================================================
-    // SCENARIO 2: Retry-with-mutated-plaintext nonce uniqueness + full-GET splicing detection
-    // ========================================================================
+async fn retry_after_interrupted_part(env: &TestServer, fixture: UploadFixture) -> Result<()> {
+    let UploadFixture {
+        mock_s3,
+        srv,
+        alice_cookie,
+        alice_csrf,
+        document_a,
+        ..
+    } = fixture;
     mock_s3.set_record_part_attempts(true);
     let mut payload_splice = make_pdf_payload(12 * MIB, 0x44);
     let part2_v1 = payload_splice[PART_PLAINTEXT_BYTES..2 * PART_PLAINTEXT_BYTES].to_vec();
@@ -1037,10 +1088,20 @@ recipients = ["{pub1}", "{pub_recovery}"]
             );
         }
     }
+    Ok(())
+}
 
-    // ========================================================================
-    // SCENARIO 3: Crash/restart resume for BOTH Console AND `/u/{tok}`
-    // ========================================================================
+async fn resume_after_restart(env: &TestServer, fixture: UploadFixture) -> Result<()> {
+    let UploadFixture {
+        mock_s3,
+        server_opts,
+        srv,
+        alice_cookie,
+        alice_csrf,
+        alice_jwt,
+        document_a,
+        ..
+    } = fixture;
     let payload_res_console = make_pdf_payload(10 * MIB, 0x55);
     let payload_res_cap = make_pdf_payload(10 * MIB, 0x66);
 
@@ -1132,19 +1193,6 @@ recipients = ["{pub1}", "{pub_recovery}"]
 
     let (alice_cookie2, alice_csrf2, _) =
         console_session(env, &srv2, env.alice_id, "rauthy-sub-alice").await?;
-    let (bob_cookie2, bob_csrf2, _) =
-        console_session(env, &srv2, env.bob_id, "rauthy-sub-bob").await?;
-    let alice_jwt2 = env.rauthy.sign_access_token(
-        &format!("{}/mcp", srv2.base_url),
-        "rauthy-sub-alice",
-        FULL_MCP_SCOPES,
-    )?;
-    let bob_jwt2 = env.rauthy.sign_access_token(
-        &format!("{}/mcp", srv2.base_url),
-        "rauthy-sub-bob",
-        FULL_MCP_SCOPES,
-    )?;
-
     // Resume Console upload on Server #2.
     let st_rc: Value = env
         .http
@@ -1254,21 +1302,28 @@ recipients = ["{pub1}", "{pub_recovery}"]
         .bytes()
         .await?;
     assert_eq!(dl_r_cap.as_ref(), payload_res_cap.as_slice());
+    Ok(())
+}
 
-    // ========================================================================
-    // SCENARIO 4: Fenced lease & concurrency (`PART_IN_FLIGHT`, `PART_ALREADY_UPLOADED`,
-    // `OUT_OF_ORDER_PART`, `LEASE_EXPIRED`, and `DELETE` during active upload)
-    // ========================================================================
+async fn concurrent_parts(env: &TestServer, fixture: UploadFixture) -> Result<()> {
+    let UploadFixture {
+        mock_s3,
+        srv,
+        alice_cookie,
+        alice_csrf,
+        document_a,
+        ..
+    } = fixture;
     let payload_lease = make_pdf_payload(12 * MIB, 0x77);
     let init_ls: Value = env
         .http
         .post(format!(
             "{}/api/content/documents/{document_a}/files/multipart/init",
-            srv2.base_url
+            srv.base_url
         ))
-        .header(header::COOKIE, &alice_cookie2)
-        .header(header::ORIGIN, &srv2.base_url)
-        .header("x-csrf-token", &alice_csrf2)
+        .header(header::COOKIE, &alice_cookie)
+        .header(header::ORIGIN, &srv.base_url)
+        .header("x-csrf-token", &alice_csrf)
         .json(&json!({
             "filename": "lease-race-12m.pdf",
             "total_size_bytes": payload_lease.len(),
@@ -1285,11 +1340,11 @@ recipients = ["{pub1}", "{pub_recovery}"]
     let http_a = env.http.clone();
     let url_p1 = format!(
         "{}/api/content/documents/{document_a}/files/multipart/{up_ls}/parts/1",
-        srv2.base_url
+        srv.base_url
     );
-    let ck_a = alice_cookie2.clone();
-    let orig_a = srv2.base_url.clone();
-    let csrf_a = alice_csrf2.clone();
+    let ck_a = alice_cookie.clone();
+    let orig_a = srv.base_url.clone();
+    let csrf_a = alice_csrf.clone();
     let body_p1 = payload_lease[..PART_PLAINTEXT_BYTES].to_vec();
     let task_a = tokio::spawn(async move {
         http_a
@@ -1309,11 +1364,11 @@ recipients = ["{pub1}", "{pub_recovery}"]
         .http
         .put(format!(
             "{}/api/content/documents/{document_a}/files/multipart/{up_ls}/parts/1",
-            srv2.base_url
+            srv.base_url
         ))
-        .header(header::COOKIE, &alice_cookie2)
-        .header(header::ORIGIN, &srv2.base_url)
-        .header("x-csrf-token", &alice_csrf2)
+        .header(header::COOKIE, &alice_cookie)
+        .header(header::ORIGIN, &srv.base_url)
+        .header("x-csrf-token", &alice_csrf)
         .header(header::CONTENT_TYPE, "application/octet-stream")
         .body(payload_lease[..PART_PLAINTEXT_BYTES].to_vec())
         .send()
@@ -1330,11 +1385,11 @@ recipients = ["{pub1}", "{pub_recovery}"]
         .http
         .put(format!(
             "{}/api/content/documents/{document_a}/files/multipart/{up_ls}/parts/1",
-            srv2.base_url
+            srv.base_url
         ))
-        .header(header::COOKIE, &alice_cookie2)
-        .header(header::ORIGIN, &srv2.base_url)
-        .header("x-csrf-token", &alice_csrf2)
+        .header(header::COOKIE, &alice_cookie)
+        .header(header::ORIGIN, &srv.base_url)
+        .header("x-csrf-token", &alice_csrf)
         .header(header::CONTENT_TYPE, "application/octet-stream")
         .body(payload_lease[..PART_PLAINTEXT_BYTES].to_vec())
         .send()
@@ -1349,11 +1404,11 @@ recipients = ["{pub1}", "{pub_recovery}"]
         .http
         .put(format!(
             "{}/api/content/documents/{document_a}/files/multipart/{up_ls}/parts/3",
-            srv2.base_url
+            srv.base_url
         ))
-        .header(header::COOKIE, &alice_cookie2)
-        .header(header::ORIGIN, &srv2.base_url)
-        .header("x-csrf-token", &alice_csrf2)
+        .header(header::COOKIE, &alice_cookie)
+        .header(header::ORIGIN, &srv.base_url)
+        .header("x-csrf-token", &alice_csrf)
         .header(header::CONTENT_TYPE, "application/octet-stream")
         .body(payload_lease[2 * PART_PLAINTEXT_BYTES..].to_vec())
         .send()
@@ -1367,11 +1422,11 @@ recipients = ["{pub1}", "{pub_recovery}"]
     let http_c = env.http.clone();
     let url_p2 = format!(
         "{}/api/content/documents/{document_a}/files/multipart/{up_ls}/parts/2",
-        srv2.base_url
+        srv.base_url
     );
-    let ck_c = alice_cookie2.clone();
-    let orig_c = srv2.base_url.clone();
-    let csrf_c = alice_csrf2.clone();
+    let ck_c = alice_cookie.clone();
+    let orig_c = srv.base_url.clone();
+    let csrf_c = alice_csrf.clone();
     let body_p2 = payload_lease[PART_PLAINTEXT_BYTES..2 * PART_PLAINTEXT_BYTES].to_vec();
     let task_c = tokio::spawn(async move {
         http_c
@@ -1410,11 +1465,11 @@ recipients = ["{pub1}", "{pub_recovery}"]
     let http_d = env.http.clone();
     let url_p2_d = format!(
         "{}/api/content/documents/{document_a}/files/multipart/{up_ls}/parts/2",
-        srv2.base_url
+        srv.base_url
     );
-    let ck_d = alice_cookie2.clone();
-    let orig_d = srv2.base_url.clone();
-    let csrf_d = alice_csrf2.clone();
+    let ck_d = alice_cookie.clone();
+    let orig_d = srv.base_url.clone();
+    let csrf_d = alice_csrf.clone();
     let body_p2_d = payload_lease[PART_PLAINTEXT_BYTES..2 * PART_PLAINTEXT_BYTES].to_vec();
     let task_d = tokio::spawn(async move {
         http_d
@@ -1433,11 +1488,11 @@ recipients = ["{pub1}", "{pub_recovery}"]
         .http
         .delete(format!(
             "{}/api/content/documents/{document_a}/files/multipart/{up_ls}",
-            srv2.base_url
+            srv.base_url
         ))
-        .header(header::COOKIE, &alice_cookie2)
-        .header(header::ORIGIN, &srv2.base_url)
-        .header("x-csrf-token", &alice_csrf2)
+        .header(header::COOKIE, &alice_cookie)
+        .header(header::ORIGIN, &srv.base_url)
+        .header("x-csrf-token", &alice_csrf)
         .send()
         .await?;
     assert_eq!(del_resp.status(), StatusCode::NO_CONTENT);
@@ -1462,10 +1517,18 @@ recipients = ["{pub1}", "{pub_recovery}"]
     .fetch_one(&env.ephemeral_admin_pool)
     .await?;
     assert_eq!(p2_count_after_del, 0);
+    Ok(())
+}
 
-    // ========================================================================
-    // SCENARIO 5: RLS-hidden `mcp.check_file_published` & sweeper-first `assert_upload_publishable`
-    // ========================================================================
+async fn publisher_and_sweeper(env: &TestServer, fixture: UploadFixture) -> Result<()> {
+    let UploadFixture {
+        mock_s3,
+        srv,
+        bob_document,
+        ..
+    } = fixture;
+    let (bob_cookie, bob_csrf, _) =
+        console_session(env, &srv, env.bob_id, "rauthy-sub-bob").await?;
     // 5a. Publisher-first + user disabled right after `vault.files` commits while row is `object_committed`:
     // sweeper sees `mcp.check_file_published == true`, transitions `published`, clears `encrypted_dek`,
     // and PRESERVES the S3 object!
@@ -1474,11 +1537,11 @@ recipients = ["{pub1}", "{pub_recovery}"]
         .http
         .post(format!(
             "{}/api/content/documents/{bob_document}/files/multipart/init",
-            srv2.base_url
+            srv.base_url
         ))
-        .header(header::COOKIE, &bob_cookie2)
-        .header(header::ORIGIN, &srv2.base_url)
-        .header("x-csrf-token", &bob_csrf2)
+        .header(header::COOKIE, &bob_cookie)
+        .header(header::ORIGIN, &srv.base_url)
+        .header("x-csrf-token", &bob_csrf)
         .json(&json!({
             "filename": "bob-rls-preserve.pdf",
             "total_size_bytes": payload_5a.len(),
@@ -1493,11 +1556,11 @@ recipients = ["{pub1}", "{pub_recovery}"]
         .http
         .put(format!(
             "{}/api/content/documents/{bob_document}/files/multipart/{up_5a}/parts/1",
-            srv2.base_url
+            srv.base_url
         ))
-        .header(header::COOKIE, &bob_cookie2)
-        .header(header::ORIGIN, &srv2.base_url)
-        .header("x-csrf-token", &bob_csrf2)
+        .header(header::COOKIE, &bob_cookie)
+        .header(header::ORIGIN, &srv.base_url)
+        .header("x-csrf-token", &bob_csrf)
         .header(header::CONTENT_TYPE, "application/octet-stream")
         .body(payload_5a.clone())
         .send()
@@ -1507,11 +1570,11 @@ recipients = ["{pub1}", "{pub_recovery}"]
         .http
         .post(format!(
             "{}/api/content/documents/{bob_document}/files/multipart/{up_5a}/complete",
-            srv2.base_url
+            srv.base_url
         ))
-        .header(header::COOKIE, &bob_cookie2)
-        .header(header::ORIGIN, &srv2.base_url)
-        .header("x-csrf-token", &bob_csrf2)
+        .header(header::COOKIE, &bob_cookie)
+        .header(header::ORIGIN, &srv.base_url)
+        .header("x-csrf-token", &bob_csrf)
         .send()
         .await?;
     assert_eq!(comp_5a.status(), StatusCode::CREATED);
@@ -1542,7 +1605,7 @@ recipients = ["{pub1}", "{pub_recovery}"]
         .execute(&env.ephemeral_admin_pool)
         .await?;
 
-    let sweep_5a = srv2.transfers.run_sweeper_once().await?;
+    let sweep_5a = srv.transfers.run_sweeper_once().await?;
     assert!(
         sweep_5a.object_committed_published >= 1,
         "sweeper must reconcile RLS-hidden published file via mcp.check_file_published: {sweep_5a:?}"
@@ -1574,11 +1637,11 @@ recipients = ["{pub1}", "{pub_recovery}"]
         .http
         .post(format!(
             "{}/api/content/documents/{bob_document}/files/multipart/init",
-            srv2.base_url
+            srv.base_url
         ))
-        .header(header::COOKIE, &bob_cookie2)
-        .header(header::ORIGIN, &srv2.base_url)
-        .header("x-csrf-token", &bob_csrf2)
+        .header(header::COOKIE, &bob_cookie)
+        .header(header::ORIGIN, &srv.base_url)
+        .header("x-csrf-token", &bob_csrf)
         .json(&json!({
             "filename": "bob-sweeper-first.pdf",
             "total_size_bytes": payload_5b.len(),
@@ -1594,11 +1657,11 @@ recipients = ["{pub1}", "{pub_recovery}"]
         .http
         .put(format!(
             "{}/api/content/documents/{bob_document}/files/multipart/{up_5b}/parts/1",
-            srv2.base_url
+            srv.base_url
         ))
-        .header(header::COOKIE, &bob_cookie2)
-        .header(header::ORIGIN, &srv2.base_url)
-        .header("x-csrf-token", &bob_csrf2)
+        .header(header::COOKIE, &bob_cookie)
+        .header(header::ORIGIN, &srv.base_url)
+        .header("x-csrf-token", &bob_csrf)
         .header(header::CONTENT_TYPE, "application/octet-stream")
         .body(payload_5b.clone())
         .send()
@@ -1646,7 +1709,7 @@ recipients = ["{pub1}", "{pub_recovery}"]
         "pause delete to test late publisher",
     );
 
-    let sweep_5b_1 = srv2.transfers.run_sweeper_once().await?;
+    let sweep_5b_1 = srv.transfers.run_sweeper_once().await?;
     assert!(sweep_5b_1.object_committed_expired_to_abort >= 1);
     assert!(sweep_5b_1.abort_requested_deferred >= 1);
     let status_5b: String = sqlx::query_scalar("SELECT status FROM mcp.blob_uploads WHERE id = $1")
@@ -1697,7 +1760,7 @@ recipients = ["{pub1}", "{pub_recovery}"]
     assert_eq!(vf_count_5b, 0, "rolled-back INSERT must leave 0 rows");
 
     // Pass 2 of sweeper deletes the unreferenced S3 object cleanly and transitions to `aborted`.
-    let sweep_5b_2 = srv2.transfers.run_sweeper_once().await?;
+    let sweep_5b_2 = srv.transfers.run_sweeper_once().await?;
     assert!(sweep_5b_2.abort_requested_finalized >= 1);
     let row_5b_final = sqlx::query(
         "SELECT status, encrypted_dek IS NULL AS dek_cleared FROM mcp.blob_uploads WHERE id = $1",
@@ -1711,15 +1774,27 @@ recipients = ["{pub1}", "{pub_recovery}"]
         mock_s3.get_raw_object(&s3_key_5b).is_none(),
         "sweeper must delete unreferenced S3 object after abort_requested"
     );
+    Ok(())
+}
 
-    // ========================================================================
-    // SCENARIO 6: Mid-upload user disable & document write revocation -> 403
-    // ========================================================================
+async fn access_revocation(env: &TestServer, fixture: UploadFixture) -> Result<()> {
+    let UploadFixture {
+        srv,
+        alice_cookie,
+        alice_csrf,
+        alice_jwt,
+        bob_jwt,
+        document_a,
+        bob_document,
+        ..
+    } = fixture;
+    let (bob_cookie, bob_csrf, _) =
+        console_session(env, &srv, env.bob_id, "rauthy-sub-bob").await?;
     // 6a. Mid-upload user disable on `/u/{tok}` -> next PUT part & complete immediately reject with 403.
     let (is_err, bob_cap1) = mcp_call(
         &env.http,
-        &srv2.base_url,
-        &bob_jwt2,
+        &srv.base_url,
+        &bob_jwt,
         "create_upload_link",
         json!({ "document_id": bob_document.to_string(), "reason": "mid-upload disable part test" }),
     )
@@ -1729,8 +1804,8 @@ recipients = ["{pub1}", "{pub_recovery}"]
 
     let (is_err, bob_cap2) = mcp_call(
         &env.http,
-        &srv2.base_url,
-        &bob_jwt2,
+        &srv.base_url,
+        &bob_jwt,
         "create_upload_link",
         json!({ "document_id": bob_document.to_string(), "reason": "mid-upload disable complete test" }),
     )
@@ -1817,15 +1892,42 @@ recipients = ["{pub1}", "{pub_recovery}"]
         .await?;
 
     // 6b. Mid-upload document write revocation (Alice shares document_a with Bob as `write`, then demotes to `read`).
+    let (failed, uploaded) = mcp_call(
+        &env.http,
+        &srv.base_url,
+        &alice_jwt,
+        "upload_file",
+        json!({
+            "document_id": document_a, "filename":"private.txt",
+            "content_text":"private note", "reason":"require confirmation before sharing"
+        }),
+    )
+    .await?;
+    assert!(!failed, "upload failed: {uploaded}");
+    let id = uploaded["id"].as_str().context("file id")?;
+    let protected = env
+        .http
+        .put(format!(
+            "{}/api/content/files/{id}/protection",
+            srv.base_url
+        ))
+        .header(header::COOKIE, &alice_cookie)
+        .header(header::ORIGIN, &srv.base_url)
+        .header("x-csrf-token", &alice_csrf)
+        .json(&json!({"is_secret":true}))
+        .send()
+        .await?;
+    assert_eq!(protected.status(), StatusCode::OK);
+
     let share = || {
         env.http
             .post(format!(
                 "{}/api/content/documents/{document_a}/members",
-                srv2.base_url
+                srv.base_url
             ))
-            .header(header::COOKIE, &alice_cookie2)
-            .header(header::ORIGIN, &srv2.base_url)
-            .header("x-csrf-token", &alice_csrf2)
+            .header(header::COOKIE, &alice_cookie)
+            .header(header::ORIGIN, &srv.base_url)
+            .header("x-csrf-token", &alice_csrf)
     };
     let grant_resp = share()
         .json(&json!({ "member": env.bob_role, "role": "write" }))
@@ -1846,11 +1948,11 @@ recipients = ["{pub1}", "{pub_recovery}"]
         .http
         .post(format!(
             "{}/api/content/documents/{document_a}/files/multipart/init",
-            srv2.base_url
+            srv.base_url
         ))
-        .header(header::COOKIE, &bob_cookie2)
-        .header(header::ORIGIN, &srv2.base_url)
-        .header("x-csrf-token", &bob_csrf2)
+        .header(header::COOKIE, &bob_cookie)
+        .header(header::ORIGIN, &srv.base_url)
+        .header("x-csrf-token", &bob_csrf)
         .json(&json!({
             "filename": "bob-revoke-part.pdf",
             "total_size_bytes": payload_6a.len(),
@@ -1865,11 +1967,11 @@ recipients = ["{pub1}", "{pub_recovery}"]
         env.http
             .put(format!(
                 "{}/api/content/documents/{document_a}/files/multipart/{up_6b_part}/parts/1",
-                srv2.base_url
+                srv.base_url
             ))
-            .header(header::COOKIE, &bob_cookie2)
-            .header(header::ORIGIN, &srv2.base_url)
-            .header("x-csrf-token", &bob_csrf2)
+            .header(header::COOKIE, &bob_cookie)
+            .header(header::ORIGIN, &srv.base_url)
+            .header("x-csrf-token", &bob_csrf)
             .header(header::CONTENT_TYPE, "application/octet-stream")
             .body(payload_6a[..PART_PLAINTEXT_BYTES].to_vec())
             .send()
@@ -1882,11 +1984,11 @@ recipients = ["{pub1}", "{pub_recovery}"]
         .http
         .post(format!(
             "{}/api/content/documents/{document_a}/files/multipart/init",
-            srv2.base_url
+            srv.base_url
         ))
-        .header(header::COOKIE, &bob_cookie2)
-        .header(header::ORIGIN, &srv2.base_url)
-        .header("x-csrf-token", &bob_csrf2)
+        .header(header::COOKIE, &bob_cookie)
+        .header(header::ORIGIN, &srv.base_url)
+        .header("x-csrf-token", &bob_csrf)
         .json(&json!({
             "filename": "bob-revoke-complete.pdf",
             "total_size_bytes": payload_6a_comp.len(),
@@ -1901,11 +2003,11 @@ recipients = ["{pub1}", "{pub_recovery}"]
         env.http
             .put(format!(
                 "{}/api/content/documents/{document_a}/files/multipart/{up_6b_comp}/parts/1",
-                srv2.base_url
+                srv.base_url
             ))
-            .header(header::COOKIE, &bob_cookie2)
-            .header(header::ORIGIN, &srv2.base_url)
-            .header("x-csrf-token", &bob_csrf2)
+            .header(header::COOKIE, &bob_cookie)
+            .header(header::ORIGIN, &srv.base_url)
+            .header("x-csrf-token", &bob_csrf)
             .header(header::CONTENT_TYPE, "application/octet-stream")
             .body(payload_6a_comp.clone())
             .send()
@@ -1919,11 +2021,11 @@ recipients = ["{pub1}", "{pub_recovery}"]
         .http
         .put(format!(
             "{}/api/content/documents/{document_a}/members/{}",
-            srv2.base_url, env.bob_role
+            srv.base_url, env.bob_role
         ))
-        .header(header::COOKIE, &alice_cookie2)
-        .header(header::ORIGIN, &srv2.base_url)
-        .header("x-csrf-token", &alice_csrf2)
+        .header(header::COOKIE, &alice_cookie)
+        .header(header::ORIGIN, &srv.base_url)
+        .header("x-csrf-token", &alice_csrf)
         .json(&json!({ "role": "read" }))
         .send()
         .await?;
@@ -1937,11 +2039,11 @@ recipients = ["{pub1}", "{pub_recovery}"]
         .http
         .put(format!(
             "{}/api/content/documents/{document_a}/files/multipart/{up_6b_part}/parts/2",
-            srv2.base_url
+            srv.base_url
         ))
-        .header(header::COOKIE, &bob_cookie2)
-        .header(header::ORIGIN, &srv2.base_url)
-        .header("x-csrf-token", &bob_csrf2)
+        .header(header::COOKIE, &bob_cookie)
+        .header(header::ORIGIN, &srv.base_url)
+        .header("x-csrf-token", &bob_csrf)
         .header(header::CONTENT_TYPE, "application/octet-stream")
         .body(payload_6a[PART_PLAINTEXT_BYTES..].to_vec())
         .send()
@@ -1952,28 +2054,36 @@ recipients = ["{pub1}", "{pub_recovery}"]
         .http
         .post(format!(
             "{}/api/content/documents/{document_a}/files/multipart/{up_6b_comp}/complete",
-            srv2.base_url
+            srv.base_url
         ))
-        .header(header::COOKIE, &bob_cookie2)
-        .header(header::ORIGIN, &srv2.base_url)
-        .header("x-csrf-token", &bob_csrf2)
+        .header(header::COOKIE, &bob_cookie)
+        .header(header::ORIGIN, &srv.base_url)
+        .header("x-csrf-token", &bob_csrf)
         .send()
         .await?;
     assert_eq!(revoked_comp_resp.status(), StatusCode::FORBIDDEN);
+    Ok(())
+}
 
-    // ========================================================================
-    // SCENARIO 7: Transient S3 503 during `completing` + `NoSuchUpload` 160B footer reconciliation
-    // ========================================================================
+async fn completion_reconciliation(env: &TestServer, fixture: UploadFixture) -> Result<()> {
+    let UploadFixture {
+        mock_s3,
+        srv,
+        alice_cookie,
+        alice_csrf,
+        document_a,
+        ..
+    } = fixture;
     let payload_7 = make_pdf_payload(5 * MIB, 0xA1);
     let init_7: Value = env
         .http
         .post(format!(
             "{}/api/content/documents/{document_a}/files/multipart/init",
-            srv2.base_url
+            srv.base_url
         ))
-        .header(header::COOKIE, &alice_cookie2)
-        .header(header::ORIGIN, &srv2.base_url)
-        .header("x-csrf-token", &alice_csrf2)
+        .header(header::COOKIE, &alice_cookie)
+        .header(header::ORIGIN, &srv.base_url)
+        .header("x-csrf-token", &alice_csrf)
         .json(&json!({
             "filename": "reconcile-footer-5m.pdf",
             "total_size_bytes": payload_7.len(),
@@ -1988,11 +2098,11 @@ recipients = ["{pub1}", "{pub_recovery}"]
         env.http
             .put(format!(
                 "{}/api/content/documents/{document_a}/files/multipart/{up_7}/parts/1",
-                srv2.base_url
+                srv.base_url
             ))
-            .header(header::COOKIE, &alice_cookie2)
-            .header(header::ORIGIN, &srv2.base_url)
-            .header("x-csrf-token", &alice_csrf2)
+            .header(header::COOKIE, &alice_cookie)
+            .header(header::ORIGIN, &srv.base_url)
+            .header("x-csrf-token", &alice_csrf)
             .header(header::CONTENT_TYPE, "application/octet-stream")
             .body(payload_7.clone())
             .send()
@@ -2011,11 +2121,11 @@ recipients = ["{pub1}", "{pub_recovery}"]
         .http
         .post(format!(
             "{}/api/content/documents/{document_a}/files/multipart/{up_7}/complete",
-            srv2.base_url
+            srv.base_url
         ))
-        .header(header::COOKIE, &alice_cookie2)
-        .header(header::ORIGIN, &srv2.base_url)
-        .header("x-csrf-token", &alice_csrf2)
+        .header(header::COOKIE, &alice_cookie)
+        .header(header::ORIGIN, &srv.base_url)
+        .header("x-csrf-token", &alice_csrf)
         .send()
         .await?;
     assert_eq!(comp_7_503.status(), StatusCode::SERVICE_UNAVAILABLE);
@@ -2053,7 +2163,7 @@ recipients = ["{pub1}", "{pub_recovery}"]
     .execute(&env.ephemeral_admin_pool)
     .await?;
 
-    let sweep_7 = srv2.transfers.run_sweeper_once().await?;
+    let sweep_7 = srv.transfers.run_sweeper_once().await?;
     assert!(
         sweep_7.completing_reconciled_committed >= 1,
         "sweeper must reconcile NoSuchUpload via authenticated 160B footer: {sweep_7:?}"
@@ -2070,11 +2180,11 @@ recipients = ["{pub1}", "{pub_recovery}"]
         .http
         .post(format!(
             "{}/api/content/documents/{document_a}/files/multipart/{up_7}/complete",
-            srv2.base_url
+            srv.base_url
         ))
-        .header(header::COOKIE, &alice_cookie2)
-        .header(header::ORIGIN, &srv2.base_url)
-        .header("x-csrf-token", &alice_csrf2)
+        .header(header::COOKIE, &alice_cookie)
+        .header(header::ORIGIN, &srv.base_url)
+        .header("x-csrf-token", &alice_csrf)
         .send()
         .await?;
     assert_eq!(comp_7_ok.status(), StatusCode::CREATED);
@@ -2082,21 +2192,28 @@ recipients = ["{pub1}", "{pub_recovery}"]
     let file_7_id = Uuid::parse_str(comp_7_json["file_id"].as_str().context("file_7_id")?)?;
     let dl_7 = env
         .http
-        .get(format!("{}/api/content/files/{file_7_id}", srv2.base_url))
-        .header(header::COOKIE, &alice_cookie2)
+        .get(format!("{}/api/content/files/{file_7_id}", srv.base_url))
+        .header(header::COOKIE, &alice_cookie)
         .send()
         .await?
         .bytes()
         .await?;
     assert_eq!(dl_7.as_ref(), payload_7.as_slice());
+    Ok(())
+}
 
-    // ========================================================================
-    // SCENARIO 8: Capability token CSRF, expiry & failed-init retry
-    // ========================================================================
+async fn capability_expiry(env: &TestServer, fixture: UploadFixture) -> Result<()> {
+    let UploadFixture {
+        mock_s3,
+        srv,
+        alice_jwt,
+        document_a,
+        ..
+    } = fixture;
     let (is_err, cap_8) = mcp_call(
         &env.http,
-        &srv2.base_url,
-        &alice_jwt2,
+        &srv.base_url,
+        &alice_jwt,
         "create_upload_link",
         json!({ "document_id": document_a.to_string(), "reason": "scenario 8 cap csrf/expiry/retry" }),
     )
@@ -2243,10 +2360,20 @@ recipients = ["{pub1}", "{pub_recovery}"]
         .send()
         .await?;
     assert_eq!(expired_comp.status(), StatusCode::GONE);
+    Ok(())
+}
 
-    // ========================================================================
-    // REGRESSION TESTS FOR REVIEW P1-1, P1-2, & P2-4
-    // ========================================================================
+async fn lease_recovery(env: &TestServer, fixture: UploadFixture) -> Result<()> {
+    let UploadFixture {
+        mock_s3,
+        server_opts,
+        srv,
+        alice_cookie,
+        alice_csrf,
+        alice_jwt,
+        document_a,
+        ..
+    } = fixture;
     // R1 (P1-1): Ambiguous HTTP-200 error preserves `completing` (503 + Retry-After: 5),
     // while definite S3 400 InvalidPart transitions `completing -> abort_requested` (409 UPLOAD_CONFLICT).
     let payload_r1 = make_pdf_payload(5 * MIB, 0xC1);
@@ -2254,11 +2381,11 @@ recipients = ["{pub1}", "{pub_recovery}"]
         .http
         .post(format!(
             "{}/api/content/documents/{document_a}/files/multipart/init",
-            srv2.base_url
+            srv.base_url
         ))
-        .header(header::COOKIE, &alice_cookie2)
-        .header(header::ORIGIN, &srv2.base_url)
-        .header("x-csrf-token", &alice_csrf2)
+        .header(header::COOKIE, &alice_cookie)
+        .header(header::ORIGIN, &srv.base_url)
+        .header("x-csrf-token", &alice_csrf)
         .json(&json!({
             "filename": "p1-1-complete-classify.pdf",
             "total_size_bytes": payload_r1.len(),
@@ -2273,11 +2400,11 @@ recipients = ["{pub1}", "{pub_recovery}"]
         env.http
             .put(format!(
                 "{}/api/content/documents/{document_a}/files/multipart/{up_r1}/parts/1",
-                srv2.base_url
+                srv.base_url
             ))
-            .header(header::COOKIE, &alice_cookie2)
-            .header(header::ORIGIN, &srv2.base_url)
-            .header("x-csrf-token", &alice_csrf2)
+            .header(header::COOKIE, &alice_cookie)
+            .header(header::ORIGIN, &srv.base_url)
+            .header("x-csrf-token", &alice_csrf)
             .header(header::CONTENT_TYPE, "application/octet-stream")
             .body(payload_r1.clone())
             .send()
@@ -2292,11 +2419,11 @@ recipients = ["{pub1}", "{pub_recovery}"]
         .http
         .post(format!(
             "{}/api/content/documents/{document_a}/files/multipart/{up_r1}/complete",
-            srv2.base_url
+            srv.base_url
         ))
-        .header(header::COOKIE, &alice_cookie2)
-        .header(header::ORIGIN, &srv2.base_url)
-        .header("x-csrf-token", &alice_csrf2)
+        .header(header::COOKIE, &alice_cookie)
+        .header(header::ORIGIN, &srv.base_url)
+        .header("x-csrf-token", &alice_csrf)
         .send()
         .await?;
     assert_eq!(ambig_resp.status(), StatusCode::SERVICE_UNAVAILABLE);
@@ -2330,11 +2457,11 @@ recipients = ["{pub1}", "{pub_recovery}"]
         .http
         .post(format!(
             "{}/api/content/documents/{document_a}/files/multipart/{up_r1}/complete",
-            srv2.base_url
+            srv.base_url
         ))
-        .header(header::COOKIE, &alice_cookie2)
-        .header(header::ORIGIN, &srv2.base_url)
-        .header("x-csrf-token", &alice_csrf2)
+        .header(header::COOKIE, &alice_cookie)
+        .header(header::ORIGIN, &srv.base_url)
+        .header("x-csrf-token", &alice_csrf)
         .send()
         .await?;
     assert_eq!(definite_resp.status(), StatusCode::CONFLICT);
@@ -2352,11 +2479,11 @@ recipients = ["{pub1}", "{pub_recovery}"]
         .http
         .post(format!(
             "{}/api/content/documents/{document_a}/files/multipart/init",
-            srv2.base_url
+            srv.base_url
         ))
-        .header(header::COOKIE, &alice_cookie2)
-        .header(header::ORIGIN, &srv2.base_url)
-        .header("x-csrf-token", &alice_csrf2)
+        .header(header::COOKIE, &alice_cookie)
+        .header(header::ORIGIN, &srv.base_url)
+        .header("x-csrf-token", &alice_csrf)
         .json(&json!({
             "filename": "p1-2-lease-guard.pdf",
             "total_size_bytes": payload_r1.len(),
@@ -2368,7 +2495,7 @@ recipients = ["{pub1}", "{pub_recovery}"]
         .await?;
     let up_r2 = Uuid::parse_str(init_r2["upload_id"].as_str().context("up_r2")?)?;
     mock_s3.delay_next_upload_part(Duration::from_millis(800));
-    let mp_clone = srv2.transfers.clone();
+    let mp_clone = srv.transfers.clone();
     let alice_caller = MultipartCaller {
         user_id: env.alice_id,
         username: myctx::validated::Username::parse(&env.alice_role)?,
@@ -2412,8 +2539,8 @@ recipients = ["{pub1}", "{pub_recovery}"]
     // R3 (P1-2c): Stale `initializing` row (> 60s) holding capability_token_hash is reclaimed on retry.
     let (is_err, cap_r3) = mcp_call(
         &env.http,
-        &srv2.base_url,
-        &alice_jwt2,
+        &srv.base_url,
+        &alice_jwt,
         "create_upload_link",
         json!({ "document_id": document_a.to_string(), "reason": "stale initializing reclaim test" }),
     )
@@ -2449,9 +2576,9 @@ recipients = ["{pub1}", "{pub_recovery}"]
     .bind(env.alice_id.as_uuid())
     .bind(document_a)
     .bind(cap_r3_hash.as_slice())
-    .bind(init_outcome.store_id.as_uuid())
+    .bind(server_opts.store_id)
     .bind(stale_blob_id)
-    .bind(init_outcome.commitment.as_str())
+    .bind(server_opts.commitment.as_str())
     .bind(vec![0x55u8; 72])
     .execute(&env.ephemeral_admin_pool)
     .await?;
@@ -2482,16 +2609,15 @@ recipients = ["{pub1}", "{pub_recovery}"]
         .http
         .put(format!(
             "{}/api/content/documents/{document_a}/files/multipart/{up_r2}/parts/1",
-            srv2.base_url
+            srv.base_url
         ))
-        .header(header::COOKIE, &alice_cookie2)
-        .header(header::ORIGIN, &srv2.base_url)
-        .header("x-csrf-token", &alice_csrf2)
+        .header(header::COOKIE, &alice_cookie)
+        .header(header::ORIGIN, &srv.base_url)
+        .header("x-csrf-token", &alice_csrf)
         .header(header::CONTENT_TYPE, "application/octet-stream")
         .body(vec![0u8; over_limit_len])
         .send()
         .await?;
     assert_eq!(over_limit_resp.status(), StatusCode::PAYLOAD_TOO_LARGE);
-
     Ok(())
 }

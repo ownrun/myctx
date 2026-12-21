@@ -41,6 +41,25 @@ async fn panic_drops_test_database() -> Result<()> {
 }
 
 #[tokio::test]
+async fn prepared_database_tracks_migrations_and_releases_roles() -> Result<()> {
+    isolated(async |db| {
+        db.prepare().await?;
+        let applied: i64 =
+            sqlx::query_scalar("SELECT count(*) FROM _sqlx_migrations WHERE success")
+                .fetch_one(&db.admin)
+                .await?;
+        assert_eq!(applied as usize, myctx::up_migrations().count());
+        db.with_sibling(async |other| {
+            assert_ne!(db.name, other.name);
+            Ok(())
+        })
+        .await
+    })
+    .await?;
+    isolated(async |_| Ok(())).await
+}
+
+#[tokio::test]
 async fn transactional_sql() -> Result<()> {
     let mut suites = fs::read_dir(Path::new(env!("CARGO_MANIFEST_DIR")).join("tests"))?
         .map(|entry| entry.map(|e| e.path()))

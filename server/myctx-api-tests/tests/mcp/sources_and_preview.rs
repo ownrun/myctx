@@ -6,11 +6,11 @@ use axum::body::{Body, to_bytes};
 use http::{StatusCode, header};
 use myctx::files::FilesState;
 use myctx::server::{ServerComponents, build_app};
-use myctx_api_tests::fixtures::{
+use myctx_blobs::{BlobStore, LocalFsBlobStore};
+use myctx_test_support::fixtures::{
     TestServer, WebClient, assert_no_store_headers, build_multipart_body, extract_location_url,
     extract_query_params, extract_set_cookie_pair, header_str, json_arr, json_str, json_uuid,
 };
-use myctx_blobs::{BlobStore, LocalFsBlobStore};
 use reqwest::Method;
 use serde_json::{Value, json};
 use tower::ServiceExt as _;
@@ -36,13 +36,13 @@ fn imap_source_payload(name: &str, host: &str, password: &str) -> Value {
     })
 }
 
-/// Flow 9: Per-User Self-Service IMAP Email Sources (Embedded Svelte UI + JSON API + Sync)
-/// plus the DB Content Preview API suite. Returns a freshly minted Alice JWT after `revoke-all`.
-pub async fn run_flow_9_sources_ui_and_sync(
+/// Per-User Self-Service IMAP Email Sources (Embedded Svelte UI + JSON API + Sync)
+/// plus the DB Content Preview API suite.
+pub async fn sources_ui_and_sync(
     env: &TestServer,
     mut alice_jwt: String,
     bob_jwt: &str,
-) -> Result<String> {
+) -> Result<()> {
     env.pools
         .verify_ingest_schema()
         .await
@@ -852,7 +852,7 @@ pub async fn run_flow_9_sources_ui_and_sync(
         );
     }
 
-    Ok(alice_jwt)
+    Ok(())
 }
 
 struct PreviewFixtures {

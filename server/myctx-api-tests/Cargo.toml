@@ -4,34 +4,34 @@ version = { workspace = true }
 edition = { workspace = true }
 license = { workspace = true }
 publish = false
-description = "HTTP and MCP contract tests and shared server fixtures for myctx"
+description = "HTTP and MCP contract tests for myctx"
 
 [dependencies]
 anyhow = { workspace = true }
 axum = { workspace = true }
-chrono = { workspace = true }
-cookie = { workspace = true }
-futures-util = { workspace = true }
-http = { workspace = true }
-jsonwebtoken = { workspace = true }
 myctx = { path = "../myctx" }
-myctx-blobs = { workspace = true, features = ["test-util"] }
-myctx-postgres-tests = { path = "../../postgres" }
-reqwest = { workspace = true }
-secrecy = { workspace = true }
-serde_json = { workspace = true }
-sha2 = { workspace = true }
-sqlx = { workspace = true, features = ["chrono", "uuid", "json"] }
-tokio = { workspace = true, features = ["io-util", "net", "sync", "time"] }
-tower = { workspace = true }
-url = { workspace = true }
-uuid = { workspace = true }
+myctx-test-support = { workspace = true }
 
 [dev-dependencies]
 age = { workspace = true }
 base64 = { workspace = true }
+chrono = { workspace = true }
+futures-util = { workspace = true }
+http = { workspace = true }
+jsonwebtoken = { workspace = true }
+myctx-blobs = { workspace = true, features = ["test-util"] }
+myctx-postgres-tests = { path = "../../postgres" }
+reqwest = { workspace = true }
+rstest = { workspace = true }
+secrecy = { workspace = true }
+serde_json = { workspace = true }
+sqlx = { workspace = true, features = ["chrono", "uuid", "json"] }
+tokio = { workspace = true, features = ["io-util", "net", "sync", "time"] }
+tower = { workspace = true }
 tracing = { workspace = true }
 tracing-subscriber = { workspace = true }
+url = { workspace = true }
+uuid = { workspace = true }
 
 [lints]
 workspace = true

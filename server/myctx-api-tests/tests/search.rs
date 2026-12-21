@@ -14,11 +14,11 @@ use myctx::store::embeddings::{model_identity, run_indexer};
 use myctx::types::{FILE_EXTRACTOR_VERSION, IMPORTED_OCR_VERSION};
 use myctx::validated::EffectiveScopes;
 use myctx::{ModelAction, run_models};
-use myctx_api_tests::fixtures::{
-    TestServer, json_str, json_uuid, with_configured_server, with_server,
-};
+use myctx_api_tests::{with_configured_server, with_server};
 use myctx_blobs::LocalFsBlobStore;
-use myctx_postgres_tests::{enroll_embeddings, pgvector_enabled};
+use myctx_postgres_tests::enroll_embeddings;
+use myctx_test_support::fixtures::{TestServer, json_str, json_uuid};
+use rstest::rstest;
 use serde_json::{Value, json};
 use sqlx::{Connection as _, Executor as _, PgConnection};
 use tokio::net::TcpListener;
@@ -188,14 +188,6 @@ struct EncoderGate {
 }
 
 pub async fn run(hybrid: bool) -> Result<()> {
-    let name = if hybrid {
-        "e2e_hybrid_search"
-    } else {
-        "e2e_semantic_search"
-    };
-    if !pgvector_enabled(name)? {
-        return Ok(());
-    }
     let listener = TcpListener::bind("127.0.0.1:0").await?;
     let backend = EmbeddingBackend::OpenAiCompatible {
         endpoint: format!("http://{}/embeddings", listener.local_addr()?).parse()?,
@@ -262,7 +254,6 @@ pub async fn run(hybrid: bool) -> Result<()> {
         }),
     );
     let test = with_configured_server(
-        name,
         if hybrid {
             "[embeddings]\nmode='hybrid'"
         } else {
@@ -1125,25 +1116,23 @@ async fn sorted_pages(env: &TestServer) -> Result<()> {
 
 #[tokio::test]
 async fn indexing_wakeups() -> Result<()> {
-    with_server("indexing_wakeups", wakeups).await
+    with_server(wakeups).await
 }
 
 #[tokio::test]
 async fn title_search() -> Result<()> {
-    with_server("title_search", titles).await
+    with_server(titles).await
 }
 
+#[rstest]
+#[case::semantic(false)]
+#[case::hybrid(true)]
 #[tokio::test]
-async fn semantic_search() -> Result<()> {
-    Box::pin(run(false)).await
-}
-
-#[tokio::test]
-async fn hybrid_search() -> Result<()> {
-    Box::pin(run(true)).await
+async fn vector_search(#[case] hybrid: bool) -> Result<()> {
+    Box::pin(run(hybrid)).await
 }
 
 #[tokio::test]
 async fn search_with_filters() -> Result<()> {
-    with_server("filtered_search", filtered_search).await
+    with_server(filtered_search).await
 }

@@ -10,7 +10,10 @@ use tokio::sync::Mutex;
 use url::Url;
 use uuid::Uuid;
 
+#[derive(Clone)]
 pub struct TestDatabase {
+    cluster: PgPool,
+    admin_url: String,
     pub name: String,
     pub admin: PgPool,
     pub owner_url: String,
@@ -44,6 +47,8 @@ async fn with_database(
             .await?;
         let owner_url = replace_db_and_creds(url, Some("context"), Some(password), &name)?;
         let db = TestDatabase {
+            cluster: pool.clone(),
+            admin_url,
             name: name.clone(),
             admin,
             owner_url,
@@ -84,12 +89,15 @@ pub fn replace_db_and_creds(
     Ok(url.to_string())
 }
 
-static ROLE_BOOTSTRAP_LOCK: Mutex<()> = Mutex::const_new(());
-
 pub async fn isolated(run: impl AsyncFnOnce(&TestDatabase) -> Result<()>) -> Result<()> {
     // Roles are cluster-wide, even if the caller omits --test-threads=1.
-    let _guard = ROLE_BOOTSTRAP_LOCK.lock().await;
+    static ROLES: Mutex<()> = Mutex::const_new(());
+    let _guard = ROLES.lock().await;
+    #[allow(deprecated)]
+    let _ = rustls::crypto::ring::default_provider().install_default();
     let url = std::env::var("MYCTX_TEST_ADMIN_URL")
+        .ok()
+        .filter(|v| !v.trim().is_empty())
         .context("Set MYCTX_TEST_ADMIN_URL to a fresh disposable PostgreSQL 18 service")?;
     let maintenance = replace_db_and_creds(&url, None, None, "postgres")?;
     let pool = PgPoolOptions::new()
@@ -116,78 +124,6 @@ pub async fn isolated(run: impl AsyncFnOnce(&TestDatabase) -> Result<()>) -> Res
     result.unwrap_or_else(|panic| std::panic::resume_unwind(panic))
 }
 
-fn check_prerequisite(available: bool, required: bool, name: &str, setting: &str) -> Result<bool> {
-    anyhow::ensure!(available || !required, "{name} requires {setting}");
-    Ok(available)
-}
-
-fn live_prerequisite(available: bool, name: &str, setting: &str) -> Result<bool> {
-    let required = std::env::var_os("GITHUB_ACTIONS").is_some();
-    if !check_prerequisite(available, required, name, setting)? {
-        eprintln!("SKIPPED {name}: set {setting} to run this test.");
-    }
-    Ok(available)
-}
-
-fn test_admin_url(name: &str) -> Result<Option<String>> {
-    let url = std::env::var("MYCTX_TEST_ADMIN_URL")
-        .ok()
-        .filter(|v| !v.trim().is_empty());
-    live_prerequisite(url.is_some(), name, "MYCTX_TEST_ADMIN_URL")?;
-    Ok(url)
-}
-
-pub fn pgvector_enabled(name: &str) -> Result<bool> {
-    live_prerequisite(
-        std::env::var("MYCTX_TEST_PGVECTOR").as_deref() == Ok("1"),
-        name,
-        "MYCTX_TEST_PGVECTOR=1",
-    )
-}
-
-#[test]
-fn missing_live_prerequisites_are_errors_in_ci() -> Result<()> {
-    for setting in ["MYCTX_TEST_ADMIN_URL", "MYCTX_TEST_PGVECTOR=1"] {
-        let result = check_prerequisite(false, true, "test", setting);
-        assert!(result.is_err_and(|err| err.to_string().contains(setting)));
-        assert!(!check_prerequisite(false, false, "test", setting)?);
-        assert!(check_prerequisite(true, true, "test", setting)?);
-    }
-    Ok(())
-}
-
-pub async fn with_test_database(
-    test_name: &str,
-    run: impl AsyncFnOnce(&TestDatabase) -> Result<()>,
-) -> Result<()> {
-    let Some(url) = test_admin_url(test_name)? else {
-        return Ok(());
-    };
-    #[allow(deprecated)]
-    let _ = rustls::crypto::ring::default_provider().install_default();
-    let maintenance = replace_db_and_creds(&url, None, None, "postgres")?;
-    let pool = PgPoolOptions::new()
-        .max_connections(1)
-        .connect(&maintenance)
-        .await?;
-    ensure_context_role(&pool).await?;
-    with_database(&pool, &url, "context", run).await
-}
-
-async fn ensure_context_role(admin_pool: &PgPool) -> Result<()> {
-    let _guard = ROLE_BOOTSTRAP_LOCK.lock().await;
-    let context_exists: bool =
-        sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'context')")
-            .fetch_one(admin_pool)
-            .await?;
-    if !context_exists {
-        admin_pool
-            .execute("CREATE ROLE context LOGIN PASSWORD 'context'")
-            .await?;
-    }
-    Ok(())
-}
-
 pub async fn begin_role_tx<'a>(
     pool: &'a PgPool,
     role: &str,
@@ -211,45 +147,39 @@ pub async fn begin_role_tx<'a>(
 const ROLES_SQL: &str = include_str!("../../server/myctx/sql/roles.sql");
 
 impl TestDatabase {
+    // A restore needs a second database under the same cluster roles.
+    pub async fn with_sibling(
+        &self,
+        run: impl AsyncFnOnce(&TestDatabase) -> Result<()>,
+    ) -> Result<()> {
+        let owner = Url::parse(&self.owner_url)?;
+        let password = owner.password().context("missing test owner password")?;
+        with_database(&self.cluster, &self.admin_url, password, run).await
+    }
+
     pub async fn prepare(&self) -> Result<String> {
         let migrations = sqlx::migrate::Migrator::new(
             std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("migrations"),
         )
         .await?;
-        let proxy_pw = "myctx_mcp_e2e_pw";
-        {
-            let mut conn = self.admin.acquire().await?;
-            conn.execute("SET ROLE context").await?;
-            for m in migrations
-                .iter()
-                .filter(|m| m.migration_type.is_up_migration())
-            {
-                conn.execute(sqlx::AssertSqlSafe(m.sql.as_ref()))
-                    .await
-                    .with_context(|| {
-                        format!("failed applying {} ({})", m.version, m.description)
-                    })?;
-            }
-            conn.execute("RESET ROLE").await?;
-        }
+        let owner = PgPoolOptions::new()
+            .max_connections(1)
+            .connect(&self.owner_url)
+            .await?;
+        migrations.run(&owner).await?;
+        owner.close().await;
 
-        {
-            let _guard = ROLE_BOOTSTRAP_LOCK.lock().await;
-            self.admin
-                .execute(ROLES_SQL)
-                .await
-                .context("failed applying myctx::ROLES_SQL")?;
-            self.admin
-                .execute(sqlx::AssertSqlSafe(format!(
-                    "ALTER ROLE myctx_mcp PASSWORD '{proxy_pw}' CONNECTION LIMIT 100"
-                )))
-                .await?;
-        }
-
+        self.admin.execute(ROLES_SQL).await?;
+        let proxy_pw = Uuid::now_v7().simple().to_string();
+        self.admin
+            .execute(sqlx::AssertSqlSafe(format!(
+                "ALTER ROLE myctx_mcp PASSWORD '{proxy_pw}' CONNECTION LIMIT 100"
+            )))
+            .await?;
         replace_db_and_creds(
             &self.owner_url,
             Some("myctx_mcp"),
-            Some(proxy_pw),
+            Some(&proxy_pw),
             &self.name,
         )
     }

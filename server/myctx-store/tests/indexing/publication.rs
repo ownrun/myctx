@@ -6,7 +6,7 @@ use anyhow::{Context, Result, bail};
 use axum::{Json, Router, routing::post};
 use myctx_core::config::EmbeddingBackend;
 use myctx_core::types::{FILE_EXTRACTOR_VERSION, IMPORTED_OCR_VERSION};
-use myctx_postgres_tests::{enroll_embeddings, pgvector_enabled};
+use myctx_postgres_tests::enroll_embeddings;
 use myctx_store::embeddings::{model_identity, run_indexer};
 use serde_json::{Value, json};
 use sqlx::Executor as _;
@@ -17,9 +17,6 @@ use uuid::Uuid;
 use super::StoreFixture;
 
 pub async fn publication(env: &StoreFixture) -> Result<()> {
-    if !pgvector_enabled("embedding_publication")? {
-        return Ok(());
-    }
     enroll_embeddings(&env.ephemeral_admin_pool, env.alice_id.as_uuid()).await?;
     let listener = TcpListener::bind("127.0.0.1:0").await?;
     let backend = EmbeddingBackend::OpenAiCompatible {

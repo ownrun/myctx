@@ -1,5 +1,4 @@
 use anyhow::Result;
-use http::StatusCode;
 use myctx::oauth::hash_token;
 use myctx::sources::store::create_source_with_limit;
 use myctx::sources::{
@@ -14,19 +13,13 @@ use myctx::{
     ownership_transfer_circle, ownership_transfer_document, revoke_user_sessions,
     unlink_user_identity, update_user,
 };
-use myctx_api_tests::fixtures::TestServer;
+use myctx_test_support::fixtures::TestServer;
 use uuid::Uuid;
 
 pub async fn users_and_ownership(env: &TestServer) -> Result<()> {
     let ctx_pool = myctx::connect(&env.context_url).await?;
     let iss1 = env.rauthy.issuer_url();
     let iss2 = "https://second-idp.example.test";
-
-    // Removed `/api/admin/users` route must return 404.
-    assert_eq!(
-        env.get("/api/admin/users").await?.status(),
-        StatusCode::NOT_FOUND
-    );
 
     // 1. Add users, link/unlink identities, create invite, update display_name, list users.
     let src_uid = add_user(

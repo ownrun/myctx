@@ -7,7 +7,8 @@ Repo conventions and verification gates for contributors and coding agents worki
 - `domain/myctx-types/` - leaf domain value types, validated newtypes, blob primitives, and pure MIME/filename helpers (also tested with `--no-default-features` and compiled standalone for `wasm32-unknown-unknown`).
 - `domain/myctx-wire/` - portable JSON request, response, and error wire contracts shared between the server and web console (zero server/browser framework deps; compiled standalone for `wasm32-unknown-unknown`).
 - `server/myctx/` - unified `myctx` binary (`myctx --help`) and embedded role bootstrap (`sql/roles.sql`).
-- `server/myctx-api-tests/` - HTTP and MCP contract tests and shared server fixtures.
+- `server/myctx-api-tests/` - HTTP and MCP contract tests.
+- `server/myctx-test-support/` - service fixtures, clients and test doubles for API and administrative tests.
 - `server/myctx/tests/` - administrative operations and storage recovery tests.
 - `server/myctx-store/tests/` - indexing worker and search workload tests.
 - `server/myctx-config/` - configuration parsing, validation, and runtime prerequisite checks (zero `axum`/`sqlx`/`tokio`).
@@ -81,8 +82,9 @@ CARGO_INCREMENTAL=0 cargo test --workspace --exclude myctx-http-client --exclude
 CARGO_INCREMENTAL=0 cargo test -p myctx-text -p myctx-http-client -p myctx-ui -p myctx-web --locked
 (cd webapp/myctx-web && trunk build --locked --release)
 # Use a fresh PostgreSQL 18 service with a UTF-8 LC_CTYPE such as en_US.UTF-8.
-# Set MYCTX_TEST_ADMIN_URL to its TCP administrator URL and MYCTX_TEST_PGVECTOR=1
-# if pgvector is available. Run in order because the tests change cluster roles.
+# Set MYCTX_TEST_ADMIN_URL to its TCP administrator URL. Run one Cargo command
+# at a time per cluster. The upgrade and vector suites require pgvector.
+# Use --test postgres for the baseline suite on plain PostgreSQL.
 cargo test --locked -p myctx-postgres-tests
 cargo test --locked -p myctx-api-tests
 cargo test --locked -p myctx-store --test indexing -- --ignored

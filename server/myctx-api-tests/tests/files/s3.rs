@@ -17,12 +17,12 @@ use myctx::oauth::OAuthState;
 use myctx::server::{ServerComponents, build_app};
 use myctx::types::BlobRef;
 use myctx::validated::StoreName;
-use myctx_api_tests::fixtures::{
-    FULL_MCP_SCOPES, TEST_OIDC_ISSUER, TestServer, build_multipart_body, mint_web_cookie,
-};
 use myctx_blobs::MockS3Server;
 use myctx_blobs::test_helpers::TestTempDir;
 use myctx_blobs::{BlobStore, EncryptedStore, ParsedIdentities, S3BlobStore, StoreRegistry};
+use myctx_test_support::fixtures::{
+    FULL_MCP_SCOPES, TEST_OIDC_ISSUER, TestServer, build_multipart_body, mint_web_cookie,
+};
 use secrecy::SecretString;
 use serde_json::{Value, json};
 use sqlx::Row as _;

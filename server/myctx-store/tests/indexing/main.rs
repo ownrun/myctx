@@ -7,7 +7,7 @@ use std::ops::AsyncFnOnce;
 use anyhow::Result;
 use myctx_core::db::DbPools;
 use myctx_core::validated::UserId;
-use myctx_postgres_tests::{begin_role_tx, with_test_database};
+use myctx_postgres_tests::{begin_role_tx, isolated};
 use sqlx::{PgPool, Postgres, Transaction};
 use uuid::Uuid;
 
@@ -23,8 +23,8 @@ impl StoreFixture {
     }
 }
 
-async fn with_store(name: &str, run: impl AsyncFnOnce(&StoreFixture) -> Result<()>) -> Result<()> {
-    with_test_database(name, async |db| {
+async fn with_store(run: impl AsyncFnOnce(&StoreFixture) -> Result<()>) -> Result<()> {
+    isolated(async |db| {
         let proxy = PgPool::connect(&db.prepare().await?).await?;
         let alice_id = UserId::from_non_nil(Uuid::now_v7())?;
         sqlx::query("INSERT INTO context.users (id, username) VALUES ($1, 'alice')")
@@ -46,11 +46,11 @@ async fn with_store(name: &str, run: impl AsyncFnOnce(&StoreFixture) -> Result<(
 #[tokio::test]
 #[ignore = "requires disposable PostgreSQL 18 and pgvector"]
 async fn search_workload() -> Result<()> {
-    with_store("search_workload", workload::run).await
+    with_store(workload::run).await
 }
 
 #[tokio::test]
 #[ignore = "requires disposable PostgreSQL 18 and pgvector"]
 async fn embedding_publication() -> Result<()> {
-    with_store("embedding_publication", publication::publication).await
+    with_store(publication::publication).await
 }

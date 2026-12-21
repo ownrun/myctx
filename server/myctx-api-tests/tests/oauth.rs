@@ -7,7 +7,7 @@ use axum::routing::{get, post};
 use axum::{Form, Json, Router};
 use chrono::{DateTime, Utc};
 use http::{StatusCode, header};
-use jsonwebtoken::jwk::{Jwk, JwkSet, PublicKeyUse};
+use jsonwebtoken::jwk::JwkSet;
 use jsonwebtoken::{Algorithm, EncodingKey, Header, encode};
 use myctx::config::{Config, RuntimeSecrets};
 use myctx::files::{FilesState, run_gc_blobs};
@@ -15,11 +15,12 @@ use myctx::oauth::{OAuthState, encode_identity_id, hash_token};
 use myctx::revoke_user_sessions;
 use myctx::server::{ServerComponents, build_app};
 use myctx::validated::UserId;
-use myctx_api_tests::fixtures::{
+use myctx_blobs::{BlobStore, LocalFsBlobStore};
+use myctx_test_support::fixtures::{
     TestServer, extract_html_input_value, extract_location_url, extract_query_params,
     extract_set_cookie_pair, header_str,
 };
-use myctx_blobs::{BlobStore, LocalFsBlobStore};
+use myctx_test_support::mocks::ed25519_test_key;
 use reqwest::Client;
 use reqwest::redirect::Policy;
 use serde_json::{Value, json};
@@ -28,21 +29,6 @@ use tokio::net::TcpListener;
 use tokio::sync::Mutex;
 use url::Url;
 use uuid::Uuid;
-
-const ED25519_PKCS8_PREFIX: [u8; 16] = [
-    0x30, 0x2e, 0x02, 0x01, 0x00, 0x30, 0x05, 0x06, 0x03, 0x2b, 0x65, 0x70, 0x04, 0x22, 0x04, 0x20,
-];
-
-fn ed25519_test_key(seed: u8, kid: &str) -> Result<(EncodingKey, Jwk)> {
-    let mut der = [0u8; 48];
-    der[..16].copy_from_slice(&ED25519_PKCS8_PREFIX);
-    der[16..].fill(seed);
-    let enc = EncodingKey::from_ed_der(&der);
-    let mut jwk = Jwk::from_encoding_key(&enc, Algorithm::EdDSA)?;
-    jwk.common.key_id = Some(kid.to_string());
-    jwk.common.public_key_use = Some(PublicKeyUse::Signature);
-    Ok((enc, jwk))
-}
 
 fn sign_jwt(kid: &str, typ: Option<&str>, enc: &EncodingKey, claims: &Value) -> Result<String> {
     let mut hdr = Header::new(Algorithm::EdDSA);
@@ -83,7 +69,7 @@ struct MockMultiIdp {
 
 impl MockMultiIdp {
     async fn start() -> Result<Self> {
-        let (enc, jwk) = ed25519_test_key(42, "e2e-ed-1")?;
+        let (enc, jwk) = ed25519_test_key([42; 32], "e2e-ed-1")?;
         let jwks = JwkSet { keys: vec![jwk] };
         let next_id_token = Arc::new(Mutex::new(String::new()));
 
@@ -1154,10 +1140,10 @@ pub async fn console_providers(env: &TestServer) -> Result<()> {
 
 #[tokio::test]
 async fn external_as_scoped_rls_and_file_capabilities() -> Result<()> {
-    myctx_api_tests::fixtures::with_server("external_as", external_as).await
+    myctx_api_tests::with_server(external_as).await
 }
 
 #[tokio::test]
 async fn console_multi_provider_login_and_logout() -> Result<()> {
-    myctx_api_tests::fixtures::with_server("console_providers", console_providers).await
+    myctx_api_tests::with_server(console_providers).await
 }
