@@ -6,13 +6,16 @@ WITH visible AS (
     UNION ALL
     SELECT t.document_id,t.embedding,t.start_char,t.end_char,t.file_id,t.label,t.page_no,t.extractor
     FROM context.target_embeddings t WHERE t.model=$2 AND t.extractor IN (0,$4,$5)
-), scored AS MATERIALIZED (
+), scored AS NOT MATERIALIZED (
     SELECT v.document_id,v.file_id,v.label,v.page_no,v.extractor,v.start_char,v.end_char,
            -- The scalar subquery converts the query once even on a generic
            -- plan. The left cast is a no-op for native columns and also
            -- accepts arrays while a late pgvector install awaits migration.
            (v.embedding::public.vector OPERATOR(public.<=>) (SELECT $1::real[]::public.vector)) AS distance
     FROM visible v WHERE nullif(current_setting('myctx.embedding_search',true),'') IS NOT NULL
+    -- Keep the distance expression below the cutoff without buffering
+    -- every rejected passage. Flattening can evaluate it twice for hits.
+    OFFSET 0
 ), per_target AS MATERIALIZED (
     SELECT DISTINCT ON (document_id,file_id,label) *
     FROM scored WHERE distance<=0.5
