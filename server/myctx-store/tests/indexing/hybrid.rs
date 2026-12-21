@@ -144,7 +144,7 @@ async fn search_timing_and_fallback(#[case] text: &str, #[case] outcome: &str) -
         let _unobserved = tracing::Dispatch::new(tracing::subscriber::NoSubscriber::new());
         tokio::time::timeout(
             Duration::from_secs(10),
-            check_search_timing(env, &config, &pools, text, outcome),
+            Box::pin(check_search_timing(env, &config, &pools, text, outcome)),
         )
         .await
         .context("search failed to finish")??;

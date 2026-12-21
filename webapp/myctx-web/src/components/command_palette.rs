@@ -1088,12 +1088,12 @@ mod tests {
         )];
         let entries = build_palette_entries("wifi", Some(&ov), &[], &res, true, false, true);
 
-        let result_rows: Vec<_> = entries
+        let result_count = entries
             .iter()
             .filter(|e| e.section == PaletteSection::Results)
-            .collect();
+            .count();
         // 1 document row + 2 match rows
-        assert_eq!(result_rows.len(), 3);
+        assert_eq!(result_count, 3);
         assert!(
             entries.iter().any(
                 |e| matches!(&e.kind, PaletteEntryKind::SearchAll { query } if query == "wifi")

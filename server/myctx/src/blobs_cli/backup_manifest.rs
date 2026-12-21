@@ -208,17 +208,13 @@ fn resolve_physical_path(norm: &Path) -> Result<PathBuf> {
                 } else {
                     resolved.pop();
                 }
-                let target_comps: Vec<OsString> = target
-                    .components()
-                    .filter_map(|c| match c {
-                        Component::Normal(s) => Some(s.to_os_string()),
-                        Component::ParentDir => Some(OsString::from("..")),
-                        Component::CurDir => Some(OsString::from(".")),
-                        _ => None,
-                    })
-                    .collect();
-                for tc in target_comps.into_iter().rev() {
-                    pending.push_front(tc);
+                for component in target.components().rev() {
+                    if matches!(
+                        component,
+                        Component::Normal(_) | Component::ParentDir | Component::CurDir
+                    ) {
+                        pending.push_front(component.as_os_str().to_owned());
+                    }
                 }
             }
             Ok(_) => {}

@@ -202,7 +202,7 @@ impl S3StoreConfig {
             .provider_max_part_bytes
             .saturating_sub(LCB2_FOOTER_BYTES);
         let chunks = usable / LCB2_FULL_RECORD_BYTES;
-        chunks.min(u32::MAX as u64) as u32
+        u32::try_from(chunks).unwrap_or(u32::MAX)
     }
 
     /// Effective single-shot upload cutoff in bytes (store override or global `files.upload_cutoff_bytes`).

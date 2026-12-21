@@ -646,14 +646,11 @@ fn shipped_example_configs_and_rauthy_bootstrap_are_valid() -> Result<()> {
         "{}/oauth/callback",
         rauthy_cfg.server.public_base_url_trimmed()
     );
-    let redirect_uris: Vec<&str> = console_client["redirect_uris"]
+    let redirect_uris = console_client["redirect_uris"]
         .as_array()
-        .context("redirect_uris array")?
-        .iter()
-        .filter_map(|v| v.as_str())
-        .collect();
+        .context("redirect_uris array")?;
     assert!(
-        redirect_uris.contains(&expected_cb.as_str()),
+        redirect_uris.iter().any(|uri| uri == &expected_cb),
         "clients.json redirect_uris missing {expected_cb}"
     );
     let bcl_uri = console_client["backchannel_logout_uri"]
@@ -913,6 +910,8 @@ blob_dir = "/var/lib/myctx/blobs"
     let mut aws = myb2.clone();
     aws.provider_max_part_bytes = 5 * 1024 * 1024 * 1024;
     assert_eq!(aws.provider_max_chunks_per_part(), 5119);
+    aws.provider_max_part_bytes = u64::MAX;
+    assert_eq!(aws.provider_max_chunks_per_part(), u32::MAX);
     Ok(())
 }
 
