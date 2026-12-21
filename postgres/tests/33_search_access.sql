@@ -18,8 +18,11 @@ DECLARE
     direct_rows bigint := pg_temp.grant_rows('context.document_members');
     circle_rows bigint := pg_temp.grant_rows('context.document_circles');
 BEGIN
+    -- Exercise the result-level lookup as the restricted search role.
+    SET LOCAL ROLE myctx_user;
     SELECT jsonb_agg(jsonb_build_array(doc,access_level) ORDER BY doc)
-    INTO actual FROM context._search_access();
+    INTO actual FROM context.search_document_levels();
+    RESET ROLE;
     -- Measure only the batch, before the independent per-document checks.
     -- Each probe touches a handful of tuples. The bulk plan reads grants
     -- for at least 509 documents on each side of this fixture.
@@ -120,14 +123,16 @@ BEGIN
         revision := revision+1;
     END LOOP;
     SET LOCAL myctx.scopes='vault:read';
-    IF EXISTS (SELECT FROM context._search_access()) THEN RAISE EXCEPTION 'Missing read scope'; END IF;
+    IF EXISTS (SELECT FROM context._search_access())
+       OR EXISTS (SELECT FROM context.search_document_levels()) THEN RAISE EXCEPTION 'Missing read scope'; END IF;
     SET LOCAL myctx.scopes='context:read';
     SET LOCAL myctx.agent_id='unknown';
     PERFORM pg_temp.check_access(0);
     SET LOCAL myctx.agent_id='';
     PERFORM pg_temp.check_access(510);
     UPDATE context.users SET enabled=false WHERE id=reader;
-    IF EXISTS (SELECT FROM context._search_access()) THEN RAISE EXCEPTION 'Disabled user'; END IF;
+    IF EXISTS (SELECT FROM context._search_access())
+       OR EXISTS (SELECT FROM context.search_document_levels()) THEN RAISE EXCEPTION 'Disabled user'; END IF;
 END;
 $$;
 ROLLBACK;

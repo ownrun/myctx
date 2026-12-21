@@ -7,6 +7,7 @@ use anyhow::{Context, Result, bail};
 use axum::{Json, Router, http::StatusCode, routing::post};
 use myctx_core::config::{Config, EmbeddingBackend, EmbeddingMode, RuntimeSecrets};
 use myctx_core::db::{DbPools, TxContext};
+use myctx_core::types::{FILE_EXTRACTOR_VERSION, IMPORTED_OCR_VERSION};
 use myctx_core::validated::EffectiveScopes;
 use myctx_postgres_tests::enroll_embeddings;
 use myctx_store::documents::{
@@ -145,15 +146,98 @@ async fn seed_attachment_pages(env: &StoreFixture, protected: bool) -> Result<Tx
             SELECT d.document_id,d.model,f.id,f.filename,3,$1,0,0,6,ARRAY[0,0,0,1]::real[]
             FROM context.document_embeddings d JOIN vault.files f USING (document_id)",
     )
-    .bind(myctx_store::FILE_EXTRACTOR_VERSION)
+    .bind(FILE_EXTRACTOR_VERSION)
     .execute(&env.ephemeral_admin_pool)
     .await?;
-    Ok(TxContext::read_only(
+    Ok(console_context(env))
+}
+
+fn console_context(env: &StoreFixture) -> TxContext {
+    TxContext::read_only(
         env.alice_id,
         EffectiveScopes::console_full(),
         "search-test".into(),
         env.pools.default_statement_timeout_ms(),
-    ))
+    )
+}
+
+#[tokio::test]
+#[ignore = "requires disposable PostgreSQL 18 and pgvector"]
+async fn file_only_matches_survive_fusion() -> Result<()> {
+    with_search(check_file_only).await
+}
+
+async fn check_file_only(
+    env: &StoreFixture,
+    config: &Config,
+    _: &EncoderGate,
+    (doc, _): (Uuid, Uuid),
+) -> Result<()> {
+    // No body vectors or matching titles. Only the semantic file references
+    // can trigger a page read for the first query.
+    let db = &env.ephemeral_admin_pool;
+    let model: String =
+        sqlx::query_scalar("DELETE FROM context.document_embeddings RETURNING model")
+            .fetch_one(db)
+            .await?;
+    sqlx::query(
+        "WITH files AS (
+             INSERT INTO vault.files(document_id,filename,mime_type,data)
+             SELECT $1,name,'application/pdf','sample'
+             FROM unnest(ARRAY['report.pdf','scan.pdf','name.pdf']) name
+             RETURNING id,filename,checksum
+         )
+         INSERT INTO vault.file_pages(file_id,checksum,extractor,page_no,body)
+         SELECT id,checksum,$2,p,'zircon page '||p FROM files CROSS JOIN generate_series(1,2) p
+         WHERE filename='report.pdf'",
+    )
+    .bind(doc)
+    .bind(FILE_EXTRACTOR_VERSION)
+    .execute(db)
+    .await?;
+    sqlx::query(
+        "INSERT INTO context.target_embeddings
+             (document_id,model,file_id,label,page_no,extractor,chunk_no,start_char,end_char,embedding)
+         SELECT f.document_id,$2,f.id,f.filename,t.page,t.extractor,0,0,0,t.embedding::real[]
+         FROM vault.files f JOIN (VALUES
+            ('report.pdf',1,$3,ARRAY[0,0,1,2]),
+            ('report.pdf',2,$3,ARRAY[0,0,0,1]),
+            ('scan.pdf',7,$4,ARRAY[0,0,1,3]),
+            ('name.pdf',0,0,ARRAY[0,0,1,1])
+         ) t(name,page,extractor,embedding) ON f.filename=t.name WHERE f.document_id=$1",
+    )
+    .bind(doc)
+    .bind(model)
+    .bind(FILE_EXTRACTOR_VERSION)
+    .bind(IMPORTED_OCR_VERSION)
+    .execute(db)
+    .await?;
+
+    let ctx = console_context(env);
+    for (query, page) in [("nebula", 2), ("zircon", 1)] {
+        let hits =
+            query_search_documents(&env.pools, &ctx, config, search_query(query, 2), 0..2).await?;
+        assert_eq!(hits.len(), 1);
+        assert_eq!(hits[0].id, doc);
+        let matches = hits[0]
+            .matches
+            .as_ref()
+            .and_then(Value::as_array)
+            .context("file-only hits")?;
+        assert_eq!(matches.len(), 3);
+        assert_eq!(matches[0]["filename"], "report.pdf");
+        assert_eq!(matches[0]["page"], page);
+        if query == "zircon" {
+            assert_eq!(matches[0]["excerpt"], "zircon page 1");
+        } else {
+            assert!(matches[0].get("excerpt").is_none());
+        }
+        // Keep similarity order and hide synthetic OCR and filename page numbers.
+        assert_eq!(matches[1]["filename"], "scan.pdf");
+        assert_eq!(matches[2]["filename"], "name.pdf");
+        assert!(matches[1..].iter().all(|m| m.get("page").is_none()));
+    }
+    Ok(())
 }
 
 #[tokio::test]
@@ -223,16 +307,27 @@ async fn check_attachments(
     let mut page = pending.clone();
     load_search_previews(&mut tx, &mut page, Some("nebula")).await?;
     assert!(page.iter().all(|row| row.matches.is_some()));
-    let counts: (i64, i64, String) = sqlx::query_as(
+    let (batches, sources, grants, flag): (i64, i64, i64, String) = sqlx::query_as(
         "SELECT coalesce(pg_stat_get_xact_function_calls(
                     'context.search_ordinary_files(uuid[])'::regprocedure),0),
                 coalesce(pg_stat_get_xact_function_calls(
                     'context.search_target_kind(uuid,uuid,text,integer)'::regprocedure),0),
+                coalesce(pg_stat_get_xact_function_calls(
+                    'context._document_access_for_user(uuid,uuid)'::regprocedure),0),
                 current_setting('myctx.keyword_search')",
     )
     .fetch_one(&mut *tx)
     .await?;
-    assert_eq!(counts, (1, 0, "off".into()));
+    assert_eq!((batches, sources, flag.as_str()), (1, 0, "off"));
+    // The page read can check its parents individually. The files must
+    // use the batch policy even inside the invoker function.
+    assert!(grants <= page.len() as i64, "{grants} scalar grant checks");
+
+    let mut stale = pending.clone();
+    stale[0].version -= 1;
+    load_search_previews(&mut tx, &mut stale, Some("nebula")).await?;
+    assert!(stale[0].matches.is_none() && stale[0].snippet.is_none());
+    assert!(stale[1].matches.is_some() && stale[1].snippet.is_some());
 
     tx.execute("SET LOCAL myctx.scopes='context:read'").await?;
     let mut restricted = pending.clone();
