@@ -1,5 +1,13 @@
 # Changelog
 
+## v0.1.3
+
+Sped up keyword ranking by rendering attachment excerpts only for the final page, streamed semantic scores, and accelerated permission checks for small agent selections.
+
+Adopted validated domain types and closed-set enums across wire, server, and web crates, denied explicit panics across Rust targets, and returned typed errors from remaining runtime invariant checks.
+
+Moved PostgreSQL migrations and SQL suites into a dedicated `postgres/` package and separated HTTP/MCP unit tests from database and worker tests.
+
 ## v0.1.2
 
 Added `MYCTX_CONFIG_TOML` inline configuration support and zero-checkout deployment guides in `one-click-deploy/README.md`, built on the `myctx db` bootstrap CLI.
