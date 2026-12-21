@@ -653,6 +653,18 @@ pub fn extract_draft_token(search: &str) -> Option<String> {
     None
 }
 
+/// Build a canonical internal `return_to` path, preserving a pending `?draft=` token when present.
+pub fn build_return_to(route: &ConsoleRoute, draft_token: Option<&str>) -> String {
+    if let Some(tok) = draft_token.map(str::trim).filter(|t| !t.is_empty()) {
+        let qs = form_urlencoded::Serializer::new(String::new())
+            .append_pair("draft", tok)
+            .finish();
+        format!("/?{qs}")
+    } else {
+        route.to_href()
+    }
+}
+
 /// Build `/login?return_to=...` preserving the active route across OIDC sign-in.
 #[cfg(test)]
 pub fn build_login_href(route: &ConsoleRoute) -> String {
@@ -660,14 +672,7 @@ pub fn build_login_href(route: &ConsoleRoute) -> String {
 }
 
 pub fn build_login_href_with_draft(route: &ConsoleRoute, draft_token: Option<&str>) -> String {
-    let return_to = if let Some(tok) = draft_token.map(str::trim).filter(|t| !t.is_empty()) {
-        let qs = form_urlencoded::Serializer::new(String::new())
-            .append_pair("draft", tok)
-            .finish();
-        format!("/?{qs}")
-    } else {
-        route.to_href()
-    };
+    let return_to = build_return_to(route, draft_token);
     if return_to == "/" {
         return "/login".to_string();
     }
@@ -893,6 +898,18 @@ mod tests {
                 Some("tok123"),
             ),
             "/login?return_to=%2F%3Fdraft%3Dtok123"
+        );
+        // Reauthentication preserves the pending draft token in `return_to`.
+        let draft_return_to = build_return_to(
+            &ConsoleRoute::Documents {
+                space: None,
+                query: None,
+            },
+            Some("tok123"),
+        );
+        assert_eq!(
+            build_safe_reauth_href(Some("/login?provider=dex&fresh=1"), &draft_return_to),
+            Some("/login?provider=dex&fresh=1&return_to=%2F%3Fdraft%3Dtok123".to_string())
         );
         Ok(())
     }

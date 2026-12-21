@@ -8,7 +8,7 @@ use myctx_types::SpaceName;
 use myctx_ui::GenCounter;
 use myctx_wire::auth::MeResponse;
 use myctx_wire::content::ContentOverviewResponse;
-use myctx_wire::sources::{SourceDefaultsView, SourceDraftView, SourceView};
+use myctx_wire::sources::{SourceDefaultsView, SourceView};
 use uuid::Uuid;
 use wasm_bindgen::JsCast;
 
@@ -17,9 +17,10 @@ use crate::pages::documents::{DocumentReaderView, DocumentsView};
 use crate::pages::feed::{FeedRouteParams, FeedView};
 use crate::pages::files::FilesView;
 use crate::pages::settings::SettingsView;
+use crate::pages::settings::sources::{BoundSourceDraft, bind_source_draft};
 use crate::routes::{
     CircleRouteTarget, ConsoleRoute, FeedStatusFilter, FileKindFilter, SettingsRoute, SettingsTab,
-    SourceRouteTarget, ThemeMode, build_login_href_with_draft, build_safe_reauth_href,
+    ThemeMode, build_login_href_with_draft, build_return_to, build_safe_reauth_href,
     extract_draft_token, is_auth_redirect_error,
 };
 
@@ -233,8 +234,17 @@ fn SearchModal(
 #[component]
 pub fn App() -> impl IntoView {
     let overview_gen = GenCounter::new();
+    let nav_gen = GenCounter::new();
+    let initial_route = read_browser_route();
+    let initial_draft_token = read_initial_draft_token();
+    // Strip any `?draft=` token from the browser address bar synchronously before starting
+    // network requests so the token never lingers in the URL bar or history.
+    if initial_draft_token.is_some() {
+        replace_browser_route(&initial_route);
+    }
+
     let (me, set_me) = signal(Option::<Result<MeResponse, ApiClientError>>::None);
-    let (route, set_route) = signal(read_browser_route());
+    let (route, set_route) = signal(initial_route);
     let (theme, set_theme) = signal(load_saved_theme());
     let (overview, set_overview) =
         signal(Option::<Result<ContentOverviewResponse, ApiClientError>>::None);
@@ -243,13 +253,32 @@ pub fn App() -> impl IntoView {
     let (flash, set_flash) = signal(Option::<String>::None);
     let (editor_unsaved, set_editor_unsaved) = signal(false);
     let (sources, set_sources) = signal(Vec::<SourceView>::new());
-    let (pending_draft_token, set_pending_draft_token) = signal(read_initial_draft_token());
-    let (pending_draft, set_pending_draft) = signal(Option::<SourceDraftView>::None);
+    let (pending_draft_token, set_pending_draft_token) = signal(initial_draft_token);
+    let (pending_draft, set_pending_draft) = signal(Option::<BoundSourceDraft>::None);
 
     provide_context(AppOverlayState { search_open });
 
     Effect::new(move || {
         apply_theme(theme.get());
+    });
+
+    // Clear a bound setup draft automatically whenever the user navigates away from its target
+    // (including sidebar clicks, settings-tab switches, and browser Back/Forward).
+    Effect::new(move || {
+        let cur = route.get();
+        if let Some(bound) = pending_draft.get_untracked() {
+            let still_matches = matches!(
+                cur,
+                ConsoleRoute::Settings(SettingsRoute {
+                    tab: SettingsTab::Sources,
+                    source: Some(target),
+                    ..
+                }) if target == bound.target
+            );
+            if !still_matches {
+                set_pending_draft.set(None);
+            }
+        }
     });
 
     let load_overview = move |csrf_token: String| {
@@ -267,6 +296,7 @@ pub fn App() -> impl IntoView {
     };
 
     Effect::new(move || {
+        let nav_start = nav_gen.current_token();
         spawn_local(async move {
             let client = ConsoleApi::default();
             let res = client.me().await;
@@ -291,39 +321,49 @@ pub fn App() -> impl IntoView {
                 load_overview(token.clone());
                 if let Some(draft_tok) = pending_draft_token.get_untracked() {
                     let _ = set_pending_draft_token.try_set(None);
+                    let nav_unchanged = || {
+                        nav_start
+                            .as_ref()
+                            .is_some_and(|(seq, arc)| arc.load(Ordering::Acquire) == *seq)
+                    };
                     if !sources_enabled {
-                        let fallback = ConsoleRoute::Documents {
-                            space: None,
-                            query: None,
-                        };
-                        replace_browser_route(&fallback);
-                        let _ = set_route.try_set(fallback);
+                        if nav_unchanged() {
+                            let fallback = ConsoleRoute::Documents {
+                                space: None,
+                                query: None,
+                            };
+                            replace_browser_route(&fallback);
+                            let _ = set_route.try_set(fallback);
+                        }
                         let _ = set_flash
                             .try_set(Some("Sources are not enabled on this server.".to_string()));
                     } else {
                         let authed_client = ConsoleApi::new(token);
                         match authed_client.consume_source_draft(&draft_tok).await {
                             Ok(env) => {
-                                let existing_id = env.draft.source_id.and_then(|id| {
-                                    initial_sources.iter().find(|s| s.id == id).map(|s| s.id)
-                                });
-                                let target = match existing_id {
-                                    Some(id) => SourceRouteTarget::Edit(id),
-                                    None => SourceRouteTarget::New,
-                                };
-                                let _ = set_pending_draft.try_set(Some(env.draft));
-                                let next =
-                                    ConsoleRoute::Settings(SettingsRoute::sources(Some(target)));
-                                replace_browser_route(&next);
-                                let _ = set_route.try_set(next);
+                                if !nav_unchanged() {
+                                    return;
+                                }
+                                match bind_source_draft(env.draft, &initial_sources) {
+                                    Ok(bound) => {
+                                        let target = bound.target;
+                                        let next = ConsoleRoute::Settings(SettingsRoute::sources(
+                                            Some(target),
+                                        ));
+                                        let _ = set_pending_draft.try_set(Some(bound));
+                                        replace_browser_route(&next);
+                                        let _ = set_route.try_set(next);
+                                    }
+                                    Err(err) => {
+                                        let _ = set_flash.try_set(Some(err.to_string()));
+                                    }
+                                }
                             }
                             Err(err) => {
-                                let fallback = ConsoleRoute::Documents {
-                                    space: None,
-                                    query: None,
-                                };
-                                replace_browser_route(&fallback);
-                                let _ = set_route.try_set(fallback);
+                                if is_auth_redirect_error(&err) {
+                                    let _ = set_me.try_set(Some(Err(err)));
+                                    return;
+                                }
                                 let _ = set_flash.try_set(Some(err.message));
                             }
                         }
@@ -334,6 +374,7 @@ pub fn App() -> impl IntoView {
     });
 
     let sync_from_browser_location = move || {
+        let _ = nav_gen.next_token();
         let next = read_browser_route();
         let prev = route.get_untracked();
         if ActivePage::from_route(&next) != ActivePage::from_route(&prev) {
@@ -373,6 +414,7 @@ pub fn App() -> impl IntoView {
             ));
             return;
         }
+        let _ = nav_gen.next_token();
         push_browser_route(&next);
         set_route.set(next);
     };
@@ -381,6 +423,7 @@ pub fn App() -> impl IntoView {
         if editor_unsaved.get_untracked() {
             return;
         }
+        let _ = nav_gen.next_token();
         replace_browser_route(&next);
         set_route.set(next);
     };
@@ -402,8 +445,8 @@ pub fn App() -> impl IntoView {
             }.into_any(),
             Some(Err(err)) => {
                 let cur_route = route.get();
-                let return_to = cur_route.to_href();
                 let draft_tok = pending_draft_token.get();
+                let return_to = build_return_to(&cur_route, draft_tok.as_deref());
                 let fallback_login = build_login_href_with_draft(&cur_route, draft_tok.as_deref());
                 let safe_reauth = build_safe_reauth_href(err.reauth_url.as_deref(), &return_to);
                 let action_label = if safe_reauth.is_some() {
@@ -467,22 +510,26 @@ pub fn App() -> impl IntoView {
                     let token = csrf_token;
                     move |()| load_overview(token.clone())
                 });
-                let feed_source_id = Signal::derive(move || match route.get() {
+                let feed_source_id: Signal<Option<Uuid>> = Memo::new(move |_| match route.get() {
                     ConsoleRoute::Feed { source, .. } => source,
                     _ => None,
-                });
-                let feed_status = Signal::derive(move || match route.get() {
+                })
+                .into();
+                let feed_status: Signal<FeedStatusFilter> = Memo::new(move |_| match route.get() {
                     ConsoleRoute::Feed { status, .. } => status,
                     _ => FeedStatusFilter::New,
-                });
-                let feed_query = Signal::derive(move || match route.get() {
+                })
+                .into();
+                let feed_query: Signal<Option<String>> = Memo::new(move |_| match route.get() {
                     ConsoleRoute::Feed { query, .. } => query,
                     _ => None,
-                });
-                let feed_link_id = Signal::derive(move || match route.get() {
+                })
+                .into();
+                let feed_link_id: Signal<Option<Uuid>> = Memo::new(move |_| match route.get() {
                     ConsoleRoute::Feed { link, .. } => link,
                     _ => None,
-                });
+                })
+                .into();
                 let on_select_circle_target = Callback::new(move |circle: Option<CircleRouteTarget>| {
                     navigate(ConsoleRoute::Circles { circle });
                 });

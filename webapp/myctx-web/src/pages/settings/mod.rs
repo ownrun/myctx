@@ -6,13 +6,13 @@ pub mod sources;
 use leptos::prelude::*;
 use myctx_http_client::{ApiClientError, ConsoleApi};
 use myctx_types::AgentId;
-use myctx_wire::sources::{SourceDefaultsView, SourceDraftView, SourceView};
+use myctx_wire::sources::{SourceDefaultsView, SourceView};
 use uuid::Uuid;
 
 use self::account::AccountSettingsView;
 use self::agents::AgentsSettingsView;
 use self::approvals::SecretApprovalsView;
-use self::sources::SourcesSettingsView;
+use self::sources::{BoundSourceDraft, SourcesSettingsView};
 use crate::routes::{SettingsRoute, SettingsTab, ThemeMode};
 
 #[component]
@@ -24,8 +24,8 @@ pub fn SettingsView(
     set_sources: WriteSignal<Vec<SourceView>>,
     source_defaults: SourceDefaultsView,
     target_space: String,
-    pending_draft: ReadSignal<Option<SourceDraftView>>,
-    set_pending_draft: WriteSignal<Option<SourceDraftView>>,
+    pending_draft: ReadSignal<Option<BoundSourceDraft>>,
+    set_pending_draft: WriteSignal<Option<BoundSourceDraft>>,
     route: Signal<SettingsRoute>,
     on_select_route: Callback<SettingsRoute>,
     on_replace_route: Callback<SettingsRoute>,

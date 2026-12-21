@@ -1,12 +1,14 @@
 use std::collections::{HashMap, HashSet};
+use std::error::Error;
+use std::fmt;
 use std::sync::atomic::Ordering;
 
 use leptos::ev;
 use leptos::prelude::*;
 use leptos::task::spawn_local;
 use myctx_http_client::{ApiClientError, ConsoleApi};
-use myctx_types::SourceName;
-use myctx_ui::{AliveGuard, ConfirmDialogSpec, ConfirmModal};
+use myctx_types::{SourceName, SourceNameError};
+use myctx_ui::{AliveGuard, ConfirmDialogSpec, ConfirmModal, GenCounter};
 use myctx_wire::sources::{
     ImapTlsModeWire, SourceDefaultsView, SourceDraftView, SourceKindWire, SourcePayload,
     SourceView, SyncModeWire,
@@ -16,6 +18,132 @@ use uuid::Uuid;
 use wasm_bindgen::JsCast;
 
 use crate::routes::{SettingsRoute, SourceRouteTarget, is_auth_redirect_error};
+
+/// Typed validation errors for external source connector forms and setup drafts.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SourceFormError {
+    InvalidName(SourceNameError),
+    MissingUsername,
+    MissingHost,
+    InvalidPort,
+    MissingPasswordForCreate,
+    MissingPasswordForConnectionChange,
+    InvalidMaxInitialMessages,
+    InvalidPollInterval,
+    RuleMissingMatcher,
+    MissingBaseUrl,
+    InvalidBaseUrlSyntax,
+    InvalidBaseUrlScheme,
+    InvalidBaseUrlHostOrCredentials,
+    MissingApiTokenForCreate,
+    MissingApiTokenForUrlChange,
+    DraftSourceNotFound(Uuid),
+    DraftKindMismatch {
+        expected: SourceKindWire,
+        actual: SourceKindWire,
+    },
+}
+
+impl fmt::Display for SourceFormError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::InvalidName(err) => write!(f, "{err}"),
+            Self::MissingUsername => write!(f, "Email address is required."),
+            Self::MissingHost => write!(f, "IMAP host is required."),
+            Self::InvalidPort => write!(f, "Port must be a whole number between 1 and 65535."),
+            Self::MissingPasswordForCreate => write!(f, "Password or App Password is required."),
+            Self::MissingPasswordForConnectionChange => {
+                write!(
+                    f,
+                    "Password is required when changing host, port, or TLS mode."
+                )
+            }
+            Self::InvalidMaxInitialMessages => {
+                write!(f, "Initial sync limit must be at least 1.")
+            }
+            Self::InvalidPollInterval => {
+                write!(f, "Poll interval must be between 60 and 86400 seconds.")
+            }
+            Self::RuleMissingMatcher => {
+                write!(f, "Each sender rule needs a sender or subject filter.")
+            }
+            Self::MissingBaseUrl => write!(f, "Server URL is required."),
+            Self::InvalidBaseUrlSyntax => write!(
+                f,
+                "Enter a valid Paperless-ngx URL (e.g. https://paperless.example.com)."
+            ),
+            Self::InvalidBaseUrlScheme => {
+                write!(f, "Server URL must start with https:// or http://.")
+            }
+            Self::InvalidBaseUrlHostOrCredentials => write!(
+                f,
+                "Enter a valid Paperless-ngx host URL without embedded credentials."
+            ),
+            Self::MissingApiTokenForCreate => write!(f, "API token is required."),
+            Self::MissingApiTokenForUrlChange => {
+                write!(f, "Re-enter your API token when changing the server URL.")
+            }
+            Self::DraftSourceNotFound(_) => {
+                write!(f, "Setup link refers to a connector that no longer exists.")
+            }
+            Self::DraftKindMismatch { .. } => {
+                write!(
+                    f,
+                    "Setup link connector type does not match the target connector."
+                )
+            }
+        }
+    }
+}
+
+impl Error for SourceFormError {
+    fn source(&self) -> Option<&(dyn Error + 'static)> {
+        match self {
+            Self::InvalidName(err) => Some(err),
+            _ => None,
+        }
+    }
+}
+
+/// Setup draft bound strictly to its intended editor route target and connector kind so it
+/// can never populate an unrelated connector.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BoundSourceDraft {
+    pub target: SourceRouteTarget,
+    pub kind: SourceKindWire,
+    pub draft: SourceDraftView,
+}
+
+pub fn bind_source_draft(
+    draft: SourceDraftView,
+    sources: &[SourceView],
+) -> Result<BoundSourceDraft, SourceFormError> {
+    if let Some(source_id) = draft.source_id {
+        let Some(existing) = sources.iter().find(|s| s.id == source_id) else {
+            return Err(SourceFormError::DraftSourceNotFound(source_id));
+        };
+        let actual_kind = existing.source_kind();
+        if let Some(requested_kind) = draft.kind
+            && requested_kind != actual_kind
+        {
+            return Err(SourceFormError::DraftKindMismatch {
+                expected: requested_kind,
+                actual: actual_kind,
+            });
+        }
+        return Ok(BoundSourceDraft {
+            target: SourceRouteTarget::Edit(source_id),
+            kind: actual_kind,
+            draft,
+        });
+    }
+    let kind = draft.kind.unwrap_or(SourceKindWire::Imap);
+    Ok(BoundSourceDraft {
+        target: SourceRouteTarget::New,
+        kind,
+        draft,
+    })
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ImapPreset {
@@ -156,6 +284,9 @@ pub fn suggest_name_from_email(email: &str, preset: ImapPreset) -> String {
     preset.suggested_name().to_string()
 }
 
+/// Parse multi-line sender rules matching server `parse_sender_rules_lines`:
+/// supports `from=tag1,tag2`, `from|subject=tag1`, `|subject=tag1`, and matcher-only lines
+/// without `=` (e.g. `from`, `from|subject`, `|subject`).
 pub fn parse_rules_text_to_rows(text: &str) -> Vec<RuleRow> {
     let mut rows = Vec::new();
     let mut next_id = 1u32;
@@ -164,24 +295,30 @@ pub fn parse_rules_text_to_rows(text: &str) -> Vec<RuleRow> {
         if line.is_empty() || line.starts_with('#') {
             continue;
         }
-        let Some((matcher, tags)) = line.split_once('=') else {
-            continue;
+        let (matcher, tags) = match line.split_once('=') {
+            Some((m, t)) => (m.trim(), t.trim()),
+            None => (line, ""),
         };
         let (from, subject) = match matcher.split_once('|') {
             Some((f, s)) => (f.trim().to_string(), s.trim().to_string()),
             None => (matcher.trim().to_string(), String::new()),
         };
+        if from.is_empty() && subject.is_empty() && tags.is_empty() {
+            continue;
+        }
         rows.push(RuleRow {
             id: next_id,
             from,
             subject,
-            tags: tags.trim().to_string(),
+            tags: tags.to_string(),
         });
         next_id = next_id.saturating_add(1);
     }
     rows
 }
 
+/// Serialize rule rows matching server `ImapSourceConfig::format_rules_lines` verbatim:
+/// matcher-only rules emit without `=`, subject-only rules emit `|subject`.
 pub fn serialize_rule_rows(rows: &[RuleRow]) -> String {
     let mut lines = Vec::new();
     for row in rows {
@@ -191,30 +328,32 @@ pub fn serialize_rule_rows(rows: &[RuleRow]) -> String {
         if from.is_empty() && subject.is_empty() && tags.is_empty() {
             continue;
         }
-        if subject.is_empty() {
-            lines.push(format!("{from}={tags}"));
+        let matcher = match (from.is_empty(), subject.is_empty()) {
+            (false, false) => format!("{from}|{subject}"),
+            (true, false) => format!("|{subject}"),
+            (false, true) => from.to_string(),
+            (true, true) => String::new(),
+        };
+        if tags.is_empty() {
+            lines.push(matcher);
         } else {
-            lines.push(format!("{from}|{subject}={tags}"));
+            lines.push(format!("{matcher}={tags}"));
         }
     }
     lines.join("\n")
 }
 
-pub fn validate_paperless_url(raw: &str) -> Result<String, String> {
+pub fn validate_paperless_url(raw: &str) -> Result<String, SourceFormError> {
     let trimmed = raw.trim().trim_end_matches('/');
     if trimmed.is_empty() {
-        return Err("Server URL is required.".to_string());
+        return Err(SourceFormError::MissingBaseUrl);
     }
-    let parsed = Url::parse(trimmed).map_err(|_| {
-        "Enter a valid Paperless-ngx URL (e.g. https://paperless.example.com).".to_string()
-    })?;
+    let parsed = Url::parse(trimmed).map_err(|_| SourceFormError::InvalidBaseUrlSyntax)?;
     if !matches!(parsed.scheme(), "http" | "https") {
-        return Err("Server URL must start with https:// or http://.".to_string());
+        return Err(SourceFormError::InvalidBaseUrlScheme);
     }
     if parsed.host_str().is_none() || !parsed.username().is_empty() || parsed.password().is_some() {
-        return Err(
-            "Enter a valid Paperless-ngx host URL without embedded credentials.".to_string(),
-        );
+        return Err(SourceFormError::InvalidBaseUrlHostOrCredentials);
     }
     Ok(trimmed.to_string())
 }
@@ -230,7 +369,7 @@ pub fn noisy_selected_folders(folders_csv: &str) -> Vec<String> {
         .collect()
 }
 
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct ImapFormInput {
     pub is_edit: bool,
     pub connection_changed: bool,
@@ -252,14 +391,39 @@ pub struct ImapFormInput {
     pub enabled: bool,
 }
 
-pub fn build_imap_payload(input: &ImapFormInput) -> Result<SourcePayload, String> {
+impl fmt::Debug for ImapFormInput {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ImapFormInput")
+            .field("is_edit", &self.is_edit)
+            .field("connection_changed", &self.connection_changed)
+            .field("preset", &self.preset)
+            .field("name", &self.name)
+            .field("host", &self.host)
+            .field("port_raw", &self.port_raw)
+            .field("tls_mode", &self.tls_mode)
+            .field("username", &self.username)
+            .field("password", &"[REDACTED]")
+            .field("folders_csv", &self.folders_csv)
+            .field("default_tags_csv", &self.default_tags_csv)
+            .field("rules", &self.rules)
+            .field("only_matching_rules", &self.only_matching_rules)
+            .field("save_attachments", &self.save_attachments)
+            .field("max_initial_raw", &self.max_initial_raw)
+            .field("poll_interval_raw", &self.poll_interval_raw)
+            .field("sync_mode", &self.sync_mode)
+            .field("enabled", &self.enabled)
+            .finish()
+    }
+}
+
+pub fn build_imap_payload(input: &ImapFormInput) -> Result<SourcePayload, SourceFormError> {
     let username = input.username.trim();
     if username.is_empty() {
-        return Err("Email address is required.".to_string());
+        return Err(SourceFormError::MissingUsername);
     }
     let host = input.host.trim();
     if host.is_empty() {
-        return Err("IMAP host is required.".to_string());
+        return Err(SourceFormError::MissingHost);
     }
     let port: u16 = input
         .port_raw
@@ -267,7 +431,7 @@ pub fn build_imap_payload(input: &ImapFormInput) -> Result<SourcePayload, String
         .parse()
         .ok()
         .filter(|&p| p >= 1)
-        .ok_or_else(|| "Port must be a whole number between 1 and 65535.".to_string())?;
+        .ok_or(SourceFormError::InvalidPort)?;
 
     let raw_name = if !input.name.trim().is_empty() {
         input.name.trim().to_string()
@@ -280,15 +444,15 @@ pub fn build_imap_payload(input: &ImapFormInput) -> Result<SourcePayload, String
         }
     };
     let name = SourceName::try_new(raw_name)
-        .map_err(|e| e.to_string())?
+        .map_err(SourceFormError::InvalidName)?
         .into_inner();
 
     let password_required = !input.is_edit || input.connection_changed;
     if password_required && input.password.is_empty() {
         return Err(if input.is_edit {
-            "Password is required when changing host, port, or TLS mode.".to_string()
+            SourceFormError::MissingPasswordForConnectionChange
         } else {
-            "Password or App Password is required.".to_string()
+            SourceFormError::MissingPasswordForCreate
         });
     }
 
@@ -298,7 +462,7 @@ pub fn build_imap_payload(input: &ImapFormInput) -> Result<SourcePayload, String
         .parse()
         .ok()
         .filter(|&v| v >= 1)
-        .ok_or_else(|| "Initial sync limit must be at least 1.".to_string())?;
+        .ok_or(SourceFormError::InvalidMaxInitialMessages)?;
 
     let poll_interval: u64 = input
         .poll_interval_raw
@@ -306,16 +470,15 @@ pub fn build_imap_payload(input: &ImapFormInput) -> Result<SourcePayload, String
         .parse()
         .ok()
         .filter(|&v| (60..=86400).contains(&v))
-        .ok_or_else(|| "Poll interval must be between 60 and 86400 seconds.".to_string())?;
+        .ok_or(SourceFormError::InvalidPollInterval)?;
 
     for row in &input.rules {
         let has_matcher = !row.from.trim().is_empty() || !row.subject.trim().is_empty();
         let has_tags = !parse_csv_list(&row.tags, true).is_empty();
-        if has_matcher && !has_tags {
-            return Err("Each sender rule needs at least one tag.".to_string());
-        }
+        // Matcher-only rules (without tags) are valid filtering rules on the server; only
+        // tag-only rows without a matcher are invalid.
         if !has_matcher && has_tags {
-            return Err("Each sender rule needs a sender or subject filter.".to_string());
+            return Err(SourceFormError::RuleMissingMatcher);
         }
     }
 
@@ -346,7 +509,7 @@ pub fn build_imap_payload(input: &ImapFormInput) -> Result<SourcePayload, String
     Ok(payload)
 }
 
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct PaperlessFormInput {
     pub is_edit: bool,
     pub existing_base_url: Option<String>,
@@ -359,9 +522,27 @@ pub struct PaperlessFormInput {
     pub enabled: bool,
 }
 
-pub fn build_paperless_payload(input: &PaperlessFormInput) -> Result<SourcePayload, String> {
+impl fmt::Debug for PaperlessFormInput {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("PaperlessFormInput")
+            .field("is_edit", &self.is_edit)
+            .field("existing_base_url", &self.existing_base_url)
+            .field("name", &self.name)
+            .field("base_url", &self.base_url)
+            .field("api_token", &"[REDACTED]")
+            .field("default_tags_csv", &self.default_tags_csv)
+            .field("include_tags_csv", &self.include_tags_csv)
+            .field("save_pdf", &self.save_pdf)
+            .field("enabled", &self.enabled)
+            .finish()
+    }
+}
+
+pub fn build_paperless_payload(
+    input: &PaperlessFormInput,
+) -> Result<SourcePayload, SourceFormError> {
     let name = SourceName::try_new(input.name.trim())
-        .map_err(|e| e.to_string())?
+        .map_err(SourceFormError::InvalidName)?
         .into_inner();
     let base_url = validate_paperless_url(&input.base_url)?;
     let api_token = input.api_token.trim();
@@ -377,9 +558,9 @@ pub fn build_paperless_payload(input: &PaperlessFormInput) -> Result<SourcePaylo
 
     if (!input.is_edit || url_changed) && api_token.is_empty() {
         return Err(if url_changed {
-            "Re-enter your API token when changing the server URL.".to_string()
+            SourceFormError::MissingApiTokenForUrlChange
         } else {
-            "API token is required.".to_string()
+            SourceFormError::MissingApiTokenForCreate
         });
     }
 
@@ -398,10 +579,20 @@ pub fn build_paperless_payload(input: &PaperlessFormInput) -> Result<SourcePaylo
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum BusyAction {
+    Save,
     Test,
     Sync,
     Toggle,
     Delete,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ActiveEditorView {
+    List,
+    Picker,
+    Add(SourceKindWire),
+    Edit(Uuid, SourceKindWire),
+    MissingEdit(Uuid),
 }
 
 #[component]
@@ -411,8 +602,8 @@ pub fn SourcesSettingsView(
     set_sources: WriteSignal<Vec<SourceView>>,
     defaults: SourceDefaultsView,
     target_space: String,
-    pending_draft: ReadSignal<Option<SourceDraftView>>,
-    set_pending_draft: WriteSignal<Option<SourceDraftView>>,
+    pending_draft: ReadSignal<Option<BoundSourceDraft>>,
+    set_pending_draft: WriteSignal<Option<BoundSourceDraft>>,
     route: Signal<SettingsRoute>,
     on_select_route: Callback<SettingsRoute>,
     on_replace_route: Callback<SettingsRoute>,
@@ -422,6 +613,7 @@ pub fn SourcesSettingsView(
     on_auth_err: impl Fn(ApiClientError) + Copy + Send + Sync + 'static,
 ) -> impl IntoView {
     let alive = AliveGuard::new();
+    let editor_gen = GenCounter::new();
     let api_store = StoredValue::new_local(api);
     let target_space_store = StoredValue::new_local(target_space);
 
@@ -432,15 +624,41 @@ pub fn SourcesSettingsView(
     let (confirm_delete, set_confirm_delete) = signal(Option::<SourceView>::None);
     let (saving, set_saving) = signal(false);
     let (editor_error, set_editor_error) = signal(Option::<String>::None);
+    let (clear_secret_nonce, set_clear_secret_nonce) = signal(0u64);
 
     let route_target = Memo::new(move |_| route.get().source);
 
-    // Clear chosen add-kind whenever leaving New mode.
+    // Memoize the active editor view identity so unrelated mutations to other sources (or
+    // toggle/sync updates on the active source) do NOT unmount/recreate dirty form inputs.
+    let active_editor = Memo::new(move |_| match route_target.get() {
+        None => ActiveEditorView::List,
+        Some(SourceRouteTarget::New) => {
+            let draft_kind = pending_draft
+                .get()
+                .filter(|b| b.target == SourceRouteTarget::New)
+                .map(|b| b.kind);
+            match add_kind.get().or(draft_kind) {
+                Some(kind) => ActiveEditorView::Add(kind),
+                None => ActiveEditorView::Picker,
+            }
+        }
+        Some(SourceRouteTarget::Edit(edit_id)) => {
+            match sources.get().iter().find(|s| s.id == edit_id) {
+                Some(src) => ActiveEditorView::Edit(edit_id, src.source_kind()),
+                None => ActiveEditorView::MissingEdit(edit_id),
+            }
+        }
+    });
+
+    // Bump editor generation and reset transient editor flags whenever the active editor changes.
     Effect::new(move || {
-        if route_target.get() != Some(SourceRouteTarget::New) {
+        let cur = active_editor.get();
+        let _ = editor_gen.next_token();
+        if !matches!(cur, ActiveEditorView::Picker | ActiveEditorView::Add(_)) {
             set_add_kind.set(None);
         }
         set_editor_error.set(None);
+        set_saving.set(false);
     });
 
     let set_busy = move |id: Uuid, action: Option<BusyAction>| {
@@ -455,13 +673,16 @@ pub fn SourcesSettingsView(
     };
 
     let run_test = Callback::new(move |src: SourceView| {
+        let id = src.id;
+        if busy_by_source.get_untracked().contains_key(&id) {
+            return;
+        }
         let Some(client) = api_store.try_get_value() else {
             return;
         };
         let Some(alive_tok) = alive.token() else {
             return;
         };
-        let id = src.id;
         let name = src.name.clone();
         let is_paperless = src.is_paperless();
         set_busy(id, Some(BusyAction::Test));
@@ -474,8 +695,10 @@ pub fn SourcesSettingsView(
             match res {
                 Ok(test_res) => {
                     if is_paperless {
-                        let tags = test_res.tags.unwrap_or_default();
-                        let count = test_res.document_count.unwrap_or(0);
+                        let (count, tags) = match test_res.paperless() {
+                            Some(p) => (p.document_count, p.tags.clone()),
+                            None => (0, Vec::new()),
+                        };
                         let tag_len = tags.len();
                         let _ = set_discovered_tags.try_update(|m| {
                             m.insert(id, tags);
@@ -486,7 +709,10 @@ pub fn SourcesSettingsView(
                             "Connected to \"{name}\" - {count} {doc_word} accessible ({tag_len} {tag_word})."
                         ));
                     } else {
-                        let folders = test_res.folders.unwrap_or_default();
+                        let folders = test_res
+                            .folders()
+                            .map(<[String]>::to_vec)
+                            .unwrap_or_default();
                         let folder_len = folders.len();
                         let _ = set_discovered_folders.try_update(|m| {
                             m.insert(id, folders);
@@ -512,13 +738,16 @@ pub fn SourcesSettingsView(
     });
 
     let run_sync = Callback::new(move |src: SourceView| {
+        let id = src.id;
+        if busy_by_source.get_untracked().contains_key(&id) {
+            return;
+        }
         let Some(client) = api_store.try_get_value() else {
             return;
         };
         let Some(alive_tok) = alive.token() else {
             return;
         };
-        let id = src.id;
         let name = src.name.clone();
         set_busy(id, Some(BusyAction::Sync));
         spawn_local(async move {
@@ -575,13 +804,16 @@ pub fn SourcesSettingsView(
     });
 
     let run_toggle = Callback::new(move |src: SourceView| {
+        let id = src.id;
+        if busy_by_source.get_untracked().contains_key(&id) {
+            return;
+        }
         let Some(client) = api_store.try_get_value() else {
             return;
         };
         let Some(alive_tok) = alive.token() else {
             return;
         };
-        let id = src.id;
         let name = src.name.clone();
         set_busy(id, Some(BusyAction::Toggle));
         spawn_local(async move {
@@ -618,13 +850,16 @@ pub fn SourcesSettingsView(
     });
 
     let execute_delete = move |src: SourceView| {
+        let id = src.id;
+        if busy_by_source.get_untracked().contains_key(&id) {
+            return;
+        }
         let Some(client) = api_store.try_get_value() else {
             return;
         };
         let Some(alive_tok) = alive.token() else {
             return;
         };
-        let id = src.id;
         let name = src.name.clone();
         set_confirm_delete.set(None);
         set_busy(id, Some(BusyAction::Delete));
@@ -643,6 +878,12 @@ pub fn SourcesSettingsView(
                     let _ = set_discovered_tags.try_update(|m| {
                         m.remove(&id);
                     });
+                    if pending_draft
+                        .get_untracked()
+                        .is_some_and(|b| b.target == SourceRouteTarget::Edit(id))
+                    {
+                        let _ = set_pending_draft.try_set(None);
+                    }
                     if route_target.get_untracked() == Some(SourceRouteTarget::Edit(id)) {
                         let _ = on_select_route.try_run(SettingsRoute::sources(None));
                     }
@@ -660,14 +901,28 @@ pub fn SourcesSettingsView(
     };
 
     let submit_payload = Callback::new(move |(edit_id, payload): (Option<Uuid>, SourcePayload)| {
+        if saving.get_untracked() {
+            return;
+        }
+        if let Some(id) = edit_id
+            && busy_by_source.get_untracked().contains_key(&id)
+        {
+            return;
+        }
         let Some(client) = api_store.try_get_value() else {
             return;
         };
         let Some(alive_tok) = alive.token() else {
             return;
         };
+        let Some((save_seq, editor_arc)) = editor_gen.current_token() else {
+            return;
+        };
         set_editor_error.set(None);
         set_saving.set(true);
+        if let Some(id) = edit_id {
+            set_busy(id, Some(BusyAction::Save));
+        }
         spawn_local(async move {
             let res = match edit_id {
                 Some(id) => client.update_source(id, &payload).await,
@@ -676,18 +931,27 @@ pub fn SourcesSettingsView(
             if !alive_tok.load(Ordering::Acquire) {
                 return;
             }
+            if let Some(id) = edit_id {
+                set_busy(id, None);
+            }
+            let same_editor = editor_arc.load(Ordering::Acquire) == save_seq;
+            if same_editor {
+                let _ = set_saving.try_set(false);
+            }
             match res {
                 Ok(env) => {
                     let saved = env.source;
-                    let _ = set_pending_draft.try_set(None);
-                    let _ = set_saving.try_set(false);
                     if let Some(id) = edit_id {
                         let _ = set_sources.try_update(|list| {
                             if let Some(slot) = list.iter_mut().find(|s| s.id == id) {
                                 *slot = saved.clone();
                             }
                         });
-                        let _ = on_select_route.try_run(SettingsRoute::sources(None));
+                        if same_editor {
+                            let _ = set_clear_secret_nonce.try_update(|n| *n = n.saturating_add(1));
+                            let _ = set_pending_draft.try_set(None);
+                            let _ = on_select_route.try_run(SettingsRoute::sources(None));
+                        }
                         if saved.is_paperless() {
                             on_flash(format!("Saved changes to \"{}\".", saved.name));
                         } else if saved.sync_mode == SyncModeWire::Auto {
@@ -702,18 +966,23 @@ pub fn SourcesSettingsView(
                         let created_id = saved.id;
                         let created_for_test = saved.clone();
                         let _ = set_sources.try_update(|list| list.push(saved));
-                        let _ = on_replace_route.try_run(SettingsRoute::sources(Some(
-                            SourceRouteTarget::Edit(created_id),
-                        )));
+                        if same_editor {
+                            let _ = set_clear_secret_nonce.try_update(|n| *n = n.saturating_add(1));
+                            let _ = set_pending_draft.try_set(None);
+                            let _ = on_replace_route.try_run(SettingsRoute::sources(Some(
+                                SourceRouteTarget::Edit(created_id),
+                            )));
+                        }
                         let _ = run_test.try_run(created_for_test);
                     }
                 }
                 Err(err) => {
-                    let _ = set_saving.try_set(false);
                     if is_auth_redirect_error(&err) {
                         on_auth_err(err);
-                    } else {
+                    } else if same_editor {
                         let _ = set_editor_error.try_set(Some(err.message));
+                    } else {
+                        on_flash(format!("Failed to save connector: {}", err.message));
                     }
                 }
             }
@@ -733,325 +1002,339 @@ pub fn SourcesSettingsView(
 
     view! {
         <div>
-            {move || {
-                let target = route_target.get();
-                let draft_now = pending_draft.get();
-                let all_sources = sources.get();
-
-                match target {
-                    None => {
-                        view! {
-                            <div class="section-card">
-                                <div class="filter-bar" style="justify-content:space-between;margin-bottom:14px;">
-                                    <div>
-                                        <h2 style="margin:0;">"Connectors"</h2>
-                                        <p class="muted" style="margin:4px 0 0;">
-                                            "Connect read-only IMAP mailboxes or Paperless-ngx instances for selective import in Feed."
-                                        </p>
-                                    </div>
-                                    <div class="btn-row">
-                                        {(!all_sources.is_empty()).then(|| view! {
-                                            <button
-                                                type="button"
-                                                class="btn btn-sm"
-                                                on:click=move |_| {
-                                                    let _ = on_open_feed_source.try_run(None);
-                                                }
-                                            >
-                                                "Open Feed"
-                                            </button>
-                                        })}
-                                        <button
-                                            type="button"
-                                            class="btn btn-primary btn-sm"
-                                            on:click=move |_| {
-                                                set_add_kind.set(None);
-                                                let _ = on_select_route.try_run(SettingsRoute::sources(Some(SourceRouteTarget::New)));
-                                            }
-                                        >
-                                            "Add connector"
-                                        </button>
-                                    </div>
-                                </div>
-
-                                {if all_sources.is_empty() {
-                                    view! {
-                                        <div class="empty-state" style="padding:20px 0;">
-                                            <p class="muted" style="margin-top:0;">
-                                                "No external sources connected yet."
-                                            </p>
-                                            <div class="btn-row">
-                                                <button
-                                                    type="button"
-                                                    class="btn btn-primary btn-sm"
-                                                    on:click=move |_| {
-                                                        set_add_kind.set(Some(SourceKindWire::Imap));
-                                                        let _ = on_select_route.try_run(SettingsRoute::sources(Some(SourceRouteTarget::New)));
-                                                    }
-                                                >
-                                                    "Add Email (IMAP)"
-                                                </button>
-                                                <button
-                                                    type="button"
-                                                    class="btn btn-sm"
-                                                    on:click=move |_| {
-                                                        set_add_kind.set(Some(SourceKindWire::Paperless));
-                                                        let _ = on_select_route.try_run(SettingsRoute::sources(Some(SourceRouteTarget::New)));
-                                                    }
-                                                >
-                                                    "Add Paperless-ngx"
-                                                </button>
-                                            </div>
-                                        </div>
-                                    }.into_any()
-                                } else {
-                                    view! {
-                                        <div style="display:flex;flex-direction:column;gap:10px;">
-                                            {all_sources.into_iter().map(|src| {
-                                                let src_id = src.id;
-                                                let is_paperless = src.is_paperless();
-                                                let is_auto = !is_paperless && src.sync_mode == SyncModeWire::Auto;
-                                                let subtitle = if is_paperless {
-                                                    src.base_url.clone().unwrap_or_default()
-                                                } else {
-                                                    format!("{} ({}:{})", src.username, src.host, src.port)
-                                                };
-                                                let mode_label = if is_paperless {
-                                                    if src.save_pdf == Some(true) {
-                                                        "Reference + Vault PDF"
-                                                    } else {
-                                                        "Zero-copy reference"
-                                                    }
-                                                } else if is_auto {
-                                                    "Auto-import"
-                                                } else {
-                                                    "Triage in Feed"
-                                                };
-                                                let last_err = src.last_error.clone();
-                                                let src_for_test = src.clone();
-                                                let src_for_sync = src.clone();
-                                                let src_for_toggle = src.clone();
-                                                let src_for_delete = src.clone();
-                                                let enabled = src.enabled;
-                                                view! {
-                                                    <div class="section-card" style="padding:14px;">
-                                                        <div class="filter-bar" style="justify-content:space-between;align-items:flex-start;gap:10px;">
-                                                            <div>
-                                                                <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
-                                                                    <strong>{src.name.clone()}</strong>
-                                                                    <span class="badge">
-                                                                        {if is_paperless { "Paperless-ngx" } else { "IMAP" }}
-                                                                    </span>
-                                                                    <span class="badge">
-                                                                        {mode_label}
-                                                                    </span>
-                                                                    <span class="badge">
-                                                                        {if enabled { "Active" } else { "Paused" }}
-                                                                    </span>
-                                                                </div>
-                                                                <div class="muted" style="font-size:13px;margin-top:4px;">
-                                                                    <code>{subtitle}</code>
-                                                                    {src.last_sync_at.as_ref().map(|ts| format!(" | Last sync: {ts}"))}
-                                                                </div>
-                                                                {last_err.map(|e| view! {
-                                                                    <div class="field-error" style="margin-top:6px;">
-                                                                        {format!("Last error: {e}")}
-                                                                    </div>
-                                                                })}
-                                                            </div>
-                                                            <div class="btn-row">
-                                                                <button
-                                                                    type="button"
-                                                                    class="btn btn-sm"
-                                                                    on:click=move |_| {
-                                                                        let _ = on_open_feed_source.try_run(Some(src_id));
-                                                                    }
-                                                                >
-                                                                    "Feed"
-                                                                </button>
-                                                                {is_auto.then(|| {
-                                                                    let s = src_for_sync.clone();
-                                                                    view! {
-                                                                        <button
-                                                                            type="button"
-                                                                            class="btn btn-sm"
-                                                                            disabled=move || busy_by_source.get().contains_key(&src_id)
-                                                                            on:click=move |_| {
-                                                                                let _ = run_sync.try_run(s.clone());
-                                                                            }
-                                                                        >
-                                                                            {move || if busy_by_source.get().get(&src_id) == Some(&BusyAction::Sync) { "Syncing..." } else { "Sync now" }}
-                                                                        </button>
-                                                                    }
-                                                                })}
-                                                                <button
-                                                                    type="button"
-                                                                    class="btn btn-sm"
-                                                                    disabled=move || busy_by_source.get().contains_key(&src_id)
-                                                                    on:click=move |_| {
-                                                                        let _ = run_test.try_run(src_for_test.clone());
-                                                                    }
-                                                                >
-                                                                    {move || if busy_by_source.get().get(&src_id) == Some(&BusyAction::Test) { "Testing..." } else { "Test" }}
-                                                                </button>
-                                                                <button
-                                                                    type="button"
-                                                                    class="btn btn-sm"
-                                                                    disabled=move || busy_by_source.get().contains_key(&src_id)
-                                                                    on:click=move |_| {
-                                                                        let _ = run_toggle.try_run(src_for_toggle.clone());
-                                                                    }
-                                                                >
-                                                                    {move || if busy_by_source.get().get(&src_id) == Some(&BusyAction::Toggle) {
-                                                                        "Updating..."
-                                                                    } else if enabled {
-                                                                        "Pause"
-                                                                    } else {
-                                                                        "Resume"
-                                                                    }}
-                                                                </button>
-                                                                <button
-                                                                    type="button"
-                                                                    class="btn btn-sm"
-                                                                    on:click=move |_| {
-                                                                        let _ = on_select_route.try_run(SettingsRoute::sources(Some(SourceRouteTarget::Edit(src_id))));
-                                                                    }
-                                                                >
-                                                                    "Edit"
-                                                                </button>
-                                                                <button
-                                                                    type="button"
-                                                                    class="btn btn-danger btn-sm"
-                                                                    disabled=move || busy_by_source.get().contains_key(&src_id)
-                                                                    on:click=move |_| {
-                                                                        let _ = request_delete.try_run(src_for_delete.clone());
-                                                                    }
-                                                                >
-                                                                    "Delete"
-                                                                </button>
-                                                            </div>
-                                                        </div>
-                                                    </div>
-                                                }
-                                            }).collect_view()}
-                                        </div>
-                                    }.into_any()
-                                }}
+            {move || match active_editor.get() {
+                ActiveEditorView::List => view! {
+                    <div class="section-card">
+                        <div class="filter-bar" style="justify-content:space-between;margin-bottom:14px;">
+                            <div>
+                                <h2 style="margin:0;">"Connectors"</h2>
+                                <p class="muted" style="margin:4px 0 0;">
+                                    "Connect read-only IMAP mailboxes or Paperless-ngx instances for selective import in Feed."
+                                </p>
                             </div>
-                        }.into_any()
-                    }
-                    Some(SourceRouteTarget::New) => {
-                        let chosen = add_kind.get().or_else(|| draft_now.as_ref().and_then(|d| d.kind));
-                        match chosen {
-                            None => view! {
-                                <div class="section-card">
-                                    <div class="filter-bar" style="justify-content:space-between;margin-bottom:14px;">
-                                        <div>
-                                            <h2 style="margin:0;">"Add connector"</h2>
-                                            <p class="muted" style="margin:4px 0 0;">
-                                                "Choose an external source for selective import into your spaces."
-                                            </p>
-                                        </div>
-                                        <button
-                                            type="button"
-                                            class="btn btn-sm"
-                                            on:click=move |_| {
-                                                let _ = back_to_list.try_run(());
-                                            }
-                                        >
-                                            "Back to Connectors"
-                                        </button>
-                                    </div>
-                                    <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(260px,1fr));gap:12px;">
-                                        <button
-                                            type="button"
-                                            class="section-card"
-                                            style="text-align:left;cursor:pointer;"
-                                            on:click=move |_| set_add_kind.set(Some(SourceKindWire::Imap))
-                                        >
-                                            <strong>"Email (IMAP)"</strong>
-                                            <p class="muted" style="margin:6px 0 0;font-size:13px;">
-                                                "Triage mailboxes and import selected messages + attachments."
-                                            </p>
-                                        </button>
-                                        <button
-                                            type="button"
-                                            class="section-card"
-                                            style="text-align:left;cursor:pointer;"
-                                            on:click=move |_| set_add_kind.set(Some(SourceKindWire::Paperless))
-                                        >
-                                            <strong>"Paperless-ngx"</strong>
-                                            <p class="muted" style="margin:6px 0 0;font-size:13px;">
-                                                "Browse OCR documents and import with zero-copy paperless:doc/<id> references."
-                                            </p>
-                                        </button>
-                                    </div>
-                                </div>
-                            }.into_any(),
-                            Some(SourceKindWire::Paperless) => view! {
-                                <PaperlessSourceEditor
-                                    source=None
-                                    draft=draft_now
-                                    saving=saving
-                                    server_error=editor_error
-                                    busy=Signal::derive(|| None)
-                                    discovered_tags=Signal::derive(Vec::new)
-                                    on_back=back_to_list
-                                    on_submit=submit_payload
-                                    on_test=run_test
-                                    on_toggle=run_toggle
-                                    on_delete=request_delete
-                                    on_dismiss_draft=Callback::new(move |()| set_pending_draft.set(None))
-                                />
-                            }.into_any(),
-                            Some(SourceKindWire::Imap) => view! {
-                                <ImapSourceEditor
-                                    source=None
-                                    draft=draft_now
-                                    defaults=defaults.clone()
-                                    target_space=target_space_store.try_get_value().unwrap_or_default()
-                                    saving=saving
-                                    server_error=editor_error
-                                    busy=Signal::derive(|| None)
-                                    discovered_folders=Signal::derive(Vec::new)
-                                    on_back=back_to_list
-                                    on_submit=submit_payload
-                                    on_test=run_test
-                                    on_sync=run_sync
-                                    on_toggle=run_toggle
-                                    on_delete=request_delete
-                                    on_dismiss_draft=Callback::new(move |()| set_pending_draft.set(None))
-                                />
-                            }.into_any(),
-                        }
-                    }
-                    Some(SourceRouteTarget::Edit(edit_id)) => {
-                        let Some(src) = all_sources.into_iter().find(|s| s.id == edit_id) else {
-                            return view! {
-                                <div class="section-card">
-                                    <h3 style="margin-top:0;">"Connector not found"</h3>
-                                    <p class="muted">"This connector no longer exists or belongs to another account."</p>
+                            <div class="btn-row">
+                                {move || (!sources.get().is_empty()).then(|| view! {
                                     <button
                                         type="button"
                                         class="btn btn-sm"
                                         on:click=move |_| {
-                                            let _ = back_to_list.try_run(());
+                                            let _ = on_open_feed_source.try_run(None);
                                         }
                                     >
-                                        "Back to Connectors"
+                                        "Open Feed"
                                     </button>
+                                })}
+                                <button
+                                    type="button"
+                                    class="btn btn-primary btn-sm"
+                                    on:click=move |_| {
+                                        set_pending_draft.set(None);
+                                        set_add_kind.set(None);
+                                        let _ = on_select_route.try_run(SettingsRoute::sources(Some(SourceRouteTarget::New)));
+                                    }
+                                >
+                                    "Add connector"
+                                </button>
+                            </div>
+                        </div>
+
+                        {move || {
+                            let all_sources = sources.get();
+                            if all_sources.is_empty() {
+                                return view! {
+                                    <div class="empty-state" style="padding:20px 0;">
+                                        <p class="muted" style="margin-top:0;">
+                                            "No external sources connected yet."
+                                        </p>
+                                        <div class="btn-row">
+                                            <button
+                                                type="button"
+                                                class="btn btn-primary btn-sm"
+                                                on:click=move |_| {
+                                                    set_pending_draft.set(None);
+                                                    set_add_kind.set(Some(SourceKindWire::Imap));
+                                                    let _ = on_select_route.try_run(SettingsRoute::sources(Some(SourceRouteTarget::New)));
+                                                }
+                                            >
+                                                "Add Email (IMAP)"
+                                            </button>
+                                            <button
+                                                type="button"
+                                                class="btn btn-sm"
+                                                on:click=move |_| {
+                                                    set_pending_draft.set(None);
+                                                    set_add_kind.set(Some(SourceKindWire::Paperless));
+                                                    let _ = on_select_route.try_run(SettingsRoute::sources(Some(SourceRouteTarget::New)));
+                                                }
+                                            >
+                                                "Add Paperless-ngx"
+                                            </button>
+                                        </div>
+                                    </div>
+                                }.into_any();
+                            }
+                            view! {
+                                <div style="display:flex;flex-direction:column;gap:10px;">
+                                    {all_sources.into_iter().map(|src| {
+                                        let src_id = src.id;
+                                        let is_paperless = src.is_paperless();
+                                        let is_auto = !is_paperless && src.sync_mode == SyncModeWire::Auto;
+                                        let subtitle = if is_paperless {
+                                            src.base_url.clone().unwrap_or_default()
+                                        } else {
+                                            format!("{} ({}:{})", src.username, src.host, src.port)
+                                        };
+                                        let mode_label = if is_paperless {
+                                            if src.save_pdf == Some(true) {
+                                                "Reference + Vault PDF"
+                                            } else {
+                                                "Zero-copy reference"
+                                            }
+                                        } else if is_auto {
+                                            "Auto-import"
+                                        } else {
+                                            "Triage in Feed"
+                                        };
+                                        let last_err = src.last_error.clone();
+                                        let src_for_test = src.clone();
+                                        let src_for_sync = src.clone();
+                                        let src_for_toggle = src.clone();
+                                        let src_for_delete = src.clone();
+                                        let enabled = src.enabled;
+                                        view! {
+                                            <div class="section-card" style="padding:14px;">
+                                                <div class="filter-bar" style="justify-content:space-between;align-items:flex-start;gap:10px;">
+                                                    <div>
+                                                        <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+                                                            <strong>{src.name.clone()}</strong>
+                                                            <span class="badge">
+                                                                {if is_paperless { "Paperless-ngx" } else { "IMAP" }}
+                                                            </span>
+                                                            <span class="badge">{mode_label}</span>
+                                                            <span class="badge">
+                                                                {if enabled { "Active" } else { "Paused" }}
+                                                            </span>
+                                                        </div>
+                                                        <div class="muted" style="font-size:13px;margin-top:4px;">
+                                                            <code>{subtitle}</code>
+                                                            {src.last_sync_at.as_ref().map(|ts| format!(" | Last sync: {ts}"))}
+                                                        </div>
+                                                        {last_err.map(|e| view! {
+                                                            <div class="field-error" style="margin-top:6px;">
+                                                                {format!("Last error: {e}")}
+                                                            </div>
+                                                        })}
+                                                    </div>
+                                                    <div class="btn-row">
+                                                        <button
+                                                            type="button"
+                                                            class="btn btn-sm"
+                                                            on:click=move |_| {
+                                                                let _ = on_open_feed_source.try_run(Some(src_id));
+                                                            }
+                                                        >
+                                                            "Feed"
+                                                        </button>
+                                                        {is_auto.then(|| {
+                                                            let s = src_for_sync.clone();
+                                                            view! {
+                                                                <button
+                                                                    type="button"
+                                                                    class="btn btn-sm"
+                                                                    disabled=move || busy_by_source.get().contains_key(&src_id)
+                                                                    on:click=move |_| {
+                                                                        let _ = run_sync.try_run(s.clone());
+                                                                    }
+                                                                >
+                                                                    {move || if busy_by_source.get().get(&src_id) == Some(&BusyAction::Sync) { "Syncing..." } else { "Sync now" }}
+                                                                </button>
+                                                            }
+                                                        })}
+                                                        <button
+                                                            type="button"
+                                                            class="btn btn-sm"
+                                                            disabled=move || busy_by_source.get().contains_key(&src_id)
+                                                            on:click=move |_| {
+                                                                let _ = run_test.try_run(src_for_test.clone());
+                                                            }
+                                                        >
+                                                            {move || if busy_by_source.get().get(&src_id) == Some(&BusyAction::Test) { "Testing..." } else { "Test" }}
+                                                        </button>
+                                                        <button
+                                                            type="button"
+                                                            class="btn btn-sm"
+                                                            disabled=move || busy_by_source.get().contains_key(&src_id)
+                                                            on:click=move |_| {
+                                                                let _ = run_toggle.try_run(src_for_toggle.clone());
+                                                            }
+                                                        >
+                                                            {move || if busy_by_source.get().get(&src_id) == Some(&BusyAction::Toggle) {
+                                                                "Updating..."
+                                                            } else if enabled {
+                                                                "Pause"
+                                                            } else {
+                                                                "Resume"
+                                                            }}
+                                                        </button>
+                                                        <button
+                                                            type="button"
+                                                            class="btn btn-sm"
+                                                            on:click=move |_| {
+                                                                set_pending_draft.set(None);
+                                                                let _ = on_select_route.try_run(SettingsRoute::sources(Some(SourceRouteTarget::Edit(src_id))));
+                                                            }
+                                                        >
+                                                            "Edit"
+                                                        </button>
+                                                        <button
+                                                            type="button"
+                                                            class="btn btn-danger btn-sm"
+                                                            disabled=move || busy_by_source.get().contains_key(&src_id)
+                                                            on:click=move |_| {
+                                                                let _ = request_delete.try_run(src_for_delete.clone());
+                                                            }
+                                                        >
+                                                            "Delete"
+                                                        </button>
+                                                    </div>
+                                                </div>
+                                            </div>
+                                        }
+                                    }).collect_view()}
                                 </div>
-                            }.into_any();
-                        };
-                        let busy_sig = Signal::derive(move || busy_by_source.get().get(&edit_id).copied());
-                        if src.is_paperless() {
+                            }.into_any()
+                        }}
+                    </div>
+                }.into_any(),
+                ActiveEditorView::Picker => view! {
+                    <div class="section-card">
+                        <div class="filter-bar" style="justify-content:space-between;margin-bottom:14px;">
+                            <div>
+                                <h2 style="margin:0;">"Add connector"</h2>
+                                <p class="muted" style="margin:4px 0 0;">
+                                    "Choose an external source for selective import into your spaces."
+                                </p>
+                            </div>
+                            <button
+                                type="button"
+                                class="btn btn-sm"
+                                on:click=move |_| {
+                                    let _ = back_to_list.try_run(());
+                                }
+                            >
+                                "Back to Connectors"
+                            </button>
+                        </div>
+                        <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(260px,1fr));gap:12px;">
+                            <button
+                                type="button"
+                                class="section-card"
+                                style="text-align:left;cursor:pointer;"
+                                on:click=move |_| set_add_kind.set(Some(SourceKindWire::Imap))
+                            >
+                                <strong>"Email (IMAP)"</strong>
+                                <p class="muted" style="margin:6px 0 0;font-size:13px;">
+                                    "Triage mailboxes and import selected messages + attachments."
+                                </p>
+                            </button>
+                            <button
+                                type="button"
+                                class="section-card"
+                                style="text-align:left;cursor:pointer;"
+                                on:click=move |_| set_add_kind.set(Some(SourceKindWire::Paperless))
+                            >
+                                <strong>"Paperless-ngx"</strong>
+                                <p class="muted" style="margin:6px 0 0;font-size:13px;">
+                                    "Browse OCR documents and import with zero-copy paperless:doc/<id> references."
+                                </p>
+                            </button>
+                        </div>
+                    </div>
+                }.into_any(),
+                ActiveEditorView::Add(kind) => {
+                    let matching_draft = pending_draft
+                        .get_untracked()
+                        .filter(|b| b.target == SourceRouteTarget::New && b.kind == kind)
+                        .map(|b| b.draft);
+                    let show_draft_banner = Signal::derive(move || {
+                        pending_draft
+                            .get()
+                            .is_some_and(|b| b.target == SourceRouteTarget::New && b.kind == kind)
+                    });
+                    match kind {
+                        SourceKindWire::Paperless => view! {
+                            <PaperlessSourceEditor
+                                initial_source=None
+                                live_source=Signal::derive(|| None)
+                                draft=matching_draft
+                                show_draft_banner=show_draft_banner
+                                clear_secret_nonce=clear_secret_nonce
+                                saving=saving
+                                server_error=editor_error
+                                busy=Signal::derive(|| None)
+                                discovered_tags=Signal::derive(Vec::new)
+                                on_back=back_to_list
+                                on_submit=submit_payload
+                                on_test=run_test
+                                on_toggle=run_toggle
+                                on_delete=request_delete
+                                on_dismiss_draft=Callback::new(move |()| set_pending_draft.set(None))
+                            />
+                        }.into_any(),
+                        SourceKindWire::Imap => view! {
+                            <ImapSourceEditor
+                                initial_source=None
+                                live_source=Signal::derive(|| None)
+                                draft=matching_draft
+                                show_draft_banner=show_draft_banner
+                                clear_secret_nonce=clear_secret_nonce
+                                defaults=defaults.clone()
+                                target_space=target_space_store.try_get_value().unwrap_or_default()
+                                saving=saving
+                                server_error=editor_error
+                                busy=Signal::derive(|| None)
+                                discovered_folders=Signal::derive(Vec::new)
+                                on_back=back_to_list
+                                on_submit=submit_payload
+                                on_test=run_test
+                                on_sync=run_sync
+                                on_toggle=run_toggle
+                                on_delete=request_delete
+                                on_dismiss_draft=Callback::new(move |()| set_pending_draft.set(None))
+                            />
+                        }.into_any(),
+                    }
+                }
+                ActiveEditorView::Edit(edit_id, kind) => {
+                    let initial_source = sources
+                        .get_untracked()
+                        .into_iter()
+                        .find(|s| s.id == edit_id);
+                    let live_source = Signal::derive(move || {
+                        sources.get().into_iter().find(|s| s.id == edit_id)
+                    });
+                    let matching_draft = pending_draft
+                        .get_untracked()
+                        .filter(|b| b.target == SourceRouteTarget::Edit(edit_id) && b.kind == kind)
+                        .map(|b| b.draft);
+                    let show_draft_banner = Signal::derive(move || {
+                        pending_draft
+                            .get()
+                            .is_some_and(|b| b.target == SourceRouteTarget::Edit(edit_id) && b.kind == kind)
+                    });
+                    let busy_sig = Signal::derive(move || busy_by_source.get().get(&edit_id).copied());
+                    match kind {
+                        SourceKindWire::Paperless => {
                             let tags_sig = Signal::derive(move || {
                                 discovered_tags.get().get(&edit_id).cloned().unwrap_or_default()
                             });
                             view! {
                                 <PaperlessSourceEditor
-                                    source=Some(src)
-                                    draft=draft_now
+                                    initial_source=initial_source
+                                    live_source=live_source
+                                    draft=matching_draft
+                                    show_draft_banner=show_draft_banner
+                                    clear_secret_nonce=clear_secret_nonce
                                     saving=saving
                                     server_error=editor_error
                                     busy=busy_sig
@@ -1064,14 +1347,18 @@ pub fn SourcesSettingsView(
                                     on_dismiss_draft=Callback::new(move |()| set_pending_draft.set(None))
                                 />
                             }.into_any()
-                        } else {
+                        }
+                        SourceKindWire::Imap => {
                             let folders_sig = Signal::derive(move || {
                                 discovered_folders.get().get(&edit_id).cloned().unwrap_or_default()
                             });
                             view! {
                                 <ImapSourceEditor
-                                    source=Some(src)
-                                    draft=draft_now
+                                    initial_source=initial_source
+                                    live_source=live_source
+                                    draft=matching_draft
+                                    show_draft_banner=show_draft_banner
+                                    clear_secret_nonce=clear_secret_nonce
                                     defaults=defaults.clone()
                                     target_space=target_space_store.try_get_value().unwrap_or_default()
                                     saving=saving
@@ -1090,6 +1377,21 @@ pub fn SourcesSettingsView(
                         }
                     }
                 }
+                ActiveEditorView::MissingEdit(_) => view! {
+                    <div class="section-card">
+                        <h3 style="margin-top:0;">"Connector not found"</h3>
+                        <p class="muted">"This connector no longer exists or belongs to another account."</p>
+                        <button
+                            type="button"
+                            class="btn btn-sm"
+                            on:click=move |_| {
+                                let _ = back_to_list.try_run(());
+                            }
+                        >
+                            "Back to Connectors"
+                        </button>
+                    </div>
+                }.into_any(),
             }}
 
             {move || confirm_delete.get().map(|src| {
@@ -1117,8 +1419,11 @@ pub fn SourcesSettingsView(
 
 #[component]
 fn PaperlessSourceEditor(
-    source: Option<SourceView>,
+    initial_source: Option<SourceView>,
+    live_source: Signal<Option<SourceView>>,
     draft: Option<SourceDraftView>,
+    show_draft_banner: Signal<bool>,
+    clear_secret_nonce: ReadSignal<u64>,
     saving: ReadSignal<bool>,
     server_error: ReadSignal<Option<String>>,
     busy: Signal<Option<BusyAction>>,
@@ -1130,33 +1435,36 @@ fn PaperlessSourceEditor(
     on_delete: Callback<SourceView>,
     on_dismiss_draft: Callback<()>,
 ) -> impl IntoView {
-    let is_edit = source.is_some();
-    let edit_id = source.as_ref().map(|s| s.id);
-    let existing_base_url = source.as_ref().and_then(|s| s.base_url.clone());
+    let is_edit = initial_source.is_some();
+    let edit_id = initial_source.as_ref().map(|s| s.id);
+    let existing_base_url = initial_source.as_ref().and_then(|s| s.base_url.clone());
 
-    let mut init_name = source
+    let mut init_name = initial_source
         .as_ref()
         .map(|s| s.name.clone())
         .unwrap_or_else(|| "Home Paperless".to_string());
     let mut init_base_url = existing_base_url.clone().unwrap_or_default();
-    let mut init_default_tags = source
+    let mut init_default_tags = initial_source
         .as_ref()
         .map(|s| s.default_tags.join(", "))
         .unwrap_or_else(|| "paperless".to_string());
-    let mut init_include_tags = source
+    let mut init_include_tags = initial_source
         .as_ref()
         .and_then(|s| s.include_tags.as_ref())
         .map(|v| v.join(", "))
         .unwrap_or_default();
-    let mut init_save_pdf = source.as_ref().and_then(|s| s.save_pdf).unwrap_or(false);
-    let mut init_enabled = source.as_ref().map(|s| s.enabled).unwrap_or(true);
+    let mut init_save_pdf = initial_source
+        .as_ref()
+        .and_then(|s| s.save_pdf)
+        .unwrap_or(false);
+    let mut init_enabled = initial_source.as_ref().map(|s| s.enabled).unwrap_or(true);
 
-    let has_draft = draft.is_some();
     if let Some(d) = &draft {
         if let Some(n) = d.name.as_ref().filter(|n| !n.trim().is_empty()) {
             init_name = n.clone();
         }
-        if let Some(u) = &d.base_url {
+        // Only apply endpoint URL from creation drafts (edit setup links cannot change endpoints).
+        if !is_edit && let Some(u) = &d.base_url {
             init_base_url = u.clone();
         }
         if let Some(t) = &d.default_tags {
@@ -1179,8 +1487,25 @@ fn PaperlessSourceEditor(
     let (default_tags, set_default_tags) = signal(init_default_tags);
     let (include_tags, set_include_tags) = signal(init_include_tags);
     let (save_pdf, set_save_pdf) = signal(init_save_pdf);
-    let (enabled, _set_enabled) = signal(init_enabled);
+    let (enabled, set_enabled) = signal(init_enabled);
     let (validation_error, set_validation_error) = signal(Option::<String>::None);
+
+    // Sync enabled flag when toggled from action bar without discarding dirty inputs.
+    Effect::new(move || {
+        if let Some(src) = live_source.get() {
+            set_enabled.set(src.enabled);
+        }
+    });
+
+    // Clear secret input signal after a successful save.
+    let mut last_clear_nonce = clear_secret_nonce.get_untracked();
+    Effect::new(move || {
+        let next = clear_secret_nonce.get();
+        if next != last_clear_nonce {
+            last_clear_nonce = next;
+            set_api_token.set(String::new());
+        }
+    });
 
     let toggle_discovered_tag = move |tag: String| {
         let lower = tag.trim().to_ascii_lowercase();
@@ -1197,6 +1522,8 @@ fn PaperlessSourceEditor(
     };
 
     let existing_url_store = StoredValue::new_local(existing_base_url);
+    let is_busy = move || saving.get() || busy.get().is_some();
+
     let handle_submit = move |ev: ev::SubmitEvent| {
         ev.prevent_default();
         set_validation_error.set(None);
@@ -1215,22 +1542,17 @@ fn PaperlessSourceEditor(
             Ok(payload) => {
                 let _ = on_submit.try_run((edit_id, payload));
             }
-            Err(msg) => set_validation_error.set(Some(msg)),
+            Err(err) => set_validation_error.set(Some(err.to_string())),
         }
     };
-
-    let heading = source
-        .as_ref()
-        .map(|s| s.name.clone())
-        .unwrap_or_else(|| "Add Paperless-ngx".to_string());
-    let last_error = source.as_ref().and_then(|s| s.last_error.clone());
-    let source_for_actions = source.clone();
 
     view! {
         <div class="section-card">
             <div class="filter-bar" style="justify-content:space-between;margin-bottom:14px;">
                 <div>
-                    <h2 style="margin:0;">{heading}</h2>
+                    <h2 style="margin:0;">
+                        {move || live_source.get().map(|s| s.name).unwrap_or_else(|| "Add Paperless-ngx".to_string())}
+                    </h2>
                     <p class="muted" style="margin:4px 0 0;font-size:13px;">
                         "Browse OCR documents from Paperless-ngx and import with zero-copy paperless:doc/<id> references."
                     </p>
@@ -1247,7 +1569,7 @@ fn PaperlessSourceEditor(
                 </button>
             </div>
 
-            {has_draft.then(|| view! {
+            {move || show_draft_banner.get().then(|| view! {
                 <div class="banner" style="margin-bottom:12px;">
                     <span>"Pre-filled by your AI agent - review settings and enter your API token to save."</span>
                     <button
@@ -1262,7 +1584,7 @@ fn PaperlessSourceEditor(
                 </div>
             })}
 
-            {last_error.map(|e| view! {
+            {move || live_source.get().and_then(|s| s.last_error).map(|e| view! {
                 <div class="banner banner-err" style="margin-bottom:12px;">
                     <span>{format!("Last connection error: {e}")}</span>
                 </div>
@@ -1284,7 +1606,7 @@ fn PaperlessSourceEditor(
                             class="text-input"
                             style="width:100%;"
                             placeholder="Home Paperless"
-                            disabled=move || saving.get()
+                            disabled=is_busy
                             prop:value=move || name.get()
                             on:input=move |ev| set_name.set(event_target_value(&ev))
                         />
@@ -1297,7 +1619,7 @@ fn PaperlessSourceEditor(
                             class="text-input"
                             style="width:100%;"
                             placeholder="https://paperless.example.com"
-                            disabled=move || saving.get()
+                            disabled=is_busy
                             prop:value=move || base_url.get()
                             on:input=move |ev| set_base_url.set(event_target_value(&ev))
                         />
@@ -1317,7 +1639,7 @@ fn PaperlessSourceEditor(
                             "Paste token from Paperless-ngx My Profile"
                         }
                         autocomplete="off"
-                        disabled=move || saving.get()
+                        disabled=is_busy
                         prop:value=move || api_token.get()
                         on:input=move |ev| set_api_token.set(event_target_value(&ev))
                     />
@@ -1335,7 +1657,7 @@ fn PaperlessSourceEditor(
                             class="text-input"
                             style="width:100%;"
                             placeholder="paperless"
-                            disabled=move || saving.get()
+                            disabled=is_busy
                             prop:value=move || default_tags.get()
                             on:input=move |ev| set_default_tags.set(event_target_value(&ev))
                         />
@@ -1348,7 +1670,7 @@ fn PaperlessSourceEditor(
                             class="text-input"
                             style="width:100%;"
                             placeholder="Leave blank to show all documents"
-                            disabled=move || saving.get()
+                            disabled=is_busy
                             prop:value=move || include_tags.get()
                             on:input=move |ev| set_include_tags.set(event_target_value(&ev))
                         />
@@ -1394,7 +1716,7 @@ fn PaperlessSourceEditor(
                             type="radio"
                             name="paperless-storage"
                             prop:checked=move || !save_pdf.get()
-                            disabled=move || saving.get()
+                            disabled=is_busy
                             on:change=move |_| set_save_pdf.set(false)
                         />
                         <span>
@@ -1409,7 +1731,7 @@ fn PaperlessSourceEditor(
                             type="radio"
                             name="paperless-storage"
                             prop:checked=move || save_pdf.get()
-                            disabled=move || saving.get()
+                            disabled=is_busy
                             on:change=move |_| set_save_pdf.set(true)
                         />
                         <span>
@@ -1432,7 +1754,7 @@ fn PaperlessSourceEditor(
                     >
                         "Cancel"
                     </button>
-                    <button type="submit" class="btn btn-primary btn-sm" disabled=move || saving.get()>
+                    <button type="submit" class="btn btn-primary btn-sm" disabled=is_busy>
                         {move || if saving.get() {
                             "Saving..."
                         } else if is_edit {
@@ -1444,7 +1766,7 @@ fn PaperlessSourceEditor(
                 </div>
             </form>
 
-            {source_for_actions.map(|src| {
+            {move || live_source.get().map(|src| {
                 let src_test = src.clone();
                 let src_toggle = src.clone();
                 let src_delete = src.clone();
@@ -1455,7 +1777,7 @@ fn PaperlessSourceEditor(
                             <button
                                 type="button"
                                 class="btn btn-sm"
-                                disabled=move || busy.get().is_some()
+                                disabled=is_busy
                                 on:click=move |_| {
                                     let _ = on_test.try_run(src_test.clone());
                                 }
@@ -1465,7 +1787,7 @@ fn PaperlessSourceEditor(
                             <button
                                 type="button"
                                 class="btn btn-sm"
-                                disabled=move || busy.get().is_some()
+                                disabled=is_busy
                                 on:click=move |_| {
                                     let _ = on_toggle.try_run(src_toggle.clone());
                                 }
@@ -1482,7 +1804,7 @@ fn PaperlessSourceEditor(
                         <button
                             type="button"
                             class="btn btn-danger btn-sm"
-                            disabled=move || busy.get().is_some()
+                            disabled=is_busy
                             on:click=move |_| {
                                 let _ = on_delete.try_run(src_delete.clone());
                             }
@@ -1498,8 +1820,11 @@ fn PaperlessSourceEditor(
 
 #[component]
 fn ImapSourceEditor(
-    source: Option<SourceView>,
+    initial_source: Option<SourceView>,
+    live_source: Signal<Option<SourceView>>,
     draft: Option<SourceDraftView>,
+    show_draft_banner: Signal<bool>,
+    clear_secret_nonce: ReadSignal<u64>,
     defaults: SourceDefaultsView,
     target_space: String,
     saving: ReadSignal<bool>,
@@ -1514,76 +1839,85 @@ fn ImapSourceEditor(
     on_delete: Callback<SourceView>,
     on_dismiss_draft: Callback<()>,
 ) -> impl IntoView {
-    let is_edit = source.is_some();
-    let edit_id = source.as_ref().map(|s| s.id);
+    let is_edit = initial_source.is_some();
+    let edit_id = initial_source.as_ref().map(|s| s.id);
 
-    let orig_host = source.as_ref().map(|s| s.host.clone()).unwrap_or_default();
-    let orig_port = source.as_ref().map(|s| s.port).unwrap_or(993);
-    let orig_tls = source
+    let orig_host = initial_source
+        .as_ref()
+        .map(|s| s.host.clone())
+        .unwrap_or_default();
+    let orig_port = initial_source.as_ref().map(|s| s.port).unwrap_or(993);
+    let orig_tls = initial_source
         .as_ref()
         .map(|s| s.tls_mode)
         .unwrap_or(ImapTlsModeWire::Implicit);
 
-    let mut init_name = source
+    let mut init_name = initial_source
         .as_ref()
         .map(|s| s.name.clone())
         .unwrap_or_else(|| ImapPreset::Gmail.suggested_name().to_string());
-    let mut init_host = source
+    let mut init_host = initial_source
         .as_ref()
         .map(|s| s.host.clone())
         .unwrap_or_else(|| ImapPreset::Gmail.host().to_string());
     let mut init_port = orig_port;
     let mut init_tls = orig_tls;
-    let mut init_username = source
+    let mut init_username = initial_source
         .as_ref()
         .map(|s| s.username.clone())
         .unwrap_or_default();
-    let mut init_folders = source
+    let mut init_folders = initial_source
         .as_ref()
         .map(|s| s.folders.join(", "))
         .unwrap_or_else(|| "INBOX".to_string());
-    let mut init_tags = source
+    let mut init_tags = initial_source
         .as_ref()
         .map(|s| s.default_tags.join(", "))
         .unwrap_or_else(|| "email".to_string());
-    let mut init_rules = source
+    let mut init_rules = initial_source
         .as_ref()
         .map(|s| parse_rules_text_to_rows(&s.sender_rules_text))
         .unwrap_or_default();
-    let mut init_only_matching = source
+    let mut init_only_matching = initial_source
         .as_ref()
         .map(|s| s.only_matching_rules)
         .unwrap_or(false);
-    let mut init_save_attachments = source.as_ref().map(|s| s.save_attachments).unwrap_or(true);
-    let mut init_max_initial = source
+    let mut init_save_attachments = initial_source
+        .as_ref()
+        .map(|s| s.save_attachments)
+        .unwrap_or(true);
+    let mut init_max_initial = initial_source
         .as_ref()
         .map(|s| s.max_initial_messages)
         .unwrap_or(defaults.max_initial_messages);
-    let mut init_poll_interval = source
+    let mut init_poll_interval = initial_source
         .as_ref()
         .map(|s| s.poll_interval_secs)
         .unwrap_or(defaults.poll_interval_secs);
-    let mut init_sync_mode = source
+    let mut init_sync_mode = initial_source
         .as_ref()
         .map(|s| s.sync_mode)
         .unwrap_or(SyncModeWire::Manual);
-    let mut init_enabled = source.as_ref().map(|s| s.enabled).unwrap_or(true);
+    let mut init_enabled = initial_source.as_ref().map(|s| s.enabled).unwrap_or(true);
     let mut init_name_touched = is_edit;
 
-    let has_draft = draft.is_some();
     if let Some(d) = &draft {
         if let Some(n) = d.name.as_ref().filter(|n| !n.trim().is_empty()) {
             init_name = n.clone();
             init_name_touched = true;
         }
-        if let Some(h) = &d.host {
-            init_host = h.clone();
-        }
-        if let Some(p) = d.port {
-            init_port = p;
-        }
-        if let Some(t) = d.tls_mode {
-            init_tls = t;
+        // Only apply endpoint connection fields from creation drafts (edit setup links cannot
+        // modify server endpoints).
+        if !is_edit {
+            if let Some(h) = &d.host {
+                init_host = h.clone();
+            }
+            if let Some(p) = d.port {
+                init_port = p;
+            }
+            if let Some(t) = d.tls_mode {
+                init_tls = t;
+            }
         }
         if let Some(u) = &d.username {
             init_username = u.clone();
@@ -1644,11 +1978,27 @@ fn ImapSourceEditor(
     let (max_initial_raw, set_max_initial_raw) = signal(init_max_initial.to_string());
     let (poll_interval_raw, set_poll_interval_raw) = signal(init_poll_interval.to_string());
     let (sync_mode, set_sync_mode) = signal(init_sync_mode);
-    let (enabled, _set_enabled) = signal(init_enabled);
+    let (enabled, set_enabled) = signal(init_enabled);
     let (advanced_open, set_advanced_open) = signal(init_advanced);
     let (validation_error, set_validation_error) = signal(Option::<String>::None);
 
     let orig_host_store = StoredValue::new_local(orig_host);
+    let is_busy = move || saving.get() || busy.get().is_some();
+
+    Effect::new(move || {
+        if let Some(src) = live_source.get() {
+            set_enabled.set(src.enabled);
+        }
+    });
+
+    let mut last_clear_nonce = clear_secret_nonce.get_untracked();
+    Effect::new(move || {
+        let next = clear_secret_nonce.get();
+        if next != last_clear_nonce {
+            last_clear_nonce = next;
+            set_password.set(String::new());
+        }
+    });
 
     let apply_preset = move |next: ImapPreset, from_user: bool| {
         set_preset.set(next);
@@ -1717,22 +2067,17 @@ fn ImapSourceEditor(
             Ok(payload) => {
                 let _ = on_submit.try_run((edit_id, payload));
             }
-            Err(msg) => set_validation_error.set(Some(msg)),
+            Err(err) => set_validation_error.set(Some(err.to_string())),
         }
     };
-
-    let heading = source
-        .as_ref()
-        .map(|s| s.name.clone())
-        .unwrap_or_else(|| "Connect email (IMAP)".to_string());
-    let last_error = source.as_ref().and_then(|s| s.last_error.clone());
-    let source_for_actions = source.clone();
 
     view! {
         <div class="section-card">
             <div class="filter-bar" style="justify-content:space-between;margin-bottom:14px;">
                 <div>
-                    <h2 style="margin:0;">{heading}</h2>
+                    <h2 style="margin:0;">
+                        {move || live_source.get().map(|s| s.name).unwrap_or_else(|| "Connect email (IMAP)".to_string())}
+                    </h2>
                     <p class="muted" style="margin:4px 0 0;font-size:13px;">
                         {format!("Read-only mailbox connector for selective import into {target_space}.")}
                     </p>
@@ -1749,7 +2094,7 @@ fn ImapSourceEditor(
                 </button>
             </div>
 
-            {has_draft.then(|| view! {
+            {move || show_draft_banner.get().then(|| view! {
                 <div class="banner" style="margin-bottom:12px;">
                     <span>"Pre-filled by your AI agent - review settings and enter your password to save."</span>
                     <button
@@ -1764,7 +2109,7 @@ fn ImapSourceEditor(
                 </div>
             })}
 
-            {last_error.map(|e| view! {
+            {move || live_source.get().and_then(|s| s.last_error).map(|e| view! {
                 <div class="banner banner-err" style="margin-bottom:12px;">
                     <span>{format!("Last connection error: {e}")}</span>
                 </div>
@@ -1787,7 +2132,7 @@ fn ImapSourceEditor(
                                         type="button"
                                         class="btn btn-sm"
                                         class:btn-primary=move || preset.get() == p
-                                        disabled=move || saving.get()
+                                        disabled=is_busy
                                         on:click=move |_| apply_preset(p, true)
                                     >
                                         {p.label()}
@@ -1810,7 +2155,7 @@ fn ImapSourceEditor(
                             class="text-input"
                             style="width:100%;"
                             placeholder="alice@example.com"
-                            disabled=move || saving.get()
+                            disabled=is_busy
                             prop:value=move || username.get()
                             on:input=move |ev| {
                                 let val = event_target_value(&ev);
@@ -1843,7 +2188,7 @@ fn ImapSourceEditor(
                                 "App Password"
                             }
                             autocomplete="off"
-                            disabled=move || saving.get()
+                            disabled=is_busy
                             prop:value=move || password.get()
                             on:input=move |ev| set_password.set(event_target_value(&ev))
                         />
@@ -1859,7 +2204,7 @@ fn ImapSourceEditor(
                             class="text-input"
                             style="width:100%;"
                             placeholder="Personal Gmail"
-                            disabled=move || saving.get()
+                            disabled=is_busy
                             prop:value=move || name.get()
                             on:input=move |ev| {
                                 set_name_touched.set(true);
@@ -1875,7 +2220,7 @@ fn ImapSourceEditor(
                             class="text-input"
                             style="width:100%;"
                             placeholder="imap.example.com"
-                            disabled=move || saving.get()
+                            disabled=is_busy
                             prop:value=move || host.get()
                             on:input=move |ev| set_host.set(event_target_value(&ev))
                         />
@@ -1889,7 +2234,7 @@ fn ImapSourceEditor(
                             style="width:100%;"
                             min="1"
                             max="65535"
-                            disabled=move || saving.get()
+                            disabled=is_busy
                             prop:value=move || port_raw.get()
                             on:input=move |ev| set_port_raw.set(event_target_value(&ev))
                         />
@@ -1900,7 +2245,7 @@ fn ImapSourceEditor(
                             id="imap-tls"
                             class="text-input"
                             style="width:100%;"
-                            disabled=move || saving.get()
+                            disabled=is_busy
                             prop:value=move || tls_mode.get().as_str()
                             on:change=move |ev| {
                                 let v = event_target_value(&ev);
@@ -1932,7 +2277,7 @@ fn ImapSourceEditor(
                             class="text-input"
                             style="width:100%;"
                             placeholder="INBOX"
-                            disabled=move || saving.get()
+                            disabled=is_busy
                             prop:value=move || folders_csv.get()
                             on:input=move |ev| set_folders_csv.set(event_target_value(&ev))
                         />
@@ -1953,7 +2298,7 @@ fn ImapSourceEditor(
                             class="text-input"
                             style="width:100%;"
                             placeholder="email"
-                            disabled=move || saving.get()
+                            disabled=is_busy
                             prop:value=move || default_tags_csv.get()
                             on:input=move |ev| set_default_tags_csv.set(event_target_value(&ev))
                         />
@@ -1998,7 +2343,7 @@ fn ImapSourceEditor(
                             id="imap-sync-mode"
                             class="text-input"
                             style="width:100%;"
-                            disabled=move || saving.get()
+                            disabled=is_busy
                             prop:value=move || sync_mode.get().as_str()
                             on:change=move |ev| {
                                 let v = event_target_value(&ev);
@@ -2018,7 +2363,7 @@ fn ImapSourceEditor(
                         <input
                             type="checkbox"
                             prop:checked=move || save_attachments.get()
-                            disabled=move || saving.get()
+                            disabled=is_busy
                             on:change=move |ev| {
                                 if let Some(target) = ev.target()
                                     && let Ok(inp) = target.dyn_into::<web_sys::HtmlInputElement>()
@@ -2052,7 +2397,7 @@ fn ImapSourceEditor(
                                     class="text-input"
                                     style="width:100%;"
                                     min="1"
-                                    disabled=move || saving.get()
+                                    disabled=is_busy
                                     prop:value=move || max_initial_raw.get()
                                     on:input=move |ev| set_max_initial_raw.set(event_target_value(&ev))
                                 />
@@ -2066,7 +2411,7 @@ fn ImapSourceEditor(
                                     style="width:100%;"
                                     min="60"
                                     max="86400"
-                                    disabled=move || saving.get()
+                                    disabled=is_busy
                                     prop:value=move || poll_interval_raw.get()
                                     on:input=move |ev| set_poll_interval_raw.set(event_target_value(&ev))
                                 />
@@ -2077,7 +2422,7 @@ fn ImapSourceEditor(
                             <input
                                 type="checkbox"
                                 prop:checked=move || only_matching.get()
-                                disabled=move || saving.get()
+                                disabled=is_busy
                                 on:change=move |ev| {
                                     if let Some(target) = ev.target()
                                         && let Ok(inp) = target.dyn_into::<web_sys::HtmlInputElement>()
@@ -2095,7 +2440,7 @@ fn ImapSourceEditor(
                                 <button
                                     type="button"
                                     class="btn btn-sm"
-                                    disabled=move || saving.get()
+                                    disabled=is_busy
                                     on:click=move |_| {
                                         let id = next_rule_id.get_untracked();
                                         set_next_rule_id.set(id.saturating_add(1));
@@ -2150,7 +2495,7 @@ fn ImapSourceEditor(
                                             <input
                                                 type="text"
                                                 class="text-input"
-                                                placeholder="Tags (e.g. finance, receipts)"
+                                                placeholder="Tags (optional, e.g. finance)"
                                                 prop:value=row.tags
                                                 on:input=move |ev| {
                                                     let v = event_target_value(&ev);
@@ -2189,7 +2534,7 @@ fn ImapSourceEditor(
                     >
                         "Cancel"
                     </button>
-                    <button type="submit" class="btn btn-primary btn-sm" disabled=move || saving.get()>
+                    <button type="submit" class="btn btn-primary btn-sm" disabled=is_busy>
                         {move || if saving.get() {
                             "Saving..."
                         } else if is_edit {
@@ -2201,7 +2546,7 @@ fn ImapSourceEditor(
                 </div>
             </form>
 
-            {source_for_actions.map(|src| {
+            {move || live_source.get().map(|src| {
                 let src_test = src.clone();
                 let src_sync = src.clone();
                 let src_toggle = src.clone();
@@ -2215,7 +2560,7 @@ fn ImapSourceEditor(
                                 <button
                                     type="button"
                                     class="btn btn-sm"
-                                    disabled=move || busy.get().is_some()
+                                    disabled=is_busy
                                     on:click=move |_| {
                                         let _ = on_sync.try_run(src_sync.clone());
                                     }
@@ -2226,7 +2571,7 @@ fn ImapSourceEditor(
                             <button
                                 type="button"
                                 class="btn btn-sm"
-                                disabled=move || busy.get().is_some()
+                                disabled=is_busy
                                 on:click=move |_| {
                                     let _ = on_test.try_run(src_test.clone());
                                 }
@@ -2236,7 +2581,7 @@ fn ImapSourceEditor(
                             <button
                                 type="button"
                                 class="btn btn-sm"
-                                disabled=move || busy.get().is_some()
+                                disabled=is_busy
                                 on:click=move |_| {
                                     let _ = on_toggle.try_run(src_toggle.clone());
                                 }
@@ -2253,7 +2598,7 @@ fn ImapSourceEditor(
                         <button
                             type="button"
                             class="btn btn-danger btn-sm"
-                            disabled=move || busy.get().is_some()
+                            disabled=is_busy
                             on:click=move |_| {
                                 let _ = on_delete.try_run(src_delete.clone());
                             }
@@ -2270,6 +2615,37 @@ fn ImapSourceEditor(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn sample_source(id: Uuid, kind: SourceKindWire) -> SourceView {
+        SourceView {
+            id,
+            kind: kind.as_str().to_string(),
+            name: "Existing".to_string(),
+            host: "imap.example.com".to_string(),
+            port: 993,
+            tls_mode: ImapTlsModeWire::Implicit,
+            username: "alice@example.com".to_string(),
+            folders: vec!["INBOX".to_string()],
+            default_tags: vec!["email".to_string()],
+            sender_rules_text: String::new(),
+            only_matching_rules: false,
+            save_attachments: true,
+            max_initial_messages: 50,
+            poll_interval_secs: 300,
+            sync_mode: SyncModeWire::Manual,
+            base_url: (kind == SourceKindWire::Paperless)
+                .then(|| "https://paperless.example.com".to_string()),
+            include_tags: (kind == SourceKindWire::Paperless).then(Vec::new),
+            save_pdf: (kind == SourceKindWire::Paperless).then_some(false),
+            enabled: true,
+            last_sync_at: None,
+            last_success_at: None,
+            next_sync_at: None,
+            last_sync_count: 0,
+            consecutive_errors: 0,
+            last_error: None,
+        }
+    }
 
     #[test]
     fn csv_presets_rules_and_url_helpers_work_cleanly() {
@@ -2305,25 +2681,44 @@ mod tests {
             ImapPreset::Fastmail
         );
 
-        let rows = parse_rules_text_to_rows(
-            "# comment\nbilling@example.com=finance,receipts\nclinic@example.com|Lab=medical",
-        );
-        assert_eq!(rows.len(), 2);
-        assert_eq!(rows[0].from, "billing@example.com");
-        assert_eq!(rows[0].subject, "");
-        assert_eq!(rows[1].subject, "Lab");
+        // Round-trip server rule formats including matcher-only and subject-only lines.
+        let rules_text = "# comment\n\
+            billing@example.com=finance,receipts\n\
+            clinic@example.com|Lab=medical\n\
+            alerts@example.com\n\
+            |Invoice\n\
+            bank@example.com|Statement";
+        let rows = parse_rules_text_to_rows(rules_text);
+        assert_eq!(rows.len(), 5);
+        assert_eq!(rows[2].from, "alerts@example.com");
+        assert_eq!(rows[2].tags, "");
+        assert_eq!(rows[3].from, "");
+        assert_eq!(rows[3].subject, "Invoice");
         assert_eq!(
             serialize_rule_rows(&rows),
-            "billing@example.com=finance,receipts\nclinic@example.com|Lab=medical"
+            "billing@example.com=finance,receipts\n\
+             clinic@example.com|Lab=medical\n\
+             alerts@example.com\n\
+             |Invoice\n\
+             bank@example.com|Statement"
         );
 
         assert_eq!(
             validate_paperless_url("https://paperless.example.com///"),
             Ok("https://paperless.example.com".to_string())
         );
-        assert!(validate_paperless_url("ftp://paperless.example.com").is_err());
-        assert!(validate_paperless_url("https://user:pass@paperless.example.com").is_err());
-        assert!(validate_paperless_url("not a url").is_err());
+        assert_eq!(
+            validate_paperless_url("ftp://paperless.example.com"),
+            Err(SourceFormError::InvalidBaseUrlScheme)
+        );
+        assert_eq!(
+            validate_paperless_url("https://user:pass@paperless.example.com"),
+            Err(SourceFormError::InvalidBaseUrlHostOrCredentials)
+        );
+        assert_eq!(
+            validate_paperless_url("not a url"),
+            Err(SourceFormError::InvalidBaseUrlSyntax)
+        );
 
         assert_eq!(
             noisy_selected_folders("INBOX, Junk Mail, Work, Trash"),
@@ -2332,7 +2727,50 @@ mod tests {
     }
 
     #[test]
-    fn imap_and_paperless_payload_builders_enforce_required_fields() {
+    fn draft_binding_enforces_target_isolation_and_missing_source_errors() {
+        let existing_id = Uuid::from_u128(10);
+        let missing_id = Uuid::from_u128(99);
+        let sources = vec![sample_source(existing_id, SourceKindWire::Imap)];
+
+        // Creation draft binds to New.
+        let create_draft = SourceDraftView {
+            kind: Some(SourceKindWire::Paperless),
+            ..SourceDraftView::default()
+        };
+        let bound_new = bind_source_draft(create_draft, &sources);
+        assert!(bound_new.is_ok());
+        if let Ok(b) = bound_new {
+            assert_eq!(b.target, SourceRouteTarget::New);
+            assert_eq!(b.kind, SourceKindWire::Paperless);
+        }
+
+        // Edit draft for missing source must fail instead of falling back to creation.
+        let missing_draft = SourceDraftView {
+            source_id: Some(missing_id),
+            ..SourceDraftView::default()
+        };
+        assert_eq!(
+            bind_source_draft(missing_draft, &sources),
+            Err(SourceFormError::DraftSourceNotFound(missing_id))
+        );
+
+        // Edit draft with mismatched connector kind fails closed.
+        let mismatch_draft = SourceDraftView {
+            source_id: Some(existing_id),
+            kind: Some(SourceKindWire::Paperless),
+            ..SourceDraftView::default()
+        };
+        assert_eq!(
+            bind_source_draft(mismatch_draft, &sources),
+            Err(SourceFormError::DraftKindMismatch {
+                expected: SourceKindWire::Paperless,
+                actual: SourceKindWire::Imap,
+            })
+        );
+    }
+
+    #[test]
+    fn imap_and_paperless_payload_builders_enforce_rules_and_redact_debug() {
         let valid_imap = ImapFormInput {
             is_edit: false,
             connection_changed: false,
@@ -2342,22 +2780,34 @@ mod tests {
             port_raw: "993".to_string(),
             tls_mode: ImapTlsModeWire::Implicit,
             username: "alice@gmail.com".to_string(),
-            password: "app-password".to_string(),
+            password: "super-secret-app-password".to_string(),
             folders_csv: String::new(),
             default_tags_csv: "Email, Work".to_string(),
-            rules: vec![RuleRow {
-                id: 1,
-                from: "bank@example.com".to_string(),
-                subject: "Statement".to_string(),
-                tags: "Finance".to_string(),
-            }],
-            only_matching_rules: false,
+            rules: vec![
+                RuleRow {
+                    id: 1,
+                    from: "bank@example.com".to_string(),
+                    subject: "Statement".to_string(),
+                    tags: "Finance".to_string(),
+                },
+                RuleRow {
+                    id: 2,
+                    from: "alerts@example.com".to_string(),
+                    subject: String::new(),
+                    tags: String::new(),
+                },
+            ],
+            only_matching_rules: true,
             save_attachments: true,
             max_initial_raw: "50".to_string(),
             poll_interval_raw: "300".to_string(),
             sync_mode: SyncModeWire::Manual,
             enabled: true,
         };
+        let imap_dbg = format!("{valid_imap:?}");
+        assert!(!imap_dbg.contains("super-secret-app-password"));
+        assert!(imap_dbg.contains("[REDACTED]"));
+
         let payload = build_imap_payload(&valid_imap);
         assert!(payload.is_ok());
         if let Ok(p) = payload {
@@ -2367,12 +2817,31 @@ mod tests {
                 p.default_tags,
                 vec!["email".to_string(), "work".to_string()]
             );
-            assert_eq!(p.sender_rules_text, "bank@example.com|Statement=finance");
+            assert_eq!(
+                p.sender_rules_text,
+                "bank@example.com|Statement=finance\nalerts@example.com"
+            );
         }
 
-        let mut missing_pw = valid_imap.clone();
+        // Tag-only rule without matcher is rejected.
+        let mut tag_only = valid_imap.clone();
+        tag_only.rules.push(RuleRow {
+            id: 3,
+            from: String::new(),
+            subject: String::new(),
+            tags: "orphan".to_string(),
+        });
+        assert_eq!(
+            build_imap_payload(&tag_only).err(),
+            Some(SourceFormError::RuleMissingMatcher)
+        );
+
+        let mut missing_pw = valid_imap;
         missing_pw.password = String::new();
-        assert!(build_imap_payload(&missing_pw).is_err());
+        assert_eq!(
+            build_imap_payload(&missing_pw).err(),
+            Some(SourceFormError::MissingPasswordForCreate)
+        );
 
         // Edit without connection change permits blank password.
         let mut edit_keep_pw = missing_pw;
@@ -2382,19 +2851,26 @@ mod tests {
         // Edit WITH connection change requires password.
         let mut edit_host_changed = edit_keep_pw;
         edit_host_changed.connection_changed = true;
-        assert!(build_imap_payload(&edit_host_changed).is_err());
+        assert_eq!(
+            build_imap_payload(&edit_host_changed).err(),
+            Some(SourceFormError::MissingPasswordForConnectionChange)
+        );
 
         let valid_pl = PaperlessFormInput {
             is_edit: false,
             existing_base_url: None,
             name: "Home Paperless".to_string(),
             base_url: "https://paperless.example.com/".to_string(),
-            api_token: "tok-123".to_string(),
+            api_token: "super-secret-pl-token".to_string(),
             default_tags_csv: "Paperless".to_string(),
             include_tags_csv: "Tax, Medical".to_string(),
             save_pdf: true,
             enabled: true,
         };
+        let pl_dbg = format!("{valid_pl:?}");
+        assert!(!pl_dbg.contains("super-secret-pl-token"));
+        assert!(pl_dbg.contains("[REDACTED]"));
+
         let pl = build_paperless_payload(&valid_pl);
         assert!(pl.is_ok());
         if let Ok(p) = pl {
@@ -2414,6 +2890,9 @@ mod tests {
             api_token: String::new(),
             ..valid_pl
         };
-        assert!(build_paperless_payload(&pl_url_changed).is_err());
+        assert_eq!(
+            build_paperless_payload(&pl_url_changed).err(),
+            Some(SourceFormError::MissingApiTokenForUrlChange)
+        );
     }
 }

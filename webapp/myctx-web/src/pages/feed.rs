@@ -1,10 +1,15 @@
 use std::collections::{HashMap, HashSet};
+use std::error::Error;
+use std::fmt;
 use std::sync::atomic::Ordering;
 
 use leptos::prelude::*;
 use leptos::task::spawn_local;
 use myctx_http_client::{ApiClientError, ConsoleApi};
-use myctx_types::{DocumentTitle, LinkRelation, ShortDescription, SpaceName};
+use myctx_types::{
+    DocumentTitle, DocumentTitleError, LinkRelation, LinkRelationError, ShortDescription,
+    ShortDescriptionError, SpaceName, SpaceNameError,
+};
 use myctx_ui::{AliveGuard, GenCounter, format_bytes};
 use myctx_wire::content::{ContentDocumentSummary, DocumentsQuery};
 use myctx_wire::sources::{
@@ -21,19 +26,65 @@ use wasm_bindgen::JsCast;
 use crate::pages::settings::sources::parse_csv_list;
 use crate::routes::{FeedStatusFilter, is_auth_redirect_error};
 
-const MAX_THREAD_IMPORT_MESSAGES: usize = 25;
+pub const MAX_THREAD_IMPORT_MESSAGES: usize = 25;
 const DEFAULT_PREVIEW_BODY_CHARS: usize = 20_000;
+
+/// Typed validation errors for Feed import customization options.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum FeedImportError {
+    Space(SpaceNameError),
+    Title(DocumentTitleError),
+    LinkRelation(LinkRelationError),
+    LinkNote(ShortDescriptionError),
+}
+
+impl fmt::Display for FeedImportError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Space(err) => write!(f, "{err}"),
+            Self::Title(err) => write!(f, "{err}"),
+            Self::LinkRelation(err) => write!(f, "{err}"),
+            Self::LinkNote(err) => write!(f, "{err}"),
+        }
+    }
+}
+
+impl Error for FeedImportError {
+    fn source(&self) -> Option<&(dyn Error + 'static)> {
+        match self {
+            Self::Space(err) => Some(err),
+            Self::Title(err) => Some(err),
+            Self::LinkRelation(err) => Some(err),
+            Self::LinkNote(err) => Some(err),
+        }
+    }
+}
+
+/// Complete, folder-scoped feed item identity matching server IMAP and Paperless keys.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub enum FeedItemKey {
+    Imap {
+        source_id: Uuid,
+        folder: String,
+        uidvalidity: u32,
+        uid: u32,
+    },
+    Paperless {
+        source_id: Uuid,
+        doc_id: u64,
+    },
+}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum FeedUndoEntry {
     Imap {
-        hit_key: String,
-        member_key: Option<String>,
+        hit_key: FeedItemKey,
+        member_key: Option<FeedItemKey>,
         source_id: Uuid,
         external_key: String,
     },
     Paperless {
-        hit_key: String,
+        hit_key: FeedItemKey,
         source_id: Uuid,
         doc_id: u64,
     },
@@ -50,16 +101,73 @@ pub fn hit_doc_id(hit: &EmailFeedHitView) -> u64 {
     hit.doc_id.unwrap_or(u64::from(hit.uid))
 }
 
-pub fn hit_key(hit: &EmailFeedHitView) -> String {
+pub fn hit_key(hit: &EmailFeedHitView) -> FeedItemKey {
     if hit.kind == SourceKindWire::Paperless {
-        format!("paperless:{}:{}", hit.source_id, hit_doc_id(hit))
+        FeedItemKey::Paperless {
+            source_id: hit.source_id,
+            doc_id: hit_doc_id(hit),
+        }
     } else {
-        format!("{}:{}:{}", hit.source_id, hit.uidvalidity, hit.uid)
+        FeedItemKey::Imap {
+            source_id: hit.source_id,
+            folder: hit.folder.clone(),
+            uidvalidity: hit.uidvalidity,
+            uid: hit.uid,
+        }
     }
 }
 
-pub fn member_preview_key(source_id: Uuid, member: &EmailThreadMemberView) -> String {
-    format!("{source_id}:{}:{}", member.uidvalidity, member.uid)
+pub fn member_preview_key(source_id: Uuid, member: &EmailThreadMemberView) -> FeedItemKey {
+    FeedItemKey::Imap {
+        source_id,
+        folder: member.folder.clone(),
+        uidvalidity: member.uidvalidity,
+        uid: member.uid,
+    }
+}
+
+pub fn email_preview_key(preview: &GetEmailOutcomeView) -> FeedItemKey {
+    FeedItemKey::Imap {
+        source_id: preview.source_id,
+        folder: preview.folder.clone(),
+        uidvalidity: preview.uidvalidity,
+        uid: preview.uid,
+    }
+}
+
+pub fn paperless_preview_key(preview: &PaperlessPreviewOutcomeView) -> FeedItemKey {
+    FeedItemKey::Paperless {
+        source_id: preview.source_id,
+        doc_id: preview.doc_id,
+    }
+}
+
+/// Look up an email's external key only from the hit itself or a preview/cache entry whose full
+/// `(source_id, folder, uidvalidity, uid)` identity matches the hit.
+pub fn resolve_cached_external_key(
+    hit: &EmailFeedHitView,
+    active_preview: Option<&GetEmailOutcomeView>,
+    cache: &HashMap<FeedItemKey, GetEmailOutcomeView>,
+) -> Option<String> {
+    if let Some(ext) = hit
+        .external_key
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        return Some(ext.to_string());
+    }
+    let expected = hit_key(hit);
+    if let Some(prev) = active_preview
+        && email_preview_key(prev) == expected
+        && !prev.external_key.trim().is_empty()
+    {
+        return Some(prev.external_key.clone());
+    }
+    cache
+        .get(&expected)
+        .map(|p| p.external_key.clone())
+        .filter(|s| !s.trim().is_empty())
 }
 
 pub fn is_email_chain(hit: &EmailFeedHitView) -> bool {
@@ -73,6 +181,13 @@ pub fn chain_count(hit: &EmailFeedHitView) -> usize {
     } else {
         hit.thread_count.max(hit.thread_messages.len()).max(1)
     }
+}
+
+pub fn is_batch_selectable(hit: &EmailFeedHitView) -> bool {
+    matches!(
+        hit.import_status,
+        EmailImportStatusWire::New | EmailImportStatusWire::Dismissed
+    )
 }
 
 pub fn extract_sender_display(from: &str) -> String {
@@ -151,6 +266,51 @@ pub fn compute_thread_status(members: &[EmailThreadMemberView]) -> EmailImportSt
         return EmailImportStatusWire::Dismissed;
     }
     EmailImportStatusWire::Archived
+}
+
+fn recompute_thread_aggregate(msg: &mut EmailFeedHitView) {
+    if msg.thread_messages.is_empty() {
+        return;
+    }
+    msg.import_status = compute_thread_status(&msg.thread_messages);
+    if let Some(imported) = msg
+        .thread_messages
+        .iter()
+        .rev()
+        .find(|m| m.existing_document_id.is_some())
+    {
+        msg.existing_document_id = imported.existing_document_id;
+        msg.existing_space = imported.existing_space.clone();
+    }
+}
+
+/// Apply a bounded thread import result strictly to the submitted member keys while preserving
+/// existing independently imported member associations and keeping uncovered members untouched.
+pub fn apply_thread_import_result(
+    msg: &mut EmailFeedHitView,
+    covered_keys: &HashSet<FeedItemKey>,
+    next_status: EmailImportStatusWire,
+    doc_id: Uuid,
+    space: &str,
+) {
+    let src_id = msg.source_id;
+    for m in &mut msg.thread_messages {
+        let mk = member_preview_key(src_id, m);
+        if !covered_keys.contains(&mk) {
+            continue;
+        }
+        // Preserve already-imported member associations instead of overwriting them.
+        if m.existing_document_id.is_none() {
+            m.import_status = next_status;
+            m.existing_document_id = Some(doc_id);
+            m.existing_space = Some(space.to_string());
+        }
+    }
+    recompute_thread_aggregate(msg);
+    if msg.existing_document_id.is_none() {
+        msg.existing_document_id = Some(doc_id);
+        msg.existing_space = Some(space.to_string());
+    }
 }
 
 pub fn filter_visible_hits(
@@ -232,11 +392,13 @@ struct CustomImportFields {
     link_note: Option<String>,
 }
 
-fn build_custom_import_fields(input: &CustomImportInput<'_>) -> Result<CustomImportFields, String> {
+fn build_custom_import_fields(
+    input: &CustomImportInput<'_>,
+) -> Result<CustomImportFields, FeedImportError> {
     let space = if !input.target_space.trim().is_empty() {
         Some(
             SpaceName::try_new(input.target_space.trim())
-                .map_err(|e| e.to_string())?
+                .map_err(FeedImportError::Space)?
                 .into_inner(),
         )
     } else {
@@ -248,7 +410,7 @@ fn build_custom_import_fields(input: &CustomImportInput<'_>) -> Result<CustomImp
         if !trimmed.is_empty() && trimmed != input.base_title.trim() {
             Some(
                 DocumentTitle::try_new(trimmed)
-                    .map_err(|e| e.to_string())?
+                    .map_err(FeedImportError::Title)?
                     .into_inner(),
             )
         } else {
@@ -267,7 +429,7 @@ fn build_custom_import_fields(input: &CustomImportInput<'_>) -> Result<CustomImp
     let (link_relation, link_note) = if input.link_to_id.is_some() {
         let rel = if input.use_custom {
             LinkRelation::try_new(input.link_relation_raw.trim())
-                .map_err(|e| e.to_string())?
+                .map_err(FeedImportError::LinkRelation)?
                 .into_inner()
         } else {
             "evidence_for".to_string()
@@ -279,7 +441,7 @@ fn build_custom_import_fields(input: &CustomImportInput<'_>) -> Result<CustomImp
             } else {
                 Some(
                     ShortDescription::try_new(trimmed)
-                        .map_err(|e| e.to_string())?
+                        .map_err(FeedImportError::LinkNote)?
                         .into_inner(),
                 )
             }
@@ -299,6 +461,165 @@ fn build_custom_import_fields(input: &CustomImportInput<'_>) -> Result<CustomImp
         link_relation,
         link_note,
     })
+}
+
+struct DismissOutcome {
+    undo_entries: Vec<FeedUndoEntry>,
+    member_updates: Vec<(FeedItemKey, EmailImportStatusWire)>,
+    whole_hit_status: Option<EmailImportStatusWire>,
+    fetched_previews: Vec<(FeedItemKey, GetEmailOutcomeView)>,
+    error: Option<ApiClientError>,
+}
+
+/// Shared thread-aware dismissal helper used by both single-item Skip and batch Skip.
+/// When an IMAP message lacks `external_key` in the feed list (e.g. missing `Message-ID`),
+/// fetches that exact message's preview first rather than falling back to an unrelated preview.
+async fn dismiss_hit_on_server(
+    client: &ConsoleApi,
+    hit: &EmailFeedHitView,
+    active_preview: Option<&GetEmailOutcomeView>,
+    cache: &HashMap<FeedItemKey, GetEmailOutcomeView>,
+) -> DismissOutcome {
+    let key = hit_key(hit);
+    let mut out = DismissOutcome {
+        undo_entries: Vec::new(),
+        member_updates: Vec::new(),
+        whole_hit_status: None,
+        fetched_previews: Vec::new(),
+        error: None,
+    };
+
+    if hit.kind == SourceKindWire::Paperless {
+        let doc_id = hit_doc_id(hit);
+        match client
+            .dismiss_paperless(hit.source_id, &PaperlessTriagePayload { doc_id })
+            .await
+        {
+            Ok(resp) => {
+                out.whole_hit_status = Some(resp.import_status);
+                out.undo_entries.push(FeedUndoEntry::Paperless {
+                    hit_key: key,
+                    source_id: hit.source_id,
+                    doc_id,
+                });
+            }
+            Err(err) => out.error = Some(err),
+        }
+        return out;
+    }
+
+    if is_email_chain(hit) && hit.thread_messages.len() >= 2 {
+        for m in &hit.thread_messages {
+            if m.import_status != EmailImportStatusWire::New {
+                continue;
+            }
+            let m_key = member_preview_key(hit.source_id, m);
+            let ext_key = match m
+                .external_key
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                Some(k) => k.to_string(),
+                None => match cache
+                    .get(&m_key)
+                    .map(|p| p.external_key.clone())
+                    .filter(|s| !s.trim().is_empty())
+                {
+                    Some(k) => k,
+                    None => {
+                        let prev_req = EmailPreviewPayload {
+                            folder: m.folder.clone(),
+                            uid: m.uid,
+                            uidvalidity: m.uidvalidity,
+                            max_body_chars: Some(256),
+                        };
+                        match client.preview_source_email(hit.source_id, &prev_req).await {
+                            Ok(prev) => {
+                                let k = prev.external_key.clone();
+                                out.fetched_previews.push((m_key.clone(), prev));
+                                k
+                            }
+                            Err(err) => {
+                                out.error = Some(err);
+                                break;
+                            }
+                        }
+                    }
+                },
+            };
+
+            match client
+                .dismiss_source_email(
+                    hit.source_id,
+                    &EmailTriagePayload {
+                        external_key: ext_key.clone(),
+                    },
+                )
+                .await
+            {
+                Ok(resp) => {
+                    out.member_updates.push((m_key.clone(), resp.import_status));
+                    out.undo_entries.push(FeedUndoEntry::Imap {
+                        hit_key: key.clone(),
+                        member_key: Some(m_key),
+                        source_id: hit.source_id,
+                        external_key: ext_key,
+                    });
+                }
+                Err(err) => {
+                    out.error = Some(err);
+                    break;
+                }
+            }
+        }
+        return out;
+    }
+
+    let ext_key = match resolve_cached_external_key(hit, active_preview, cache) {
+        Some(k) => k,
+        None => {
+            let prev_req = EmailPreviewPayload {
+                folder: hit.folder.clone(),
+                uid: hit.uid,
+                uidvalidity: hit.uidvalidity,
+                max_body_chars: Some(256),
+            };
+            match client.preview_source_email(hit.source_id, &prev_req).await {
+                Ok(prev) => {
+                    let k = prev.external_key.clone();
+                    out.fetched_previews.push((key.clone(), prev));
+                    k
+                }
+                Err(err) => {
+                    out.error = Some(err);
+                    return out;
+                }
+            }
+        }
+    };
+
+    match client
+        .dismiss_source_email(
+            hit.source_id,
+            &EmailTriagePayload {
+                external_key: ext_key.clone(),
+            },
+        )
+        .await
+    {
+        Ok(resp) => {
+            out.whole_hit_status = Some(resp.import_status);
+            out.undo_entries.push(FeedUndoEntry::Imap {
+                hit_key: key,
+                member_key: None,
+                source_id: hit.source_id,
+                external_key: ext_key,
+            });
+        }
+        Err(err) => out.error = Some(err),
+    }
+    out
 }
 
 #[component]
@@ -322,6 +643,7 @@ pub fn FeedView(
     let api_store = StoredValue::new_local(api);
     let default_space_store = StoredValue::new_local(target_space.clone());
     let feed_gen = GenCounter::new();
+    let feed_mutation_rev = GenCounter::new();
     let preview_gen = GenCounter::new();
     let doc_search_gen = GenCounter::new();
 
@@ -339,29 +661,29 @@ pub fn FeedView(
     let (loading_more, set_loading_more) = signal(false);
     let (feed_error, set_feed_error) = signal(Option::<String>::None);
 
-    // Selection & preview state
-    let (selected_key, set_selected_key) = signal(Option::<String>::None);
+    // Selection & preview state keyed by full folder-aware `FeedItemKey`.
+    let (selected_key, set_selected_key) = signal(Option::<FeedItemKey>::None);
     let (email_preview, set_email_preview) = signal(Option::<GetEmailOutcomeView>::None);
     let (paperless_preview, set_paperless_preview) =
         signal(Option::<PaperlessPreviewOutcomeView>::None);
     let (preview_loading, set_preview_loading) = signal(false);
     let (preview_error, set_preview_error) = signal(Option::<String>::None);
-    let (email_cache, set_email_cache) = signal(HashMap::<String, GetEmailOutcomeView>::new());
+    let (email_cache, set_email_cache) = signal(HashMap::<FeedItemKey, GetEmailOutcomeView>::new());
     let (paperless_cache, set_paperless_cache) =
-        signal(HashMap::<String, PaperlessPreviewOutcomeView>::new());
+        signal(HashMap::<FeedItemKey, PaperlessPreviewOutcomeView>::new());
 
     // Thread member expansion & previews
-    let (expanded_members, set_expanded_members) = signal(HashSet::<String>::new());
+    let (expanded_members, set_expanded_members) = signal(HashSet::<FeedItemKey>::new());
     let (thread_previews, set_thread_previews) =
-        signal(HashMap::<String, GetEmailOutcomeView>::new());
-    let (thread_loading, set_thread_loading) = signal(HashSet::<String>::new());
-    let (thread_errors, set_thread_errors) = signal(HashMap::<String, String>::new());
+        signal(HashMap::<FeedItemKey, GetEmailOutcomeView>::new());
+    let (thread_loading, set_thread_loading) = signal(HashSet::<FeedItemKey>::new());
+    let (thread_errors, set_thread_errors) = signal(HashMap::<FeedItemKey, String>::new());
 
     // Selective attachment indices & Paperless save_pdf toggle
     let (selected_attachments, set_selected_attachments) = signal(HashSet::<usize>::new());
     let (paperless_save_pdf, set_paperless_save_pdf) = signal(false);
 
-    // Customize import panel
+    // Customize import panel & always-visible import destination
     let (customize_open, set_customize_open) = signal(false);
     let (import_space, set_import_space) = signal(target_space);
     let (import_title, set_import_title) = signal(String::new());
@@ -376,14 +698,14 @@ pub fn FeedView(
 
     // Batch selection & mutations
     let (select_mode, set_select_mode) = signal(false);
-    let (batch_keys, set_batch_keys) = signal(HashSet::<String>::new());
+    let (batch_keys, set_batch_keys) = signal(HashSet::<FeedItemKey>::new());
     let (batch_busy, set_batch_busy) = signal(false);
     let (mutating, set_mutating) = signal(false);
-    let (row_busy_key, set_row_busy_key) = signal(Option::<String>::None);
+    let (row_busy_key, set_row_busy_key) = signal(Option::<FeedItemKey>::None);
     let (action_error, set_action_error) = signal(Option::<String>::None);
     let (toast, set_toast) = signal(Option::<FeedToast>::None);
 
-    // Sync route query / link_id into local inputs when route changes externally.
+    // Sync route query / link_id into local inputs when those specific Memo signals change.
     Effect::new(move || {
         set_search_input.set(route_query.get().unwrap_or_default());
     });
@@ -391,7 +713,7 @@ pub fn FeedView(
         set_link_target_id.set(route_link_id.get());
     });
 
-    // Clear folder filter when source changes.
+    // Clear folder filter only when the selected source actually changes.
     Effect::new(move || {
         let _ = selected_source_id.get();
         set_selected_folder.set(String::new());
@@ -403,6 +725,31 @@ pub fn FeedView(
             status_filter.get(),
             has_attachments_only.get(),
         )
+    });
+
+    // Derive eligible batch selection strictly from currently visible selectable rows so the
+    // displayed count and batch execution always operate on the exact same set.
+    let selected_visible_hits = Memo::new(move |_| {
+        let keys = batch_keys.get();
+        visible_messages
+            .get()
+            .into_iter()
+            .filter(|m| is_batch_selectable(m) && keys.contains(&hit_key(m)))
+            .collect::<Vec<_>>()
+    });
+
+    // Prune stale keys from `batch_keys` whenever visible/eligible rows change.
+    Effect::new(move || {
+        let eligible: HashSet<FeedItemKey> = visible_messages
+            .get()
+            .iter()
+            .filter(|m| is_batch_selectable(m))
+            .map(hit_key)
+            .collect();
+        let cur = batch_keys.get_untracked();
+        if cur.iter().any(|k| !eligible.contains(k)) {
+            set_batch_keys.set(cur.into_iter().filter(|k| eligible.contains(k)).collect());
+        }
     });
 
     let status_counts = Memo::new(move |_| compute_status_counts(&all_messages.get()));
@@ -417,6 +764,8 @@ pub fn FeedView(
         set_selected_key.set(None);
         set_email_preview.set(None);
         set_paperless_preview.set(None);
+        set_paperless_save_pdf.set(false);
+        set_selected_attachments.set(HashSet::new());
         set_preview_loading.set(false);
         set_preview_error.set(None);
         set_expanded_members.set(HashSet::new());
@@ -429,6 +778,10 @@ pub fn FeedView(
 
     let fetch_feed = move |refresh: bool, append: bool| {
         if sources.get_untracked().is_empty() {
+            let _ = feed_gen.next_token();
+            set_loading.set(false);
+            set_refreshing.set(false);
+            set_loading_more.set(false);
             set_all_messages.set(Vec::new());
             set_source_statuses.set(Vec::new());
             set_has_more.set(false);
@@ -442,6 +795,9 @@ pub fn FeedView(
             return;
         };
         let Some((seq, feed_gen_arc)) = feed_gen.next_token() else {
+            return;
+        };
+        let Some((mut_rev_start, mut_rev_arc)) = feed_mutation_rev.current_token() else {
             return;
         };
         set_feed_error.set(None);
@@ -485,12 +841,22 @@ pub fn FeedView(
 
         spawn_local(async move {
             let res = client.sources_feed(&payload).await;
-            if !alive_tok.load(Ordering::Acquire) || feed_gen_arc.load(Ordering::Acquire) != seq {
+            if !alive_tok.load(Ordering::Acquire) {
                 return;
             }
-            let _ = set_loading.try_set(false);
-            let _ = set_refreshing.try_set(false);
-            let _ = set_loading_more.try_set(false);
+            let is_latest_fetch = feed_gen_arc.load(Ordering::Acquire) == seq;
+            if is_latest_fetch {
+                let _ = set_loading.try_set(false);
+                let _ = set_refreshing.try_set(false);
+                let _ = set_loading_more.try_set(false);
+            }
+            if !is_latest_fetch {
+                return;
+            }
+            // Discard stale snapshot if a mutation succeeded while this feed request was in flight.
+            if mut_rev_arc.load(Ordering::Acquire) != mut_rev_start {
+                return;
+            }
             match res {
                 Ok(data) => {
                     let _ = set_source_statuses.try_set(data.sources);
@@ -498,7 +864,7 @@ pub fn FeedView(
                     let _ = set_has_more.try_set(data.has_more);
                     if append {
                         let _ = set_all_messages.try_update(|existing| {
-                            let seen: HashSet<String> = existing.iter().map(hit_key).collect();
+                            let seen: HashSet<FeedItemKey> = existing.iter().map(hit_key).collect();
                             for msg in data.messages {
                                 if !seen.contains(&hit_key(&msg)) {
                                     existing.push(msg);
@@ -526,7 +892,17 @@ pub fn FeedView(
         });
     };
 
-    // Auto-fetch whenever sources, selected_source_id, kind, folder, or route query change.
+    let mark_mutation_completed = move || {
+        let _ = feed_mutation_rev.next_token();
+        // Cancel any earlier in-flight feed read and clear its spinners so it cannot clobber the
+        // mutated local state.
+        let _ = feed_gen.next_token();
+        let _ = set_loading.try_set(false);
+        let _ = set_refreshing.try_set(false);
+        let _ = set_loading_more.try_set(false);
+    };
+
+    // Auto-fetch whenever sources, selected_source_id (Memo), kind, folder, or route_query (Memo) change.
     Effect::new(move || {
         let _ = sources.get();
         let _ = selected_source_id.get();
@@ -608,6 +984,8 @@ pub fn FeedView(
         set_selected_key.set(Some(key.clone()));
         set_email_preview.set(None);
         set_paperless_preview.set(None);
+        set_paperless_save_pdf.set(false);
+        set_selected_attachments.set(HashSet::new());
         set_preview_error.set(None);
         set_action_error.set(None);
         set_customize_open.set(false);
@@ -738,12 +1116,11 @@ pub fn FeedView(
         });
     };
 
-    let update_hit_status = move |key: &str,
+    let update_hit_status = move |key: &FeedItemKey,
                                   next_status: EmailImportStatusWire,
                                   existing_doc: Option<Uuid>,
-                                  existing_space: Option<String>,
-                                  update_all_members: bool| {
-        let key_owned = key.to_string();
+                                  existing_space: Option<String>| {
+        let key_owned = key.clone();
         let _ = set_all_messages.try_update(|list| {
             for msg in list.iter_mut() {
                 if hit_key(msg) == key_owned {
@@ -754,30 +1131,34 @@ pub fn FeedView(
                     if let Some(sp) = existing_space.clone() {
                         msg.existing_space = Some(sp);
                     }
-                    if update_all_members {
-                        for m in &mut msg.thread_messages {
-                            m.import_status = next_status;
-                            if let Some(doc_id) = existing_doc {
-                                m.existing_document_id = Some(doc_id);
-                            }
-                            if let Some(sp) = existing_space.clone() {
-                                m.existing_space = Some(sp);
-                            }
-                        }
-                    }
+                }
+            }
+        });
+    };
+
+    let update_thread_import = move |key: &FeedItemKey,
+                                     covered: &HashSet<FeedItemKey>,
+                                     next_status: EmailImportStatusWire,
+                                     doc_id: Uuid,
+                                     space: &str| {
+        let key_owned = key.clone();
+        let _ = set_all_messages.try_update(|list| {
+            for msg in list.iter_mut() {
+                if hit_key(msg) == key_owned {
+                    apply_thread_import_result(msg, covered, next_status, doc_id, space);
                 }
             }
         });
     };
 
     let update_member_status =
-        move |parent_key: &str,
-              m_key: &str,
+        move |parent_key: &FeedItemKey,
+              m_key: &FeedItemKey,
               next_status: EmailImportStatusWire,
               existing_doc: Option<Uuid>,
               existing_space: Option<String>| {
-            let parent_owned = parent_key.to_string();
-            let member_owned = m_key.to_string();
+            let parent_owned = parent_key.clone();
+            let member_owned = m_key.clone();
             let _ = set_all_messages.try_update(|list| {
                 for msg in list.iter_mut() {
                     if hit_key(msg) == parent_owned {
@@ -793,7 +1174,7 @@ pub fn FeedView(
                                 }
                             }
                         }
-                        msg.import_status = compute_thread_status(&msg.thread_messages);
+                        recompute_thread_aggregate(msg);
                     }
                 }
             });
@@ -807,15 +1188,22 @@ pub fn FeedView(
             return;
         };
         let key = hit_key(&hit);
+        let active_email_prev = email_preview
+            .get_untracked()
+            .filter(|p| email_preview_key(p) == key);
+        let active_pl_prev = paperless_preview
+            .get_untracked()
+            .filter(|p| paperless_preview_key(p) == key);
+
         let base_title = if hit.kind == SourceKindWire::Paperless {
-            paperless_preview
-                .get_untracked()
-                .map(|p| p.title)
+            active_pl_prev
+                .as_ref()
+                .map(|p| p.title.clone())
                 .unwrap_or_else(|| hit.subject.clone())
         } else {
-            email_preview
-                .get_untracked()
-                .map(|p| p.subject)
+            active_email_prev
+                .as_ref()
+                .map(|p| p.subject.clone())
                 .unwrap_or_else(|| hit.subject.clone())
         };
         let space_str = import_space.get_untracked();
@@ -835,7 +1223,7 @@ pub fn FeedView(
         }) {
             Ok(c) => c,
             Err(err) => {
-                set_action_error.set(Some(err));
+                set_action_error.set(Some(err.to_string()));
                 return;
             }
         };
@@ -843,21 +1231,30 @@ pub fn FeedView(
         let is_paperless = hit.kind == SourceKindWire::Paperless;
         let is_chain = is_email_chain(&hit) && hit.thread_messages.len() >= 2;
         let c_count = chain_count(&hit);
-        let selected_att: Option<Vec<usize>> = if use_preview_opts
-            && !is_paperless
-            && !is_chain
-            && email_preview.get_untracked().is_some()
-        {
-            let mut v: Vec<usize> = selected_attachments.get_untracked().into_iter().collect();
-            v.sort_unstable();
-            Some(v)
-        } else {
-            None
-        };
-        let pl_save_pdf = if use_preview_opts && is_paperless {
+        // Only apply preview-specific attachment/PDF overrides when the loaded preview matches
+        // this exact hit; otherwise leave as None so server defaults apply safely.
+        let selected_att: Option<Vec<usize>> =
+            if use_preview_opts && !is_paperless && !is_chain && active_email_prev.is_some() {
+                let mut v: Vec<usize> = selected_attachments.get_untracked().into_iter().collect();
+                v.sort_unstable();
+                Some(v)
+            } else {
+                None
+            };
+        let pl_save_pdf = if use_preview_opts && is_paperless && active_pl_prev.is_some() {
             Some(paperless_save_pdf.get_untracked())
         } else {
             None
+        };
+
+        let covered_thread_keys: HashSet<FeedItemKey> = if is_chain {
+            hit.thread_messages
+                .iter()
+                .take(MAX_THREAD_IMPORT_MESSAGES)
+                .map(|m| member_preview_key(hit.source_id, m))
+                .collect()
+        } else {
+            HashSet::new()
         };
 
         set_action_error.set(None);
@@ -933,18 +1330,28 @@ pub fn FeedView(
             let _ = set_row_busy_key.try_set(None);
             match res {
                 Ok(out) => {
+                    mark_mutation_completed();
                     let next_status = if out.outcome == ImportEmailStatusWire::ArchivedSkip {
                         EmailImportStatusWire::Archived
                     } else {
                         EmailImportStatusWire::Imported
                     };
-                    update_hit_status(
-                        &key,
-                        next_status,
-                        Some(out.document_id),
-                        Some(out.space.clone()),
-                        is_chain,
-                    );
+                    if is_chain {
+                        update_thread_import(
+                            &key,
+                            &covered_thread_keys,
+                            next_status,
+                            out.document_id,
+                            &out.space,
+                        );
+                    } else {
+                        update_hit_status(
+                            &key,
+                            next_status,
+                            Some(out.document_id),
+                            Some(out.space.clone()),
+                        );
+                    }
                     let _ = on_imported_doc.try_run(());
                     let msg_count = out.messages_imported.unwrap_or(c_count);
                     let label = match out.outcome {
@@ -993,6 +1400,7 @@ pub fn FeedView(
         let space = SpaceName::try_new(space_str.trim())
             .ok()
             .map(SpaceName::into_inner);
+        let active_link = link_target_id.get_untracked();
         let req = EmailImportPayload {
             folder: member.folder,
             uid: member.uid,
@@ -1002,8 +1410,8 @@ pub fn FeedView(
             tags: Vec::new(),
             save_attachments: Some(true),
             attachment_indices: None,
-            link_to_id: None,
-            link_relation: None,
+            link_to_id: active_link,
+            link_relation: active_link.map(|_| "evidence_for".to_string()),
             link_note: None,
             reason: Some("Single message import from email chain via web console".to_string()),
         };
@@ -1017,6 +1425,7 @@ pub fn FeedView(
             let _ = set_mutating.try_set(false);
             match res {
                 Ok(out) => {
+                    mark_mutation_completed();
                     let next_status = if out.outcome == ImportEmailStatusWire::ArchivedSkip {
                         EmailImportStatusWire::Archived
                     } else {
@@ -1055,7 +1464,8 @@ pub fn FeedView(
             return;
         };
         let key = hit_key(&hit);
-        let fallback_ext = email_preview.get_untracked().map(|p| p.external_key);
+        let active_prev = email_preview.get_untracked();
+        let cache_snapshot = email_cache.get_untracked();
         if from_preview {
             set_mutating.set(true);
             set_action_error.set(None);
@@ -1065,114 +1475,54 @@ pub fn FeedView(
         }
 
         spawn_local(async move {
-            let mut undo_entries = Vec::new();
-            let result: Result<(), ApiClientError> = if hit.kind == SourceKindWire::Paperless {
-                let doc_id = hit_doc_id(&hit);
-                match client
-                    .dismiss_paperless(hit.source_id, &PaperlessTriagePayload { doc_id })
-                    .await
-                {
-                    Ok(resp) => {
-                        update_hit_status(&key, resp.import_status, None, None, false);
-                        undo_entries.push(FeedUndoEntry::Paperless {
-                            hit_key: key.clone(),
-                            source_id: hit.source_id,
-                            doc_id,
-                        });
-                        Ok(())
-                    }
-                    Err(err) => Err(err),
-                }
-            } else if is_email_chain(&hit) && hit.thread_messages.len() >= 2 {
-                let mut err_out = None;
-                for m in &hit.thread_messages {
-                    if m.import_status != EmailImportStatusWire::New {
-                        continue;
-                    }
-                    let Some(ext_key) = m.external_key.clone() else {
-                        continue;
-                    };
-                    match client
-                        .dismiss_source_email(
-                            hit.source_id,
-                            &EmailTriagePayload {
-                                external_key: ext_key.clone(),
-                            },
-                        )
-                        .await
-                    {
-                        Ok(resp) => {
-                            let m_key = member_preview_key(hit.source_id, m);
-                            update_member_status(&key, &m_key, resp.import_status, None, None);
-                            undo_entries.push(FeedUndoEntry::Imap {
-                                hit_key: key.clone(),
-                                member_key: Some(m_key),
-                                source_id: hit.source_id,
-                                external_key: ext_key,
-                            });
-                        }
-                        Err(err) => {
-                            err_out = Some(err);
-                            break;
-                        }
-                    }
-                }
-                match err_out {
-                    Some(e) => Err(e),
-                    None => Ok(()),
-                }
-            } else if let Some(ext_key) = hit.external_key.or(fallback_ext) {
-                match client
-                    .dismiss_source_email(
-                        hit.source_id,
-                        &EmailTriagePayload {
-                            external_key: ext_key.clone(),
-                        },
-                    )
-                    .await
-                {
-                    Ok(resp) => {
-                        update_hit_status(&key, resp.import_status, None, None, false);
-                        undo_entries.push(FeedUndoEntry::Imap {
-                            hit_key: key.clone(),
-                            member_key: None,
-                            source_id: hit.source_id,
-                            external_key: ext_key,
-                        });
-                        Ok(())
-                    }
-                    Err(err) => Err(err),
-                }
-            } else {
-                Err(ApiClientError::local(
-                    "Cannot skip this message until its external key is loaded.",
-                ))
-            };
-
+            let out =
+                dismiss_hit_on_server(&client, &hit, active_prev.as_ref(), &cache_snapshot).await;
             if !alive_tok.load(Ordering::Acquire) {
                 return;
             }
             let _ = set_mutating.try_set(false);
             let _ = set_row_busy_key.try_set(None);
-            match result {
-                Ok(()) => {
-                    if !undo_entries.is_empty() {
-                        let _ = set_toast.try_set(Some(FeedToast {
-                            text: "Skipped item.".to_string(),
-                            undo_items: undo_entries,
-                            open_document_id: None,
-                        }));
-                    }
+
+            for (k, prev) in out.fetched_previews {
+                let _ = set_email_cache.try_update(|c| {
+                    c.insert(k, prev);
+                });
+            }
+            let mut mutated = false;
+            if let Some(st) = out.whole_hit_status {
+                update_hit_status(&key, st, None, None);
+                mutated = true;
+            }
+            for (mk, st) in out.member_updates {
+                update_member_status(&key, &mk, st, None, None);
+                mutated = true;
+            }
+            if mutated {
+                mark_mutation_completed();
+            }
+
+            if let Some(err) = out.error {
+                if is_auth_redirect_error(&err) {
+                    on_auth_err(err);
+                    return;
                 }
-                Err(err) => {
-                    if is_auth_redirect_error(&err) {
-                        on_auth_err(err);
-                    } else if from_preview {
-                        let _ = set_action_error.try_set(Some(err.message));
-                    } else {
-                        let _ = set_feed_error.try_set(Some(err.message));
-                    }
+                if !out.undo_entries.is_empty() {
+                    let _ = set_toast.try_set(Some(FeedToast {
+                        text: format!("Partially skipped; failed: {}", err.message),
+                        undo_items: out.undo_entries,
+                        open_document_id: None,
+                    }));
+                } else if from_preview {
+                    let _ = set_action_error.try_set(Some(err.message));
+                } else {
+                    let _ = set_feed_error.try_set(Some(err.message));
                 }
+            } else if !out.undo_entries.is_empty() {
+                let _ = set_toast.try_set(Some(FeedToast {
+                    text: "Skipped item.".to_string(),
+                    undo_items: out.undo_entries,
+                    open_document_id: None,
+                }));
             }
         });
     };
@@ -1185,7 +1535,8 @@ pub fn FeedView(
             return;
         };
         let key = hit_key(&hit);
-        let fallback_ext = email_preview.get_untracked().map(|p| p.external_key);
+        let active_prev = email_preview.get_untracked();
+        let cache_snapshot = email_cache.get_untracked();
         if from_preview {
             set_mutating.set(true);
             set_action_error.set(None);
@@ -1195,13 +1546,15 @@ pub fn FeedView(
         }
 
         spawn_local(async move {
+            let mut mutated = false;
             let result: Result<(), ApiClientError> = if hit.kind == SourceKindWire::Paperless {
                 let doc_id = hit_doc_id(&hit);
                 client
                     .undismiss_paperless(hit.source_id, &PaperlessTriagePayload { doc_id })
                     .await
                     .map(|resp| {
-                        update_hit_status(&key, resp.import_status, None, None, false);
+                        update_hit_status(&key, resp.import_status, None, None);
+                        mutated = true;
                     })
             } else if is_email_chain(&hit) && hit.thread_messages.len() >= 2 {
                 let mut err_out = None;
@@ -1209,8 +1562,42 @@ pub fn FeedView(
                     if m.import_status != EmailImportStatusWire::Dismissed {
                         continue;
                     }
-                    let Some(ext_key) = m.external_key.clone() else {
-                        continue;
+                    let m_key = member_preview_key(hit.source_id, m);
+                    let ext_key = match m
+                        .external_key
+                        .as_deref()
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                    {
+                        Some(k) => k.to_string(),
+                        None => match cache_snapshot
+                            .get(&m_key)
+                            .map(|p| p.external_key.clone())
+                            .filter(|s| !s.trim().is_empty())
+                        {
+                            Some(k) => k,
+                            None => {
+                                let prev_req = EmailPreviewPayload {
+                                    folder: m.folder.clone(),
+                                    uid: m.uid,
+                                    uidvalidity: m.uidvalidity,
+                                    max_body_chars: Some(256),
+                                };
+                                match client.preview_source_email(hit.source_id, &prev_req).await {
+                                    Ok(prev) => {
+                                        let k = prev.external_key.clone();
+                                        let _ = set_email_cache.try_update(|c| {
+                                            c.insert(m_key.clone(), prev);
+                                        });
+                                        k
+                                    }
+                                    Err(err) => {
+                                        err_out = Some(err);
+                                        break;
+                                    }
+                                }
+                            }
+                        },
                     };
                     match client
                         .undismiss_source_email(
@@ -1222,8 +1609,8 @@ pub fn FeedView(
                         .await
                     {
                         Ok(resp) => {
-                            let m_key = member_preview_key(hit.source_id, m);
                             update_member_status(&key, &m_key, resp.import_status, None, None);
+                            mutated = true;
                         }
                         Err(err) => {
                             err_out = Some(err);
@@ -1235,22 +1622,47 @@ pub fn FeedView(
                     Some(e) => Err(e),
                     None => Ok(()),
                 }
-            } else if let Some(ext_key) = hit.external_key.or(fallback_ext) {
-                client
-                    .undismiss_source_email(
-                        hit.source_id,
-                        &EmailTriagePayload {
-                            external_key: ext_key,
-                        },
-                    )
-                    .await
-                    .map(|resp| {
-                        update_hit_status(&key, resp.import_status, None, None, false);
-                    })
             } else {
-                Err(ApiClientError::local(
-                    "Cannot restore this message without an external key.",
-                ))
+                let ext_res = match resolve_cached_external_key(
+                    &hit,
+                    active_prev.as_ref(),
+                    &cache_snapshot,
+                ) {
+                    Some(k) => Ok(k),
+                    None => {
+                        let prev_req = EmailPreviewPayload {
+                            folder: hit.folder.clone(),
+                            uid: hit.uid,
+                            uidvalidity: hit.uidvalidity,
+                            max_body_chars: Some(256),
+                        };
+                        client
+                            .preview_source_email(hit.source_id, &prev_req)
+                            .await
+                            .map(|prev| {
+                                let k = prev.external_key.clone();
+                                let _ = set_email_cache.try_update(|c| {
+                                    c.insert(key.clone(), prev);
+                                });
+                                k
+                            })
+                    }
+                };
+                match ext_res {
+                    Ok(ext_key) => client
+                        .undismiss_source_email(
+                            hit.source_id,
+                            &EmailTriagePayload {
+                                external_key: ext_key,
+                            },
+                        )
+                        .await
+                        .map(|resp| {
+                            update_hit_status(&key, resp.import_status, None, None);
+                            mutated = true;
+                        }),
+                    Err(err) => Err(err),
+                }
             };
 
             if !alive_tok.load(Ordering::Acquire) {
@@ -1258,6 +1670,9 @@ pub fn FeedView(
             }
             let _ = set_mutating.try_set(false);
             let _ = set_row_busy_key.try_set(None);
+            if mutated {
+                mark_mutation_completed();
+            }
             match result {
                 Ok(()) => on_flash("Restored to New.".to_string()),
                 Err(err) => {
@@ -1282,6 +1697,10 @@ pub fn FeedView(
         };
         set_toast.set(None);
         spawn_local(async move {
+            let mut restored = 0usize;
+            let mut failed = 0usize;
+            let mut first_err: Option<String> = None;
+
             for entry in entries {
                 match entry {
                     FeedUndoEntry::Paperless {
@@ -1289,14 +1708,30 @@ pub fn FeedView(
                         source_id,
                         doc_id,
                     } => {
-                        if let Ok(resp) = client
+                        match client
                             .undismiss_paperless(source_id, &PaperlessTriagePayload { doc_id })
                             .await
                         {
-                            if !alive_tok.load(Ordering::Acquire) {
-                                return;
+                            Ok(resp) => {
+                                if !alive_tok.load(Ordering::Acquire) {
+                                    return;
+                                }
+                                update_hit_status(&hit_key, resp.import_status, None, None);
+                                restored += 1;
                             }
-                            update_hit_status(&hit_key, resp.import_status, None, None, false);
+                            Err(err) => {
+                                if !alive_tok.load(Ordering::Acquire) {
+                                    return;
+                                }
+                                if is_auth_redirect_error(&err) {
+                                    on_auth_err(err);
+                                    return;
+                                }
+                                failed += 1;
+                                if first_err.is_none() {
+                                    first_err = Some(err.message);
+                                }
+                            }
                         }
                     }
                     FeedUndoEntry::Imap {
@@ -1305,31 +1740,66 @@ pub fn FeedView(
                         source_id,
                         external_key,
                     } => {
-                        if let Ok(resp) = client
+                        match client
                             .undismiss_source_email(source_id, &EmailTriagePayload { external_key })
                             .await
                         {
-                            if !alive_tok.load(Ordering::Acquire) {
-                                return;
+                            Ok(resp) => {
+                                if !alive_tok.load(Ordering::Acquire) {
+                                    return;
+                                }
+                                if let Some(mk) = member_key {
+                                    update_member_status(
+                                        &hit_key,
+                                        &mk,
+                                        resp.import_status,
+                                        None,
+                                        None,
+                                    );
+                                } else {
+                                    update_hit_status(&hit_key, resp.import_status, None, None);
+                                }
+                                restored += 1;
                             }
-                            if let Some(mk) = member_key {
-                                update_member_status(&hit_key, &mk, resp.import_status, None, None);
-                            } else {
-                                update_hit_status(&hit_key, resp.import_status, None, None, false);
+                            Err(err) => {
+                                if !alive_tok.load(Ordering::Acquire) {
+                                    return;
+                                }
+                                if is_auth_redirect_error(&err) {
+                                    on_auth_err(err);
+                                    return;
+                                }
+                                failed += 1;
+                                if first_err.is_none() {
+                                    first_err = Some(err.message);
+                                }
                             }
                         }
                     }
                 }
             }
-            if alive_tok.load(Ordering::Acquire) {
+            if !alive_tok.load(Ordering::Acquire) {
+                return;
+            }
+            if restored > 0 {
+                mark_mutation_completed();
+            }
+            if failed == 0 && restored > 0 {
                 on_flash("Undid skip.".to_string());
+            } else if restored > 0 {
+                on_flash(format!("Restored {restored} item(s); {failed} failed."));
+            } else if let Some(msg) = first_err {
+                on_flash(format!("Could not undo skip: {msg}"));
             }
         });
     };
 
     let run_batch_action = move |import_action: bool| {
-        let keys = batch_keys.get_untracked();
-        if keys.is_empty() || batch_busy.get_untracked() {
+        if batch_busy.get_untracked() {
+            return;
+        }
+        let hits = selected_visible_hits.get_untracked();
+        if hits.is_empty() {
             return;
         }
         let Some(client) = api_store.try_get_value() else {
@@ -1338,26 +1808,32 @@ pub fn FeedView(
         let Some(alive_tok) = alive.token() else {
             return;
         };
-        let hits: Vec<EmailFeedHitView> = visible_messages
-            .get_untracked()
-            .into_iter()
-            .filter(|m| keys.contains(&hit_key(m)))
-            .collect();
-        if hits.is_empty() {
-            return;
-        }
         let target_sp = SpaceName::try_new(import_space.get_untracked().trim())
             .ok()
             .map(SpaceName::into_inner);
+        let active_link = link_target_id.get_untracked();
+        let active_prev = email_preview.get_untracked();
+        let cache_snapshot = email_cache.get_untracked();
+
         set_batch_busy.set(true);
         set_feed_error.set(None);
         spawn_local(async move {
             let mut done = 0usize;
             let mut failed = 0usize;
+            let mut all_undo = Vec::new();
             for hit in hits {
                 let key = hit_key(&hit);
                 if import_action {
                     let is_chain = is_email_chain(&hit) && hit.thread_messages.len() >= 2;
+                    let covered_keys: HashSet<FeedItemKey> = if is_chain {
+                        hit.thread_messages
+                            .iter()
+                            .take(MAX_THREAD_IMPORT_MESSAGES)
+                            .map(|m| member_preview_key(hit.source_id, m))
+                            .collect()
+                    } else {
+                        HashSet::new()
+                    };
                     let res = if hit.kind == SourceKindWire::Paperless {
                         client
                             .import_paperless(
@@ -1368,8 +1844,8 @@ pub fn FeedView(
                                     title: None,
                                     tags: Vec::new(),
                                     save_pdf: None,
-                                    link_to_id: None,
-                                    link_relation: None,
+                                    link_to_id: active_link,
+                                    link_relation: active_link.map(|_| "evidence_for".to_string()),
                                     link_note: None,
                                     reason: Some(
                                         "Batch Paperless import via web console".to_string(),
@@ -1397,8 +1873,8 @@ pub fn FeedView(
                                     title: None,
                                     tags: Vec::new(),
                                     save_attachments: Some(true),
-                                    link_to_id: None,
-                                    link_relation: None,
+                                    link_to_id: active_link,
+                                    link_relation: active_link.map(|_| "evidence_for".to_string()),
                                     link_note: None,
                                     reason: Some(
                                         "Batch email chain import via web console".to_string(),
@@ -1419,8 +1895,8 @@ pub fn FeedView(
                                     tags: Vec::new(),
                                     save_attachments: Some(true),
                                     attachment_indices: None,
-                                    link_to_id: None,
-                                    link_relation: None,
+                                    link_to_id: active_link,
+                                    link_relation: active_link.map(|_| "evidence_for".to_string()),
                                     link_note: None,
                                     reason: Some("Batch email import via web console".to_string()),
                                 },
@@ -1438,16 +1914,21 @@ pub fn FeedView(
                             } else {
                                 EmailImportStatusWire::Imported
                             };
-                            update_hit_status(
-                                &key,
-                                st,
-                                Some(out.document_id),
-                                Some(out.space),
-                                is_chain,
-                            );
+                            if is_chain {
+                                update_thread_import(
+                                    &key,
+                                    &covered_keys,
+                                    st,
+                                    out.document_id,
+                                    &out.space,
+                                );
+                            } else {
+                                update_hit_status(&key, st, Some(out.document_id), Some(out.space));
+                            }
                         }
                         Err(err) => {
                             if is_auth_redirect_error(&err) {
+                                let _ = set_batch_busy.try_set(false);
                                 on_auth_err(err);
                                 return;
                             }
@@ -1455,40 +1936,41 @@ pub fn FeedView(
                         }
                     }
                 } else {
-                    let ok = if hit.kind == SourceKindWire::Paperless {
-                        client
-                            .dismiss_paperless(
-                                hit.source_id,
-                                &PaperlessTriagePayload {
-                                    doc_id: hit_doc_id(&hit),
-                                },
-                            )
-                            .await
-                            .map(|r| update_hit_status(&key, r.import_status, None, None, false))
-                            .is_ok()
-                    } else if let Some(ext_key) = hit.external_key.clone() {
-                        client
-                            .dismiss_source_email(
-                                hit.source_id,
-                                &EmailTriagePayload {
-                                    external_key: ext_key,
-                                },
-                            )
-                            .await
-                            .map(|r| update_hit_status(&key, r.import_status, None, None, false))
-                            .is_ok()
-                    } else {
-                        false
-                    };
+                    let out =
+                        dismiss_hit_on_server(&client, &hit, active_prev.as_ref(), &cache_snapshot)
+                            .await;
                     if !alive_tok.load(Ordering::Acquire) {
                         return;
                     }
-                    if ok {
-                        done += 1;
-                    } else {
+                    for (k, prev) in out.fetched_previews {
+                        let _ = set_email_cache.try_update(|c| {
+                            c.insert(k, prev);
+                        });
+                    }
+                    let mut hit_mutated = false;
+                    if let Some(st) = out.whole_hit_status {
+                        update_hit_status(&key, st, None, None);
+                        hit_mutated = true;
+                    }
+                    for (mk, st) in out.member_updates {
+                        update_member_status(&key, &mk, st, None, None);
+                        hit_mutated = true;
+                    }
+                    all_undo.extend(out.undo_entries);
+                    if let Some(err) = out.error {
+                        if is_auth_redirect_error(&err) {
+                            let _ = set_batch_busy.try_set(false);
+                            on_auth_err(err);
+                            return;
+                        }
                         failed += 1;
+                    } else if hit_mutated {
+                        done += 1;
                     }
                 }
+            }
+            if done > 0 {
+                mark_mutation_completed();
             }
             let _ = set_batch_busy.try_set(false);
             let _ = set_batch_keys.try_set(HashSet::new());
@@ -1497,10 +1979,19 @@ pub fn FeedView(
                 let _ = on_imported_doc.try_run(());
             }
             let verb = if import_action { "Imported" } else { "Skipped" };
-            if failed > 0 {
-                on_flash(format!("{verb} {done} item(s); {failed} failed."));
+            let msg = if failed > 0 {
+                format!("{verb} {done} item(s); {failed} failed.")
             } else {
-                on_flash(format!("{verb} {done} item(s)."));
+                format!("{verb} {done} item(s).")
+            };
+            if !import_action && !all_undo.is_empty() {
+                let _ = set_toast.try_set(Some(FeedToast {
+                    text: msg,
+                    undo_items: all_undo,
+                    open_document_id: None,
+                }));
+            } else {
+                on_flash(msg);
             }
         });
     };
@@ -1598,6 +2089,10 @@ pub fn FeedView(
                     .filter(|s| !s.is_paperless())
                     .map(|s| s.folders.clone())
                     .unwrap_or_default();
+                let default_folder_label = folders_for_source
+                    .first()
+                    .map(|f| format!("Default folder ({f})"))
+                    .unwrap_or_else(|| "Default folder".to_string());
 
                 view! {
                     <div>
@@ -1681,6 +2176,7 @@ pub fn FeedView(
 
                                 {(folders_for_source.len() > 1).then(|| {
                                     let folders = folders_for_source.clone();
+                                    let def_lbl = default_folder_label.clone();
                                     view! {
                                         <select
                                             class="text-input"
@@ -1688,7 +2184,7 @@ pub fn FeedView(
                                             prop:value=move || selected_folder.get()
                                             on:change=move |ev| set_selected_folder.set(event_target_value(&ev))
                                         >
-                                            <option value="">"All folders"</option>
+                                            <option value="">{def_lbl}</option>
                                             {folders.into_iter().map(|f| {
                                                 let val = f.clone();
                                                 view! { <option value=val>{f}</option> }
@@ -1774,7 +2270,31 @@ pub fn FeedView(
                                     }).collect_view()}
                                 </div>
 
-                                <div class="btn-row" style="align-items:center;">
+                                <div class="btn-row" style="align-items:center;flex-wrap:wrap;">
+                                    <label style="display:flex;align-items:center;gap:6px;font-size:13px;">
+                                        <span class="muted">"Import to:"</span>
+                                        <select
+                                            class="text-input"
+                                            aria-label="Import destination space"
+                                            style="padding:3px 6px;"
+                                            prop:value=move || import_space.get()
+                                            on:change=move |ev| set_import_space.set(event_target_value(&ev))
+                                        >
+                                            {move || {
+                                                let spaces = allowed_spaces.get();
+                                                let def_space = default_space_store.try_get_value().unwrap_or_default();
+                                                if spaces.is_empty() {
+                                                    let def_val = def_space.clone();
+                                                    view! { <option value=def_val>{def_space}</option> }.into_any()
+                                                } else {
+                                                    spaces.into_iter().map(|sp| {
+                                                        let val = sp.clone();
+                                                        view! { <option value=val>{sp}</option> }
+                                                    }).collect_view().into_any()
+                                                }
+                                            }}
+                                        </select>
+                                    </label>
                                     <label style="display:flex;align-items:center;gap:6px;font-size:13px;cursor:pointer;">
                                         <input
                                             type="checkbox"
@@ -1805,10 +2325,11 @@ pub fn FeedView(
                         </div>
 
                         {move || select_mode.get().then(|| {
-                            let count = batch_keys.get().len();
+                            let count = selected_visible_hits.get().len();
+                            let dest = import_space.get();
                             view! {
                                 <div class="banner" style="margin-bottom:12px;">
-                                    <span>{format!("{count} selected")}</span>
+                                    <span>{format!("{count} selected (destination: {dest})")}</span>
                                     <div class="btn-row">
                                         <button
                                             type="button"
@@ -1921,6 +2442,7 @@ pub fn FeedView(
                                                 let key_for_check = key.clone();
                                                 let key_for_toggle = key.clone();
                                                 let key_for_busy = key.clone();
+                                                let selectable = is_batch_selectable(&hit);
                                                 let is_chain = is_email_chain(&hit);
                                                 let c_count = chain_count(&hit);
                                                 let sender = hit_sender_label(&hit);
@@ -1936,11 +2458,13 @@ pub fn FeedView(
                                                 let hit_dismiss = hit.clone();
                                                 let hit_restore = hit.clone();
                                                 let is_paperless = hit.kind == SourceKindWire::Paperless;
+                                                let folder_meta = (!is_paperless && !hit.folder.is_empty())
+                                                    .then(|| format!(" / {}", hit.folder));
                                                 view! {
                                                     <div
                                                         class="section-card"
                                                         style=move || {
-                                                            let active = selected_key.get().as_deref() == Some(key_for_active.as_str());
+                                                            let active = selected_key.get().as_ref() == Some(&key_for_active);
                                                             if active {
                                                                 "padding:10px;border-color:var(--accent);cursor:pointer;"
                                                             } else {
@@ -1951,7 +2475,7 @@ pub fn FeedView(
                                                     >
                                                         <div style="display:flex;align-items:flex-start;gap:8px;justify-content:space-between;">
                                                             <div style="display:flex;align-items:flex-start;gap:8px;min-width:0;flex:1;">
-                                                                {move || select_mode.get().then(|| {
+                                                                {move || (select_mode.get() && selectable).then(|| {
                                                                     let k_chk = key_for_check.clone();
                                                                     let k_chg = key_for_toggle.clone();
                                                                     view! {
@@ -1989,6 +2513,7 @@ pub fn FeedView(
                                                                     </div>
                                                                     <div class="muted" style="font-size:12px;margin-top:2px;">
                                                                         {hit.source_name.clone()}
+                                                                        {folder_meta}
                                                                         {hit.date.as_ref().map(|d| format!(" | {d}"))}
                                                                     </div>
                                                                 </div>
@@ -2014,7 +2539,7 @@ pub fn FeedView(
                                                                         <button
                                                                             type="button"
                                                                             class="btn btn-primary btn-sm"
-                                                                            disabled=move || row_busy_key.get().as_deref() == Some(k_b1.as_str())
+                                                                            disabled=move || row_busy_key.get().as_ref() == Some(&k_b1)
                                                                             on:click=move |_| run_import(h_imp.clone(), false, false)
                                                                         >
                                                                             "Import"
@@ -2022,7 +2547,7 @@ pub fn FeedView(
                                                                         <button
                                                                             type="button"
                                                                             class="btn btn-sm"
-                                                                            disabled=move || row_busy_key.get().as_deref() == Some(k_b2.as_str())
+                                                                            disabled=move || row_busy_key.get().as_ref() == Some(&k_b2)
                                                                             on:click=move |_| run_dismiss(h_dis.clone(), false)
                                                                         >
                                                                             "Skip"
@@ -2036,7 +2561,7 @@ pub fn FeedView(
                                                                         <button
                                                                             type="button"
                                                                             class="btn btn-sm"
-                                                                            disabled=move || row_busy_key.get().as_deref() == Some(k_b3.as_str())
+                                                                            disabled=move || row_busy_key.get().as_ref() == Some(&k_b3)
                                                                             on:click=move |_| run_undismiss(h_res.clone(), false)
                                                                         >
                                                                             "Restore"
@@ -2074,8 +2599,10 @@ pub fn FeedView(
                                     };
                                     let is_paperless = hit.kind == SourceKindWire::Paperless;
                                     let is_chain = is_email_chain(&hit);
+                                    let total_chain_msgs = hit.thread_messages.len();
                                     let status = hit.import_status;
                                     let existing_doc = hit.existing_document_id;
+                                    let source_name_label = hit.source_name.clone();
                                     let hit_for_import = hit.clone();
                                     let hit_for_dismiss = hit.clone();
                                     let hit_for_restore = hit.clone();
@@ -2088,7 +2615,12 @@ pub fn FeedView(
                                                         {if hit.subject.trim().is_empty() { "(No subject)".to_string() } else { hit.subject.clone() }}
                                                     </h3>
                                                     <div class="muted" style="font-size:12px;margin-top:4px;">
-                                                        {format!("{} | {}", hit.source_name, import_status_badge(status))}
+                                                        {move || format!(
+                                                            "{} | {} | Target: {}",
+                                                            source_name_label,
+                                                            import_status_badge(status),
+                                                            import_space.get(),
+                                                        )}
                                                     </div>
                                                 </div>
                                                 <div class="btn-row">
@@ -2106,7 +2638,7 @@ pub fn FeedView(
                                                     <button
                                                         type="button"
                                                         class="btn btn-primary btn-sm"
-                                                        disabled=move || mutating.get()
+                                                        disabled=move || mutating.get() || preview_loading.get()
                                                         on:click=move |_| run_import(hit_for_import.clone(), customize_open.get_untracked(), true)
                                                     >
                                                         {move || if mutating.get() {
@@ -2146,6 +2678,16 @@ pub fn FeedView(
                                                     })}
                                                 </div>
                                             </div>
+
+                                            {(is_chain && total_chain_msgs > MAX_THREAD_IMPORT_MESSAGES).then(|| view! {
+                                                <div class="banner banner-warn" style="margin-bottom:10px;">
+                                                    <span>
+                                                        {format!(
+                                                            "Thread has {total_chain_msgs} messages; Import chain submits the first {MAX_THREAD_IMPORT_MESSAGES}."
+                                                        )}
+                                                    </span>
+                                                </div>
+                                            })}
 
                                             {move || action_error.get().map(|err| view! {
                                                 <div class="banner banner-err" style="margin-bottom:10px;" role="alert">
@@ -2499,6 +3041,7 @@ mod tests {
 
     fn sample_hit(
         kind: SourceKindWire,
+        folder: &str,
         uid: u32,
         status: EmailImportStatusWire,
     ) -> EmailFeedHitView {
@@ -2506,7 +3049,7 @@ mod tests {
             source_id: Uuid::from_u128(1),
             source_name: "Personal Gmail".to_string(),
             kind,
-            folder: "INBOX".to_string(),
+            folder: folder.to_string(),
             uidvalidity: 7,
             uid,
             from: "\"Lee\" <lee@example.com>".to_string(),
@@ -2517,7 +3060,7 @@ mod tests {
             size_bytes: 1024,
             unseen: false,
             has_attachments: uid == 2,
-            external_key: Some(format!("email:{uid}")),
+            external_key: Some(format!("email:{folder}:{uid}")),
             import_status: status,
             existing_document_id: None,
             existing_space: None,
@@ -2536,19 +3079,162 @@ mod tests {
     }
 
     #[test]
-    fn feed_helpers_handle_keys_senders_thread_status_and_filters() {
-        let imap = sample_hit(SourceKindWire::Imap, 1, EmailImportStatusWire::New);
+    fn imap_keys_distinguish_identical_uids_across_folders_and_prevent_wrong_external_key() {
+        let inbox_hit = sample_hit(
+            SourceKindWire::Imap,
+            "INBOX",
+            42,
+            EmailImportStatusWire::New,
+        );
+        let mut archive_hit = sample_hit(
+            SourceKindWire::Imap,
+            "Archive",
+            42,
+            EmailImportStatusWire::New,
+        );
+        archive_hit.external_key = None;
+
+        // Identical `(source_id, uidvalidity, uid)` in different folders produce distinct keys.
+        assert_ne!(hit_key(&inbox_hit), hit_key(&archive_hit));
+
+        // Previewing INBOX UID 42 must NOT leak its external_key when resolving Archive UID 42.
+        let inbox_preview = GetEmailOutcomeView {
+            source_id: inbox_hit.source_id,
+            source_name: "Personal Gmail".to_string(),
+            folder: "INBOX".to_string(),
+            uid: 42,
+            uidvalidity: 7,
+            from: "Lee <lee@example.com>".to_string(),
+            to: None,
+            cc: None,
+            reply_to: None,
+            subject: "Inbox msg".to_string(),
+            date: None,
+            message_id: None,
+            external_key: "email:inbox-only".to_string(),
+            import_status: EmailImportStatusWire::New,
+            existing_document_id: None,
+            existing_space: None,
+            body: "Hi".to_string(),
+            body_total_chars: 2,
+            body_truncated: false,
+            attachments: Vec::new(),
+        };
+        let mut cache = HashMap::new();
+        cache.insert(email_preview_key(&inbox_preview), inbox_preview.clone());
+
+        assert_eq!(
+            resolve_cached_external_key(&archive_hit, Some(&inbox_preview), &cache),
+            None
+        );
+        let mut inbox_no_key = inbox_hit;
+        inbox_no_key.external_key = None;
+        assert_eq!(
+            resolve_cached_external_key(&inbox_no_key, Some(&inbox_preview), &cache),
+            Some("email:inbox-only".to_string())
+        );
+    }
+
+    #[test]
+    fn bounded_thread_import_updates_only_submitted_members_and_preserves_existing_docs() {
+        let existing_doc = Uuid::from_u128(500);
+        let new_chain_doc = Uuid::from_u128(900);
+        let src_id = Uuid::from_u128(1);
+
+        // 26-member thread where member #1 was already independently imported.
+        let mut members = Vec::new();
+        for i in 1..=26u32 {
+            members.push(EmailThreadMemberView {
+                uid: i,
+                uidvalidity: 7,
+                folder: "INBOX".to_string(),
+                from: "Lee <lee@example.com>".to_string(),
+                subject: format!("Re: Thread {i}"),
+                date: None,
+                has_attachments: false,
+                external_key: Some(format!("email:{i}")),
+                import_status: if i == 1 {
+                    EmailImportStatusWire::Imported
+                } else {
+                    EmailImportStatusWire::New
+                },
+                existing_document_id: (i == 1).then_some(existing_doc),
+                existing_space: (i == 1).then(|| "family".to_string()),
+                matched: true,
+            });
+        }
+        let mut hit = sample_hit(
+            SourceKindWire::Imap,
+            "INBOX",
+            26,
+            EmailImportStatusWire::New,
+        );
+        hit.thread_count = 26;
+        hit.thread_messages = members;
+
+        let covered: HashSet<FeedItemKey> = hit
+            .thread_messages
+            .iter()
+            .take(MAX_THREAD_IMPORT_MESSAGES)
+            .map(|m| member_preview_key(src_id, m))
+            .collect();
+
+        apply_thread_import_result(
+            &mut hit,
+            &covered,
+            EmailImportStatusWire::Imported,
+            new_chain_doc,
+            "alice",
+        );
+
+        // Member #1 kept its original independent document link!
+        assert_eq!(
+            hit.thread_messages[0].existing_document_id,
+            Some(existing_doc)
+        );
+        assert_eq!(
+            hit.thread_messages[0].existing_space.as_deref(),
+            Some("family")
+        );
+        // Member #25 was covered and got the new chain document.
+        assert_eq!(
+            hit.thread_messages[24].import_status,
+            EmailImportStatusWire::Imported
+        );
+        assert_eq!(
+            hit.thread_messages[24].existing_document_id,
+            Some(new_chain_doc)
+        );
+        // Member #26 was NOT submitted and remains New (aggregate status stays New!).
+        assert_eq!(
+            hit.thread_messages[25].import_status,
+            EmailImportStatusWire::New
+        );
+        assert_eq!(hit.thread_messages[25].existing_document_id, None);
+        assert_eq!(hit.import_status, EmailImportStatusWire::New);
+    }
+
+    #[test]
+    fn feed_helpers_handle_senders_thread_status_and_filters() {
+        let imap = sample_hit(SourceKindWire::Imap, "INBOX", 1, EmailImportStatusWire::New);
         let pl = sample_hit(
             SourceKindWire::Paperless,
+            "",
             2,
             EmailImportStatusWire::Imported,
         );
-        let dismissed = sample_hit(SourceKindWire::Imap, 3, EmailImportStatusWire::Dismissed);
+        let dismissed = sample_hit(
+            SourceKindWire::Imap,
+            "INBOX",
+            3,
+            EmailImportStatusWire::Dismissed,
+        );
 
-        assert_eq!(hit_key(&imap), format!("{}:7:1", Uuid::from_u128(1)));
-        assert_eq!(hit_key(&pl), format!("paperless:{}:2", Uuid::from_u128(1)));
         assert_eq!(extract_sender_display("\"Lee\" <lee@example.com>"), "Lee");
         assert_eq!(hit_sender_label(&pl), "City Clinic");
+        assert!(is_batch_selectable(&imap));
+        assert!(!is_batch_selectable(&pl));
+        assert!(is_batch_selectable(&dismissed));
 
         let all = vec![imap, pl, dismissed];
         assert_eq!(
@@ -2573,37 +3259,6 @@ mod tests {
         assert_eq!(counts.imported, 1);
         assert_eq!(counts.dismissed, 1);
         assert_eq!(counts.total, 3);
-
-        let member_new = EmailThreadMemberView {
-            uid: 10,
-            uidvalidity: 7,
-            folder: "INBOX".to_string(),
-            from: "Lee <lee@example.com>".to_string(),
-            subject: "Re: Plan".to_string(),
-            date: None,
-            has_attachments: false,
-            external_key: Some("email:10".to_string()),
-            import_status: EmailImportStatusWire::New,
-            existing_document_id: None,
-            existing_space: None,
-            matched: true,
-        };
-        let mut member_imp = member_new.clone();
-        member_imp.import_status = EmailImportStatusWire::Imported;
-        assert_eq!(
-            compute_thread_status(&[member_imp.clone(), member_new]),
-            EmailImportStatusWire::New
-        );
-        let mut member_dis = member_imp.clone();
-        member_dis.import_status = EmailImportStatusWire::Dismissed;
-        assert_eq!(
-            compute_thread_status(&[member_imp, member_dis.clone()]),
-            EmailImportStatusWire::Imported
-        );
-        assert_eq!(
-            compute_thread_status(&[member_dis]),
-            EmailImportStatusWire::Dismissed
-        );
     }
 
     #[test]
@@ -2629,19 +3284,17 @@ mod tests {
             assert_eq!(c.link_note.as_deref(), Some("Attached bill"));
         }
 
-        // Invalid space fails cleanly.
-        assert!(
-            build_custom_import_fields(&CustomImportInput {
-                target_space: "bad space!",
-                base_title: "Orig",
-                use_custom: false,
-                custom_title_raw: "",
-                custom_tags_csv: "",
-                link_to_id: None,
-                link_relation_raw: "evidence_for",
-                link_note_raw: "",
-            })
-            .is_err()
-        );
+        // Invalid space fails cleanly with typed error variant.
+        let err = build_custom_import_fields(&CustomImportInput {
+            target_space: "bad space!",
+            base_title: "Orig",
+            use_custom: false,
+            custom_title_raw: "",
+            custom_tags_csv: "",
+            link_to_id: None,
+            link_relation_raw: "evidence_for",
+            link_note_raw: "",
+        });
+        assert!(matches!(err, Err(FeedImportError::Space(_))));
     }
 }

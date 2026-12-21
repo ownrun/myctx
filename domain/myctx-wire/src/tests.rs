@@ -330,7 +330,7 @@ fn source_feed_preview_and_import_views_deserialize_cleanly()
     let imap_test: SourceTestResponse =
         serde_json::from_value(serde_json::json!({ "folders": ["INBOX", "Sent"] }))?;
     assert_eq!(
-        imap_test.folders.as_deref(),
+        imap_test.folders(),
         Some(&["INBOX".to_string(), "Sent".to_string()][..])
     );
 
@@ -339,8 +339,12 @@ fn source_feed_preview_and_import_views_deserialize_cleanly()
         "document_count": 12,
         "tags": ["tax", "medical"]
     }))?;
-    assert_eq!(pl_test.document_count, Some(12));
-    assert_eq!(pl_test.tags.as_ref().map(Vec::len), Some(2));
+    assert_eq!(pl_test.paperless().map(|p| p.document_count), Some(12));
+    assert_eq!(pl_test.paperless().map(|p| p.tags.len()), Some(2));
+
+    // Empty objects must not be accepted as valid test or feed responses.
+    assert!(serde_json::from_value::<SourceTestResponse>(serde_json::json!({})).is_err());
+    assert!(serde_json::from_value::<EmailFeedResponse>(serde_json::json!({})).is_err());
 
     let feed: EmailFeedResponse = serde_json::from_value(serde_json::json!({
         "cached": false,

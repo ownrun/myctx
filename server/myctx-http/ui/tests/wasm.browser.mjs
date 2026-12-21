@@ -806,6 +806,7 @@ test('sources settings consumes ?draft= setup link, connects Paperless-ngx, disc
     }
     if (url.pathname === '/api/draft/tok-setup-123' && req.method() === 'GET') {
       draftConsumed = true;
+      await new Promise((r) => setTimeout(r, 150));
       await route.fulfill({
         status: 200,
         contentType: 'application/json',
@@ -893,10 +894,11 @@ test('sources settings consumes ?draft= setup link, connects Paperless-ngx, disc
   });
 
   await page.goto('http://127.0.0.1:4175/?draft=tok-setup-123', { waitUntil: 'domcontentloaded' });
+  // Draft token must be stripped synchronously BEFORE /api/draft resolves.
+  await page.waitForFunction(() => new URL(window.location.href).searchParams.get('draft') === null);
+  assert.equal(new URL(page.url()).searchParams.get('draft'), null);
   await page.getByText('Pre-filled by your AI agent').waitFor();
   assert.equal(draftConsumed, true);
-  // Draft token must be stripped from the address bar immediately.
-  assert.equal(new URL(page.url()).searchParams.get('draft'), null);
   assert.equal(new URL(page.url()).searchParams.get('tab'), 'sources');
 
   assert.equal(await page.locator('#pl-name').inputValue(), 'Home Paperless');
@@ -1220,4 +1222,213 @@ test('sources feed previews IMAP email and Paperless doc, imports with attachmen
   await page.getByText('Undid skip.').waitFor();
   assert.equal(undismissedPl, true);
   await page.getByText('Clinic Lab Summary').first().waitFor();
+});
+
+test('sources feed isolates identical IMAP UIDs across folders, resolves missing external_key safely, and avoids refetch on status switch', async (t) => {
+  const page = await browserPage(t);
+  const imapId = '01950000-0000-7000-8000-00000000c020';
+  let feedCalls = 0;
+  const previewFolders = [];
+  const dismissedKeys = [];
+
+  await page.route('**/api/**', async (route) => {
+    const req = route.request();
+    const url = new URL(req.url());
+    if (url.pathname === '/api/me') {
+      await route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({
+          authenticated: true,
+          sources_enabled: true,
+          allow_secrets: false,
+          user_id: '01950000-0000-7000-8000-000000000001',
+          user: 'alice',
+          display_name: 'Alice',
+          target_space: 'alice',
+          csrf_token: 'csrf-iso',
+          oidc_display_name: 'Dex',
+          uploads: { multipart_enabled: false, single_shot_enabled: false, upload_cutoff_bytes: 0, max_blob_bytes: 0 },
+          defaults: { max_initial_messages: 50, poll_interval_secs: 300 },
+          sources: [
+            {
+              id: imapId,
+              kind: 'imap',
+              name: 'Personal Gmail',
+              host: 'imap.gmail.com',
+              port: 993,
+              tls_mode: 'implicit',
+              username: 'alice@example.com',
+              folders: ['INBOX', 'Archive'],
+              default_tags: ['email'],
+              sender_rules_text: '',
+              only_matching_rules: false,
+              save_attachments: true,
+              max_initial_messages: 50,
+              poll_interval_secs: 300,
+              sync_mode: 'manual',
+              enabled: true,
+              last_sync_at: null,
+              last_success_at: null,
+              next_sync_at: null,
+              last_sync_count: 0,
+              consecutive_errors: 0,
+              last_error: null,
+            },
+          ],
+        }),
+      });
+      return;
+    }
+    if (url.pathname === '/api/content/overview') {
+      await route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({
+          total_documents: 0,
+          allowed_spaces: ['alice'],
+          can_access_vault: false,
+          email_count: 0,
+          archived_count: 0,
+          expiring_soon_count: 0,
+          spaces: [{ space: 'alice', document_count: 0 }],
+          circles: [],
+          tags: [],
+        }),
+      });
+      return;
+    }
+    if (url.pathname === '/api/sources/feed' && req.method() === 'POST') {
+      feedCalls += 1;
+      await route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({
+          cached: false,
+          sources: [
+            { source_id: imapId, source_name: 'Personal Gmail', kind: 'imap', folder: 'INBOX', uidvalidity: 7, ok: true, error: null, hit_count: 2, new_count: 2 },
+          ],
+          counts: { new: 2, imported: 0, dismissed: 0, archived: 0, total: 2 },
+          messages: [
+            {
+              source_id: imapId,
+              source_name: 'Personal Gmail',
+              kind: 'imap',
+              folder: 'INBOX',
+              uidvalidity: 7,
+              uid: 42,
+              from: 'Lee <lee@example.com>',
+              to: 'alice@example.com',
+              subject: 'Inbox Message 42',
+              date: '2026-12-20T09:00:00Z',
+              message_id: '<inbox-42@example.com>',
+              size_bytes: 1024,
+              unseen: true,
+              has_attachments: false,
+              external_key: 'email:inbox-42',
+              import_status: 'new',
+              existing_document_id: null,
+              existing_space: null,
+              thread_id: null,
+              thread_count: 1,
+              thread_participants: [],
+              thread_messages: [],
+            },
+            {
+              source_id: imapId,
+              source_name: 'Personal Gmail',
+              kind: 'imap',
+              folder: 'Archive',
+              uidvalidity: 7,
+              uid: 42,
+              from: 'Harvey <harvey@example.com>',
+              to: 'alice@example.com',
+              subject: 'Archive Message 42 No Key',
+              date: '2026-12-19T09:00:00Z',
+              message_id: null,
+              size_bytes: 1024,
+              unseen: false,
+              has_attachments: false,
+              external_key: null,
+              import_status: 'new',
+              existing_document_id: null,
+              existing_space: null,
+              thread_id: null,
+              thread_count: 1,
+              thread_participants: [],
+              thread_messages: [],
+            },
+          ],
+          next_before: null,
+          has_more: false,
+        }),
+      });
+      return;
+    }
+    if (url.pathname === `/api/sources/${imapId}/emails/preview` && req.method() === 'POST') {
+      const body = JSON.parse(req.postData() ?? '{}');
+      previewFolders.push(body.folder);
+      const isArchive = body.folder === 'Archive';
+      await route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({
+          source_id: imapId,
+          source_name: 'Personal Gmail',
+          folder: body.folder,
+          uid: 42,
+          uidvalidity: 7,
+          from: isArchive ? 'Harvey <harvey@example.com>' : 'Lee <lee@example.com>',
+          to: 'alice@example.com',
+          subject: isArchive ? 'Archive Message 42 No Key' : 'Inbox Message 42',
+          date: '2026-12-20T09:00:00Z',
+          external_key: isArchive ? 'email:archive-42' : 'email:inbox-42',
+          import_status: 'new',
+          body: isArchive ? 'Archive body content' : 'Inbox body content',
+          body_total_chars: 20,
+          body_truncated: false,
+          attachments: [],
+        }),
+      });
+      return;
+    }
+    if (url.pathname === `/api/sources/${imapId}/emails/dismiss` && req.method() === 'POST') {
+      const body = JSON.parse(req.postData() ?? '{}');
+      dismissedKeys.push(body.external_key);
+      await route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({
+          source_id: imapId,
+          external_key: body.external_key,
+          import_status: 'dismissed',
+        }),
+      });
+      return;
+    }
+    await route.abort();
+  });
+
+  await page.goto('http://127.0.0.1:4175/?tab=feed', { waitUntil: 'domcontentloaded' });
+  await page.getByText('Inbox Message 42').waitFor();
+  await page.getByText('Archive Message 42 No Key').waitFor();
+
+  // Preview INBOX UID 42 first.
+  await page.getByText('Inbox Message 42').click();
+  await page.getByText('Inbox body content').waitFor();
+
+  // Click Quick Skip on Archive UID 42 (which has external_key: null).
+  // Must fetch Archive preview and dismiss `email:archive-42`, NOT `email:inbox-42`!
+  const archiveRow = page.locator('.section-card .section-card', { hasText: 'Archive Message 42 No Key' });
+  await archiveRow.getByRole('button', { name: 'Skip', exact: true }).click();
+  await page.getByText('Skipped item.').waitFor();
+  assert.deepEqual(previewFolders, ['INBOX', 'Archive']);
+  assert.deepEqual(dismissedKeys, ['email:archive-42']);
+
+  // Switching status tabs must NOT trigger additional /api/sources/feed fetches.
+  await page.getByRole('tab', { name: /Skipped/ }).click();
+  await page.getByText('Archive Message 42 No Key').waitFor();
+  await page.getByRole('tab', { name: /All/ }).click();
+  await page.getByText('Inbox Message 42').first().waitFor();
+  assert.equal(feedCalls, 1);
 });

@@ -535,16 +535,27 @@ pub struct SyncResponse {
 }
 
 /// Union response returned by `POST /api/sources/{id}/test` across IMAP and Paperless connectors.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub struct SourceTestResponse {
-    #[serde(default)]
-    pub ok: Option<bool>,
-    #[serde(default)]
-    pub folders: Option<Vec<String>>,
-    #[serde(default)]
-    pub document_count: Option<u64>,
-    #[serde(default)]
-    pub tags: Option<Vec<String>>,
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum SourceTestResponse {
+    Paperless(PaperlessTestResponse),
+    Imap(ImapTestResponse),
+}
+
+impl SourceTestResponse {
+    pub fn folders(&self) -> Option<&[String]> {
+        match self {
+            Self::Imap(res) => Some(&res.folders),
+            Self::Paperless(_) => None,
+        }
+    }
+
+    pub fn paperless(&self) -> Option<&PaperlessTestResponse> {
+        match self {
+            Self::Paperless(res) => Some(res),
+            Self::Imap(_) => None,
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -663,17 +674,12 @@ pub struct EmailFeedHitView {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct EmailFeedResponse {
-    #[serde(default)]
     pub cached: bool,
-    #[serde(default)]
     pub sources: Vec<EmailFeedSourceStatusView>,
-    #[serde(default)]
     pub counts: EmailFeedCountsView,
-    #[serde(default)]
     pub messages: Vec<EmailFeedHitView>,
     #[serde(default)]
     pub next_before: Option<String>,
-    #[serde(default)]
     pub has_more: bool,
 }
 

@@ -949,7 +949,7 @@ impl ConsoleApi {
 
     pub fn consume_source_draft(&self, token: &str) -> ApiCall<DraftEnvelope> {
         let encoded = encode_path_segment(token);
-        self.call(ApiRequest::get(format!("/api/draft/{encoded}")))
+        self.call(ApiRequest::get(format!("/api/draft/{encoded}")).effect(Effect::Mutation))
     }
 
     pub fn sources(&self) -> ApiCall<SourcesListEnvelope> {
@@ -1443,12 +1443,56 @@ mod tests {
         );
         assert!(unlink_call.request().requires_csrf());
 
-        // External sources & feed calls: verify slow vs standard route groups and effects.
+        // External sources & feed calls: verify all 18 endpoints' methods, paths, route groups, effects, and CSRF.
         let src_id = Uuid::from_u128(0xABCD);
         let draft_call = api.consume_source_draft("tok/123");
+        assert_eq!(draft_call.request().method(), HttpMethod::Get);
         assert_eq!(draft_call.request().path(), "/api/draft/tok%2F123");
         assert_eq!(draft_call.request().group(), RouteGroup::Api);
+        assert_eq!(draft_call.request().effect_kind(), Effect::Mutation);
         assert!(!draft_call.request().requires_csrf());
+
+        let list_sources = api.sources();
+        assert_eq!(list_sources.request().method(), HttpMethod::Get);
+        assert_eq!(list_sources.request().path(), "/api/sources");
+        assert_eq!(list_sources.request().group(), RouteGroup::Api);
+        assert_eq!(list_sources.request().effect_kind(), Effect::Read);
+        assert!(!list_sources.request().requires_csrf());
+
+        let payload = SourcePayload::default();
+        let create_src = api.create_source(&payload);
+        assert_eq!(create_src.request().method(), HttpMethod::Post);
+        assert_eq!(create_src.request().path(), "/api/sources");
+        assert_eq!(create_src.request().group(), RouteGroup::Api);
+        assert_eq!(create_src.request().effect_kind(), Effect::Mutation);
+        assert!(create_src.request().requires_csrf());
+
+        let update_src = api.update_source(src_id, &payload);
+        assert_eq!(update_src.request().method(), HttpMethod::Put);
+        assert_eq!(
+            update_src.request().path(),
+            format!("/api/sources/{src_id}")
+        );
+        assert_eq!(update_src.request().group(), RouteGroup::Api);
+        assert!(update_src.request().requires_csrf());
+
+        let delete_src = api.delete_source(src_id);
+        assert_eq!(delete_src.request().method(), HttpMethod::Delete);
+        assert_eq!(
+            delete_src.request().path(),
+            format!("/api/sources/{src_id}")
+        );
+        assert_eq!(delete_src.request().group(), RouteGroup::Api);
+        assert!(delete_src.request().requires_csrf());
+
+        let toggle_src = api.toggle_source(src_id);
+        assert_eq!(toggle_src.request().method(), HttpMethod::Post);
+        assert_eq!(
+            toggle_src.request().path(),
+            format!("/api/sources/{src_id}/toggle")
+        );
+        assert_eq!(toggle_src.request().group(), RouteGroup::Api);
+        assert!(toggle_src.request().requires_csrf());
 
         let feed_call = api.sources_feed(&EmailFeedPayload::default());
         assert_eq!(feed_call.request().method(), HttpMethod::Post);
@@ -1473,6 +1517,124 @@ mod tests {
         assert_eq!(sync_call.request().group(), RouteGroup::Slow);
         assert_eq!(sync_call.request().effect_kind(), Effect::Mutation);
 
+        let email_prev = api.preview_source_email(
+            src_id,
+            &EmailPreviewPayload {
+                folder: "INBOX".to_string(),
+                uid: 1,
+                uidvalidity: 2,
+                max_body_chars: None,
+            },
+        );
+        assert_eq!(
+            email_prev.request().path(),
+            format!("/api/sources/{src_id}/emails/preview")
+        );
+        assert_eq!(email_prev.request().group(), RouteGroup::Slow);
+        assert_eq!(email_prev.request().effect_kind(), Effect::Read);
+
+        let email_imp = api.import_source_email(
+            src_id,
+            &EmailImportPayload {
+                folder: "INBOX".to_string(),
+                uid: 1,
+                uidvalidity: 2,
+                space: None,
+                title: None,
+                tags: Vec::new(),
+                save_attachments: None,
+                attachment_indices: None,
+                link_to_id: None,
+                link_relation: None,
+                link_note: None,
+                reason: None,
+            },
+        );
+        assert_eq!(
+            email_imp.request().path(),
+            format!("/api/sources/{src_id}/emails/import")
+        );
+        assert_eq!(email_imp.request().group(), RouteGroup::Slow);
+        assert_eq!(email_imp.request().effect_kind(), Effect::Mutation);
+
+        let thread_imp = api.import_source_email_thread(
+            src_id,
+            &EmailThreadImportPayload {
+                messages: Vec::new(),
+                space: None,
+                title: None,
+                tags: Vec::new(),
+                save_attachments: None,
+                link_to_id: None,
+                link_relation: None,
+                link_note: None,
+                reason: None,
+            },
+        );
+        assert_eq!(
+            thread_imp.request().path(),
+            format!("/api/sources/{src_id}/emails/import-thread")
+        );
+        assert_eq!(thread_imp.request().group(), RouteGroup::Slow);
+
+        let email_dismiss = api.dismiss_source_email(
+            src_id,
+            &EmailTriagePayload {
+                external_key: "email:1".to_string(),
+            },
+        );
+        assert_eq!(
+            email_dismiss.request().path(),
+            format!("/api/sources/{src_id}/emails/dismiss")
+        );
+        assert_eq!(email_dismiss.request().group(), RouteGroup::Api);
+
+        let email_undismiss = api.undismiss_source_email(
+            src_id,
+            &EmailTriagePayload {
+                external_key: "email:1".to_string(),
+            },
+        );
+        assert_eq!(
+            email_undismiss.request().path(),
+            format!("/api/sources/{src_id}/emails/undismiss")
+        );
+        assert_eq!(email_undismiss.request().group(), RouteGroup::Api);
+
+        let pl_prev = api.preview_paperless(
+            src_id,
+            &PaperlessPreviewPayload {
+                doc_id: 7,
+                max_body_chars: None,
+            },
+        );
+        assert_eq!(
+            pl_prev.request().path(),
+            format!("/api/sources/{src_id}/paperless/preview")
+        );
+        assert_eq!(pl_prev.request().group(), RouteGroup::Slow);
+        assert_eq!(pl_prev.request().effect_kind(), Effect::Read);
+
+        let pl_imp = api.import_paperless(
+            src_id,
+            &PaperlessImportPayload {
+                doc_id: 7,
+                space: None,
+                title: None,
+                tags: Vec::new(),
+                save_pdf: None,
+                link_to_id: None,
+                link_relation: None,
+                link_note: None,
+                reason: None,
+            },
+        );
+        assert_eq!(
+            pl_imp.request().path(),
+            format!("/api/sources/{src_id}/paperless/import")
+        );
+        assert_eq!(pl_imp.request().group(), RouteGroup::Slow);
+
         let pl_dismiss = api.dismiss_paperless(src_id, &PaperlessTriagePayload { doc_id: 7 });
         assert_eq!(
             pl_dismiss.request().path(),
@@ -1480,6 +1642,13 @@ mod tests {
         );
         assert_eq!(pl_dismiss.request().group(), RouteGroup::Api);
         assert_eq!(pl_dismiss.request().effect_kind(), Effect::Mutation);
+
+        let pl_undismiss = api.undismiss_paperless(src_id, &PaperlessTriagePayload { doc_id: 7 });
+        assert_eq!(
+            pl_undismiss.request().path(),
+            format!("/api/sources/{src_id}/paperless/undismiss")
+        );
+        assert_eq!(pl_undismiss.request().group(), RouteGroup::Api);
     }
 
     #[test]
