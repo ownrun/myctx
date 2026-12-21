@@ -773,10 +773,12 @@ fn unified_feed_merges_and_annotates_imap_and_paperless_hits() -> Result<()> {
     Ok(())
 }
 
-#[expect(
-    clippy::too_many_arguments,
-    reason = "Tests vary individual message headers to exercise thread grouping"
-)]
+struct ThreadHeaders<'a> {
+    message_id: Option<&'a str>,
+    in_reply_to: Option<&'a str>,
+    references: &'a [&'a str],
+}
+
 fn make_threaded_raw_hit(
     source_id: Uuid,
     source_name: &str,
@@ -784,10 +786,13 @@ fn make_threaded_raw_hit(
     date_rfc3339: &str,
     from: &str,
     subject: &str,
-    message_id: Option<&str>,
-    in_reply_to: Option<&str>,
-    references: &[&str],
+    headers: ThreadHeaders<'_>,
 ) -> Result<RawFeedHit> {
+    let ThreadHeaders {
+        message_id,
+        in_reply_to,
+        references,
+    } = headers;
     let dt = DateTime::parse_from_rfc3339(date_rfc3339)?.with_timezone(&Utc);
     let external_key = message_id.and_then(|m| compute_external_key_from_message_id(source_id, m));
     Ok(RawFeedHit {
@@ -828,9 +833,11 @@ fn union_find_groups_multi_reply_chains_and_subject_fallbacks_within_source_only
         "2026-12-12T14:00:00Z",
         "Dr. Elena Rossi <elena@clinic.example>",
         "Re: Well-Visit Summary",
-        Some("reply-2@clinic.example"),
-        Some("reply-1@example.com"),
-        &["root@clinic.example", "reply-1@example.com"],
+        ThreadHeaders {
+            message_id: Some("reply-2@clinic.example"),
+            in_reply_to: Some("reply-1@example.com"),
+            references: &["root@clinic.example", "reply-1@example.com"],
+        },
     )?;
     let m1 = make_threaded_raw_hit(
         src_a,
@@ -839,9 +846,11 @@ fn union_find_groups_multi_reply_chains_and_subject_fallbacks_within_source_only
         "2026-12-10T09:00:00Z",
         "Dr. Elena Rossi <elena@clinic.example>",
         "Well-Visit Summary",
-        Some("root@clinic.example"),
-        None,
-        &[],
+        ThreadHeaders {
+            message_id: Some("root@clinic.example"),
+            in_reply_to: None,
+            references: &[],
+        },
     )?;
     let m2 = make_threaded_raw_hit(
         src_a,
@@ -850,9 +859,11 @@ fn union_find_groups_multi_reply_chains_and_subject_fallbacks_within_source_only
         "2026-12-11T11:30:00Z",
         "Lee <lee@example.com>",
         "Re: Well-Visit Summary",
-        Some("reply-1@example.com"),
-        Some("root@clinic.example"),
-        &["root@clinic.example"],
+        ThreadHeaders {
+            message_id: Some("reply-1@example.com"),
+            in_reply_to: Some("root@clinic.example"),
+            references: &["root@clinic.example"],
+        },
     )?;
 
     // 2. Same Message-IDs in DIFFERENT source src_b -> MUST NEVER merge with src_a!
@@ -863,9 +874,11 @@ fn union_find_groups_multi_reply_chains_and_subject_fallbacks_within_source_only
         "2026-12-10T09:00:00Z",
         "Dr. Elena Rossi <elena@clinic.example>",
         "Well-Visit Summary",
-        Some("root@clinic.example"),
-        None,
-        &[],
+        ThreadHeaders {
+            message_id: Some("root@clinic.example"),
+            in_reply_to: None,
+            references: &[],
+        },
     )?;
 
     // 3. Fallback subject grouping (no In-Reply-To/References):
@@ -877,9 +890,11 @@ fn union_find_groups_multi_reply_chains_and_subject_fallbacks_within_source_only
         "2026-01-05T10:00:00Z",
         "Alice <alice@example.com>",
         "Lease Renewal Terms",
-        Some("lease-1@example.com"),
-        None,
-        &[],
+        ThreadHeaders {
+            message_id: Some("lease-1@example.com"),
+            in_reply_to: None,
+            references: &[],
+        },
     )?;
     let subj_a2 = make_threaded_raw_hit(
         src_a,
@@ -888,9 +903,11 @@ fn union_find_groups_multi_reply_chains_and_subject_fallbacks_within_source_only
         "2026-06-15T10:00:00Z",
         "Landlord <owner@rentals.example>",
         "Re: [Apt] Lease Renewal Terms",
-        Some("lease-2@rentals.example"),
-        None,
-        &[],
+        ThreadHeaders {
+            message_id: Some("lease-2@rentals.example"),
+            in_reply_to: None,
+            references: &[],
+        },
     )?;
     //    b) Same subject WITHOUT Re: prefix, 60 days apart -> MUST NOT merge!
     let far_1 = make_threaded_raw_hit(
@@ -900,9 +917,11 @@ fn union_find_groups_multi_reply_chains_and_subject_fallbacks_within_source_only
         "2026-02-01T10:00:00Z",
         "Bank <alerts@bank.example>",
         "Monthly Statement Ready",
-        Some("stmt-feb@bank.example"),
-        None,
-        &[],
+        ThreadHeaders {
+            message_id: Some("stmt-feb@bank.example"),
+            in_reply_to: None,
+            references: &[],
+        },
     )?;
     let far_2 = make_threaded_raw_hit(
         src_a,
@@ -911,9 +930,11 @@ fn union_find_groups_multi_reply_chains_and_subject_fallbacks_within_source_only
         "2026-04-05T10:00:00Z",
         "Bank <alerts@bank.example>",
         "Monthly Statement Ready",
-        Some("stmt-apr@bank.example"),
-        None,
-        &[],
+        ThreadHeaders {
+            message_id: Some("stmt-apr@bank.example"),
+            in_reply_to: None,
+            references: &[],
+        },
     )?;
     //    c) Same subject WITHOUT Re: prefix, within 30 days -> merges!
     let near_1 = make_threaded_raw_hit(
@@ -923,9 +944,11 @@ fn union_find_groups_multi_reply_chains_and_subject_fallbacks_within_source_only
         "2026-08-01T10:00:00Z",
         "School <office@school.example>",
         "Fall Soccer Registration",
-        Some("soc-1@school.example"),
-        None,
-        &[],
+        ThreadHeaders {
+            message_id: Some("soc-1@school.example"),
+            in_reply_to: None,
+            references: &[],
+        },
     )?;
     let near_2 = make_threaded_raw_hit(
         src_a,
@@ -934,9 +957,11 @@ fn union_find_groups_multi_reply_chains_and_subject_fallbacks_within_source_only
         "2026-08-18T10:00:00Z",
         "Coach <coach@school.example>",
         "Fall Soccer Registration",
-        Some("soc-2@school.example"),
-        None,
-        &[],
+        ThreadHeaders {
+            message_id: Some("soc-2@school.example"),
+            in_reply_to: None,
+            references: &[],
+        },
     )?;
     //    d) "(No subject)" and short (<4 chars) subjects -> MUST NOT merge!
     let nosubj_1 = make_threaded_raw_hit(
@@ -946,9 +971,11 @@ fn union_find_groups_multi_reply_chains_and_subject_fallbacks_within_source_only
         "2026-09-01T10:00:00Z",
         "Bob <bob@example.com>",
         "(No subject)",
-        Some("ns-1@example.com"),
-        None,
-        &[],
+        ThreadHeaders {
+            message_id: Some("ns-1@example.com"),
+            in_reply_to: None,
+            references: &[],
+        },
     )?;
     let nosubj_2 = make_threaded_raw_hit(
         src_a,
@@ -957,9 +984,11 @@ fn union_find_groups_multi_reply_chains_and_subject_fallbacks_within_source_only
         "2026-09-02T10:00:00Z",
         "Bob <bob@example.com>",
         "(No subject)",
-        Some("ns-2@example.com"),
-        None,
-        &[],
+        ThreadHeaders {
+            message_id: Some("ns-2@example.com"),
+            in_reply_to: None,
+            references: &[],
+        },
     )?;
 
     // 4. Paperless document with matching title -> NEVER grouped!
@@ -1122,9 +1151,11 @@ fn search_as_chains_keeps_sibling_context_with_matched_flags() -> Result<()> {
         "2026-12-10T09:00:00Z",
         "Dr. Elena Rossi <elena@clinic.example>",
         "Annual Pediatric Well-Visit",
-        Some("visit-1@clinic.example"),
-        None,
-        &[],
+        ThreadHeaders {
+            message_id: Some("visit-1@clinic.example"),
+            in_reply_to: None,
+            references: &[],
+        },
     )?;
     let t1_m2 = make_threaded_raw_hit(
         src_id,
@@ -1133,9 +1164,11 @@ fn search_as_chains_keeps_sibling_context_with_matched_flags() -> Result<()> {
         "2026-12-11T10:00:00Z",
         "Lee <lee@example.com>",
         "Re: Annual Pediatric Well-Visit (allergy question)",
-        Some("visit-2@example.com"),
-        Some("visit-1@clinic.example"),
-        &["visit-1@clinic.example"],
+        ThreadHeaders {
+            message_id: Some("visit-2@example.com"),
+            in_reply_to: Some("visit-1@clinic.example"),
+            references: &["visit-1@clinic.example"],
+        },
     )?;
     let t1_m3 = make_threaded_raw_hit(
         src_id,
@@ -1144,9 +1177,11 @@ fn search_as_chains_keeps_sibling_context_with_matched_flags() -> Result<()> {
         "2026-12-12T11:00:00Z",
         "Dr. Elena Rossi <elena@clinic.example>",
         "Re: Annual Pediatric Well-Visit",
-        Some("visit-3@clinic.example"),
-        Some("visit-2@example.com"),
-        &["visit-1@clinic.example", "visit-2@example.com"],
+        ThreadHeaders {
+            message_id: Some("visit-3@clinic.example"),
+            in_reply_to: Some("visit-2@example.com"),
+            references: &["visit-1@clinic.example", "visit-2@example.com"],
+        },
     )?;
 
     // Thread 2: unrelated thread that does NOT match "allergy"
@@ -1157,9 +1192,11 @@ fn search_as_chains_keeps_sibling_context_with_matched_flags() -> Result<()> {
         "2026-12-12T12:00:00Z",
         "Airline <news@airline.example>",
         "Boarding Pass Ready",
-        Some("flight-1@airline.example"),
-        None,
-        &[],
+        ThreadHeaders {
+            message_id: Some("flight-1@airline.example"),
+            in_reply_to: None,
+            references: &[],
+        },
     )?;
 
     // 1. Header-batch search-as-chains
@@ -1214,9 +1251,11 @@ fn thread_aware_import_status_bubbles_new_replies_and_tracks_imported_threads() 
         "2026-12-10T09:00:00Z",
         "Alice <alice@example.com>",
         "Tax Docs",
-        Some("tax-1@example.com"),
-        None,
-        &[],
+        ThreadHeaders {
+            message_id: Some("tax-1@example.com"),
+            in_reply_to: None,
+            references: &[],
+        },
     )?;
     let m2 = make_threaded_raw_hit(
         src_id,
@@ -1225,9 +1264,11 @@ fn thread_aware_import_status_bubbles_new_replies_and_tracks_imported_threads() 
         "2026-12-11T09:00:00Z",
         "CPA <cpa@firm.example>",
         "Re: Tax Docs",
-        Some("tax-2@firm.example"),
-        Some("tax-1@example.com"),
-        &["tax-1@example.com"],
+        ThreadHeaders {
+            message_id: Some("tax-2@firm.example"),
+            in_reply_to: Some("tax-1@example.com"),
+            references: &["tax-1@example.com"],
+        },
     )?;
     let m3 = make_threaded_raw_hit(
         src_id,
@@ -1236,9 +1277,11 @@ fn thread_aware_import_status_bubbles_new_replies_and_tracks_imported_threads() 
         "2026-12-12T09:00:00Z",
         "Alice <alice@example.com>",
         "Re: Tax Docs",
-        Some("tax-3@example.com"),
-        Some("tax-2@firm.example"),
-        &["tax-1@example.com", "tax-2@firm.example"],
+        ThreadHeaders {
+            message_id: Some("tax-3@example.com"),
+            in_reply_to: Some("tax-2@firm.example"),
+            references: &["tax-1@example.com", "tax-2@firm.example"],
+        },
     )?;
 
     let k1 = compute_external_key_from_message_id(src_id, "tax-1@example.com")

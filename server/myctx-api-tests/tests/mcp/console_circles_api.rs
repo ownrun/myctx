@@ -5,6 +5,8 @@ use reqwest::Method;
 use serde_json::{Value, json};
 use uuid::Uuid;
 
+const CIRCLE_NAME: &str = "flow15-circle";
+
 /// Circles & Document Access Web Console API + Secrets + Document Links API
 pub async fn circles_and_access_ui(
     env: &TestServer,
@@ -15,45 +17,21 @@ pub async fn circles_and_access_ui(
     let alice = env.alice_web().await?;
     let bob = env.bob_web().await?;
     let kid = env.kid_web().await?;
-    let circle_name = "flow15-circle";
 
-    run_flow_15a_circles_api(
-        env,
-        alice_jwt,
-        bob_jwt,
-        kid_jwt,
-        &alice,
-        &bob,
-        &kid,
-        circle_name,
-    )
-    .await?;
+    run_flow_15a_circles_api(env, alice_jwt, bob_jwt, kid_jwt, &alice, &bob, &kid).await?;
 
-    let sec_document_id =
-        run_flow_15b_document_access(env, alice_jwt, &alice, &bob, &kid, circle_name).await?;
+    let sec_document_id = run_flow_15b_document_access(env, alice_jwt, &alice, &bob, &kid).await?;
 
     run_flow_15c_secret_reveal(env, &alice, &kid, &sec_document_id).await?;
 
-    run_flow_15d_secret_manage_and_space_move(
-        env,
-        alice_jwt,
-        &alice,
-        &bob,
-        &kid,
-        circle_name,
-        &sec_document_id,
-    )
-    .await?;
+    run_flow_15d_secret_manage_and_space_move(env, alice_jwt, &alice, &bob, &kid, &sec_document_id)
+        .await?;
 
     run_flow_15e_document_links_api(env, alice_jwt, bob_jwt, &alice, &bob).await?;
 
     Ok(())
 }
 
-#[expect(
-    clippy::too_many_arguments,
-    reason = "Each participant needs both a web client and a token for cross-client checks"
-)]
 async fn run_flow_15a_circles_api(
     env: &TestServer,
     alice_jwt: &str,
@@ -62,7 +40,6 @@ async fn run_flow_15a_circles_api(
     alice: &WebClient<'_>,
     bob: &WebClient<'_>,
     kid: &WebClient<'_>,
-    circle_name: &str,
 ) -> Result<()> {
     let mut expected_known_users = vec![
         env.alice_role.clone(),
@@ -116,7 +93,7 @@ async fn run_flow_15a_circles_api(
         .post_json(
             "/api/circles",
             json!({
-                "name": circle_name,
+                "name": CIRCLE_NAME,
                 "description": "Initial Flow 15 circle",
                 "auto_co_own": false,
                 "reason": "e2e create flow15 circle"
@@ -124,7 +101,7 @@ async fn run_flow_15a_circles_api(
             StatusCode::CREATED,
         )
         .await?;
-    assert_eq!(created_body["circle"]["name"], circle_name);
+    assert_eq!(created_body["circle"]["name"], CIRCLE_NAME);
     assert_eq!(
         created_body["circle"]["description"],
         "Initial Flow 15 circle"
@@ -136,7 +113,7 @@ async fn run_flow_15a_circles_api(
 
     let updated_body = alice
         .put_json(
-            &format!("/api/circles/{circle_name}"),
+            &format!("/api/circles/{CIRCLE_NAME}"),
             json!({
                 "description": "Updated Flow 15 circle",
                 "auto_co_own": true,
@@ -153,14 +130,14 @@ async fn run_flow_15a_circles_api(
 
     alice
         .post_status(
-            &format!("/api/circles/{circle_name}/members"),
+            &format!("/api/circles/{CIRCLE_NAME}/members"),
             json!({ "member": env.bob_role, "role": "read", "reason": "invite bob as read" }),
             StatusCode::CREATED,
         )
         .await?;
     alice
         .post_status(
-            &format!("/api/circles/{circle_name}/members"),
+            &format!("/api/circles/{CIRCLE_NAME}/members"),
             json!({ "member": env.kid_role, "role": "write", "reason": "invite kid as write" }),
             StatusCode::CREATED,
         )
@@ -169,7 +146,7 @@ async fn run_flow_15a_circles_api(
     // Non-owner Bob gets 403 `owner_access_required`
     bob.expect_err(
         Method::PUT,
-        &format!("/api/circles/{circle_name}"),
+        &format!("/api/circles/{CIRCLE_NAME}"),
         Some(json!({ "description": "Bob unauthorized edit" })),
         StatusCode::FORBIDDEN,
         "owner_access_required",
@@ -177,7 +154,7 @@ async fn run_flow_15a_circles_api(
     .await?;
     bob.expect_err(
         Method::POST,
-        &format!("/api/circles/{circle_name}/archive"),
+        &format!("/api/circles/{CIRCLE_NAME}/archive"),
         Some(json!({ "reason": "bob tries to archive" })),
         StatusCode::FORBIDDEN,
         "owner_access_required",
@@ -187,7 +164,7 @@ async fn run_flow_15a_circles_api(
     // Promote Bob to `owner`
     let promote_bob_json = alice
         .put_json(
-            &format!("/api/circles/{circle_name}/members/{}", env.bob_role),
+            &format!("/api/circles/{CIRCLE_NAME}/members/{}", env.bob_role),
             json!({ "role": "owner", "reason": "promote bob to co-owner" }),
             StatusCode::OK,
         )
@@ -202,7 +179,7 @@ async fn run_flow_15a_circles_api(
     alice
         .expect_err(
             Method::PUT,
-            &format!("/api/circles/{circle_name}/members/{}", env.bob_role),
+            &format!("/api/circles/{CIRCLE_NAME}/members/{}", env.bob_role),
             Some(json!({ "role": "write", "reason": "try demote co-owner" })),
             StatusCode::FORBIDDEN,
             "cannot_modify_co_owner",
@@ -211,7 +188,7 @@ async fn run_flow_15a_circles_api(
     alice
         .expect_err(
             Method::DELETE,
-            &format!("/api/circles/{circle_name}/members/{}", env.bob_role),
+            &format!("/api/circles/{CIRCLE_NAME}/members/{}", env.bob_role),
             Some(json!({ "reason": "try remove co-owner" })),
             StatusCode::FORBIDDEN,
             "cannot_modify_co_owner",
@@ -236,7 +213,7 @@ async fn run_flow_15a_circles_api(
     kid.post_status(
         &format!("/api/content/documents/{kid_document_id}/circles"),
         json!({
-            "circle": circle_name,
+            "circle": CIRCLE_NAME,
             "access": "read",
             "reason": "kid links own document to flow15-circle"
         }),
@@ -246,7 +223,7 @@ async fn run_flow_15a_circles_api(
 
     let remove_kid_json = alice
         .delete_json(
-            &format!("/api/circles/{circle_name}/members/{}", env.kid_role),
+            &format!("/api/circles/{CIRCLE_NAME}/members/{}", env.kid_role),
             Some(json!({ "reason": "remove non-owner kid" })),
             StatusCode::OK,
         )
@@ -258,7 +235,7 @@ async fn run_flow_15a_circles_api(
     // Self-leave by co-owner Bob
     let bob_leave_json = bob
         .delete_json(
-            &format!("/api/circles/{circle_name}/members/{}", env.bob_role),
+            &format!("/api/circles/{CIRCLE_NAME}/members/{}", env.bob_role),
             Some(json!({ "reason": "bob self-leaves circle" })),
             StatusCode::OK,
         )
@@ -270,7 +247,7 @@ async fn run_flow_15a_circles_api(
     alice
         .expect_err(
             Method::PUT,
-            &format!("/api/circles/{circle_name}/members/{}", env.alice_role),
+            &format!("/api/circles/{CIRCLE_NAME}/members/{}", env.alice_role),
             Some(json!({ "role": "write", "reason": "last owner self-demote must fail" })),
             StatusCode::CONFLICT,
             "last_owner_protected",
@@ -279,7 +256,7 @@ async fn run_flow_15a_circles_api(
     alice
         .expect_err(
             Method::DELETE,
-            &format!("/api/circles/{circle_name}/members/{}", env.alice_role),
+            &format!("/api/circles/{CIRCLE_NAME}/members/{}", env.alice_role),
             Some(json!({ "reason": "last owner self-leave must fail" })),
             StatusCode::CONFLICT,
             "last_owner_protected",
@@ -289,7 +266,7 @@ async fn run_flow_15a_circles_api(
     // Archive circle & verify include_archived filtering
     let archive_circle_json = alice
         .post_json(
-            &format!("/api/circles/{circle_name}/archive"),
+            &format!("/api/circles/{CIRCLE_NAME}/archive"),
             json!({ "reason": "archive flow15 circle" }),
             StatusCode::OK,
         )
@@ -302,7 +279,7 @@ async fn run_flow_15a_circles_api(
     assert!(
         !json_arr(&web_active_only, "circles")?
             .iter()
-            .any(|c| c["name"] == circle_name),
+            .any(|c| c["name"] == CIRCLE_NAME),
         "include_archived=false must hide archived circle"
     );
 
@@ -310,7 +287,7 @@ async fn run_flow_15a_circles_api(
     assert!(
         json_arr(&web_with_archived, "circles")?
             .iter()
-            .any(|c| c["name"] == circle_name && c["archived_at"].is_string()),
+            .any(|c| c["name"] == CIRCLE_NAME && c["archived_at"].is_string()),
         "include_archived=true must include owner's archived circle"
     );
 
@@ -333,7 +310,7 @@ async fn run_flow_15a_circles_api(
     assert!(
         mcp_circles_default
             .iter()
-            .any(|c| c["name"] == circle_name && c["archived_at"].is_string()),
+            .any(|c| c["name"] == CIRCLE_NAME && c["archived_at"].is_string()),
         "default manage_circle(list) must include archived owned circle: {mcp_circles_default:?}"
     );
 
@@ -347,7 +324,7 @@ async fn run_flow_15a_circles_api(
     assert!(
         !json_arr(&mcp_list_active, "circles")?
             .iter()
-            .any(|c| c["name"] == circle_name),
+            .any(|c| c["name"] == CIRCLE_NAME),
         "include_archived: false must exclude archived circle"
     );
 
@@ -361,19 +338,19 @@ async fn run_flow_15a_circles_api(
     assert!(
         !json_arr(&bob_mcp_list, "circles")?
             .iter()
-            .any(|c| c["name"] == circle_name),
+            .any(|c| c["name"] == CIRCLE_NAME),
         "non-owner/non-member bob must not see archived circle"
     );
 
     for bad_args in [
-        json!({ "action": "list", "circle": circle_name }),
+        json!({ "action": "list", "circle": CIRCLE_NAME }),
         json!({ "action": "list", "description": "nope" }),
         json!({ "action": "list", "auto_co_own": true }),
         json!({ "action": "list", "member": env.bob_role }),
         json!({ "action": "list", "role": "read" }),
         json!({
             "action": "restore",
-            "circle": circle_name,
+            "circle": CIRCLE_NAME,
             "include_archived": true,
             "reason": "invalid param"
         }),
@@ -385,7 +362,7 @@ async fn run_flow_15a_circles_api(
     // Restore circle and re-invite Bob (owner) & Kid (read) for 15b..15d
     let restore_circle_json = alice
         .post_json(
-            &format!("/api/circles/{circle_name}/restore"),
+            &format!("/api/circles/{CIRCLE_NAME}/restore"),
             json!({ "reason": "restore flow15 circle" }),
             StatusCode::OK,
         )
@@ -394,14 +371,14 @@ async fn run_flow_15a_circles_api(
 
     alice
         .post_status(
-            &format!("/api/circles/{circle_name}/members"),
+            &format!("/api/circles/{CIRCLE_NAME}/members"),
             json!({ "member": env.bob_role, "role": "owner", "reason": "re-invite bob as circle owner" }),
             StatusCode::CREATED,
         )
         .await?;
     alice
         .post_status(
-            &format!("/api/circles/{circle_name}/members"),
+            &format!("/api/circles/{CIRCLE_NAME}/members"),
             json!({ "member": env.kid_role, "role": "read", "reason": "re-invite kid as circle read" }),
             StatusCode::CREATED,
         )
@@ -416,7 +393,6 @@ async fn run_flow_15b_document_access(
     alice: &WebClient<'_>,
     bob: &WebClient<'_>,
     kid: &WebClient<'_>,
-    circle_name: &str,
 ) -> Result<String> {
     let sec_document = env
         .tool_ok(
@@ -595,7 +571,7 @@ async fn run_flow_15b_document_access(
             Method::POST,
             &circles_path,
             Some(json!({
-                "circle": circle_name,
+                "circle": CIRCLE_NAME,
                 "access": "read",
                 "reason": "attempt unconfirmed secret circle link"
             })),
@@ -608,7 +584,7 @@ async fn run_flow_15b_document_access(
         .post_json(
             &circles_path,
             json!({
-                "circle": circle_name,
+                "circle": CIRCLE_NAME,
                 "access": "read",
                 "confirm_share_secret": true,
                 "reason": "confirmed link to flow15-circle"
@@ -619,10 +595,10 @@ async fn run_flow_15b_document_access(
     assert!(
         json_arr(&link_confirmed_json, "circles")?
             .iter()
-            .any(|c| c["circle"] == circle_name && c["access"] == "read")
+            .any(|c| c["circle"] == CIRCLE_NAME && c["access"] == "read")
     );
 
-    let circle_document_path = format!("{circles_path}/{circle_name}");
+    let circle_document_path = format!("{circles_path}/{CIRCLE_NAME}");
     let cap_write_json = alice
         .put_json(
             &circle_document_path,
@@ -633,7 +609,7 @@ async fn run_flow_15b_document_access(
     assert!(
         json_arr(&cap_write_json, "circles")?
             .iter()
-            .any(|c| c["circle"] == circle_name && c["access"] == "write")
+            .any(|c| c["circle"] == CIRCLE_NAME && c["access"] == "write")
     );
 
     kid.expect_err(
@@ -668,7 +644,7 @@ async fn run_flow_15b_document_access(
         .post_status(
             &circles_path,
             json!({
-                "circle": circle_name,
+                "circle": CIRCLE_NAME,
                 "access": "write",
                 "confirm_share_secret": true,
                 "reason": "re-link for document owner unlink test"
@@ -719,7 +695,7 @@ async fn run_flow_15b_document_access(
         .expect_err(
             Method::POST,
             &format!("/api/content/documents/{arch_document_id}/circles"),
-            Some(json!({ "circle": circle_name, "access": "read" })),
+            Some(json!({ "circle": CIRCLE_NAME, "access": "read" })),
             StatusCode::CONFLICT,
             "document_archived",
         )
@@ -906,7 +882,6 @@ async fn run_flow_15d_secret_manage_and_space_move(
     alice: &WebClient<'_>,
     bob: &WebClient<'_>,
     kid: &WebClient<'_>,
-    circle_name: &str,
     sec_document_id: &str,
 ) -> Result<()> {
     // 1. Enriched GET /api/content/documents/{id} metadata
@@ -1116,7 +1091,7 @@ async fn run_flow_15d_secret_manage_and_space_move(
     bob.expect_err(
         Method::PUT,
         &space_path,
-        Some(json!({ "space": circle_name, "confirm_share_secret": true })),
+        Some(json!({ "space": CIRCLE_NAME, "confirm_share_secret": true })),
         StatusCode::FORBIDDEN,
         "owner_access_required",
     )
@@ -1126,7 +1101,7 @@ async fn run_flow_15d_secret_manage_and_space_move(
         .expect_err(
             Method::PUT,
             &space_path,
-            Some(json!({ "space": circle_name })),
+            Some(json!({ "space": CIRCLE_NAME })),
             StatusCode::CONFLICT,
             "secret_share_confirmation_required",
         )
@@ -1137,7 +1112,7 @@ async fn run_flow_15d_secret_manage_and_space_move(
         .put_json(
             &space_path,
             json!({
-                "space": circle_name,
+                "space": CIRCLE_NAME,
                 "confirm_share_secret": true,
                 "reason": "move to flow15 circle"
             }),
@@ -1145,13 +1120,13 @@ async fn run_flow_15d_secret_manage_and_space_move(
         )
         .await?;
     assert_eq!(moved_json["document_id"], document_id);
-    assert_eq!(moved_json["space"], circle_name);
+    assert_eq!(moved_json["space"], CIRCLE_NAME);
     assert_eq!(moved_json["has_secret"], true);
     assert_eq!(moved_json["my_access"], "owner");
     assert!(
         json_arr(&moved_json, "circles")?
             .iter()
-            .any(|c| c["circle"] == circle_name)
+            .any(|c| c["circle"] == CIRCLE_NAME)
     );
     let moved_ver = moved_json["version"]
         .as_i64()
@@ -1182,7 +1157,7 @@ async fn run_flow_15d_secret_manage_and_space_move(
     assert!(
         !json_arr(&back_json, "circles")?
             .iter()
-            .any(|c| c["circle"] == circle_name)
+            .any(|c| c["circle"] == CIRCLE_NAME)
     );
 
     // Archive document -> can_manage_secret=false, PUT /secret & PUT /space return 409 document_archived
@@ -1215,7 +1190,7 @@ async fn run_flow_15d_secret_manage_and_space_move(
         .expect_err(
             Method::PUT,
             &space_path,
-            Some(json!({ "space": circle_name, "confirm_share_secret": true })),
+            Some(json!({ "space": CIRCLE_NAME, "confirm_share_secret": true })),
             StatusCode::CONFLICT,
             "document_archived",
         )
