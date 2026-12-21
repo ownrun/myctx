@@ -114,18 +114,12 @@ pub async fn run_models(
 ) -> Result<()> {
     assert_owner_role(pool).await?;
     let mut tx = pool.begin().await?;
-    if matches!(action, ModelAction::List | ModelAction::Status) {
-        return report(
-            &mut tx,
-            matches!(action, ModelAction::Status),
-            allow_secrets,
-        )
-        .await;
+    if !matches!(action, ModelAction::List | ModelAction::Status) {
+        // Serialize owner transitions independently of ordinary search and publication.
+        sqlx::query("LOCK TABLE context.embedding_models IN SHARE ROW EXCLUSIVE MODE")
+            .execute(&mut *tx)
+            .await?;
     }
-    // Serialize owner transitions independently of ordinary search and publication.
-    sqlx::query("LOCK TABLE context.embedding_models IN SHARE ROW EXCLUSIVE MODE")
-        .execute(&mut *tx)
-        .await?;
     match action {
         ModelAction::Add { name } | ModelAction::Activate { name } => {
             let backend = profiles.get(name).context("unknown deployment profile")?;
@@ -208,7 +202,14 @@ pub async fn run_models(
                 .execute(&mut *tx)
                 .await?;
         }
-        ModelAction::List | ModelAction::Status => unreachable!(),
+        ModelAction::List | ModelAction::Status => {
+            return report(
+                &mut tx,
+                matches!(action, ModelAction::Status),
+                allow_secrets,
+            )
+            .await;
+        }
     }
     tx.commit().await?;
     Ok(())

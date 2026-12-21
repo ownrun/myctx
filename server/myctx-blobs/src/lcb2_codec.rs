@@ -138,11 +138,12 @@ impl Lcb2StreamEncryptor {
         gen_kek: Zeroizing<[u8; 32]>,
         blob_id: BlobId,
         max_bytes: u64,
-    ) -> Self {
+    ) -> Result<Self, BlobError> {
         let mut per_blob_dek = Zeroizing::new([0u8; 32]);
         rand::rng().fill_bytes(&mut *per_blob_dek);
-        let stream_key = derive_lcb2_stream_key(&per_blob_dek, blob_id);
-        Self {
+        let stream_key =
+            derive_lcb2_stream_key(&per_blob_dek, blob_id).map_err(anyhow::Error::from)?;
+        Ok(Self {
             store_id,
             gen_id,
             gen_kek,
@@ -155,7 +156,7 @@ impl Lcb2StreamEncryptor {
             next_chunk_idx: 0,
             pending: Vec::with_capacity(LCB2_CHUNK_BYTES as usize + STREAM_READ_CHUNK_BYTES),
             hasher: Sha256::new(),
-        }
+        })
     }
 
     pub fn plaintext_len(&self) -> u64 {
@@ -297,7 +298,7 @@ where
     R: AsyncRead + Unpin,
     W: AsyncWrite + Unpin,
 {
-    let mut encryptor = Lcb2StreamEncryptor::new(store_id, gen_id, gen_kek, blob_id, max_bytes);
+    let mut encryptor = Lcb2StreamEncryptor::new(store_id, gen_id, gen_kek, blob_id, max_bytes)?;
     let mut read_buf = vec![0u8; STREAM_READ_CHUNK_BYTES];
     let mut ct_buf =
         Vec::with_capacity(LCB2_FULL_RECORD_BYTES as usize + LCB2_FOOTER_BYTES as usize);
@@ -422,7 +423,8 @@ pub async fn build_lcb2_decrypt_stream(
     plan: Lcb2RangePlan,
     expected_sha256: Option<&str>,
 ) -> Result<BlobRangeStream, BlobError> {
-    let stream_key = derive_lcb2_stream_key(&footer.per_blob_dek, blob_id);
+    let stream_key =
+        derive_lcb2_stream_key(&footer.per_blob_dek, blob_id).map_err(anyhow::Error::from)?;
     let store_id = footer.header.store_id;
     let gen_id = footer.header.gen_id;
 

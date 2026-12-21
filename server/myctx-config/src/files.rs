@@ -438,6 +438,11 @@ pub struct FilesConfig {
 }
 
 impl FilesConfig {
+    /// Resolve the same validated defaults as an omitted files section.
+    pub fn try_default() -> Result<Self> {
+        resolve_raw_files(RawFilesConfig::default(), FilesValidationMode::Strict)
+    }
+
     /// Return the single configured legacy plaintext `LocalCas` store, if any.
     pub fn legacy_cas_store(&self) -> Option<(&StoreName, &LocalCasConfig)> {
         self.stores.iter().find_map(|(name, cfg)| match cfg {
@@ -533,42 +538,6 @@ impl FilesConfig {
     /// (`max_proxied_chunks_per_part * LCB2_FULL_RECORD_BYTES + LCB2_FOOTER_BYTES`).
     pub fn max_proxied_ciphertext_part_bytes(&self) -> u64 {
         u64::from(self.max_proxied_chunks_per_part) * LCB2_FULL_RECORD_BYTES + LCB2_FOOTER_BYTES
-    }
-}
-
-impl Default for FilesConfig {
-    fn default() -> Self {
-        let Ok(local_name) = StoreName::try_new(DEFAULT_LOCAL_STORE_NAME) else {
-            unreachable!("DEFAULT_LOCAL_STORE_NAME is always a valid StoreName");
-        };
-        let blob_dir = default_blob_dir();
-        let mut stores = BTreeMap::new();
-        stores.insert(
-            local_name.clone(),
-            StoreConfig::LocalCas(LocalCasConfig {
-                blob_dir: blob_dir.clone(),
-            }),
-        );
-        Self {
-            blob_dir,
-            default_store: local_name,
-            stores,
-            inline_threshold_bytes: 0,
-            max_blob_bytes: default_max_blob_bytes(),
-            max_direct_upload_bytes: default_max_direct_upload_bytes(),
-            download_ttl_secs: default_download_ttl_secs(),
-            upload_ttl_secs: default_upload_ttl_secs(),
-            max_inline_image_bytes: default_max_inline_image_bytes(),
-            max_concurrent_transfers: default_max_concurrent_transfers(),
-            allow_inline_images: default_allow_inline_images(),
-            max_capabilities: default_max_capabilities(),
-            upload_cutoff_bytes: default_upload_cutoff_bytes(),
-            multipart_chunks_per_part: default_multipart_chunks_per_part(),
-            max_proxied_chunks_per_part: default_max_proxied_chunks_per_part(),
-            multipart_session_ttl_secs: default_multipart_session_ttl_secs(),
-            max_open_uploads_per_user: default_max_open_uploads_per_user(),
-            multipart_strict_mime_allowlist: false,
-        }
     }
 }
 

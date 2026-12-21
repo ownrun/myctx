@@ -785,21 +785,16 @@ impl GenerationCommitment {
     }
 
     /// Decode the validated 64-char lowercase hex commitment into its 32 raw digest bytes.
-    pub fn as_bytes(&self) -> [u8; 32] {
-        let mut out = [0u8; 32];
-        if hex::decode_to_slice(self.as_str(), &mut out).is_err() {
-            unreachable!("validated GenerationCommitment is always 64 lowercase hex digits");
-        }
-        out
+    pub fn try_as_bytes(&self) -> Result<[u8; 32], GenerationCommitmentError> {
+        let mut bytes = [0u8; 32];
+        hex::decode_to_slice(self.as_str(), &mut bytes)
+            .map_err(|_invalid_hex| GenerationCommitmentError::InvalidHex)?;
+        Ok(bytes)
     }
 
-    /// Construct a `GenerationCommitment` from a 32-byte SHA-256 digest.
-    pub fn from_bytes(bytes: [u8; 32]) -> Self {
-        // 32 bytes always encode to 64 lowercase ASCII hex digits.
-        match Self::try_new(hex::encode(bytes)) {
-            Ok(c) => c,
-            Err(_) => unreachable!("32 bytes always produce valid 64-char lowercase hex"),
-        }
+    /// Construct a generation commitment from a 32-byte SHA-256 digest.
+    pub fn try_from_bytes(bytes: [u8; 32]) -> Result<Self, GenerationCommitmentError> {
+        Self::try_new(hex::encode(bytes))
     }
 }
 

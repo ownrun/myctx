@@ -114,20 +114,9 @@ impl Config {
                 "store {store_name:?} has recipient_policy = \"legacy-read-only\" and cannot be initialized with `keys init`"
             );
         }
-        if matches!(store_cfg, StoreConfig::LocalCas(_)) {
-            if opts.files_mode == FilesValidationMode::Bootstrap {
-                bail!(
-                    "store {store_name:?} is a plaintext local store without [encryption]; add [files.stores.{store_name}.encryption] or choose an encrypted store"
-                );
-            }
-            bail!(
-                "store {store_name:?} is a plaintext local store without [encryption]; choose an encrypted store"
-            );
-        }
-
         let s3_stores = files.s3_store_names();
-        let needs_secrets =
-            opts.load_identities || matches!(store_cfg, StoreConfig::S3Encrypted(_));
+        let needs_secrets = (opts.load_identities && store_cfg.encryption().is_some())
+            || matches!(store_cfg, StoreConfig::S3Encrypted(_));
         let all_secrets = if needs_secrets {
             let encrypted_stores = files.encrypted_store_names();
             resolve_all_store_secrets_filtered(
@@ -155,7 +144,16 @@ impl Config {
                     credentials: Box::new(credentials),
                 }
             }
-            StoreConfig::LocalCas(_) => unreachable!("checked above"),
+            StoreConfig::LocalCas(_) => {
+                if opts.files_mode == FilesValidationMode::Bootstrap {
+                    bail!(
+                        "store {store_name:?} is a plaintext local store without [encryption]; add [files.stores.{store_name}.encryption] or choose an encrypted store"
+                    );
+                }
+                bail!(
+                    "store {store_name:?} is a plaintext local store without [encryption]; choose an encrypted store"
+                );
+            }
         };
         Ok(EncryptedStoreCliConfig {
             store_name: store_name.clone(),

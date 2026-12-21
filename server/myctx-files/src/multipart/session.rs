@@ -341,7 +341,8 @@ impl FileTransfers {
         let runtime = s3_store.key_runtime();
         let store_id = runtime.store_id();
         let (gen_id, gen_kek) = runtime.active_gen_kek().map_err(AppError::Internal)?;
-        let gen_commitment = compute_gen_kek_commitment(store_id, gen_id, gen_kek);
+        let gen_commitment =
+            compute_gen_kek_commitment(store_id, gen_id, gen_kek).map_err(anyhow::Error::from)?;
 
         let upload_id = Uuid::now_v7();
         let file_id = Uuid::now_v7();

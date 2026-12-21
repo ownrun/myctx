@@ -586,7 +586,7 @@ impl S3BlobStore {
                 Zeroizing::new(*gen_kek),
                 blob_id,
                 max_bytes,
-            );
+            )?;
             let mut part_ct = Vec::with_capacity(part_ct_target + LCB2_FULL_RECORD_BYTES as usize);
             let mut part_number = 1u32;
             let mut completed_parts: Vec<CompletedPart> = Vec::new();
@@ -1289,7 +1289,7 @@ mod tests {
         let reopen = S3BlobStore::open(
             store.store_name().clone(),
             store.store_config().clone(),
-            &FilesConfig::default(),
+            &FilesConfig::try_default()?,
             &creds,
             &SecretString::from(pq_id.to_string().expose_secret().to_string()),
         )
@@ -1439,7 +1439,7 @@ mod tests {
         let store = S3BlobStore::open(
             store_name.clone(),
             store_cfg.clone(),
-            &FilesConfig::default(),
+            &FilesConfig::try_default()?,
             &creds,
             &ids_raw,
         )
@@ -1481,7 +1481,7 @@ mod tests {
         let ro_store = S3BlobStore::open(
             store_name,
             ro_cfg,
-            &FilesConfig::default(),
+            &FilesConfig::try_default()?,
             &creds,
             &ids_raw,
         )
@@ -1568,7 +1568,7 @@ mod tests {
         let store = S3BlobStore::open(
             store_name,
             store_cfg,
-            &FilesConfig::default(),
+            &FilesConfig::try_default()?,
             &creds,
             &ids_raw,
         )

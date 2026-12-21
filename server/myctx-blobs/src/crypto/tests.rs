@@ -46,14 +46,14 @@ fn commitment_matches_domain_separated_preimage() -> Result<()> {
     assert_eq!(manual_preimage.len(), 68);
 
     let expected_hex = encode_hex_lower(&Sha256::digest(&manual_preimage));
-    let commitment = compute_gen_kek_commitment(store_id, gen_id, &gen_kek);
+    let commitment = compute_gen_kek_commitment(store_id, gen_id, &gen_kek)?;
     assert_eq!(commitment.as_hex(), expected_hex);
     assert!(verify_gen_kek_commitment(
         store_id,
         gen_id,
         &gen_kek,
         &commitment
-    ));
+    )?);
 
     // Flipping 1 bit in KEK or changing gen_id fails verification
     let mut bad_kek = gen_kek;
@@ -63,13 +63,13 @@ fn commitment_matches_domain_separated_preimage() -> Result<()> {
         gen_id,
         &bad_kek,
         &commitment
-    ));
+    )?);
     assert!(!verify_gen_kek_commitment(
         store_id,
         gen_id + 1,
         &gen_kek,
         &commitment
-    ));
+    )?);
     Ok(())
 }
 
@@ -101,7 +101,7 @@ fn pq_gen_kek_envelope_roundtrip_and_policy_enforcement() -> Result<()> {
     assert_eq!(&*recovered, &*kek);
 
     // Wrong commitment rejected
-    let wrong_commitment = compute_gen_kek_commitment(store_id, 1, &[0x99u8; 32]);
+    let wrong_commitment = compute_gen_kek_commitment(store_id, 1, &[0x99u8; 32])?;
     assert!(decrypt_gen_kek_envelope(&ct, &parsed, store_id, 1, &wrong_commitment).is_err());
 
     // Wrong store_id or gen_id rejected
@@ -154,15 +154,15 @@ fn deterministic_lcb2_vector_record_and_footer() -> Result<()> {
     let plaintext = b"deterministic LCB2 vector payload";
     let pt_sha: [u8; 32] = Sha256::digest(plaintext).into();
 
-    let stream_key = derive_lcb2_stream_key(&per_blob_dek, blob_id);
+    let stream_key = derive_lcb2_stream_key(&per_blob_dek, blob_id)?;
     // Re-deriving produces identical stream_key; different blob_id produces different stream_key
     assert_eq!(
         &*stream_key,
-        &*derive_lcb2_stream_key(&per_blob_dek, blob_id)
+        &*derive_lcb2_stream_key(&per_blob_dek, blob_id)?
     );
     assert_ne!(
         &*stream_key,
-        &*derive_lcb2_stream_key(&per_blob_dek, BlobId::now_v7())
+        &*derive_lcb2_stream_key(&per_blob_dek, BlobId::now_v7())?
     );
 
     let aad = build_record_aad(store_id, gen_id, blob_id, 0, true);

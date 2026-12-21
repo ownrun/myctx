@@ -446,25 +446,28 @@ impl FileTransfers {
                 "open multipart upload missing encrypted_dek"
             )));
         };
-        let per_blob_dek = match unwrap_session_dek(
+        let (per_blob_dek, stream_key) = match unwrap_session_dek(
             &claimed.gen_kek,
             store_id,
             gen_id,
             blob_id,
             total_size_bytes,
             encrypted_dek,
-        ) {
-            Ok(dek) => dek,
+        )
+        .and_then(|dek| {
+            let key = derive_lcb2_stream_key(&dek, blob_id)?;
+            Ok((dek, key))
+        }) {
+            Ok(keys) => keys,
             Err(err) => {
                 self.release_fenced_lease(upload_id, attempt_id, lease_epoch)
                     .await;
                 lease_guard.disarm();
-                return Err(AppError::Internal(anyhow::anyhow!(
-                    "failed unwrapping multipart session DEK: {err}"
-                )));
+                return Err(AppError::Internal(
+                    err.context("failed preparing multipart session keys"),
+                ));
             }
         };
-        let stream_key = derive_lcb2_stream_key(&per_blob_dek, blob_id);
 
         let initial_hasher = if part_number == 1 {
             Sha256::new()
