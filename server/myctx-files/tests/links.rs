@@ -65,7 +65,7 @@ async fn upload_links_validate_metadata_and_limit_scopes() -> Result<()> {
     isolated(async |db| {
         let pools = replica(&db.prepare().await?).await?;
         let alice_id = UserId::from_non_nil(db.create_user("alice").await?)?;
-        let config = FilesConfig::default();
+        let config = FilesConfig::try_default()?;
         let caps = FileLinks::new(&pools, &config);
         let request = MintUploadRequest {
             document_id: Uuid::now_v7(),
