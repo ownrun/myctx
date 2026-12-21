@@ -294,42 +294,108 @@ fn put_secret_request_validation_and_debug_redaction() -> anyhow::Result<()> {
 #[case::space_inside("part of", None)]
 #[case::non_ascii("связь", None)]
 fn document_link_relation_validation_cases(#[case] raw: &str, #[case] expected: Option<&str>) {
+    let target = Uuid::now_v7();
+    let parsed = serde_json::from_value::<CreateDocumentLinkRequest>(serde_json::json!({
+        "to_id": target,
+        "relation": raw
+    }));
     assert_eq!(
-        normalize_document_link_relation(raw).ok().as_deref(),
+        parsed.ok().map(|r| r.relation.into_inner()).as_deref(),
         expected
     );
 }
 
 #[test]
 fn document_link_create_and_delete_validation() -> anyhow::Result<()> {
+    use myctx_core::validated::{LinkRelation, ShortDescription};
+
     let a = Uuid::now_v7();
     let b = Uuid::now_v7();
 
-    // Relation max length boundary: 32 accepted, 33 rejected.
-    assert!(normalize_document_link_relation(&"a".repeat(32)).is_ok());
-    assert!(normalize_document_link_relation(&"a".repeat(33)).is_err());
+    // Relation max length boundary via production JSON deserialization: 32 accepted, 33 rejected.
+    assert!(
+        serde_json::from_value::<CreateDocumentLinkRequest>(serde_json::json!({
+            "to_id": b,
+            "relation": "a".repeat(32)
+        }))
+        .is_ok()
+    );
+    assert!(
+        serde_json::from_value::<CreateDocumentLinkRequest>(serde_json::json!({
+            "to_id": b,
+            "relation": "a".repeat(33)
+        }))
+        .is_err()
+    );
 
-    // Note validation: omitted/blank -> "", trims, enforces 500-char limit and rejects control chars.
+    // Note validation via production JSON deserialization: omitted, null, blank, trimmed,
+    // 500-char limit, and control-character rejection.
+    let omitted: CreateDocumentLinkRequest = serde_json::from_value(serde_json::json!({
+        "to_id": b,
+        "relation": "related_to"
+    }))?;
     assert_eq!(
-        validate_document_link_note(None).map_err(|e| anyhow::anyhow!("{e}"))?,
+        validate_create_document_link(a, &omitted)
+            .map_err(|e| anyhow::anyhow!("{e}"))?
+            .note,
         ""
     );
+    let null_note: CreateDocumentLinkRequest = serde_json::from_value(serde_json::json!({
+        "to_id": b,
+        "relation": "related_to",
+        "note": null
+    }))?;
     assert_eq!(
-        validate_document_link_note(Some("   ")).map_err(|e| anyhow::anyhow!("{e}"))?,
+        validate_create_document_link(a, &null_note)
+            .map_err(|e| anyhow::anyhow!("{e}"))?
+            .note,
         ""
     );
+    let blank_note: CreateDocumentLinkRequest = serde_json::from_value(serde_json::json!({
+        "to_id": b,
+        "relation": "related_to",
+        "note": "   "
+    }))?;
     assert_eq!(
-        validate_document_link_note(Some("  Joint lease exhibit A  "))
-            .map_err(|e| anyhow::anyhow!("{e}"))?,
+        validate_create_document_link(a, &blank_note)
+            .map_err(|e| anyhow::anyhow!("{e}"))?
+            .note,
+        ""
+    );
+    let trimmed_note: CreateDocumentLinkRequest = serde_json::from_value(serde_json::json!({
+        "to_id": b,
+        "relation": "related_to",
+        "note": "  Joint lease exhibit A  "
+    }))?;
+    assert_eq!(
+        validate_create_document_link(a, &trimmed_note)
+            .map_err(|e| anyhow::anyhow!("{e}"))?
+            .note,
         "Joint lease exhibit A"
     );
-    assert!(validate_document_link_note(Some(&"n".repeat(ShortDescription::MAX_CHARS))).is_ok());
     assert!(
-        validate_document_link_note(Some(&"n".repeat(ShortDescription::MAX_CHARS + 1))).is_err()
+        serde_json::from_value::<CreateDocumentLinkRequest>(serde_json::json!({
+            "to_id": b,
+            "relation": "related_to",
+            "note": "n".repeat(ShortDescription::MAX_CHARS)
+        }))
+        .is_ok()
     );
-    assert!(validate_document_link_note(Some("bad\nnewline")).is_err());
-    assert!(validate_document_link_note(Some("bad\0nul")).is_err());
-    assert!(validate_document_link_note(Some("bad\ttab")).is_err());
+    for bad_note in [
+        "n".repeat(ShortDescription::MAX_CHARS + 1),
+        "bad\nnewline".to_string(),
+        "bad\0nul".to_string(),
+        "bad\ttab".to_string(),
+    ] {
+        assert!(
+            serde_json::from_value::<CreateDocumentLinkRequest>(serde_json::json!({
+                "to_id": b,
+                "relation": "related_to",
+                "note": bad_note
+            }))
+            .is_err()
+        );
+    }
 
     // Direction parsing: None defaults to Outgoing, case-insensitive, rejects unknown values.
     assert_eq!(

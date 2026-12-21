@@ -7,9 +7,7 @@ use axum::extract::{Path, Query, State};
 use axum::http::StatusCode;
 use axum::routing::{get, post, put};
 use myctx_core::error::{AppError, McpErrorCode};
-#[cfg(test)]
-use myctx_core::validated::SpaceName;
-use myctx_core::validated::{CircleName, ShortDescription, Username};
+use myctx_core::validated::{CircleName, ShortDescription, SpaceName, Username};
 use myctx_oauth::WebSessionUser;
 use myctx_store::circles::{
     self as circles_domain, AddDocumentMemberParams, CircleDetail, CircleDetailOptions,
@@ -23,6 +21,7 @@ use myctx_wire::circles::{
     MoveDocumentSpaceResponse, OptionalReasonRequest, RemoveCircleMemberResponse,
     SetCircleAccessRequest, SetRoleRequest, UpdateCircleRequest,
 };
+use serde::Deserialize;
 
 use crate::ConsoleState;
 use crate::content::{document_circle_view, document_member_view};
@@ -111,16 +110,107 @@ fn acl_mutation_response(r: DocumentAclResult) -> DocumentAclMutationResponse {
     }
 }
 
+// Raw HTTP input DTOs keep JSON syntax/unknown-field rejections distinct from semantic
+// domain validation (`AppError::Validation` -> HTTP 400 with `code: "invalid_input"`).
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawCreateCircleInput {
+    name: String,
+    #[serde(default)]
+    description: Option<String>,
+    #[serde(default)]
+    auto_co_own: Option<bool>,
+    #[serde(default)]
+    reason: Option<String>,
+}
+
+impl TryFrom<RawCreateCircleInput> for CreateCircleRequest {
+    type Error = AppError;
+
+    fn try_from(raw: RawCreateCircleInput) -> Result<Self, Self::Error> {
+        Ok(Self {
+            name: CircleName::try_new(raw.name)?,
+            description: raw.description.map(ShortDescription::try_new).transpose()?,
+            auto_co_own: raw.auto_co_own,
+            reason: raw.reason,
+        })
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawUpdateCircleInput {
+    #[serde(default)]
+    description: Option<String>,
+    #[serde(default)]
+    auto_co_own: Option<bool>,
+    #[serde(default)]
+    reason: Option<String>,
+}
+
+impl TryFrom<RawUpdateCircleInput> for UpdateCircleRequest {
+    type Error = AppError;
+
+    fn try_from(raw: RawUpdateCircleInput) -> Result<Self, Self::Error> {
+        Ok(Self {
+            description: raw.description.map(ShortDescription::try_new).transpose()?,
+            auto_co_own: raw.auto_co_own,
+            reason: raw.reason,
+        })
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawLinkDocumentCircleInput {
+    circle: String,
+    #[serde(default)]
+    access: Option<String>,
+    #[serde(default)]
+    confirm_share_secret: Option<bool>,
+    #[serde(default)]
+    reason: Option<String>,
+}
+
+impl TryFrom<RawLinkDocumentCircleInput> for LinkDocumentCircleRequest {
+    type Error = AppError;
+
+    fn try_from(raw: RawLinkDocumentCircleInput) -> Result<Self, Self::Error> {
+        Ok(Self {
+            circle: CircleName::try_new(raw.circle)?,
+            access: raw.access,
+            confirm_share_secret: raw.confirm_share_secret,
+            reason: raw.reason,
+        })
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawMoveDocumentSpaceInput {
+    space: String,
+    #[serde(default)]
+    confirm_share_secret: Option<bool>,
+    #[serde(default)]
+    reason: Option<String>,
+}
+
+impl TryFrom<RawMoveDocumentSpaceInput> for MoveDocumentSpaceRequest {
+    type Error = AppError;
+
+    fn try_from(raw: RawMoveDocumentSpaceInput) -> Result<Self, Self::Error> {
+        Ok(Self {
+            space: SpaceName::try_new(raw.space)?,
+            confirm_share_secret: raw.confirm_share_secret,
+            reason: raw.reason,
+        })
+    }
+}
+
 fn normalize_circle_name(raw: &str) -> Result<String, AppError> {
     CircleName::try_new(raw)
         .map(CircleName::into_inner)
-        .map_err(AppError::from)
-}
-
-#[cfg(test)]
-fn normalize_space_slug(raw: &str) -> Result<String, AppError> {
-    SpaceName::try_new(raw)
-        .map(SpaceName::into_inner)
         .map_err(AppError::from)
 }
 
@@ -151,13 +241,6 @@ fn parse_circle_access(raw: &str) -> Result<&'static str, AppError> {
             "Invalid circle access: expected `read` or `write`.",
         )),
     }
-}
-
-#[cfg(test)]
-fn validate_description(raw: Option<&str>) -> Result<Option<String>, AppError> {
-    raw.map(|s| ShortDescription::try_new(s).map(ShortDescription::into_inner))
-        .transpose()
-        .map_err(AppError::from)
 }
 
 fn parse_optional_reason_body(body: &Bytes, default: &'static str) -> Result<String, AppError> {
@@ -218,9 +301,9 @@ async fn get_api_circles(
 async fn post_api_create_circle(
     State(state): State<Arc<ConsoleState>>,
     Session(session): Session,
-    payload: Result<Json<CreateCircleRequest>, JsonRejection>,
+    payload: Result<Json<RawCreateCircleInput>, JsonRejection>,
 ) -> ApiResult {
-    let req = parse_json(payload)?;
+    let req = CreateCircleRequest::try_from(parse_json(payload)?)?;
     let name = req.name.into_inner();
     let description = req
         .description
@@ -250,9 +333,9 @@ async fn put_api_update_circle(
     State(state): State<Arc<ConsoleState>>,
     Path(raw_name): Path<String>,
     Session(session): Session,
-    payload: Result<Json<UpdateCircleRequest>, JsonRejection>,
+    payload: Result<Json<RawUpdateCircleInput>, JsonRejection>,
 ) -> ApiResult {
-    let req = parse_json(payload)?;
+    let req = UpdateCircleRequest::try_from(parse_json(payload)?)?;
     let name = normalize_circle_name(&raw_name)?;
     let description = req.description.map(ShortDescription::into_inner);
     if description.is_none() && req.auto_co_own.is_none() {
@@ -547,10 +630,10 @@ async fn post_api_link_document_circle(
     State(state): State<Arc<ConsoleState>>,
     Path(raw_id): Path<String>,
     Session(session): Session,
-    payload: Result<Json<LinkDocumentCircleRequest>, JsonRejection>,
+    payload: Result<Json<RawLinkDocumentCircleInput>, JsonRejection>,
 ) -> ApiResult {
     let document_id = parse_document_id(&raw_id)?;
-    let req = parse_json(payload)?;
+    let req = LinkDocumentCircleRequest::try_from(parse_json(payload)?)?;
     let circle = req.circle.into_inner();
     let access = match req.access.as_deref() {
         Some(raw) => parse_circle_access(raw)?,
@@ -631,10 +714,10 @@ async fn put_api_move_document_space(
     State(state): State<Arc<ConsoleState>>,
     Path(raw_id): Path<String>,
     Session(session): Session,
-    payload: Result<Json<MoveDocumentSpaceRequest>, JsonRejection>,
+    payload: Result<Json<RawMoveDocumentSpaceInput>, JsonRejection>,
 ) -> ApiResult {
     let document_id = parse_document_id(&raw_id)?;
-    let req = parse_json(payload)?;
+    let req = MoveDocumentSpaceRequest::try_from(parse_json(payload)?)?;
     let space = req.space.into_inner();
     let reason = validate_reason(req.reason.as_deref(), "Moved document space in web console")?;
     let tx_ctx = state.write_tx(session.user_id, reason);
@@ -719,21 +802,54 @@ mod tests {
         assert!(parse_circle_access("owner").is_err());
     }
 
-    #[test]
-    fn reason_and_description_validation_and_deny_unknown_fields() {
+    #[tokio::test]
+    async fn reason_and_description_validation_and_deny_unknown_fields() {
         assert_eq!(validate_reason(None, "default").unwrap(), "default");
         assert_eq!(validate_reason(Some("  "), "default").unwrap(), "default");
         assert!(validate_reason(Some(&"a".repeat(500)), "d").is_ok());
         assert!(validate_reason(Some(&"a".repeat(501)), "d").is_err());
         assert!(validate_reason(Some("line\nbreak"), "d").is_err());
 
-        assert_eq!(validate_description(None).unwrap(), None);
+        // Production TryFrom conversions preserve HTTP 400 + `invalid_input` error code.
+        let ok_create = CreateCircleRequest::try_from(
+            serde_json::from_str::<RawCreateCircleInput>(
+                r#"{"name":"  Home-2026 ","description":"  Home docs  "}"#,
+            )
+            .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(ok_create.name.as_str(), "home-2026");
         assert_eq!(
-            validate_description(Some("  Home docs  ")).unwrap(),
-            Some("Home docs".to_string())
+            ok_create.description.as_ref().map(ShortDescription::as_str),
+            Some("Home docs")
         );
-        assert!(validate_description(Some(&"x".repeat(501))).is_err());
-        assert!(validate_description(Some("bad\0nul")).is_err());
+
+        let cleared_desc = UpdateCircleRequest::try_from(
+            serde_json::from_str::<RawUpdateCircleInput>(r#"{"description":"   "}"#).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(
+            cleared_desc
+                .description
+                .as_ref()
+                .map(ShortDescription::as_str),
+            Some("")
+        );
+
+        for bad_json in [
+            r#"{"name":"bad space"}"#,
+            &format!(r#"{{"name":"home","description":"{}"}}"#, "x".repeat(501)),
+            r#"{"name":"home","description":"bad\u0000nul"}"#,
+        ] {
+            let raw: RawCreateCircleInput = serde_json::from_str(bad_json).unwrap();
+            let err = CreateCircleRequest::try_from(raw).unwrap_err();
+            let resp = crate::http::app_error_response(err);
+            assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
+            let body = axum::body::to_bytes(resp.into_body(), 4096).await.unwrap();
+            let json: serde_json::Value = serde_json::from_slice(&body).unwrap();
+            assert_eq!(json["code"], "invalid_input");
+            assert_eq!(json["error"]["code"], "invalid_input");
+        }
 
         assert_eq!(
             parse_optional_reason_body(&Bytes::new(), "Default").unwrap(),
@@ -754,7 +870,7 @@ mod tests {
         );
 
         assert!(
-            serde_json::from_str::<CreateCircleRequest>(r#"{"name":"home","unknown":1}"#).is_err()
+            serde_json::from_str::<RawCreateCircleInput>(r#"{"name":"home","unknown":1}"#).is_err()
         );
         assert!(
             serde_json::from_str::<AddDocumentMemberRequest>(
@@ -763,43 +879,61 @@ mod tests {
             .is_ok()
         );
         assert!(
-            serde_json::from_str::<LinkDocumentCircleRequest>(
+            serde_json::from_str::<RawLinkDocumentCircleInput>(
                 r#"{"circle":"family","access":"read","extra":1}"#
             )
             .is_err()
         );
     }
 
-    #[test]
-    fn move_document_space_validation_and_schema() {
-        assert_eq!(
-            normalize_space_slug("  Family-2026 ").unwrap(),
-            "family-2026"
-        );
-        assert_eq!(normalize_space_slug("alice").unwrap(), "alice");
-        assert_eq!(normalize_space_slug(&"a".repeat(63)).unwrap().len(), 63);
-        assert!(normalize_space_slug("").is_err());
-        assert!(normalize_space_slug("1space").is_err());
-        assert!(normalize_space_slug("bad space").is_err());
-        assert!(normalize_space_slug("bad/slash").is_err());
-        assert!(normalize_space_slug(&"a".repeat(64)).is_err());
-
-        let parsed: MoveDocumentSpaceRequest = serde_json::from_str(
-            r#"{"space":"family","confirm_share_secret":true,"reason":"Promote to family"}"#,
+    #[tokio::test]
+    async fn move_document_space_validation_and_schema() {
+        let parsed = MoveDocumentSpaceRequest::try_from(
+            serde_json::from_str::<RawMoveDocumentSpaceInput>(
+                r#"{"space":"  Family-2026 ","confirm_share_secret":true,"reason":"Promote to family"}"#,
+            )
+            .unwrap(),
         )
         .unwrap();
-        assert_eq!(parsed.space.as_str(), "family");
+        assert_eq!(parsed.space.as_str(), "family-2026");
         assert_eq!(parsed.confirm_share_secret, Some(true));
         assert_eq!(parsed.reason.as_deref(), Some("Promote to family"));
 
-        let minimal: MoveDocumentSpaceRequest =
-            serde_json::from_str(r#"{"space":"alice"}"#).unwrap();
+        let max_len = MoveDocumentSpaceRequest::try_from(
+            serde_json::from_str::<RawMoveDocumentSpaceInput>(&format!(
+                r#"{{"space":"{}"}}"#,
+                "a".repeat(63)
+            ))
+            .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(max_len.space.as_str().len(), 63);
+
+        for bad_space in ["", "1space", "bad space", "bad/slash", &"a".repeat(64)] {
+            let raw = RawMoveDocumentSpaceInput {
+                space: bad_space.to_string(),
+                confirm_share_secret: None,
+                reason: None,
+            };
+            let err = MoveDocumentSpaceRequest::try_from(raw).unwrap_err();
+            let resp = crate::http::app_error_response(err);
+            assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
+            let body = axum::body::to_bytes(resp.into_body(), 4096).await.unwrap();
+            let json: serde_json::Value = serde_json::from_slice(&body).unwrap();
+            assert_eq!(json["code"], "invalid_input");
+            assert_eq!(json["error"]["code"], "invalid_input");
+        }
+
+        let minimal = MoveDocumentSpaceRequest::try_from(
+            serde_json::from_str::<RawMoveDocumentSpaceInput>(r#"{"space":"alice"}"#).unwrap(),
+        )
+        .unwrap();
         assert_eq!(minimal.space.as_str(), "alice");
         assert_eq!(minimal.confirm_share_secret, None);
         assert_eq!(minimal.reason, None);
 
         assert!(
-            serde_json::from_str::<MoveDocumentSpaceRequest>(r#"{"space":"family","extra":1}"#)
+            serde_json::from_str::<RawMoveDocumentSpaceInput>(r#"{"space":"family","extra":1}"#)
                 .is_err()
         );
     }

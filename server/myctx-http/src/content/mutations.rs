@@ -9,8 +9,6 @@ use axum::extract::{Path, Query, State};
 use axum::http::StatusCode;
 use axum::routing::{get, post, put};
 use myctx_core::validated::SecretFieldKey;
-#[cfg(test)]
-use myctx_core::validated::{LinkRelation, ShortDescription};
 use myctx_oauth::WebSessionUser;
 use myctx_store::agents;
 use myctx_store::documents as documents_domain;
@@ -390,23 +388,6 @@ async fn put_api_content_document_secret(
 enum DocumentLinkDirection {
     Outgoing,
     Incoming,
-}
-
-#[cfg(test)]
-fn normalize_document_link_relation(raw: &str) -> Result<String, String> {
-    LinkRelation::try_new(raw)
-        .map(LinkRelation::into_inner)
-        .map_err(|e| e.to_string())
-}
-
-#[cfg(test)]
-fn validate_document_link_note(raw: Option<&str>) -> Result<String, String> {
-    match raw {
-        None => Ok(String::new()),
-        Some(s) => ShortDescription::try_new(s)
-            .map(ShortDescription::into_inner)
-            .map_err(|e| e.to_string()),
-    }
 }
 
 fn parse_document_link_direction(raw: Option<&str>) -> Result<DocumentLinkDirection, String> {

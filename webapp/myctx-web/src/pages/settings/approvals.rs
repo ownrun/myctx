@@ -196,10 +196,7 @@ pub fn approval_matches_query(row: &SecretApprovalView, query: &str) -> bool {
         agent_label(row),
         secret_label(row),
         row.title.clone().unwrap_or_default(),
-        row.space
-            .as_ref()
-            .map(|s| s.as_str().to_string())
-            .unwrap_or_default(),
+        row.space.clone().unwrap_or_default(),
         row.issuer.clone(),
         row.client_id.clone(),
         row.reported_name.clone().unwrap_or_default(),
@@ -1478,7 +1475,7 @@ pub fn SecretApprovalsView(
 
 #[cfg(test)]
 mod tests {
-    use myctx_types::{ConnectionId, SpaceName};
+    use myctx_types::ConnectionId;
 
     use super::*;
 
@@ -1497,7 +1494,7 @@ mod tests {
             id: Uuid::from_u128(id),
             document_id: Uuid::from_u128(100),
             title: Some("Home Network".to_string()),
-            space: Some(SpaceName::try_new("family")?),
+            space: Some("family".to_string()),
             key: "secret.wifi_password".to_string(),
             file_id: None,
             issuer: "https://idp.example.com".to_string(),

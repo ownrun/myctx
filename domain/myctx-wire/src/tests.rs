@@ -211,11 +211,12 @@ fn wire_nutype_fields_sanitize_and_reject_invalid_values() -> TestResult {
     }))?;
     assert_eq!(agent.id, AgentId::try_new(&digest)?);
 
+    let long_space = "a".repeat(64);
     let approval: SecretApprovalView = serde_json::from_value(serde_json::json!({
         "id": Uuid::now_v7(),
         "document_id": Uuid::now_v7(),
         "title": "Doc",
-        "space": "family",
+        "space": long_space,
         "key": "secret.pin",
         "issuer": "https://idp.example.com",
         "client_id": "dyn$1",
@@ -231,5 +232,6 @@ fn wire_nutype_fields_sanitize_and_reject_invalid_values() -> TestResult {
     }))?;
     assert_eq!(approval.connection_id, ConnectionId::try_new(&digest)?);
     assert_eq!(approval.field_id, SecretFieldId::try_new(&digest)?);
+    assert_eq!(approval.space.as_deref(), Some(long_space.as_str()));
     Ok(())
 }

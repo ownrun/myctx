@@ -1,4 +1,4 @@
-use myctx_types::{AgentId, CircleName, ConnectionId, SecretFieldId, SpaceName};
+use myctx_types::{AgentId, CircleName, ConnectionId, SecretFieldId};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
@@ -30,7 +30,7 @@ pub struct AgentView {
 pub struct AgentDocumentView {
     pub id: Uuid,
     pub title: String,
-    pub space: SpaceName,
+    pub space: String,
     pub role: String,
     pub archived: bool,
     pub has_secret: bool,
@@ -78,7 +78,7 @@ pub struct SecretApprovalView {
     pub id: Uuid,
     pub document_id: Uuid,
     pub title: Option<String>,
-    pub space: Option<SpaceName>,
+    pub space: Option<String>,
     pub key: String,
     #[serde(default)]
     pub file_id: Option<Uuid>,

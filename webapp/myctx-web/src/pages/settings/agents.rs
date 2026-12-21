@@ -1054,7 +1054,6 @@ pub fn AgentsSettingsView(
                                     <input
                                         type="text"
                                         class="text-input"
-                                        maxlength="80"
                                         aria-label="Agent display name"
                                         disabled=move || saving.get()
                                         prop:value=move || rename_value.get()
@@ -1372,7 +1371,7 @@ pub fn AgentsSettingsView(
                                                                                     {row.title}
                                                                                 </button>
                                                                             </td>
-                                                                            <td><span class="badge">{row.space.as_str().to_string()}</span></td>
+                                                                            <td><span class="badge">{row.space}</span></td>
                                                                             <td class="muted">
                                                                                 {if is_edit {
                                                                                     let circles_for_cell = row_circles.clone();
@@ -1663,7 +1662,7 @@ pub fn AgentsSettingsView(
 
 #[cfg(test)]
 mod tests {
-    use myctx_types::{ConnectionId, SecretFieldId, SpaceName};
+    use myctx_types::{ConnectionId, SecretFieldId};
 
     use super::*;
 
@@ -1692,7 +1691,7 @@ mod tests {
         Ok(AgentDocumentView {
             id: Uuid::from_u128(1),
             title: "Taxes".to_string(),
-            space: SpaceName::try_new("personal")?,
+            space: "personal".to_string(),
             role: role.to_string(),
             archived: false,
             has_secret,
@@ -1829,7 +1828,7 @@ mod tests {
             id: Uuid::from_u128(10),
             document_id: doc_id,
             title: Some("Doc".to_string()),
-            space: Some(SpaceName::try_new("alice")?),
+            space: Some("alice".to_string()),
             key: "secret.pin".to_string(),
             file_id: None,
             issuer: "https://idp.example.com".to_string(),

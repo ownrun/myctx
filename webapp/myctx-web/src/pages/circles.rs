@@ -1200,7 +1200,6 @@ pub fn CirclesView(
                                 type="text"
                                 class="text-input"
                                 placeholder="What belongs in this shared space?"
-                                maxlength=ShortDescription::MAX_CHARS.to_string()
                                 disabled=move || creating.get()
                                 prop:value=move || create_desc.get()
                                 on:input=move |ev| set_create_desc.set(event_target_value(&ev))
@@ -1385,7 +1384,6 @@ pub fn CirclesView(
                                         type="text"
                                         class="text-input"
                                         placeholder="Short description of this shared space"
-                                        maxlength=ShortDescription::MAX_CHARS.to_string()
                                         disabled=move || !can_edit_settings || is_circle_busy.get()
                                         prop:value=move || {
                                             if can_edit_settings {
