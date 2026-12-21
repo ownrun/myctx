@@ -3,6 +3,7 @@ use std::fmt;
 pub use myctx_types::FileStorageKind;
 use myctx_types::{AgentName, LinkRelation, Sha256Hex, ShortDescription, UploadFilename};
 use serde::{Deserialize, Serialize};
+use strum::{AsRefStr, Display, EnumString, IntoStaticStr, VariantArray};
 use uuid::Uuid;
 
 use crate::{DocumentCircleView, DocumentMemberView};
@@ -426,8 +427,23 @@ pub struct AgentNameRequest {
     pub name: AgentName,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(
+    Debug,
+    Clone,
+    Copy,
+    PartialEq,
+    Eq,
+    Hash,
+    Serialize,
+    Deserialize,
+    AsRefStr,
+    IntoStaticStr,
+    Display,
+    EnumString,
+    VariantArray,
+)]
 #[serde(rename_all = "snake_case")]
+#[strum(serialize_all = "snake_case")]
 pub enum ApprovalAction {
     Once,
     Always,
@@ -439,29 +455,12 @@ pub enum ApprovalAction {
 }
 
 impl ApprovalAction {
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            Self::Once => "once",
-            Self::Always => "always",
-            Self::Deny => "deny",
-            Self::Revoke => "revoke",
-            Self::RevokeAgent => "revoke_agent",
-            Self::RevokeConnection => "revoke_connection",
-            Self::RevokeField => "revoke_field",
-        }
+    pub fn as_str(self) -> &'static str {
+        self.into()
     }
 
     pub fn parse_exact(raw: &str) -> Option<Self> {
-        match raw {
-            "once" => Some(Self::Once),
-            "always" => Some(Self::Always),
-            "deny" => Some(Self::Deny),
-            "revoke" => Some(Self::Revoke),
-            "revoke_agent" => Some(Self::RevokeAgent),
-            "revoke_connection" => Some(Self::RevokeConnection),
-            "revoke_field" => Some(Self::RevokeField),
-            _ => None,
-        }
+        raw.parse().ok()
     }
 }
 

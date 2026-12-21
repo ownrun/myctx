@@ -13,6 +13,7 @@ use myctx_wire::sources::{
     ImapTlsModeWire, SourceDefaultsView, SourceDraftView, SourceKindWire, SourcePayload,
     SourceView, SyncModeWire,
 };
+use strum::VariantArray;
 use url::Url;
 use uuid::Uuid;
 use wasm_bindgen::JsCast;
@@ -145,7 +146,7 @@ pub fn bind_source_draft(
     })
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, VariantArray)]
 pub enum ImapPreset {
     Gmail,
     Fastmail,
@@ -154,8 +155,6 @@ pub enum ImapPreset {
 }
 
 impl ImapPreset {
-    pub const ALL: [Self; 4] = [Self::Gmail, Self::Fastmail, Self::Icloud, Self::Custom];
-
     pub const fn label(self) -> &'static str {
         match self {
             Self::Gmail => "Gmail / Workspace",
@@ -2011,7 +2010,7 @@ fn ImapSourceEditor(
             set_tls_mode.set(next.tls_mode());
         } else if !is_edit {
             let cur = host.get_untracked();
-            if ImapPreset::ALL
+            if ImapPreset::VARIANTS
                 .iter()
                 .filter(|p| **p != ImapPreset::Custom)
                 .any(|p| p.host() == cur.trim())
@@ -2126,7 +2125,7 @@ fn ImapSourceEditor(
                     <div>
                         <div class="field-label" style="margin-bottom:6px;">"Email provider"</div>
                         <div class="pill-group">
-                            {ImapPreset::ALL.into_iter().map(|p| {
+                            {ImapPreset::VARIANTS.iter().copied().map(|p| {
                                 view! {
                                     <button
                                         type="button"

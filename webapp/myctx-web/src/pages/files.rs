@@ -15,6 +15,7 @@ use myctx_types::{
 use myctx_ui::{AliveGuard, FilePreviewModal, GenCounter, PreviewTarget, format_bytes};
 use myctx_wire::auth::UploadCapabilitiesView;
 use myctx_wire::content::{FileListEntry, FilesQuery};
+use strum::VariantArray;
 use uuid::Uuid;
 use wasm_bindgen::JsCast;
 use wasm_bindgen_futures::JsFuture;
@@ -311,8 +312,9 @@ pub fn FilesView(
         <div class="filter-bar">
             <h2 style="margin:0;">"Files"</h2>
             <div class="pill-group">
-                {FileKindFilter::ALL
-                    .into_iter()
+                {FileKindFilter::VARIANTS
+                    .iter()
+                    .copied()
                     .map(|k| {
                         view! {
                             <button

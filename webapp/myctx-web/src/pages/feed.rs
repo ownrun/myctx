@@ -20,6 +20,7 @@ use myctx_wire::sources::{
     PaperlessPreviewPayload, PaperlessTriagePayload, SourceKindWire, SourceView,
     ThreadMessageInput,
 };
+use strum::VariantArray;
 use uuid::Uuid;
 use wasm_bindgen::JsCast;
 
@@ -2238,7 +2239,7 @@ pub fn FeedView(
 
                             <div class="filter-bar" style="justify-content:space-between;gap:8px;flex-wrap:wrap;">
                                 <div class="pill-group" role="tablist" aria-label="Feed status filter">
-                                    {FeedStatusFilter::ALL.into_iter().map(|st| {
+                                    {FeedStatusFilter::VARIANTS.iter().copied().map(|st| {
                                         view! {
                                             <button
                                                 type="button"

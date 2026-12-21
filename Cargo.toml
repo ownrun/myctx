@@ -93,6 +93,7 @@ sqlx = { version = "0.9", default-features = false, features = [
   "tls-rustls-ring-webpki",
   "postgres",
 ] }
+strum = { version = "0.28", features = ["derive"] }
 subtle = "2"
 tempfile = "3"
 thiserror = "2"

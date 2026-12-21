@@ -1,9 +1,25 @@
 use myctx_types::{AgentId, CircleName, ConnectionId, SecretFieldId};
 use serde::{Deserialize, Serialize};
+use strum::{AsRefStr, Display, EnumString, IntoStaticStr, VariantArray};
 use uuid::Uuid;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(
+    Debug,
+    Clone,
+    Copy,
+    PartialEq,
+    Eq,
+    Hash,
+    Serialize,
+    Deserialize,
+    AsRefStr,
+    IntoStaticStr,
+    Display,
+    EnumString,
+    VariantArray,
+)]
 #[serde(rename_all = "snake_case")]
+#[strum(serialize_all = "snake_case")]
 pub enum ApprovalDecision {
     Pending,
     Once,
@@ -11,6 +27,10 @@ pub enum ApprovalDecision {
 }
 
 impl ApprovalDecision {
+    pub fn as_str(self) -> &'static str {
+        self.into()
+    }
+
     pub const fn is_pending(self) -> bool {
         matches!(self, Self::Pending)
     }
