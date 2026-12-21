@@ -20,7 +20,7 @@ myctx-files = { workspace = true }
 myctx-http = { workspace = true }
 myctx-mcp = { workspace = true }
 myctx-oauth = { workspace = true }
-myctx-postgres-tests = { path = "../../postgres" }
+myctx-postgres-tests = { workspace = true }
 myctx-sources = { workspace = true }
 reqwest = { workspace = true }
 secrecy = { workspace = true }

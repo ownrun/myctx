@@ -517,7 +517,7 @@ pub async fn get_document(
 
     let returned_chars = rec.body.chars().count() as u32;
     let end_pos = body_offset.saturating_add(returned_chars);
-    let body_truncated = (end_pos as i64) < i64::from(rec.body_total_chars);
+    let body_truncated = i64::from(end_pos) < i64::from(rec.body_total_chars);
     let next_body_offset = body_truncated.then_some(end_pos);
 
     let map_link = |l: myctx_store::documents::DocumentLinkDetailRow| DocumentLinkEntry {

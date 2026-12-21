@@ -1,6 +1,7 @@
 check_dev = false
 check_build = true
 check_optional = true
+lint_skip_cfg_test = true
 
 [[layer]]
 name = "domain"
@@ -42,3 +43,50 @@ allow = ["myctx-types"]
 [[crate]]
 name = "myctx-types"
 allow = []
+
+[[crate]]
+name = "myctx-http"
+deny = ["sqlx", "sqlx-*"]
+
+[[authority]]
+name = "authenticated caller"
+type = "AuthUser"
+dirs = ["src"]
+allow = [
+  "server/myctx-oauth/src/broker/oidc.rs",
+  "server/myctx-http/src/routes/sources.rs",
+  "server/myctx-mcp/src/tools/tests.rs",
+]
+
+[[forbid]]
+name = "runtime configuration"
+patterns = ["env::var", "env::var_os", "env::vars", "env::vars_os"]
+allow = ["server/myctx/src/**", "server/myctx-config/src/**", "postgres/src/**"]
+
+[[forbid]]
+name = "provisioning SQL"
+patterns = ["sqlx::raw_sql"]
+allow = ["server/myctx/src/admin_cli/provision.rs"]
+
+[[crate]]
+name = "myctx-http-client"
+public_modules = ["upload"]
+public_modules_for = ["myctx-ui", "myctx-web"]
+
+[[crate.module]]
+path = "request"
+deny = ["transport"]
+
+[[crate.module]]
+path = "error"
+deny = ["request", "transport"]
+
+[[forbid]]
+name = "browser transport"
+crates = ["myctx-http-client", "myctx-ui", "myctx-web"]
+patterns = [
+  "gloo_net", "XmlHttpRequest",
+  "fetch_with_str", "fetch_with_str_and_init",
+  "fetch_with_request", "fetch_with_request_and_init",
+]
+allow = ["webapp/myctx-http-client/src/transport.rs"]

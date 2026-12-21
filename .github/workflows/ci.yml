@@ -140,7 +140,9 @@ jobs:
       - name: Check all licenses in the UI lockfile
         run: python3 scripts/check.py --npm
 
-      - name: Check workspace layers and direct dependencies
+      # The Rust job already runs this test with the workspace.
+      - name: Check workspace and source boundaries
+        if: needs.checks.outputs.rust != 'true'
         run: cargo test --locked -p myctx-architecture
 
       - name: Check isolated host and Wasm dependency trees
@@ -154,8 +156,8 @@ jobs:
       - name: Check for unused crate dependencies
         run: cargo machete --with-metadata
 
-      - name: Check crate licenses, sources, and RustSec advisories
-        run: cargo deny check licenses sources advisories
+      - name: Check workspace dependencies, licenses, sources and advisories
+        run: cargo deny check bans licenses sources advisories
 
       - name: Check UI dependencies for known vulnerabilities
         working-directory: server/myctx-http/ui
@@ -267,6 +269,10 @@ jobs:
         with:
           shared-key: ci-debug-${{ github.job }}
           cache-on-failure: true
+
+      - name: Check workspace and source boundaries
+        if: needs.checks.outputs.rust != 'true' && needs.checks.outputs.dependencies != 'true'
+        run: cargo test --locked -p myctx-architecture
 
       - name: Check Wasm and run host tests
         run: |

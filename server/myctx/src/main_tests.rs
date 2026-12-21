@@ -348,7 +348,7 @@ fn database_commands_are_grouped_and_legacy_forms_still_parse() -> Result<()> {
             args.push("--dry-run");
         }
         let grouped = Cli::try_parse_from(["myctx", "db"].into_iter().chain(args.iter().copied()))?;
-        let legacy = Cli::try_parse_from(["myctx"].into_iter().chain(args))?;
+        let legacy = Cli::try_parse_from(std::iter::once("myctx").chain(args))?;
         let (Command::Db(new), Command::LegacyDb(old)) = (grouped.command, legacy.command) else {
             bail!("unexpected command for {name}");
         };

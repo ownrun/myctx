@@ -42,7 +42,7 @@ zeroize = { workspace = true }
 age = { workspace = true }
 jsonwebtoken = { workspace = true }
 myctx-blobs = { workspace = true, features = ["test-util"] }
-myctx-postgres-tests = { path = "../../postgres" }
+myctx-postgres-tests = { workspace = true }
 myctx-test-support = { workspace = true }
 rstest = { workspace = true }
 

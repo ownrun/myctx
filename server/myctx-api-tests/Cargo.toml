@@ -9,7 +9,7 @@ description = "HTTP and MCP contract tests for myctx"
 [dependencies]
 anyhow = { workspace = true }
 axum = { workspace = true }
-myctx = { path = "../myctx" }
+myctx = { workspace = true }
 myctx-test-support = { workspace = true }
 
 [dev-dependencies]
@@ -20,7 +20,7 @@ futures-util = { workspace = true }
 http = { workspace = true }
 jsonwebtoken = { workspace = true }
 myctx-blobs = { workspace = true, features = ["test-util"] }
-myctx-postgres-tests = { path = "../../postgres" }
+myctx-postgres-tests = { workspace = true }
 reqwest = { workspace = true }
 rstest = { workspace = true }
 secrecy = { workspace = true }

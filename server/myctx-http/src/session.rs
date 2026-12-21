@@ -35,15 +35,16 @@ pub struct Session(pub WebSessionUser);
 impl FromRequestParts<Arc<ConsoleState>> for Session {
     type Rejection = Response;
 
-    async fn from_request_parts(
+    fn from_request_parts(
         parts: &mut Parts,
         _: &Arc<ConsoleState>,
-    ) -> Result<Self, Self::Rejection> {
-        parts
+    ) -> impl Future<Output = Result<Self, Self::Rejection>> {
+        let session = parts
             .extensions
             .remove::<WebSessionUser>()
             .map(Self)
-            .ok_or_else(|| api_error(StatusCode::UNAUTHORIZED, "Sign in required."))
+            .ok_or_else(|| api_error(StatusCode::UNAUTHORIZED, "Sign in required."));
+        std::future::ready(session)
     }
 }
 

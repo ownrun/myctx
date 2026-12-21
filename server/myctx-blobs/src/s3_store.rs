@@ -547,8 +547,8 @@ impl S3BlobStore {
             ((max_bytes - 1) / LCB2_CHUNK_BYTES) + 1
         };
         let min_k_for_10k = max_chunks.div_ceil(10_000);
-        let k = (self.chunks_per_part as u64).max(min_k_for_10k);
-        let k_provider_max = self.store_config.provider_max_chunks_per_part() as u64;
+        let k = u64::from(self.chunks_per_part).max(min_k_for_10k);
+        let k_provider_max = u64::from(self.store_config.provider_max_chunks_per_part());
         if k > k_provider_max {
             return Err(BlobError::PayloadTooLarge(format!(
                 "Upload limit requires {k} chunks/part, exceeding provider limit {k_provider_max}."
