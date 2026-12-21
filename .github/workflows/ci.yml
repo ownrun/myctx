@@ -58,7 +58,6 @@ jobs:
         uses: &paths_filter dorny/paths-filter@ceb8a2b8f2d89434be7ff52d3de7ec3738c5cc9d # v4.0.3
         with:
           token: ''
-          base: ${{ github.base_ref }}
           predicate-quantifier: some-with-excludes
           filters: .github/ci/paths.yml
 
