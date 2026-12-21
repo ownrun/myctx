@@ -177,13 +177,14 @@ impl TryFrom<RawLinkDocumentCircleInput> for LinkDocumentCircleRequest {
     type Error = AppError;
 
     fn try_from(raw: RawLinkDocumentCircleInput) -> Result<Self, Self::Error> {
+        let circle = CircleName::try_new(raw.circle)?;
         let access = raw
             .access
             .as_deref()
             .map(parse_circle_access_enum)
             .transpose()?;
         Ok(Self {
-            circle: CircleName::try_new(raw.circle)?,
+            circle,
             access,
             confirm_share_secret: raw.confirm_share_secret,
             reason: raw.reason,
@@ -505,8 +506,9 @@ async fn post_api_invite_circle_member(
     Session(session): Session,
     payload: Result<Json<RawInviteCircleMemberInput>, JsonRejection>,
 ) -> ApiResult {
-    let req = InviteCircleMemberRequest::try_from(parse_json(payload)?)?;
+    let raw = parse_json(payload)?;
     let name = normalize_circle_name(&raw_name)?;
+    let req = InviteCircleMemberRequest::try_from(raw)?;
     let member = req.member.into_inner();
     let role = req.role.as_str();
     let reason = validate_reason(
@@ -539,9 +541,10 @@ async fn put_api_set_circle_member_role(
     Session(session): Session,
     payload: Result<Json<RawSetRoleInput>, JsonRejection>,
 ) -> ApiResult {
-    let req = SetRoleRequest::try_from(parse_json(payload)?)?;
+    let raw = parse_json(payload)?;
     let name = normalize_circle_name(&raw_name)?;
     let member = normalize_member_role(&raw_member)?;
+    let req = SetRoleRequest::try_from(raw)?;
     let new_role = req.role.as_str();
     let reason = validate_reason(
         req.reason.as_deref(),
@@ -651,8 +654,9 @@ async fn put_api_set_document_member_role(
     payload: Result<Json<RawSetRoleInput>, JsonRejection>,
 ) -> ApiResult {
     let document_id = parse_document_id(&raw_id)?;
-    let req = SetRoleRequest::try_from(parse_json(payload)?)?;
+    let raw = parse_json(payload)?;
     let member = normalize_member_role(&raw_member)?;
+    let req = SetRoleRequest::try_from(raw)?;
     let new_role = req.role.as_str();
     let reason = validate_reason(
         req.reason.as_deref(),
@@ -748,8 +752,9 @@ async fn put_api_set_document_circle_access(
     payload: Result<Json<RawSetCircleAccessInput>, JsonRejection>,
 ) -> ApiResult {
     let document_id = parse_document_id(&raw_id)?;
-    let req = SetCircleAccessRequest::try_from(parse_json(payload)?)?;
+    let raw = parse_json(payload)?;
     let circle = normalize_circle_name(&raw_circle)?;
+    let req = SetCircleAccessRequest::try_from(raw)?;
     let access = req.access.as_str();
     let reason = validate_reason(
         req.reason.as_deref(),
@@ -1136,6 +1141,25 @@ mod tests {
         assert!(
             serde_json::from_str::<RawSetCircleAccessInput>(r#"{"access":"read","extra":1}"#)
                 .is_err()
+        );
+
+        // Precedence: when both circle and access are invalid, circle is validated first.
+        let both_bad = LinkDocumentCircleRequest::try_from(
+            serde_json::from_str::<RawLinkDocumentCircleInput>(
+                r#"{"circle":"bad space","access":"owner"}"#,
+            )
+            .unwrap(),
+        )
+        .unwrap_err();
+        let resp = crate::http::app_error_response(both_bad);
+        assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
+        let body = axum::body::to_bytes(resp.into_body(), 4096).await.unwrap();
+        let json: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(json["code"], "invalid_input");
+        let msg = json["error"]["message"].as_str().unwrap_or_default();
+        assert!(
+            msg.to_ascii_lowercase().contains("circle"),
+            "expected circle validation error before access error, got: {msg}"
         );
     }
 }

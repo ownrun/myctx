@@ -450,6 +450,19 @@ impl ApprovalAction {
             Self::RevokeField => "revoke_field",
         }
     }
+
+    pub fn parse_exact(raw: &str) -> Option<Self> {
+        match raw {
+            "once" => Some(Self::Once),
+            "always" => Some(Self::Always),
+            "deny" => Some(Self::Deny),
+            "revoke" => Some(Self::Revoke),
+            "revoke_agent" => Some(Self::RevokeAgent),
+            "revoke_connection" => Some(Self::RevokeConnection),
+            "revoke_field" => Some(Self::RevokeField),
+            _ => None,
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

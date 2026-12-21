@@ -18,6 +18,7 @@ use myctx_store::secrets::{
 };
 use myctx_store::{format_opt_ts, format_ts};
 use myctx_wire::OkResponse;
+use serde::Deserialize;
 use uuid::Uuid;
 
 use super::dto::{
@@ -644,15 +645,38 @@ async fn put_agent_name(
     Ok(no_cache_json(&OkResponse::OK))
 }
 
+/// Raw HTTP input for `POST /api/content/approvals/{id}` so only string `action` values
+/// are accepted (rejecting Serde's externally tagged enum object form `{"action":{"always":null}}`)
+/// and unsupported strings preserve the original error message.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawApprovalDecisionInput {
+    action: String,
+    #[serde(default)]
+    expected_ids: Option<Vec<Uuid>>,
+}
+
+fn parse_approval_decision(
+    raw: RawApprovalDecisionInput,
+) -> Result<ApprovalDecisionRequest, ApiErr> {
+    let action = ApprovalAction::parse_exact(&raw.action).ok_or_else(|| {
+        bad_request("This request is unavailable or the decision is not allowed.")
+    })?;
+    Ok(ApprovalDecisionRequest {
+        action,
+        expected_ids: raw.expected_ids,
+    })
+}
+
 async fn decide_approval(
     State(state): State<Arc<ConsoleState>>,
     Path(raw_id): Path<String>,
     Session(session): Session,
-    payload: Result<Json<ApprovalDecisionRequest>, JsonRejection>,
+    payload: Result<Json<RawApprovalDecisionInput>, JsonRejection>,
 ) -> ApiResult {
     require_secrets_enabled(&state, "Secrets are disabled.")?;
     let id = parse_document_id(&raw_id)?;
-    let decision = parse_json(payload)?;
+    let decision = parse_approval_decision(parse_json(payload)?)?;
     let tx = state.write_tx(session.user_id, "Review secret access".to_string());
     let scope = match decision.action {
         ApprovalAction::RevokeAgent => Some(RevokeScope::Agent),

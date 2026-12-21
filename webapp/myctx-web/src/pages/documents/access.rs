@@ -156,11 +156,14 @@ pub fn AccessPanel(
         let Some(alive_tok) = alive.token() else {
             return;
         };
-        let access = CircleAccess::parse_case_insensitive(&circle_access.get());
+        let Some(access) = CircleAccess::parse_case_insensitive(&circle_access.get()) else {
+            let _ = on_flash.try_run("Invalid circle access level selected.".to_string());
+            return;
+        };
         let doc_now = doc.get_untracked();
         let req = LinkDocumentCircleRequest {
             circle,
-            access,
+            access: Some(access),
             confirm_share_secret: confirm_secret.get_untracked().then_some(true),
             reason: None,
         };

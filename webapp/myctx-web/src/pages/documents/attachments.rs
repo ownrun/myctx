@@ -829,7 +829,7 @@ pub fn AttachmentsPanel(
                         let description = if desc.is_empty() {
                             None
                         } else {
-                            match ShortDescription::try_new(desc) {
+                            match ShortDescription::try_truncated(desc) {
                                 Ok(d) => Some(d),
                                 Err(err) => {
                                     set_upload_state.update(|s| {
@@ -1310,12 +1310,14 @@ pub fn AttachmentsPanel(
         if upload_state.get_untracked().phase.is_busy() {
             return;
         }
-        let trimmed_desc = choice.description.trim();
-        if !trimmed_desc.is_empty()
-            && let Err(err) = ShortDescription::try_new(trimmed_desc)
-        {
-            let _ = on_flash.try_run(format!("Invalid file description: {err}"));
-            return;
+        if choice.resuming_session_id.is_none() {
+            let trimmed_desc = choice.description.trim();
+            if !trimmed_desc.is_empty()
+                && let Err(err) = ShortDescription::try_truncated(trimmed_desc)
+            {
+                let _ = on_flash.try_run(format!("Invalid file description: {err}"));
+                return;
+            }
         }
         let Some(file) = pending_file_handle.try_get_value().flatten() else {
             set_pending_choice.set(None);
