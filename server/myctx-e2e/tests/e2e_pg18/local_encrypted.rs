@@ -1,7 +1,10 @@
 use std::collections::BTreeMap;
 use std::fs;
 use std::io::Cursor;
+#[cfg(unix)]
+use std::os::unix::fs::{DirBuilderExt as _, OpenOptionsExt as _, PermissionsExt as _};
 use std::path::{Path, PathBuf};
+use std::process::Command;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -584,6 +587,19 @@ async fn restore_snapshot(
             .context("missing restored store")?
             .clone();
         local.blob_dir = restored(&local.blob_dir)?;
+        let mut tmp = fs::DirBuilder::new();
+        let mut lock = fs::File::options();
+        #[cfg(unix)]
+        {
+            // The manifest archives the store contents, so tar creates their parent.
+            fs::set_permissions(&local.blob_dir, fs::Permissions::from_mode(0o700))?;
+            tmp.mode(0o700);
+            lock.mode(0o600);
+        }
+        tmp.create(local.blob_dir.join(".tmp"))?;
+        lock.write(true)
+            .create_new(true)
+            .open(local.blob_dir.join(".maintenance.lock"))?;
         let identities = ctx
             .full_cfg
             .secrets
@@ -614,25 +630,48 @@ async fn restore_snapshot(
 }
 
 fn backup_and_restore(source: &str, target: &str, toml: &str) -> Result<TestTempDir> {
+    for name in [source, target] {
+        let id = name
+            .strip_prefix("lc_e2e_")
+            .context("expected an E2E database")?;
+        anyhow::ensure!(
+            id.len() == 32 && id.bytes().all(|b| b.is_ascii_hexdigit()),
+            "invalid database name"
+        );
+    }
+    anyhow::ensure!(source != target, "restore requires a separate database");
     let root = TestTempDir::new("recovery")?;
+    #[cfg(unix)]
+    fs::set_permissions(root.path(), fs::Permissions::from_mode(0o700))?;
     let config = root.join("config.toml");
     fs::write(&config, toml)?;
     let manifest = build_backup_manifest_with_env(&config, &[])?;
     manifest.write_null_delimited(fs::File::create(root.join("paths"))?)?;
-    let status = std::process::Command::new("bash")
-        .arg(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/verify_restore.sh"))
-        .args([source, target])
-        .arg(
-            &manifest
-                .local_stores
-                .iter()
-                .find(|entry| entry.kind == "local_encrypted")
-                .context("no encrypted store")?
-                .root,
-        )
-        .current_dir(root.path())
-        .status()?;
-    anyhow::ensure!(status.success(), "backup and restore failed: {status}");
+
+    let run = |program: &str, args: &[&str]| -> Result<()> {
+        let status = Command::new(program)
+            .args(args)
+            .current_dir(root.path())
+            .status()?;
+        anyhow::ensure!(status.success(), "{program} {args:?} failed: {status}");
+        Ok(())
+    };
+    // Exercise backup-manifest --null with real tar path handling.
+    run("tar", &["-cf", "store.tar", "--null", "-T", "paths"])?;
+    run(
+        "bash",
+        &[
+            concat!(
+                env!("CARGO_MANIFEST_DIR"),
+                "/../../.github/docker/restore_pg.sh"
+            ),
+            &std::env::var("MYCTX_TEST_POSTGRES_CONTAINER")?,
+            source,
+            target,
+        ],
+    )?;
+    fs::create_dir(root.join("restored"))?;
+    run("tar", &["-C", "restored", "-xf", "store.tar"])?;
     Ok(root)
 }
 

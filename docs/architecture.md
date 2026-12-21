@@ -40,7 +40,7 @@ PostgreSQL row-level security (RLS) enforces the [document permissions and clien
 2. **Bind.** [`with_user_tx`](../server/myctx-core/src/db.rs) sets the transaction-local user ID, scopes, and `actor_app` (OAuth client ID, `web-console`, or `myctx-cli`).
 3. **Enforce.** The pool connects as `myctx_mcp`, which has no `USAGE` on the `context` or `vault` schemas. `with_user_tx` switches to `myctx_user` or `myctx_vault`; role and session state reset before reuse. No identity or no scopes means no access.
 
-Roles: [`server/myctx/sql/roles.sql`](../server/myctx/sql/roles.sql). Policies: [`migrations/`](../migrations/).
+Roles: [`server/myctx/sql/roles.sql`](../server/myctx/sql/roles.sql). Policies: [`postgres/migrations/`](../postgres/migrations/).
 
 <a name="oauth-scopes"></a>
 
@@ -148,7 +148,7 @@ and the [search quality research](research/search-quality.md).
 
 ### 5.2 Where data lives
 
-[`migrations/`](../migrations/) owns the schemas:
+[`postgres/migrations/`](../postgres/migrations/) owns the schemas:
 
 - **`context`**: users, documents, revisions, circles, grants, links, audit events, vectors.
 - **`vault`**: secrets, file metadata, extracted PDF text.

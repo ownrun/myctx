@@ -8,7 +8,9 @@ server/myctx-e2e/tests
 server/myctx-http/ui/*
 !server/myctx-http/ui/dist
 webapp/myctx-web/dist
-!migrations
+!postgres/Cargo.toml
+!postgres/src/lib.rs
+!postgres/migrations
 **/node_modules
 **/.env
 !examples/integrations/rauthy-external-as/myctx.toml

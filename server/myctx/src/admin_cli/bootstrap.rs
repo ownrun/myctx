@@ -7,7 +7,7 @@ use sqlx::postgres::PgPoolOptions;
 use sqlx::{PgPool, Row};
 use uuid::Uuid;
 
-pub static MIGRATOR: sqlx::migrate::Migrator = sqlx::migrate!("../../migrations");
+pub static MIGRATOR: sqlx::migrate::Migrator = sqlx::migrate!("../../postgres/migrations");
 
 /// Static 4-role PostgreSQL 18 cluster bootstrap SQL (`server/myctx/sql/roles.sql`).
 pub const ROLES_SQL: &str = include_str!("../../sql/roles.sql");

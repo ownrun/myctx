@@ -103,7 +103,7 @@ jobs:
           echo "8aca8db96f1b94770f1b0d72b6dddcb1ebb8123cb3712530b08cc387b349a3d8  $RUNNER_TEMP/actionlint.tar.gz" | sha256sum -c -
           tar xzf "$RUNNER_TEMP/actionlint.tar.gz" -C "$RUNNER_TEMP" actionlint
           "$RUNNER_TEMP/actionlint"
-          shellcheck .github/ci/*.sh .github/docker/*.sh examples/demo/compose.sh scripts/fmt.sh tests/*.sh
+          shellcheck .github/ci/*.sh .github/docker/*.sh examples/demo/compose.sh scripts/fmt.sh
           shellcheck one-click-deploy/tests/*.sh
 
       - name: Check deployment templates, installer and catalog exports
@@ -120,9 +120,6 @@ jobs:
           echo "1f4e0ef7f6554a6ed33dd7ac144fb2e1bbed98598e7af973042fc5cd43951c9a  $RUNNER_TEMP/lychee.tar.gz" | sha256sum -c -
           tar xzf "$RUNNER_TEMP/lychee.tar.gz" -C "$RUNNER_TEMP" --strip-components=1 lychee-x86_64-unknown-linux-gnu/lychee
           PATH="$RUNNER_TEMP:$PATH" python3 scripts/docs.py
-
-      - name: Check migration up/down pairing
-        run: bash tests/verify_migrations.sh --pairs-only
 
   dependencies:
     needs: checks
@@ -240,7 +237,7 @@ jobs:
       - name: Run Rust workspace and no-default-features tests
         run: |
           set -euo pipefail
-          cargo test --workspace --exclude myctx-http-client --exclude myctx-text --exclude myctx-ui --exclude myctx-web --exclude myctx-e2e --locked -- --nocapture
+          cargo test --workspace --exclude myctx-http-client --exclude myctx-text --exclude myctx-ui --exclude myctx-web --exclude myctx-e2e --exclude myctx-postgres-tests --locked -- --nocapture
           cargo test -p myctx-types --no-default-features --locked
 
   webapp:
@@ -293,6 +290,8 @@ jobs:
     needs: checks
     if: needs.checks.outputs.sql == 'true' || needs.checks.outputs.e2e == 'true'
     runs-on: blacksmith-8vcpu-ubuntu-2604
+    env:
+      MYCTX_TEST_ADMIN_URL: postgresql://postgres:postgres@127.0.0.1:5432/postgres
     services:
       postgres:
         image: ${{ needs.checks.outputs.postgres_image }}
@@ -324,29 +323,14 @@ jobs:
           cache-on-failure: true
 
       # Run in sequence. The live tests use separate databases but change cluster roles.
-      - name: Build the CLI and check migration status, roles and identity
+      - name: Run PostgreSQL suites without the vector extension
         if: needs.checks.outputs.sql == 'true'
-        run: |
-          cargo build --locked -p myctx --bin myctx
-          bash tests/verify_cli.sh
-      - name: Verify revert guardrails and migration reversibility
-        if: needs.checks.outputs.sql == 'true'
-        run: ./tests/verify_migrations.sh
-      - name: Run transactional SQL suites without the vector extension
-        if: needs.checks.outputs.sql == 'true'
-        env:
-          PGPASSWORD: postgres
-        run: |
-          for f in tests/*.sql; do
-            echo "=== Running $f ==="
-            psql -X -h 127.0.0.1 -U postgres -d context -v ON_ERROR_STOP=1 < "$f"
-          done
+        run: cargo test --locked -p myctx-postgres-tests
       - name: Run live PostgreSQL 18 integration tests including pgvector
         if: needs.checks.outputs.e2e == 'true'
         env:
           MYCTX_TEST_PGVECTOR: "1"
           MYCTX_TEST_POSTGRES_CONTAINER: ${{ job.services.postgres.id }}
-          MYCTX_TEST_ADMIN_URL: postgresql://postgres:postgres@127.0.0.1:5432/postgres
         run: cargo test -p myctx-e2e --test e2e_pg18 --locked -- --include-ignored --nocapture
 
   mcp:

@@ -37,13 +37,13 @@ jobs:
       - name: Test the archive and extract the standalone download
         run: bash .github/docker/smoke.sh "${{ matrix.arch }}" "$TAG"
       - name: Bootstrap a disposable PostgreSQL cluster and resume interrupted setup
-        run: bash tests/verify_bootstrap.sh dist/myctx-linux-*
+        run: bash .github/docker/verify_bootstrap.sh dist/myctx-linux-*
       - name: Upgrade and restore with the standalone download and the image
         env:
           GH_TOKEN: ${{ github.token }}
-        run: bash tests/verify_upgrade.sh "myctx:$TAG"
+        run: bash .github/docker/verify_upgrade.sh "myctx:$TAG"
       - name: Verify production Compose installation, storage and restart
-        run: bash tests/verify_compose.sh "myctx:$TAG"
+        run: bash .github/docker/verify_compose.sh "myctx:$TAG"
       - name: Verify one-click bootstrap, TLS routing and restart
         run: bash one-click-deploy/tests/verify_compose.sh "myctx:$TAG"
       - name: Exercise Railway startup against disposable PostgreSQL
@@ -75,7 +75,7 @@ jobs:
       - name: Ensure archive copy support
         run: bash .github/docker/setup-skopeo.sh
       - name: Rehearse publishing both platforms to a disposable registry
-        run: bash tests/verify_registry.sh
+        run: bash .github/docker/verify_registry.sh
       - name: Render demo and checksum the release
         run: |
           bash examples/demo/preview/render.sh > dist/myctx-demo.html

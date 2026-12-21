@@ -13,13 +13,15 @@ COPY webapp/myctx-ui/Cargo.toml ./webapp/myctx-ui/
 COPY webapp/myctx-ui/src/lib.rs ./webapp/myctx-ui/src/
 COPY webapp/myctx-web/Cargo.toml ./webapp/myctx-web/
 COPY webapp/myctx-web/src/main.rs ./webapp/myctx-web/src/
-COPY migrations ./migrations
+COPY postgres/Cargo.toml ./postgres/
+COPY postgres/src/lib.rs ./postgres/src/
+COPY postgres/migrations ./postgres/migrations
 ENV CARGO_PROFILE_DEV_DEBUG=0 CARGO_INCREMENTAL=0
 # A reused COPY layer can predate artifacts from another branch in the target cache.
 # Refresh workspace inputs so Cargo rebuilds local crates and reuses dependencies.
 RUN --mount=type=cache,target=/usr/local/cargo/registry \
     --mount=type=cache,target=/src/target,sharing=locked \
-    find domain server migrations -type f -exec touch {} + && \
+    find domain server postgres/migrations -type f -exec touch {} + && \
     cargo build --locked -p myctx && install -s target/debug/myctx /myctx && \
     mkdir -p /var/lib/myctx/blobs/sha256 /var/lib/myctx/blobs/.tmp
 

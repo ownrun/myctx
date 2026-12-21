@@ -20,7 +20,9 @@ WORKDIR /src
 
 # Copy workspace manifests and crates required to build the unified myctx binary.
 COPY Cargo.toml Cargo.lock ./
-COPY migrations ./migrations
+COPY postgres/Cargo.toml ./postgres/
+COPY postgres/src/lib.rs ./postgres/src/
+COPY postgres/migrations ./postgres/migrations
 COPY domain ./domain
 # Only the fresh console build belongs in the Rust stage.
 COPY --exclude=**/myctx-http/ui server ./server
@@ -40,7 +42,7 @@ COPY --from=ui-builder /src/server/myctx-http/ui/dist ./server/myctx-http/ui/dis
 RUN --mount=type=cache,target=/usr/local/cargo/registry \
     --mount=type=cache,target=/usr/local/cargo/git \
     --mount=type=cache,target=/src/target,sharing=locked \
-    find domain server migrations -type f -exec touch {} + && \
+    find domain server postgres/migrations -type f -exec touch {} + && \
     CARGO_INCREMENTAL=0 CARGO_PROFILE_RELEASE_STRIP=symbols cargo build --release --locked -p myctx --bin myctx && \
     install -D -m 0755 target/release/myctx /out/bin/myctx && \
     ln -s /usr/local/bin/myctx /out/bin/myctx-mcp && \

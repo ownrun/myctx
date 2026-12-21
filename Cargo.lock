@@ -2880,6 +2880,7 @@ dependencies = [
  "jsonwebtoken",
  "myctx",
  "myctx-blobs",
+ "myctx-postgres-tests",
  "reqwest",
  "rustls",
  "secrecy",
@@ -3030,6 +3031,22 @@ dependencies = [
  "url",
  "uuid",
  "zeroize",
+]
+
+[[package]]
+name = "myctx-postgres-tests"
+version = "0.1.2"
+dependencies = [
+ "anyhow",
+ "futures-util",
+ "myctx",
+ "myctx-config",
+ "percent-encoding",
+ "serde_json",
+ "sqlx",
+ "tokio",
+ "url",
+ "uuid",
 ]
 
 [[package]]

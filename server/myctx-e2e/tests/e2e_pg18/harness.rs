@@ -10,9 +10,7 @@ use axum::{Router, body, middleware};
 use cookie::Cookie;
 use futures_util::FutureExt as _;
 use http::{StatusCode, header};
-use myctx::config::{
-    Config, EmbeddingBackend, RuntimeSecrets, StoreSecrets, normalize_database_url,
-};
+use myctx::config::{Config, EmbeddingBackend, RuntimeSecrets, StoreSecrets};
 use myctx::db::{DbPools, NewWebSession};
 use myctx::files::FilesState;
 use myctx::oauth::{OAuthState, generate_random_token, hash_token};
@@ -21,6 +19,7 @@ use myctx::sources::{SourceCipher, SourceSyncEngine, SourcesHandle};
 use myctx::validated::{StoreId, StoreName, UserId};
 use myctx_blobs::test_helpers::TestTempDir;
 use myctx_blobs::{BlobStore, LocalFsBlobStore, encode_hex_lower};
+use myctx_postgres_tests::{TestDatabase, replace_db_and_creds, with_database};
 use reqwest::redirect::Policy;
 use reqwest::{Client, Method, Response};
 use secrecy::SecretString;
@@ -142,14 +141,6 @@ async fn panic_drops_test_database() -> Result<()> {
     Ok(())
 }
 
-pub struct TestDatabase {
-    pub name: String,
-    pub admin: PgPool,
-    pub owner_url: String,
-}
-
-// Start with the same extensions for migrations, restores and application tests.
-// Keep cleanup outside the unwind boundary, including failures during setup.
 pub async fn with_test_database(
     test_name: &str,
     run: impl AsyncFnOnce(&TestDatabase) -> Result<()>,
@@ -159,71 +150,13 @@ pub async fn with_test_database(
     };
     #[allow(deprecated)]
     let _ = rustls::crypto::ring::default_provider().install_default();
-    let name = format!("lc_e2e_{}", Uuid::now_v7().simple());
     let maintenance = replace_db_and_creds(&url, None, None, "postgres")?;
     let pool = PgPoolOptions::new()
         .max_connections(1)
         .connect(&maintenance)
         .await?;
     ensure_context_role(&pool).await?;
-    pool.execute(sqlx::AssertSqlSafe(format!(
-        "CREATE DATABASE {name} OWNER context"
-    )))
-    .await?;
-
-    let outcome = AssertUnwindSafe(async {
-        let admin_url = replace_db_and_creds(&url, None, None, &name)?;
-        let admin = PgPoolOptions::new()
-            .max_connections(4)
-            .connect(&admin_url)
-            .await?;
-        admin
-            .execute("CREATE EXTENSION IF NOT EXISTS pg_trgm")
-            .await?;
-        admin
-            .execute("CREATE EXTENSION IF NOT EXISTS unaccent")
-            .await?;
-        let owner_url = replace_db_and_creds(&url, Some("context"), Some("context"), &name)?;
-        let db = TestDatabase {
-            name: name.clone(),
-            admin,
-            owner_url,
-        };
-        let result = Box::pin(run(&db)).await;
-        db.admin.close().await;
-        result
-    })
-    .catch_unwind()
-    .await;
-    let cleanup = pool
-        .execute(sqlx::AssertSqlSafe(format!(
-            "DROP DATABASE {name} WITH (FORCE)"
-        )))
-        .await;
-    pool.close().await;
-    outcome.unwrap_or_else(|panic| std::panic::resume_unwind(panic))?;
-    cleanup?;
-    Ok(())
-}
-
-fn replace_db_and_creds(
-    base_url: &str,
-    user: Option<&str>,
-    password: Option<&str>,
-    database: &str,
-) -> Result<String> {
-    let normalized = normalize_database_url(base_url);
-    let mut url = Url::parse(&normalized).context("invalid MYCTX_TEST_ADMIN_URL")?;
-    if let Some(u) = user {
-        url.set_username(u)
-            .map_err(|_| anyhow::anyhow!("failed to set username on DB URL"))?;
-    }
-    if let Some(pw) = password {
-        url.set_password(Some(pw))
-            .map_err(|_| anyhow::anyhow!("failed to set password on DB URL"))?;
-    }
-    url.set_path(&format!("/{database}"));
-    Ok(url.to_string())
+    with_database(&pool, &url, "context", run).await
 }
 
 async fn ensure_context_role(admin_pool: &PgPool) -> Result<()> {
