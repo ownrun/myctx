@@ -1680,13 +1680,13 @@ recipients = ["{pub_srv}"]
                 .store_config()
                 .blob_object_key(match put_gc_active.blob_ref {
                     BlobRef::StoreV1 { blob_id, .. } => blob_id,
-                    _ => bail!("expected StoreV1"),
+                    BlobRef::LocalSha256(_) => bail!("expected StoreV1"),
                 }),
             gc_s3
                 .store_config()
                 .blob_object_key(match put_gc_arch.blob_ref {
                     BlobRef::StoreV1 { blob_id, .. } => blob_id,
-                    _ => bail!("expected StoreV1"),
+                    BlobRef::LocalSha256(_) => bail!("expected StoreV1"),
                 }),
             gc_open_key.clone(),
             gc_comm_key.clone(),
