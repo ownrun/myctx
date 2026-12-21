@@ -288,6 +288,10 @@ jobs:
       - name: Build and boot the optimized Wasm bundle in Chrome
         working-directory: webapp/myctx-web
         run: |
+          if [[ "$GITHUB_EVENT_NAME" == pull_request ]]; then
+            export CARGO_PROFILE_WEB_RELEASE_LTO=thin
+            export CARGO_PROFILE_WEB_RELEASE_CODEGEN_UNITS=8
+          fi
           trunk build --locked --release
           test -s dist/index.html
           python3 -m http.server 4175 --bind 127.0.0.1 --directory dist &
