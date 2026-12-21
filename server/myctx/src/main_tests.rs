@@ -278,7 +278,7 @@ fn upsert_source_cli_requires_password_stdin_and_defaults_to_manual() -> anyhow:
             assert_eq!(args.folders, vec!["INBOX", "Receipts"]);
             assert_eq!(args.tags, vec!["email", "gmail"]);
         }
-        _ => panic!("expected UpsertSource command"),
+        _ => bail!("expected UpsertSource command"),
     }
 
     assert!(
@@ -375,7 +375,7 @@ fn roles_sql_and_revert_cli_parsing() -> Result<()> {
             assert!(args.dry_run);
             assert!(!args.yes);
         }
-        _ => panic!("expected Revert command"),
+        _ => bail!("expected Revert command"),
     }
 
     let rev_to = Cli::try_parse_from(["myctx", "db", "revert", "--to", "20261214000003", "--yes"])?;
@@ -384,7 +384,7 @@ fn roles_sql_and_revert_cli_parsing() -> Result<()> {
             assert_eq!(args.to, Some(20261214000003));
             assert!(args.yes);
         }
-        _ => panic!("expected Revert command"),
+        _ => bail!("expected Revert command"),
     }
 
     assert!(

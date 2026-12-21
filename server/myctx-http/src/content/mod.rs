@@ -12,7 +12,7 @@ use std::time::Duration;
 use myctx_store::{RawFileRow, format_ts};
 
 use self::dto::ContentFileView;
-pub(crate) use self::dto::{document_circle_view, document_member_view};
+pub use self::dto::{document_circle_view, document_member_view};
 use self::parsing::{classify_file_for_ui, classify_preview_kind};
 use crate::ConsoleState;
 use crate::http::{ConsoleRouter, limited};

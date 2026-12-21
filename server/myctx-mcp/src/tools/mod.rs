@@ -57,7 +57,7 @@ fn ro_ctx(deps: &ToolDeps, auth: &AuthUser) -> TxContext {
     .with_credential_id(auth.credential_id.clone())
 }
 
-pub(super) fn rw_ctx(deps: &ToolDeps, auth: &AuthUser, reason: String) -> TxContext {
+pub fn rw_ctx(deps: &ToolDeps, auth: &AuthUser, reason: String) -> TxContext {
     TxContext::read_write(
         auth.user_id,
         auth.scopes.clone(),

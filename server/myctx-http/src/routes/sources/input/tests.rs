@@ -231,7 +231,7 @@ fn parse_email_search_payload_validates_clamps_and_rejects_bad_inputs() -> anyho
             "query" => p.query = Some(long_term.clone()),
             "from" => p.from = Some(long_term.clone()),
             "subject" => p.subject = Some(long_term.clone()),
-            _ => unreachable!(),
+            _ => anyhow::bail!("unsupported search field {field}"),
         }
         let Err(err) = parse_email_search_payload(&p) else {
             anyhow::bail!("expected 400 for overlong {field}");

@@ -776,8 +776,9 @@ pub async fn load_active_file_meta(
 }
 
 #[cfg(test)]
-#[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
+    use anyhow::Context as _;
+
     use super::*;
 
     #[test]
@@ -795,10 +796,8 @@ mod tests {
     }
 
     #[test]
-    fn version_conflict_details_roundtrip_and_adapter_messages() {
-        let updated_at = DateTime::parse_from_rfc3339("2026-12-15T00:00:00Z")
-            .unwrap()
-            .with_timezone(&Utc);
+    fn version_conflict_details_roundtrip_and_adapter_messages() -> anyhow::Result<()> {
+        let updated_at = DateTime::parse_from_rfc3339("2026-12-15T00:00:00Z")?.with_timezone(&Utc);
         let details = VersionConflictDetails {
             expected_version: 2,
             current_version: 5,
@@ -822,7 +821,11 @@ mod tests {
         );
         assert!(!console_payload.error.message.contains("get_document"));
         assert_eq!(
-            console_payload.error.details.as_ref().unwrap()["current_version"],
+            console_payload
+                .error
+                .details
+                .as_ref()
+                .context("missing version conflict details")?["current_version"],
             5
         );
 
@@ -836,6 +839,7 @@ mod tests {
                 .message
                 .contains("get_document(include_archived=true)")
         );
+        Ok(())
     }
 
     #[test]

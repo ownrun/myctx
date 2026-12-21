@@ -1,8 +1,8 @@
-pub(crate) mod documents;
-pub(crate) mod files;
-pub(crate) mod secrets;
-pub(crate) mod sharing;
-pub(crate) mod sources;
+pub mod documents;
+pub mod files;
+pub mod secrets;
+pub mod sharing;
+pub mod sources;
 #[cfg(test)]
 mod tests;
 

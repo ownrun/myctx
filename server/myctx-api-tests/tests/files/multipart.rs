@@ -445,7 +445,7 @@ recipients = ["{pub1}", "{pub_recovery}"]
     )?;
 
     // Drain the coalesced wake-up from the three document saves.
-    env.check_indexing_wakeups(true, false);
+    env.check_indexing_wakeups(true, false)?;
     Ok(UploadFixture {
         mock_s3,
         server_opts,
@@ -604,7 +604,7 @@ async fn part_boundaries(env: &TestServer, fixture: UploadFixture) -> Result<()>
         "R2 requires strictly identical non-final ciphertext part lengths"
     );
 
-    env.check_indexing_wakeups(false, false);
+    env.check_indexing_wakeups(false, false)?;
     let comp_12m_resp = env
         .http
         .post(format!(
@@ -617,7 +617,7 @@ async fn part_boundaries(env: &TestServer, fixture: UploadFixture) -> Result<()>
         .send()
         .await?;
     assert_eq!(comp_12m_resp.status(), StatusCode::CREATED);
-    env.check_indexing_wakeups(true, true);
+    env.check_indexing_wakeups(true, true)?;
     let comp_12m: Value = comp_12m_resp.json().await?;
     let file_12m_id = Uuid::parse_str(comp_12m["file_id"].as_str().context("file_12m_id")?)?;
     assert_eq!(comp_12m["size_bytes"], payload_12m.len() as u64);
@@ -636,7 +636,7 @@ async fn part_boundaries(env: &TestServer, fixture: UploadFixture) -> Result<()>
         .send()
         .await?;
     assert_eq!(comp_12m_again.status(), StatusCode::OK);
-    env.check_indexing_wakeups(false, false);
+    env.check_indexing_wakeups(false, false)?;
 
     // Verify DB state (`vault.files` + cleared `encrypted_dek` on published `mcp.blob_uploads`).
     let vf_row = sqlx::query(

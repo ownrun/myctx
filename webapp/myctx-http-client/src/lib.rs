@@ -1371,7 +1371,8 @@ mod tests {
     }
 
     #[test]
-    fn console_api_builds_typed_calls_with_route_groups_and_effects() {
+    fn console_api_builds_typed_calls_with_route_groups_and_effects()
+    -> Result<(), Box<dyn std::error::Error>> {
         let api = ConsoleApi::new("csrf-123");
         let doc_id = Uuid::from_u128(1);
         let upload_id = Uuid::from_u128(2);
@@ -1386,9 +1387,7 @@ mod tests {
         assert_eq!(circles_call.request().group(), RouteGroup::Api);
         assert!(!circles_call.request().requires_csrf());
 
-        let Ok(circle_name) = CircleName::try_new("my-circle") else {
-            panic!("valid circle name");
-        };
+        let circle_name = CircleName::try_new("my-circle")?;
         let archive_call = api.archive_circle(&circle_name, Some("done".to_string()));
         assert_eq!(archive_call.request().method(), HttpMethod::Post);
         assert_eq!(
@@ -1412,9 +1411,7 @@ mod tests {
         assert_eq!(abort_call.request().group(), RouteGroup::File);
         assert!(abort_call.request().json_body().is_none());
 
-        let Ok(agent_id) = AgentId::try_new("0123456789abcdef".repeat(4)) else {
-            panic!("valid digest");
-        };
+        let agent_id = AgentId::try_new("0123456789abcdef".repeat(4))?;
         let agent_docs_call = api.agent_documents(
             &agent_id,
             &AgentDocumentsQuery {
@@ -1649,10 +1646,12 @@ mod tests {
             format!("/api/sources/{src_id}/paperless/undismiss")
         );
         assert_eq!(pl_undismiss.request().group(), RouteGroup::Api);
+        Ok(())
     }
 
     #[test]
-    fn owned_api_call_propagates_timeout_policy_and_supports_overrides() {
+    fn owned_api_call_propagates_timeout_policy_and_supports_overrides()
+    -> Result<(), Box<dyn std::error::Error>> {
         let policy = TimeoutPolicy::default()
             .api_read(Some(Duration::from_secs(15)))
             .api_mutation(Some(Duration::from_secs(50)))
@@ -1675,9 +1674,7 @@ mod tests {
         assert_eq!(disabled.effective_timeout(), None);
 
         let api = ConsoleApi::new("csrf").with_timeouts(policy);
-        let Ok(family) = CircleName::try_new("family") else {
-            panic!("valid circle name");
-        };
+        let family = CircleName::try_new("family")?;
         let mutation = api.archive_circle(&family, None);
         assert_eq!(mutation.effective_timeout(), Some(Duration::from_secs(50)));
         assert_eq!(mutation.no_timeout().effective_timeout(), None);
@@ -1687,5 +1684,6 @@ mod tests {
             file_call.effective_timeout(),
             Some(Duration::from_secs(300))
         );
+        Ok(())
     }
 }

@@ -319,7 +319,7 @@ fn age_recipient_validates_pq_classical_and_rejects_secret_keys()
     );
 
     // Deterministic valid 1216-byte hybrid PQ recipient (`age1pq1...`, 1959 chars)
-    let pq_str = test_pq_age_recipient(0x42);
+    let pq_str = test_pq_age_recipient(0x42)?;
     assert_eq!(pq_str.len(), 1959);
     let pq = AgeRecipient::try_new_pq(&pq_str)?;
     assert!(pq.is_post_quantum());
@@ -354,10 +354,19 @@ fn age_recipient_validates_pq_classical_and_rejects_secret_keys()
         Err(AgeRecipientError::InvalidRecipient)
     );
     // Wrong payload length for HRP
-    let bad_len_pq = test_encode_bech32("age1pq", &[0u8; 32]);
+    let bad_len_pq = test_encode_bech32("age1pq", &[0u8; 32])?;
     assert_eq!(
         AgeRecipient::try_new(&bad_len_pq),
         Err(AgeRecipientError::InvalidRecipient)
     );
+    Ok(())
+}
+
+#[test]
+fn invalid_fixture_prefix_returns_the_parse_error() -> anyhow::Result<()> {
+    let Err(error) = test_encode_bech32("", &[0; 32]) else {
+        anyhow::bail!("an empty prefix was accepted");
+    };
+    assert!(error.source().is_some());
     Ok(())
 }

@@ -130,11 +130,10 @@ impl LocalEncryptedAdminStore {
             false,
         )
         .await?;
-        let mut slot = self
+        *self
             .active_exclusive_lock
             .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
-        *slot = Some(guard.downgrade());
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(guard.downgrade());
         Ok(guard)
     }
 

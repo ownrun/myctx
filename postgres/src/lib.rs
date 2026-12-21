@@ -200,6 +200,7 @@ async fn with_roles(
     } else {
         Ok(())
     };
+    drop(roles);
     finish(result, cleanup)
 }
 
