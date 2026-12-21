@@ -1883,7 +1883,7 @@ fresh_auth_ttl_secs = 300
 #[tokio::test]
 async fn oidc_discovery_blocks_redirects_oversized_and_bad_jwks() -> anyhow::Result<()> {
     // This probe builds its client directly, without OAuthState::with_test_users.
-    #[allow(deprecated)]
+    #[allow(deprecated, reason = "Match the workspace TLS provider (ring)")]
     let _ = rustls::crypto::ring::default_provider().install_default();
     let es_enc = EncodingKey::from_ec_pem(TEST_ES256_PEM.as_bytes())?;
     let mut sig_jwk = Jwk::from_encoding_key(&es_enc, Algorithm::ES256)?;

@@ -2572,7 +2572,6 @@ pub fn FeedView(
                                                 let key_for_active = key.clone();
                                                 let key_for_check = key.clone();
                                                 let key_for_toggle = key.clone();
-                                                let key_for_busy = key.clone();
                                                 let selectable = is_batch_selectable(&hit);
                                                 let is_chain = is_email_chain(&hit);
                                                 let c_count = chain_count(&hit);
@@ -2659,8 +2658,8 @@ pub fn FeedView(
                                                                 {(status == EmailImportStatusWire::New).then(|| {
                                                                     let h_imp = hit_import.clone();
                                                                     let h_dis = hit_dismiss.clone();
-                                                                    let k_b1 = key_for_busy.clone();
-                                                                    let k_b2 = key_for_busy.clone();
+                                                                    let k_b1 = key.clone();
+                                                                    let k_b2 = key.clone();
                                                                     view! {
                                                                         <button
                                                                             type="button"
@@ -2682,7 +2681,7 @@ pub fn FeedView(
                                                                 })}
                                                                 {(status == EmailImportStatusWire::Dismissed).then(|| {
                                                                     let h_res = hit_restore.clone();
-                                                                    let k_b3 = key_for_busy.clone();
+                                                                    let k_b3 = key.clone();
                                                                     view! {
                                                                         <button
                                                                             type="button"
@@ -2999,7 +2998,6 @@ pub fn FeedView(
                                                                 let m_key = member_preview_key(src_id, &member);
                                                                 let m_key_exp = m_key.clone();
                                                                 let m_key_click = m_key.clone();
-                                                                let m_key_body = m_key.clone();
                                                                 let m_click = member.clone();
                                                                 let m_imp = member.clone();
                                                                 let h_imp = hit_for_chain.clone();
@@ -3053,7 +3051,7 @@ pub fn FeedView(
                                                                             </button>
                                                                         </div>
                                                                         {move || expanded_members.get().contains(&m_key_exp).then(|| {
-                                                                            let mk = m_key_body.clone();
+                                                                            let mk = m_key.clone();
                                                                             let is_load = thread_loading.get().contains(&mk);
                                                                             let err_opt = thread_errors.get().get(&mk).cloned();
                                                                             let prev_opt = thread_previews.get().get(&mk).cloned();

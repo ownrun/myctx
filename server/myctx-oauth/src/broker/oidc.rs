@@ -1294,7 +1294,7 @@ pub fn rewrite_oidc_backend_url_for_provider(
     if let Some(ref raw_internal) = provider.internal_url {
         if same_origin(&target_url, &issuer_url) {
             let internal_url = Url::parse(raw_internal).context("invalid provider internal_url")?;
-            let mut rewritten = target_url.clone();
+            let mut rewritten = target_url;
             rewritten
                 .set_scheme(internal_url.scheme())
                 .map_err(|()| anyhow!("failed rewriting scheme for OIDC internal_url"))?;

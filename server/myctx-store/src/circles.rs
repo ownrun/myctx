@@ -569,7 +569,10 @@ pub async fn create_circle(
         .await
 }
 
-#[allow(clippy::too_many_arguments)]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "Apply caller permissions and response options to the same circle update"
+)]
 pub async fn update_circle(
     pools: &DbPools,
     ctx: &TxContext,
@@ -673,7 +676,10 @@ pub async fn set_circle_archived(
         .await
 }
 
-#[allow(clippy::too_many_arguments)]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "The caller selects the role, archived error and returned circle details"
+)]
 pub async fn invite_circle_member(
     pools: &DbPools,
     ctx: &TxContext,
@@ -719,7 +725,10 @@ pub async fn invite_circle_member(
         .await
 }
 
-#[allow(clippy::too_many_arguments)]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "The caller selects the role, archived error and returned circle details"
+)]
 pub async fn set_circle_member_role(
     pools: &DbPools,
     ctx: &TxContext,
@@ -757,7 +766,6 @@ pub async fn set_circle_member_role(
         .await
 }
 
-#[allow(clippy::too_many_arguments)]
 pub async fn remove_circle_member(
     pools: &DbPools,
     ctx: &TxContext,

@@ -901,13 +901,12 @@ pub fn DocumentsView(
                                                             {parsed_hits.into_iter().take(3).map(|hit| {
                                                                 let lbl = hit.label();
                                                                 let excerpt = hit.excerpt().map(str::to_owned);
-                                                                let hit_click = hit.clone();
                                                                 view! {
                                                                     <button
                                                                         type="button"
                                                                         class="doc-match-btn"
                                                                         on:click=move |_| {
-                                                                            let _ = on_open.try_run((id, Some(hit_click.clone())));
+                                                                            let _ = on_open.try_run((id, Some(hit.clone())));
                                                                         }
                                                                     >
                                                                         <span class="doc-match-label">{lbl}</span>

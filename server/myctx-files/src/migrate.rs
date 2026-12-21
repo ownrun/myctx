@@ -1009,7 +1009,7 @@ mod tests {
                 document_id: document_b,
                 external_uri: format!("store:myb2/v1/{}", Uuid::now_v7()),
                 external_size_bytes: Some(12),
-                checksum: sha.clone(),
+                checksum: sha,
                 is_archived: false,
             },
         ];

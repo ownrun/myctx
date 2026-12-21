@@ -278,7 +278,10 @@ pub fn parse_lcb2_footer_header(footer_bytes: &[u8]) -> Result<Lcb2FooterHeader>
 }
 
 /// Seal the exact 160-byte authenticated `LCB2` EOF footer using an explicit 24-byte nonce.
-#[allow(clippy::too_many_arguments)]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "Tests supply the nonce alongside the individual footer fields"
+)]
 pub fn seal_lcb2_footer_with_nonce(
     gen_kek: &[u8; 32],
     footer_nonce: &[u8; LCB2_NONCE_BYTES],
@@ -334,7 +337,6 @@ pub fn seal_lcb2_footer_with_nonce(
 }
 
 /// Seal the 160-byte authenticated `LCB2` EOF footer with a fresh 192-bit OS CSPRNG nonce.
-#[allow(clippy::too_many_arguments)]
 pub fn seal_lcb2_footer(
     gen_kek: &[u8; 32],
     store_id: StoreId,

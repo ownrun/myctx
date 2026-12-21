@@ -402,7 +402,10 @@ impl FileTransfers {
         })
     }
 
-    #[allow(clippy::too_many_arguments)]
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "The part stream borrows the active lease and carries the already read prefix"
+    )]
     async fn stream_and_encrypt_part_to_s3<S>(
         &self,
         claimed: &ClaimedPartUpload,
@@ -764,7 +767,10 @@ impl FileTransfers {
         Ok((completed_part, hash_outcome))
     }
 
-    #[allow(clippy::too_many_arguments)]
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "Check the upload attempt and lease while saving the part and resolved metadata"
+    )]
     async fn commit_uploaded_part(
         &self,
         upload_id: Uuid,

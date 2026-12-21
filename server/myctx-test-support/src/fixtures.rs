@@ -757,7 +757,10 @@ pub fn encryption_toml_block(
     )
 }
 
-#[allow(clippy::too_many_arguments)]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "Fixtures set individual file columns to reproduce specific vault states"
+)]
 pub async fn insert_vault_file_owner(
     pool: &PgPool,
     file_id: Uuid,

@@ -37,7 +37,10 @@ use tokio::io::AsyncReadExt as _;
 use uuid::Uuid;
 
 /// Helper to insert a non-terminal `mcp.blob_uploads` row obeying all CHECK constraints.
-#[allow(clippy::too_many_arguments)]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "Fixtures set the upload row fields independently to simulate partial uploads"
+)]
 async fn insert_blob_upload_row(
     pool: &sqlx::PgPool,
     file_id: Uuid,
@@ -116,7 +119,10 @@ async fn insert_blob_upload_row(
     Ok(upload_id)
 }
 
-#[allow(clippy::too_many_arguments)]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "Tests vary the endpoint, key generations and recipients independently"
+)]
 fn build_store_toml_block(
     store_name: &str,
     mock: &MockS3Server,

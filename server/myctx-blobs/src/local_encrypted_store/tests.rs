@@ -1,3 +1,4 @@
+use std::collections::HashSet;
 use std::fs;
 use std::io::Cursor;
 use std::os::unix::fs::{PermissionsExt as _, symlink};
@@ -356,13 +357,13 @@ async fn admin_store_sorted_pagination_and_tmp_orphan_sweep() -> Result<()> {
     )
     .await?;
 
-    let mut expected_refs = Vec::new();
+    let mut expected_refs = HashSet::new();
     for i in 0..7u8 {
         let put = fx
             .store
             .put(Box::pin(Cursor::new(vec![i; 64])), 1024)
             .await?;
-        expected_refs.push(put.blob_ref);
+        assert!(expected_refs.insert(put.blob_ref));
     }
 
     // Plant a symlink inside blobs/00/00 and verify pagination skips it
@@ -382,18 +383,23 @@ async fn admin_store_sorted_pagination_and_tmp_orphan_sweep() -> Result<()> {
     let mut seen_keys = Vec::new();
     loop {
         let page = admin.list_page(cursor.as_deref(), 2).await?;
-        for e in &page.entries {
-            seen_keys.push(e.key.clone());
+        for e in page.entries {
+            assert!(
+                expected_refs.remove(&e.blob_ref),
+                "unexpected or duplicate blob"
+            );
+            seen_keys.push(e.key);
         }
         match page.next_cursor {
             Some(next) => cursor = Some(next),
             None => break,
         }
     }
-    assert_eq!(seen_keys.len(), 7);
-    let mut sorted_keys = seen_keys.clone();
-    sorted_keys.sort();
-    assert_eq!(seen_keys, sorted_keys, "keys must be strictly sorted");
+    assert!(expected_refs.is_empty(), "pagination skipped a blob");
+    assert!(
+        seen_keys.is_sorted_by(|a, b| a < b),
+        "keys must be strictly sorted"
+    );
 
     // .tmp/*.part orphan sweep with dry_run, future cutoff, and zero grace
     let part_path = fx.root.join(".tmp").join("orphan.part");

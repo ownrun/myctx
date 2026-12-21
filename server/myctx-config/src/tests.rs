@@ -1410,7 +1410,7 @@ default_store = "myb2"
         StoreSecrets {
             s3: Some(S3Credentials {
                 access_key_id: SecretString::from("AKIA-TEST".to_string()),
-                access_key_id_path: Some(ak_file.clone()),
+                access_key_id_path: Some(ak_file),
                 secret_access_key: SecretString::from("SK-TEST".to_string()),
                 secret_access_key_path: None,
                 session_token: None,
@@ -1632,10 +1632,7 @@ client_id = "lc"
     assert!(fresh_cfg.files.local_encrypted_store(&local_name).is_some());
     assert!(fresh_cfg.files.s3_store(&local_name).is_none());
     assert!(fresh_cfg.files.s3_store_names().is_empty());
-    assert_eq!(
-        fresh_cfg.files.encrypted_store_names(),
-        vec![local_name.clone()]
-    );
+    assert_eq!(fresh_cfg.files.encrypted_store_names(), vec![local_name]);
 
     // 2. Mixed deployment: 1 LocalCas + 2 LocalEncrypted (1 writable + 1 legacy-read-only) + 1 S3Encrypted
     let mixed_toml = format!(

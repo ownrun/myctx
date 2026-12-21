@@ -448,7 +448,10 @@ impl SourceSyncEngine {
         }
     }
 
-    #[allow(clippy::too_many_arguments)]
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "Staging and dismissal cleanup share the same email import"
+    )]
     async fn stage_and_insert_on_demand_email(
         &self,
         auth: &AuthUser,
@@ -514,7 +517,10 @@ fn import_context(engine: &SourceSyncEngine, auth: &AuthUser) -> TxContext {
     .with_credential_id(auth.credential_id.clone())
 }
 
-#[allow(clippy::too_many_arguments)]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "Check the target, optional link and thread members together before fetching content"
+)]
 pub async fn preflight_import(
     engine: &SourceSyncEngine,
     auth: &AuthUser,

@@ -529,7 +529,10 @@ impl S3BlobStore {
             .await
     }
 
-    #[allow(clippy::too_many_arguments)]
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "Pass the buffered prefix and remaining stream alongside the destination and key material"
+    )]
     async fn put_multipart_streaming(
         &self,
         reader: Pin<Box<dyn AsyncRead + Send>>,

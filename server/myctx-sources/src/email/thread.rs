@@ -255,7 +255,6 @@ pub fn parse_thread_message_keys_from_header(header_snippet: &str) -> HashSet<St
 
 /// Build a single `PreparedEmailThreadDocument` composing a chronological (`oldest -> newest`) email
 /// chain into one clean Markdown document with deduplicated attachments (capped `<= 20`).
-#[allow(clippy::too_many_arguments)]
 pub fn prepare_email_thread_document_for_import(
     source_id: Uuid,
     source_name: &str,
@@ -373,7 +372,10 @@ pub fn prepare_email_thread_document_for_import(
     })
 }
 
-#[allow(clippy::too_many_arguments)]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "Borrow the thread fields and message list without copying them into a second model"
+)]
 fn format_email_thread_markdown(
     source_id: Uuid,
     source_name: &str,

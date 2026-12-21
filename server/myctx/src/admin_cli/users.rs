@@ -1289,7 +1289,10 @@ async fn apply_merge_documents_sources_and_identities(
     Ok(())
 }
 
-#[allow(clippy::too_many_arguments)]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "Record the merge policy and per-resource counts in the retirement transaction"
+)]
 async fn retire_merged_source_user_and_audit(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     src: &ResolvedUser,

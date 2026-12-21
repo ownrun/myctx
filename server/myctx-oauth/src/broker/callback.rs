@@ -552,7 +552,10 @@ async fn resolve_callback_user(
     }
 }
 
-#[allow(clippy::too_many_arguments)]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "Keep verified identity and request metadata separate from the pending transaction"
+)]
 async fn mint_callback_web_session(
     state: &OAuthState,
     user_agent: Option<&str>,

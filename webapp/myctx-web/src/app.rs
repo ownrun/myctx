@@ -992,7 +992,7 @@ pub fn App() -> impl IntoView {
                 let account_label = if display_name.trim().is_empty() {
                     current_username.clone()
                 } else {
-                    display_name.clone()
+                    display_name
                 };
                 let account_initial = account_label
                     .trim()
@@ -1467,7 +1467,7 @@ pub fn App() -> impl IntoView {
                                                         .map(|(sp, label, is_circle)| {
                                                             let sp_active = sp.clone();
                                                             let sp_click = sp.clone();
-                                                            let sp_for_tag = sp.clone();
+                                                            let sp_for_tag = sp;
                                                             let label_exp = label.clone();
                                                             let label_btn = label.clone();
                                                             let label_children = label.clone();
@@ -1514,7 +1514,7 @@ pub fn App() -> impl IntoView {
                                                                         >
                                                                             <span class="rail-nav-left">
                                                                                 <Icon name=if is_circle { IconName::Users } else { IconName::User } size=IconSize::Sm />
-                                                                                <span class="rail-nav-label">{label.clone()}</span>
+                                                                                <span class="rail-nav-label">{label}</span>
                                                                             </span>
                                                                             <span class="rail-space-kind">{kind_hint}</span>
                                                                         </button>

@@ -67,13 +67,12 @@ pub fn FilePreviewModal(
     });
 
     if kind == "text" {
-        let client = api.clone();
         let fid = file.id;
         Effect::new(move || {
             let Some(alive_tok) = alive.token() else {
                 return;
             };
-            let client = client.clone();
+            let client = api.clone();
             spawn_local(async move {
                 let res = client.file_text_preview(fid, history_of).await;
                 if !alive_tok.load(Ordering::Acquire) {

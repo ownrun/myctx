@@ -229,7 +229,10 @@ impl SourceSyncEngine {
         .await;
     }
 
-    #[allow(clippy::too_many_arguments)]
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "Pass the caller identity and audit context into the selected transaction pool"
+    )]
     async fn run_write_tx<T, F>(
         &self,
         user_id: UserId,

@@ -40,7 +40,10 @@ pub struct DirIdentity {
 
 #[cfg(unix)]
 impl DirIdentity {
-    #[allow(clippy::useless_conversion)]
+    #[allow(
+        clippy::useless_conversion,
+        reason = "Device and inode types vary across Unix targets"
+    )]
     pub fn from_stat(st: &Stat) -> Self {
         Self {
             dev: u64::try_from(st.st_dev).unwrap_or(0),
@@ -48,11 +51,10 @@ impl DirIdentity {
         }
     }
 
-    #[allow(clippy::useless_conversion)]
     pub fn from_metadata(meta: &fs::Metadata) -> Self {
         Self {
-            dev: u64::try_from(meta.dev()).unwrap_or(0),
-            ino: u64::try_from(meta.ino()).unwrap_or(0),
+            dev: meta.dev(),
+            ino: meta.ino(),
         }
     }
 }
@@ -97,7 +99,6 @@ pub fn checked_unix_timestamp(secs: i128, nanos: i128) -> Option<SystemTime> {
 /// Convert `fstat` signed `st_mtime`/`st_ctime` seconds + nanoseconds with checked arithmetic,
 /// returning `Some(max(mtime, ctime))` only when BOTH are valid (NEVER `UNIX_EPOCH` fallback).
 #[cfg(unix)]
-#[allow(clippy::useless_conversion)]
 pub fn checked_stat_effective_timestamp(st: &Stat) -> Option<SystemTime> {
     let mtime = checked_unix_timestamp(i128::from(st.st_mtime), i128::from(st.st_mtime_nsec))?;
     let ctime = checked_unix_timestamp(i128::from(st.st_ctime), i128::from(st.st_ctime_nsec))?;
@@ -124,8 +125,7 @@ pub fn checked_metadata_effective_timestamp(meta: &fs::Metadata) -> Option<Syste
 /// Return `true` when a macOS `fcntl_fullfsync` error indicates unsupported filesystem barrier
 /// semantics and should fall back to `fsync` (`ENOTSUP` / `EOPNOTSUPP`; Darwin distinguishes
 /// `ENOTSUP = 45` from `EOPNOTSUPP = 102`).
-#[cfg(unix)]
-#[allow(dead_code)]
+#[cfg(all(unix, any(test, target_os = "macos")))]
 pub fn should_fallback_fullfsync_to_fsync(err: Errno) -> bool {
     err == Errno::NOTSUP || err == Errno::OPNOTSUPP
 }

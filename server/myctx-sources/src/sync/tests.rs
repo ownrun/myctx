@@ -773,7 +773,10 @@ fn unified_feed_merges_and_annotates_imap_and_paperless_hits() -> Result<()> {
     Ok(())
 }
 
-#[allow(clippy::too_many_arguments)]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "Tests vary individual message headers to exercise thread grouping"
+)]
 fn make_threaded_raw_hit(
     source_id: Uuid,
     source_name: &str,
@@ -1286,7 +1289,7 @@ fn thread_aware_import_status_bubbles_new_replies_and_tracks_imported_threads() 
     //    a) With [M1, M2] -> Imported!
     let mut thread_existing = HashMap::new();
     thread_existing.insert(
-        thread_id.clone(),
+        thread_id,
         ExistingDocumentInfo {
             id: document_id,
             space: "family".to_string(),
@@ -1328,7 +1331,7 @@ fn thread_aware_import_status_bubbles_new_replies_and_tracks_imported_threads() 
     );
 
     // 4. All members dismissed -> Dismissed
-    let all_dismissed: HashSet<String> = [k1.clone(), k2.clone()].into_iter().collect();
+    let all_dismissed: HashSet<String> = [k1.clone(), k2].into_iter().collect();
     let (_, _, res4) =
         annotate_feed_payload(vec![], grouped_two.clone(), &HashMap::new(), &all_dismissed);
     assert_eq!(res4[0].import_status, EmailImportStatus::Dismissed);

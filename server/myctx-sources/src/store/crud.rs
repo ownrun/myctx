@@ -225,7 +225,10 @@ fn source_audit_details(
     details
 }
 
-#[allow(clippy::too_many_arguments)]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "The caller supplies the actor, source and event fields for the same transaction"
+)]
 pub async fn insert_source_audit_in_tx(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     owner_user_id: UserId,
@@ -260,7 +263,10 @@ pub async fn insert_source_audit_in_tx(
 /// Atomically enforce `max_sources_per_user`, insert a new connector source (setting
 /// `aad_owner = owner_user_id.to_string()`), and append `source.created` to `ingest.audit_log`
 /// inside one transaction serialized per `owner_user_id` via advisory xact lock.
-#[allow(clippy::too_many_arguments)]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "Check the owner quota and audit the new source in one transaction"
+)]
 pub async fn create_source_with_limit(
     pool: &PgPool,
     id: Uuid,
@@ -342,7 +348,10 @@ pub async fn create_source_with_limit(
 /// locked state, re-encrypt credentials when needed (preserving `aad_owner` verbatim), update the
 /// row, reset cursors if IMAP endpoint or credentials changed, and record `source.updated` in
 /// `ingest.audit_log`.
-#[allow(clippy::too_many_arguments)]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "Keep credential changes separate from the source settings and audit metadata"
+)]
 pub async fn update_source_tx(
     pool: &PgPool,
     cipher: &SourceCipher,
@@ -374,7 +383,10 @@ pub async fn update_source_tx(
 /// Atomically updates an existing source under `FOR UPDATE`. When `preserve_existing_sync_mode`
 /// is true (e.g. a `PUT /api/sources/{id}` payload that omitted `sync_mode`), the locked row's
 /// existing `sync_mode` is preserved so callers cannot accidentally flip `manual` -> `auto`.
-#[allow(clippy::too_many_arguments)]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "Apply the write options to the same source and audit fields as update_source_tx"
+)]
 pub async fn update_source_tx_with_options(
     pool: &PgPool,
     cipher: &SourceCipher,

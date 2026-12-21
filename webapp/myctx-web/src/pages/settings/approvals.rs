@@ -1041,7 +1041,7 @@ pub fn SecretApprovalsView(
                 }
 
                 let selected_field = if embedded_id.is_none() {
-                    cur_route.field.clone()
+                    cur_route.field
                 } else {
                     None
                 };
@@ -1085,7 +1085,6 @@ pub fn SecretApprovalsView(
                     let active_count = active_grants.len();
                     let visible_count = visible_grants.len();
                     let has_connection = connection_filter.is_some();
-                    let clear_conn_agent = embedded_id.clone();
 
                     // Precompute duplicate agent labels on field detail so identical names are disambiguated.
                     let disambiguate_source: Vec<(AgentId, String)> = active_grants
@@ -1111,7 +1110,7 @@ pub fn SecretApprovalsView(
                             })}
 
                             {(is_embedded && has_connection).then(|| {
-                                let aid = clear_conn_agent.clone();
+                                let aid = embedded_id.clone();
                                 view! {
                                     <div class="banner banner-warn u-mb-12">
                                         <span>"Showing requests from the same token. Remembered approvals apply across devices on this account."</span>

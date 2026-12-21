@@ -360,7 +360,10 @@ pub fn prepare_email_document(
 /// Build a `PreparedEmailDocument` for explicit on-demand import (always imports regardless of
 /// `config.only_matching_rules`, merging source `default_tags`, matching `sender_rules` tags,
 /// `"email"`, and caller-provided `extra_tags`).
-#[allow(clippy::too_many_arguments)]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "Keep source metadata separate from the parsed message and import overrides"
+)]
 pub fn prepare_email_document_for_import(
     source_id: Uuid,
     source_name: &str,

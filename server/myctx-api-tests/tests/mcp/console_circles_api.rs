@@ -50,7 +50,10 @@ pub async fn circles_and_access_ui(
     Ok(())
 }
 
-#[allow(clippy::too_many_arguments)]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "Each participant needs both a web client and a token for cross-client checks"
+)]
 async fn run_flow_15a_circles_api(
     env: &TestServer,
     alice_jwt: &str,

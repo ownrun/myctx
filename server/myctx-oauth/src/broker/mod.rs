@@ -99,7 +99,7 @@ impl OAuthState {
         _pools: DbPools,
         users: Vec<UserIdentity>,
     ) -> Result<Self> {
-        #[allow(deprecated)]
+        #[allow(deprecated, reason = "Match the workspace TLS provider (ring)")]
         let _ = rustls::crypto::ring::default_provider().install_default();
         Self::with_repo(config, AuthRepo::in_memory(users))
     }

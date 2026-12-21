@@ -157,10 +157,19 @@ pub fn verify_gen_kek_commitment(
     Ok(bool::from(actual_bytes.ct_eq(&expected_bytes)))
 }
 
-/// Localized wrapper isolating `#[allow(deprecated)]` strictly to legacy classical X25519 reads.
-struct LegacyClassicalIdentity(#[allow(deprecated)] age::x25519::Identity);
+/// Isolate the deprecated X25519 identity used for legacy reads.
+struct LegacyClassicalIdentity(
+    #[allow(
+        deprecated,
+        reason = "Existing envelopes may require an X25519 identity for decryption"
+    )]
+    age::x25519::Identity,
+);
 
-#[allow(deprecated)]
+#[allow(
+    deprecated,
+    reason = "Existing envelopes may require an X25519 identity for decryption"
+)]
 fn parse_legacy_classical_identity(line: &str) -> Result<LegacyClassicalIdentity> {
     age::x25519::Identity::from_str(line)
         .map(LegacyClassicalIdentity)

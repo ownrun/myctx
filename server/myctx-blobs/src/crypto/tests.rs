@@ -82,8 +82,7 @@ fn pq_gen_kek_envelope_roundtrip_and_policy_enforcement() -> Result<()> {
 
     let store_id = test_store_id();
     let (env, kek, commitment) = GenKekEnvelope::generate(store_id, 1)?;
-    let ct =
-        encrypt_gen_kek_envelope(&env, &[r1.clone(), r2.clone()], RecipientPolicy::PqRequired)?;
+    let ct = encrypt_gen_kek_envelope(&env, &[r1.clone(), r2], RecipientPolicy::PqRequired)?;
     // Two PQ stanzas + GREASE + payload fits comfortably in 3-5 KiB
     assert!(ct.len() > 2500 && ct.len() < 8192);
 
@@ -119,14 +118,20 @@ fn pq_gen_kek_envelope_roundtrip_and_policy_enforcement() -> Result<()> {
     );
 
     // Classical & mixed PQ+classical recipients rejected
-    #[allow(deprecated)]
+    #[allow(
+        deprecated,
+        reason = "Exercise the legacy X25519 policy with a real classical identity"
+    )]
     let classical_id = age::x25519::Identity::generate();
-    #[allow(deprecated)]
+    #[allow(
+        deprecated,
+        reason = "Exercise the legacy X25519 policy with a real classical identity"
+    )]
     let classical_rec = AgeRecipient::try_new(classical_id.to_public().to_string())?;
     assert!(
         encrypt_gen_kek_envelope(
             &env,
-            &[r1.clone(), classical_rec.clone()],
+            &[r1, classical_rec.clone()],
             RecipientPolicy::PqRequired
         )
         .is_err()
@@ -134,7 +139,10 @@ fn pq_gen_kek_envelope_roundtrip_and_policy_enforcement() -> Result<()> {
     assert!(encrypt_gen_kek_envelope(&env, &[classical_rec], RecipientPolicy::PqRequired).is_err());
 
     // Classical identity rejected when allow_legacy_classical == false, accepted when true
-    #[allow(deprecated)]
+    #[allow(
+        deprecated,
+        reason = "Exercise the legacy X25519 policy with a real classical identity"
+    )]
     let classical_secret = classical_id.to_string().expose_secret().to_string();
     assert!(ParsedIdentities::parse(&classical_secret, false).is_err());
     let legacy_parsed = ParsedIdentities::parse(&classical_secret, true)?;

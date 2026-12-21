@@ -3,6 +3,12 @@ use myctx_files::test_support::local_files;
 
 use super::*;
 
+fn just_before_timeout() -> anyhow::Result<Duration> {
+    DOWNLOAD_IDLE_TIMEOUT
+        .checked_sub(Duration::from_secs(1))
+        .ok_or_else(|| anyhow::anyhow!("download timeout shorter than test margin"))
+}
+
 async fn pump_response(transfers: &FileTransfers, chunks: usize) -> anyhow::Result<Response> {
     let reader = std::io::Cursor::new(vec![7u8; chunks * DOWNLOAD_CHUNK_BYTES]);
     Ok(streaming_blob_response(
@@ -19,7 +25,7 @@ async fn stalled_download_releases_permit_and_fails_body() -> anyhow::Result<()>
     let transfers = &fixture.state.transfers;
     let resp = pump_response(transfers, 3).await?;
 
-    tokio::time::sleep(DOWNLOAD_IDLE_TIMEOUT - Duration::from_secs(1)).await;
+    tokio::time::sleep(just_before_timeout()?).await;
     assert!(transfers.acquire().now_or_never().is_none());
     tokio::time::sleep(Duration::from_secs(2)).await;
     assert!(matches!(transfers.acquire().now_or_never(), Some(Ok(_))));
@@ -48,7 +54,7 @@ async fn slow_but_progressing_download_completes() -> anyhow::Result<()> {
     let mut total = 0;
     while let Some(frame) = body.next().await {
         total += frame?.len();
-        tokio::time::sleep(DOWNLOAD_IDLE_TIMEOUT - Duration::from_secs(1)).await;
+        tokio::time::sleep(just_before_timeout()?).await;
     }
     assert_eq!(total, 4 * DOWNLOAD_CHUNK_BYTES);
     assert!(started.elapsed() > 2 * DOWNLOAD_IDLE_TIMEOUT);
