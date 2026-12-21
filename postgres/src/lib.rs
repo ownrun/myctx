@@ -1,19 +1,19 @@
 use std::ops::AsyncFnOnce;
 use std::panic::AssertUnwindSafe;
+use std::sync::{Arc, Weak};
 
 use anyhow::{Context, Result};
 use futures_util::FutureExt as _;
 use myctx_config::normalize_database_url;
 use sqlx::postgres::PgPoolOptions;
 use sqlx::{Executor, PgPool, Postgres, Transaction};
-use tokio::sync::{Mutex, Semaphore};
+use tokio::sync::{Mutex, Semaphore, SemaphorePermit, oneshot};
 use url::Url;
 use uuid::Uuid;
 
 #[derive(Clone)]
 pub struct TestDatabase {
-    cluster: PgPool,
-    admin_url: String,
+    slot: Weak<SemaphorePermit<'static>>,
     pub name: String,
     pub admin: PgPool,
     pub owner_url: String,
@@ -25,7 +25,9 @@ async fn with_database(
     pool: &PgPool,
     url: &str,
     password: &str,
-    run: impl AsyncFnOnce(&TestDatabase) -> Result<()>,
+    slot: &Arc<SemaphorePermit<'static>>,
+    ready: oneshot::Sender<TestDatabase>,
+    released: oneshot::Receiver<()>,
 ) -> Result<()> {
     let name = format!("lc_e2e_{}", Uuid::now_v7().simple());
     pool.execute(sqlx::AssertSqlSafe(format!(
@@ -47,15 +49,16 @@ async fn with_database(
             .await?;
         let owner_url = replace_db_and_creds(url, Some("context"), Some(password), &name)?;
         let db = TestDatabase {
-            cluster: pool.clone(),
-            admin_url,
+            slot: Arc::downgrade(slot),
             name: name.clone(),
             admin,
             owner_url,
         };
-        let result = Box::pin(run(&db)).await;
+        if ready.send(db.clone()).is_ok() {
+            let _ = released.await;
+        }
         db.admin.close().await;
-        result
+        Ok(())
     })
     .catch_unwind()
     .await;
@@ -124,17 +127,44 @@ static ROLES: Mutex<Roles> = Mutex::const_new(Roles {
 
 /// Use a private database and share cluster roles with overlapping fixtures.
 pub async fn isolated(run: impl AsyncFnOnce(&TestDatabase) -> Result<()>) -> Result<()> {
-    let _slot = SLOTS.acquire().await?;
-    with_roles(run).await
+    run_fixture(Arc::new(SLOTS.acquire().await?), run).await
 }
 
 /// Migration and bootstrap tests need a cluster with no other myctx roles.
 pub async fn exclusive(run: impl AsyncFnOnce(&TestDatabase) -> Result<()>) -> Result<()> {
-    let _slots = SLOTS.acquire_many(DATABASE_SLOTS).await?;
-    with_roles(run).await
+    run_fixture(Arc::new(SLOTS.acquire_many(DATABASE_SLOTS).await?), run).await
 }
 
-async fn with_roles(run: impl AsyncFnOnce(&TestDatabase) -> Result<()>) -> Result<()> {
+// The caller can cancel at any await, including during CREATE or DROP. Keep the
+// slot and SQL lifecycle on a worker that outlives cancellation and runtime shutdown.
+async fn run_fixture(
+    slot: Arc<SemaphorePermit<'static>>,
+    run: impl AsyncFnOnce(&TestDatabase) -> Result<()>,
+) -> Result<()> {
+    let (ready, database) = oneshot::channel();
+    let (release, released) = oneshot::channel();
+    let worker = tokio::task::spawn_blocking(move || {
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()?
+            .block_on(with_roles(slot, ready, released))
+    });
+    let cleanup = async { worker.await.context("database fixture worker failed")? };
+    let Ok(db) = database.await else {
+        return cleanup.await;
+    };
+    let outcome = AssertUnwindSafe(async { Box::pin(run(&db)).await })
+        .catch_unwind()
+        .await;
+    drop(release);
+    finish(outcome, cleanup.await)
+}
+
+async fn with_roles(
+    slot: Arc<SemaphorePermit<'static>>,
+    ready: oneshot::Sender<TestDatabase>,
+    released: oneshot::Receiver<()>,
+) -> Result<()> {
     #[allow(deprecated)]
     let _ = rustls::crypto::ring::default_provider().install_default();
     let url = std::env::var("MYCTX_TEST_ADMIN_URL")
@@ -155,9 +185,11 @@ async fn with_roles(run: impl AsyncFnOnce(&TestDatabase) -> Result<()>) -> Resul
         roles.active += 1;
         roles.owner.clone()
     };
-    let result = AssertUnwindSafe(with_database(&pool, &url, &password, run))
-        .catch_unwind()
-        .await;
+    let result = AssertUnwindSafe(with_database(
+        &pool, &url, &password, &slot, ready, released,
+    ))
+    .catch_unwind()
+    .await;
     let mut roles = ROLES.lock().await;
     roles.active -= 1;
     let cleanup = if roles.active == 0 {
@@ -225,9 +257,21 @@ impl TestDatabase {
         &self,
         run: impl AsyncFnOnce(&TestDatabase) -> Result<()>,
     ) -> Result<()> {
-        let owner = Url::parse(&self.owner_url)?;
-        let password = owner.password().context("missing test owner password")?;
-        with_database(&self.cluster, &self.admin_url, password, run).await
+        // Reuse the parent slot even when an exclusive fixture is queued.
+        let slot = self
+            .slot
+            .upgrade()
+            .context("parent fixture already closed")?;
+        run_fixture(slot, run).await
+    }
+
+    pub async fn create_user(&self, name: &str) -> Result<Uuid> {
+        Ok(
+            sqlx::query_scalar("INSERT INTO context.users (username) VALUES ($1) RETURNING id")
+                .bind(name)
+                .fetch_one(&self.admin)
+                .await?,
+        )
     }
 
     pub async fn prepare(&self) -> Result<String> {
@@ -272,4 +316,28 @@ pub async fn enroll_embeddings(admin: &PgPool, user_id: Uuid) -> Result<()> {
         .execute(admin)
         .await?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn successful_test_reports_cleanup_failure() {
+        let result = finish(Ok(Ok(())), Err(anyhow::anyhow!("cleanup failed")));
+        assert!(result.is_err_and(|error| error.to_string() == "cleanup failed"));
+    }
+
+    #[test]
+    fn cleanup_failure_keeps_original_panic() {
+        let panic = std::panic::catch_unwind(|| {
+            finish(
+                Err(Box::new("original panic")),
+                Err(anyhow::anyhow!("cleanup failed")),
+            )
+        });
+        assert!(
+            matches!(panic, Err(value) if value.downcast_ref::<&str>() == Some(&"original panic"))
+        );
+    }
 }

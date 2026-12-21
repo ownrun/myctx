@@ -1,3 +1,4 @@
+use std::ops::AsyncFnOnce;
 use std::sync::Arc;
 
 use anyhow::Context as _;
@@ -9,55 +10,49 @@ use myctx::files::{FilesState, hash_capability_token};
 use myctx::http::file_links::router;
 use myctx::types::{ApprovedDownload, MintUploadRequest, UploadState, UploadTarget};
 use myctx::validated::{AuthScope, EffectiveScopes};
+use myctx_api_tests::with_server;
 use myctx_blobs::LocalFsBlobStore;
-use myctx_test_support::fixtures::TestServer;
+use myctx_test_support::fixtures::{TestServer, with_fixture};
+use rstest::rstest;
 use tower::ServiceExt as _;
 use uuid::Uuid;
 
-pub async fn run(env: &TestServer) -> anyhow::Result<()> {
+async fn replica(env: &TestServer) -> anyhow::Result<Arc<FilesState>> {
     let mut cfg = (*env.config).clone();
     cfg.files.max_concurrent_transfers = 1;
     cfg.server.allow_secrets = true;
-    let state = Arc::new(FilesState::new(
+    Ok(Arc::new(FilesState::new(
         Arc::new(cfg),
         DbPools::connect(&env.config).await?,
         Arc::new(LocalFsBlobStore::open(env.blob_dir.clone())?),
-    ));
-    let mut config = env.config.files.clone();
-    config.max_capabilities = 1;
-    let a = myctx::files::FileLinks::new(&env.pools, &config);
-    let b = myctx::files::FileLinks::new(&state.pools, &config);
-    let scopes = EffectiveScopes::from_scopes([AuthScope::VaultRead])?;
-    let (alice, bob) = tokio::join!(
-        a.mint_download(
-            Uuid::now_v7(),
-            env.alice_id,
-            DbRole::parse("alice")?,
-            "test".into(),
-            scopes.clone(),
-            None
-        ),
-        b.mint_download(
-            Uuid::now_v7(),
-            env.bob_id,
-            DbRole::parse("bob")?,
-            "test".into(),
-            scopes,
-            None
-        )
-    );
-    use myctx::error::AppError::TooManyRequests;
-    assert!(matches!(
-        (alice, bob),
-        (Ok(_), Err(TooManyRequests(_))) | (Err(TooManyRequests(_)), Ok(_))
-    ));
-    tokio::try_join!(
-        busy_secret_download_keeps_one_redemption_available(env, &state),
-        cap_multipart_init_route_enforces_csrf_schema_and_reverts_cap_on_local_store(env, &state)
-    )?;
-    put_upload_raw_enforces_origin_headers_and_token_checks(env, &state).await?;
-    shared_state(env, &state).await?;
-    Ok(())
+    )))
+}
+
+#[rstest]
+#[case::busy_download(busy_secret_download_keeps_one_redemption_available)]
+#[case::multipart_init(
+    cap_multipart_init_route_enforces_csrf_schema_and_reverts_cap_on_local_store
+)]
+#[case::raw_upload(put_upload_raw_enforces_origin_headers_and_token_checks)]
+#[tokio::test]
+async fn file_routes<F>(#[case] scenario: F) -> anyhow::Result<()>
+where
+    F: AsyncFnOnce(&TestServer, &Arc<FilesState>) -> anyhow::Result<()>,
+{
+    with_fixture("", Default::default(), None, async |env| {
+        let state = replica(env).await?;
+        scenario(env, &state).await
+    })
+    .await
+}
+
+#[tokio::test]
+async fn file_links_survive_replica_and_connection_failures() -> anyhow::Result<()> {
+    with_server(async |env| {
+        let state = replica(env).await?;
+        shared_state(env, &state).await
+    })
+    .await
 }
 
 async fn busy_secret_download_keeps_one_redemption_available(
@@ -124,40 +119,6 @@ async fn put_upload_raw_enforces_origin_headers_and_token_checks(
         target: UploadTarget::AttachNew,
         reason: "Upload".to_string(),
     };
-    for bad in [
-        "bad\ntext".to_string(),
-        "x".repeat(myctx::validated::ShortDescription::MAX_CHARS + 1),
-    ] {
-        let mut invalid = request.clone();
-        invalid.description = bad;
-        assert!(matches!(
-            caps.mint_upload(invalid).await,
-            Err(myctx::error::AppError::Validation(_))
-        ));
-    }
-    let mut console = request.clone();
-    console.scopes = EffectiveScopes::console_full();
-    let (console_token, _) = caps.mint_upload(console).await?;
-    let stored = caps
-        .get_upload(&console_token)
-        .await?
-        .context("console link")?;
-    assert_eq!(stored.scopes.to_strings(), ["vault:read", "vault:write"]);
-    let mut invalid = request.clone();
-    invalid.reason = "bad\nreason".into();
-    assert!(matches!(
-        caps.mint_upload(invalid).await,
-        Err(myctx::error::AppError::Validation(_))
-    ));
-    for (reason, expected) in [(" \t ", "fallback"), ("  scanned  ", "scanned")] {
-        let mut trimmed = request.clone();
-        trimmed.reason = reason.into();
-        trimmed.description = "  Scan  ".into();
-        let (token, _) = caps.mint_upload(trimmed).await?;
-        let cap = caps.get_upload(&token).await?.context("upload metadata")?;
-        assert_eq!(cap.description.as_str(), "Scan");
-        assert_eq!(cap.reason_or("fallback"), expected);
-    }
     let (tok, _) = caps.mint_upload(request).await?;
 
     // 1. Any Origin header -> 403 Forbidden, zero CORS headers, token stays Idle
@@ -414,33 +375,11 @@ async fn cap_multipart_init_route_enforces_csrf_schema_and_reverts_cap_on_local_
 }
 
 async fn shared_state(env: &TestServer, peer: &Arc<FilesState>) -> anyhow::Result<()> {
-    use myctx::sources::SourceDraft;
     use myctx::types::DownloadState;
     use myctx_test_support::fixtures::{json_str, json_uuid};
     use serde_json::json;
 
     let owner = env.alice_id;
-    let (draft, _) = SourceDraft {
-        name: Some("Shared draft".into()),
-        ..Default::default()
-    }
-    .mint(env.pools.main_pool(), owner)
-    .await?;
-    assert!(
-        SourceDraft::consume(peer.pools.main_pool(), env.bob_id, &draft)
-            .await?
-            .is_none()
-    );
-    let (a, b) = tokio::try_join!(
-        SourceDraft::consume(peer.pools.main_pool(), owner, &draft),
-        SourceDraft::consume(env.pools.main_pool(), owner, &draft)
-    )?;
-    assert_ne!(a.is_some(), b.is_some());
-    assert_eq!(
-        a.or(b).and_then(|x| x.name).as_deref(),
-        Some("Shared draft")
-    );
-
     let jwt = env.alice_jwt()?;
     let doc = env
         .tool_ok(

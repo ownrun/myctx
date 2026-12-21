@@ -1,5 +1,5 @@
 use myctx_http_client::ApiClientError;
-use myctx_types::{AgentId, CircleName, ConnectionId, SecretFieldId, SpaceName};
+use myctx_types::{AgentId, CircleName, ConnectionId, SecretFieldId, SpaceName, Tag};
 use strum::{AsRefStr, EnumString, IntoStaticStr, VariantArray};
 use url::{Url, form_urlencoded};
 use uuid::Uuid;
@@ -261,6 +261,9 @@ pub enum ConsoleRoute {
     Documents {
         space: Option<SpaceName>,
         query: Option<String>,
+        tag: Option<String>,
+        expiring: bool,
+        archived: bool,
     },
     Document {
         id: Uuid,
@@ -283,15 +286,39 @@ pub enum ConsoleRoute {
 }
 
 impl ConsoleRoute {
+    pub const fn documents_all() -> Self {
+        Self::Documents {
+            space: None,
+            query: None,
+            tag: None,
+            expiring: false,
+            archived: false,
+        }
+    }
+
     pub fn to_href(&self) -> String {
         let mut ser = form_urlencoded::Serializer::new(String::new());
         match self {
-            Self::Documents { space, query } => {
+            Self::Documents {
+                space,
+                query,
+                tag,
+                expiring,
+                archived,
+            } => {
                 if let Some(sp) = space {
                     ser.append_pair("space", sp.as_str());
                 }
                 if let Some(q) = query.as_deref().map(str::trim).filter(|q| !q.is_empty()) {
                     ser.append_pair("q", q);
+                }
+                if let Some(t) = tag.as_deref().map(str::trim).filter(|t| !t.is_empty()) {
+                    ser.append_pair("tag", t);
+                }
+                if *expiring {
+                    ser.append_pair("expiring", "1");
+                } else if *archived {
+                    ser.append_pair("archived", "1");
                 }
             }
             Self::Document { id } => {
@@ -417,6 +444,9 @@ impl ConsoleRoute {
         let mut source: Option<String> = None;
         let mut status: Option<String> = None;
         let mut link: Option<String> = None;
+        let mut tag: Option<String> = None;
+        let mut expiring = false;
+        let mut archived = false;
 
         for (k, v) in form_urlencoded::parse(raw.as_bytes()) {
             match k.as_ref() {
@@ -425,6 +455,15 @@ impl ConsoleRoute {
                 "item" => legacy_item = Some(v.into_owned()),
                 "space" => space = Some(v.into_owned()),
                 "q" => query = Some(v.into_owned()),
+                "tag" => tag = Some(v.into_owned()),
+                "expiring" => {
+                    let norm = v.trim();
+                    expiring = norm == "1" || norm.eq_ignore_ascii_case("true");
+                }
+                "archived" => {
+                    let norm = v.trim();
+                    archived = norm == "1" || norm.eq_ignore_ascii_case("true");
+                }
                 "kind" => kind = Some(v.into_owned()),
                 "circle" => circle = Some(v.into_owned()),
                 "action" => action = Some(v.into_owned()),
@@ -594,6 +633,9 @@ impl ConsoleRoute {
             _ => Self::Documents {
                 space: validated_space,
                 query: cleaned_query,
+                tag: tag.and_then(|t| Tag::try_new(t).ok()).map(Tag::into_inner),
+                expiring,
+                archived: archived && !expiring,
             },
         }
     }
@@ -758,13 +800,28 @@ mod tests {
         let family = SpaceName::try_new("family")?;
         let doc_id = Uuid::now_v7();
         let cases = [
-            ConsoleRoute::Documents {
-                space: None,
-                query: None,
-            },
+            ConsoleRoute::documents_all(),
             ConsoleRoute::Documents {
                 space: Some(family.clone()),
                 query: Some("boiler".to_string()),
+                tag: Some("home".to_string()),
+                expiring: true,
+                archived: false,
+            },
+            ConsoleRoute::Documents {
+                space: None,
+                query: None,
+                tag: None,
+                expiring: false,
+                archived: true,
+            },
+            // Valid 40-char multibyte Unicode tag (> 64 UTF-8 bytes) round-trips cleanly.
+            ConsoleRoute::Documents {
+                space: None,
+                query: None,
+                tag: Some("\u{00e9}".repeat(40)),
+                expiring: false,
+                archived: false,
             },
             ConsoleRoute::Document { id: doc_id },
             ConsoleRoute::Files {
@@ -871,23 +928,11 @@ mod tests {
         );
         assert_eq!(ConsoleRoute::canonicalize_search("?draft=abc123_tok"), None);
         assert_eq!(
-            build_login_href_with_draft(
-                &ConsoleRoute::Documents {
-                    space: None,
-                    query: None,
-                },
-                Some("tok123"),
-            ),
+            build_login_href_with_draft(&ConsoleRoute::documents_all(), Some("tok123")),
             "/login?return_to=%2F%3Fdraft%3Dtok123"
         );
         // Reauthentication preserves the pending draft token in `return_to`.
-        let draft_return_to = build_return_to(
-            &ConsoleRoute::Documents {
-                space: None,
-                query: None,
-            },
-            Some("tok123"),
-        );
+        let draft_return_to = build_return_to(&ConsoleRoute::documents_all(), Some("tok123"));
         assert_eq!(
             build_safe_reauth_href(Some("/login?provider=dex&fresh=1"), &draft_return_to),
             Some("/login?provider=dex&fresh=1&return_to=%2F%3Fdraft%3Dtok123".to_string())
@@ -923,6 +968,17 @@ mod tests {
             ConsoleRoute::from_search("?tab=circles&circle=BAD!"),
             ConsoleRoute::Circles { circle: None }
         );
+        // Conflicting `expiring=1&archived=1` deep links normalize to `expiring: true, archived: false`.
+        assert_eq!(
+            ConsoleRoute::from_search("?expiring=1&archived=1"),
+            ConsoleRoute::Documents {
+                space: None,
+                query: None,
+                tag: None,
+                expiring: true,
+                archived: false,
+            }
+        );
     }
 
     #[test]
@@ -931,13 +987,7 @@ mod tests {
         let href = build_login_href(&ConsoleRoute::Document { id: doc_id });
         assert!(href.starts_with("/login?return_to="));
         assert!(href.contains(&doc_id.to_string()));
-        assert_eq!(
-            build_login_href(&ConsoleRoute::Documents {
-                space: None,
-                query: None,
-            }),
-            "/login"
-        );
+        assert_eq!(build_login_href(&ConsoleRoute::documents_all()), "/login");
 
         // Internal reauth preserves provider/fresh and appends canonical return_to.
         assert_eq!(

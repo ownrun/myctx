@@ -1432,3 +1432,900 @@ test('sources feed isolates identical IMAP UIDs across folders, resolves missing
   await page.getByText('Inbox Message 42').first().waitFor();
   assert.equal(feedCalls, 1);
 });
+
+test('command palette live search hands off in-flight preview on Enter, reuses completed preview, and ignores whitespace edits', async (t) => {
+  const page = await browserPage(t);
+  await page.route('**/api/me', (route) => route.fulfill({ json: SIGNED_IN_ME }));
+  await page.route('**/api/content/overview*', (route) => route.fulfill({
+    json: {
+      ...EMPTY_OVERVIEW,
+      total_documents: 1,
+      expiring_soon_count: 1,
+      archived_count: 1,
+      spaces: [{ space: 'alice', document_count: 1, latest_updated_at: '2026-12-20T00:00:00Z' }],
+    },
+  }));
+
+  const searchCalls = [];
+  let releaseFirstSearch;
+  const firstSearchGate = new Promise((resolve) => {
+    releaseFirstSearch = resolve;
+  });
+  t.after(() => releaseFirstSearch?.());
+
+  await page.route('**/api/content/documents*', async (route) => {
+    const params = new URL(route.request().url()).searchParams;
+    const q = params.get('q');
+    const origin = params.get('origin');
+    if (!q) {
+      return route.fulfill({
+        json: {
+          mode: 'browse',
+          sort: 'updated',
+          documents: [{
+            id: '22222222-2222-4222-8222-222222222222',
+            space: 'alice',
+            title: 'Recent Note',
+            snippet: 'Initial note',
+            snippet_segments: null,
+            tags: ['home'],
+            external_key: null,
+            starts_on: null,
+            ends_on: null,
+            days_left: null,
+            version: 1,
+            updated_at: '2026-12-20T00:00:00Z',
+            archived_at: null,
+            file_count: 0,
+            has_secret: false,
+            my_access: 'owner',
+            score: null,
+            match_type: null,
+          }],
+          related_tags: [],
+          has_more: false,
+          next_offset: null,
+        },
+      });
+    }
+    searchCalls.push({ q, origin });
+    if (searchCalls.length === 1) {
+      await firstSearchGate;
+    }
+    return route.fulfill({
+      json: {
+        mode: 'search',
+        sort: 'relevance',
+        documents: [{
+          id: '33333333-3333-4333-8333-333333333333',
+          space: 'alice',
+          title: 'Result for ' + q,
+          snippet: 'Matched ' + q,
+          snippet_segments: [
+            { text: 'Matched ', highlight: false },
+            { text: q, highlight: true },
+          ],
+          tags: [],
+          external_key: null,
+          starts_on: null,
+          ends_on: null,
+          days_left: null,
+          version: 1,
+          updated_at: '2026-12-20T00:00:00Z',
+          archived_at: null,
+          file_count: 0,
+          has_secret: false,
+          my_access: 'owner',
+          score: 0.9,
+          match_type: 'keyword',
+        }],
+        related_tags: [],
+        has_more: false,
+        next_offset: null,
+      },
+    });
+  });
+
+  await page.goto('http://127.0.0.1:4175/');
+  await page.getByText('Recent Note', { exact: true }).waitFor();
+
+  // Open palette with Ctrl+K, verify Recent documents and Jump targets appear.
+  await page.keyboard.press('Control+k');
+  const palette = page.getByRole('dialog', { name: 'Quick jump and search' });
+  const input = palette.getByRole('textbox', { name: 'Search all spaces or jump to view' });
+  await input.waitFor();
+  await palette.getByRole('option', { name: /Recent Note/ }).waitFor();
+  await palette.getByRole('option', { name: /Expiring soon/ }).waitFor();
+
+  // Type query, wait for debounced preview to start, then press Enter while STILL IN-FLIGHT.
+  const firstReq = page.waitForRequest((req) => req.url().includes('/api/content/documents') && req.url().includes('q=repo+review'));
+  await input.fill('repo review');
+  await firstReq;
+  await input.press('Enter');
+  assert.equal(new URL(page.url()).searchParams.get('q'), 'repo review');
+  // Release the single in-flight request: DocumentsView must reuse it with ZERO duplicate search calls!
+  releaseFirstSearch();
+  await page.getByText('Result for repo review', { exact: true }).waitFor();
+  assert.deepEqual(searchCalls, [{ q: 'repo review', origin: null }]);
+
+  // Re-open palette, search 'boiler', wait for results, add trailing space (no extra fetch), click Show all.
+  await page.keyboard.press('Control+k');
+  await input.waitFor();
+  await input.fill('boiler');
+  await palette.getByRole('option', { name: /Result for boiler/ }).waitFor();
+  await input.fill('boiler   ');
+  await page.waitForTimeout(250);
+  assert.deepEqual(searchCalls, [
+    { q: 'repo review', origin: null },
+    { q: 'boiler', origin: null },
+  ]);
+  await palette.getByRole('option', { name: /Show all results for "boiler"/ }).click();
+  await page.getByText('Result for boiler', { exact: true }).waitFor();
+  assert.equal(searchCalls.length, 2);
+
+  // Changing origin filter triggers a fresh search.
+  const originResp = page.waitForResponse((res) => res.url().includes('origin=note'));
+  await page.getByLabel('Origin filter').selectOption('note');
+  await originResp;
+  assert.deepEqual(searchCalls[2], { q: 'boiler', origin: 'note' });
+});
+
+test('command palette invalidates stale results on query extension and opens search match hits in Files panel', async (t) => {
+  const page = await browserPage(t);
+  const docId = '44444444-4444-4444-8444-444444444444';
+  const fileId = '55555555-5555-4555-8555-555555555555';
+  await page.route('**/api/me', (route) => route.fulfill({ json: SIGNED_IN_ME }));
+  await page.route('**/api/content/overview*', (route) => route.fulfill({ json: EMPTY_OVERVIEW }));
+  await page.route('**/api/content/documents*', (route) => {
+    const q = new URL(route.request().url()).searchParams.get('q');
+    if (!q) {
+      return route.fulfill({
+        json: { mode: 'browse', sort: 'updated', documents: [], related_tags: [], has_more: false, next_offset: null },
+      });
+    }
+    return route.fulfill({
+      json: {
+        mode: 'search',
+        sort: 'relevance',
+        documents: [{
+          id: docId,
+          space: 'alice',
+          title: 'Home Insurance',
+          snippet: '',
+          snippet_segments: null,
+          tags: [],
+          external_key: null,
+          starts_on: null,
+          ends_on: null,
+          days_left: null,
+          version: 1,
+          updated_at: '2026-12-20T00:00:00Z',
+          archived_at: null,
+          file_count: 1,
+          has_secret: false,
+          my_access: 'owner',
+          score: 0.95,
+          match_type: 'semantic',
+          matches: [{ kind: 'file', file_id: fileId, filename: 'policy-2026.pdf', page: 2, excerpt: 'Deductible schedule' }],
+        }],
+        related_tags: [],
+        has_more: false,
+        next_offset: null,
+      },
+    });
+  });
+  await page.route(`**/api/content/documents/${docId}*`, (route) => route.fulfill({
+    json: {
+      id: docId,
+      space: 'alice',
+      title: 'Home Insurance',
+      body: 'Policy body text',
+      body_total_chars: 16,
+      body_offset: 0,
+      body_truncated: false,
+      next_body_offset: null,
+      tags: ['insurance'],
+      external_key: null,
+      starts_on: null,
+      ends_on: null,
+      days_left: null,
+      version: 1,
+      created_at: '2026-12-20T00:00:00Z',
+      updated_at: '2026-12-20T00:00:00Z',
+      archived_at: null,
+      has_secret: false,
+      secret_version: null,
+      can_reveal_secret: false,
+      can_manage_secret: false,
+      my_access: 'owner',
+      members: [],
+      circles: [],
+      files: [{
+        id: fileId,
+        filename: 'policy-2026.pdf',
+        mime_type: 'application/pdf',
+        size_bytes: 2048,
+        description: '',
+        is_secret: false,
+        storage_kind: 'managed',
+        external_uri: null,
+        downloadable: true,
+        preview_kind: 'pdf',
+        revision: 1,
+        has_previous_versions: false,
+        created_at: '2026-12-20T00:00:00Z',
+      }],
+    },
+  }));
+
+  await page.goto('http://127.0.0.1:4175/');
+  await page.getByText('No documents yet').waitFor();
+
+  // Extending a query and immediately pressing Enter must NOT open the previous selection.
+  await page.keyboard.press('Control+k');
+  const input = page.getByRole('textbox', { name: 'Search all spaces or jump to view' });
+  await input.fill('policy');
+  await page.getByRole('option', { name: /File: policy-2026\.pdf \(page 2\)/ }).waitFor();
+  await input.fill('policy renewal');
+  await input.press('Enter');
+  await page.waitForFunction(() => new URL(window.location.href).searchParams.get('q') === 'policy renewal');
+  assert.equal(new URL(page.url()).searchParams.get('document'), null);
+
+  // Clicking a file match hit navigates to the document and opens its Files panel automatically.
+  await page.getByRole('button', { name: /File: policy-2026\.pdf \(page 2\)/ }).click();
+  await page.getByText('policy-2026.pdf').waitFor();
+  assert.equal(new URL(page.url()).searchParams.get('document'), docId);
+});
+
+test('inline keyword filter responds to slash shortcut, ignores whitespace, and retries after error', async (t) => {
+  const page = await browserPage(t);
+  await page.route('**/api/me', (route) => route.fulfill({ json: SIGNED_IN_ME }));
+  await page.route('**/api/content/overview*', (route) => route.fulfill({ json: EMPTY_OVERVIEW }));
+
+  const queries = [];
+  let failNext = true;
+  await page.route('**/api/content/documents*', (route) => {
+    const q = new URL(route.request().url()).searchParams.get('q');
+    if (!q) {
+      return route.fulfill({
+        json: { mode: 'browse', sort: 'updated', documents: [], related_tags: [], has_more: false, next_offset: null },
+      });
+    }
+    queries.push(q);
+    if (failNext) {
+      failNext = false;
+      return route.fulfill({
+        status: 503,
+        json: { error: { message: 'Search unavailable' } },
+      });
+    }
+    return route.fulfill({
+      json: {
+        mode: 'search',
+        sort: 'relevance',
+        documents: [{
+          id: '66666666-6666-4666-8666-666666666666',
+          space: 'alice',
+          title: 'Recovered Search Hit',
+          snippet: 'Matched text',
+          snippet_segments: null,
+          tags: [],
+          external_key: null,
+          starts_on: null,
+          ends_on: null,
+          days_left: null,
+          version: 1,
+          updated_at: '2026-12-20T00:00:00Z',
+          archived_at: null,
+          file_count: 0,
+          has_secret: false,
+          my_access: 'owner',
+          score: 1.0,
+          match_type: 'keyword',
+        }],
+        related_tags: [],
+        has_more: false,
+        next_offset: null,
+      },
+    });
+  });
+
+  await page.goto('http://127.0.0.1:4175/');
+  await page.getByText('No documents yet').waitFor();
+
+  // Pressing `/` focuses the inline filter input.
+  await page.keyboard.press('/');
+  const inline = page.locator('input[data-inline-filter="true"]');
+  assert.equal(await inline.evaluate((el) => document.activeElement === el), true);
+
+  // First query fails with 503.
+  await inline.fill('warranty');
+  await page.getByText('Search unavailable').waitFor();
+  assert.deepEqual(queries, ['warranty']);
+
+  // Typing surrounding whitespace after an error retries the same normalized query.
+  await inline.fill(' warranty ');
+  await page.getByText('Recovered Search Hit').waitFor();
+  assert.deepEqual(queries, ['warranty', 'warranty']);
+
+  // Typing more surrounding whitespace after success does NOT trigger another request.
+  await inline.fill('  warranty  ');
+  await page.waitForTimeout(250);
+  assert.deepEqual(queries, ['warranty', 'warranty']);
+
+  // Escape clears the inline filter.
+  await inline.press('Escape');
+  assert.equal(await inline.inputValue(), '');
+});
+
+test('shortcuts modal, sidebar collapse, document reader shortcuts, and mobile navigation drawer work end-to-end', async (t) => {
+  const page = await browserPage(t);
+  const docId = '77777777-7777-4777-8777-777777777777';
+  await page.route('**/api/me', (route) => route.fulfill({ json: SIGNED_IN_ME }));
+  await page.route('**/api/content/overview*', (route) => route.fulfill({ json: EMPTY_OVERVIEW }));
+  await page.route('**/api/content/documents*', (route) => route.fulfill({
+    json: { mode: 'browse', sort: 'updated', documents: [], related_tags: [], has_more: false, next_offset: null },
+  }));
+  await page.route(`**/api/content/documents/${docId}*`, (route) => route.fulfill({
+    json: {
+      id: docId,
+      space: 'alice',
+      title: 'Shortcut Test Doc',
+      body: 'Body text for shortcuts',
+      body_total_chars: 23,
+      body_offset: 0,
+      body_truncated: false,
+      next_body_offset: null,
+      tags: [],
+      external_key: null,
+      starts_on: null,
+      ends_on: null,
+      days_left: null,
+      version: 1,
+      created_at: '2026-12-20T00:00:00Z',
+      updated_at: '2026-12-20T00:00:00Z',
+      archived_at: null,
+      has_secret: false,
+      secret_version: null,
+      can_reveal_secret: false,
+      can_manage_secret: false,
+      my_access: 'owner',
+      members: [],
+      circles: [],
+      files: [],
+    },
+  }));
+  await page.route(`**/api/content/documents/${docId}/versions`, (route) => route.fulfill({
+    json: { document_id: docId, current_version: 1, hidden_earlier_versions: false, versions: [] },
+  }));
+  await page.route(`**/api/content/documents/${docId}/relations`, (route) => route.fulfill({
+    json: { document_id: docId, outgoing: [], incoming: [] },
+  }));
+
+  await page.goto(`http://127.0.0.1:4175/?document=${docId}`);
+  await page.getByRole('heading', { name: 'Shortcut Test Doc' }).waitFor();
+
+  // `?` opens Shortcuts modal and `Esc` closes it.
+  await page.keyboard.press('?');
+  const shortcutsDialog = page.getByRole('dialog', { name: 'Keyboard shortcuts' });
+  await shortcutsDialog.waitFor();
+  await page.keyboard.press('Escape');
+  await shortcutsDialog.waitFor({ state: 'detached' });
+
+  // `[` collapses desktop sidebar and reveals the expand button, `[` again restores it.
+  // Verify actual workspace geometry expands and mobile menu button is hidden on desktop.
+  assert.equal(await page.getByRole('button', { name: 'Open navigation menu' }).isVisible(), false);
+  const beforeBox = await page.locator('.main-col').boundingBox();
+  await page.keyboard.press('[');
+  await page.getByRole('button', { name: 'Show navigation sidebar' }).waitFor();
+  const collapsedBox = await page.locator('.main-col').boundingBox();
+  assert.ok(collapsedBox && beforeBox && collapsedBox.width > beforeBox.width + 100);
+  await page.keyboard.press('[');
+  await page.getByRole('button', { name: 'Show navigation sidebar' }).waitFor({ state: 'detached' });
+
+  // Document reader shortcuts: `2` switches to History, `1` returns to Document, `e` enters edit mode.
+  await page.keyboard.press('2');
+  await page.getByText('History (current v1)').waitFor();
+  await page.keyboard.press('1');
+  await page.getByRole('heading', { name: 'Shortcut Test Doc' }).waitFor();
+  await page.keyboard.press('e');
+  await page.getByLabel('Document Markdown body').waitFor();
+
+  // Desktop-collapsed -> mobile viewport: hamburger button still opens visible slide-over drawer.
+  await page.getByRole('button', { name: 'Done' }).click();
+  await page.keyboard.press('[');
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.getByRole('button', { name: 'Open navigation menu' }).click();
+  const drawer = page.locator('.sidebar.sidebar-drawer-open');
+  await drawer.waitFor();
+  await page.waitForTimeout(250);
+  const drawerBox = await drawer.boundingBox();
+  assert.ok(drawerBox && drawerBox.x >= -1 && drawerBox.width >= 200);
+  await page.keyboard.press('Escape');
+  await drawer.waitFor({ state: 'detached' });
+});
+
+test('inline debounce type-and-revert cancels cleanly and failed replacement clears stale rows and pagination', async (t) => {
+  const page = await browserPage(t);
+  await page.route('**/api/me', (route) => route.fulfill({ json: SIGNED_IN_ME }));
+  await page.route('**/api/content/overview*', (route) => route.fulfill({
+    json: { ...EMPTY_OVERVIEW, can_access_vault: true },
+  }));
+
+  const docQueries = [];
+  await page.route('**/api/content/documents*', (route) => {
+    const q = new URL(route.request().url()).searchParams.get('q');
+    docQueries.push(q);
+    if (q === 'failme') {
+      return route.fulfill({ status: 503, json: { error: { message: 'Search backend down' } } });
+    }
+    return route.fulfill({
+      json: {
+        mode: 'browse',
+        sort: 'updated',
+        documents: [{
+          id: '11111111-1111-4111-8111-111111111111',
+          space: 'alice',
+          title: 'Initial Cached Row',
+          snippet: 'Row body',
+          snippet_segments: null,
+          tags: [],
+          external_key: null,
+          starts_on: null,
+          ends_on: null,
+          days_left: null,
+          version: 1,
+          updated_at: '2026-12-20T00:00:00Z',
+          archived_at: null,
+          file_count: 0,
+          has_secret: false,
+          my_access: 'owner',
+          score: null,
+          match_type: null,
+        }],
+        related_tags: [{ tag: 'oldtopic', document_count: 1 }],
+        has_more: true,
+        next_offset: 20,
+      },
+    });
+  });
+
+  await page.goto('http://127.0.0.1:4175/');
+  await page.getByText('Initial Cached Row', { exact: true }).waitFor();
+  await page.getByRole('button', { name: 'Load more' }).waitFor();
+
+  // Type 'abc' and revert to '' within the 180ms debounce window: ZERO search requests must fire!
+  const inline = page.locator('input[data-inline-filter="true"]');
+  await inline.fill('abc');
+  await inline.fill('');
+  await page.waitForTimeout(260);
+  assert.deepEqual(docQueries, [null]);
+
+  // Now fail a replacement search: stale rows, topics, Load more, AND empty-state card must all be hidden!
+  await inline.fill('failme');
+  await page.getByText('Search backend down').waitFor();
+  assert.equal(await page.getByText('Initial Cached Row').count(), 0);
+  assert.equal(await page.getByRole('button', { name: 'Load more' }).count(), 0);
+  assert.equal(await page.getByRole('button', { name: /#oldtopic/ }).count(), 0);
+  assert.equal(await page.getByText('No matching documents').count(), 0);
+});
+
+test('repeated e on truncated document triggers one full load and FilePreviewModal Escape keeps document open', async (t) => {
+  const page = await browserPage(t);
+  const docId = '88888888-8888-4888-8888-888888888888';
+  const fileId = '99999999-9999-4999-8999-999999999999';
+  let chunkCalls = 0;
+  let releaseChunk;
+  const chunkGate = new Promise((resolve) => {
+    releaseChunk = resolve;
+  });
+  t.after(() => releaseChunk?.());
+
+  await page.route('**/api/me', (route) => route.fulfill({ json: SIGNED_IN_ME }));
+  await page.route('**/api/content/overview*', (route) => route.fulfill({ json: EMPTY_OVERVIEW }));
+  await page.route(`**/api/content/files/${fileId}/text*`, (route) => route.fulfill({
+    json: {
+      id: fileId,
+      filename: 'notes.txt',
+      mime_type: 'text/plain',
+      text: 'Previewable text file body',
+      truncated: false,
+      total_bytes: 26,
+    },
+  }));
+  await page.route(`**/api/content/documents/${docId}*`, async (route) => {
+    const offset = new URL(route.request().url()).searchParams.get('body_offset');
+    if (offset) {
+      chunkCalls += 1;
+      await chunkGate;
+      return route.fulfill({
+        json: {
+          id: docId,
+          space: 'alice',
+          title: 'Truncated Doc',
+          body: ' + full tail',
+          body_total_chars: 24,
+          body_offset: 12,
+          body_truncated: false,
+          next_body_offset: null,
+          tags: [],
+          external_key: null,
+          starts_on: null,
+          ends_on: null,
+          days_left: null,
+          version: 1,
+          created_at: '2026-12-20T00:00:00Z',
+          updated_at: '2026-12-20T00:00:00Z',
+          archived_at: null,
+          has_secret: false,
+          secret_version: null,
+          can_reveal_secret: false,
+          can_manage_secret: false,
+          my_access: 'owner',
+          members: [],
+          circles: [],
+          files: [],
+        },
+      });
+    }
+    return route.fulfill({
+      json: {
+        id: docId,
+        space: 'alice',
+        title: 'Truncated Doc',
+        body: 'Initial head',
+        body_total_chars: 24,
+        body_offset: 0,
+        body_truncated: true,
+        next_body_offset: 12,
+        tags: [],
+        external_key: null,
+        starts_on: null,
+        ends_on: null,
+        days_left: null,
+        version: 1,
+        created_at: '2026-12-20T00:00:00Z',
+        updated_at: '2026-12-20T00:00:00Z',
+        archived_at: null,
+        has_secret: false,
+        secret_version: null,
+        can_reveal_secret: false,
+        can_manage_secret: false,
+        my_access: 'owner',
+        members: [],
+        circles: [],
+        files: [{
+          id: fileId,
+          filename: 'notes.txt',
+          mime_type: 'text/plain',
+          size_bytes: 26,
+          description: '',
+          is_secret: false,
+          storage_kind: 'managed',
+          external_uri: null,
+          downloadable: true,
+          preview_kind: 'text',
+          revision: 1,
+          has_previous_versions: false,
+          created_at: '2026-12-20T00:00:00Z',
+        }],
+      },
+    });
+  });
+
+  await page.goto(`http://127.0.0.1:4175/?document=${docId}`);
+  await page.getByRole('heading', { name: 'Truncated Doc' }).waitFor();
+
+  // Open Files panel (`4`), preview `notes.txt`, verify rendered text, then press Escape:
+  // closes preview modal WITHOUT leaving the document!
+  await page.keyboard.press('4');
+  await page.getByRole('button', { name: 'Preview', exact: true }).click();
+  const previewDialog = page.getByRole('dialog', { name: 'Preview notes.txt' });
+  await previewDialog.waitFor();
+  await previewDialog.getByText('Previewable text file body').waitFor();
+  await page.keyboard.press('Escape');
+  await previewDialog.waitFor({ state: 'detached' });
+  assert.equal(new URL(page.url()).searchParams.get('document'), docId);
+
+  // Switch back to Document (`1`) and press `e` twice while full-body load is in flight:
+  // only ONE chunk request must run!
+  await page.keyboard.press('1');
+  await page.keyboard.press('e');
+  await page.keyboard.press('e');
+  await page.waitForTimeout(100);
+  assert.equal(chunkCalls, 1);
+  releaseChunk();
+  const editor = page.getByLabel('Document Markdown body');
+  await editor.waitFor();
+  assert.equal(await editor.inputValue(), 'Initial head + full tail');
+});
+
+test('command palette transitions to sign-in on 401 and preserves explicit selection when results arrive', async (t) => {
+  const page = await browserPage(t);
+  await page.route('**/api/me', (route) => route.fulfill({ json: SIGNED_IN_ME }));
+  await page.route('**/api/content/overview*', (route) => route.fulfill({ json: EMPTY_OVERVIEW }));
+
+  let mode = 'slow';
+  let releaseSlow;
+  const slowGate = new Promise((resolve) => {
+    releaseSlow = resolve;
+  });
+  t.after(() => releaseSlow?.());
+
+  await page.route('**/api/content/documents*', async (route) => {
+    const q = new URL(route.request().url()).searchParams.get('q');
+    if (!q) {
+      return route.fulfill({
+        json: { mode: 'browse', sort: 'updated', documents: [], related_tags: [], has_more: false, next_offset: null },
+      });
+    }
+    if (mode === 'unauth') {
+      return route.fulfill({
+        status: 401,
+        json: { error: { message: 'Session expired', code: 'unauthorized' } },
+      });
+    }
+    await slowGate;
+    return route.fulfill({
+      json: {
+        mode: 'search',
+        sort: 'relevance',
+        documents: [{
+          id: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',
+          space: 'alice',
+          title: 'Account Guide',
+          snippet: 'Profile steps',
+          snippet_segments: null,
+          tags: [],
+          external_key: null,
+          starts_on: null,
+          ends_on: null,
+          days_left: null,
+          version: 1,
+          updated_at: '2026-12-20T00:00:00Z',
+          archived_at: null,
+          file_count: 0,
+          has_secret: false,
+          my_access: 'owner',
+          score: 0.9,
+          match_type: 'keyword',
+        }],
+        related_tags: [],
+        has_more: false,
+        next_offset: null,
+      },
+    });
+  });
+
+  await page.goto('http://127.0.0.1:4175/');
+  await page.getByText('No documents yet').waitFor();
+
+  // Open palette, type 'account', arrow down explicitly to Show all results while preview is slow,
+  // then let results arrive: selection must stay on Show all results!
+  await page.keyboard.press('Control+k');
+  const palette = page.getByRole('dialog', { name: 'Quick jump and search' });
+  const input = palette.getByRole('textbox', { name: 'Search all spaces or jump to view' });
+  await input.fill('account');
+  await input.press('ArrowDown');
+  const showAll = palette.getByRole('option', { name: /Show all results for "account"/ });
+  assert.equal(await showAll.getAttribute('aria-selected'), 'true');
+  releaseSlow();
+  await palette.getByRole('option', { name: /Account Guide/ }).waitFor();
+  assert.equal(await showAll.getAttribute('aria-selected'), 'true');
+
+  // 401 from palette preview must trigger app auth redirect flow (not just inline error text).
+  mode = 'unauth';
+  await input.fill('expired');
+  await page.getByRole('link', { name: 'Sign in' }).waitFor();
+});
+
+test('delayed full-body load does not wipe unsaved secret edits, Archive disables, and Discard releases guard', async (t) => {
+  const page = await browserPage(t);
+  const docId = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb';
+  let releaseChunk;
+  const chunkGate = new Promise((resolve) => {
+    releaseChunk = resolve;
+  });
+  t.after(() => releaseChunk?.());
+
+  await page.route('**/api/me', (route) => route.fulfill({ json: SIGNED_IN_SECRETS_ME }));
+  await page.route('**/api/content/overview*', (route) => route.fulfill({ json: EMPTY_OVERVIEW }));
+  await page.route('**/api/content/documents*', (route) => route.fulfill({
+    json: { mode: 'browse', sort: 'updated', documents: [], related_tags: [], has_more: false, next_offset: null },
+  }));
+  await page.route(`**/api/content/documents/${docId}*`, async (route) => {
+    const offset = new URL(route.request().url()).searchParams.get('body_offset');
+    if (offset) {
+      await chunkGate;
+      return route.fulfill({
+        json: {
+          id: docId,
+          space: 'alice',
+          title: 'Vault Truncated Doc',
+          body: ' + tail',
+          body_total_chars: 19,
+          body_offset: 12,
+          body_truncated: false,
+          next_body_offset: null,
+          tags: [],
+          external_key: null,
+          starts_on: null,
+          ends_on: null,
+          days_left: null,
+          version: 1,
+          created_at: '2026-12-20T00:00:00Z',
+          updated_at: '2026-12-20T00:00:00Z',
+          archived_at: null,
+          has_secret: true,
+          secret_version: 1,
+          can_reveal_secret: true,
+          can_manage_secret: true,
+          my_access: 'owner',
+          members: [],
+          circles: [],
+          files: [],
+        },
+      });
+    }
+    return route.fulfill({
+      json: {
+        id: docId,
+        space: 'alice',
+        title: 'Vault Truncated Doc',
+        body: 'Initial head',
+        body_total_chars: 19,
+        body_offset: 0,
+        body_truncated: true,
+        next_body_offset: 12,
+        tags: [],
+        external_key: null,
+        starts_on: null,
+        ends_on: null,
+        days_left: null,
+        version: 1,
+        created_at: '2026-12-20T00:00:00Z',
+        updated_at: '2026-12-20T00:00:00Z',
+        archived_at: null,
+        has_secret: true,
+        secret_version: 1,
+        can_reveal_secret: true,
+        can_manage_secret: true,
+        my_access: 'owner',
+        members: [],
+        circles: [],
+        files: [],
+      },
+    });
+  });
+
+  await page.goto(`http://127.0.0.1:4175/?document=${docId}`);
+  await page.getByRole('heading', { name: 'Vault Truncated Doc' }).waitFor();
+
+  // Trigger delayed full-body load (`e`), switch to Secret, edit JSON, then release full-body.
+  await page.keyboard.press('e');
+  await page.getByRole('button', { name: 'Secret *', exact: true }).click();
+  const secretBox = page.locator('textarea.body-textarea');
+  await secretBox.waitFor();
+  await secretBox.fill('{"api_key":"draft-value"}');
+  releaseChunk();
+  await page.waitForTimeout(150);
+
+  // Secret panel must remain mounted with draft intact, Archive must be disabled, and Discard clears dirty guard.
+  assert.equal(await secretBox.inputValue(), '{"api_key":"draft-value"}');
+  assert.equal(await page.getByRole('button', { name: 'Archive', exact: true }).isDisabled(), true);
+  await page.getByRole('button', { name: 'Discard', exact: true }).click();
+  assert.equal(await page.getByRole('button', { name: 'Archive', exact: true }).isDisabled(), false);
+});
+
+test('palette search resets origin filter, reuses preview in one request, and files retry recovers cleanly', async (t) => {
+  const page = await browserPage(t);
+  await page.route('**/api/me', (route) => route.fulfill({ json: SIGNED_IN_ME }));
+  await page.route('**/api/content/overview*', (route) => route.fulfill({
+    json: { ...EMPTY_OVERVIEW, can_access_vault: true },
+  }));
+
+  const docCalls = [];
+  await page.route('**/api/content/documents*', (route) => {
+    const params = new URL(route.request().url()).searchParams;
+    const q = params.get('q');
+    const origin = params.get('origin');
+    docCalls.push({ q, origin });
+    return route.fulfill({
+      json: {
+        mode: q ? 'search' : 'browse',
+        sort: q ? 'relevance' : 'updated',
+        documents: q ? [{
+          id: 'cccccccc-cccc-4ccc-8ccc-cccccccccccc',
+          space: 'alice',
+          title: 'Global Email Hit',
+          snippet: 'From connector',
+          snippet_segments: null,
+          tags: [],
+          external_key: 'email:1',
+          starts_on: null,
+          ends_on: null,
+          days_left: null,
+          version: 1,
+          updated_at: '2026-12-20T00:00:00Z',
+          archived_at: null,
+          file_count: 0,
+          has_secret: false,
+          my_access: 'owner',
+          score: 0.95,
+          match_type: 'keyword',
+        }] : [],
+        related_tags: [],
+        has_more: false,
+        next_offset: null,
+      },
+    });
+  });
+
+  let filesFailOnce = true;
+  const fileQueries = [];
+  await page.route('**/api/content/files*', (route) => {
+    const q = new URL(route.request().url()).searchParams.get('q');
+    fileQueries.push(q);
+    if (q === 'invoice' && filesFailOnce) {
+      filesFailOnce = false;
+      return route.fulfill({ status: 503, json: { error: { message: 'Files index busy' } } });
+    }
+    return route.fulfill({
+      json: {
+        files: q === 'invoice' ? [{
+          id: 'dddddddd-dddd-4ddd-8ddd-dddddddddddd',
+          document_id: 'cccccccc-cccc-4ccc-8ccc-cccccccccccc',
+          title: 'Invoice Doc',
+          space: 'alice',
+          page: null,
+          excerpt: null,
+          revision: 1,
+          is_secret: false,
+          filename: 'invoice-2026.pdf',
+          description: '',
+          mime_type: 'application/pdf',
+          external_uri: null,
+          size_bytes: 1024,
+          downloadable: true,
+          preview_kind: 'pdf',
+          created_at: '2026-12-20T00:00:00Z',
+        }] : [],
+        next_cursor: null,
+      },
+    });
+  });
+
+  await page.goto('http://127.0.0.1:4175/');
+  await page.getByText('No documents yet').waitFor();
+  await page.getByLabel('Origin filter').selectOption('note');
+  await page.waitForTimeout(100);
+  docCalls.length = 0;
+
+  // Open Command Palette while origin=note is selected: Show all must reset origin=all and reuse the single preview!
+  await page.keyboard.press('Control+k');
+  const palette = page.getByRole('dialog', { name: 'Quick jump and search' });
+  const input = palette.getByRole('textbox', { name: 'Search all spaces or jump to view' });
+  await input.fill('connector');
+  await palette.getByRole('option', { name: /Global Email Hit/ }).waitFor();
+  await palette.getByRole('option', { name: /Show all results for "connector"/ }).click();
+  await page.getByText('Global Email Hit', { exact: true }).waitFor();
+  assert.equal(await page.getByLabel('Origin filter').inputValue(), 'all');
+  assert.deepEqual(docCalls, [{ q: 'connector', origin: null }]);
+
+  // Navigate to Files: verify type-and-revert debounce cancellation, failure hides empty card, Retry recovers!
+  await page.getByRole('button', { name: 'Files', exact: true }).click();
+  await page.getByText('No files yet').waitFor();
+  fileQueries.length = 0;
+
+  const filesFilter = page.locator('input[data-inline-filter="true"]');
+  await filesFilter.fill('tmp');
+  await filesFilter.fill('');
+  await page.waitForTimeout(260);
+  assert.deepEqual(fileQueries, []);
+
+  await filesFilter.fill('invoice');
+  await page.getByText('Files index busy').waitFor();
+  assert.equal(await page.getByText('No matching files').count(), 0);
+  await page.getByRole('button', { name: 'Retry', exact: true }).click();
+  await page.getByText('invoice-2026.pdf', { exact: true }).waitFor();
+});

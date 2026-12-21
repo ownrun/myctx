@@ -1,4 +1,5 @@
 //! PostgreSQL workload and worker tests. No application server is needed.
+mod hybrid;
 mod publication;
 mod workload;
 
@@ -9,9 +10,9 @@ use myctx_core::db::DbPools;
 use myctx_core::validated::UserId;
 use myctx_postgres_tests::{begin_role_tx, isolated};
 use sqlx::{PgPool, Postgres, Transaction};
-use uuid::Uuid;
 
 struct StoreFixture {
+    proxy_url: String,
     ephemeral_admin_pool: PgPool,
     pools: DbPools,
     alice_id: UserId,
@@ -25,13 +26,11 @@ impl StoreFixture {
 
 async fn with_store(run: impl AsyncFnOnce(&StoreFixture) -> Result<()>) -> Result<()> {
     isolated(async |db| {
-        let proxy = PgPool::connect(&db.prepare().await?).await?;
-        let alice_id = UserId::from_non_nil(Uuid::now_v7())?;
-        sqlx::query("INSERT INTO context.users (id, username) VALUES ($1, 'alice')")
-            .bind(alice_id.as_uuid())
-            .execute(&db.admin)
-            .await?;
+        let proxy_url = db.prepare().await?;
+        let proxy = PgPool::connect(&proxy_url).await?;
+        let alice_id = UserId::from_non_nil(db.create_user("alice").await?)?;
         let env = StoreFixture {
+            proxy_url,
             ephemeral_admin_pool: db.admin.clone(),
             pools: DbPools::from_pools(proxy.clone(), proxy.clone(), 30_000, 30_000),
             alice_id,

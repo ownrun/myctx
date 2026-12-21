@@ -167,3 +167,36 @@ async fn migration_reversibility() -> Result<()> {
     })
     .await
 }
+
+#[tokio::test]
+async fn cancelled_fixture_releases_databases_and_roles() -> Result<()> {
+    let (ready, names) = tokio::sync::oneshot::channel();
+    let cancelled = exclusive(async |db| {
+        db.prepare().await?;
+        db.with_sibling(async |other| {
+            let _ = ready.send(vec![db.name.clone(), other.name.clone()]);
+            std::future::pending().await
+        })
+        .await
+    });
+    let names = tokio::select! {
+        names = names => names?,
+        result = cancelled => anyhow::bail!("fixture returned before cancellation: {result:?}"),
+    };
+
+    // Acquiring all slots waits for any cancelled fixtures to finish cleanup.
+    exclusive(async |db| {
+        let leaked: Vec<String> =
+            sqlx::query_scalar("SELECT datname::text FROM pg_database WHERE datname = ANY($1)")
+                .bind(&names)
+                .fetch_all(&db.admin)
+                .await?;
+        assert!(leaked.is_empty(), "leftover databases: {leaked:?}");
+        let proxy: bool = sqlx::query_scalar("SELECT to_regrole('myctx_mcp') IS NOT NULL")
+            .fetch_one(&db.admin)
+            .await?;
+        assert!(!proxy, "leftover proxy role");
+        Ok(())
+    })
+    .await
+}

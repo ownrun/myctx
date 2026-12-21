@@ -15,8 +15,3 @@ async fn rename_preserves_sessions_acls_and_sources() -> Result<()> {
 async fn quotas() -> Result<()> {
     with_configured_server(quotas::CONFIG, Default::default(), quotas::run).await
 }
-
-#[tokio::test]
-async fn stateless_workflows() -> Result<()> {
-    with_server(stateless::run).await
-}

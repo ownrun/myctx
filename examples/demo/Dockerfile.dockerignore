@@ -5,6 +5,8 @@
 !server
 !webapp
 server/myctx-api-tests/tests
+server/myctx-files/tests
+server/myctx-sources/tests
 server/myctx-store/tests
 server/myctx/tests
 server/myctx-http/ui/*

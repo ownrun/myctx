@@ -35,7 +35,7 @@ jobs:
       sql: ${{ steps.changes.outputs.sql }}
       api: ${{ steps.changes.outputs.api }}
       operations: ${{ steps.changes.outputs.operations }}
-      indexing: ${{ steps.changes.outputs.indexing }}
+      components: ${{ steps.changes.outputs.components }}
       package: ${{ steps.changes.outputs.package }}
       mcp: ${{ steps.changes.outputs.mcp }}
       preview: ${{ steps.changes.outputs.preview }}
@@ -240,6 +240,7 @@ jobs:
         run: |
           set -euo pipefail
           cargo test --workspace --exclude myctx-http-client --exclude myctx-text --exclude myctx-ui --exclude myctx-web --exclude myctx-api-tests --exclude myctx-postgres-tests --locked -- --nocapture
+          cargo test --locked -p myctx-postgres-tests -p myctx-api-tests --lib
           cargo test -p myctx-types --no-default-features --locked
 
   webapp:
@@ -292,7 +293,7 @@ jobs:
     needs: checks
     if: >-
       needs.checks.outputs.sql == 'true' || needs.checks.outputs.api == 'true' ||
-      needs.checks.outputs.operations == 'true' || needs.checks.outputs.indexing == 'true'
+      needs.checks.outputs.operations == 'true' || needs.checks.outputs.components == 'true'
     runs-on: blacksmith-8vcpu-ubuntu-2604
     env:
       MYCTX_TEST_ADMIN_URL: postgresql://postgres:postgres@127.0.0.1:5432/postgres
@@ -334,7 +335,7 @@ jobs:
           cargo test --locked
           ${{ needs.checks.outputs.sql == 'true' && '-p myctx-postgres-tests' || '' }}
           ${{ needs.checks.outputs.api == 'true' && '-p myctx-api-tests' || '' }}
-          ${{ needs.checks.outputs.indexing == 'true' && '-p myctx-store' || '' }}
+          ${{ needs.checks.outputs.components == 'true' && '-p myctx-files -p myctx-sources -p myctx-store' || '' }}
           ${{ needs.checks.outputs.operations == 'true' && '-p myctx' || '' }}
           --test '*' -- --include-ignored --nocapture
 

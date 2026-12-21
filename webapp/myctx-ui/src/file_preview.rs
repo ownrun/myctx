@@ -6,9 +6,10 @@ use leptos::task::spawn_local;
 use myctx_http_client::{ApiClientError, ConsoleApi, build_file_download_url};
 use myctx_wire::content::{ContentFileTextResponse, ContentFileView};
 use uuid::Uuid;
+use wasm_bindgen::JsCast;
 
 use crate::format::format_bytes;
-use crate::hooks::AliveGuard;
+use crate::hooks::{AliveGuard, restore_focus_deferred, trap_dialog_tab};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PreviewTarget {
@@ -24,6 +25,14 @@ pub fn FilePreviewModal(
     on_auth_err: Callback<ApiClientError>,
 ) -> impl IntoView {
     let alive = AliveGuard::new();
+    let dialog_ref = NodeRef::<leptos::html::Div>::new();
+    let close_btn_ref = NodeRef::<leptos::html::Button>::new();
+    let previous_focus = StoredValue::new_local(
+        web_sys::window()
+            .and_then(|w| w.document())
+            .and_then(|d| d.active_element())
+            .and_then(|el| el.dyn_into::<web_sys::HtmlElement>().ok()),
+    );
     let (text_data, set_text_data) =
         signal(Option::<Result<ContentFileTextResponse, ApiClientError>>::None);
 
@@ -33,12 +42,29 @@ pub fn FilePreviewModal(
     let inline_url = build_file_download_url(file.id, true, history_of);
     let download_url = build_file_download_url(file.id, false, history_of);
 
-    let close_handle = window_event_listener(ev::keydown, move |ev: web_sys::KeyboardEvent| {
-        if ev.key() == "Escape" {
-            let _ = on_close.try_run(());
+    Effect::new(move || {
+        if let Some(btn) = close_btn_ref.get() {
+            let _ = btn.focus();
         }
     });
-    on_cleanup(move || close_handle.remove());
+
+    let close_handle = window_event_listener(ev::keydown, move |ev: web_sys::KeyboardEvent| {
+        if ev.key() == "Escape" {
+            ev.prevent_default();
+            ev.stop_propagation();
+            let _ = on_close.try_run(());
+            return;
+        }
+        if ev.key() == "Tab"
+            && let Some(dialog) = dialog_ref.get_untracked()
+        {
+            trap_dialog_tab(dialog.as_ref(), &ev);
+        }
+    });
+    on_cleanup(move || {
+        close_handle.remove();
+        restore_focus_deferred(previous_focus.try_get_value().flatten());
+    });
 
     if kind == "text" {
         let client = api.clone();
@@ -73,6 +99,7 @@ pub fn FilePreviewModal(
         .size_bytes
         .map_or_else(|| "-".to_string(), format_bytes);
     let filename = file.filename.clone();
+    let preview_label = format!("Preview {filename}");
     let mime = file.mime_type.clone();
     let is_secret = file.is_secret;
 
@@ -84,7 +111,11 @@ pub fn FilePreviewModal(
             }
         >
             <div
+                node_ref=dialog_ref
                 class="modal-card modal-preview"
+                role="dialog"
+                aria-modal="true"
+                aria-label=preview_label
                 on:click=move |ev: ev::MouseEvent| ev.stop_propagation()
             >
                 <div class="sheet-header" style="margin-bottom:12px;">
@@ -108,8 +139,10 @@ pub fn FilePreviewModal(
                             </a>
                         })}
                         <button
+                            node_ref=close_btn_ref
                             type="button"
                             class="btn btn-sm"
+                            aria-label="Close file preview"
                             on:click=move |_| {
                                 let _ = on_close.try_run(());
                             }

@@ -10,7 +10,7 @@ Repo conventions and verification gates for contributors and coding agents worki
 - `server/myctx-api-tests/` - HTTP and MCP contract tests.
 - `server/myctx-test-support/` - service fixtures, clients and test doubles for API and administrative tests.
 - `server/myctx/tests/` - CLI, administrative operations and storage recovery tests.
-- `server/myctx-store/tests/` - indexing worker and search workload tests.
+- `server/myctx-{files,sources,store}/tests/` - live file link, source draft and indexing tests.
 - `server/myctx-config/` - configuration parsing, validation, and runtime prerequisite checks (zero `axum`/`sqlx`/`tokio`).
 - `server/myctx-core/` - PostgreSQL pools (`with_user_tx`), audit, runtime types, and error mapping.
 - `server/myctx-mcp/` - Streamable HTTP `/mcp` protocol and tool handlers (library only).
@@ -79,6 +79,7 @@ CARGO_INCREMENTAL=0 cargo clippy -p myctx-text -p myctx-http-client -p myctx-ui 
 CARGO_INCREMENTAL=0 cargo clippy -p myctx-config --all-targets --locked -- -D warnings
 CARGO_INCREMENTAL=0 cargo clippy -p myctx-blobs --all-targets --locked -- -D warnings
 CARGO_INCREMENTAL=0 cargo test --workspace --exclude myctx-http-client --exclude myctx-text --exclude myctx-ui --exclude myctx-web --exclude myctx-api-tests --exclude myctx-postgres-tests --locked
+CARGO_INCREMENTAL=0 cargo test --locked -p myctx-postgres-tests -p myctx-api-tests --lib
 CARGO_INCREMENTAL=0 cargo test -p myctx-text -p myctx-http-client -p myctx-ui -p myctx-web --locked
 (cd webapp/myctx-web && trunk build --locked --release)
 # Use a fresh PostgreSQL 18 service with a UTF-8 LC_CTYPE such as en_US.UTF-8.
@@ -87,7 +88,7 @@ CARGO_INCREMENTAL=0 cargo test -p myctx-text -p myctx-http-client -p myctx-ui -p
 # Use --test postgres for the baseline suite on plain PostgreSQL.
 cargo test --locked -p myctx-postgres-tests
 cargo test --locked -p myctx-api-tests
-cargo test --locked -p myctx-store --test indexing -- --ignored
+cargo test --locked -p myctx-files -p myctx-sources -p myctx-store --test links --test drafts --test indexing -- --ignored
 # For the encrypted restore drill set MYCTX_TEST_POSTGRES_CONTAINER to that service's container ID.
 cargo test --locked -p myctx --test operations -- --ignored
 CARGO_INCREMENTAL=0 cargo test -p myctx-types --no-default-features --locked

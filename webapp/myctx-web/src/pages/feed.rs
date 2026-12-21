@@ -3,6 +3,7 @@ use std::error::Error;
 use std::fmt;
 use std::sync::atomic::Ordering;
 
+use leptos::ev;
 use leptos::prelude::*;
 use leptos::task::spawn_local;
 use myctx_http_client::{ApiClientError, ConsoleApi};
@@ -10,7 +11,7 @@ use myctx_types::{
     DocumentTitle, DocumentTitleError, LinkRelation, LinkRelationError, ShortDescription,
     ShortDescriptionError, SpaceName, SpaceNameError,
 };
-use myctx_ui::{AliveGuard, GenCounter, format_bytes};
+use myctx_ui::{AliveGuard, GenCounter, format_bytes, has_blocking_dialog, is_typing_target};
 use myctx_wire::content::{ContentDocumentSummary, DocumentsQuery};
 use myctx_wire::sources::{
     EmailFeedCountsView, EmailFeedHitView, EmailFeedPayload, EmailFeedSourceStatusView,
@@ -24,6 +25,7 @@ use strum::VariantArray;
 use uuid::Uuid;
 use wasm_bindgen::JsCast;
 
+use crate::app::AppOverlayState;
 use crate::pages::settings::sources::parse_csv_list;
 use crate::routes::{FeedStatusFilter, is_auth_redirect_error};
 
@@ -2030,6 +2032,135 @@ pub fn FeedView(
         });
     };
 
+    let overlay_state = use_context::<AppOverlayState>();
+    let feed_keydown = window_event_listener(ev::keydown, move |ev: web_sys::KeyboardEvent| {
+        if ev.meta_key()
+            || ev.ctrl_key()
+            || ev.alt_key()
+            || has_blocking_dialog()
+            || overlay_state.is_some_and(|o| o.search_open.get_untracked())
+            || is_typing_target(ev.target())
+            || loading.get_untracked()
+        {
+            return;
+        }
+        let visible = visible_messages.get_untracked();
+        let active_key = selected_key.get_untracked();
+        let active_idx = active_key
+            .as_ref()
+            .and_then(|k| visible.iter().position(|h| &hit_key(h) == k));
+        let any_mutation_busy = mutating.get_untracked()
+            || batch_busy.get_untracked()
+            || row_busy_key.get_untracked().is_some();
+
+        match ev.key().as_str() {
+            "j" => {
+                if visible.is_empty() {
+                    return;
+                }
+                ev.prevent_default();
+                let next_idx = match active_idx {
+                    Some(i) => (i + 1).min(visible.len().saturating_sub(1)),
+                    None => 0,
+                };
+                if active_idx == Some(next_idx) {
+                    return;
+                }
+                if let Some(hit) = visible.get(next_idx).cloned() {
+                    select_hit(hit);
+                }
+            }
+            "k" => {
+                if visible.is_empty() {
+                    return;
+                }
+                ev.prevent_default();
+                let prev_idx = match active_idx {
+                    Some(i) => i.saturating_sub(1),
+                    None => 0,
+                };
+                if active_idx == Some(prev_idx) {
+                    return;
+                }
+                if let Some(hit) = visible.get(prev_idx).cloned() {
+                    select_hit(hit);
+                }
+            }
+            "r" => {
+                if !ev.repeat() && !refreshing.get_untracked() && !any_mutation_busy {
+                    ev.prevent_default();
+                    fetch_feed(true, false);
+                }
+            }
+            "c" => {
+                if !ev.repeat() && active_idx.is_some() {
+                    ev.prevent_default();
+                    set_customize_open.update(|v| *v = !*v);
+                }
+            }
+            "i" => {
+                if ev.repeat() || any_mutation_busy {
+                    return;
+                }
+                if let Some(hit) = active_idx.and_then(|i| visible.get(i).cloned())
+                    && hit.import_status != EmailImportStatusWire::Imported
+                {
+                    let is_email_chain = hit.kind != SourceKindWire::Paperless
+                        && hit.thread_count > 1
+                        && !hit.thread_messages.is_empty();
+                    let ready = if is_email_chain {
+                        true
+                    } else if preview_loading.get_untracked() {
+                        false
+                    } else {
+                        let key = hit_key(&hit);
+                        if hit.kind == SourceKindWire::Paperless {
+                            paperless_preview
+                                .get_untracked()
+                                .as_ref()
+                                .is_some_and(|p| paperless_preview_key(p) == key)
+                        } else {
+                            email_preview
+                                .get_untracked()
+                                .as_ref()
+                                .is_some_and(|p| email_preview_key(p) == key)
+                        }
+                    };
+                    if ready {
+                        ev.prevent_default();
+                        run_import(hit, customize_open.get_untracked(), true);
+                    }
+                }
+            }
+            "s" => {
+                if ev.repeat() || any_mutation_busy {
+                    return;
+                }
+                if let Some(hit) = active_idx.and_then(|i| visible.get(i).cloned())
+                    && hit.import_status == EmailImportStatusWire::New
+                {
+                    ev.prevent_default();
+                    run_dismiss(hit, true);
+                }
+            }
+            "u" => {
+                if ev.repeat() || any_mutation_busy {
+                    return;
+                }
+                if let Some(hit) = active_idx.and_then(|i| visible.get(i).cloned())
+                    && hit.import_status == EmailImportStatusWire::Dismissed
+                {
+                    ev.prevent_default();
+                    run_undismiss(hit, true);
+                }
+            }
+            _ => {}
+        }
+    });
+    on_cleanup(move || {
+        feed_keydown.remove();
+    });
+
     view! {
         <div class="sheet">
             <div class="filter-bar" style="justify-content:space-between;margin-bottom:14px;">
@@ -2211,6 +2342,7 @@ pub fn FeedView(
                                     <input
                                         type="search"
                                         class="text-input"
+                                        data-inline-filter="true"
                                         style="flex:1;"
                                         placeholder="Search subject, sender, or OCR text..."
                                         prop:value=move || search_input.get()
