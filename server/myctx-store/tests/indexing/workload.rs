@@ -595,6 +595,9 @@ async fn rank(
     space: Option<&str>,
     tags: Option<Vec<String>>,
 ) -> Result<Value> {
+    // Scale body vectors past work_mem without making the independent
+    // attachment permission check spill too.
+    let body_chunks = 4 * chunks;
     let mut tx = env.begin_vault_tx().await?;
     // Bulk seed synthetic vectors as administrator. Match the first chunk
     // of one document and the last chunk of a different document's file.
@@ -608,7 +611,7 @@ async fn rank(
          WHERE title<>'Review 2'",
     )
     .bind(MODEL)
-    .bind(chunks)
+    .bind(body_chunks)
     .execute(&mut *tx)
     .await?;
     sqlx::query(
@@ -636,6 +639,12 @@ async fn rank(
         .await?;
     let before = checks(&mut tx).await?;
     tx.execute("SET LOCAL track_functions = 'all'").await?;
+    // Enough for the two hits and their permissions. Buffering every
+    // rejected distance for the long fixture would spill to disk.
+    tx.execute("SET LOCAL work_mem = '4MB'").await?;
+    let distances = "SELECT coalesce(pg_stat_get_xact_function_calls(
+        'public.cosine_distance(public.vector,public.vector)'::regprocedure),0)";
+    let initial_distances: i64 = sqlx::query_scalar(distances).fetch_one(&mut *tx).await?;
     tx.execute("SET LOCAL ROLE myctx_vault").await?;
     tx.execute("SET LOCAL myctx.scopes = 'context:read,vault:read'")
         .await?;
@@ -693,6 +702,20 @@ async fn rank(
 
     tx.execute("RESET ROLE").await?;
     let after = checks(&mut tx).await?;
+    let scored: i64 = sqlx::query_scalar(distances).fetch_one(&mut *tx).await?;
+    // The tagged document has only a file. All other documents have
+    // both body and file vectors. Old-model rows must never be scored.
+    let visible = if tags.is_some() {
+        chunks
+    } else {
+        (DOCUMENTS - 1) * body_chunks + DOCUMENTS * chunks
+    };
+    assert_eq!(
+        scored - initial_distances,
+        i64::from(visible),
+        "score each visible passage exactly once"
+    );
+    assert_eq!(plan[0]["Plan"]["Temp Written Blocks"], 0);
 
     // EXPLAIN can fold the query vector into a constant. Exercise a real
     // prepared SELECT too, where the parameter survives in the cached plan.
@@ -719,6 +742,8 @@ async fn rank(
         tx.execute("RESET ROLE").await?;
         let total: i64 = sqlx::query_scalar(casts).fetch_one(&mut *tx).await?;
         assert_eq!(total - initial, 1, "convert query once on a cached plan");
+        let cached_total: i64 = sqlx::query_scalar(distances).fetch_one(&mut *tx).await?;
+        assert_eq!(cached_total - scored, scored - initial_distances);
     }
     let (parents, sources, enrollments, batches, grants) = (
         after.0 - before.0,
