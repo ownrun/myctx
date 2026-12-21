@@ -2163,10 +2163,10 @@ pub fn FeedView(
 
     view! {
         <div class="sheet">
-            <div class="filter-bar" style="justify-content:space-between;margin-bottom:14px;">
+            <div class="filter-bar u-justify-between u-mb-14">
                 <div>
-                    <h2 style="margin:0;">"Sources Feed"</h2>
-                    <p class="muted" style="margin:4px 0 0;font-size:13px;">
+                    <h2 class="u-m-0">"Sources Feed"</h2>
+                    <p class="muted u-mt-4-only u-text-13">
                         "Triage live IMAP emails and Paperless-ngx documents before importing."
                     </p>
                 </div>
@@ -2196,7 +2196,7 @@ pub fn FeedView(
                 if all_src.is_empty() {
                     return view! {
                         <div class="section-card">
-                            <h3 style="margin-top:0;">"No connectors configured"</h3>
+                            <h3 class="u-mt-0">"No connectors configured"</h3>
                             <p class="muted">
                                 "Connect an IMAP mailbox or Paperless-ngx server to browse and selectively import documents."
                             </p>
@@ -2231,7 +2231,7 @@ pub fn FeedView(
                         {move || link_target_id.get().map(|lid| {
                             let label = link_target_label.get().unwrap_or_else(|| lid.to_string());
                             view! {
-                                <div class="banner" style="margin-bottom:12px;">
+                                <div class="banner u-mb-12">
                                     <span>{format!("Imports will link to document: {label}")}</span>
                                     <button
                                         type="button"
@@ -2253,8 +2253,8 @@ pub fn FeedView(
                             }
                         })}
 
-                        <div class="section-card" style="padding:12px;margin-bottom:14px;">
-                            <div class="filter-bar" style="gap:8px;flex-wrap:wrap;margin-bottom:10px;">
+                        <div class="section-card u-p-12 u-mb-14">
+                            <div class="filter-bar u-gap-8 u-flex-wrap u-mb-10">
                                 <select
                                     class="text-input"
                                     aria-label="Filter by connector"
@@ -2326,7 +2326,7 @@ pub fn FeedView(
                                 })}
 
                                 <form
-                                    style="display:flex;gap:6px;flex:1;min-width:200px;"
+                                    class="u-flex u-gap-6 u-flex-1 u-min-w-200"
                                     on:submit=move |ev| {
                                         ev.prevent_default();
                                         let q = search_input.get().trim().to_string();
@@ -2341,9 +2341,8 @@ pub fn FeedView(
                                 >
                                     <input
                                         type="search"
-                                        class="text-input"
+                                        class="text-input u-flex-1"
                                         data-inline-filter="true"
-                                        style="flex:1;"
                                         placeholder="Search subject, sender, or OCR text..."
                                         prop:value=move || search_input.get()
                                         on:input=move |ev| set_search_input.set(event_target_value(&ev))
@@ -2369,7 +2368,7 @@ pub fn FeedView(
                                 </form>
                             </div>
 
-                            <div class="filter-bar" style="justify-content:space-between;gap:8px;flex-wrap:wrap;">
+                            <div class="filter-bar u-justify-between u-gap-8 u-flex-wrap">
                                 <div class="pill-group" role="tablist" aria-label="Feed status filter">
                                     {FeedStatusFilter::VARIANTS.iter().copied().map(|st| {
                                         view! {
@@ -2403,13 +2402,12 @@ pub fn FeedView(
                                     }).collect_view()}
                                 </div>
 
-                                <div class="btn-row" style="align-items:center;flex-wrap:wrap;">
-                                    <label style="display:flex;align-items:center;gap:6px;font-size:13px;">
+                                <div class="btn-row u-items-center u-flex-wrap">
+                                    <label class="u-flex u-items-center u-gap-6 u-text-13">
                                         <span class="muted">"Import to:"</span>
                                         <select
-                                            class="text-input"
+                                            class="text-input u-p-3-6"
                                             aria-label="Import destination space"
-                                            style="padding:3px 6px;"
                                             prop:value=move || import_space.get()
                                             on:change=move |ev| set_import_space.set(event_target_value(&ev))
                                         >
@@ -2428,7 +2426,7 @@ pub fn FeedView(
                                             }}
                                         </select>
                                     </label>
-                                    <label style="display:flex;align-items:center;gap:6px;font-size:13px;cursor:pointer;">
+                                    <label class="u-flex u-items-center u-gap-6 u-text-13 u-pointer">
                                         <input
                                             type="checkbox"
                                             prop:checked=move || has_attachments_only.get()
@@ -2461,7 +2459,7 @@ pub fn FeedView(
                             let count = selected_visible_hits.get().len();
                             let dest = import_space.get();
                             view! {
-                                <div class="banner" style="margin-bottom:12px;">
+                                <div class="banner u-mb-12">
                                     <span>{format!("{count} selected (destination: {dest})")}</span>
                                     <div class="btn-row">
                                         <button
@@ -2489,7 +2487,7 @@ pub fn FeedView(
                             let undo_entries = t.undo_items.clone();
                             let open_doc = t.open_document_id;
                             view! {
-                                <div class="banner" style="margin-bottom:12px;">
+                                <div class="banner u-mb-12">
                                     <span>{t.text}</span>
                                     <div class="btn-row">
                                         {(!undo_entries.is_empty()).then(|| {
@@ -2528,7 +2526,7 @@ pub fn FeedView(
                         })}
 
                         {move || feed_error.get().map(|err| view! {
-                            <div class="banner banner-err" style="margin-bottom:12px;" role="alert">
+                            <div class="banner banner-err u-mb-12" role="alert">
                                 <span>{err}</span>
                             </div>
                         })}
@@ -2540,7 +2538,7 @@ pub fn FeedView(
                                 .filter(|s| !s.ok)
                                 .collect();
                             (!failed_sources.is_empty()).then(|| view! {
-                                <div class="banner banner-err" style="margin-bottom:12px;">
+                                <div class="banner banner-err u-mb-12">
                                     <div>
                                         {failed_sources.into_iter().map(|s| {
                                             let err_msg = s.error.unwrap_or_else(|| "Unable to reach source.".to_string());
@@ -2553,8 +2551,8 @@ pub fn FeedView(
                             })
                         }}
 
-                        <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(340px,1fr));gap:16px;align-items:start;">
-                            <div class="section-card" style="padding:12px;">
+                        <div class="u-grid u-grid-auto-340 u-gap-16 u-items-start">
+                            <div class="section-card u-p-12">
                                 {move || {
                                     if loading.get() {
                                         return view! { <p class="muted">"Loading live feed..."</p> }.into_any();
@@ -2562,13 +2560,13 @@ pub fn FeedView(
                                     let rows = visible_messages.get();
                                     if rows.is_empty() {
                                         return view! {
-                                            <p class="muted" style="margin:8px 0;">
+                                            <p class="muted u-my-8">
                                                 "No items match the current filters."
                                             </p>
                                         }.into_any();
                                     }
                                     view! {
-                                        <div style="display:flex;flex-direction:column;gap:8px;">
+                                        <div class="u-flex u-flex-col u-gap-8">
                                             {rows.into_iter().map(|hit| {
                                                 let key = hit_key(&hit);
                                                 let key_for_active = key.clone();
@@ -2595,26 +2593,21 @@ pub fn FeedView(
                                                     .then(|| format!(" / {}", hit.folder));
                                                 view! {
                                                     <div
-                                                        class="section-card"
-                                                        style=move || {
-                                                            let active = selected_key.get().as_ref() == Some(&key_for_active);
-                                                            if active {
-                                                                "padding:10px;border-color:var(--accent);cursor:pointer;"
-                                                            } else {
-                                                                "padding:10px;cursor:pointer;"
-                                                            }
+                                                        class="section-card feed-row-card"
+                                                        class:feed-row-active=move || {
+                                                            selected_key.get().as_ref() == Some(&key_for_active)
                                                         }
                                                         on:click=move |_| select_hit(hit_select.clone())
                                                     >
-                                                        <div style="display:flex;align-items:flex-start;gap:8px;justify-content:space-between;">
-                                                            <div style="display:flex;align-items:flex-start;gap:8px;min-width:0;flex:1;">
+                                                        <div class="u-flex u-items-start u-gap-8 u-justify-between">
+                                                            <div class="u-flex u-items-start u-gap-8 u-min-w-0 u-flex-1">
                                                                 {move || (select_mode.get() && selectable).then(|| {
                                                                     let k_chk = key_for_check.clone();
                                                                     let k_chg = key_for_toggle.clone();
                                                                     view! {
                                                                         <input
                                                                             type="checkbox"
-                                                                            style="margin-top:3px;"
+                                                                            class="u-mt-3"
                                                                             prop:checked=move || batch_keys.get().contains(&k_chk)
                                                                             on:click=|ev| ev.stop_propagation()
                                                                             on:change=move |_| {
@@ -2627,8 +2620,8 @@ pub fn FeedView(
                                                                         />
                                                                     }
                                                                 })}
-                                                                <div style="min-width:0;flex:1;">
-                                                                    <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;font-size:12px;">
+                                                                <div class="u-min-w-0 u-flex-1">
+                                                                    <div class="u-flex u-items-center u-gap-6 u-flex-wrap u-text-12">
                                                                         <span class="badge">
                                                                             {if is_paperless { "Paperless" } else { "IMAP" }}
                                                                         </span>
@@ -2641,10 +2634,10 @@ pub fn FeedView(
                                                                         })}
                                                                         <span class="badge">{import_status_badge(status)}</span>
                                                                     </div>
-                                                                    <div style="font-weight:600;margin-top:4px;word-break:break-word;">
+                                                                    <div class="u-font-semibold u-mt-4 u-break-word">
                                                                         {subject}
                                                                     </div>
-                                                                    <div class="muted" style="font-size:12px;margin-top:2px;">
+                                                                    <div class="muted u-text-12 u-mt-2">
                                                                         {hit.source_name.clone()}
                                                                         {folder_meta}
                                                                         {hit.date.as_ref().map(|d| format!(" | {d}"))}
@@ -2721,11 +2714,11 @@ pub fn FeedView(
                                 }}
                             </div>
 
-                            <div class="section-card" style="padding:14px;">
+                            <div class="section-card u-p-14">
                                 {move || {
                                     let Some(hit) = selected_hit.get() else {
                                         return view! {
-                                            <p class="muted" style="margin:0;">
+                                            <p class="muted u-m-0">
                                                 "Select an email or Paperless document on the left to preview and import."
                                             </p>
                                         }.into_any();
@@ -2742,12 +2735,12 @@ pub fn FeedView(
 
                                     view! {
                                         <div>
-                                            <div class="filter-bar" style="justify-content:space-between;align-items:flex-start;margin-bottom:10px;gap:8px;">
+                                            <div class="filter-bar u-justify-between u-items-start u-mb-10 u-gap-8">
                                                 <div>
-                                                    <h3 style="margin:0;word-break:break-word;">
+                                                    <h3 class="u-m-0 u-break-word">
                                                         {if hit.subject.trim().is_empty() { "(No subject)".to_string() } else { hit.subject.clone() }}
                                                     </h3>
-                                                    <div class="muted" style="font-size:12px;margin-top:4px;">
+                                                    <div class="muted u-text-12 u-mt-4">
                                                         {move || format!(
                                                             "{} | {} | Target: {}",
                                                             source_name_label,
@@ -2813,7 +2806,7 @@ pub fn FeedView(
                                             </div>
 
                                             {(is_chain && total_chain_msgs > MAX_THREAD_IMPORT_MESSAGES).then(|| view! {
-                                                <div class="banner banner-warn" style="margin-bottom:10px;">
+                                                <div class="banner banner-warn u-mb-10">
                                                     <span>
                                                         {format!(
                                                             "Thread has {total_chain_msgs} messages; Import chain submits the first {MAX_THREAD_IMPORT_MESSAGES}."
@@ -2823,7 +2816,7 @@ pub fn FeedView(
                                             })}
 
                                             {move || action_error.get().map(|err| view! {
-                                                <div class="banner banner-err" style="margin-bottom:10px;" role="alert">
+                                                <div class="banner banner-err u-mb-10" role="alert">
                                                     <span>{err}</span>
                                                 </div>
                                             })}
@@ -2832,13 +2825,12 @@ pub fn FeedView(
                                                 let spaces = allowed_spaces.get();
                                                 let def_space = default_space_store.try_get_value().unwrap_or_default();
                                                 view! {
-                                                    <div class="section-card" style="padding:12px;margin-bottom:12px;display:flex;flex-direction:column;gap:10px;">
-                                                        <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(180px,1fr));gap:10px;">
+                                                    <div class="section-card u-p-12 u-mb-12 u-flex u-flex-col u-gap-10">
+                                                        <div class="u-grid u-grid-auto-180 u-gap-10">
                                                             <div>
                                                                 <label class="field-label">"Target space"</label>
                                                                 <select
-                                                                    class="text-input"
-                                                                    style="width:100%;"
+                                                                    class="text-input u-w-full"
                                                                     prop:value=move || import_space.get()
                                                                     on:change=move |ev| set_import_space.set(event_target_value(&ev))
                                                                 >
@@ -2857,8 +2849,7 @@ pub fn FeedView(
                                                                 <label class="field-label">"Custom title"</label>
                                                                 <input
                                                                     type="text"
-                                                                    class="text-input"
-                                                                    style="width:100%;"
+                                                                    class="text-input u-w-full"
                                                                     prop:value=move || import_title.get()
                                                                     on:input=move |ev| set_import_title.set(event_target_value(&ev))
                                                                 />
@@ -2867,8 +2858,7 @@ pub fn FeedView(
                                                                 <label class="field-label">"Extra tags (comma-separated)"</label>
                                                                 <input
                                                                     type="text"
-                                                                    class="text-input"
-                                                                    style="width:100%;"
+                                                                    class="text-input u-w-full"
                                                                     placeholder="finance, receipt"
                                                                     prop:value=move || import_tags.get()
                                                                     on:input=move |ev| set_import_tags.set(event_target_value(&ev))
@@ -2876,13 +2866,12 @@ pub fn FeedView(
                                                             </div>
                                                         </div>
 
-                                                        <div style="border-top:1px solid var(--border);padding-top:10px;">
+                                                        <div class="u-border-t u-pt-10">
                                                             <div class="field-label">"Link to existing document (optional)"</div>
-                                                            <div style="display:flex;gap:6px;margin-bottom:6px;">
+                                                            <div class="u-flex u-gap-6 u-mb-6">
                                                                 <input
                                                                     type="text"
-                                                                    class="text-input"
-                                                                    style="flex:1;"
+                                                                    class="text-input u-flex-1"
                                                                     placeholder="Search documents to link..."
                                                                     prop:value=move || doc_search_q.get()
                                                                     on:input=move |ev| set_doc_search_q.set(event_target_value(&ev))
@@ -2899,7 +2888,7 @@ pub fn FeedView(
                                                             {move || {
                                                                 let docs = doc_search_results.get();
                                                                 (!docs.is_empty()).then(|| view! {
-                                                                    <div style="display:flex;flex-direction:column;gap:4px;margin-bottom:8px;">
+                                                                    <div class="u-flex u-flex-col u-gap-4 u-mb-8">
                                                                         {docs.into_iter().map(|d| {
                                                                             let id = d.id;
                                                                             let lbl = format!("{} ({})", d.title, d.space);
@@ -2907,8 +2896,7 @@ pub fn FeedView(
                                                                             view! {
                                                                                 <button
                                                                                     type="button"
-                                                                                    class="btn btn-sm"
-                                                                                    style="text-align:left;"
+                                                                                    class="btn btn-sm u-text-left"
                                                                                     on:click=move |_| {
                                                                                         set_link_target_id.set(Some(id));
                                                                                         set_link_target_label.set(Some(lbl_click.clone()));
@@ -2923,7 +2911,7 @@ pub fn FeedView(
                                                                 })
                                                             }}
                                                             {move || link_target_id.get().is_some().then(|| view! {
-                                                                <div style="display:grid;grid-template-columns:160px 1fr;gap:8px;">
+                                                                <div class="u-grid u-grid-160 u-gap-8">
                                                                     <select
                                                                         class="text-input"
                                                                         prop:value=move || link_relation.get()
@@ -2964,8 +2952,8 @@ pub fn FeedView(
                                                         return ().into_any();
                                                     };
                                                     return view! {
-                                                        <div style="display:flex;flex-direction:column;gap:10px;">
-                                                            <div class="muted" style="font-size:13px;">
+                                                        <div class="u-flex u-flex-col u-gap-10">
+                                                            <div class="muted u-text-13">
                                                                 {pl.correspondent.as_ref().map(|c| format!("Correspondent: {c} | "))}
                                                                 {pl.document_type.as_ref().map(|dt| format!("Type: {dt} | "))}
                                                                 <code>{pl.external_uri.clone()}</code>
@@ -2975,7 +2963,7 @@ pub fn FeedView(
                                                                     {pl.tags.iter().map(|t| view! { <span class="badge">{format!("#{t}")}</span> }).collect_view()}
                                                                 </div>
                                                             })}
-                                                            <label style="display:flex;align-items:center;gap:8px;font-size:13px;cursor:pointer;">
+                                                            <label class="u-flex u-items-center u-gap-8 u-text-13 u-pointer">
                                                                 <input
                                                                     type="checkbox"
                                                                     prop:checked=move || paperless_save_pdf.get()
@@ -2989,11 +2977,11 @@ pub fn FeedView(
                                                                 />
                                                                 <span>"Also save PDF copy to vault"</span>
                                                             </label>
-                                                            <pre style="white-space:pre-wrap;font-family:inherit;font-size:13px;max-height:460px;overflow:auto;padding:10px;background:var(--surface-2);border-radius:6px;margin:0;">
+                                                            <pre class="u-pre-wrap u-font-inherit u-text-13 u-max-h-460 u-overflow-auto u-p-10 u-bg-alt u-rounded-6 u-m-0">
                                                                 {pl.content}
                                                             </pre>
                                                             {pl.content_truncated.then(|| view! {
-                                                                <div class="muted" style="font-size:12px;">
+                                                                <div class="muted u-text-12">
                                                                     {format!("Preview truncated (total {} chars).", pl.content_total_chars)}
                                                                 </div>
                                                             })}
@@ -3006,7 +2994,7 @@ pub fn FeedView(
                                                     let members = hit.thread_messages.clone();
                                                     let src_id = hit.source_id;
                                                     return view! {
-                                                        <div style="display:flex;flex-direction:column;gap:8px;">
+                                                        <div class="u-flex u-flex-col u-gap-8">
                                                             {members.into_iter().map(|member| {
                                                                 let m_key = member_preview_key(src_id, &member);
                                                                 let m_key_exp = m_key.clone();
@@ -3018,12 +3006,11 @@ pub fn FeedView(
                                                                 let m_status = member.import_status;
                                                                 let m_doc = member.existing_document_id;
                                                                 view! {
-                                                                    <div class="section-card" style="padding:10px;">
-                                                                        <div class="filter-bar" style="justify-content:space-between;gap:8px;">
+                                                                    <div class="section-card u-p-10">
+                                                                        <div class="filter-bar u-justify-between u-gap-8">
                                                                             <button
                                                                                 type="button"
-                                                                                class="btn btn-sm"
-                                                                                style="text-align:left;flex:1;"
+                                                                                class="btn btn-sm u-text-left u-flex-1"
                                                                                 on:click=move |_| {
                                                                                     let already = expanded_members.get_untracked().contains(&m_key_click);
                                                                                     if already {
@@ -3071,14 +3058,14 @@ pub fn FeedView(
                                                                             let err_opt = thread_errors.get().get(&mk).cloned();
                                                                             let prev_opt = thread_previews.get().get(&mk).cloned();
                                                                             view! {
-                                                                                <div style="margin-top:8px;">
+                                                                                <div class="u-mt-8">
                                                                                     {if is_load {
-                                                                                        view! { <p class="muted" style="margin:0;">"Loading message..."</p> }.into_any()
+                                                                                        view! { <p class="muted u-m-0">"Loading message..."</p> }.into_any()
                                                                                     } else if let Some(err) = err_opt {
                                                                                         view! { <div class="field-error">{err}</div> }.into_any()
                                                                                     } else if let Some(prev) = prev_opt {
                                                                                         view! {
-                                                                                            <pre style="white-space:pre-wrap;font-family:inherit;font-size:13px;max-height:300px;overflow:auto;padding:8px;background:var(--surface-2);border-radius:6px;margin:0;">
+                                                                                            <pre class="u-pre-wrap u-font-inherit u-text-13 u-max-h-300 u-overflow-auto u-p-8 u-bg-alt u-rounded-6 u-m-0">
                                                                                                 {prev.body}
                                                                                             </pre>
                                                                                         }.into_any()
@@ -3099,8 +3086,8 @@ pub fn FeedView(
                                                     return ().into_any();
                                                 };
                                                 view! {
-                                                    <div style="display:flex;flex-direction:column;gap:10px;">
-                                                        <div class="muted" style="font-size:13px;">
+                                                    <div class="u-flex u-flex-col u-gap-10">
+                                                        <div class="muted u-text-13">
                                                             <div>{format!("From: {}", prev.from)}</div>
                                                             {prev.to.as_ref().map(|t| view! { <div>{format!("To: {t}")}</div> })}
                                                             {prev.cc.as_ref().map(|c| view! { <div>{format!("Cc: {c}")}</div> })}
@@ -3109,8 +3096,8 @@ pub fn FeedView(
                                                         </div>
 
                                                         {(!prev.attachments.is_empty()).then(|| view! {
-                                                            <div class="section-card" style="padding:10px;">
-                                                                <div class="field-label" style="margin-bottom:6px;">
+                                                            <div class="section-card u-p-10">
+                                                                <div class="field-label u-mb-6">
                                                                     {format!("Attachments ({})", prev.attachments.len())}
                                                                 </div>
                                                                 {prev.attachments.iter().enumerate().map(|(idx, att)| {
@@ -3122,7 +3109,7 @@ pub fn FeedView(
                                                                         format_bytes(att.size_bytes as u64)
                                                                     );
                                                                     view! {
-                                                                        <label style="display:flex;align-items:center;gap:8px;font-size:13px;margin-bottom:4px;">
+                                                                        <label class="u-flex u-items-center u-gap-8 u-text-13 u-mb-4">
                                                                             <input
                                                                                 type="checkbox"
                                                                                 disabled=!importable
@@ -3145,11 +3132,11 @@ pub fn FeedView(
                                                             </div>
                                                         })}
 
-                                                        <pre style="white-space:pre-wrap;font-family:inherit;font-size:13px;max-height:460px;overflow:auto;padding:10px;background:var(--surface-2);border-radius:6px;margin:0;">
+                                                        <pre class="u-pre-wrap u-font-inherit u-text-13 u-max-h-460 u-overflow-auto u-p-10 u-bg-alt u-rounded-6 u-m-0">
                                                             {prev.body}
                                                         </pre>
                                                         {prev.body_truncated.then(|| view! {
-                                                            <div class="muted" style="font-size:12px;">
+                                                            <div class="muted u-text-12">
                                                                 {format!("Preview truncated (total {} chars).", prev.body_total_chars)}
                                                             </div>
                                                         })}

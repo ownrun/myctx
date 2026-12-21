@@ -45,7 +45,7 @@ pub fn SettingsView(
 
     view! {
         <div class="sheet">
-            <div class="filter-bar" style="margin-bottom:18px;">
+            <div class="filter-bar u-mb-18">
                 <div class="pill-group" role="tablist" aria-label="Settings sections">
                     <button
                         type="button"
@@ -119,7 +119,7 @@ pub fn SettingsView(
                     if !sources_enabled {
                         return view! {
                             <div class="section-card">
-                                <h3 style="margin-top:0;">"Connectors are disabled"</h3>
+                                <h3 class="u-mt-0">"Connectors are disabled"</h3>
                                 <p class="muted">"External sources are not enabled on this server."</p>
                                 <button
                                     type="button"
@@ -171,7 +171,7 @@ pub fn SettingsView(
                     if !secrets_enabled {
                         return view! {
                             <div class="section-card">
-                                <h3 style="margin-top:0;">"Secret access is disabled"</h3>
+                                <h3 class="u-mt-0">"Secret access is disabled"</h3>
                                 <p class="muted">"Secret storage and approval workflows are disabled on this server."</p>
                                 <button
                                     type="button"

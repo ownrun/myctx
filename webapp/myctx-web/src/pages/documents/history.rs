@@ -208,7 +208,7 @@ pub fn HistoryPanel(
                             let mode = view_mode.get();
                             view! {
                                 <div>
-                                    <div class="muted" style="font-size:13px;margin-bottom:12px;">
+                                    <div class="muted u-text-13 u-mb-12">
                                         <span>{format!("{} by {}", detail.changed_at, detail.changed_by)}</span>
                                         {detail.actor_app.as_ref().map(|a| view! { <span>{format!(" via {a}")}</span> })}
                                         {detail.change_reason.as_ref().map(|r| view! { <span>{format!(" - {r}")}</span> })}
@@ -218,7 +218,7 @@ pub fn HistoryPanel(
                                         let body_sig = Signal::derive(move || detail.body.clone());
                                         view! {
                                             <div>
-                                                <h2 class="doc-title" style="font-size:22px;">{detail.title.clone()}</h2>
+                                                <h2 class="doc-title u-text-22">{detail.title.clone()}</h2>
                                                 <div class="tag-list">
                                                     {detail.tags.iter().cloned().map(|t| view! { <span class="tag">{t}</span> }).collect_view()}
                                                 </div>
@@ -286,7 +286,7 @@ pub fn HistoryPanel(
             </div>
 
             <aside class="sheet history-rail">
-                <div class="nav-label" style="padding:0 0 8px;">"Revisions"</div>
+                <div class="nav-label u-pb-8">"Revisions"</div>
                 {move || match versions_res.get() {
                     None => view! { <p class="muted">"Loading revisions..."</p> }.into_any(),
                     Some(Err(err)) => view! {
@@ -295,7 +295,7 @@ pub fn HistoryPanel(
                     Some(Ok(resp)) => view! {
                         <div class="revision-list">
                             {resp.hidden_earlier_versions.then(|| view! {
-                                <div class="muted" style="font-size:12px;margin-bottom:8px;">
+                                <div class="muted u-text-12 u-mb-8">
                                     "Earlier revisions before your access grant are hidden."
                                 </div>
                             })}
@@ -313,12 +313,12 @@ pub fn HistoryPanel(
                                         class:active=move || selected_ver.get() == Some(vnum)
                                         on:click=move |_| set_selected_ver.set(Some(vnum))
                                     >
-                                        <div style="display:flex;justify-content:space-between;align-items:center;">
+                                        <div class="u-flex u-justify-between u-items-center">
                                             <strong class="mono">{format!("v{vnum}")}</strong>
-                                            <span class="muted" style="font-size:11px;">{ver.changed_by}</span>
+                                            <span class="muted u-text-11">{ver.changed_by}</span>
                                         </div>
-                                        <div class="muted" style="font-size:12px;margin-top:2px;">{ver.changed_at}</div>
-                                        <div class="muted" style="font-size:11px;margin-top:2px;">{fields}</div>
+                                        <div class="muted u-text-12 u-mt-2">{ver.changed_at}</div>
+                                        <div class="muted u-text-11 u-mt-2">{fields}</div>
                                     </button>
                                 }
                             }).collect_view()}

@@ -181,8 +181,8 @@ pub fn SecretPanel(
 
     view! {
         <div class="panel-box">
-            <div class="sheet-header" style="margin-bottom:10px;">
-                <h3 style="margin:0;">"Vault Secret"</h3>
+            <div class="sheet-header u-mb-10">
+                <h3 class="u-m-0">"Vault Secret"</h3>
                 <div class="pill-group">
                     <Show when=move || doc.get().has_secret && doc.get().can_reveal_secret>
                         <button
@@ -214,7 +214,7 @@ pub fn SecretPanel(
                 </div>
             })}
 
-            <p class="muted" style="margin-top:0;">
+            <p class="muted u-mt-0">
                 {move || {
                     let d = doc.get();
                     if d.has_secret {
@@ -234,8 +234,8 @@ pub fn SecretPanel(
                 let load_val = pretty.clone();
                 let can_load = !sec.is_historical && doc.get().can_manage_secret;
                 view! {
-                    <div class="subpanel" style="margin-bottom:14px;">
-                        <div class="sheet-header" style="margin-bottom:8px;">
+                    <div class="subpanel u-mb-14">
+                        <div class="sheet-header u-mb-8">
                             <span class="badge badge-warn">
                                 {format!("Secret v{} (updated {} by {})", sec.version, sec.updated_at, sec.updated_by)}
                             </span>
@@ -303,8 +303,8 @@ pub fn SecretPanel(
             })}
 
             {move || versions.get().map(|vresp| view! {
-                <div class="subpanel" style="margin-bottom:14px;">
-                    <div class="sheet-header" style="margin-bottom:6px;">
+                <div class="subpanel u-mb-14">
+                    <div class="sheet-header u-mb-6">
                         <strong>"Secret version history"</strong>
                         <button type="button" class="btn btn-sm" on:click=move |_| set_versions.set(None)>
                             "Close"
@@ -328,19 +328,18 @@ pub fn SecretPanel(
             })}
 
             <Show when=move || doc.get().can_manage_secret>
-                <form on:submit=save_secret style="margin-top:12px;">
-                    <div class="nav-label" style="padding:0 0 6px;">
+                <form on:submit=save_secret class="u-mt-12">
+                    <div class="nav-label u-pb-6">
                         {move || if doc.get().has_secret { "Rotate secret (JSON)" } else { "Store secret (JSON)" }}
                     </div>
                     <textarea
-                        class="body-textarea"
-                        style="min-height:140px;"
+                        class="body-textarea u-min-h-140"
                         prop:value=move || draft_json.get()
                         on:input=move |ev| {
                             set_draft_json.set(event_target_value(&ev));
                         }
                     />
-                    <div class="inline-form" style="margin-top:8px;">
+                    <div class="inline-form u-mt-8">
                         <input
                             type="text"
                             placeholder="Optional audit reason..."

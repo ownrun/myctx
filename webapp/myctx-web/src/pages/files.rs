@@ -449,8 +449,8 @@ pub fn FilesView(
 
     view! {
         <div class="filter-bar">
-            <h2 style="margin:0;">"Files"</h2>
-            <div class="pill-group" style="align-items:center;">
+            <h2 class="u-m-0">"Files"</h2>
+            <div class="pill-group u-items-center">
                 <div class="inline-search-wrap">
                     <input
                         node_ref=filter_input_ref
@@ -536,7 +536,7 @@ pub fn FilesView(
                     }
                 }
             >
-                <div style="display:flex;gap:10px;align-items:center;justify-content:center;flex-wrap:wrap;margin-bottom:8px;">
+                <div class="u-flex u-gap-10 u-items-center u-justify-center u-flex-wrap u-mb-8">
                     <input
                         type="text"
                         placeholder="Optional file description..."
@@ -566,7 +566,7 @@ pub fn FilesView(
                             type="file"
                             multiple=true
                             disabled=move || uploading.get()
-                            style="display:none;"
+                            class="u-hidden"
                             on:change=move |ev: ev::Event| {
                                 if let Some(target) = ev.target()
                                     && let Ok(input) = target.dyn_into::<web_sys::HtmlInputElement>()
@@ -586,19 +586,18 @@ pub fn FilesView(
                 </div>
                 <Show when=move || uploading.get()>
                     <progress
-                        class="upload-progress-bar"
-                        style="max-width:420px;margin:0 auto 8px;"
+                        class="upload-progress-bar u-max-w-420 u-mx-auto-mb-8"
                         aria-label="Private file upload in progress"
                     ></progress>
                 </Show>
-                <div class="muted" style="font-size:12px;">
+                <div class="muted u-text-12">
                     "Drop files here or choose from disk to upload into your personal space (preflighted locally, enforced by server)."
                 </div>
             </div>
         </Show>
 
         <Show when=move || !preflight.get().is_empty()>
-            <div class="table-card" style="margin-bottom:16px;">
+            <div class="table-card u-mb-16">
                 <table>
                     <thead>
                         <tr>
@@ -654,7 +653,7 @@ pub fn FilesView(
                 when=move || !items.get().is_empty()
                 fallback=move || {
                     if error.get().is_some() {
-                        return view! { <span style="display:none;"></span> }.into_any();
+                        return view! { <span class="u-hidden"></span> }.into_any();
                     }
                     let filtered = kind.get() != FileKindFilter::All
                         || query.get().is_some()
@@ -662,10 +661,10 @@ pub fn FilesView(
                     view! {
                         <div class="empty-state-card">
                             <FolderMascot scene=if filtered { MascotScene::Search } else { MascotScene::Empty } />
-                            <h3 style="margin:0 0 6px;">
+                            <h3 class="u-mb-6-only">
                                 {if filtered { "No matching files" } else { "No files yet" }}
                             </h3>
-                            <p class="muted" style="margin:0;">
+                            <p class="muted u-m-0">
                                 {if filtered {
                                     "Try clearing the search query or file type filter."
                                 } else {
@@ -702,7 +701,7 @@ pub fn FilesView(
                                     <td>
                                         <strong>{entry.file.filename.clone()}</strong>
                                         {is_secret.then(|| view! {
-                                            <span class="badge badge-warn" style="margin-left:8px;">"Secret"</span>
+                                            <span class="badge badge-warn u-ml-8">"Secret"</span>
                                         })}
                                     </td>
                                     <td>
@@ -747,7 +746,7 @@ pub fn FilesView(
             </Show>
 
             {move || next_cursor.get().map(|cursor| view! {
-                <div style="margin-top:14px;text-align:center;">
+                <div class="u-mt-14 u-text-center">
                     <button
                         type="button"
                         class="btn btn-sm"

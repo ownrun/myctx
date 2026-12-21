@@ -118,13 +118,13 @@ pub fn FilePreviewModal(
                 aria-label=preview_label
                 on:click=move |ev: ev::MouseEvent| ev.stop_propagation()
             >
-                <div class="sheet-header" style="margin-bottom:12px;">
+                <div class="sheet-header u-mb-12">
                     <div>
-                        <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+                        <div class="u-flex u-items-center u-gap-8 u-flex-wrap">
                             <strong>{filename.clone()}</strong>
                             {is_secret.then(|| view! { <span class="badge badge-warn">"Secret"</span> })}
                         </div>
-                        <div class="muted mono" style="font-size:12px;margin-top:2px;">
+                        <div class="muted mono u-text-12 u-mt-2">
                             {format!("{mime} - {size_text}")}
                         </div>
                     </div>

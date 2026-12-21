@@ -123,7 +123,7 @@ pub fn RelationsPanel(
 
     view! {
         <div class="panel-box">
-            <h3 style="margin-top:0;">"Links & Related Documents"</h3>
+            <h3 class="u-mt-0">"Links & Related Documents"</h3>
 
             {can_write.then(|| view! {
                 <form on:submit=add_link class="inline-form">
@@ -159,12 +159,12 @@ pub fn RelationsPanel(
                 Some(Err(err)) => view! { <div class="banner banner-err"><span>{err.message}</span></div> }.into_any(),
                 Some(Ok(resp)) => view! {
                     <div>
-                        <h4 style="margin:14px 0 8px;">"Explicit links"</h4>
+                        <h4 class="u-my-14-8">"Explicit links"</h4>
                         {if resp.links.is_empty() {
                             view! { <p class="muted">"No explicit links yet."</p> }.into_any()
                         } else {
                             view! {
-                                <div class="table-card" style="margin-bottom:14px;">
+                                <div class="table-card u-mb-14">
                                     <table>
                                         <thead>
                                             <tr>
@@ -252,7 +252,7 @@ pub fn RelationsPanel(
                             }.into_any()
                         }}
 
-                        <h4 style="margin:14px 0 8px;">"Related by tags & context"</h4>
+                        <h4 class="u-my-14-8">"Related by tags & context"</h4>
                         {if resp.related.is_empty() {
                             view! { <p class="muted">"No related documents found."</p> }.into_any()
                         } else {

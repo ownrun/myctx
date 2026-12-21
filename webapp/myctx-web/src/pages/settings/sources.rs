@@ -1004,10 +1004,10 @@ pub fn SourcesSettingsView(
             {move || match active_editor.get() {
                 ActiveEditorView::List => view! {
                     <div class="section-card">
-                        <div class="filter-bar" style="justify-content:space-between;margin-bottom:14px;">
+                        <div class="filter-bar u-justify-between u-mb-14">
                             <div>
-                                <h2 style="margin:0;">"Connectors"</h2>
-                                <p class="muted" style="margin:4px 0 0;">
+                                <h2 class="u-m-0">"Connectors"</h2>
+                                <p class="muted u-mt-4-only">
                                     "Connect read-only IMAP mailboxes or Paperless-ngx instances for selective import in Feed."
                                 </p>
                             </div>
@@ -1041,8 +1041,8 @@ pub fn SourcesSettingsView(
                             let all_sources = sources.get();
                             if all_sources.is_empty() {
                                 return view! {
-                                    <div class="empty-state" style="padding:20px 0;">
-                                        <p class="muted" style="margin-top:0;">
+                                    <div class="empty-state u-py-20">
+                                        <p class="muted u-mt-0">
                                             "No external sources connected yet."
                                         </p>
                                         <div class="btn-row">
@@ -1073,7 +1073,7 @@ pub fn SourcesSettingsView(
                                 }.into_any();
                             }
                             view! {
-                                <div style="display:flex;flex-direction:column;gap:10px;">
+                                <div class="u-flex u-flex-col u-gap-10">
                                     {all_sources.into_iter().map(|src| {
                                         let src_id = src.id;
                                         let is_paperless = src.is_paperless();
@@ -1101,10 +1101,10 @@ pub fn SourcesSettingsView(
                                         let src_for_delete = src.clone();
                                         let enabled = src.enabled;
                                         view! {
-                                            <div class="section-card" style="padding:14px;">
-                                                <div class="filter-bar" style="justify-content:space-between;align-items:flex-start;gap:10px;">
+                                            <div class="section-card u-p-14">
+                                                <div class="filter-bar u-justify-between u-items-start u-gap-10">
                                                     <div>
-                                                        <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+                                                        <div class="u-flex u-items-center u-gap-8 u-flex-wrap">
                                                             <strong>{src.name.clone()}</strong>
                                                             <span class="badge">
                                                                 {if is_paperless { "Paperless-ngx" } else { "IMAP" }}
@@ -1114,12 +1114,12 @@ pub fn SourcesSettingsView(
                                                                 {if enabled { "Active" } else { "Paused" }}
                                                             </span>
                                                         </div>
-                                                        <div class="muted" style="font-size:13px;margin-top:4px;">
+                                                        <div class="muted u-text-13 u-mt-4">
                                                             <code>{subtitle}</code>
                                                             {src.last_sync_at.as_ref().map(|ts| format!(" | Last sync: {ts}"))}
                                                         </div>
                                                         {last_err.map(|e| view! {
-                                                            <div class="field-error" style="margin-top:6px;">
+                                                            <div class="field-error u-mt-6">
                                                                 {format!("Last error: {e}")}
                                                             </div>
                                                         })}
@@ -1207,10 +1207,10 @@ pub fn SourcesSettingsView(
                 }.into_any(),
                 ActiveEditorView::Picker => view! {
                     <div class="section-card">
-                        <div class="filter-bar" style="justify-content:space-between;margin-bottom:14px;">
+                        <div class="filter-bar u-justify-between u-mb-14">
                             <div>
-                                <h2 style="margin:0;">"Add connector"</h2>
-                                <p class="muted" style="margin:4px 0 0;">
+                                <h2 class="u-m-0">"Add connector"</h2>
+                                <p class="muted u-mt-4-only">
                                     "Choose an external source for selective import into your spaces."
                                 </p>
                             </div>
@@ -1224,26 +1224,24 @@ pub fn SourcesSettingsView(
                                 "Back to Connectors"
                             </button>
                         </div>
-                        <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(260px,1fr));gap:12px;">
+                        <div class="u-grid u-grid-auto-260 u-gap-12">
                             <button
                                 type="button"
-                                class="section-card"
-                                style="text-align:left;cursor:pointer;"
+                                class="section-card u-text-left u-pointer"
                                 on:click=move |_| set_add_kind.set(Some(SourceKindWire::Imap))
                             >
                                 <strong>"Email (IMAP)"</strong>
-                                <p class="muted" style="margin:6px 0 0;font-size:13px;">
+                                <p class="muted u-mt-6-only u-text-13">
                                     "Triage mailboxes and import selected messages + attachments."
                                 </p>
                             </button>
                             <button
                                 type="button"
-                                class="section-card"
-                                style="text-align:left;cursor:pointer;"
+                                class="section-card u-text-left u-pointer"
                                 on:click=move |_| set_add_kind.set(Some(SourceKindWire::Paperless))
                             >
                                 <strong>"Paperless-ngx"</strong>
-                                <p class="muted" style="margin:6px 0 0;font-size:13px;">
+                                <p class="muted u-mt-6-only u-text-13">
                                     "Browse OCR documents and import with zero-copy paperless:doc/<id> references."
                                 </p>
                             </button>
@@ -1378,7 +1376,7 @@ pub fn SourcesSettingsView(
                 }
                 ActiveEditorView::MissingEdit(_) => view! {
                     <div class="section-card">
-                        <h3 style="margin-top:0;">"Connector not found"</h3>
+                        <h3 class="u-mt-0">"Connector not found"</h3>
                         <p class="muted">"This connector no longer exists or belongs to another account."</p>
                         <button
                             type="button"
@@ -1547,12 +1545,12 @@ fn PaperlessSourceEditor(
 
     view! {
         <div class="section-card">
-            <div class="filter-bar" style="justify-content:space-between;margin-bottom:14px;">
+            <div class="filter-bar u-justify-between u-mb-14">
                 <div>
-                    <h2 style="margin:0;">
+                    <h2 class="u-m-0">
                         {move || live_source.get().map(|s| s.name).unwrap_or_else(|| "Add Paperless-ngx".to_string())}
                     </h2>
-                    <p class="muted" style="margin:4px 0 0;font-size:13px;">
+                    <p class="muted u-mt-4-only u-text-13">
                         "Browse OCR documents from Paperless-ngx and import with zero-copy paperless:doc/<id> references."
                     </p>
                 </div>
@@ -1569,7 +1567,7 @@ fn PaperlessSourceEditor(
             </div>
 
             {move || show_draft_banner.get().then(|| view! {
-                <div class="banner" style="margin-bottom:12px;">
+                <div class="banner u-mb-12">
                     <span>"Pre-filled by your AI agent - review settings and enter your API token to save."</span>
                     <button
                         type="button"
@@ -1584,26 +1582,25 @@ fn PaperlessSourceEditor(
             })}
 
             {move || live_source.get().and_then(|s| s.last_error).map(|e| view! {
-                <div class="banner banner-err" style="margin-bottom:12px;">
+                <div class="banner banner-err u-mb-12">
                     <span>{format!("Last connection error: {e}")}</span>
                 </div>
             })}
 
             {move || validation_error.get().or_else(|| server_error.get()).map(|err| view! {
-                <div class="banner banner-err" style="margin-bottom:12px;" role="alert">
+                <div class="banner banner-err u-mb-12" role="alert">
                     <span>{err}</span>
                 </div>
             })}
 
-            <form on:submit=handle_submit style="display:flex;flex-direction:column;gap:12px;">
-                <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:12px;">
+            <form on:submit=handle_submit class="u-flex u-flex-col u-gap-12">
+                <div class="u-grid u-grid-auto-220 u-gap-12">
                     <div>
                         <label class="field-label" for="pl-name">"Name"</label>
                         <input
                             id="pl-name"
                             type="text"
-                            class="text-input"
-                            style="width:100%;"
+                            class="text-input u-w-full"
                             placeholder="Home Paperless"
                             disabled=is_busy
                             prop:value=move || name.get()
@@ -1615,8 +1612,7 @@ fn PaperlessSourceEditor(
                         <input
                             id="pl-url"
                             type="text"
-                            class="text-input"
-                            style="width:100%;"
+                            class="text-input u-w-full"
                             placeholder="https://paperless.example.com"
                             disabled=is_busy
                             prop:value=move || base_url.get()
@@ -1630,8 +1626,7 @@ fn PaperlessSourceEditor(
                     <input
                         id="pl-token"
                         type="password"
-                        class="text-input"
-                        style="width:100%;"
+                        class="text-input u-w-full"
                         placeholder=if is_edit {
                             "Leave blank to keep existing token"
                         } else {
@@ -1642,19 +1637,18 @@ fn PaperlessSourceEditor(
                         prop:value=move || api_token.get()
                         on:input=move |ev| set_api_token.set(event_target_value(&ev))
                     />
-                    <div class="muted" style="font-size:12px;margin-top:4px;">
+                    <div class="muted u-text-12 u-mt-4">
                         "Encrypted at rest and never readable by AI agents."
                     </div>
                 </div>
 
-                <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:12px;">
+                <div class="u-grid u-grid-auto-220 u-gap-12">
                     <div>
                         <label class="field-label" for="pl-default-tags">"Default tags"</label>
                         <input
                             id="pl-default-tags"
                             type="text"
-                            class="text-input"
-                            style="width:100%;"
+                            class="text-input u-w-full"
                             placeholder="paperless"
                             disabled=is_busy
                             prop:value=move || default_tags.get()
@@ -1666,8 +1660,7 @@ fn PaperlessSourceEditor(
                         <input
                             id="pl-include-tags"
                             type="text"
-                            class="text-input"
-                            style="width:100%;"
+                            class="text-input u-w-full"
                             placeholder="Leave blank to show all documents"
                             disabled=is_busy
                             prop:value=move || include_tags.get()
@@ -1684,7 +1677,7 @@ fn PaperlessSourceEditor(
                     let active = parse_csv_list(&include_tags.get(), true);
                     view! {
                         <div>
-                            <div class="muted" style="font-size:12px;margin-bottom:6px;">
+                            <div class="muted u-text-12 u-mb-6">
                                 "Discovered Paperless tags (click to filter):"
                             </div>
                             <div class="pill-group">
@@ -1708,9 +1701,9 @@ fn PaperlessSourceEditor(
                     }.into_any()
                 }}
 
-                <div class="section-card" style="padding:12px;">
-                    <div class="field-label" style="margin-bottom:8px;">"Attachment storage"</div>
-                    <label style="display:flex;align-items:flex-start;gap:8px;margin-bottom:8px;cursor:pointer;">
+                <div class="section-card u-p-12">
+                    <div class="field-label u-mb-8">"Attachment storage"</div>
+                    <label class="u-flex u-items-start u-gap-8 u-mb-8 u-pointer">
                         <input
                             type="radio"
                             name="paperless-storage"
@@ -1720,12 +1713,12 @@ fn PaperlessSourceEditor(
                         />
                         <span>
                             <strong>"Reference only (paperless:doc/<id>)"</strong>
-                            <div class="muted" style="font-size:12px;">
+                            <div class="muted u-text-12">
                                 "Keep the PDF in Paperless and index OCR text in myctx."
                             </div>
                         </span>
                     </label>
-                    <label style="display:flex;align-items:flex-start;gap:8px;cursor:pointer;">
+                    <label class="u-flex u-items-start u-gap-8 u-pointer">
                         <input
                             type="radio"
                             name="paperless-storage"
@@ -1735,14 +1728,14 @@ fn PaperlessSourceEditor(
                         />
                         <span>
                             <strong>"Also save PDF copy to vault"</strong>
-                            <div class="muted" style="font-size:12px;">
+                            <div class="muted u-text-12">
                                 "Stores an encrypted copy of the PDF inside myctx vault."
                             </div>
                         </span>
                     </label>
                 </div>
 
-                <div class="btn-row" style="justify-content:flex-end;">
+                <div class="btn-row u-justify-end">
                     <button
                         type="button"
                         class="btn btn-sm"
@@ -1771,7 +1764,7 @@ fn PaperlessSourceEditor(
                 let src_delete = src.clone();
                 let is_enabled = src.enabled;
                 view! {
-                    <div style="margin-top:16px;padding-top:14px;border-top:1px solid var(--border);display:flex;flex-wrap:wrap;gap:8px;justify-content:space-between;align-items:center;">
+                    <div class="u-mt-16 u-pt-14 u-border-t u-flex u-flex-wrap u-gap-8 u-justify-between u-items-center">
                         <div class="btn-row">
                             <button
                                 type="button"
@@ -2072,12 +2065,12 @@ fn ImapSourceEditor(
 
     view! {
         <div class="section-card">
-            <div class="filter-bar" style="justify-content:space-between;margin-bottom:14px;">
+            <div class="filter-bar u-justify-between u-mb-14">
                 <div>
-                    <h2 style="margin:0;">
+                    <h2 class="u-m-0">
                         {move || live_source.get().map(|s| s.name).unwrap_or_else(|| "Connect email (IMAP)".to_string())}
                     </h2>
-                    <p class="muted" style="margin:4px 0 0;font-size:13px;">
+                    <p class="muted u-mt-4-only u-text-13">
                         {format!("Read-only mailbox connector for selective import into {target_space}.")}
                     </p>
                 </div>
@@ -2094,7 +2087,7 @@ fn ImapSourceEditor(
             </div>
 
             {move || show_draft_banner.get().then(|| view! {
-                <div class="banner" style="margin-bottom:12px;">
+                <div class="banner u-mb-12">
                     <span>"Pre-filled by your AI agent - review settings and enter your password to save."</span>
                     <button
                         type="button"
@@ -2109,21 +2102,21 @@ fn ImapSourceEditor(
             })}
 
             {move || live_source.get().and_then(|s| s.last_error).map(|e| view! {
-                <div class="banner banner-err" style="margin-bottom:12px;">
+                <div class="banner banner-err u-mb-12">
                     <span>{format!("Last connection error: {e}")}</span>
                 </div>
             })}
 
             {move || validation_error.get().or_else(|| server_error.get()).map(|err| view! {
-                <div class="banner banner-err" style="margin-bottom:12px;" role="alert">
+                <div class="banner banner-err u-mb-12" role="alert">
                     <span>{err}</span>
                 </div>
             })}
 
-            <form on:submit=handle_submit style="display:flex;flex-direction:column;gap:12px;">
+            <form on:submit=handle_submit class="u-flex u-flex-col u-gap-12">
                 {(!is_edit).then(|| view! {
                     <div>
-                        <div class="field-label" style="margin-bottom:6px;">"Email provider"</div>
+                        <div class="field-label u-mb-6">"Email provider"</div>
                         <div class="pill-group">
                             {ImapPreset::VARIANTS.iter().copied().map(|p| {
                                 view! {
@@ -2139,20 +2132,19 @@ fn ImapSourceEditor(
                                 }
                             }).collect_view()}
                         </div>
-                        <div class="muted" style="font-size:12px;margin-top:6px;">
+                        <div class="muted u-text-12 u-mt-6">
                             {move || preset.get().hint()}
                         </div>
                     </div>
                 })}
 
-                <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:12px;">
+                <div class="u-grid u-grid-auto-220 u-gap-12">
                     <div>
                         <label class="field-label" for="imap-username">"Email / Username"</label>
                         <input
                             id="imap-username"
                             type="text"
-                            class="text-input"
-                            style="width:100%;"
+                            class="text-input u-w-full"
                             placeholder="alice@example.com"
                             disabled=is_busy
                             prop:value=move || username.get()
@@ -2179,8 +2171,7 @@ fn ImapSourceEditor(
                         <input
                             id="imap-password"
                             type="password"
-                            class="text-input"
-                            style="width:100%;"
+                            class="text-input u-w-full"
                             placeholder=if is_edit {
                                 "Leave blank to keep existing password"
                             } else {
@@ -2194,14 +2185,13 @@ fn ImapSourceEditor(
                     </div>
                 </div>
 
-                <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(200px,1fr));gap:12px;">
+                <div class="u-grid u-grid-auto-200 u-gap-12">
                     <div>
                         <label class="field-label" for="imap-name">"Display Name"</label>
                         <input
                             id="imap-name"
                             type="text"
-                            class="text-input"
-                            style="width:100%;"
+                            class="text-input u-w-full"
                             placeholder="Personal Gmail"
                             disabled=is_busy
                             prop:value=move || name.get()
@@ -2216,8 +2206,7 @@ fn ImapSourceEditor(
                         <input
                             id="imap-host"
                             type="text"
-                            class="text-input"
-                            style="width:100%;"
+                            class="text-input u-w-full"
                             placeholder="imap.example.com"
                             disabled=is_busy
                             prop:value=move || host.get()
@@ -2229,8 +2218,7 @@ fn ImapSourceEditor(
                         <input
                             id="imap-port"
                             type="number"
-                            class="text-input"
-                            style="width:100%;"
+                            class="text-input u-w-full"
                             min="1"
                             max="65535"
                             disabled=is_busy
@@ -2242,8 +2230,7 @@ fn ImapSourceEditor(
                         <label class="field-label" for="imap-tls">"TLS Mode"</label>
                         <select
                             id="imap-tls"
-                            class="text-input"
-                            style="width:100%;"
+                            class="text-input u-w-full"
                             disabled=is_busy
                             prop:value=move || tls_mode.get().as_str()
                             on:change=move |ev| {
@@ -2267,14 +2254,13 @@ fn ImapSourceEditor(
                     </div>
                 </div>
 
-                <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:12px;">
+                <div class="u-grid u-grid-auto-220 u-gap-12">
                     <div>
                         <label class="field-label" for="imap-folders">"Folders"</label>
                         <input
                             id="imap-folders"
                             type="text"
-                            class="text-input"
-                            style="width:100%;"
+                            class="text-input u-w-full"
                             placeholder="INBOX"
                             disabled=is_busy
                             prop:value=move || folders_csv.get()
@@ -2283,7 +2269,7 @@ fn ImapSourceEditor(
                         {move || {
                             let noisy = noisy_selected_folders(&folders_csv.get());
                             (!noisy.is_empty()).then(|| view! {
-                                <div class="muted" style="font-size:12px;margin-top:4px;">
+                                <div class="muted u-text-12 u-mt-4">
                                     {format!("Note: selected noisy folder(s): {}", noisy.join(", "))}
                                 </div>
                             })
@@ -2294,8 +2280,7 @@ fn ImapSourceEditor(
                         <input
                             id="imap-tags"
                             type="text"
-                            class="text-input"
-                            style="width:100%;"
+                            class="text-input u-w-full"
                             placeholder="email"
                             disabled=is_busy
                             prop:value=move || default_tags_csv.get()
@@ -2312,7 +2297,7 @@ fn ImapSourceEditor(
                     let selected: HashSet<String> = parse_csv_list(&folders_csv.get(), false).into_iter().collect();
                     view! {
                         <div>
-                            <div class="muted" style="font-size:12px;margin-bottom:6px;">
+                            <div class="muted u-text-12 u-mb-6">
                                 "Discovered mailbox folders (click to toggle):"
                             </div>
                             <div class="pill-group">
@@ -2335,13 +2320,12 @@ fn ImapSourceEditor(
                     }.into_any()
                 }}
 
-                <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:12px;align-items:center;">
+                <div class="u-grid u-grid-auto-220 u-gap-12 u-items-center">
                     <div>
                         <label class="field-label" for="imap-sync-mode">"Import mode"</label>
                         <select
                             id="imap-sync-mode"
-                            class="text-input"
-                            style="width:100%;"
+                            class="text-input u-w-full"
                             disabled=is_busy
                             prop:value=move || sync_mode.get().as_str()
                             on:change=move |ev| {
@@ -2358,7 +2342,7 @@ fn ImapSourceEditor(
                             <option value="auto">"Auto-import to Documents"</option>
                         </select>
                     </div>
-                    <label style="display:flex;align-items:center;gap:8px;cursor:pointer;margin-top:16px;">
+                    <label class="u-flex u-items-center u-gap-8 u-pointer u-mt-16">
                         <input
                             type="checkbox"
                             prop:checked=move || save_attachments.get()
@@ -2386,15 +2370,14 @@ fn ImapSourceEditor(
                 </div>
 
                 {move || advanced_open.get().then(|| view! {
-                    <div class="section-card" style="padding:12px;display:flex;flex-direction:column;gap:12px;">
-                        <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(200px,1fr));gap:12px;">
+                    <div class="section-card u-p-12 u-flex u-flex-col u-gap-12">
+                        <div class="u-grid u-grid-auto-200 u-gap-12">
                             <div>
                                 <label class="field-label" for="imap-max-initial">"Initial sync limit"</label>
                                 <input
                                     id="imap-max-initial"
                                     type="number"
-                                    class="text-input"
-                                    style="width:100%;"
+                                    class="text-input u-w-full"
                                     min="1"
                                     disabled=is_busy
                                     prop:value=move || max_initial_raw.get()
@@ -2406,8 +2389,7 @@ fn ImapSourceEditor(
                                 <input
                                     id="imap-poll"
                                     type="number"
-                                    class="text-input"
-                                    style="width:100%;"
+                                    class="text-input u-w-full"
                                     min="60"
                                     max="86400"
                                     disabled=is_busy
@@ -2417,7 +2399,7 @@ fn ImapSourceEditor(
                             </div>
                         </div>
 
-                        <label style="display:flex;align-items:center;gap:8px;cursor:pointer;">
+                        <label class="u-flex u-items-center u-gap-8 u-pointer">
                             <input
                                 type="checkbox"
                                 prop:checked=move || only_matching.get()
@@ -2434,8 +2416,8 @@ fn ImapSourceEditor(
                         </label>
 
                         <div>
-                            <div class="filter-bar" style="justify-content:space-between;margin-bottom:8px;">
-                                <span class="field-label" style="margin:0;">"Sender tagging rules"</span>
+                            <div class="filter-bar u-justify-between u-mb-8">
+                                <span class="field-label u-m-0">"Sender tagging rules"</span>
                                 <button
                                     type="button"
                                     class="btn btn-sm"
@@ -2462,7 +2444,7 @@ fn ImapSourceEditor(
                                 children=move |row| {
                                     let row_id = row.id;
                                     view! {
-                                        <div style="display:grid;grid-template-columns:1fr 1fr 1fr auto;gap:8px;margin-bottom:8px;">
+                                        <div class="u-grid u-grid-3-auto u-gap-8 u-mb-8">
                                             <input
                                                 type="text"
                                                 class="text-input"
@@ -2522,7 +2504,7 @@ fn ImapSourceEditor(
                     </div>
                 })}
 
-                <div class="btn-row" style="justify-content:flex-end;">
+                <div class="btn-row u-justify-end">
                     <button
                         type="button"
                         class="btn btn-sm"
@@ -2553,7 +2535,7 @@ fn ImapSourceEditor(
                 let is_enabled = src.enabled;
                 let is_auto = src.sync_mode == SyncModeWire::Auto;
                 view! {
-                    <div style="margin-top:16px;padding-top:14px;border-top:1px solid var(--border);display:flex;flex-wrap:wrap;gap:8px;justify-content:space-between;align-items:center;">
+                    <div class="u-mt-16 u-pt-14 u-border-t u-flex u-flex-wrap u-gap-8 u-justify-between u-items-center">
                         <div class="btn-row">
                             {is_auto.then(|| view! {
                                 <button

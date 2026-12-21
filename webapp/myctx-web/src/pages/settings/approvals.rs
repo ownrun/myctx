@@ -712,7 +712,7 @@ pub fn SecretApprovalsView(
             {(!is_embedded).then(|| view! {
                 <div class="sheet-header">
                     <div>
-                        <h2 style="margin:0;">"Secret access"</h2>
+                        <h2 class="u-m-0">"Secret access"</h2>
                         <div class="muted">"Approve or revoke agent access to document secret fields and secret files."</div>
                     </div>
                     <button
@@ -787,8 +787,7 @@ pub fn SecretApprovalsView(
                             <div class="section-card">
                                 <button
                                     type="button"
-                                    class="btn btn-sm"
-                                    style="margin-bottom:10px;"
+                                    class="btn btn-sm u-mb-10"
                                     on:click=move |_| {
                                         let _ = on_select_route.try_run(SettingsRoute::secrets(None, None));
                                     }
@@ -826,7 +825,7 @@ pub fn SecretApprovalsView(
 
                     return view! {
                         <div class="section-card">
-                            <div class="filter-bar" style="margin-bottom:12px;">
+                            <div class="filter-bar u-mb-12">
                                 <button
                                     type="button"
                                     class="btn btn-sm"
@@ -843,11 +842,10 @@ pub fn SecretApprovalsView(
                                 })}
                             </div>
 
-                            <p style="margin-top:0;">
+                            <p class="u-mt-0">
                                 <button
                                     type="button"
-                                    class="btn btn-sm"
-                                    style="margin-right:6px;"
+                                    class="btn btn-sm u-mr-6"
                                     on:click=move |_| {
                                         let _ = on_select_route.try_run(SettingsRoute::agents(Some(agent_id_link.clone())));
                                     }
@@ -881,7 +879,7 @@ pub fn SecretApprovalsView(
                                 }}
                             </p>
 
-                            <div class="muted" style="margin-bottom:12px;font-size:13px;">
+                            <div class="muted u-mb-12 u-text-13">
                                 {match row.title.clone() {
                                     Some(title) => view! {
                                         <button
@@ -900,7 +898,7 @@ pub fn SecretApprovalsView(
                                     None => view! { <span>"Document unavailable"</span> }.into_any(),
                                 }}
                                 {remaining.map(|left| view! {
-                                    <span style="margin-left:8px;">{format!("{left} left")}</span>
+                                    <span class="u-ml-8">{format!("{left} left")}</span>
                                 })}
                             </div>
 
@@ -911,7 +909,7 @@ pub fn SecretApprovalsView(
                             })}
 
                             {(pending_read && row.available).then(|| download_href.map(|href| view! {
-                                <p class="muted" style="font-size:13px;">
+                                <p class="muted u-text-13">
                                     "The agent can keep a copy. "
                                     <a href=href download=file_download_name>"Download to review"</a>
                                 </p>
@@ -923,7 +921,7 @@ pub fn SecretApprovalsView(
                                 </div>
                             })}
 
-                            <div class="pill-group" style="margin-top:12px;">
+                            <div class="pill-group u-mt-12">
                                 {if pending_read {
                                     view! {
                                         <>
@@ -972,14 +970,14 @@ pub fn SecretApprovalsView(
                             </div>
 
                             {(row.decision == ApprovalDecision::Always || (pending_read && row.available && row.can_remember)).then(|| view! {
-                                <p class="muted" style="margin-top:10px;font-size:12px;">
+                                <p class="muted u-mt-10 u-text-12">
                                     "Always allow applies to this agent across devices on this account. It ends if you revoke it, the secret changes, or you lose document access."
                                 </p>
                             })}
 
-                            <details style="margin-top:12px;">
-                                <summary class="muted" style="cursor:pointer;font-size:13px;">"Details"</summary>
-                                <div class="muted" style="margin-top:8px;font-size:12px;display:flex;flex-direction:column;gap:4px;">
+                            <details class="u-mt-12">
+                                <summary class="muted u-pointer u-text-13">"Details"</summary>
+                                <div class="muted u-mt-8 u-text-12 u-flex u-flex-col u-gap-4">
                                     {row.expires_at.clone().map(|exp| view! {
                                         <div>
                                             {if pending_read { "Request expires: " } else { "Access expires: " }}
@@ -1001,7 +999,7 @@ pub fn SecretApprovalsView(
                                     })}
                                     <div>"Requested: "<span class="mono">{row.requested_at.clone()}</span></div>
                                     {has_same_token_siblings.then(|| view! {
-                                        <div style="margin-top:4px;">
+                                        <div class="u-mt-4">
                                             <button
                                                 type="button"
                                                 class="btn btn-sm"
@@ -1095,7 +1093,7 @@ pub fn SecretApprovalsView(
                             {(is_embedded && has_connection).then(|| {
                                 let aid = clear_conn_agent.clone();
                                 view! {
-                                    <div class="banner banner-warn" style="margin-bottom:12px;">
+                                    <div class="banner banner-warn u-mb-12">
                                         <span>"Showing requests from the same token. Remembered approvals apply across devices on this account."</span>
                                         <button
                                             type="button"
@@ -1112,7 +1110,7 @@ pub fn SecretApprovalsView(
 
                             {(!pending_rows.is_empty()).then(|| view! {
                                 <section class="section-card" aria-label="Pending secret requests">
-                                    <h3 style="margin-top:0;">{format!("Pending requests ({})", pending_rows.len())}</h3>
+                                    <h3 class="u-mt-0">{format!("Pending requests ({})", pending_rows.len())}</h3>
                                     {pending_rows.into_iter().map(|r| {
                                         let rid = r.id;
                                         let summary = format!(
@@ -1141,7 +1139,7 @@ pub fn SecretApprovalsView(
 
                             <section class="section-card" aria-label="Approved secret grants">
                                 <div class="filter-bar">
-                                    <h3 style="margin:0;">
+                                    <h3 class="u-m-0">
                                         {if is_embedded {
                                             format!("Approved secret access ({active_count})")
                                         } else {
@@ -1238,7 +1236,7 @@ pub fn SecretApprovalsView(
                                                 view! {
                                                     <div class="list-row">
                                                         <div>
-                                                            <div class="pill-group" style="align-items:center;">
+                                                            <div class="pill-group u-items-center">
                                                                 {if is_embedded {
                                                                     view! {
                                                                         <button
@@ -1281,9 +1279,9 @@ pub fn SecretApprovalsView(
                                                                 })}
                                                             </div>
                                                             {dup_disambiguator.map(|id| view! {
-                                                                <div class="muted mono" style="font-size:11px;">{id}</div>
+                                                                <div class="muted mono u-text-11">{id}</div>
                                                             })}
-                                                            <div class="muted" style="font-size:12px;">
+                                                            <div class="muted u-text-12">
                                                                 {doc_title}
                                                                 {left.map(|l| format!(" - {l} left")).unwrap_or_default()}
                                                             </div>
@@ -1333,7 +1331,7 @@ pub fn SecretApprovalsView(
                     <div>
                         {(!pending_rows.is_empty()).then(|| view! {
                             <section class="section-card" aria-label="Pending secret requests">
-                                <h3 style="margin-top:0;">{format!("Pending requests ({})", pending_rows.len())}</h3>
+                                <h3 class="u-mt-0">{format!("Pending requests ({})", pending_rows.len())}</h3>
                                 {pending_rows.into_iter().map(|r| {
                                     let rid = r.id;
                                     let summary = format!(
@@ -1362,7 +1360,7 @@ pub fn SecretApprovalsView(
 
                         <section class="section-card" aria-label="Shared secrets directory">
                             <div class="filter-bar">
-                                <h3 style="margin:0;">"Secrets shared with your agents"</h3>
+                                <h3 class="u-m-0">"Secrets shared with your agents"</h3>
                                 {(!groups.is_empty() || !query.is_empty()).then(|| view! {
                                     <input
                                         type="search"
@@ -1412,7 +1410,7 @@ pub fn SecretApprovalsView(
                                                             <td>
                                                                 <strong class="mono">{g.label}</strong>
                                                                 {g.first.file_id.is_some().then(|| view! {
-                                                                    <span class="badge" style="margin-left:6px;">"File"</span>
+                                                                    <span class="badge u-ml-6">"File"</span>
                                                                 })}
                                                             </td>
                                                             <td>

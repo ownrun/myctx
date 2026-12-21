@@ -1200,7 +1200,7 @@ pub fn CirclesView(
             CircleSelection::Creating => view! {
                 <div class="sheet">
                     <div class="sheet-header">
-                        <div class="pill-group" style="align-items:center;">
+                        <div class="pill-group u-items-center">
                             <button
                                 type="button"
                                 class="btn btn-sm"
@@ -1209,7 +1209,7 @@ pub fn CirclesView(
                             >
                                 "Back to circles"
                             </button>
-                            <h2 style="margin:0;">"New circle"</h2>
+                            <h2 class="u-m-0">"New circle"</h2>
                         </div>
                     </div>
 
@@ -1247,7 +1247,7 @@ pub fn CirclesView(
                             />
                         </div>
 
-                        <label class="checkbox-label" style="margin-bottom:14px;">
+                        <label class="checkbox-label u-mb-14">
                             <input
                                 type="checkbox"
                                 disabled=move || creating.get()
@@ -1263,7 +1263,7 @@ pub fn CirclesView(
                             <span>"Joint ownership (new write links to this circle automatically add all circle owners as document co-owners; turning this off keeps existing direct ownership)"</span>
                         </label>
 
-                        <div class="filter-bar" style="margin-bottom:0;">
+                        <div class="filter-bar u-mb-0">
                             <span class="muted">"You will be created as the first owner."</span>
                             <div class="pill-group">
                                 <button
@@ -1365,7 +1365,7 @@ pub fn CirclesView(
                 view! {
                     <div class="sheet">
                         <div class="sheet-header">
-                            <div class="pill-group" style="align-items:center;">
+                            <div class="pill-group u-items-center">
                                 <button
                                     type="button"
                                     class="btn btn-sm"
@@ -1373,7 +1373,7 @@ pub fn CirclesView(
                                 >
                                     "Back to circles"
                                 </button>
-                                <h2 style="margin:0;">{circle.name.clone()}</h2>
+                                <h2 class="u-m-0">{circle.name.clone()}</h2>
                                 {(!circle.my_role.is_empty()).then(|| view! {
                                     <span class="badge">{circle.my_role.clone()}</span>
                                 })}
@@ -1413,7 +1413,7 @@ pub fn CirclesView(
                         })}
 
                         <section class="section-card" aria-label="Circle overview">
-                            <h3 style="margin-top:0;">"Overview"</h3>
+                            <h3 class="u-mt-0">"Overview"</h3>
                             {move || settings_error.get().map(|err| view! {
                                 <div class="banner banner-err"><span>{err}</span></div>
                             })}
@@ -1440,7 +1440,7 @@ pub fn CirclesView(
                                         }
                                     />
                                 </div>
-                                <label class="checkbox-label" style="margin-bottom:10px;">
+                                <label class="checkbox-label u-mb-10">
                                     <input
                                         type="checkbox"
                                         disabled=move || !can_edit_settings || is_circle_busy.get()
@@ -1464,7 +1464,7 @@ pub fn CirclesView(
                                 </label>
 
                                 <Show when=settings_dirty>
-                                    <div class="filter-bar" style="margin-top:10px;margin-bottom:0;">
+                                    <div class="filter-bar u-mt-10 u-mb-0">
                                         <span class="muted">"Unsaved changes"</span>
                                         <div class="pill-group">
                                             <button
@@ -1496,7 +1496,7 @@ pub fn CirclesView(
                         </section>
 
                         <section class="section-card" aria-label="Circle members">
-                            <h3 style="margin-top:0;">
+                            <h3 class="u-mt-0">
                                 {format!("Members ({})", circle.members.len())}
                             </h3>
                             <div>
@@ -1522,7 +1522,7 @@ pub fn CirclesView(
                                     view! {
                                         <div class="list-row">
                                             <div>
-                                                <div class="pill-group" style="align-items:center;">
+                                                <div class="pill-group u-items-center">
                                                     <strong>{member_name}</strong>
                                                     {is_self.then(|| view! {
                                                         <span class="badge">"You"</span>
@@ -1531,7 +1531,7 @@ pub fn CirclesView(
                                                 <div class="muted">{subtitle}</div>
                                             </div>
 
-                                            <div class="pill-group" style="align-items:center;">
+                                            <div class="pill-group u-items-center">
                                                 {if controls.can_change_role_to_any {
                                                     let role_cur = current_role.clone();
                                                     view! {
@@ -1664,15 +1664,14 @@ pub fn CirclesView(
                                 let has_known_users = !known_users.is_empty();
                                 if !has_invitees && has_known_users {
                                     return view! {
-                                        <p class="muted" style="margin:12px 0 0 0;">
+                                        <p class="muted u-mt-12-only">
                                             "All known users are already members of this circle."
                                         </p>
                                     }.into_any();
                                 }
                                 view! {
                                     <form
-                                        class="inline-form"
-                                        style="margin-top:12px;margin-bottom:0;"
+                                        class="inline-form u-mt-12 u-mb-0"
                                         on:submit=on_invite_submit
                                     >
                                         {if has_invitees {
@@ -1730,7 +1729,7 @@ pub fn CirclesView(
                         </section>
 
                         <section class="section-card danger-card" aria-label="Danger zone">
-                            <h3 style="margin-top:0;">"Danger zone"</h3>
+                            <h3 class="u-mt-0">"Danger zone"</h3>
                             {(!is_archived).then(|| {
                                 let cname_text = cname_leave.clone();
                                 let cname_action = cname_leave.clone();
@@ -1835,7 +1834,7 @@ pub fn CirclesView(
                 <div>
                     <div class="filter-bar">
                         <div>
-                            <h2 style="margin:0;">"Circles"</h2>
+                            <h2 class="u-m-0">"Circles"</h2>
                             <div class="muted">"Shared spaces with joint ownership and role-based access."</div>
                         </div>
                         <div class="pill-group">
@@ -1868,9 +1867,9 @@ pub fn CirclesView(
                             }
                         }
                         Some(resp) if resp.circles.is_empty() => view! {
-                            <div class="section-card" style="text-align:center;padding:28px;">
-                                <h3 style="margin-top:0;">"No shared circles yet"</h3>
-                                <p class="muted" style="margin-bottom:16px;">
+                            <div class="section-card u-text-center u-p-28">
+                                <h3 class="u-mt-0">"No shared circles yet"</h3>
+                                <p class="muted u-mb-16">
                                     "Create a circle (for example family or home) to share documents with joint ownership and role-based access."
                                 </p>
                                 <button
@@ -1911,7 +1910,7 @@ pub fn CirclesView(
                                                     }
                                                 >
                                                     <td>
-                                                        <div class="pill-group" style="align-items:center;">
+                                                        <div class="pill-group u-items-center">
                                                             <strong>{c.name.clone()}</strong>
                                                             {is_archived.then(|| view! {
                                                                 <span class="badge badge-warn">"Archived"</span>
