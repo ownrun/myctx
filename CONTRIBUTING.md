@@ -35,7 +35,7 @@ Follow the [project rules](AGENTS.md#hard-rules) and run the [verification comma
 - **Dependencies** - Run `cargo machete --with-metadata`.
 - **Console** - Use the Node.js version in [CI](.github/workflows/ci.yml), run `npm ci` in `server/myctx-http/ui` and commit the rebuilt assets.
 - **Database** - [Prepare a disposable PostgreSQL cluster](docs/setup.md#prepare-postgresql). Tests create databases and change cluster roles. Run SQL tests as a cluster administrator.
-- **End-to-end tests** - Set `MYCTX_TEST_ADMIN_URL` to the cluster's TCP administrator URL and append `-- --nocapture` to the test command. Set `MYCTX_TEST_PGVECTOR=1` on a cluster with pgvector installed to include the semantic search test. Confirm no tests were skipped.
+- **Live tests** - Use a disposable PostgreSQL cluster. See [verification commands](AGENTS.md#verification-commands) for the baseline and pgvector suites.
 - **Migrations** - Check [migration reversibility](postgres/tests/postgres.rs). Test both allowed and denied access.
 
 <a name="send-the-change"></a>

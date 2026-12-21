@@ -7,7 +7,10 @@ Repo conventions and verification gates for contributors and coding agents worki
 - `domain/myctx-types/` - leaf domain value types, validated newtypes, blob primitives, and pure MIME/filename helpers (also tested with `--no-default-features` and compiled standalone for `wasm32-unknown-unknown`).
 - `domain/myctx-wire/` - portable JSON request, response, and error wire contracts shared between the server and web console (zero server/browser framework deps; compiled standalone for `wasm32-unknown-unknown`).
 - `server/myctx/` - unified `myctx` binary (`myctx --help`) and embedded role bootstrap (`sql/roles.sql`).
-- `server/myctx-e2e/` - end-to-end PostgreSQL 18 integration test crate (`tests/e2e_pg18.rs`, `publish = false`).
+- `server/myctx-api-tests/` - HTTP and MCP contract tests.
+- `server/myctx-test-support/` - service fixtures, clients and test doubles for API and administrative tests.
+- `server/myctx/tests/` - CLI, administrative operations and storage recovery tests.
+- `server/myctx-store/tests/` - indexing worker and search workload tests.
 - `server/myctx-config/` - configuration parsing, validation, and runtime prerequisite checks (zero `axum`/`sqlx`/`tokio`).
 - `server/myctx-core/` - PostgreSQL pools (`with_user_tx`), audit, runtime types, and error mapping.
 - `server/myctx-mcp/` - Streamable HTTP `/mcp` protocol and tool handlers (library only).
@@ -75,16 +78,18 @@ CARGO_INCREMENTAL=0 cargo clippy -p myctx-text -p myctx-http-client -p myctx-ui 
 CARGO_INCREMENTAL=0 cargo clippy -p myctx-text -p myctx-http-client -p myctx-ui -p myctx-web --tests --locked -- -D warnings
 CARGO_INCREMENTAL=0 cargo clippy -p myctx-config --all-targets --locked -- -D warnings
 CARGO_INCREMENTAL=0 cargo clippy -p myctx-blobs --all-targets --locked -- -D warnings
-CARGO_INCREMENTAL=0 cargo test --workspace --exclude myctx-http-client --exclude myctx-text --exclude myctx-ui --exclude myctx-web --exclude myctx-e2e --exclude myctx-postgres-tests --locked
+CARGO_INCREMENTAL=0 cargo test --workspace --exclude myctx-http-client --exclude myctx-text --exclude myctx-ui --exclude myctx-web --exclude myctx-api-tests --exclude myctx-postgres-tests --locked
 CARGO_INCREMENTAL=0 cargo test -p myctx-text -p myctx-http-client -p myctx-ui -p myctx-web --locked
 (cd webapp/myctx-web && trunk build --locked --release)
 # Use a fresh PostgreSQL 18 service with a UTF-8 LC_CTYPE such as en_US.UTF-8.
-# Set MYCTX_TEST_ADMIN_URL to its TCP administrator URL. Run these checks before
-# the pgvector suite. They create and drop cluster roles and temporary databases.
+# Set MYCTX_TEST_ADMIN_URL to its TCP administrator URL. Run one Cargo command
+# at a time per cluster. The upgrade and vector suites require pgvector.
+# Use --test postgres for the baseline suite on plain PostgreSQL.
 cargo test --locked -p myctx-postgres-tests
-# Set MYCTX_TEST_ADMIN_URL to a disposable PostgreSQL 18 cluster and MYCTX_TEST_PGVECTOR=1.
-# For the encrypted restore drill also set MYCTX_TEST_POSTGRES_CONTAINER to that disposable service's container ID.
-CARGO_INCREMENTAL=0 cargo test -p myctx-e2e --test e2e_pg18 --locked
+cargo test --locked -p myctx-api-tests
+cargo test --locked -p myctx-store --test indexing -- --ignored
+# For the encrypted restore drill set MYCTX_TEST_POSTGRES_CONTAINER to that service's container ID.
+cargo test --locked -p myctx --test operations -- --ignored
 CARGO_INCREMENTAL=0 cargo test -p myctx-types --no-default-features --locked
 bash .github/ci/dependencies.sh
 cargo deny check licenses sources advisories

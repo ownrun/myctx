@@ -1,0 +1,143 @@
+mod circles_and_links;
+mod console_circles_api;
+mod core_flows;
+mod email_and_archive;
+mod sources_and_preview;
+
+use anyhow::Result;
+use myctx_api_tests::with_server;
+use myctx_test_support::fixtures::{TestServer, json_str};
+use serde_json::json;
+
+async fn archived_document(env: &TestServer, token: &str) -> Result<String> {
+    let doc = env
+        .tool_ok(
+            token,
+            "save_document",
+            json!({
+                "title":"Archived", "reason":"create archive fixture"
+            }),
+        )
+        .await?;
+    let id = json_str(&doc, "id")?;
+    env.tool_ok(
+        token,
+        "manage_document",
+        json!({
+            "id":id, "action":"archive", "expected_version":1, "reason":"archive fixture"
+        }),
+    )
+    .await?;
+    Ok(id.to_owned())
+}
+
+#[tokio::test]
+async fn tools_and_row_level_access() -> Result<()> {
+    with_server(async |env| {
+        core_flows::tools_and_rls(env, &env.alice_jwt()?, &env.bob_jwt()?, &env.kid_jwt()?).await
+    })
+    .await
+}
+
+#[tokio::test]
+async fn uploads_downloads_and_inline_files() -> Result<()> {
+    with_server(async |env| {
+        let alice = env.alice_jwt()?;
+        let (id, uuid) = core_flows::blobs_and_gc(env, &alice, &env.bob_jwt()?).await?;
+        core_flows::inline_files_and_archive(env, &alice, &id, uuid).await
+    })
+    .await
+}
+
+#[tokio::test]
+async fn source_sync_and_preview() -> Result<()> {
+    with_server(async |env| {
+        sources_and_preview::sources_ui_and_sync(env, env.alice_jwt()?, &env.bob_jwt()?).await
+    })
+    .await
+}
+
+#[tokio::test]
+async fn circles_and_access() -> Result<()> {
+    with_server(async |env| {
+        let alice = env.alice_jwt()?;
+        let archived = archived_document(env, &alice).await?;
+        circles_and_links::circles_and_acls(
+            env,
+            &alice,
+            &env.bob_jwt()?,
+            &env.kid_jwt()?,
+            &archived,
+        )
+        .await
+    })
+    .await
+}
+
+#[tokio::test]
+async fn direct_and_raw_uploads() -> Result<()> {
+    with_server(async |env| {
+        let alice = env.alice_jwt()?;
+        let archived = archived_document(env, &alice).await?;
+        let family = env
+            .tool_ok(
+                &alice,
+                "save_document",
+                json!({
+                    "space":"family","title":"Family upload","reason":"test upload scope"
+                }),
+            )
+            .await?;
+        circles_and_links::mcp_uploads(
+            env,
+            &alice,
+            &env.bob_jwt()?,
+            &env.kid_jwt()?,
+            json_str(&family, "id")?,
+            &archived,
+        )
+        .await
+    })
+    .await
+}
+
+#[tokio::test]
+async fn document_links() -> Result<()> {
+    with_server(async |env| {
+        circles_and_links::document_links(env, &env.alice_jwt()?, &env.bob_jwt()?).await
+    })
+    .await
+}
+
+#[tokio::test]
+async fn on_demand_imports() -> Result<()> {
+    with_server(async |env| {
+        let alice = env.alice_jwt()?;
+        let (dossier, exhibit) = circles_and_links::family_documents(env, &alice).await?;
+        email_and_archive::on_demand_email(env, &alice, &env.bob_jwt()?, &dossier, &exhibit).await
+    })
+    .await
+}
+
+#[tokio::test]
+async fn archive_and_restore() -> Result<()> {
+    with_server(async |env| {
+        email_and_archive::archive_restore(env, &env.alice_jwt()?, &env.bob_jwt()?, &env.kid_jwt()?)
+            .await
+    })
+    .await
+}
+
+#[tokio::test]
+async fn console_and_mcp_sharing() -> Result<()> {
+    with_server(async |env| {
+        console_circles_api::circles_and_access_ui(
+            env,
+            &env.alice_jwt()?,
+            &env.bob_jwt()?,
+            &env.kid_jwt()?,
+        )
+        .await
+    })
+    .await
+}

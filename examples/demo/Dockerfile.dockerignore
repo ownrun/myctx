@@ -4,7 +4,9 @@
 !domain
 !server
 !webapp
-server/myctx-e2e/tests
+server/myctx-api-tests/tests
+server/myctx-store/tests
+server/myctx/tests
 server/myctx-http/ui/*
 !server/myctx-http/ui/dist
 webapp/myctx-web/dist

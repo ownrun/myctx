@@ -4,16 +4,17 @@ members = [
   "domain/myctx-wire",
   "postgres",
   "server/myctx",
+  "server/myctx-api-tests",
   "server/myctx-blobs",
   "server/myctx-config",
   "server/myctx-core",
-  "server/myctx-e2e",
   "server/myctx-files",
   "server/myctx-http",
   "server/myctx-mcp",
   "server/myctx-oauth",
   "server/myctx-sources",
   "server/myctx-store",
+  "server/myctx-test-support",
   "webapp/myctx-http-client",
   "webapp/myctx-text",
   "webapp/myctx-ui",
@@ -67,6 +68,7 @@ myctx-mcp = { path = "server/myctx-mcp" }
 myctx-oauth = { path = "server/myctx-oauth" }
 myctx-sources = { path = "server/myctx-sources" }
 myctx-store = { path = "server/myctx-store" }
+myctx-test-support = { path = "server/myctx-test-support" }
 myctx-text = { path = "webapp/myctx-text" }
 myctx-types = { path = "domain/myctx-types" }
 myctx-ui = { path = "webapp/myctx-ui" }

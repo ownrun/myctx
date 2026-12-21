@@ -1,6 +1,8 @@
 .git
 target
-server/myctx-e2e/tests
+server/myctx-api-tests/tests
+server/myctx-store/tests
+server/myctx/tests
 server/myctx-http/ui/tests
 **/node_modules
 **/.env
