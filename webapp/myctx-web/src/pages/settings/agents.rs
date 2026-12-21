@@ -958,7 +958,7 @@ pub fn AgentsSettingsView(
                         .filter(|r| {
                             (access_agent_id(r) == &agent.id || r.agent_id == agent.id)
                                 && r.available
-                                && r.decision != "pending"
+                                && !r.decision.is_pending()
                         })
                         .map(|r| r.document_id)
                         .collect();
@@ -1847,7 +1847,7 @@ mod tests {
                 "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
             )?,
             can_remember: true,
-            decision: "always".to_string(),
+            decision: myctx_wire::agents::ApprovalDecision::Always,
             requested_at: "2026-12-20T00:00:00Z".to_string(),
             granted_at: None,
             expires_at: None,

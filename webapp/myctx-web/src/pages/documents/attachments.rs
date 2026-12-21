@@ -17,7 +17,7 @@ use myctx_http_client::upload::{
     save_stored_session, should_use_chunked_multipart, slice_part_range,
 };
 use myctx_http_client::{ApiClientError, ConsoleApi, build_file_download_url};
-use myctx_types::UploadFilename;
+use myctx_types::{ShortDescription, UploadFilename};
 use myctx_ui::{AliveGuard, GenCounter, PreviewTarget, format_bytes};
 use myctx_wire::auth::UploadCapabilitiesView;
 use myctx_wire::content::{
@@ -813,12 +813,40 @@ pub fn AttachmentsPanel(
                                 "Starting encrypted upload...".to_string()
                             });
                         });
+                        let filename = match UploadFilename::try_new(&meta.filename) {
+                            Ok(name) => name,
+                            Err(err) => {
+                                set_upload_state.update(|s| {
+                                    s.phase = UploadPhase::Error;
+                                    s.error_text = Some(format!("Invalid filename: {err}"));
+                                    s.status_note = None;
+                                });
+                                run.finish();
+                                return;
+                            }
+                        };
                         let desc = meta.description.trim();
+                        let description = if desc.is_empty() {
+                            None
+                        } else {
+                            match ShortDescription::try_new(desc) {
+                                Ok(d) => Some(d),
+                                Err(err) => {
+                                    set_upload_state.update(|s| {
+                                        s.phase = UploadPhase::Error;
+                                        s.error_text = Some(format!("Invalid description: {err}"));
+                                        s.status_note = None;
+                                    });
+                                    run.finish();
+                                    return;
+                                }
+                            }
+                        };
                         let init_req = MultipartInitRequest {
                             is_secret: meta.is_secret,
-                            filename: meta.filename.clone(),
+                            filename,
                             total_size_bytes: meta.size_bytes,
-                            description: (!desc.is_empty()).then(|| desc.to_string()),
+                            description,
                             mime_type: (!meta.mime_type.is_empty()).then(|| meta.mime_type.clone()),
                             expected_sha256: None,
                             replace_file_id: meta.replace_file_id,
@@ -1280,6 +1308,13 @@ pub fn AttachmentsPanel(
             return;
         };
         if upload_state.get_untracked().phase.is_busy() {
+            return;
+        }
+        let trimmed_desc = choice.description.trim();
+        if !trimmed_desc.is_empty()
+            && let Err(err) = ShortDescription::try_new(trimmed_desc)
+        {
+            let _ = on_flash.try_run(format!("Invalid file description: {err}"));
             return;
         }
         let Some(file) = pending_file_handle.try_get_value().flatten() else {

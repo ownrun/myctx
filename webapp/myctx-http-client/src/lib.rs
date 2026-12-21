@@ -8,7 +8,7 @@ use std::pin::Pin;
 use std::sync::Arc;
 use std::time::Duration;
 
-use myctx_types::{AgentId, AgentName, OidcProviderId};
+use myctx_types::{AgentId, AgentName, CircleName, OidcProviderId, SpaceName, Username};
 use myctx_wire::OkResponse;
 use myctx_wire::agents::{
     AgentDocumentsPage, AgentDocumentsQuery, AgentLimitsRequest, AgentView, InactiveAgentView,
@@ -269,10 +269,10 @@ impl ConsoleApi {
         self.call(ApiRequest::get("/api/me"))
     }
 
-    pub fn overview(&self, space: Option<&str>) -> ApiCall<ContentOverviewResponse> {
+    pub fn overview(&self, space: Option<&SpaceName>) -> ApiCall<ContentOverviewResponse> {
         let mut ser = form_urlencoded::Serializer::new(String::new());
-        if let Some(sp) = space.filter(|s| !s.is_empty()) {
-            ser.append_pair("space", sp);
+        if let Some(sp) = space {
+            ser.append_pair("space", sp.as_str());
         }
         let qs = ser.finish();
         let path = if qs.is_empty() {
@@ -539,20 +539,20 @@ impl ConsoleApi {
     pub fn set_document_member_role(
         &self,
         id: Uuid,
-        member: &str,
+        member: &Username,
         req: &SetRoleRequest,
     ) -> ApiCall<DocumentAclMutationResponse> {
-        let seg = encode_path_segment(member);
+        let seg = encode_path_segment(member.as_str());
         self.call(ApiRequest::put(format!("/api/content/documents/{id}/members/{seg}")).json(req))
     }
 
     pub fn remove_document_member(
         &self,
         id: Uuid,
-        member: &str,
+        member: &Username,
         req: &OptionalReasonRequest,
     ) -> ApiCall<DocumentAclMutationResponse> {
-        let seg = encode_path_segment(member);
+        let seg = encode_path_segment(member.as_str());
         self.call(
             ApiRequest::delete(format!("/api/content/documents/{id}/members/{seg}")).json(req),
         )
@@ -569,20 +569,20 @@ impl ConsoleApi {
     pub fn set_document_circle_access(
         &self,
         id: Uuid,
-        circle: &str,
+        circle: &CircleName,
         req: &SetCircleAccessRequest,
     ) -> ApiCall<DocumentAclMutationResponse> {
-        let seg = encode_path_segment(circle);
+        let seg = encode_path_segment(circle.as_str());
         self.call(ApiRequest::put(format!("/api/content/documents/{id}/circles/{seg}")).json(req))
     }
 
     pub fn unlink_document_circle(
         &self,
         id: Uuid,
-        circle: &str,
+        circle: &CircleName,
         req: &OptionalReasonRequest,
     ) -> ApiCall<DocumentAclMutationResponse> {
-        let seg = encode_path_segment(circle);
+        let seg = encode_path_segment(circle.as_str());
         self.call(
             ApiRequest::delete(format!("/api/content/documents/{id}/circles/{seg}")).json(req),
         )
@@ -758,21 +758,33 @@ impl ConsoleApi {
         self.call(ApiRequest::post("/api/circles").json(req))
     }
 
-    pub fn update_circle(&self, name: &str, req: &UpdateCircleRequest) -> ApiCall<CircleEnvelope> {
-        let encoded = encode_path_segment(name);
+    pub fn update_circle(
+        &self,
+        name: &CircleName,
+        req: &UpdateCircleRequest,
+    ) -> ApiCall<CircleEnvelope> {
+        let encoded = encode_path_segment(name.as_str());
         self.call(ApiRequest::put(format!("/api/circles/{encoded}")).json(req))
     }
 
-    pub fn archive_circle(&self, name: &str, reason: Option<String>) -> ApiCall<CircleEnvelope> {
-        let encoded = encode_path_segment(name);
+    pub fn archive_circle(
+        &self,
+        name: &CircleName,
+        reason: Option<String>,
+    ) -> ApiCall<CircleEnvelope> {
+        let encoded = encode_path_segment(name.as_str());
         self.call(
             ApiRequest::post(format!("/api/circles/{encoded}/archive"))
                 .json(&OptionalReasonRequest { reason }),
         )
     }
 
-    pub fn restore_circle(&self, name: &str, reason: Option<String>) -> ApiCall<CircleEnvelope> {
-        let encoded = encode_path_segment(name);
+    pub fn restore_circle(
+        &self,
+        name: &CircleName,
+        reason: Option<String>,
+    ) -> ApiCall<CircleEnvelope> {
+        let encoded = encode_path_segment(name.as_str());
         self.call(
             ApiRequest::post(format!("/api/circles/{encoded}/restore"))
                 .json(&OptionalReasonRequest { reason }),
@@ -781,21 +793,21 @@ impl ConsoleApi {
 
     pub fn invite_circle_member(
         &self,
-        name: &str,
+        name: &CircleName,
         req: &InviteCircleMemberRequest,
     ) -> ApiCall<CircleEnvelope> {
-        let encoded = encode_path_segment(name);
+        let encoded = encode_path_segment(name.as_str());
         self.call(ApiRequest::post(format!("/api/circles/{encoded}/members")).json(req))
     }
 
     pub fn set_circle_member_role(
         &self,
-        name: &str,
-        member: &str,
+        name: &CircleName,
+        member: &Username,
         req: &SetRoleRequest,
     ) -> ApiCall<CircleEnvelope> {
-        let encoded_circle = encode_path_segment(name);
-        let encoded_member = encode_path_segment(member);
+        let encoded_circle = encode_path_segment(name.as_str());
+        let encoded_member = encode_path_segment(member.as_str());
         self.call(
             ApiRequest::put(format!(
                 "/api/circles/{encoded_circle}/members/{encoded_member}"
@@ -806,12 +818,12 @@ impl ConsoleApi {
 
     pub fn remove_circle_member(
         &self,
-        name: &str,
-        member: &str,
+        name: &CircleName,
+        member: &Username,
         reason: Option<String>,
     ) -> ApiCall<RemoveCircleMemberResponse> {
-        let encoded_circle = encode_path_segment(name);
-        let encoded_member = encode_path_segment(member);
+        let encoded_circle = encode_path_segment(name.as_str());
+        let encoded_member = encode_path_segment(member.as_str());
         self.call(
             ApiRequest::delete(format!(
                 "/api/circles/{encoded_circle}/members/{encoded_member}"
@@ -1214,11 +1226,14 @@ mod tests {
         assert_eq!(circles_call.request().group(), RouteGroup::Api);
         assert!(!circles_call.request().requires_csrf());
 
-        let archive_call = api.archive_circle("my circle", Some("done".to_string()));
+        let Ok(circle_name) = CircleName::try_new("my-circle") else {
+            panic!("valid circle name");
+        };
+        let archive_call = api.archive_circle(&circle_name, Some("done".to_string()));
         assert_eq!(archive_call.request().method(), HttpMethod::Post);
         assert_eq!(
             archive_call.request().path(),
-            "/api/circles/my%20circle/archive"
+            "/api/circles/my-circle/archive"
         );
         assert_eq!(archive_call.request().effect_kind(), Effect::Mutation);
         assert_eq!(archive_call.request().group(), RouteGroup::Api);
@@ -1293,7 +1308,10 @@ mod tests {
         assert_eq!(disabled.effective_timeout(), None);
 
         let api = ConsoleApi::new("csrf").with_timeouts(policy);
-        let mutation = api.archive_circle("family", None);
+        let Ok(family) = CircleName::try_new("family") else {
+            panic!("valid circle name");
+        };
+        let mutation = api.archive_circle(&family, None);
         assert_eq!(mutation.effective_timeout(), Some(Duration::from_secs(50)));
         assert_eq!(mutation.no_timeout().effective_timeout(), None);
 

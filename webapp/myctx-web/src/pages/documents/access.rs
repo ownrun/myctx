@@ -4,11 +4,11 @@ use leptos::ev;
 use leptos::prelude::*;
 use leptos::task::spawn_local;
 use myctx_http_client::{ApiClientError, ConsoleApi};
-use myctx_types::{CircleName, SpaceName};
+use myctx_types::{CircleName, SpaceName, Username};
 use myctx_ui::AliveGuard;
 use myctx_wire::circles::{
-    AddDocumentMemberRequest, LinkDocumentCircleRequest, MoveDocumentSpaceRequest,
-    OptionalReasonRequest, SetCircleAccessRequest, SetRoleRequest,
+    AclRole, AddDocumentMemberRequest, CircleAccess, LinkDocumentCircleRequest,
+    MoveDocumentSpaceRequest, OptionalReasonRequest, SetCircleAccessRequest, SetRoleRequest,
 };
 use myctx_wire::content::ContentDocumentDetailResponse;
 use wasm_bindgen::JsCast;
@@ -87,10 +87,17 @@ pub fn AccessPanel(
 
     let add_member = move |ev: ev::SubmitEvent| {
         ev.prevent_default();
-        let member = member_name.get().trim().to_string();
-        if member.is_empty() {
+        let member = match Username::parse_normalized(&member_name.get()) {
+            Ok(m) => m,
+            Err(err) => {
+                let _ = on_flash.try_run(err.to_string());
+                return;
+            }
+        };
+        let Some(role) = AclRole::parse_case_insensitive(&member_role.get()) else {
+            let _ = on_flash.try_run("Invalid member role.".to_string());
             return;
-        }
+        };
         let Some(client) = api_store.try_get_value() else {
             return;
         };
@@ -100,7 +107,7 @@ pub fn AccessPanel(
         let doc_now = doc.get_untracked();
         let req = AddDocumentMemberRequest {
             member,
-            role: member_role.get(),
+            role,
             confirm_share_secret: confirm_secret.get_untracked().then_some(true),
             reason: None,
         };
@@ -149,10 +156,11 @@ pub fn AccessPanel(
         let Some(alive_tok) = alive.token() else {
             return;
         };
+        let access = CircleAccess::parse_case_insensitive(&circle_access.get());
         let doc_now = doc.get_untracked();
         let req = LinkDocumentCircleRequest {
             circle,
-            access: Some(circle_access.get()),
+            access,
             confirm_share_secret: confirm_secret.get_untracked().then_some(true),
             reason: None,
         };
@@ -299,8 +307,12 @@ pub fn AccessPanel(
                                                             let Some(alive_tok) = alive.token() else {
                                                                 return;
                                                             };
-                                                            let new_role = event_target_value(&ev);
-                                                            let member = name_role.clone();
+                                                            let Some(new_role) = AclRole::parse_case_insensitive(&event_target_value(&ev)) else {
+                                                                return;
+                                                            };
+                                                            let Ok(member) = Username::parse_normalized(&name_role) else {
+                                                                return;
+                                                            };
                                                             let revert_to = prev_role.clone();
                                                             spawn_local(async move {
                                                                 let res = client.set_document_member_role(
@@ -352,7 +364,9 @@ pub fn AccessPanel(
                                                         let Some(alive_tok) = alive.token() else {
                                                             return;
                                                         };
-                                                        let member = name_rm.clone();
+                                                        let Ok(member) = Username::parse_normalized(&name_rm) else {
+                                                            return;
+                                                        };
                                                         spawn_local(async move {
                                                             let res = client.remove_document_member(
                                                                 doc_id,
@@ -453,8 +467,12 @@ pub fn AccessPanel(
                                                             let Some(alive_tok) = alive.token() else {
                                                                 return;
                                                             };
-                                                            let new_acc = event_target_value(&ev);
-                                                            let circle = cname_acc.clone();
+                                                            let Some(new_acc) = CircleAccess::parse_case_insensitive(&event_target_value(&ev)) else {
+                                                                return;
+                                                            };
+                                                            let Ok(circle) = CircleName::try_new(&cname_acc) else {
+                                                                return;
+                                                            };
                                                             let revert_to = prev_acc.clone();
                                                             spawn_local(async move {
                                                                 let res = client.set_document_circle_access(
@@ -505,7 +523,9 @@ pub fn AccessPanel(
                                                         let Some(alive_tok) = alive.token() else {
                                                             return;
                                                         };
-                                                        let circle = cname_rm.clone();
+                                                        let Ok(circle) = CircleName::try_new(&cname_rm) else {
+                                                            return;
+                                                        };
                                                         spawn_local(async move {
                                                             let res = client.unlink_document_circle(
                                                                 doc_id,

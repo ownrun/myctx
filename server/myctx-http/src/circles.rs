@@ -15,8 +15,8 @@ use myctx_store::circles::{
 };
 use myctx_store::{MemberOrder, format_opt_ts, format_ts};
 use myctx_wire::circles::{
-    AddDocumentMemberRequest, CircleEnvelope, CircleMemberView, CircleView, CirclesListQuery,
-    CirclesListResponse, CreateCircleRequest, DocumentAclMutationResponse,
+    AclRole, AddDocumentMemberRequest, CircleAccess, CircleEnvelope, CircleMemberView, CircleView,
+    CirclesListQuery, CirclesListResponse, CreateCircleRequest, DocumentAclMutationResponse,
     InviteCircleMemberRequest, LinkDocumentCircleRequest, MoveDocumentSpaceRequest,
     MoveDocumentSpaceResponse, OptionalReasonRequest, RemoveCircleMemberResponse,
     SetCircleAccessRequest, SetRoleRequest, UpdateCircleRequest,
@@ -177,10 +177,98 @@ impl TryFrom<RawLinkDocumentCircleInput> for LinkDocumentCircleRequest {
     type Error = AppError;
 
     fn try_from(raw: RawLinkDocumentCircleInput) -> Result<Self, Self::Error> {
+        let access = raw
+            .access
+            .as_deref()
+            .map(parse_circle_access_enum)
+            .transpose()?;
         Ok(Self {
             circle: CircleName::try_new(raw.circle)?,
-            access: raw.access,
+            access,
             confirm_share_secret: raw.confirm_share_secret,
+            reason: raw.reason,
+        })
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawInviteCircleMemberInput {
+    member: String,
+    role: String,
+    #[serde(default)]
+    reason: Option<String>,
+}
+
+impl TryFrom<RawInviteCircleMemberInput> for InviteCircleMemberRequest {
+    type Error = AppError;
+
+    fn try_from(raw: RawInviteCircleMemberInput) -> Result<Self, Self::Error> {
+        Ok(Self {
+            member: Username::parse_normalized(&raw.member)?,
+            role: parse_acl_role_enum(&raw.role)?,
+            reason: raw.reason,
+        })
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawSetRoleInput {
+    role: String,
+    #[serde(default)]
+    reason: Option<String>,
+}
+
+impl TryFrom<RawSetRoleInput> for SetRoleRequest {
+    type Error = AppError;
+
+    fn try_from(raw: RawSetRoleInput) -> Result<Self, Self::Error> {
+        Ok(Self {
+            role: parse_acl_role_enum(&raw.role)?,
+            reason: raw.reason,
+        })
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawAddDocumentMemberInput {
+    member: String,
+    role: String,
+    #[serde(default)]
+    confirm_share_secret: Option<bool>,
+    #[serde(default)]
+    reason: Option<String>,
+}
+
+impl TryFrom<RawAddDocumentMemberInput> for AddDocumentMemberRequest {
+    type Error = AppError;
+
+    fn try_from(raw: RawAddDocumentMemberInput) -> Result<Self, Self::Error> {
+        Ok(Self {
+            member: Username::parse_normalized(&raw.member)?,
+            role: parse_acl_role_enum(&raw.role)?,
+            confirm_share_secret: raw.confirm_share_secret,
+            reason: raw.reason,
+        })
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawSetCircleAccessInput {
+    access: String,
+    #[serde(default)]
+    reason: Option<String>,
+}
+
+impl TryFrom<RawSetCircleAccessInput> for SetCircleAccessRequest {
+    type Error = AppError;
+
+    fn try_from(raw: RawSetCircleAccessInput) -> Result<Self, Self::Error> {
+        Ok(Self {
+            access: parse_circle_access_enum(&raw.access)?,
             reason: raw.reason,
         })
     }
@@ -220,27 +308,22 @@ fn normalize_member_role(raw: &str) -> Result<String, AppError> {
         .map_err(AppError::from)
 }
 
-fn parse_acl_role(raw: &str) -> Result<&'static str, AppError> {
-    match raw.trim().to_ascii_lowercase().as_str() {
-        "read" => Ok("read"),
-        "write" => Ok("write"),
-        "owner" => Ok("owner"),
-        _ => Err(AppError::tool(
+fn parse_acl_role_enum(raw: &str) -> Result<AclRole, AppError> {
+    AclRole::parse_case_insensitive(raw).ok_or_else(|| {
+        AppError::tool(
             McpErrorCode::InvalidInput,
             "Invalid role: expected `read`, `write`, or `owner`.",
-        )),
-    }
+        )
+    })
 }
 
-fn parse_circle_access(raw: &str) -> Result<&'static str, AppError> {
-    match raw.trim().to_ascii_lowercase().as_str() {
-        "read" => Ok("read"),
-        "write" => Ok("write"),
-        _ => Err(AppError::tool(
+fn parse_circle_access_enum(raw: &str) -> Result<CircleAccess, AppError> {
+    CircleAccess::parse_case_insensitive(raw).ok_or_else(|| {
+        AppError::tool(
             McpErrorCode::InvalidInput,
             "Invalid circle access: expected `read` or `write`.",
-        )),
-    }
+        )
+    })
 }
 
 fn parse_optional_reason_body(body: &Bytes, default: &'static str) -> Result<String, AppError> {
@@ -420,12 +503,12 @@ async fn post_api_invite_circle_member(
     State(state): State<Arc<ConsoleState>>,
     Path(raw_name): Path<String>,
     Session(session): Session,
-    payload: Result<Json<InviteCircleMemberRequest>, JsonRejection>,
+    payload: Result<Json<RawInviteCircleMemberInput>, JsonRejection>,
 ) -> ApiResult {
-    let req = parse_json(payload)?;
+    let req = InviteCircleMemberRequest::try_from(parse_json(payload)?)?;
     let name = normalize_circle_name(&raw_name)?;
-    let member = normalize_member_role(&req.member)?;
-    let role = parse_acl_role(&req.role)?;
+    let member = req.member.into_inner();
+    let role = req.role.as_str();
     let reason = validate_reason(
         req.reason.as_deref(),
         "Invited circle member from web console",
@@ -454,12 +537,12 @@ async fn put_api_set_circle_member_role(
     State(state): State<Arc<ConsoleState>>,
     Path((raw_name, raw_member)): Path<(String, String)>,
     Session(session): Session,
-    payload: Result<Json<SetRoleRequest>, JsonRejection>,
+    payload: Result<Json<RawSetRoleInput>, JsonRejection>,
 ) -> ApiResult {
-    let req = parse_json(payload)?;
+    let req = SetRoleRequest::try_from(parse_json(payload)?)?;
     let name = normalize_circle_name(&raw_name)?;
     let member = normalize_member_role(&raw_member)?;
-    let new_role = parse_acl_role(&req.role)?;
+    let new_role = req.role.as_str();
     let reason = validate_reason(
         req.reason.as_deref(),
         "Updated circle member role from web console",
@@ -537,12 +620,12 @@ async fn post_api_add_document_member(
     State(state): State<Arc<ConsoleState>>,
     Path(raw_id): Path<String>,
     Session(session): Session,
-    payload: Result<Json<AddDocumentMemberRequest>, JsonRejection>,
+    payload: Result<Json<RawAddDocumentMemberInput>, JsonRejection>,
 ) -> ApiResult {
     let document_id = parse_document_id(&raw_id)?;
-    let req = parse_json(payload)?;
-    let member = normalize_member_role(&req.member)?;
-    let role = parse_acl_role(&req.role)?;
+    let req = AddDocumentMemberRequest::try_from(parse_json(payload)?)?;
+    let member = req.member.into_inner();
+    let role = req.role.as_str();
     let reason = validate_reason(req.reason.as_deref(), "Shared document from web console")?;
     let tx_ctx = state.write_tx(session.user_id, reason);
     let acl = circles_domain::add_document_member(
@@ -565,12 +648,12 @@ async fn put_api_set_document_member_role(
     State(state): State<Arc<ConsoleState>>,
     Path((raw_id, raw_member)): Path<(String, String)>,
     Session(session): Session,
-    payload: Result<Json<SetRoleRequest>, JsonRejection>,
+    payload: Result<Json<RawSetRoleInput>, JsonRejection>,
 ) -> ApiResult {
     let document_id = parse_document_id(&raw_id)?;
-    let req = parse_json(payload)?;
+    let req = SetRoleRequest::try_from(parse_json(payload)?)?;
     let member = normalize_member_role(&raw_member)?;
-    let new_role = parse_acl_role(&req.role)?;
+    let new_role = req.role.as_str();
     let reason = validate_reason(
         req.reason.as_deref(),
         "Updated document member role from web console",
@@ -635,10 +718,7 @@ async fn post_api_link_document_circle(
     let document_id = parse_document_id(&raw_id)?;
     let req = LinkDocumentCircleRequest::try_from(parse_json(payload)?)?;
     let circle = req.circle.into_inner();
-    let access = match req.access.as_deref() {
-        Some(raw) => parse_circle_access(raw)?,
-        None => "write",
-    };
+    let access = req.access.unwrap_or(CircleAccess::Write).as_str();
     let reason = validate_reason(
         req.reason.as_deref(),
         "Linked document to circle from web console",
@@ -665,12 +745,12 @@ async fn put_api_set_document_circle_access(
     State(state): State<Arc<ConsoleState>>,
     Path((raw_id, raw_circle)): Path<(String, String)>,
     Session(session): Session,
-    payload: Result<Json<SetCircleAccessRequest>, JsonRejection>,
+    payload: Result<Json<RawSetCircleAccessInput>, JsonRejection>,
 ) -> ApiResult {
     let document_id = parse_document_id(&raw_id)?;
-    let req = parse_json(payload)?;
+    let req = SetCircleAccessRequest::try_from(parse_json(payload)?)?;
     let circle = normalize_circle_name(&raw_circle)?;
-    let access = parse_circle_access(&req.access)?;
+    let access = req.access.as_str();
     let reason = validate_reason(
         req.reason.as_deref(),
         "Updated document circle access from web console",
@@ -792,14 +872,20 @@ mod tests {
         assert!(normalize_member_role("myctx_mcp").is_err());
         assert!(normalize_member_role("bad-dash").is_err());
 
-        assert_eq!(parse_acl_role("Owner").unwrap(), "owner");
-        assert_eq!(parse_acl_role("write").unwrap(), "write");
-        assert_eq!(parse_acl_role("READ").unwrap(), "read");
-        assert!(parse_acl_role("admin").is_err());
+        assert_eq!(parse_acl_role_enum("Owner").unwrap(), AclRole::Owner);
+        assert_eq!(parse_acl_role_enum("write").unwrap(), AclRole::Write);
+        assert_eq!(parse_acl_role_enum("READ").unwrap(), AclRole::Read);
+        assert!(parse_acl_role_enum("admin").is_err());
 
-        assert_eq!(parse_circle_access("write").unwrap(), "write");
-        assert_eq!(parse_circle_access("READ").unwrap(), "read");
-        assert!(parse_circle_access("owner").is_err());
+        assert_eq!(
+            parse_circle_access_enum("write").unwrap(),
+            CircleAccess::Write
+        );
+        assert_eq!(
+            parse_circle_access_enum("READ").unwrap(),
+            CircleAccess::Read
+        );
+        assert!(parse_circle_access_enum("owner").is_err());
     }
 
     #[tokio::test]
@@ -934,6 +1020,121 @@ mod tests {
 
         assert!(
             serde_json::from_str::<RawMoveDocumentSpaceInput>(r#"{"space":"family","extra":1}"#)
+                .is_err()
+        );
+    }
+
+    #[tokio::test]
+    async fn acl_and_circle_membership_raw_inputs_preserve_invalid_input_code() {
+        // Case-insensitive normalization succeeds through TryFrom.
+        let invite = InviteCircleMemberRequest::try_from(
+            serde_json::from_str::<RawInviteCircleMemberInput>(
+                r#"{"member":"  Alice ","role":"Owner"}"#,
+            )
+            .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(invite.member.as_str(), "alice");
+        assert_eq!(invite.role, AclRole::Owner);
+
+        let set_role = SetRoleRequest::try_from(
+            serde_json::from_str::<RawSetRoleInput>(r#"{"role":"READ"}"#).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(set_role.role, AclRole::Read);
+
+        let add_member = AddDocumentMemberRequest::try_from(
+            serde_json::from_str::<RawAddDocumentMemberInput>(
+                r#"{"member":"Bob","role":"WRITE","confirm_share_secret":true}"#,
+            )
+            .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(add_member.member.as_str(), "bob");
+        assert_eq!(add_member.role, AclRole::Write);
+        assert_eq!(add_member.confirm_share_secret, Some(true));
+
+        let link_circle = LinkDocumentCircleRequest::try_from(
+            serde_json::from_str::<RawLinkDocumentCircleInput>(
+                r#"{"circle":" Family ","access":"READ"}"#,
+            )
+            .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(link_circle.circle.as_str(), "family");
+        assert_eq!(link_circle.access, Some(CircleAccess::Read));
+
+        let set_access = SetCircleAccessRequest::try_from(
+            serde_json::from_str::<RawSetCircleAccessInput>(r#"{"access":"Write"}"#).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(set_access.access, CircleAccess::Write);
+
+        // Invalid roles, access levels, and member names preserve 400 + invalid_input.
+        let bad_errors = [
+            InviteCircleMemberRequest::try_from(
+                serde_json::from_str::<RawInviteCircleMemberInput>(
+                    r#"{"member":"alice","role":"admin"}"#,
+                )
+                .unwrap(),
+            )
+            .unwrap_err(),
+            InviteCircleMemberRequest::try_from(
+                serde_json::from_str::<RawInviteCircleMemberInput>(
+                    r#"{"member":"postgres","role":"read"}"#,
+                )
+                .unwrap(),
+            )
+            .unwrap_err(),
+            SetRoleRequest::try_from(
+                serde_json::from_str::<RawSetRoleInput>(r#"{"role":"superadmin"}"#).unwrap(),
+            )
+            .unwrap_err(),
+            AddDocumentMemberRequest::try_from(
+                serde_json::from_str::<RawAddDocumentMemberInput>(
+                    r#"{"member":"bad-dash","role":"read"}"#,
+                )
+                .unwrap(),
+            )
+            .unwrap_err(),
+            LinkDocumentCircleRequest::try_from(
+                serde_json::from_str::<RawLinkDocumentCircleInput>(
+                    r#"{"circle":"family","access":"owner"}"#,
+                )
+                .unwrap(),
+            )
+            .unwrap_err(),
+            SetCircleAccessRequest::try_from(
+                serde_json::from_str::<RawSetCircleAccessInput>(r#"{"access":"owner"}"#).unwrap(),
+            )
+            .unwrap_err(),
+        ];
+
+        for err in bad_errors {
+            let resp = crate::http::app_error_response(err);
+            assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
+            let body = axum::body::to_bytes(resp.into_body(), 4096).await.unwrap();
+            let json: serde_json::Value = serde_json::from_slice(&body).unwrap();
+            assert_eq!(json["code"], "invalid_input");
+            assert_eq!(json["error"]["code"], "invalid_input");
+        }
+
+        // Unknown fields are rejected on every raw input DTO.
+        assert!(
+            serde_json::from_str::<RawInviteCircleMemberInput>(
+                r#"{"member":"alice","role":"read","extra":1}"#
+            )
+            .is_err()
+        );
+        assert!(serde_json::from_str::<RawSetRoleInput>(r#"{"role":"read","extra":1}"#).is_err());
+        assert!(
+            serde_json::from_str::<RawAddDocumentMemberInput>(
+                r#"{"member":"bob","role":"read","extra":1}"#
+            )
+            .is_err()
+        );
+        assert!(
+            serde_json::from_str::<RawSetCircleAccessInput>(r#"{"access":"read","extra":1}"#)
                 .is_err()
         );
     }

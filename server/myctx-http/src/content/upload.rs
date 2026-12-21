@@ -25,7 +25,6 @@ use myctx_files::upload::{
     UploadedFileResult, commit_staged_upload,
 };
 use myctx_oauth::WebSessionUser;
-use myctx_wire::content::MultipartInitRequest;
 use serde::Deserialize;
 use uuid::Uuid;
 
@@ -121,13 +120,35 @@ fn console_multipart_err(err: AppError) -> Response {
     resp
 }
 
+/// Raw HTTP body for `POST /api/content/documents/{id}/files/multipart/init`.
+/// Kept raw at the JSON layer so `FileTransfers::init_upload` preserves its exact error ordering
+/// (`MultipartUnsupportedStore` before filename/description normalization and truncation).
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawMultipartInitInput {
+    #[serde(default)]
+    is_secret: bool,
+    filename: String,
+    total_size_bytes: u64,
+    #[serde(default)]
+    description: Option<String>,
+    #[serde(default)]
+    mime_type: Option<String>,
+    #[serde(default)]
+    expected_sha256: Option<String>,
+    #[serde(default)]
+    replace_file_id: Option<Uuid>,
+    #[serde(default)]
+    reason: Option<String>,
+}
+
 /// `POST /api/content/documents/{id}/files/multipart/init`:
 /// Initialize a durable resumable S3 multipart upload session for the target document.
 async fn post_api_content_document_file_multipart_init(
     State(state): State<Arc<ConsoleState>>,
     Path(raw_id): Path<String>,
     Session(session): Session,
-    payload: Result<Json<MultipartInitRequest>, JsonRejection>,
+    payload: Result<Json<RawMultipartInitInput>, JsonRejection>,
 ) -> ApiResult {
     let document_id = parse_document_id(&raw_id)?;
     let req = parse_json(payload)?;

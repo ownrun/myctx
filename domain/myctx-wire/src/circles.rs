@@ -1,8 +1,73 @@
-use myctx_types::{CircleName, ShortDescription, SpaceName};
+use std::fmt;
+
+use myctx_types::{CircleName, ShortDescription, SpaceName, Username};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 use crate::{DocumentCircleView, DocumentMemberView};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum AclRole {
+    Read,
+    Write,
+    Owner,
+}
+
+impl AclRole {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Read => "read",
+            Self::Write => "write",
+            Self::Owner => "owner",
+        }
+    }
+
+    pub fn parse_case_insensitive(raw: &str) -> Option<Self> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "read" => Some(Self::Read),
+            "write" => Some(Self::Write),
+            "owner" => Some(Self::Owner),
+            _ => None,
+        }
+    }
+}
+
+impl fmt::Display for AclRole {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum CircleAccess {
+    Read,
+    Write,
+}
+
+impl CircleAccess {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Read => "read",
+            Self::Write => "write",
+        }
+    }
+
+    pub fn parse_case_insensitive(raw: &str) -> Option<Self> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "read" => Some(Self::Read),
+            "write" => Some(Self::Write),
+            _ => None,
+        }
+    }
+}
+
+impl fmt::Display for CircleAccess {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CirclesListQuery {
@@ -73,8 +138,8 @@ pub struct OptionalReasonRequest {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct InviteCircleMemberRequest {
-    pub member: String,
-    pub role: String,
+    pub member: Username,
+    pub role: AclRole,
     #[serde(default)]
     pub reason: Option<String>,
 }
@@ -82,7 +147,7 @@ pub struct InviteCircleMemberRequest {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct SetRoleRequest {
-    pub role: String,
+    pub role: AclRole,
     #[serde(default)]
     pub reason: Option<String>,
 }
@@ -98,8 +163,8 @@ pub struct RemoveCircleMemberResponse {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct AddDocumentMemberRequest {
-    pub member: String,
-    pub role: String,
+    pub member: Username,
+    pub role: AclRole,
     #[serde(default)]
     pub confirm_share_secret: Option<bool>,
     #[serde(default)]
@@ -111,7 +176,7 @@ pub struct AddDocumentMemberRequest {
 pub struct LinkDocumentCircleRequest {
     pub circle: CircleName,
     #[serde(default)]
-    pub access: Option<String>,
+    pub access: Option<CircleAccess>,
     #[serde(default)]
     pub confirm_share_secret: Option<bool>,
     #[serde(default)]
@@ -121,7 +186,7 @@ pub struct LinkDocumentCircleRequest {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct SetCircleAccessRequest {
-    pub access: String,
+    pub access: CircleAccess,
     #[serde(default)]
     pub reason: Option<String>,
 }
