@@ -8,16 +8,19 @@ use myctx_types::SpaceName;
 use myctx_ui::GenCounter;
 use myctx_wire::auth::MeResponse;
 use myctx_wire::content::ContentOverviewResponse;
+use myctx_wire::sources::{SourceDefaultsView, SourceDraftView, SourceView};
 use uuid::Uuid;
 use wasm_bindgen::JsCast;
 
 use crate::pages::circles::{CirclesCoordinator, CirclesView};
 use crate::pages::documents::{DocumentReaderView, DocumentsView};
+use crate::pages::feed::{FeedRouteParams, FeedView};
 use crate::pages::files::FilesView;
 use crate::pages::settings::SettingsView;
 use crate::routes::{
-    CircleRouteTarget, ConsoleRoute, FileKindFilter, SettingsRoute, SettingsTab, ThemeMode,
-    build_login_href, build_safe_reauth_href, is_auth_redirect_error,
+    CircleRouteTarget, ConsoleRoute, FeedStatusFilter, FileKindFilter, SettingsRoute, SettingsTab,
+    SourceRouteTarget, ThemeMode, build_login_href_with_draft, build_safe_reauth_href,
+    extract_draft_token, is_auth_redirect_error,
 };
 
 /// Shared read-only signal for coordinating overlays across the app shell.
@@ -40,6 +43,7 @@ enum ActivePage {
         space: Option<SpaceName>,
         query: Option<String>,
     },
+    Feed,
     Circles,
     Settings,
 }
@@ -57,10 +61,18 @@ impl ActivePage {
                 space: space.clone(),
                 query: query.clone(),
             },
+            ConsoleRoute::Feed { .. } => Self::Feed,
             ConsoleRoute::Circles { .. } => Self::Circles,
             ConsoleRoute::Settings(_) => Self::Settings,
         }
     }
+}
+
+fn read_initial_draft_token() -> Option<String> {
+    let search = web_sys::window()
+        .and_then(|w| w.location().search().ok())
+        .unwrap_or_default();
+    extract_draft_token(&search)
 }
 
 fn read_browser_route() -> ConsoleRoute {
@@ -230,6 +242,9 @@ pub fn App() -> impl IntoView {
     let (search_query, set_search_query) = signal(String::new());
     let (flash, set_flash) = signal(Option::<String>::None);
     let (editor_unsaved, set_editor_unsaved) = signal(false);
+    let (sources, set_sources) = signal(Vec::<SourceView>::new());
+    let (pending_draft_token, set_pending_draft_token) = signal(read_initial_draft_token());
+    let (pending_draft, set_pending_draft) = signal(Option::<SourceDraftView>::None);
 
     provide_context(AppOverlayState { search_open });
 
@@ -255,13 +270,65 @@ pub fn App() -> impl IntoView {
         spawn_local(async move {
             let client = ConsoleApi::default();
             let res = client.me().await;
-            let csrf = match &res {
-                Ok(MeResponse::SignedIn { csrf_token, .. }) => Some(csrf_token.clone()),
+            let signed_in_info = match &res {
+                Ok(MeResponse::SignedIn {
+                    csrf_token,
+                    sources_enabled,
+                    sources: initial_sources,
+                    ..
+                }) => Some((
+                    csrf_token.clone(),
+                    *sources_enabled,
+                    initial_sources.clone(),
+                )),
                 _ => None,
             };
+            if let Some((_, _, initial_sources)) = &signed_in_info {
+                let _ = set_sources.try_set(initial_sources.clone());
+            }
             let _ = set_me.try_set(Some(res));
-            if let Some(token) = csrf {
-                load_overview(token);
+            if let Some((token, sources_enabled, initial_sources)) = signed_in_info {
+                load_overview(token.clone());
+                if let Some(draft_tok) = pending_draft_token.get_untracked() {
+                    let _ = set_pending_draft_token.try_set(None);
+                    if !sources_enabled {
+                        let fallback = ConsoleRoute::Documents {
+                            space: None,
+                            query: None,
+                        };
+                        replace_browser_route(&fallback);
+                        let _ = set_route.try_set(fallback);
+                        let _ = set_flash
+                            .try_set(Some("Sources are not enabled on this server.".to_string()));
+                    } else {
+                        let authed_client = ConsoleApi::new(token);
+                        match authed_client.consume_source_draft(&draft_tok).await {
+                            Ok(env) => {
+                                let existing_id = env.draft.source_id.and_then(|id| {
+                                    initial_sources.iter().find(|s| s.id == id).map(|s| s.id)
+                                });
+                                let target = match existing_id {
+                                    Some(id) => SourceRouteTarget::Edit(id),
+                                    None => SourceRouteTarget::New,
+                                };
+                                let _ = set_pending_draft.try_set(Some(env.draft));
+                                let next =
+                                    ConsoleRoute::Settings(SettingsRoute::sources(Some(target)));
+                                replace_browser_route(&next);
+                                let _ = set_route.try_set(next);
+                            }
+                            Err(err) => {
+                                let fallback = ConsoleRoute::Documents {
+                                    space: None,
+                                    query: None,
+                                };
+                                replace_browser_route(&fallback);
+                                let _ = set_route.try_set(fallback);
+                                let _ = set_flash.try_set(Some(err.message));
+                            }
+                        }
+                    }
+                }
             }
         });
     });
@@ -336,7 +403,8 @@ pub fn App() -> impl IntoView {
             Some(Err(err)) => {
                 let cur_route = route.get();
                 let return_to = cur_route.to_href();
-                let fallback_login = build_login_href(&cur_route);
+                let draft_tok = pending_draft_token.get();
+                let fallback_login = build_login_href_with_draft(&cur_route, draft_tok.as_deref());
                 let safe_reauth = build_safe_reauth_href(err.reauth_url.as_deref(), &return_to);
                 let action_label = if safe_reauth.is_some() {
                     "Re-verify sign-in"
@@ -353,7 +421,9 @@ pub fn App() -> impl IntoView {
                 }.into_any()
             }
             Some(Ok(MeResponse::SignedOut { oidc_display_name, .. })) => {
-                let login_href = move || build_login_href(&route.get());
+                let login_href = move || {
+                    build_login_href_with_draft(&route.get(), pending_draft_token.get().as_deref())
+                };
                 view! {
                     <div class="auth-card">
                         <h2 style="margin-top:0;">"Sign in to myctx"</h2>
@@ -370,21 +440,48 @@ pub fn App() -> impl IntoView {
                 user_id,
                 user,
                 display_name,
+                target_space,
                 csrf_token,
                 allow_secrets,
                 sources_enabled,
                 oidc_display_name,
                 uploads,
+                defaults,
                 ..
             })) => {
                 let current_user_id = user_id.to_string();
                 let current_username = user.into_inner();
+                let target_space_str = target_space;
+                let source_defaults = defaults.unwrap_or(SourceDefaultsView {
+                    max_initial_messages: 50,
+                    poll_interval_secs: 300,
+                });
                 let api = ConsoleApi::new(csrf_token.clone());
                 let csrf_for_retry = csrf_token.clone();
                 let circles_coordinator = CirclesCoordinator::new();
                 let on_circles_mutated = Callback::new({
+                    let token = csrf_token.clone();
+                    move |()| load_overview(token.clone())
+                });
+                let on_sources_mutated = Callback::new({
                     let token = csrf_token;
                     move |()| load_overview(token.clone())
+                });
+                let feed_source_id = Signal::derive(move || match route.get() {
+                    ConsoleRoute::Feed { source, .. } => source,
+                    _ => None,
+                });
+                let feed_status = Signal::derive(move || match route.get() {
+                    ConsoleRoute::Feed { status, .. } => status,
+                    _ => FeedStatusFilter::New,
+                });
+                let feed_query = Signal::derive(move || match route.get() {
+                    ConsoleRoute::Feed { query, .. } => query,
+                    _ => None,
+                });
+                let feed_link_id = Signal::derive(move || match route.get() {
+                    ConsoleRoute::Feed { link, .. } => link,
+                    _ => None,
                 });
                 let on_select_circle_target = Callback::new(move |circle: Option<CircleRouteTarget>| {
                     navigate(ConsoleRoute::Circles { circle });
@@ -465,6 +562,31 @@ pub fn App() -> impl IntoView {
                                 >
                                     <span>"Files"</span>
                                 </button>
+                                {sources_enabled.then(|| view! {
+                                    <button
+                                        type="button"
+                                        class="nav-item"
+                                        class:active=move || matches!(route.get(), ConsoleRoute::Feed { .. })
+                                        on:click=move |_| navigate(ConsoleRoute::Feed {
+                                            source: None,
+                                            status: FeedStatusFilter::New,
+                                            query: None,
+                                            link: None,
+                                        })
+                                    >
+                                        <span>"Feed"</span>
+                                        <span class="muted">
+                                            {move || {
+                                                let n = sources.get().len();
+                                                if n > 0 {
+                                                    n.to_string()
+                                                } else {
+                                                    String::new()
+                                                }
+                                            }}
+                                        </span>
+                                    </button>
+                                })}
                                 <button
                                     type="button"
                                     class="nav-item"
@@ -487,6 +609,22 @@ pub fn App() -> impl IntoView {
                                 >
                                     <span>"Account"</span>
                                 </button>
+                                {sources_enabled.then(|| view! {
+                                    <button
+                                        type="button"
+                                        class="nav-item"
+                                        class:active=move || matches!(
+                                            route.get(),
+                                            ConsoleRoute::Settings(SettingsRoute { tab: SettingsTab::Sources, .. })
+                                        )
+                                        on:click=move |_| navigate(ConsoleRoute::Settings(SettingsRoute::sources(None)))
+                                    >
+                                        <span>"Connectors"</span>
+                                        <span class="muted">
+                                            {move || sources.get().len().to_string()}
+                                        </span>
+                                    </button>
+                                })}
                                 <button
                                     type="button"
                                     class="nav-item"
@@ -660,6 +798,55 @@ pub fn App() -> impl IntoView {
                                                 />
                                             }.into_any()
                                         }
+                                        ActivePage::Feed => {
+                                            if !sources_enabled {
+                                                return view! {
+                                                    <div class="sheet">
+                                                        <div class="section-card">
+                                                            <h3 style="margin-top:0;">"Sources are disabled"</h3>
+                                                            <p class="muted">"External sources are not enabled on this server."</p>
+                                                            <button
+                                                                type="button"
+                                                                class="btn btn-sm"
+                                                                on:click=move |_| navigate(ConsoleRoute::Documents {
+                                                                    space: None,
+                                                                    query: None,
+                                                                })
+                                                            >
+                                                                "Back to Documents"
+                                                            </button>
+                                                        </div>
+                                                    </div>
+                                                }.into_any();
+                                            }
+                                            view! {
+                                                <FeedView
+                                                    api=api
+                                                    sources=sources
+                                                    selected_source_id=feed_source_id
+                                                    status_filter=feed_status
+                                                    route_query=feed_query
+                                                    route_link_id=feed_link_id
+                                                    allowed_spaces=allowed_spaces
+                                                    target_space=target_space_str.clone()
+                                                    on_update_route=Callback::new(move |params: FeedRouteParams| {
+                                                        navigate(ConsoleRoute::Feed {
+                                                            source: params.source,
+                                                            status: params.status,
+                                                            query: params.query,
+                                                            link: params.link,
+                                                        });
+                                                    })
+                                                    on_open_doc=Callback::new(move |id| navigate(ConsoleRoute::Document { id }))
+                                                    on_open_sources_settings=Callback::new(move |()| {
+                                                        navigate(ConsoleRoute::Settings(SettingsRoute::sources(None)));
+                                                    })
+                                                    on_imported_doc=on_sources_mutated
+                                                    on_flash=move |msg| set_flash.set(Some(msg))
+                                                    on_auth_err=handle_auth_error
+                                                />
+                                            }.into_any()
+                                        }
                                         ActivePage::Circles => {
                                             let uname = current_username.clone();
                                             view! {
@@ -683,12 +870,28 @@ pub fn App() -> impl IntoView {
                                             <SettingsView
                                                 api=api
                                                 secrets_enabled=allow_secrets
+                                                sources_enabled=sources_enabled
+                                                sources=sources
+                                                set_sources=set_sources
+                                                source_defaults=source_defaults.clone()
+                                                target_space=target_space_str.clone()
+                                                pending_draft=pending_draft
+                                                set_pending_draft=set_pending_draft
                                                 route=settings_route
                                                 on_select_route=on_select_settings
                                                 on_replace_route=Callback::new(move |next: SettingsRoute| {
                                                     replace_route(ConsoleRoute::Settings(next));
                                                 })
                                                 on_open_doc=Callback::new(move |id| navigate(ConsoleRoute::Document { id }))
+                                                on_open_feed_source=Callback::new(move |source| {
+                                                    navigate(ConsoleRoute::Feed {
+                                                        source,
+                                                        status: FeedStatusFilter::New,
+                                                        query: None,
+                                                        link: None,
+                                                    });
+                                                })
+                                                on_sources_synced=on_sources_mutated
                                                 on_signed_out=on_signed_out
                                                 theme=theme
                                                 set_theme=set_theme

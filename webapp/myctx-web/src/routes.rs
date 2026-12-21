@@ -10,8 +10,55 @@ pub enum CircleRouteTarget {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SourceRouteTarget {
+    New,
+    Edit(Uuid),
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum FeedStatusFilter {
+    #[default]
+    New,
+    Imported,
+    Dismissed,
+    All,
+}
+
+impl FeedStatusFilter {
+    pub const ALL: [Self; 4] = [Self::New, Self::Imported, Self::Dismissed, Self::All];
+
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::New => "New",
+            Self::Imported => "Imported",
+            Self::Dismissed => "Skipped",
+            Self::All => "All",
+        }
+    }
+
+    pub const fn query_value(self) -> Option<&'static str> {
+        match self {
+            Self::New => None,
+            Self::Imported => Some("imported"),
+            Self::Dismissed => Some("dismissed"),
+            Self::All => Some("all"),
+        }
+    }
+
+    pub fn from_query(raw: Option<&str>) -> Self {
+        match raw.map(|s| s.trim().to_ascii_lowercase()).as_deref() {
+            Some("imported") => Self::Imported,
+            Some("dismissed") => Self::Dismissed,
+            Some("all") => Self::All,
+            _ => Self::New,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SettingsTab {
     Account,
+    Sources,
     Agents,
     Secrets,
 }
@@ -55,6 +102,7 @@ impl AuditFilter {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SettingsRoute {
     pub tab: SettingsTab,
+    pub source: Option<SourceRouteTarget>,
     pub agent: Option<AgentId>,
     pub field: Option<SecretFieldId>,
     pub connection: Option<ConnectionId>,
@@ -71,6 +119,7 @@ impl SettingsRoute {
     pub fn account_with_audit(audit_filter: AuditFilter) -> Self {
         Self {
             tab: SettingsTab::Account,
+            source: None,
             agent: None,
             field: None,
             connection: None,
@@ -80,9 +129,23 @@ impl SettingsRoute {
         }
     }
 
+    pub fn sources(source: Option<SourceRouteTarget>) -> Self {
+        Self {
+            tab: SettingsTab::Sources,
+            source,
+            agent: None,
+            field: None,
+            connection: None,
+            focus_approval: None,
+            shared_grant: None,
+            audit_filter: AuditFilter::All,
+        }
+    }
+
     pub fn agents(agent: Option<AgentId>) -> Self {
         Self {
             tab: SettingsTab::Agents,
+            source: None,
             agent,
             field: None,
             connection: None,
@@ -95,6 +158,7 @@ impl SettingsRoute {
     pub fn agents_connection(agent: AgentId, connection: ConnectionId) -> Self {
         Self {
             tab: SettingsTab::Agents,
+            source: None,
             agent: Some(agent),
             field: None,
             connection: Some(connection),
@@ -107,6 +171,7 @@ impl SettingsRoute {
     pub fn secrets(field: Option<SecretFieldId>, focus_approval: Option<Uuid>) -> Self {
         Self {
             tab: SettingsTab::Secrets,
+            source: None,
             agent: None,
             field,
             connection: None,
@@ -120,6 +185,7 @@ impl SettingsRoute {
     pub fn secrets_shared(shared_grant: Uuid) -> Self {
         Self {
             tab: SettingsTab::Secrets,
+            source: None,
             agent: None,
             field: None,
             connection: None,
@@ -223,6 +289,12 @@ pub enum ConsoleRoute {
         space: Option<SpaceName>,
         query: Option<String>,
     },
+    Feed {
+        source: Option<Uuid>,
+        status: FeedStatusFilter,
+        query: Option<String>,
+        link: Option<Uuid>,
+    },
     Circles {
         circle: Option<CircleRouteTarget>,
     },
@@ -256,6 +328,26 @@ impl ConsoleRoute {
                     ser.append_pair("q", q);
                 }
             }
+            Self::Feed {
+                source,
+                status,
+                query,
+                link,
+            } => {
+                ser.append_pair("tab", "feed");
+                if let Some(src_id) = source {
+                    ser.append_pair("source", &src_id.to_string());
+                }
+                if let Some(st) = status.query_value() {
+                    ser.append_pair("status", st);
+                }
+                if let Some(q) = query.as_deref().map(str::trim).filter(|q| !q.is_empty()) {
+                    ser.append_pair("q", q);
+                }
+                if let Some(link_id) = link {
+                    ser.append_pair("link", &link_id.to_string());
+                }
+            }
             Self::Circles { circle } => {
                 ser.append_pair("tab", "circles");
                 match circle {
@@ -273,6 +365,18 @@ impl ConsoleRoute {
                     ser.append_pair("tab", "auth");
                     if let Some(audit) = settings.audit_filter.query_value() {
                         ser.append_pair("audit", audit);
+                    }
+                }
+                SettingsTab::Sources => {
+                    ser.append_pair("tab", "sources");
+                    match settings.source {
+                        Some(SourceRouteTarget::New) => {
+                            ser.append_pair("source", "new");
+                        }
+                        Some(SourceRouteTarget::Edit(id)) => {
+                            ser.append_pair("source", &id.to_string());
+                        }
+                        None => {}
                     }
                 }
                 SettingsTab::Agents => {
@@ -329,6 +433,9 @@ impl ConsoleRoute {
         let mut view: Option<String> = None;
         let mut approval: Option<String> = None;
         let mut audit: Option<String> = None;
+        let mut source: Option<String> = None;
+        let mut status: Option<String> = None;
+        let mut link: Option<String> = None;
 
         for (k, v) in form_urlencoded::parse(raw.as_bytes()) {
             match k.as_ref() {
@@ -347,6 +454,9 @@ impl ConsoleRoute {
                 "view" => view = Some(v.into_owned()),
                 "approval" => approval = Some(v.into_owned()),
                 "audit" => audit = Some(v.into_owned()),
+                "source" => source = Some(v.into_owned()),
+                "status" => status = Some(v.into_owned()),
+                "link" => link = Some(v.into_owned()),
                 _ => {}
             }
         }
@@ -394,6 +504,23 @@ impl ConsoleRoute {
                 space: validated_space,
                 query: cleaned_query,
             },
+            Some("feed") => Self::Feed {
+                source: source.and_then(|s| Uuid::parse_str(s.trim()).ok()),
+                status: FeedStatusFilter::from_query(status.as_deref()),
+                query: cleaned_query,
+                link: link.and_then(|s| Uuid::parse_str(s.trim()).ok()),
+            },
+            Some("sources") => {
+                let parsed_source = source.and_then(|raw| {
+                    let trimmed = raw.trim();
+                    if trimmed.eq_ignore_ascii_case("new") {
+                        Some(SourceRouteTarget::New)
+                    } else {
+                        Uuid::parse_str(trimmed).ok().map(SourceRouteTarget::Edit)
+                    }
+                });
+                Self::Settings(SettingsRoute::sources(parsed_source))
+            }
             Some("circles") => {
                 let parsed_circle = if action
                     .as_deref()
@@ -421,6 +548,7 @@ impl ConsoleRoute {
                 };
                 Self::Settings(SettingsRoute {
                     tab: SettingsTab::Agents,
+                    source: None,
                     agent: sel,
                     field: None,
                     connection: conn,
@@ -442,6 +570,7 @@ impl ConsoleRoute {
                     let conn = parse_conn(connection);
                     Self::Settings(SettingsRoute {
                         tab: SettingsTab::Agents,
+                        source: None,
                         agent: agent_sel,
                         field: None,
                         connection: conn,
@@ -452,6 +581,7 @@ impl ConsoleRoute {
                 } else {
                     Self::Settings(SettingsRoute {
                         tab: SettingsTab::Secrets,
+                        source: None,
                         agent: None,
                         field: if focus_approval.is_some() || shared_grant.is_some() {
                             None
@@ -471,6 +601,7 @@ impl ConsoleRoute {
             None if focus_approval.is_some() || shared_grant.is_some() => {
                 Self::Settings(SettingsRoute {
                     tab: SettingsTab::Secrets,
+                    source: None,
                     agent: None,
                     field: None,
                     connection: None,
@@ -505,9 +636,38 @@ pub fn is_auth_redirect_error(err: &ApiClientError) -> bool {
             && err.reauth_url.is_some())
 }
 
+/// Extract a one-time agent source setup draft token (`?draft=<tok>`) from `window.location.search`.
+/// Intentionally separate from `ConsoleRoute` so untrusted Markdown links canonicalized via
+/// `ConsoleRoute::canonicalize_search` never smuggle `?draft=` tokens.
+pub fn extract_draft_token(search: &str) -> Option<String> {
+    let raw = search.strip_prefix('?').unwrap_or(search);
+    for (k, v) in form_urlencoded::parse(raw.as_bytes()) {
+        if k == "draft" {
+            let trimmed = v.trim();
+            if !trimmed.is_empty() && trimmed.len() <= 256 && !trimmed.chars().any(char::is_control)
+            {
+                return Some(trimmed.to_string());
+            }
+        }
+    }
+    None
+}
+
 /// Build `/login?return_to=...` preserving the active route across OIDC sign-in.
+#[cfg(test)]
 pub fn build_login_href(route: &ConsoleRoute) -> String {
-    let return_to = route.to_href();
+    build_login_href_with_draft(route, None)
+}
+
+pub fn build_login_href_with_draft(route: &ConsoleRoute, draft_token: Option<&str>) -> String {
+    let return_to = if let Some(tok) = draft_token.map(str::trim).filter(|t| !t.is_empty()) {
+        let qs = form_urlencoded::Serializer::new(String::new())
+            .append_pair("draft", tok)
+            .finish();
+        format!("/?{qs}")
+    } else {
+        route.to_href()
+    };
     if return_to == "/" {
         return "/login".to_string();
     }
@@ -626,6 +786,18 @@ mod tests {
                 space: Some(family),
                 query: Some("vaccine".to_string()),
             },
+            ConsoleRoute::Feed {
+                source: None,
+                status: FeedStatusFilter::New,
+                query: None,
+                link: None,
+            },
+            ConsoleRoute::Feed {
+                source: Some(doc_id),
+                status: FeedStatusFilter::All,
+                query: Some("invoice".to_string()),
+                link: Some(doc_id),
+            },
             ConsoleRoute::Circles { circle: None },
             ConsoleRoute::Circles {
                 circle: Some(CircleRouteTarget::New),
@@ -640,6 +812,11 @@ mod tests {
             },
             ConsoleRoute::Settings(SettingsRoute::account()),
             ConsoleRoute::Settings(SettingsRoute::account_with_audit(AuditFilter::Sessions)),
+            ConsoleRoute::Settings(SettingsRoute::sources(None)),
+            ConsoleRoute::Settings(SettingsRoute::sources(Some(SourceRouteTarget::New))),
+            ConsoleRoute::Settings(SettingsRoute::sources(Some(SourceRouteTarget::Edit(
+                doc_id,
+            )))),
             ConsoleRoute::Settings(SettingsRoute::agents(Some(AgentId::try_new(AGENT_DIGEST)?))),
             ConsoleRoute::Settings(SettingsRoute::agents_connection(
                 AgentId::try_new(AGENT_DIGEST)?,
@@ -700,6 +877,22 @@ mod tests {
         assert_eq!(
             ConsoleRoute::from_search("?tab=auth&audit=identity"),
             ConsoleRoute::Settings(SettingsRoute::account_with_audit(AuditFilter::Identities))
+        );
+        // Draft tokens are extracted explicitly and never leaked through canonicalize_search.
+        assert_eq!(
+            extract_draft_token("?draft=abc123_tok"),
+            Some("abc123_tok".to_string())
+        );
+        assert_eq!(ConsoleRoute::canonicalize_search("?draft=abc123_tok"), None);
+        assert_eq!(
+            build_login_href_with_draft(
+                &ConsoleRoute::Documents {
+                    space: None,
+                    query: None,
+                },
+                Some("tok123"),
+            ),
+            "/login?return_to=%2F%3Fdraft%3Dtok123"
         );
         Ok(())
     }

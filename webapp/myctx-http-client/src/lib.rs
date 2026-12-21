@@ -9,7 +9,6 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use myctx_types::{AgentId, AgentName, CircleName, OidcProviderId, Username};
-use myctx_wire::OkResponse;
 use myctx_wire::agents::{
     AgentDocumentsPage, AgentDocumentsQuery, AgentLimitsRequest, AgentView, InactiveAgentView,
     SecretApprovalView,
@@ -38,6 +37,14 @@ use myctx_wire::content::{
     SecretRevealRequest, SecretRevealResponse, SecretVersionsResponse,
     UpdateContentDocumentRequest, UploadedFileView, VersionDetailQuery,
 };
+use myctx_wire::sources::{
+    DraftEnvelope, EmailFeedPayload, EmailFeedResponse, EmailImportPayload, EmailPreviewPayload,
+    EmailThreadImportPayload, EmailTriagePayload, EmailTriageResponse, GetEmailOutcomeView,
+    ImportEmailOutcomeView, PaperlessImportPayload, PaperlessPreviewOutcomeView,
+    PaperlessPreviewPayload, PaperlessTriagePayload, PaperlessTriageResponse, SourceEnvelope,
+    SourcePayload, SourceTestResponse, SourceToggleResponse, SourcesListEnvelope, SyncResponse,
+};
+use myctx_wire::{DeletedResponse, OkResponse};
 use url::form_urlencoded;
 use uuid::Uuid;
 use web_sys::{AbortSignal, Blob};
@@ -935,6 +942,159 @@ impl ConsoleApi {
     ) -> ApiCall<OkResponse> {
         self.call(ApiRequest::post(format!("/api/secret-approvals/{id}")).json(req))
     }
+
+    // ========================================================================
+    // External Sources, IMAP Email Feed & Paperless-ngx
+    // ========================================================================
+
+    pub fn consume_source_draft(&self, token: &str) -> ApiCall<DraftEnvelope> {
+        let encoded = encode_path_segment(token);
+        self.call(ApiRequest::get(format!("/api/draft/{encoded}")))
+    }
+
+    pub fn sources(&self) -> ApiCall<SourcesListEnvelope> {
+        self.call(ApiRequest::get("/api/sources"))
+    }
+
+    pub fn create_source(&self, payload: &SourcePayload) -> ApiCall<SourceEnvelope> {
+        self.call(ApiRequest::post("/api/sources").json(payload))
+    }
+
+    pub fn update_source(
+        &self,
+        source_id: Uuid,
+        payload: &SourcePayload,
+    ) -> ApiCall<SourceEnvelope> {
+        self.call(ApiRequest::put(format!("/api/sources/{source_id}")).json(payload))
+    }
+
+    pub fn delete_source(&self, source_id: Uuid) -> ApiCall<DeletedResponse> {
+        self.call(ApiRequest::delete(format!("/api/sources/{source_id}")))
+    }
+
+    pub fn toggle_source(&self, source_id: Uuid) -> ApiCall<SourceToggleResponse> {
+        self.call(ApiRequest::post(format!("/api/sources/{source_id}/toggle")))
+    }
+
+    pub fn test_source(&self, source_id: Uuid) -> ApiCall<SourceTestResponse> {
+        self.call(
+            ApiRequest::post(format!("/api/sources/{source_id}/test"))
+                .route_group(RouteGroup::Slow)
+                .effect(Effect::Read),
+        )
+    }
+
+    pub fn sync_source(&self, source_id: Uuid) -> ApiCall<SyncResponse> {
+        self.call(
+            ApiRequest::post(format!("/api/sources/{source_id}/sync"))
+                .route_group(RouteGroup::Slow),
+        )
+    }
+
+    pub fn sources_feed(&self, req: &EmailFeedPayload) -> ApiCall<EmailFeedResponse> {
+        self.call(
+            ApiRequest::post("/api/sources/feed")
+                .route_group(RouteGroup::Slow)
+                .effect(Effect::Read)
+                .json(req),
+        )
+    }
+
+    pub fn preview_source_email(
+        &self,
+        source_id: Uuid,
+        req: &EmailPreviewPayload,
+    ) -> ApiCall<GetEmailOutcomeView> {
+        self.call(
+            ApiRequest::post(format!("/api/sources/{source_id}/emails/preview"))
+                .route_group(RouteGroup::Slow)
+                .effect(Effect::Read)
+                .json(req),
+        )
+    }
+
+    pub fn import_source_email(
+        &self,
+        source_id: Uuid,
+        req: &EmailImportPayload,
+    ) -> ApiCall<ImportEmailOutcomeView> {
+        self.call(
+            ApiRequest::post(format!("/api/sources/{source_id}/emails/import"))
+                .route_group(RouteGroup::Slow)
+                .json(req),
+        )
+    }
+
+    pub fn import_source_email_thread(
+        &self,
+        source_id: Uuid,
+        req: &EmailThreadImportPayload,
+    ) -> ApiCall<ImportEmailOutcomeView> {
+        self.call(
+            ApiRequest::post(format!("/api/sources/{source_id}/emails/import-thread"))
+                .route_group(RouteGroup::Slow)
+                .json(req),
+        )
+    }
+
+    pub fn dismiss_source_email(
+        &self,
+        source_id: Uuid,
+        req: &EmailTriagePayload,
+    ) -> ApiCall<EmailTriageResponse> {
+        self.call(ApiRequest::post(format!("/api/sources/{source_id}/emails/dismiss")).json(req))
+    }
+
+    pub fn undismiss_source_email(
+        &self,
+        source_id: Uuid,
+        req: &EmailTriagePayload,
+    ) -> ApiCall<EmailTriageResponse> {
+        self.call(ApiRequest::post(format!("/api/sources/{source_id}/emails/undismiss")).json(req))
+    }
+
+    pub fn preview_paperless(
+        &self,
+        source_id: Uuid,
+        req: &PaperlessPreviewPayload,
+    ) -> ApiCall<PaperlessPreviewOutcomeView> {
+        self.call(
+            ApiRequest::post(format!("/api/sources/{source_id}/paperless/preview"))
+                .route_group(RouteGroup::Slow)
+                .effect(Effect::Read)
+                .json(req),
+        )
+    }
+
+    pub fn import_paperless(
+        &self,
+        source_id: Uuid,
+        req: &PaperlessImportPayload,
+    ) -> ApiCall<ImportEmailOutcomeView> {
+        self.call(
+            ApiRequest::post(format!("/api/sources/{source_id}/paperless/import"))
+                .route_group(RouteGroup::Slow)
+                .json(req),
+        )
+    }
+
+    pub fn dismiss_paperless(
+        &self,
+        source_id: Uuid,
+        req: &PaperlessTriagePayload,
+    ) -> ApiCall<PaperlessTriageResponse> {
+        self.call(ApiRequest::post(format!("/api/sources/{source_id}/paperless/dismiss")).json(req))
+    }
+
+    pub fn undismiss_paperless(
+        &self,
+        source_id: Uuid,
+        req: &PaperlessTriagePayload,
+    ) -> ApiCall<PaperlessTriageResponse> {
+        self.call(
+            ApiRequest::post(format!("/api/sources/{source_id}/paperless/undismiss")).json(req),
+        )
+    }
 }
 
 /// Percent-encode an arbitrary single URL path segment (RFC 3986 unreserved characters kept).
@@ -1282,6 +1442,44 @@ mod tests {
             "/api/auth/identities/id%2Fabc"
         );
         assert!(unlink_call.request().requires_csrf());
+
+        // External sources & feed calls: verify slow vs standard route groups and effects.
+        let src_id = Uuid::from_u128(0xABCD);
+        let draft_call = api.consume_source_draft("tok/123");
+        assert_eq!(draft_call.request().path(), "/api/draft/tok%2F123");
+        assert_eq!(draft_call.request().group(), RouteGroup::Api);
+        assert!(!draft_call.request().requires_csrf());
+
+        let feed_call = api.sources_feed(&EmailFeedPayload::default());
+        assert_eq!(feed_call.request().method(), HttpMethod::Post);
+        assert_eq!(feed_call.request().path(), "/api/sources/feed");
+        assert_eq!(feed_call.request().group(), RouteGroup::Slow);
+        assert_eq!(feed_call.request().effect_kind(), Effect::Read);
+        assert!(feed_call.request().requires_csrf());
+
+        let test_call = api.test_source(src_id);
+        assert_eq!(
+            test_call.request().path(),
+            format!("/api/sources/{src_id}/test")
+        );
+        assert_eq!(test_call.request().group(), RouteGroup::Slow);
+        assert_eq!(test_call.request().effect_kind(), Effect::Read);
+
+        let sync_call = api.sync_source(src_id);
+        assert_eq!(
+            sync_call.request().path(),
+            format!("/api/sources/{src_id}/sync")
+        );
+        assert_eq!(sync_call.request().group(), RouteGroup::Slow);
+        assert_eq!(sync_call.request().effect_kind(), Effect::Mutation);
+
+        let pl_dismiss = api.dismiss_paperless(src_id, &PaperlessTriagePayload { doc_id: 7 });
+        assert_eq!(
+            pl_dismiss.request().path(),
+            format!("/api/sources/{src_id}/paperless/dismiss")
+        );
+        assert_eq!(pl_dismiss.request().group(), RouteGroup::Api);
+        assert_eq!(pl_dismiss.request().effect_kind(), Effect::Mutation);
     }
 
     #[test]

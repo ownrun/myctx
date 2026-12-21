@@ -29,12 +29,30 @@ pub enum SourceKindWire {
     Paperless,
 }
 
+impl SourceKindWire {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Imap => "imap",
+            Self::Paperless => "paperless",
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum ImapTlsModeWire {
     #[default]
     Implicit,
     StartTls,
+}
+
+impl ImapTlsModeWire {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Implicit => "implicit",
+            Self::StartTls => "starttls",
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -45,6 +63,15 @@ pub enum SyncModeWire {
     Auto,
 }
 
+impl SyncModeWire {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Manual => "manual",
+            Self::Auto => "auto",
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum EmailImportStatusWire {
@@ -52,6 +79,35 @@ pub enum EmailImportStatusWire {
     Imported,
     Archived,
     Dismissed,
+}
+
+impl EmailImportStatusWire {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::New => "new",
+            Self::Imported => "imported",
+            Self::Archived => "archived",
+            Self::Dismissed => "dismissed",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ImportEmailStatusWire {
+    Created,
+    Existing,
+    ArchivedSkip,
+}
+
+impl ImportEmailStatusWire {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Created => "created",
+            Self::Existing => "existing",
+            Self::ArchivedSkip => "archived_skip",
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -103,6 +159,33 @@ pub struct SourcePayload {
     pub include_tags: Vec<String>,
     #[serde(default)]
     pub save_pdf: bool,
+}
+
+impl Default for SourcePayload {
+    fn default() -> Self {
+        Self {
+            kind: None,
+            name: String::new(),
+            host: String::new(),
+            port: default_imap_port(),
+            tls_mode: ImapTlsModeWire::Implicit.as_str().to_string(),
+            username: String::new(),
+            password: String::new(),
+            folders: Vec::new(),
+            default_tags: Vec::new(),
+            sender_rules_text: String::new(),
+            only_matching_rules: false,
+            save_attachments: true,
+            max_initial_messages: None,
+            poll_interval_secs: None,
+            sync_mode: None,
+            enabled: true,
+            base_url: String::new(),
+            api_token: String::new(),
+            include_tags: Vec::new(),
+            save_pdf: false,
+        }
+    }
 }
 
 impl fmt::Debug for SourcePayload {
@@ -346,6 +429,20 @@ pub struct SourceView {
     pub last_error: Option<String>,
 }
 
+impl SourceView {
+    pub fn source_kind(&self) -> SourceKindWire {
+        if self.kind.eq_ignore_ascii_case("paperless") {
+            SourceKindWire::Paperless
+        } else {
+            SourceKindWire::Imap
+        }
+    }
+
+    pub fn is_paperless(&self) -> bool {
+        self.source_kind() == SourceKindWire::Paperless
+    }
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SourceDraftView {
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -435,4 +532,249 @@ pub struct SyncOutcomeView {
 pub struct SyncResponse {
     pub outcome: SyncOutcomeView,
     pub source: SourceView,
+}
+
+/// Union response returned by `POST /api/sources/{id}/test` across IMAP and Paperless connectors.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SourceTestResponse {
+    #[serde(default)]
+    pub ok: Option<bool>,
+    #[serde(default)]
+    pub folders: Option<Vec<String>>,
+    #[serde(default)]
+    pub document_count: Option<u64>,
+    #[serde(default)]
+    pub tags: Option<Vec<String>>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct EmailFeedSourceStatusView {
+    pub source_id: Uuid,
+    pub source_name: String,
+    #[serde(default)]
+    pub kind: SourceKindWire,
+    #[serde(default)]
+    pub folder: String,
+    #[serde(default)]
+    pub uidvalidity: Option<u32>,
+    pub ok: bool,
+    #[serde(default)]
+    pub error: Option<String>,
+    #[serde(default)]
+    pub hit_count: usize,
+    #[serde(default)]
+    pub new_count: usize,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct EmailFeedCountsView {
+    #[serde(default)]
+    pub new: usize,
+    #[serde(default)]
+    pub imported: usize,
+    #[serde(default)]
+    pub dismissed: usize,
+    #[serde(default)]
+    pub archived: usize,
+    #[serde(default)]
+    pub total: usize,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct EmailThreadMemberView {
+    pub uid: u32,
+    pub uidvalidity: u32,
+    pub folder: String,
+    pub from: String,
+    pub subject: String,
+    #[serde(default)]
+    pub date: Option<String>,
+    #[serde(default)]
+    pub has_attachments: bool,
+    #[serde(default)]
+    pub external_key: Option<String>,
+    pub import_status: EmailImportStatusWire,
+    #[serde(default)]
+    pub existing_document_id: Option<Uuid>,
+    #[serde(default)]
+    pub existing_space: Option<String>,
+    #[serde(default)]
+    pub matched: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct EmailFeedHitView {
+    pub source_id: Uuid,
+    pub source_name: String,
+    #[serde(default)]
+    pub kind: SourceKindWire,
+    #[serde(default)]
+    pub folder: String,
+    #[serde(default)]
+    pub uidvalidity: u32,
+    #[serde(default)]
+    pub uid: u32,
+    #[serde(default)]
+    pub from: String,
+    #[serde(default)]
+    pub to: String,
+    #[serde(default)]
+    pub subject: String,
+    #[serde(default)]
+    pub date: Option<String>,
+    #[serde(default)]
+    pub message_id: Option<String>,
+    #[serde(default)]
+    pub size_bytes: u32,
+    #[serde(default)]
+    pub unseen: bool,
+    #[serde(default)]
+    pub has_attachments: bool,
+    #[serde(default)]
+    pub external_key: Option<String>,
+    pub import_status: EmailImportStatusWire,
+    #[serde(default)]
+    pub existing_document_id: Option<Uuid>,
+    #[serde(default)]
+    pub existing_space: Option<String>,
+    #[serde(default)]
+    pub doc_id: Option<u64>,
+    #[serde(default)]
+    pub correspondent: Option<String>,
+    #[serde(default)]
+    pub document_type: Option<String>,
+    #[serde(default)]
+    pub paperless_tags: Option<Vec<String>>,
+    #[serde(default)]
+    pub original_file_name: Option<String>,
+    #[serde(default)]
+    pub external_uri: Option<String>,
+    #[serde(default)]
+    pub archive_serial_number: Option<i64>,
+    #[serde(default)]
+    pub thread_id: Option<String>,
+    #[serde(default)]
+    pub thread_count: usize,
+    #[serde(default)]
+    pub thread_participants: Vec<String>,
+    #[serde(default)]
+    pub thread_messages: Vec<EmailThreadMemberView>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct EmailFeedResponse {
+    #[serde(default)]
+    pub cached: bool,
+    #[serde(default)]
+    pub sources: Vec<EmailFeedSourceStatusView>,
+    #[serde(default)]
+    pub counts: EmailFeedCountsView,
+    #[serde(default)]
+    pub messages: Vec<EmailFeedHitView>,
+    #[serde(default)]
+    pub next_before: Option<String>,
+    #[serde(default)]
+    pub has_more: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct EmailAttachmentMetaView {
+    pub filename: String,
+    pub mime_type: String,
+    pub size_bytes: usize,
+    pub importable: bool,
+    #[serde(default)]
+    pub is_inline: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GetEmailOutcomeView {
+    pub source_id: Uuid,
+    pub source_name: String,
+    pub folder: String,
+    pub uid: u32,
+    pub uidvalidity: u32,
+    pub from: String,
+    #[serde(default)]
+    pub to: Option<String>,
+    #[serde(default)]
+    pub cc: Option<String>,
+    #[serde(default)]
+    pub reply_to: Option<String>,
+    pub subject: String,
+    #[serde(default)]
+    pub date: Option<String>,
+    #[serde(default)]
+    pub message_id: Option<String>,
+    pub external_key: String,
+    pub import_status: EmailImportStatusWire,
+    #[serde(default)]
+    pub existing_document_id: Option<Uuid>,
+    #[serde(default)]
+    pub existing_space: Option<String>,
+    pub body: String,
+    pub body_total_chars: usize,
+    pub body_truncated: bool,
+    #[serde(default)]
+    pub attachments: Vec<EmailAttachmentMetaView>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PaperlessPreviewOutcomeView {
+    pub source_id: Uuid,
+    pub source_name: String,
+    pub doc_id: u64,
+    pub title: String,
+    #[serde(default)]
+    pub correspondent: Option<String>,
+    #[serde(default)]
+    pub document_type: Option<String>,
+    #[serde(default)]
+    pub tags: Vec<String>,
+    #[serde(default)]
+    pub created: Option<String>,
+    #[serde(default)]
+    pub archive_serial_number: Option<i64>,
+    #[serde(default)]
+    pub original_file_name: Option<String>,
+    pub external_key: String,
+    pub external_uri: String,
+    #[serde(default)]
+    pub default_save_pdf: bool,
+    pub import_status: EmailImportStatusWire,
+    #[serde(default)]
+    pub existing_document_id: Option<Uuid>,
+    #[serde(default)]
+    pub existing_space: Option<String>,
+    pub content: String,
+    pub content_total_chars: usize,
+    pub content_truncated: bool,
+}
+
+/// Unified import outcome returned by email, thread, and Paperless import endpoints.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ImportEmailOutcomeView {
+    pub outcome: ImportEmailStatusWire,
+    pub document_id: Uuid,
+    pub space: String,
+    pub title: String,
+    pub external_key: String,
+    #[serde(default)]
+    pub attachments_saved: u32,
+    #[serde(default)]
+    pub link_added: bool,
+    #[serde(default)]
+    pub messages_imported: Option<usize>,
+    #[serde(default)]
+    pub pdf_saved: Option<bool>,
+    #[serde(default)]
+    pub external_uri: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PaperlessTriageResponse {
+    pub source_id: Uuid,
+    pub doc_id: u64,
+    pub external_key: String,
+    pub import_status: EmailImportStatusWire,
 }

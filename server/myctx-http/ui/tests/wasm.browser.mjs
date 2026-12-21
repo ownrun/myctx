@@ -751,3 +751,473 @@ test('settings secrets tab resolves approval hash deep-link, details, reactive e
     return new URL(window.location.href).searchParams.get('field') === field;
   }, FIELD_1);
 });
+
+test('sources settings consumes ?draft= setup link, connects Paperless-ngx, discovers tags, and toggles/deletes', async (t) => {
+  const page = await browserPage(t);
+
+  const createdId = '01950000-0000-7000-8000-00000000c001';
+  let draftConsumed = false;
+  let createdPayload = null;
+  let testCalls = 0;
+  let toggled = false;
+  let deleted = false;
+
+  await page.route('**/api/**', async (route) => {
+    const req = route.request();
+    const url = new URL(req.url());
+    if (url.pathname === '/api/me') {
+      await route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({
+          authenticated: true,
+          sources_enabled: true,
+          allow_secrets: false,
+          user_id: '01950000-0000-7000-8000-000000000001',
+          user: 'alice',
+          display_name: 'Alice',
+          target_space: 'alice',
+          csrf_token: 'csrf-sources',
+          oidc_display_name: 'Dex',
+          uploads: { multipart_enabled: false, single_shot_enabled: false, upload_cutoff_bytes: 0, max_blob_bytes: 0 },
+          defaults: { max_initial_messages: 50, poll_interval_secs: 300 },
+          sources: [],
+        }),
+      });
+      return;
+    }
+    if (url.pathname === '/api/content/overview') {
+      await route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({
+          total_documents: 0,
+          allowed_spaces: ['alice'],
+          can_access_vault: false,
+          email_count: 0,
+          archived_count: 0,
+          expiring_soon_count: 0,
+          spaces: [{ space: 'alice', document_count: 0 }],
+          circles: [],
+          tags: [],
+        }),
+      });
+      return;
+    }
+    if (url.pathname === '/api/draft/tok-setup-123' && req.method() === 'GET') {
+      draftConsumed = true;
+      await route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({
+          draft: {
+            kind: 'paperless',
+            name: 'Home Paperless',
+            base_url: 'https://paperless.example.com',
+            default_tags: ['paperless'],
+            save_pdf: false,
+          },
+        }),
+      });
+      return;
+    }
+    if (url.pathname === '/api/sources' && req.method() === 'POST') {
+      createdPayload = JSON.parse(req.postData() ?? '{}');
+      await route.fulfill({
+        status: 201,
+        contentType: 'application/json',
+        body: JSON.stringify({
+          source: {
+            id: createdId,
+            kind: 'paperless',
+            name: createdPayload.name,
+            host: '',
+            port: 0,
+            tls_mode: 'implicit',
+            username: '',
+            folders: [],
+            default_tags: createdPayload.default_tags,
+            sender_rules_text: '',
+            only_matching_rules: false,
+            save_attachments: false,
+            max_initial_messages: 0,
+            poll_interval_secs: 0,
+            sync_mode: 'manual',
+            base_url: createdPayload.base_url,
+            include_tags: createdPayload.include_tags,
+            save_pdf: createdPayload.save_pdf,
+            enabled: true,
+            last_sync_at: null,
+            last_success_at: null,
+            next_sync_at: null,
+            last_sync_count: 0,
+            consecutive_errors: 0,
+            last_error: null,
+          },
+        }),
+      });
+      return;
+    }
+    if (url.pathname === `/api/sources/${createdId}/test` && req.method() === 'POST') {
+      testCalls += 1;
+      await route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({
+          ok: true,
+          document_count: 14,
+          tags: ['medical', 'tax'],
+        }),
+      });
+      return;
+    }
+    if (url.pathname === `/api/sources/${createdId}/toggle` && req.method() === 'POST') {
+      toggled = true;
+      await route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({ enabled: false }),
+      });
+      return;
+    }
+    if (url.pathname === `/api/sources/${createdId}` && req.method() === 'DELETE') {
+      deleted = true;
+      await route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({ deleted: true }),
+      });
+      return;
+    }
+    await route.abort();
+  });
+
+  await page.goto('http://127.0.0.1:4175/?draft=tok-setup-123', { waitUntil: 'domcontentloaded' });
+  await page.getByText('Pre-filled by your AI agent').waitFor();
+  assert.equal(draftConsumed, true);
+  // Draft token must be stripped from the address bar immediately.
+  assert.equal(new URL(page.url()).searchParams.get('draft'), null);
+  assert.equal(new URL(page.url()).searchParams.get('tab'), 'sources');
+
+  assert.equal(await page.locator('#pl-name').inputValue(), 'Home Paperless');
+  assert.equal(await page.locator('#pl-url').inputValue(), 'https://paperless.example.com');
+
+  await page.locator('#pl-token').fill('pl-secret-token');
+  await page.getByRole('button', { name: 'Connect Paperless-ngx' }).click();
+
+  await page.getByText('14 documents accessible (2 tags)').waitFor();
+  assert.equal(createdPayload?.api_token, 'pl-secret-token');
+  assert.equal(testCalls, 1);
+  // Discovered tag chips appear immediately after auto-test.
+  await page.getByRole('button', { name: '#medical' }).waitFor();
+
+  await page.getByRole('button', { name: 'Back to Connectors' }).click();
+  await page.getByRole('button', { name: 'Pause' }).click();
+  await page.getByText('"Home Paperless" paused.').waitFor();
+  assert.equal(toggled, true);
+
+  await page.getByRole('button', { name: 'Delete' }).click();
+  await page.getByRole('button', { name: 'Delete connector' }).click();
+  await page.getByText('Deleted "Home Paperless".').waitFor();
+  assert.equal(deleted, true);
+});
+
+test('sources feed previews IMAP email and Paperless doc, imports with attachments, and skips with undo', async (t) => {
+  const page = await browserPage(t);
+
+  const imapId = '01950000-0000-7000-8000-00000000c010';
+  const plId = '01950000-0000-7000-8000-00000000c011';
+  const importedDocId = '01950000-0000-7000-8000-00000000d099';
+  let importReqBody = null;
+  let dismissedPl = false;
+  let undismissedPl = false;
+
+  await page.route('**/api/**', async (route) => {
+    const req = route.request();
+    const url = new URL(req.url());
+    if (url.pathname === '/api/me') {
+      await route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({
+          authenticated: true,
+          sources_enabled: true,
+          allow_secrets: false,
+          user_id: '01950000-0000-7000-8000-000000000001',
+          user: 'alice',
+          display_name: 'Alice',
+          target_space: 'alice',
+          csrf_token: 'csrf-feed',
+          oidc_display_name: 'Dex',
+          uploads: { multipart_enabled: false, single_shot_enabled: false, upload_cutoff_bytes: 0, max_blob_bytes: 0 },
+          defaults: { max_initial_messages: 50, poll_interval_secs: 300 },
+          sources: [
+            {
+              id: imapId,
+              kind: 'imap',
+              name: 'Personal Gmail',
+              host: 'imap.gmail.com',
+              port: 993,
+              tls_mode: 'implicit',
+              username: 'alice@example.com',
+              folders: ['INBOX'],
+              default_tags: ['email'],
+              sender_rules_text: '',
+              only_matching_rules: false,
+              save_attachments: true,
+              max_initial_messages: 50,
+              poll_interval_secs: 300,
+              sync_mode: 'manual',
+              enabled: true,
+              last_sync_at: null,
+              last_success_at: null,
+              next_sync_at: null,
+              last_sync_count: 0,
+              consecutive_errors: 0,
+              last_error: null,
+            },
+            {
+              id: plId,
+              kind: 'paperless',
+              name: 'Home Paperless',
+              host: '',
+              port: 0,
+              tls_mode: 'implicit',
+              username: '',
+              folders: [],
+              default_tags: ['paperless'],
+              sender_rules_text: '',
+              only_matching_rules: false,
+              save_attachments: false,
+              max_initial_messages: 0,
+              poll_interval_secs: 0,
+              sync_mode: 'manual',
+              base_url: 'https://paperless.example.com',
+              include_tags: [],
+              save_pdf: false,
+              enabled: true,
+              last_sync_at: null,
+              last_success_at: null,
+              next_sync_at: null,
+              last_sync_count: 0,
+              consecutive_errors: 0,
+              last_error: null,
+            },
+          ],
+        }),
+      });
+      return;
+    }
+    if (url.pathname === '/api/content/overview') {
+      await route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({
+          total_documents: 1,
+          allowed_spaces: ['alice', 'family'],
+          can_access_vault: false,
+          email_count: 0,
+          archived_count: 0,
+          expiring_soon_count: 0,
+          spaces: [{ space: 'alice', document_count: 1 }],
+          circles: [],
+          tags: [],
+        }),
+      });
+      return;
+    }
+    if (url.pathname === '/api/sources/feed' && req.method() === 'POST') {
+      await route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({
+          cached: false,
+          sources: [
+            { source_id: imapId, source_name: 'Personal Gmail', kind: 'imap', folder: 'INBOX', uidvalidity: 7, ok: true, error: null, hit_count: 1, new_count: 1 },
+            { source_id: plId, source_name: 'Home Paperless', kind: 'paperless', folder: '', uidvalidity: 0, ok: true, error: null, hit_count: 1, new_count: 1 },
+          ],
+          counts: { new: 2, imported: 0, dismissed: 0, archived: 0, total: 2 },
+          messages: [
+            {
+              source_id: imapId,
+              source_name: 'Personal Gmail',
+              kind: 'imap',
+              folder: 'INBOX',
+              uidvalidity: 7,
+              uid: 42,
+              from: 'Lee <lee@example.com>',
+              to: 'alice@example.com',
+              subject: 'Quarterly dental receipt',
+              date: '2026-12-20T09:00:00Z',
+              message_id: '<m1@example.com>',
+              size_bytes: 2048,
+              unseen: true,
+              has_attachments: true,
+              external_key: 'email:42',
+              import_status: 'new',
+              existing_document_id: null,
+              existing_space: null,
+              thread_id: null,
+              thread_count: 1,
+              thread_participants: [],
+              thread_messages: [],
+            },
+            {
+              source_id: plId,
+              source_name: 'Home Paperless',
+              kind: 'paperless',
+              folder: '',
+              uidvalidity: 0,
+              uid: 99,
+              from: '',
+              to: '',
+              subject: 'Clinic Lab Summary',
+              date: '2026-12-19T12:00:00Z',
+              message_id: null,
+              size_bytes: 0,
+              unseen: false,
+              has_attachments: true,
+              external_key: 'paperless:99',
+              import_status: 'new',
+              existing_document_id: null,
+              existing_space: null,
+              doc_id: 99,
+              correspondent: 'City Clinic',
+              document_type: 'Lab Report',
+              paperless_tags: ['medical'],
+              external_uri: 'paperless:doc/99',
+              thread_id: null,
+              thread_count: 1,
+              thread_participants: [],
+              thread_messages: [],
+            },
+          ],
+          next_before: null,
+          has_more: false,
+        }),
+      });
+      return;
+    }
+    if (url.pathname === `/api/sources/${imapId}/emails/preview` && req.method() === 'POST') {
+      await route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({
+          source_id: imapId,
+          source_name: 'Personal Gmail',
+          folder: 'INBOX',
+          uid: 42,
+          uidvalidity: 7,
+          from: 'Lee <lee@example.com>',
+          to: 'alice@example.com',
+          subject: 'Quarterly dental receipt',
+          date: '2026-12-20T09:00:00Z',
+          external_key: 'email:42',
+          import_status: 'new',
+          body: 'Attached is the Q4 dental receipt.',
+          body_total_chars: 34,
+          body_truncated: false,
+          attachments: [
+            { filename: 'dental-q4.pdf', mime_type: 'application/pdf', size_bytes: 4096, importable: true, is_inline: false },
+          ],
+        }),
+      });
+      return;
+    }
+    if (url.pathname === `/api/sources/${imapId}/emails/import` && req.method() === 'POST') {
+      importReqBody = JSON.parse(req.postData() ?? '{}');
+      await route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({
+          outcome: 'created',
+          document_id: importedDocId,
+          space: 'alice',
+          title: 'Quarterly dental receipt',
+          external_key: 'email:42',
+          attachments_saved: 1,
+          link_added: false,
+        }),
+      });
+      return;
+    }
+    if (url.pathname === `/api/sources/${plId}/paperless/preview` && req.method() === 'POST') {
+      await route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({
+          source_id: plId,
+          source_name: 'Home Paperless',
+          doc_id: 99,
+          title: 'Clinic Lab Summary',
+          correspondent: 'City Clinic',
+          document_type: 'Lab Report',
+          tags: ['medical'],
+          external_key: 'paperless:99',
+          external_uri: 'paperless:doc/99',
+          default_save_pdf: false,
+          import_status: 'new',
+          content: 'Routine panel: all markers within normal range.',
+          content_total_chars: 47,
+          content_truncated: false,
+        }),
+      });
+      return;
+    }
+    if (url.pathname === `/api/sources/${plId}/paperless/dismiss` && req.method() === 'POST') {
+      dismissedPl = true;
+      await route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({
+          source_id: plId,
+          doc_id: 99,
+          external_key: 'paperless:99',
+          import_status: 'dismissed',
+        }),
+      });
+      return;
+    }
+    if (url.pathname === `/api/sources/${plId}/paperless/undismiss` && req.method() === 'POST') {
+      undismissedPl = true;
+      await route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({
+          source_id: plId,
+          doc_id: 99,
+          external_key: 'paperless:99',
+          import_status: 'new',
+        }),
+      });
+      return;
+    }
+    await route.abort();
+  });
+
+  await page.goto('http://127.0.0.1:4175/?tab=feed', { waitUntil: 'domcontentloaded' });
+  await page.getByText('Quarterly dental receipt').waitFor();
+  await page.getByText('Clinic Lab Summary').waitFor();
+
+  // Click IMAP email -> preview body + attachment checkbox -> import from preview pane.
+  await page.getByText('Quarterly dental receipt').click();
+  await page.getByText('Attached is the Q4 dental receipt.').waitFor();
+  await page.getByText('dental-q4.pdf (application/pdf, 4.0 KB)').waitFor();
+
+  await page.getByRole('button', { name: 'Import', exact: true }).last().click();
+  await page.getByText('Imported into alice').waitFor();
+  assert.deepEqual(importReqBody?.attachment_indices, [0]);
+  assert.equal(importReqBody?.save_attachments, true);
+
+  // Click Paperless item -> preview OCR text -> Skip -> Undo restores to New.
+  await page.getByText('Clinic Lab Summary').click();
+  await page.getByText('Routine panel: all markers within normal range.').waitFor();
+  await page.getByRole('button', { name: 'Skip', exact: true }).last().click();
+  await page.getByText('Skipped item.').waitFor();
+  assert.equal(dismissedPl, true);
+
+  await page.getByRole('button', { name: 'Undo' }).click();
+  await page.getByText('Undid skip.').waitFor();
+  assert.equal(undismissedPl, true);
+  await page.getByText('Clinic Lab Summary').first().waitFor();
+});
