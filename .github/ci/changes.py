@@ -13,11 +13,9 @@ SUITES = (JOBS - {"postgres"}) | LIVE | {"preview", "agent"}
 SERVER = {"rust"} | LIVE
 
 
-def plan(event, filters):
+def plan(filters):
     # paths-filter reports filter names only. No filenames cross the workflow boundary.
-    if event not in ("pull_request", "push") or not filters:
-        return SUITES
-    matches = set(json.loads(filters))
+    matches = set(json.loads(filters or "[]"))
     if "changed" not in matches or "full" in matches:
         return SUITES
     suites = matches & SUITES
@@ -71,7 +69,7 @@ if __name__ == "__main__":
         check(json.loads(os.environ["NEEDS"]))
     else:
         event = os.environ["GITHUB_EVENT_NAME"]
-        requested = plan(event, os.environ.get("MATCHED_FILTERS"))
+        requested = plan(os.environ.get("MATCHED_FILTERS"))
         for suite in sorted(SUITES):
             print(f"{suite}={str(suite in requested).lower()}")
         candidate = release.ci_preflight(event, os.environ["GITHUB_REF"], requested == SUITES)
