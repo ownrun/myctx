@@ -108,7 +108,7 @@ open the file.
 | `repo review` | Full-text search can match some or all words. A separate title check matches all words in any order with prefix matching for longer words, as in "Review a repository". Page text requires the words together in order. |
 | `"repo review"` | The document parser requires the phrase using its text rules. A single quoted phrase also searches names and literal file text. |
 | `review OR audit` or `review -draft` | Search document text and metadata only. Unquoted `OR` allows alternatives. A minus sign excludes a word or quoted phrase. |
-| `reveiw` | A word missing from readable documents can expand to similar words in those documents. Typo tolerance does not extend to literal file matches. |
+| `revieww` | If the spelling is missing from readable documents, it can expand to `review` in those documents. File text still requires a literal match. |
 | `code inspection` | A semantic match can find a paraphrase without shared words when the query and source are eligible. |
 | No text | Browse by filters without encoding a query or searching attachment text. |
 
@@ -290,7 +290,7 @@ with the matching attachment. Prefer the keyword preview when both
 branches supply one. For the same file, keep the numbered keyword page
 if present. A semantic hit can supply a missing page number.
 
-**Generate document previews after selecting the page.** A search for
+**Generate previews after selecting the page.** A search for
 `repo review` and one for `deployment` can point to different paragraphs
 in the same document. Carry the expanded keyword terms or semantic
 passage offsets through ranking. The snippet itself plays no part in
@@ -298,9 +298,15 @@ choosing the winners.
 
 One batch read checks that the caller still has access and that each
 selected document still has the version used for ranking. Omit the
-preview if either check fails. Rows used only for tag counts or to detect
-another page get no preview. Attachment excerpts still come from the
-first matching page lookup.
+preview if either check fails. The same read resolves ordinary attachment
+matches from the first matching page recorded during ranking. It checks
+the current file, checksum and page under the caller's permissions. If
+extraction replaced the text and the literal match disappeared, omit
+that passage. Keep the file if its current name or description still
+matches. This also prevents a rename from returning an unrelated filename.
+Protected names authorized during ranking are independent of the ordinary
+file preview. Rows used only for tag counts or to detect another page get
+no previews or attachment excerpts.
 
 **Find the part to highlight.** Suppose a long note mentions `repo review`
 only near the end. When the note is saved, PostgreSQL records which words
@@ -397,8 +403,27 @@ body, file and field matches share that result within one statement.
 Filters can only narrow it. An empty set stops the search. The caller
 cannot supply the grant list or reuse it on a later request.
 
-The database still checks which typo suggestions are visible and
-whether the agent has approval to search each protected file's text.
+Spelling checks use the same readable set before applying result filters.
+A word in a readable document outside the selected tags still counts
+as correctly spelled. A word found only outside the agent's selection
+cannot suppress a correction or appear as a suggestion. Direct SQL
+ranking also batches spelling checks across the query's words and skips
+the grant lookup for spelling when no word qualifies.
+
+**Score matching text only.** PostgreSQL can use the document full-text
+GIN index to find matches. Word rarity still depends on the entire
+eligible population, including documents without a hit. Required phrases
+and exclusions narrow that population before scoring. Carry each hit's
+update time through scoring so breaking ties needs no second scan of the
+candidate list.
+
+The full-text index spans all accounts. For a common term, PostgreSQL
+can visit many index entries even when the agent can read very few
+documents. The [keyword benchmark](../../postgres/benchmarks/keyword_ranking.sql)
+compares an owner with an agent restricted to selected shared documents.
+
+The database checks whether the agent has approval to search each
+protected file's text.
 Ordinary file matches require the vault role and file read scope.
 After ranking, row-level security (RLS) checks the selected document
 rows and ordinary files before returning metadata and excerpts.

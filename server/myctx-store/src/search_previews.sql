@@ -7,9 +7,10 @@ SELECT d.id,
            WHEN 'title' THEN left(d.body, 240)
            WHEN 'browse' THEN left(regexp_replace(d.body, '\s+', ' ', 'g'), 240)
            WHEN 'passage' THEN substring(d.body FROM p.start_char+1 FOR least(260,p.end_char-p.start_char))
-       END AS snippet
+       END AS snippet,
+       context.keyword_evidence(d.id,p.evidence,$2,$3) AS matches
 FROM jsonb_to_recordset($1) AS p(
-    id uuid, version integer, kind text, terms text, start_char integer, end_char integer
+    id uuid, version integer, kind text, terms text, start_char integer, end_char integer, evidence jsonb
 )
 -- Bound scalar document access checks to the requested IDs on generic plans.
 CROSS JOIN LATERAL (
