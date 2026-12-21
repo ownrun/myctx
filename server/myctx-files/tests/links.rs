@@ -25,7 +25,7 @@ async fn capacity_is_shared_across_replicas() -> Result<()> {
         let bob_id = UserId::from_non_nil(db.create_user("bob").await?)?;
         let config = FilesConfig {
             max_capabilities: 1,
-            ..Default::default()
+            ..FilesConfig::try_default()?
         };
         let a = FileLinks::new(&first, &config);
         let b = FileLinks::new(&second, &config);
