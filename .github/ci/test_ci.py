@@ -102,12 +102,17 @@ def path_cases():
     ]
 
 
-def fixtures(root):
-    root.mkdir()
-    subprocess.run(["git", "init", "-q", "-b", "main"], cwd=root, check=True)
+def commit(root):
     subprocess.run(["git", "-c", "user.name=alice", "-c", "user.email=alice@example.com",
                     "-c", "commit.gpgsign=false", "commit", "-qm", "fixtures", "--allow-empty"],
                    cwd=root, check=True)
+    return subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=root, text=True).strip()
+
+
+def fixtures(root):
+    root.mkdir()
+    subprocess.run(["git", "init", "-q", "-b", "main"], cwd=root, check=True)
+    commit(root)
     for path, _ in path_cases():
         file = root / path
         file.parent.mkdir(parents=True, exist_ok=True)
@@ -116,6 +121,37 @@ def fixtures(root):
 
 
 class Routing(unittest.TestCase):
+    @patch.dict(os.environ, GITHUB_REPOSITORY="example/myctx")
+    @patch("release.api")
+    def test_consecutive_pushes(self, api):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            subprocess.run(["git", "init", "-q", "-b", "main"], cwd=root, check=True)
+            old = commit(root)
+            passed = commit(root)
+            for path in ("Cargo.lock", "README.md"):
+                (root / path).touch()
+                subprocess.run(["git", "add", path], cwd=root, check=True)
+                head = commit(root)
+            # Rerunning the docs push must still cover the cancelled lockfile push.
+            api.return_value = {"workflow_runs": [
+                dict(head_sha=sha, head_repository=dict(full_name="example/myctx")) for sha in (head, old, passed)
+            ]}
+            with patch.dict(os.environ, GIT_DIR=str(root / ".git")):
+                base = changes.baseline()
+            api.assert_called_once_with("actions/workflows/ci.yml/runs?branch=main&event=push&status=success")
+            self.assertEqual(base, passed)
+            paths = subprocess.check_output(["git", "diff", "--name-only", base, "HEAD"], cwd=root, text=True)
+            self.assertEqual(paths.splitlines(), ["Cargo.lock", "README.md"])
+
+    @patch("release.api")
+    def test_unavailable_baseline(self, api):
+        api.return_value = {"workflow_runs": []}
+        self.assertEqual(changes.baseline(), "")
+        api.side_effect = subprocess.CalledProcessError(1, "gh")
+        with patch("sys.stderr"):
+            self.assertEqual(changes.baseline(), "")
+
     @unittest.skipUnless("FILTER_RESULTS" in os.environ, "requires the paths-filter fixture step")
     def test_paths(self):
         outputs = json.loads(os.environ["FILTER_RESULTS"])

@@ -13,8 +13,8 @@ permissions:
   contents: read
 
 concurrency:
-  group: ci-${{ github.ref }}
-  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+  group: ci-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'push' || github.event_name == 'pull_request' }}
 
 env:
   CARGO_INCREMENTAL: 0
@@ -26,6 +26,9 @@ env:
 jobs:
   checks:
     runs-on: blacksmith-2vcpu-ubuntu-2604
+    permissions:
+      contents: read
+      actions: read
     outputs:
       format: ${{ steps.changes.outputs.format }}
       rust: ${{ steps.changes.outputs.rust }}
@@ -52,13 +55,21 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
 
+      - name: Find the last successful main push
+        id: baseline
+        if: github.event_name == 'push' && !github.event.forced
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 -B .github/ci/changes.py --baseline >> "$GITHUB_OUTPUT"
+
       - name: Detect both sides of file moves using the local checkout
         id: diff
-        if: github.event_name == 'pull_request' || (github.event_name == 'push' && !github.event.forced)
+        if: github.event_name == 'pull_request' || steps.baseline.outputs.base != ''
         uses: &paths_filter dorny/paths-filter@ceb8a2b8f2d89434be7ff52d3de7ec3738c5cc9d # v4.0.3
         with:
           token: ''
-          base: ${{ github.base_ref || github.event.before }}
+          base: ${{ github.base_ref || steps.baseline.outputs.base }}
+          ref: ${{ github.event_name == 'push' && github.sha || '' }}
           predicate-quantifier: some-with-excludes
           filters: .github/ci/paths.yml
 
@@ -78,6 +89,7 @@ jobs:
       - name: Protect applied migrations
         env:
           BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
+          CI_BASE_SHA: ${{ steps.baseline.outputs.base }}
         run: python3 -B .github/ci/history.py
 
       - name: Prepare an isolated Git diff for routing tests

@@ -2,6 +2,7 @@
 import json
 import os
 from pathlib import Path
+import subprocess
 import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
@@ -11,6 +12,21 @@ JOBS = {"format", "rust", "dependencies", "webapp", "console", "mcp", "postgres"
 LIVE = {"sql", "api", "operations", "components"}
 SUITES = (JOBS - {"postgres"}) | LIVE | {"preview", "agent"}
 SERVER = {"rust"} | LIVE
+
+
+def baseline():
+    # A rerun can finish out of order. Follow main's history, excluding HEAD itself.
+    try:
+        runs = release.api("actions/workflows/ci.yml/runs?branch=main&event=push&status=success")
+        passed = {run["head_sha"] for run in runs["workflow_runs"]
+                  if run["head_repository"]["full_name"] == os.environ["GITHUB_REPOSITORY"]}
+        ancestors = subprocess.check_output(
+            ["git", "rev-list", "--first-parent", "--skip=1", "--max-count=100", "HEAD"], text=True
+        )
+        return next((sha for sha in ancestors.splitlines() if sha in passed), "")
+    except (OSError, subprocess.CalledProcessError, ValueError, KeyError, TypeError) as error:
+        print(f"Cannot determine CI baseline, running all suites: {error}", file=sys.stderr)
+        return ""
 
 
 def plan(event, filters):
@@ -67,7 +83,9 @@ def check(needs):
 
 
 if __name__ == "__main__":
-    if sys.argv[1:] == ["--check"]:
+    if sys.argv[1:] == ["--baseline"]:
+        print(f"base={baseline()}")
+    elif sys.argv[1:] == ["--check"]:
         check(json.loads(os.environ["NEEDS"]))
     else:
         event = os.environ["GITHUB_EVENT_NAME"]
