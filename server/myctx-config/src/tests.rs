@@ -730,10 +730,10 @@ required_scopes = ["context:read"]
     )
 }
 
-fn s3_test_secrets(stores: &[&str]) -> RuntimeSecrets {
+fn s3_test_secrets(stores: &[&str]) -> anyhow::Result<RuntimeSecrets> {
     let mut secrets = minimal_secrets();
     for name in stores {
-        let store_name = StoreName::try_new(*name).unwrap_or_else(|_| unreachable!());
+        let store_name = StoreName::try_new(*name)?;
         secrets.store_secrets.insert(
             store_name,
             StoreSecrets {
@@ -750,7 +750,7 @@ fn s3_test_secrets(stores: &[&str]) -> RuntimeSecrets {
             },
         );
     }
-    secrets
+    Ok(secrets)
 }
 
 fn s3_store_block(
@@ -851,8 +851,8 @@ blob_dir = "/tmp/b"
 
 #[test]
 fn multi_store_s3_config_parses_canonicalizes_and_computes_keys() -> anyhow::Result<()> {
-    let pq1 = myctx_types::validated::test_pq_age_recipient(1);
-    let pq2 = myctx_types::validated::test_pq_age_recipient(2);
+    let pq1 = myctx_types::validated::test_pq_age_recipient(1)?;
+    let pq2 = myctx_types::validated::test_pq_age_recipient(2)?;
     let id1 = StoreId::now_v7().to_string();
     let id2 = StoreId::now_v7().to_string();
     let toml = base_toml(&format!(
@@ -888,7 +888,7 @@ blob_dir = "/var/lib/myctx/blobs"
         ),
     ));
 
-    let cfg = Config::from_toml_and_secrets(&toml, s3_test_secrets(&["myb2", "my_r2"]))?;
+    let cfg = Config::from_toml_and_secrets(&toml, s3_test_secrets(&["myb2", "my_r2"])?)?;
     assert_eq!(cfg.files.default_store.as_str(), "myb2");
     assert_eq!(cfg.files.stores.len(), 3);
     let myb2_name = StoreName::try_new("myb2")?;
@@ -919,8 +919,8 @@ blob_dir = "/var/lib/myctx/blobs"
 #[test]
 fn s3_encryption_rejects_mixed_recipients_legacy_writer_and_bad_generations() -> anyhow::Result<()>
 {
-    let pq = myctx_types::validated::test_pq_age_recipient(7);
-    let classical = myctx_types::validated::test_classical_age_recipient(9);
+    let pq = myctx_types::validated::test_pq_age_recipient(7)?;
+    let classical = myctx_types::validated::test_classical_age_recipient(9)?;
     let sid = StoreId::now_v7().to_string();
     let commitment = "0123456789abcdef".repeat(4);
 
@@ -950,7 +950,7 @@ recipients = ["{pq}", "{classical}"]
 "#
     ));
     assert!(
-        Config::from_toml_and_secrets(&mixed, s3_test_secrets(&["myb2"]))
+        Config::from_toml_and_secrets(&mixed, s3_test_secrets(&["myb2"])?)
             .err()
             .is_some_and(|e| e.to_string().contains("must not mix"))
     );
@@ -976,7 +976,7 @@ recipients = ["{classical}"]
 "#
     ));
     assert!(
-        Config::from_toml_and_secrets(&classical_under_pq, s3_test_secrets(&["myb2"]))
+        Config::from_toml_and_secrets(&classical_under_pq, s3_test_secrets(&["myb2"])?)
             .err()
             .is_some_and(|e| e.to_string().contains("pq-required"))
     );
@@ -1002,7 +1002,7 @@ recipients = ["{classical}"]
 "#
     ));
     assert!(
-        Config::from_toml_and_secrets(&legacy_as_writer, s3_test_secrets(&["old_s3"]))
+        Config::from_toml_and_secrets(&legacy_as_writer, s3_test_secrets(&["old_s3"])?)
             .err()
             .is_some_and(|e| e.to_string().contains("legacy-read-only"))
     );
@@ -1029,7 +1029,9 @@ generations = [{{ id = 1, commitment = "{commitment}" }}]
 recipients = ["{classical}"]
 "#
     ));
-    assert!(Config::from_toml_and_secrets(&legacy_as_reader, s3_test_secrets(&["old_s3"])).is_ok());
+    assert!(
+        Config::from_toml_and_secrets(&legacy_as_reader, s3_test_secrets(&["old_s3"])?).is_ok()
+    );
 
     // 4. active_gen not in generations
     let missing_active = wrap(&format!(
@@ -1051,7 +1053,7 @@ recipients = ["{pq}"]
 "#
     ));
     assert!(
-        Config::from_toml_and_secrets(&missing_active, s3_test_secrets(&["myb2"]))
+        Config::from_toml_and_secrets(&missing_active, s3_test_secrets(&["myb2"])?)
             .err()
             .is_some_and(|e| e.to_string().contains("active_gen (2) is not present"))
     );
@@ -1079,7 +1081,7 @@ recipients = ["{pq}"]
 "#
     ));
     assert!(
-        Config::from_toml_and_secrets(&bad_hwm, s3_test_secrets(&["myb2"]))
+        Config::from_toml_and_secrets(&bad_hwm, s3_test_secrets(&["myb2"])?)
             .err()
             .is_some_and(|e| e.to_string().contains("min_next_gen (2)"))
     );
@@ -1094,7 +1096,7 @@ default_store = "myb2"
         s3_store_block("myb2", "http://minio.local:9000", "bkt", "prod", &sid, &pq)
     ));
     assert!(
-        Config::from_toml_and_secrets(&insecure, s3_test_secrets(&["myb2"]))
+        Config::from_toml_and_secrets(&insecure, s3_test_secrets(&["myb2"])?)
             .err()
             .is_some_and(|e| e.to_string().contains("allow_insecure_http"))
     );
@@ -1122,7 +1124,7 @@ recipients = ["{pq}"]
 "#
     ));
     assert!(
-        Config::from_toml_and_secrets(&dup_gen, s3_test_secrets(&["myb2"]))
+        Config::from_toml_and_secrets(&dup_gen, s3_test_secrets(&["myb2"])?)
             .err()
             .is_some_and(|e| e.to_string().contains("duplicate generation id"))
     );
@@ -1183,8 +1185,8 @@ fn physical_namespace_overlap_cases(
     #[case] bkt_b: &str,
     #[case] pfx_b: &str,
     #[case] allowed: bool,
-) {
-    let pq = myctx_types::validated::test_pq_age_recipient(11);
+) -> anyhow::Result<()> {
+    let pq = myctx_types::validated::test_pq_age_recipient(11)?;
     let id_a = StoreId::now_v7().to_string();
     let id_b = StoreId::now_v7().to_string();
     let toml = base_toml(&format!(
@@ -1197,13 +1199,14 @@ default_store = "store_a"
         s3_store_block("store_a", ep_a, bkt_a, pfx_a, &id_a, &pq),
         s3_store_block("store_b", ep_b, bkt_b, pfx_b, &id_b, &pq),
     ));
-    let res = Config::from_toml_and_secrets(&toml, s3_test_secrets(&["store_a", "store_b"]));
+    let res = Config::from_toml_and_secrets(&toml, s3_test_secrets(&["store_a", "store_b"])?);
     assert_eq!(res.is_ok(), allowed, "unexpected result: {res:?}");
+    Ok(())
 }
 
 #[test]
 fn bootstrap_mode_loads_s3_store_before_keys_init_and_rejects_strict() -> anyhow::Result<()> {
-    let pq = myctx_types::validated::test_pq_age_recipient(21);
+    let pq = myctx_types::validated::test_pq_age_recipient(21)?;
     let pre_init_toml = base_toml(&format!(
         r#"
 [files]
@@ -1226,7 +1229,7 @@ recipients = ["{pq}"]
     let store_name = StoreName::try_new("myb2")?;
 
     // Strict mode MUST fail before store_id / generations exist
-    assert!(Config::from_toml_and_secrets(&pre_init_toml, s3_test_secrets(&["myb2"])).is_err());
+    assert!(Config::from_toml_and_secrets(&pre_init_toml, s3_test_secrets(&["myb2"])?).is_err());
 
     // Bootstrap mode (`keys --store myb2 init`) succeeds without DB/OAuth/identities/store_id
     let env_map: HashMap<&str, &str> = HashMap::from([
@@ -1390,7 +1393,7 @@ fn remote_only_verify_runtime_prereqs_skips_local_blob_dir_and_checks_file_modes
     fs::set_permissions(&ak_file, fs::Permissions::from_mode(0o600))?;
     fs::set_permissions(&id_file, fs::Permissions::from_mode(0o644))?; // too permissive!
 
-    let pq = myctx_types::validated::test_pq_age_recipient(33);
+    let pq = myctx_types::validated::test_pq_age_recipient(33)?;
     let sid = StoreId::now_v7().to_string();
     let toml = base_toml(&format!(
         r#"
@@ -1506,7 +1509,7 @@ blob_dir = "/tmp/lc-blobs"
     }
 
     // Reject max_proxied_chunks_per_part exceeding S3 store provider_max_chunks_per_part (R2 = 5114)
-    let pq = myctx_types::validated::test_pq_age_recipient(42);
+    let pq = myctx_types::validated::test_pq_age_recipient(42)?;
     let sid = StoreId::now_v7().to_string();
     let over_r2 = base_toml(&format!(
         r#"
@@ -1525,7 +1528,7 @@ max_proxied_chunks_per_part = 5115
         )
     ));
     assert!(
-        Config::from_toml_and_secrets(&over_r2, s3_test_secrets(&["my_r2"]))
+        Config::from_toml_and_secrets(&over_r2, s3_test_secrets(&["my_r2"])?)
             .err()
             .is_some_and(|e| e.to_string().contains("provider ceiling"))
     );
@@ -1563,10 +1566,10 @@ recipients = [
     )
 }
 
-fn local_enc_test_secrets(stores: &[&str]) -> RuntimeSecrets {
+fn local_enc_test_secrets(stores: &[&str]) -> anyhow::Result<RuntimeSecrets> {
     let mut secrets = minimal_secrets();
     for name in stores {
-        let store_name = StoreName::try_new(*name).unwrap_or_else(|_| unreachable!());
+        let store_name = StoreName::try_new(*name)?;
         secrets.store_secrets.insert(
             store_name,
             StoreSecrets {
@@ -1576,14 +1579,14 @@ fn local_enc_test_secrets(stores: &[&str]) -> RuntimeSecrets {
             },
         );
     }
-    secrets
+    Ok(secrets)
 }
 
 #[test]
 fn local_encrypted_store_parses_capabilities_and_multiplicity() -> anyhow::Result<()> {
-    let pq1 = myctx_types::validated::test_pq_age_recipient(51);
-    let pq2 = myctx_types::validated::test_pq_age_recipient(52);
-    let classical = myctx_types::validated::test_classical_age_recipient(53);
+    let pq1 = myctx_types::validated::test_pq_age_recipient(51)?;
+    let pq2 = myctx_types::validated::test_pq_age_recipient(52)?;
+    let classical = myctx_types::validated::test_classical_age_recipient(53)?;
     let id1 = StoreId::now_v7().to_string();
     let id2 = StoreId::now_v7().to_string();
     let id3 = StoreId::now_v7().to_string();
@@ -1609,7 +1612,7 @@ client_id = "lc"
         )
     );
     let fresh_cfg =
-        Config::from_toml_and_secrets(&fresh_local_enc, local_enc_test_secrets(&["local"]))?;
+        Config::from_toml_and_secrets(&fresh_local_enc, local_enc_test_secrets(&["local"])?)?;
     assert_eq!(fresh_cfg.files.default_store.as_str(), "local");
     assert!(fresh_cfg.files.legacy_cas_store().is_none());
     let local_name = StoreName::try_new("local")?;
@@ -1665,7 +1668,7 @@ blob_dir = "/tmp/lc-mixed-cas"
         ),
         s3_store_block("myb2", "https://s3.example.com", "bkt", "prod", &id3, &pq2),
     );
-    let mut secrets = s3_test_secrets(&["myb2"]);
+    let mut secrets = s3_test_secrets(&["myb2"])?;
     for name in ["enc_a", "enc_ro"] {
         secrets.store_secrets.insert(
             StoreName::try_new(name)?,
@@ -1750,7 +1753,7 @@ default_store = "enc_ro"
         )
     );
     assert!(
-        Config::from_toml_and_secrets(&ro_default, local_enc_test_secrets(&["enc_ro"]))
+        Config::from_toml_and_secrets(&ro_default, local_enc_test_secrets(&["enc_ro"])?)
             .err()
             .is_some_and(|e| e.to_string().contains("legacy-read-only"))
     );
@@ -1780,7 +1783,7 @@ fn local_enc_toml(
 
 #[test]
 fn local_encrypted_rejects_mode_none_relative_path_and_max_blob_overflow() -> anyhow::Result<()> {
-    let pq = myctx_types::validated::test_pq_age_recipient(61);
+    let pq = myctx_types::validated::test_pq_age_recipient(61)?;
     let sid = StoreId::now_v7().to_string();
     let commitment = "0123456789abcdef".repeat(4);
 
@@ -1792,7 +1795,7 @@ fn local_encrypted_rejects_mode_none_relative_path_and_max_blob_overflow() -> an
                  [files.stores.local_enc]\ntype = \"local\"\nblob_dir = \"/tmp/lc-mode-none\"\n\
                  [files.stores.local_enc.encryption]\nmode = \"none\"\nrecipients = [\"{pq}\"]"
             )),
-            local_enc_test_secrets(&["local_enc"]),
+            local_enc_test_secrets(&["local_enc"])?,
             None,
         ),
         (
@@ -1804,13 +1807,13 @@ fn local_encrypted_rejects_mode_none_relative_path_and_max_blob_overflow() -> an
                  min_next_gen = 2\ngenerations = [{{ id = 1, commitment = \"{commitment}\" }}]\n\
                  recipients = [\"{pq}\"]"
             )),
-            local_enc_test_secrets(&["local_enc"]),
+            local_enc_test_secrets(&["local_enc"])?,
             None,
         ),
         (
             "relative blob_dir",
             local_enc_toml("local_enc", "relative/blobs-enc", &sid, &pq, "pq-required"),
-            local_enc_test_secrets(&["local_enc"]),
+            local_enc_test_secrets(&["local_enc"])?,
             Some("absolute path"),
         ),
         (
@@ -1823,7 +1826,7 @@ fn local_encrypted_rejects_mode_none_relative_path_and_max_blob_overflow() -> an
                  generations = [{{ id = 1, commitment = \"{commitment}\" }}]\n\
                  recipients = [\"{pq}\"]"
             )),
-            local_enc_test_secrets(&["local_enc"]),
+            local_enc_test_secrets(&["local_enc"])?,
             Some("blob_dir is required"),
         ),
         (
@@ -1832,7 +1835,7 @@ fn local_encrypted_rejects_mode_none_relative_path_and_max_blob_overflow() -> an
                 "[files]\ndefault_store = \"local_enc\"\nmax_blob_bytes = 9223372036854775807\n{}",
                 local_enc_store_block("local_enc", "/tmp/lc-overflow", &sid, &pq, "pq-required")
             )),
-            local_enc_test_secrets(&["local_enc"]),
+            local_enc_test_secrets(&["local_enc"])?,
             Some("LCB2 maximum"),
         ),
         (
@@ -1860,7 +1863,7 @@ fn local_encrypted_rejects_mode_none_relative_path_and_max_blob_overflow() -> an
 
 #[test]
 fn stage1_namespace_overlap_and_global_store_id_uniqueness() -> anyhow::Result<()> {
-    let pq = myctx_types::validated::test_pq_age_recipient(71);
+    let pq = myctx_types::validated::test_pq_age_recipient(71)?;
     let id_a = StoreId::now_v7().to_string();
     let id_b = StoreId::now_v7().to_string();
 
@@ -1878,7 +1881,7 @@ fn stage1_namespace_overlap_and_global_store_id_uniqueness() -> anyhow::Result<(
         local_enc_store_block("local_enc", "/tmp/lc-dup-local", &id_a, &pq, "pq-required"),
         s3_store_block("myb2", "https://s3.example.com", "bkt", "prod", &id_a, &pq),
     ));
-    let mut secrets = s3_test_secrets(&["myb2"]);
+    let mut secrets = s3_test_secrets(&["myb2"])?;
     secrets.store_secrets.insert(
         StoreName::try_new("local_enc")?,
         StoreSecrets {
@@ -1896,7 +1899,7 @@ fn stage1_namespace_overlap_and_global_store_id_uniqueness() -> anyhow::Result<(
     // 2. Duplicate store_id across two LocalEncrypted stores rejected
     let dup_local = two_local_toml("/tmp/lc-dup-a", &id_a, "/tmp/lc-dup-b", &id_a);
     assert!(
-        Config::from_toml_and_secrets(&dup_local, local_enc_test_secrets(&["enc_a", "enc_b"]))
+        Config::from_toml_and_secrets(&dup_local, local_enc_test_secrets(&["enc_a", "enc_b"])?)
             .err()
             .is_some_and(|e| e.to_string().contains("duplicate encryption.store_id"))
     );
@@ -1910,7 +1913,8 @@ fn stage1_namespace_overlap_and_global_store_id_uniqueness() -> anyhow::Result<(
         ("/tmp/lc-ov-sib", "/tmp/lc-ov-sib2", true),
     ] {
         let toml = two_local_toml(dir_a, &id_a, dir_b, &id_b);
-        let res = Config::from_toml_and_secrets(&toml, local_enc_test_secrets(&["enc_a", "enc_b"]));
+        let res =
+            Config::from_toml_and_secrets(&toml, local_enc_test_secrets(&["enc_a", "enc_b"])?);
         assert_eq!(
             res.is_ok(),
             allowed,
@@ -1931,7 +1935,7 @@ fn stage1_namespace_overlap_and_global_store_id_uniqueness() -> anyhow::Result<(
         ),
     ));
     assert!(
-        Config::from_toml_and_secrets(&cas_overlap, local_enc_test_secrets(&["local_enc"]))
+        Config::from_toml_and_secrets(&cas_overlap, local_enc_test_secrets(&["local_enc"])?)
             .err()
             .is_some_and(|e| e.to_string().contains("equal or nested blob_dir"))
     );
@@ -1957,7 +1961,8 @@ fn stage1_namespace_overlap_and_global_store_id_uniqueness() -> anyhow::Result<(
             &path_b.display().to_string(),
             &id_b,
         );
-        let res = Config::from_toml_and_secrets(&toml, local_enc_test_secrets(&["enc_a", "enc_b"]));
+        let res =
+            Config::from_toml_and_secrets(&toml, local_enc_test_secrets(&["enc_a", "enc_b"])?);
         assert!(
             res.err()
                 .is_some_and(|e| e.to_string().contains("equal or nested blob_dir")),
@@ -1985,7 +1990,7 @@ fn secret_resolution_single_s3_fallback_preserved_with_local_encrypted_and_cli_l
 -> anyhow::Result<()> {
     let local_enc = StoreName::try_new("local_enc")?;
     let myb2 = StoreName::try_new("myb2")?;
-    let pq = myctx_types::validated::test_pq_age_recipient(81);
+    let pq = myctx_types::validated::test_pq_age_recipient(81)?;
     let id_local = StoreId::now_v7().to_string();
     let id_s3 = StoreId::now_v7().to_string();
 
@@ -2192,7 +2197,7 @@ fn verify_runtime_prereqs_pre_mutation_downgrade_and_local_encrypted_checks() ->
         .tempdir()?;
     let base = base_dir.path();
 
-    let pq = myctx_types::validated::test_pq_age_recipient(91);
+    let pq = myctx_types::validated::test_pq_age_recipient(91)?;
     let sid = StoreId::now_v7().to_string();
 
     // 1. LocalCas with real or dangling symlink `.myctx-store`, `keys`, or `blobs`
@@ -2243,7 +2248,7 @@ fn verify_runtime_prereqs_pre_mutation_downgrade_and_local_encrypted_checks() ->
             &pq,
             "pq-required",
         ),
-        local_enc_test_secrets(&["local_enc"]),
+        local_enc_test_secrets(&["local_enc"])?,
     )?;
     assert!(
         cfg_missing
@@ -2268,7 +2273,7 @@ fn verify_runtime_prereqs_pre_mutation_downgrade_and_local_encrypted_checks() ->
             &pq,
             "pq-required",
         ),
-        local_enc_test_secrets(&["local_enc"]),
+        local_enc_test_secrets(&["local_enc"])?,
     )?;
     assert!(
         cfg_uninit
@@ -2299,7 +2304,7 @@ fn verify_runtime_prereqs_pre_mutation_downgrade_and_local_encrypted_checks() ->
                 &pq,
                 "pq-required",
             ),
-            local_enc_test_secrets(&["local_enc"]),
+            local_enc_test_secrets(&["local_enc"])?,
         )?;
         assert!(
             cfg.verify_runtime_prereqs()
@@ -2361,7 +2366,7 @@ fn verify_runtime_prereqs_pre_mutation_downgrade_and_local_encrypted_checks() ->
             &pq,
             "pq-required",
         ),
-        local_enc_test_secrets(&["local_enc"]),
+        local_enc_test_secrets(&["local_enc"])?,
     )?;
     assert!(
         cfg_sym

@@ -41,17 +41,17 @@ pub async fn wakeups(env: &TestServer) -> Result<()> {
         )
         .await?;
     assert!(json_str(&failure["error"], "message")?.contains("does not exist"));
-    env.check_indexing_wakeups(false, false);
+    env.check_indexing_wakeups(false, false)?;
 
     let mut article = json!({"title":"Review", "external_key":"wakeups", "reason":"test indexing"});
     let created = env.tool_ok(&jwt, "save_document", article.clone()).await?;
     let id = json_str(&created, "id")?;
-    env.check_indexing_wakeups(true, false);
+    env.check_indexing_wakeups(true, false)?;
     env.tool_ok(&jwt, "save_document", article.clone()).await?;
-    env.check_indexing_wakeups(false, false);
+    env.check_indexing_wakeups(false, false)?;
     article["body"] = json!("New body");
     let updated = env.tool_ok(&jwt, "save_document", article).await?;
-    env.check_indexing_wakeups(true, false);
+    env.check_indexing_wakeups(true, false)?;
 
     let mut version = updated["version"].clone();
     for (patch, embeddings, extraction) in [
@@ -66,17 +66,17 @@ pub async fn wakeups(env: &TestServer) -> Result<()> {
         args["expected_version"] = version;
         args["reason"] = json!("test indexing");
         version = env.tool_ok(&jwt, "save_document", args).await?["version"].clone();
-        env.check_indexing_wakeups(embeddings, extraction);
+        env.check_indexing_wakeups(embeddings, extraction)?;
     }
 
     alice.put_secret(id, 0, json!({"code":"first"})).await?;
-    env.check_indexing_wakeups(true, false);
+    env.check_indexing_wakeups(true, false)?;
     alice.put_secret(id, 1, json!({"code":"second"})).await?;
-    env.check_indexing_wakeups(false, false);
+    env.check_indexing_wakeups(false, false)?;
     alice
         .put_secret(id, 2, json!({"door_code":"second"}))
         .await?;
-    env.check_indexing_wakeups(true, false);
+    env.check_indexing_wakeups(true, false)?;
 
     let upload = |filename: &str, bytes: &str| {
         json!({
@@ -89,8 +89,8 @@ pub async fn wakeups(env: &TestServer) -> Result<()> {
         .await?;
     env.tool_ok(&jwt, "upload_file", upload("two.txt", "ZGVm"))
         .await?;
-    env.check_indexing_wakeups(true, true);
-    env.check_indexing_wakeups(false, false);
+    env.check_indexing_wakeups(true, true)?;
+    env.check_indexing_wakeups(false, false)?;
     env.tool_err(
         &jwt,
         "upload_file",
@@ -98,12 +98,12 @@ pub async fn wakeups(env: &TestServer) -> Result<()> {
         "EXTERNAL_KEY_CONFLICT",
     )
     .await?;
-    env.check_indexing_wakeups(false, false);
+    env.check_indexing_wakeups(false, false)?;
 
     let mut replacement = upload("renamed.txt", "Z2hp");
     replacement["replace_file_id"] = first["id"].clone();
     let replaced = env.tool_ok(&jwt, "upload_file", replacement).await?;
-    env.check_indexing_wakeups(true, true);
+    env.check_indexing_wakeups(true, true)?;
 
     // Names are searchable before extraction. Only the current revision matches.
     let hits = env
@@ -115,7 +115,7 @@ pub async fn wakeups(env: &TestServer) -> Result<()> {
     );
     let old = alice.get_json("/api/content/documents?q=one.txt").await?;
     assert_eq!(old["documents"], json!([]));
-    env.check_indexing_wakeups(false, false);
+    env.check_indexing_wakeups(false, false)?;
     Ok(())
 }
 
@@ -754,7 +754,7 @@ async fn exercise(env: &TestServer, inputs: &Mutex<Vec<String>>) -> Result<()> {
     )
     .await?;
 
-    env.check_indexing_wakeups(true, false);
+    env.check_indexing_wakeups(true, false)?;
 
     // Both configurations use the same endpoint. Loopback alone must not
     // opt the service into encoding protected inputs.

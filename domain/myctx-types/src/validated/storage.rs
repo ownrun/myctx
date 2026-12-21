@@ -928,23 +928,19 @@ impl AgeRecipient {
 }
 
 #[cfg(any(test, feature = "test-util"))]
-#[expect(
-    clippy::panic,
-    reason = "invalid fixture input must fail the calling test"
-)]
-pub fn test_encode_bech32(hrp: &str, payload: &[u8]) -> String {
-    let hrp = match bech32::Hrp::parse(hrp) {
-        Ok(h) => h,
-        Err(err) => panic!("invalid test bech32 HRP {hrp:?}: {err}"),
-    };
-    match bech32::encode_lower::<Bech32Long>(hrp, payload) {
-        Ok(s) => s,
-        Err(err) => panic!("failed to encode test bech32 payload: {err}"),
-    }
+pub fn test_encode_bech32(hrp: &str, payload: &[u8]) -> anyhow::Result<String> {
+    use anyhow::Context as _;
+
+    let hrp = bech32::Hrp::parse(hrp)
+        .map_err(anyhow::Error::msg)
+        .with_context(|| format!("invalid test bech32 HRP {hrp:?}"))?;
+    bech32::encode_lower::<Bech32Long>(hrp, payload)
+        .map_err(anyhow::Error::msg)
+        .context("failed to encode test bech32 payload")
 }
 
 #[cfg(any(test, feature = "test-util"))]
-pub fn test_pq_age_recipient(seed: u8) -> String {
+pub fn test_pq_age_recipient(seed: u8) -> anyhow::Result<String> {
     let mut payload = [0u8; AgeRecipient::PQ_PUBLIC_KEY_BYTES];
     for (i, b) in payload.iter_mut().enumerate() {
         *b = seed.wrapping_add((i % 251) as u8);
@@ -953,7 +949,7 @@ pub fn test_pq_age_recipient(seed: u8) -> String {
 }
 
 #[cfg(any(test, feature = "test-util"))]
-pub fn test_classical_age_recipient(seed: u8) -> String {
+pub fn test_classical_age_recipient(seed: u8) -> anyhow::Result<String> {
     let mut payload = [0u8; AgeRecipient::X25519_PUBLIC_KEY_BYTES];
     for (i, b) in payload.iter_mut().enumerate() {
         *b = seed.wrapping_add(i as u8);

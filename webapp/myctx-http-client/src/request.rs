@@ -416,7 +416,8 @@ mod tests {
     }
 
     #[test]
-    fn api_request_builder_exposes_pure_inspectable_contract() {
+    fn api_request_builder_exposes_pure_inspectable_contract()
+    -> Result<(), Box<dyn std::error::Error>> {
         let get_req: ApiRequest<CircleEnvelope> = ApiRequest::get("/api/circles");
         assert_eq!(get_req.method(), HttpMethod::Get);
         assert_eq!(get_req.path(), "/api/circles");
@@ -425,9 +426,7 @@ mod tests {
         assert!(!get_req.requires_csrf());
         assert!(get_req.json_body().is_none());
 
-        let Ok(desc) = ShortDescription::try_new("Home") else {
-            panic!("valid description");
-        };
+        let desc = ShortDescription::try_new("Home")?;
         let put_req: ApiRequest<CircleEnvelope> = ApiRequest::put("/api/circles/family")
             .json(&UpdateCircleRequest {
                 description: Some(desc),
@@ -450,5 +449,6 @@ mod tests {
         assert_eq!(del.method(), HttpMethod::Delete);
         assert!(del.requires_csrf());
         assert!(del.json_body().is_none());
+        Ok(())
     }
 }

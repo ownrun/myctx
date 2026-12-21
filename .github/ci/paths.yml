@@ -4,7 +4,6 @@ changed: '**'
 full:
   - Cargo.toml
   - Cargo.lock
-  - clippy.toml
   - .dockerignore
   - .github/actionlint.yaml
   - .github/workflows/ci.yml

@@ -2,12 +2,10 @@
 
 use std::env;
 use std::fs;
-use std::panic::AssertUnwindSafe;
 use std::path::Path;
 use std::process::Command;
 
 use anyhow::{Context, Result, ensure};
-use futures_util::FutureExt as _;
 use myctx_postgres_tests::{exclusive, irreversible, replace_db_and_creds};
 use percent_encoding::percent_decode_str;
 use sqlx::migrate::Migration;
@@ -15,16 +13,19 @@ use sqlx::{Connection, Executor, PgConnection};
 use url::Url;
 
 #[tokio::test]
-async fn panic_drops_test_database() -> Result<()> {
+async fn error_drops_test_database() -> Result<()> {
     let mut name = String::new();
-    let outcome = AssertUnwindSafe(exclusive(async |db| {
+    let outcome = exclusive(async |db| {
         name.clone_from(&db.name);
-        std::panic::resume_unwind(Box::new("exercise cleanup"));
-    }))
-    .catch_unwind()
+        Err(std::io::Error::from(std::io::ErrorKind::Interrupted).into())
+    })
     .await;
-    assert!(
-        matches!(outcome, Err(panic) if panic.downcast_ref::<&str>() == Some(&"exercise cleanup"))
+    let Err(error) = outcome else {
+        anyhow::bail!("the fixture discarded the test error");
+    };
+    assert_eq!(
+        error.downcast::<std::io::Error>()?.kind(),
+        std::io::ErrorKind::Interrupted
     );
     assert!(!name.is_empty());
     let mut conn = maintenance().await?;

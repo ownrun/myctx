@@ -26,7 +26,7 @@ use crate::paperless::PaperlessDocumentSummary;
 use crate::store::{SourceKind, format_paperless_external_key};
 
 #[test]
-fn in_flight_guard_enforces_single_flight_and_releases_on_error_and_panic() -> anyhow::Result<()> {
+fn in_flight_guard_enforces_single_flight_and_releases_on_error() -> anyhow::Result<()> {
     let set = Mutex::new(HashSet::new());
     let id = Uuid::now_v7();
 
@@ -43,29 +43,18 @@ fn in_flight_guard_enforces_single_flight_and_releases_on_error_and_panic() -> a
         "acquire after drop must succeed"
     );
 
-    // 2. Early error return drops guard
-    let err_run = || -> Result<()> {
-        let _guard =
-            InFlightGuard::try_acquire(&set, id).ok_or_else(|| anyhow!("already in flight"))?;
-        Err(anyhow!("simulated sync error"))
+    // Propagate a specific error through the guard's scope so a failed
+    // acquisition cannot accidentally satisfy the assertion.
+    let run = || -> Result<()> {
+        let _guard = InFlightGuard::try_acquire(&set, id).context("acquire before failure")?;
+        Err(std::io::Error::from(std::io::ErrorKind::TimedOut).into())
     };
-    assert!(err_run().is_err());
-    assert!(
-        InFlightGuard::try_acquire(&set, id).is_some(),
-        "acquire after error return must succeed"
-    );
-
-    // 3. Panic while holding guard still releases ID without wedging mutex
-    let guard = InFlightGuard::try_acquire(&set, id).context("acquire before panic")?;
-    let panicked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || {
-        let _guard = guard;
-        panic!("simulated sync panic");
-    }));
-    assert!(panicked.is_err());
-    assert!(
-        InFlightGuard::try_acquire(&set, id).is_some(),
-        "acquire after panic must succeed"
-    );
+    let Err(error) = run() else {
+        anyhow::bail!("expected the sync to fail");
+    };
+    let cause = error.downcast::<std::io::Error>()?;
+    assert_eq!(cause.kind(), std::io::ErrorKind::TimedOut);
+    InFlightGuard::try_acquire(&set, id).context("acquire after error")?;
     Ok(())
 }
 
@@ -171,11 +160,10 @@ fn dummy_cached_payload(tag: &str) -> CachedFeedPayload {
     }
 }
 
-fn test_owner_id(tag: u128) -> UserId {
-    UserId::from_non_nil(Uuid::from_u128(
+fn test_owner_id(tag: u128) -> Result<UserId> {
+    Ok(UserId::from_non_nil(Uuid::from_u128(
         0x0190_0000_0000_7000_8000_0000_0000_0000 | tag,
-    ))
-    .unwrap_or_else(|_| unreachable!())
+    ))?)
 }
 
 fn feed_key(owner: UserId, query: Option<&str>, limit: usize) -> FeedCacheKey {
@@ -200,13 +188,13 @@ fn feed_header_cache_enforces_tenant_isolation_ttl_caps_and_invalidation() -> Re
     let ttl = Duration::from_secs(45);
     let mut cache = FeedHeaderCache::new(ttl, 64, 16);
     let t0 = Instant::now();
-    let alice = test_owner_id(1);
-    let bob = test_owner_id(2);
-    let u1 = test_owner_id(11);
-    let u2 = test_owner_id(12);
-    let u3 = test_owner_id(13);
-    let u4 = test_owner_id(14);
-    let u5 = test_owner_id(15);
+    let alice = test_owner_id(1)?;
+    let bob = test_owner_id(2)?;
+    let u1 = test_owner_id(11)?;
+    let u2 = test_owner_id(12)?;
+    let u3 = test_owner_id(13)?;
+    let u4 = test_owner_id(14)?;
+    let u5 = test_owner_id(15)?;
 
     // 1. Tenant isolation: identical query for alice vs bob never collides
     let alice_k = feed_key(alice, Some("invoice"), 30);

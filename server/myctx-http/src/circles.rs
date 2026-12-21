@@ -857,68 +857,57 @@ async fn put_api_move_document_space(
 // ============================================================================
 
 #[cfg(test)]
-#[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
+    use anyhow::Context as _;
+
     use super::*;
 
     #[test]
-    fn circle_and_member_validators_enforce_rules() {
-        assert_eq!(
-            normalize_circle_name("  Family-2026 ").unwrap(),
-            "family-2026"
-        );
+    fn circle_and_member_validators_enforce_rules() -> anyhow::Result<()> {
+        assert_eq!(normalize_circle_name("  Family-2026 ")?, "family-2026");
         assert!(normalize_circle_name("").is_err());
         assert!(normalize_circle_name("1family").is_err());
         assert!(normalize_circle_name("bad space").is_err());
         assert!(normalize_circle_name(&"a".repeat(64)).is_err());
 
-        assert_eq!(normalize_member_role(" Alice ").unwrap(), "alice");
+        assert_eq!(normalize_member_role(" Alice ")?, "alice");
         assert!(normalize_member_role("postgres").is_err());
         assert!(normalize_member_role("myctx_mcp").is_err());
         assert!(normalize_member_role("bad-dash").is_err());
 
-        assert_eq!(parse_acl_role_enum("Owner").unwrap(), AclRole::Owner);
-        assert_eq!(parse_acl_role_enum("write").unwrap(), AclRole::Write);
-        assert_eq!(parse_acl_role_enum("READ").unwrap(), AclRole::Read);
+        assert_eq!(parse_acl_role_enum("Owner")?, AclRole::Owner);
+        assert_eq!(parse_acl_role_enum("write")?, AclRole::Write);
+        assert_eq!(parse_acl_role_enum("READ")?, AclRole::Read);
         assert!(parse_acl_role_enum("admin").is_err());
 
-        assert_eq!(
-            parse_circle_access_enum("write").unwrap(),
-            CircleAccess::Write
-        );
-        assert_eq!(
-            parse_circle_access_enum("READ").unwrap(),
-            CircleAccess::Read
-        );
+        assert_eq!(parse_circle_access_enum("write")?, CircleAccess::Write);
+        assert_eq!(parse_circle_access_enum("READ")?, CircleAccess::Read);
         assert!(parse_circle_access_enum("owner").is_err());
+        Ok(())
     }
 
     #[tokio::test]
-    async fn reason_and_description_validation_and_deny_unknown_fields() {
-        assert_eq!(validate_reason(None, "default").unwrap(), "default");
-        assert_eq!(validate_reason(Some("  "), "default").unwrap(), "default");
+    async fn reason_and_description_validation_and_deny_unknown_fields() -> anyhow::Result<()> {
+        assert_eq!(validate_reason(None, "default")?, "default");
+        assert_eq!(validate_reason(Some("  "), "default")?, "default");
         assert!(validate_reason(Some(&"a".repeat(500)), "d").is_ok());
         assert!(validate_reason(Some(&"a".repeat(501)), "d").is_err());
         assert!(validate_reason(Some("line\nbreak"), "d").is_err());
 
         // Production TryFrom conversions preserve HTTP 400 + `invalid_input` error code.
-        let ok_create = CreateCircleRequest::try_from(
-            serde_json::from_str::<RawCreateCircleInput>(
+        let ok_create =
+            CreateCircleRequest::try_from(serde_json::from_str::<RawCreateCircleInput>(
                 r#"{"name":"  Home-2026 ","description":"  Home docs  "}"#,
-            )
-            .unwrap(),
-        )
-        .unwrap();
+            )?)?;
         assert_eq!(ok_create.name.as_str(), "home-2026");
         assert_eq!(
             ok_create.description.as_ref().map(ShortDescription::as_str),
             Some("Home docs")
         );
 
-        let cleared_desc = UpdateCircleRequest::try_from(
-            serde_json::from_str::<RawUpdateCircleInput>(r#"{"description":"   "}"#).unwrap(),
-        )
-        .unwrap();
+        let cleared_desc = UpdateCircleRequest::try_from(serde_json::from_str::<
+            RawUpdateCircleInput,
+        >(r#"{"description":"   "}"#)?)?;
         assert_eq!(
             cleared_desc
                 .description
@@ -932,27 +921,28 @@ mod tests {
             &format!(r#"{{"name":"home","description":"{}"}}"#, "x".repeat(501)),
             r#"{"name":"home","description":"bad\u0000nul"}"#,
         ] {
-            let raw: RawCreateCircleInput = serde_json::from_str(bad_json).unwrap();
-            let err = CreateCircleRequest::try_from(raw).unwrap_err();
+            let raw: RawCreateCircleInput = serde_json::from_str(bad_json)?;
+            let err = CreateCircleRequest::try_from(raw)
+                .err()
+                .context("expected invalid CreateCircleRequest")?;
             let resp = crate::http::app_error_response(err);
             assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
-            let body = axum::body::to_bytes(resp.into_body(), 4096).await.unwrap();
-            let json: serde_json::Value = serde_json::from_slice(&body).unwrap();
+            let body = axum::body::to_bytes(resp.into_body(), 4096).await?;
+            let json: serde_json::Value = serde_json::from_slice(&body)?;
             assert_eq!(json["code"], "invalid_input");
             assert_eq!(json["error"]["code"], "invalid_input");
         }
 
         assert_eq!(
-            parse_optional_reason_body(&Bytes::new(), "Default").unwrap(),
+            parse_optional_reason_body(&Bytes::new(), "Default")?,
             "Default"
         );
         assert_eq!(
-            parse_optional_reason_body(&Bytes::from_static(b"  "), "Default").unwrap(),
+            parse_optional_reason_body(&Bytes::from_static(b"  "), "Default")?,
             "Default"
         );
         assert_eq!(
-            parse_optional_reason_body(&Bytes::from_static(br#"{"reason":"Custom"}"#), "Default")
-                .unwrap(),
+            parse_optional_reason_body(&Bytes::from_static(br#"{"reason":"Custom"}"#), "Default")?,
             "Custom"
         );
         assert!(
@@ -975,29 +965,24 @@ mod tests {
             )
             .is_err()
         );
+        Ok(())
     }
 
     #[tokio::test]
-    async fn move_document_space_validation_and_schema() {
-        let parsed = MoveDocumentSpaceRequest::try_from(
-            serde_json::from_str::<RawMoveDocumentSpaceInput>(
-                r#"{"space":"  Family-2026 ","confirm_share_secret":true,"reason":"Promote to family"}"#,
-            )
-            .unwrap(),
-        )
-        .unwrap();
+    async fn move_document_space_validation_and_schema() -> anyhow::Result<()> {
+        let parsed = MoveDocumentSpaceRequest::try_from(serde_json::from_str::<
+            RawMoveDocumentSpaceInput,
+        >(
+            r#"{"space":"  Family-2026 ","confirm_share_secret":true,"reason":"Promote to family"}"#,
+        )?)?;
         assert_eq!(parsed.space.as_str(), "family-2026");
         assert_eq!(parsed.confirm_share_secret, Some(true));
         assert_eq!(parsed.reason.as_deref(), Some("Promote to family"));
 
-        let max_len = MoveDocumentSpaceRequest::try_from(
-            serde_json::from_str::<RawMoveDocumentSpaceInput>(&format!(
-                r#"{{"space":"{}"}}"#,
-                "a".repeat(63)
-            ))
-            .unwrap(),
-        )
-        .unwrap();
+        let max_len =
+            MoveDocumentSpaceRequest::try_from(serde_json::from_str::<RawMoveDocumentSpaceInput>(
+                &format!(r#"{{"space":"{}"}}"#, "a".repeat(63)),
+            )?)?;
         assert_eq!(max_len.space.as_str().len(), 63);
 
         for bad_space in ["", "1space", "bad space", "bad/slash", &"a".repeat(64)] {
@@ -1006,19 +991,20 @@ mod tests {
                 confirm_share_secret: None,
                 reason: None,
             };
-            let err = MoveDocumentSpaceRequest::try_from(raw).unwrap_err();
+            let err = MoveDocumentSpaceRequest::try_from(raw)
+                .err()
+                .context("expected invalid MoveDocumentSpaceRequest")?;
             let resp = crate::http::app_error_response(err);
             assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
-            let body = axum::body::to_bytes(resp.into_body(), 4096).await.unwrap();
-            let json: serde_json::Value = serde_json::from_slice(&body).unwrap();
+            let body = axum::body::to_bytes(resp.into_body(), 4096).await?;
+            let json: serde_json::Value = serde_json::from_slice(&body)?;
             assert_eq!(json["code"], "invalid_input");
             assert_eq!(json["error"]["code"], "invalid_input");
         }
 
-        let minimal = MoveDocumentSpaceRequest::try_from(
-            serde_json::from_str::<RawMoveDocumentSpaceInput>(r#"{"space":"alice"}"#).unwrap(),
-        )
-        .unwrap();
+        let minimal = MoveDocumentSpaceRequest::try_from(serde_json::from_str::<
+            RawMoveDocumentSpaceInput,
+        >(r#"{"space":"alice"}"#)?)?;
         assert_eq!(minimal.space.as_str(), "alice");
         assert_eq!(minimal.confirm_share_secret, None);
         assert_eq!(minimal.reason, None);
@@ -1027,52 +1013,45 @@ mod tests {
             serde_json::from_str::<RawMoveDocumentSpaceInput>(r#"{"space":"family","extra":1}"#)
                 .is_err()
         );
+        Ok(())
     }
 
     #[tokio::test]
-    async fn acl_and_circle_membership_raw_inputs_preserve_invalid_input_code() {
+    async fn acl_and_circle_membership_raw_inputs_preserve_invalid_input_code() -> anyhow::Result<()>
+    {
         // Case-insensitive normalization succeeds through TryFrom.
-        let invite = InviteCircleMemberRequest::try_from(
-            serde_json::from_str::<RawInviteCircleMemberInput>(
-                r#"{"member":"  Alice ","role":"Owner"}"#,
-            )
-            .unwrap(),
-        )
-        .unwrap();
+        let invite = InviteCircleMemberRequest::try_from(serde_json::from_str::<
+            RawInviteCircleMemberInput,
+        >(
+            r#"{"member":"  Alice ","role":"Owner"}"#,
+        )?)?;
         assert_eq!(invite.member.as_str(), "alice");
         assert_eq!(invite.role, AclRole::Owner);
 
-        let set_role = SetRoleRequest::try_from(
-            serde_json::from_str::<RawSetRoleInput>(r#"{"role":"READ"}"#).unwrap(),
-        )
-        .unwrap();
+        let set_role = SetRoleRequest::try_from(serde_json::from_str::<RawSetRoleInput>(
+            r#"{"role":"READ"}"#,
+        )?)?;
         assert_eq!(set_role.role, AclRole::Read);
 
-        let add_member = AddDocumentMemberRequest::try_from(
-            serde_json::from_str::<RawAddDocumentMemberInput>(
+        let add_member =
+            AddDocumentMemberRequest::try_from(serde_json::from_str::<RawAddDocumentMemberInput>(
                 r#"{"member":"Bob","role":"WRITE","confirm_share_secret":true}"#,
-            )
-            .unwrap(),
-        )
-        .unwrap();
+            )?)?;
         assert_eq!(add_member.member.as_str(), "bob");
         assert_eq!(add_member.role, AclRole::Write);
         assert_eq!(add_member.confirm_share_secret, Some(true));
 
-        let link_circle = LinkDocumentCircleRequest::try_from(
-            serde_json::from_str::<RawLinkDocumentCircleInput>(
-                r#"{"circle":" Family ","access":"READ"}"#,
-            )
-            .unwrap(),
-        )
-        .unwrap();
+        let link_circle = LinkDocumentCircleRequest::try_from(serde_json::from_str::<
+            RawLinkDocumentCircleInput,
+        >(
+            r#"{"circle":" Family ","access":"READ"}"#,
+        )?)?;
         assert_eq!(link_circle.circle.as_str(), "family");
         assert_eq!(link_circle.access, Some(CircleAccess::Read));
 
-        let set_access = SetCircleAccessRequest::try_from(
-            serde_json::from_str::<RawSetCircleAccessInput>(r#"{"access":"Write"}"#).unwrap(),
-        )
-        .unwrap();
+        let set_access = SetCircleAccessRequest::try_from(serde_json::from_str::<
+            RawSetCircleAccessInput,
+        >(r#"{"access":"Write"}"#)?)?;
         assert_eq!(set_access.access, CircleAccess::Write);
 
         // Invalid roles, access levels, and member names preserve 400 + invalid_input.
@@ -1080,46 +1059,46 @@ mod tests {
             InviteCircleMemberRequest::try_from(
                 serde_json::from_str::<RawInviteCircleMemberInput>(
                     r#"{"member":"alice","role":"admin"}"#,
-                )
-                .unwrap(),
+                )?,
             )
-            .unwrap_err(),
+            .err()
+            .context("expected invalid InviteCircleMemberRequest")?,
             InviteCircleMemberRequest::try_from(
                 serde_json::from_str::<RawInviteCircleMemberInput>(
                     r#"{"member":"postgres","role":"read"}"#,
-                )
-                .unwrap(),
+                )?,
             )
-            .unwrap_err(),
-            SetRoleRequest::try_from(
-                serde_json::from_str::<RawSetRoleInput>(r#"{"role":"superadmin"}"#).unwrap(),
-            )
-            .unwrap_err(),
-            AddDocumentMemberRequest::try_from(
-                serde_json::from_str::<RawAddDocumentMemberInput>(
-                    r#"{"member":"bad-dash","role":"read"}"#,
-                )
-                .unwrap(),
-            )
-            .unwrap_err(),
+            .err()
+            .context("expected invalid InviteCircleMemberRequest")?,
+            SetRoleRequest::try_from(serde_json::from_str::<RawSetRoleInput>(
+                r#"{"role":"superadmin"}"#,
+            )?)
+            .err()
+            .context("expected invalid SetRoleRequest")?,
+            AddDocumentMemberRequest::try_from(serde_json::from_str::<RawAddDocumentMemberInput>(
+                r#"{"member":"bad-dash","role":"read"}"#,
+            )?)
+            .err()
+            .context("expected invalid AddDocumentMemberRequest")?,
             LinkDocumentCircleRequest::try_from(
                 serde_json::from_str::<RawLinkDocumentCircleInput>(
                     r#"{"circle":"family","access":"owner"}"#,
-                )
-                .unwrap(),
+                )?,
             )
-            .unwrap_err(),
-            SetCircleAccessRequest::try_from(
-                serde_json::from_str::<RawSetCircleAccessInput>(r#"{"access":"owner"}"#).unwrap(),
-            )
-            .unwrap_err(),
+            .err()
+            .context("expected invalid LinkDocumentCircleRequest")?,
+            SetCircleAccessRequest::try_from(serde_json::from_str::<RawSetCircleAccessInput>(
+                r#"{"access":"owner"}"#,
+            )?)
+            .err()
+            .context("expected invalid SetCircleAccessRequest")?,
         ];
 
         for err in bad_errors {
             let resp = crate::http::app_error_response(err);
             assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
-            let body = axum::body::to_bytes(resp.into_body(), 4096).await.unwrap();
-            let json: serde_json::Value = serde_json::from_slice(&body).unwrap();
+            let body = axum::body::to_bytes(resp.into_body(), 4096).await?;
+            let json: serde_json::Value = serde_json::from_slice(&body)?;
             assert_eq!(json["code"], "invalid_input");
             assert_eq!(json["error"]["code"], "invalid_input");
         }
@@ -1144,22 +1123,23 @@ mod tests {
         );
 
         // Precedence: when both circle and access are invalid, circle is validated first.
-        let both_bad = LinkDocumentCircleRequest::try_from(
-            serde_json::from_str::<RawLinkDocumentCircleInput>(
-                r#"{"circle":"bad space","access":"owner"}"#,
-            )
-            .unwrap(),
-        )
-        .unwrap_err();
+        let both_bad = LinkDocumentCircleRequest::try_from(serde_json::from_str::<
+            RawLinkDocumentCircleInput,
+        >(
+            r#"{"circle":"bad space","access":"owner"}"#,
+        )?)
+        .err()
+        .context("expected invalid LinkDocumentCircleRequest")?;
         let resp = crate::http::app_error_response(both_bad);
         assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
-        let body = axum::body::to_bytes(resp.into_body(), 4096).await.unwrap();
-        let json: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        let body = axum::body::to_bytes(resp.into_body(), 4096).await?;
+        let json: serde_json::Value = serde_json::from_slice(&body)?;
         assert_eq!(json["code"], "invalid_input");
         let msg = json["error"]["message"].as_str().unwrap_or_default();
         assert!(
             msg.to_ascii_lowercase().contains("circle"),
             "expected circle validation error before access error, got: {msg}"
         );
+        Ok(())
     }
 }

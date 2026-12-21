@@ -2052,7 +2052,8 @@ mod tests {
     }
 
     #[test]
-    fn formats_summary_filters_invitees_and_validates_create_inputs() {
+    fn formats_summary_filters_invitees_and_validates_create_inputs()
+    -> Result<(), Box<dyn std::error::Error>> {
         let c = sample_circle(
             &[
                 ("alice", "owner"),
@@ -2074,13 +2075,12 @@ mod tests {
         ];
         assert_eq!(available_invitees(&c, &known), vec!["mom", "dad"]);
 
-        let Ok((name, desc)) = validate_create_inputs(" Tax-2026 ", "Household taxes") else {
-            panic!("valid circle inputs");
-        };
+        let (name, desc) = validate_create_inputs(" Tax-2026 ", "Household taxes")?;
         assert_eq!(name.as_str(), "tax-2026");
         assert_eq!(desc.as_str(), "Household taxes");
         assert!(validate_create_inputs("1invalid", "").is_err());
         assert!(validate_create_inputs("family", "line1\nline2").is_err());
+        Ok(())
     }
 
     #[test]
