@@ -1,12 +1,16 @@
 use std::collections::HashSet;
 use std::sync::atomic::Ordering;
+use std::time::Duration;
 
 use leptos::prelude::*;
 use leptos::task::spawn_local;
 use myctx_http_client::upload::clear_stored_sessions;
 use myctx_http_client::{ApiClientError, ConsoleApi};
 use myctx_types::OidcProviderId;
-use myctx_ui::{AliveGuard, ConfirmDialogSpec, ConfirmModal, GenCounter, Icon, IconName, IconSize};
+use myctx_ui::{
+    AliveGuard, ConfirmDialogSpec, ConfirmModal, GenCounter, Icon, IconName, IconSize,
+    format_relative_future, format_relative_past,
+};
 use myctx_wire::auth::{
     AuthAuditEntryView, AuthInfoResponse, AuthProviderView, UserIdentityView, WebSessionView,
 };
@@ -21,7 +25,7 @@ use crate::routes::{
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum PendingAccountAction {
-    RevokeCurrentSession(Uuid),
+    RevokeSession { id: Uuid, is_current: bool },
     LogoutAll,
     UnlinkIdentity { id: String, label: String },
 }
@@ -81,24 +85,85 @@ fn linkable_providers(
         .collect()
 }
 
+fn is_audit_error(entry: &AuthAuditEntryView) -> bool {
+    let action = entry.action.to_ascii_lowercase();
+    action.contains("fail")
+        || action.contains("error")
+        || entry.details.get("ok").and_then(serde_json::Value::as_bool) == Some(false)
+}
+
+fn format_activity_sentence(entry: &AuthAuditEntryView) -> String {
+    let provider = entry
+        .provider_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    match entry.action.as_str() {
+        "session.login" | "login" => match provider {
+            Some(p) => format!("Signed in via {p}"),
+            None => "Signed in".to_string(),
+        },
+        "session.logout" | "logout" => "Signed out".to_string(),
+        "session.revoked" | "session_revoked" => "Signed out a browser session".to_string(),
+        "session.revoked_all" => {
+            let count = entry
+                .details
+                .get("revoked_count")
+                .or_else(|| entry.details.get("revoked_sessions"))
+                .and_then(serde_json::Value::as_u64);
+            match count {
+                Some(1) => "Signed out 1 browser session".to_string(),
+                Some(n) => format!("Signed out {n} browser sessions"),
+                None => "Signed out all browser sessions".to_string(),
+            }
+        }
+        "session.backchannel_logout" => match provider {
+            Some(p) => format!("Signed out by {p} (back-channel logout)"),
+            None => "Signed out by identity provider".to_string(),
+        },
+        "identity.linked" | "identity_linked" => match provider {
+            Some(p) => format!("Linked {p} identity"),
+            None => "Linked sign-in identity".to_string(),
+        },
+        "identity.unlinked" | "identity_unlinked" => match provider {
+            Some(p) => format!("Unlinked {p} identity"),
+            None => "Unlinked sign-in identity".to_string(),
+        },
+        "invite.redeemed" => "Redeemed account invite".to_string(),
+        "user.provisioned" => match provider {
+            Some(p) => format!("Provisioned account via {p}"),
+            None => "Provisioned account".to_string(),
+        },
+        other => other.replace(['.', '_'], " "),
+    }
+}
+
 fn audit_entry_matches_filter(entry: &AuthAuditEntryView, filter: AuditFilter) -> bool {
     let action = entry.action.to_ascii_lowercase();
     match filter {
         AuditFilter::All => true,
         AuditFilter::Sessions => {
-            action.contains("session")
+            action.starts_with("session.")
+                || action.contains("session")
                 || action.contains("login")
                 || action.contains("logout")
                 || action.contains("reauth")
                 || action.contains("auth")
         }
-        AuditFilter::Identities => action.contains("identit") || action.contains("link"),
+        AuditFilter::Identities => {
+            action.starts_with("identity.")
+                || action.starts_with("invite.")
+                || action.starts_with("user.")
+                || action.contains("identit")
+                || action.contains("link")
+        }
     }
 }
 
 #[component]
 pub fn AccountSettingsView(
     api: ConsoleApi,
+    display_name: String,
     route: Signal<SettingsRoute>,
     on_select_route: Callback<SettingsRoute>,
     theme: ReadSignal<ThemeMode>,
@@ -111,7 +176,17 @@ pub fn AccountSettingsView(
     let load_gen = GenCounter::new();
     let link_gen = GenCounter::new();
     let api_store = StoredValue::new(api);
+    let display_name_store = StoredValue::new_local(display_name);
     let overlay_state = use_context::<AppOverlayState>();
+    let copy_timer = StoredValue::new_local(Option::<TimeoutHandle>::None);
+    let (copied_mcp, set_copied_mcp) = signal(false);
+    on_cleanup(move || {
+        copy_timer.update_value(|slot| {
+            if let Some(h) = slot.take() {
+                h.clear();
+            }
+        });
+    });
 
     let (auth_info, set_auth_info) = signal(Option::<AuthInfoResponse>::None);
     let (providers, set_providers) = signal(Vec::<AuthProviderView>::new());
@@ -436,7 +511,9 @@ pub fn AccountSettingsView(
         };
         set_confirm_modal.set(None);
         match pending.action {
-            PendingAccountAction::RevokeCurrentSession(id) => execute_revoke_session(id, true),
+            PendingAccountAction::RevokeSession { id, is_current } => {
+                execute_revoke_session(id, is_current);
+            }
             PendingAccountAction::LogoutAll => execute_logout_all(),
             PendingAccountAction::UnlinkIdentity { id, label } => {
                 execute_unlink_identity(id, label);
@@ -534,25 +611,48 @@ pub fn AccountSettingsView(
                     let provider_list = linkable_providers(&providers.get(), &info.identities);
                     let prov_err = providers_error.get();
                     let cur_filter = active_audit_filter.get();
-                    let total_audit = info.audit_log.len();
-                    let filtered_audit: Vec<AuthAuditEntryView> = info
-                        .audit_log
+                    let recent_audit: Vec<AuthAuditEntryView> =
+                        info.audit_log.into_iter().take(50).collect();
+                    let total_audit = recent_audit.len();
+                    let filtered_audit: Vec<AuthAuditEntryView> = recent_audit
                         .into_iter()
                         .filter(|entry| audit_entry_matches_filter(entry, cur_filter))
                         .collect();
+                    let disp_name = display_name_store
+                        .try_get_value()
+                        .unwrap_or_default()
+                        .trim()
+                        .to_string();
+                    let username_str = info.user.as_str().to_string();
+                    let primary_name = if disp_name.is_empty() {
+                        username_str.clone()
+                    } else {
+                        disp_name.clone()
+                    };
+                    let show_at_user = !disp_name.is_empty() && disp_name != username_str;
+                    let avatar_initial = primary_name
+                        .chars()
+                        .next()
+                        .map_or_else(|| "?".to_string(), |c| c.to_uppercase().to_string());
 
                     view! {
                         <div>
                             <section class="section-card" aria-label="Profile and MCP endpoint">
                                 <h3 class="u-mt-0">"Profile"</h3>
                                 <div class="list-row">
-                                    <div>
-                                        <div class="muted">"Signed-in user"</div>
-                                        <strong class="mono">{info.user.as_str().to_string()}</strong>
-                                    </div>
-                                    <div>
-                                        <div class="muted">"Default space"</div>
-                                        <span class="badge">{info.target_space.clone()}</span>
+                                    <div class="account-card-id">
+                                        <span class="account-avatar" aria-hidden="true">{avatar_initial}</span>
+                                        <div>
+                                            <div class="pill-group u-items-center">
+                                                <strong>{primary_name}</strong>
+                                                {show_at_user.then(|| view! {
+                                                    <code class="mono muted u-text-12">{format!("@{username_str}")}</code>
+                                                })}
+                                            </div>
+                                            <div class="muted u-text-12">
+                                                "Personal space: "<span class="badge">{info.target_space.clone()}</span>
+                                            </div>
+                                        </div>
                                     </div>
                                 </div>
                                 <div class="list-row">
@@ -579,13 +679,30 @@ pub fn AccountSettingsView(
                                                     return;
                                                 }
                                                 match result {
-                                                    Ok(_) => on_flash("Copied MCP endpoint URL.".to_string()),
+                                                    Ok(_) => {
+                                                        let _ = set_copied_mcp.try_set(true);
+                                                        copy_timer.update_value(|slot| {
+                                                            if let Some(h) = slot.take() {
+                                                                h.clear();
+                                                            }
+                                                            if let Ok(h) = set_timeout_with_handle(
+                                                                move || {
+                                                                    let _ = set_copied_mcp.try_set(false);
+                                                                },
+                                                                Duration::from_millis(1500),
+                                                            ) {
+                                                                *slot = Some(h);
+                                                            }
+                                                        });
+                                                        on_flash("Copied MCP endpoint URL.".to_string());
+                                                    }
                                                     Err(_) => on_flash("Could not copy MCP endpoint URL to clipboard.".to_string()),
                                                 }
                                             });
                                         }
                                     >
-                                        "Copy URL"
+                                        <Icon name=if copied_mcp.get() { IconName::Check } else { IconName::Copy } size=IconSize::Sm />
+                                        <span>{move || if copied_mcp.get() { "Copied" } else { "Copy URL" }}</span>
                                     </button>
                                 </div>
                                 {(!info.external_as_issuer.trim().is_empty()).then(|| view! {
@@ -596,10 +713,11 @@ pub fn AccountSettingsView(
                                         </div>
                                     </div>
                                 })}
-                                <div class="muted u-mt-8 u-text-12">
+                                <div class="muted u-mt-8 u-text-12" title=format!("Authenticated at {} | Fresh auth until {}", info.authenticated_at, info.fresh_auth_until)>
                                     {format!(
-                                        "Authenticated at {} - Fresh auth valid until {}",
-                                        info.authenticated_at, info.fresh_auth_until
+                                        "Authenticated {} - Fresh auth expires {}",
+                                        format_relative_past(Some(&info.authenticated_at), "-"),
+                                        format_relative_future(&info.fresh_auth_until),
                                     )}
                                 </div>
                             </section>
@@ -607,29 +725,31 @@ pub fn AccountSettingsView(
                             <section class="section-card" aria-label="Active browser sessions">
                                 <div class="filter-bar u-mb-10">
                                     <h3 class="u-m-0">{format!("Active browser sessions ({session_count})")}</h3>
-                                    <button
-                                        type="button"
-                                        class="btn btn-sm btn-danger"
-                                        disabled=move || {
-                                            logging_out_all.get()
-                                                || logging_out.get()
-                                                || unlinking_identity.get().is_some()
-                                                || busy_sessions.with(|s| !s.is_empty())
-                                        }
-                                        on:click=move |_| {
-                                            open_confirm(PendingAccountConfirm {
-                                                spec: ConfirmDialogSpec {
-                                                    title: "Sign out all browser sessions?".to_string(),
-                                                    body: "Every active browser session for your account, including this one, will be signed out immediately. You may be asked to re-verify your sign-in first.".to_string(),
-                                                    confirm_label: "Sign out all".to_string(),
-                                                    danger: true,
-                                                },
-                                                action: PendingAccountAction::LogoutAll,
-                                            });
-                                        }
-                                    >
-                                        {move || if logging_out_all.get() { "Signing out..." } else { "Sign out all sessions" }}
-                                    </button>
+                                    {(session_count > 1).then(|| view! {
+                                        <button
+                                            type="button"
+                                            class="btn btn-sm btn-danger"
+                                            disabled=move || {
+                                                logging_out_all.get()
+                                                    || logging_out.get()
+                                                    || unlinking_identity.get().is_some()
+                                                    || busy_sessions.with(|s| !s.is_empty())
+                                            }
+                                            on:click=move |_| {
+                                                open_confirm(PendingAccountConfirm {
+                                                    spec: ConfirmDialogSpec {
+                                                        title: "Sign out all browser sessions?".to_string(),
+                                                        body: "Every active browser session for your account, including this one, will be signed out immediately. You may be asked to re-verify your sign-in first.".to_string(),
+                                                        confirm_label: "Sign out all".to_string(),
+                                                        danger: true,
+                                                    },
+                                                    action: PendingAccountAction::LogoutAll,
+                                                });
+                                            }
+                                        >
+                                            {move || if logging_out_all.get() { "Signing out..." } else { "Sign out all sessions" }}
+                                        </button>
+                                    })}
                                 </div>
 
                                 {if info.sessions.is_empty() {
@@ -641,10 +761,20 @@ pub fn AccountSettingsView(
                                                 let sid = s.id;
                                                 let is_current = s.is_current;
                                                 let ua = if s.user_agent.trim().is_empty() {
-                                                    "Unknown browser".to_string()
+                                                    "Browser session".to_string()
                                                 } else {
                                                     s.user_agent.clone()
                                                 };
+                                                let ua_confirm = ua.clone();
+                                                let session_tooltip = format!(
+                                                    "Last seen {} | Idle expires {} | Created {}",
+                                                    s.last_seen_at, s.idle_expires_at, s.created_at
+                                                );
+                                                let session_meta = format!(
+                                                    "Active {} - Expires {}",
+                                                    format_relative_past(Some(&s.last_seen_at), "never"),
+                                                    format_relative_future(&s.idle_expires_at),
+                                                );
                                                 view! {
                                                     <div class="list-row">
                                                         <div class="u-min-w-0 u-flex-1">
@@ -657,11 +787,8 @@ pub fn AccountSettingsView(
                                                                     <span class="badge">{s.provider_id.clone()}</span>
                                                                 })}
                                                             </div>
-                                                            <div class="muted u-text-12">
-                                                                {format!(
-                                                                    "Last seen {} - Idle expires {} - Created {}",
-                                                                    s.last_seen_at, s.idle_expires_at, s.created_at
-                                                                )}
+                                                            <div class="muted u-text-12" title=session_tooltip>
+                                                                {session_meta}
                                                             </div>
                                                         </div>
                                                         <button
@@ -682,10 +809,24 @@ pub fn AccountSettingsView(
                                                                             confirm_label: "Sign out".to_string(),
                                                                             danger: true,
                                                                         },
-                                                                        action: PendingAccountAction::RevokeCurrentSession(sid),
+                                                                        action: PendingAccountAction::RevokeSession {
+                                                                            id: sid,
+                                                                            is_current: true,
+                                                                        },
                                                                     });
                                                                 } else {
-                                                                    execute_revoke_session(sid, false);
+                                                                    open_confirm(PendingAccountConfirm {
+                                                                        spec: ConfirmDialogSpec {
+                                                                            title: format!("Sign out {ua_confirm}?"),
+                                                                            body: "This browser session will be signed out immediately.".to_string(),
+                                                                            confirm_label: "Sign out".to_string(),
+                                                                            danger: true,
+                                                                        },
+                                                                        action: PendingAccountAction::RevokeSession {
+                                                                            id: sid,
+                                                                            is_current: false,
+                                                                        },
+                                                                    });
                                                                 }
                                                             }
                                                         >
@@ -878,14 +1019,26 @@ pub fn AccountSettingsView(
                                                 <tbody>
                                                     {filtered_audit.into_iter().map(|entry| {
                                                         let summary = format_audit_details(&entry.details);
+                                                        let failed = is_audit_error(&entry);
+                                                        let sentence = format_activity_sentence(&entry);
+                                                        let rel_time = format_relative_past(Some(&entry.occurred_at), "-");
+                                                        let raw_time = entry.occurred_at.clone();
                                                         let session_short = entry.session_id.map(|id| {
                                                             let full = id.to_string();
                                                             full.chars().take(8).collect::<String>()
                                                         });
                                                         view! {
                                                             <tr>
-                                                                <td class="mono muted u-nowrap">{entry.occurred_at}</td>
-                                                                <td><span class="badge">{entry.action}</span></td>
+                                                                <td class="muted u-nowrap" title=raw_time>{rel_time}</td>
+                                                                <td>
+                                                                    <div class="pill-group u-items-center">
+                                                                        {failed.then(|| view! {
+                                                                            <span class="status-dot status-dot-err" aria-hidden="true"></span>
+                                                                        })}
+                                                                        <span class:text-danger=failed>{sentence}</span>
+                                                                        <span class="badge mono">{entry.action}</span>
+                                                                    </div>
+                                                                </td>
                                                                 <td class="mono">{entry.actor}</td>
                                                                 <td class="mono muted u-nowrap">
                                                                     {entry.provider_id.map(|p| view! {
@@ -1013,6 +1166,43 @@ mod tests {
             &link_entry,
             AuditFilter::Sessions
         ));
+
+        let invite_entry = AuthAuditEntryView {
+            id: 3,
+            occurred_at: "2026-12-20T00:00:00Z".to_string(),
+            action: "invite.redeemed".to_string(),
+            actor: "alice".to_string(),
+            provider_id: None,
+            session_id: None,
+            details: serde_json::json!({}),
+        };
+        let provisioned_entry = AuthAuditEntryView {
+            id: 4,
+            occurred_at: "2026-12-20T00:00:00Z".to_string(),
+            action: "user.provisioned".to_string(),
+            actor: "alice".to_string(),
+            provider_id: Some("dex".to_string()),
+            session_id: None,
+            details: serde_json::json!({"ok": false}),
+        };
+        assert!(audit_entry_matches_filter(
+            &invite_entry,
+            AuditFilter::Identities
+        ));
+        assert!(audit_entry_matches_filter(
+            &provisioned_entry,
+            AuditFilter::Identities
+        ));
+        assert_eq!(
+            format_activity_sentence(&invite_entry),
+            "Redeemed account invite"
+        );
+        assert_eq!(
+            format_activity_sentence(&provisioned_entry),
+            "Provisioned account via dex"
+        );
+        assert!(!is_audit_error(&invite_entry));
+        assert!(is_audit_error(&provisioned_entry));
         Ok(())
     }
 }

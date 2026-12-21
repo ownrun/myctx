@@ -6,7 +6,10 @@ use leptos::prelude::*;
 use leptos::task::spawn_local;
 use myctx_http_client::{ApiClientError, ConsoleApi};
 use myctx_types::{CircleName, ShortDescription, SpaceName, Username};
-use myctx_ui::{AliveGuard, ConfirmDialogSpec, ConfirmModal, GenCounter};
+use myctx_ui::{
+    AliveGuard, ConfirmDialogSpec, ConfirmModal, FolderMascot, GenCounter, Icon, IconName,
+    IconSize, MascotScene,
+};
 use myctx_wire::circles::{
     AclRole, CircleMemberView, CircleView, CirclesListResponse, CreateCircleRequest,
     InviteCircleMemberRequest, SetRoleRequest, UpdateCircleRequest,
@@ -376,9 +379,11 @@ fn remove_circle_from_list(circles: &mut Vec<CircleView>, name: &str) {
 fn reconcile_invitee_selection(
     current: &str,
     available: &[String],
-    known_users: &[String],
+    _known_users: &[String],
 ) -> String {
-    if known_users.is_empty() {
+    // When no known-user suggestions remain, the invite input falls back to free text,
+    // so preserve whatever unlisted username the user typed.
+    if available.is_empty() {
         return current.to_string();
     }
     if available.iter().any(|u| u == current) {
@@ -1241,6 +1246,7 @@ pub fn CirclesView(
                                 type="text"
                                 class="text-input"
                                 placeholder="What belongs in this shared space?"
+                                maxlength="300"
                                 disabled=move || creating.get()
                                 prop:value=move || create_desc.get()
                                 on:input=move |ev| set_create_desc.set(event_target_value(&ev))
@@ -1381,14 +1387,29 @@ pub fn CirclesView(
                                     <span class="badge badge-warn">"Archived"</span>
                                 })}
                             </div>
-                            {(!is_archived).then(|| space_parsed.map(|sp| view! {
-                                <button
-                                    type="button"
-                                    class="btn btn-sm"
-                                    on:click=move |_| on_open_space(sp.clone())
-                                >
-                                    {format!("View documents ({})", circle.document_count)}
-                                </button>
+                            {(!is_archived).then(|| space_parsed.map(|sp| {
+                                let href = format!("/?space={}", sp.as_str());
+                                view! {
+                                    <a
+                                        href=href
+                                        class="btn btn-sm"
+                                        on:click=move |ev: ev::MouseEvent| {
+                                            if ev.button() != 0
+                                                || ev.meta_key()
+                                                || ev.ctrl_key()
+                                                || ev.shift_key()
+                                                || ev.alt_key()
+                                            {
+                                                return;
+                                            }
+                                            ev.prevent_default();
+                                            on_open_space(sp.clone());
+                                        }
+                                    >
+                                        <Icon name=IconName::FileText size=IconSize::Sm />
+                                        <span>{format!("View documents ({})", circle.document_count)}</span>
+                                    </a>
+                                }
                             }))}
                         </div>
 
@@ -1425,6 +1446,7 @@ pub fn CirclesView(
                                         type="text"
                                         class="text-input"
                                         placeholder="Short description of this shared space"
+                                        maxlength="300"
                                         disabled=move || !can_edit_settings || is_circle_busy.get()
                                         prop:value=move || {
                                             if can_edit_settings {
@@ -1661,14 +1683,6 @@ pub fn CirclesView(
 
                             {can_edit_settings.then(|| {
                                 let has_invitees = !invitees.is_empty();
-                                let has_known_users = !known_users.is_empty();
-                                if !has_invitees && has_known_users {
-                                    return view! {
-                                        <p class="muted u-mt-12-only">
-                                            "All known users are already members of this circle."
-                                        </p>
-                                    }.into_any();
-                                }
                                 view! {
                                     <form
                                         class="inline-form u-mt-12 u-mb-0"
@@ -1695,6 +1709,7 @@ pub fn CirclesView(
                                                 <input
                                                     type="text"
                                                     class="text-input"
+                                                    aria-label="Username to invite"
                                                     placeholder="Username to invite..."
                                                     maxlength="63"
                                                     disabled=move || is_circle_busy.get()
@@ -1752,6 +1767,7 @@ pub fn CirclesView(
                                             type="button"
                                             class="btn btn-sm btn-danger"
                                             disabled=move || is_circle_busy.get() || cannot_leave
+                                            title=cannot_leave.then_some("Cannot leave as the last owner")
                                             on:click=move |_| {
                                                 open_confirm(PendingConfirm {
                                                     spec: ConfirmDialogSpec {
@@ -1867,7 +1883,8 @@ pub fn CirclesView(
                             }
                         }
                         Some(resp) if resp.circles.is_empty() => view! {
-                            <div class="section-card u-text-center u-p-28">
+                            <div class="section-card empty-state u-text-center u-p-28">
+                                <FolderMascot scene=MascotScene::Shared />
                                 <h3 class="u-mt-0">"No shared circles yet"</h3>
                                 <p class="muted u-mb-16">
                                     "Create a circle (for example family or home) to share documents with joint ownership and role-based access."
@@ -1877,7 +1894,8 @@ pub fn CirclesView(
                                     class="btn btn-primary btn-sm"
                                     on:click=move |_| navigate_target(Some(CircleRouteTarget::New))
                                 >
-                                    "Create your first circle"
+                                    <Icon name=IconName::Plus size=IconSize::Sm />
+                                    <span>"Create your first circle"</span>
                                 </button>
                             </div>
                         }.into_any(),
@@ -1923,14 +1941,28 @@ pub fn CirclesView(
                                                     <td class="muted">{c.document_count}</td>
                                                     <td on:click=|ev| ev.stop_propagation()>
                                                         <div class="pill-group">
-                                                            {(!is_archived).then(|| space_parsed.map(|sp| view! {
-                                                                <button
-                                                                    type="button"
-                                                                    class="btn btn-sm"
-                                                                    on:click=move |_| on_open_space(sp.clone())
-                                                                >
-                                                                    "View documents"
-                                                                </button>
+                                                            {(!is_archived).then(|| space_parsed.map(|sp| {
+                                                                let href = format!("/?space={}", sp.as_str());
+                                                                view! {
+                                                                    <a
+                                                                        href=href
+                                                                        class="btn btn-sm"
+                                                                        on:click=move |ev: ev::MouseEvent| {
+                                                                            if ev.button() != 0
+                                                                                || ev.meta_key()
+                                                                                || ev.ctrl_key()
+                                                                                || ev.shift_key()
+                                                                                || ev.alt_key()
+                                                                            {
+                                                                                return;
+                                                                            }
+                                                                            ev.prevent_default();
+                                                                            on_open_space(sp.clone());
+                                                                        }
+                                                                    >
+                                                                        "View documents"
+                                                                    </a>
+                                                                }
                                                             }))}
                                                             <button
                                                                 type="button"
@@ -2153,8 +2185,9 @@ mod tests {
             "lee"
         );
         assert_eq!(reconcile_invitee_selection("bob", &available, &known), "");
-        // Free-text fallback when known_users is empty keeps typed input.
+        // Free-text fallback keeps typed input even when known_users is non-empty and all are members.
         assert_eq!(reconcile_invitee_selection("harvey", &[], &[]), "harvey");
+        assert_eq!(reconcile_invitee_selection("harvey", &[], &known), "harvey");
     }
 
     #[test]

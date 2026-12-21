@@ -996,6 +996,7 @@ pub fn App() -> impl IntoView {
                 } else {
                     display_name
                 };
+                let account_display_name = account_label.clone();
                 let account_initial = account_label
                     .trim()
                     .chars()
@@ -2040,6 +2041,7 @@ pub fn App() -> impl IntoView {
                                         ActivePage::Settings => view! {
                                             <SettingsView
                                                 api=api
+                                                display_name=account_display_name.clone()
                                                 secrets_enabled=allow_secrets
                                                 sources_enabled=sources_enabled
                                                 sources=sources
