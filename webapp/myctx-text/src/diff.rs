@@ -222,14 +222,40 @@ pub fn compute_line_diff(before: &str, after: &str) -> LineDiffResult {
         };
     }
 
-    if let Some(ops) = myers_diff(&a, &b, MAX_MYERS_D) {
-        let mut lines = Vec::with_capacity(ops.len());
+    // O(N) common prefix/suffix trimming keeps large documents with localized edits fast
+    // and well within the Myers edit-distance budget.
+    let mut prefix = 0usize;
+    let min_len = a.len().min(b.len());
+    while prefix < min_len && a[prefix] == b[prefix] {
+        prefix += 1;
+    }
+    let mut suffix = 0usize;
+    while suffix < (min_len - prefix) && a[a.len() - 1 - suffix] == b[b.len() - 1 - suffix] {
+        suffix += 1;
+    }
+
+    let a_mid = &a[prefix..a.len() - suffix];
+    let b_mid = &b[prefix..b.len() - suffix];
+
+    if let Some(mid_ops) = myers_diff(a_mid, b_mid, MAX_MYERS_D) {
+        let mut lines = Vec::with_capacity(prefix + mid_ops.len() + suffix);
         let mut old_idx = 0usize;
         let mut new_idx = 0usize;
         let mut added = 0usize;
         let mut removed = 0usize;
 
-        for op in ops {
+        for line in &a[..prefix] {
+            old_idx += 1;
+            new_idx += 1;
+            lines.push(DiffLine {
+                kind: DiffLineKind::Context,
+                old_line: Some(old_idx),
+                new_line: Some(new_idx),
+                text: (*line).to_string(),
+            });
+        }
+
+        for op in mid_ops {
             match op {
                 EditOp::Eq => {
                     let text = a.get(old_idx).copied().unwrap_or_default().to_string();
@@ -265,6 +291,17 @@ pub fn compute_line_diff(before: &str, after: &str) -> LineDiffResult {
                     });
                 }
             }
+        }
+
+        for line in &a[a.len() - suffix..] {
+            old_idx += 1;
+            new_idx += 1;
+            lines.push(DiffLine {
+                kind: DiffLineKind::Context,
+                old_line: Some(old_idx),
+                new_line: Some(new_idx),
+                text: (*line).to_string(),
+            });
         }
 
         return LineDiffResult {
@@ -322,11 +359,25 @@ pub fn compute_metadata_changes(
             after: after.space.to_string(),
         });
     }
-    if before.tags != after.tags {
+    let mut before_tags: Vec<&str> = before.tags.iter().map(String::as_str).collect();
+    let mut after_tags: Vec<&str> = after.tags.iter().map(String::as_str).collect();
+    before_tags.sort_unstable();
+    after_tags.sort_unstable();
+    if before_tags != after_tags {
+        let format_tags = |tags: &[&str]| -> String {
+            if tags.is_empty() {
+                "none".to_string()
+            } else {
+                tags.iter()
+                    .map(|t| format!("#{t}"))
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            }
+        };
         changes.push(MetadataChange {
             field: "Tags",
-            before: before.tags.join(", "),
-            after: after.tags.join(", "),
+            before: format_tags(&before_tags),
+            after: format_tags(&after_tags),
         });
     }
     if before.starts_on != after.starts_on {
@@ -406,5 +457,43 @@ mod tests {
         assert_eq!(changes[0].field, "Title");
         assert_eq!(changes[1].field, "Space");
         assert_eq!(changes[2].field, "Tags");
+        assert_eq!(changes[2].before, "#draft");
+        assert_eq!(changes[2].after, "#final");
+
+        // Reordered tags are not reported as a change.
+        let reordered_a = vec!["b".to_string(), "a".to_string()];
+        let reordered_b = vec!["a".to_string(), "b".to_string()];
+        let no_change = compute_metadata_changes(
+            &VersionMetaSnapshot {
+                title: "Same",
+                space: "personal",
+                tags: &reordered_a,
+                starts_on: None,
+                ends_on: None,
+                archived_at: None,
+            },
+            &VersionMetaSnapshot {
+                title: "Same",
+                space: "personal",
+                tags: &reordered_b,
+                starts_on: None,
+                ends_on: None,
+                archived_at: None,
+            },
+        );
+        assert!(no_change.is_empty());
+    }
+
+    #[test]
+    fn prefix_suffix_trimming_avoids_fallback_on_localized_edit() {
+        let mut lines: Vec<String> = (0..1000).map(|i| format!("row {i}")).collect();
+        let before = lines.join("\n");
+        lines[500] = "row 500 updated".to_string();
+        let after = lines.join("\n");
+        let diff = compute_line_diff(&before, &after);
+        assert!(!diff.too_large);
+        assert!(!diff.fallback_used);
+        assert_eq!(diff.added, 1);
+        assert_eq!(diff.removed, 1);
     }
 }

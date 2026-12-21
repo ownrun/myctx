@@ -38,38 +38,52 @@ pub fn DiffView(
                         <span>"Document diff is too large to render line-by-line. Switch to Snapshot view."</span>
                     </div>
                 }.into_any()
-            } else {
+            } else if diff.added == 0 && diff.removed == 0 {
                 view! {
-                    <div class="diff-view mono">
-                        {diff.items.into_iter().map(|item| match item {
-                            DiffRenderItem::Line(line) => render_diff_line(line),
-                            DiffRenderItem::Collapsed { id: chunk_id, lines } => {
-                                let count = lines.len();
-                                view! {
-                                    <div>
-                                        {move || {
-                                            if expanded_chunks.get().contains(&chunk_id) {
-                                                lines.iter().cloned().map(render_diff_line).collect_view().into_any()
-                                            } else {
-                                                view! {
-                                                    <button
-                                                        type="button"
-                                                        class="diff-collapse-btn"
-                                                        on:click=move |_| {
-                                                            set_expanded_chunks.update(|set| {
-                                                                set.insert(chunk_id);
-                                                            });
-                                                        }
-                                                    >
-                                                        {format!("Show {count} unchanged lines")}
-                                                    </button>
-                                                }.into_any()
-                                            }
-                                        }}
-                                    </div>
-                                }.into_any()
-                            }
-                        }).collect_view()}
+                    <div class="banner">
+                        <span>"No body text changes between these versions."</span>
+                    </div>
+                }.into_any()
+            } else {
+                let fallback = diff.fallback_used;
+                view! {
+                    <div>
+                        {fallback.then(|| view! {
+                            <div class="banner banner-warn u-mb-10">
+                                <span>"Changes exceeded exact diff budget; showing full before and after lines."</span>
+                            </div>
+                        })}
+                        <div class="diff-view mono">
+                            {diff.items.into_iter().map(|item| match item {
+                                DiffRenderItem::Line(line) => render_diff_line(line),
+                                DiffRenderItem::Collapsed { id: chunk_id, lines } => {
+                                    let count = lines.len();
+                                    view! {
+                                        <div>
+                                            {move || {
+                                                if expanded_chunks.get().contains(&chunk_id) {
+                                                    lines.iter().cloned().map(render_diff_line).collect_view().into_any()
+                                                } else {
+                                                    view! {
+                                                        <button
+                                                            type="button"
+                                                            class="diff-collapse-btn"
+                                                            on:click=move |_| {
+                                                                set_expanded_chunks.update(|set| {
+                                                                    set.insert(chunk_id);
+                                                                });
+                                                            }
+                                                        >
+                                                            {format!("Show {count} unchanged lines")}
+                                                        </button>
+                                                    }.into_any()
+                                                }
+                                            }}
+                                        </div>
+                                    }.into_any()
+                                }
+                            }).collect_view()}
+                        </div>
                     </div>
                 }.into_any()
             }}

@@ -22,8 +22,16 @@ const SHORTCUTS: &[ShortcutRow] = &[
         desc: "Toggle navigation sidebar",
     },
     ShortcutRow {
+        keys: &["]"],
+        desc: "Toggle document details inspector",
+    },
+    ShortcutRow {
         keys: &["e"],
         desc: "Edit current document",
+    },
+    ShortcutRow {
+        keys: &["Cmd/Ctrl", "S"],
+        desc: "Save changes while editing",
     },
     ShortcutRow {
         keys: &["1", "2", "3", "4"],

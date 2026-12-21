@@ -93,7 +93,7 @@ impl ActivePage {
     fn from_route(route: &ConsoleRoute) -> Self {
         match route {
             ConsoleRoute::Documents { .. } => Self::Documents,
-            ConsoleRoute::Document { id } => Self::Document { id: *id },
+            ConsoleRoute::Document { id, .. } => Self::Document { id: *id },
             ConsoleRoute::Files { .. } => Self::Files,
             ConsoleRoute::Feed { .. } => Self::Feed,
             ConsoleRoute::Circles { .. } => Self::Circles,
@@ -264,6 +264,7 @@ pub fn App() -> impl IntoView {
     let (recent_documents_fetched, set_recent_documents_fetched) = signal(false);
     let (pending_doc_focus, set_pending_doc_focus) =
         signal(Option::<(Uuid, DocumentFocusTarget)>::None);
+    let (doc_traversal_stack, set_doc_traversal_stack) = signal(Vec::<(Uuid, String)>::new());
     let (flash, set_flash_state) = signal(initial_flash);
     let (editor_unsaved, set_editor_unsaved) = signal(false);
     let (sources, set_sources) = signal(Vec::<SourceView>::new());
@@ -609,7 +610,8 @@ pub fn App() -> impl IntoView {
         }
         let focus = hit.as_ref().map(DocumentFocusTarget::from_match);
         set_pending_doc_focus.set(focus.map(|target| (id, target)));
-        let _ = navigate_checked(ConsoleRoute::Document { id });
+        set_doc_traversal_stack.set(Vec::new());
+        let _ = navigate_checked(ConsoleRoute::document(id));
     };
 
     let sync_from_browser_location = move || {
@@ -1028,8 +1030,24 @@ pub fn App() -> impl IntoView {
                     _ => None,
                 })
                 .into();
-                let doc_tag: Signal<Option<String>> = Memo::new(move |_| match route.get() {
-                    ConsoleRoute::Documents { tag, .. } => tag,
+                let doc_tags: Signal<Vec<String>> = Memo::new(move |_| match route.get() {
+                    ConsoleRoute::Documents { tags, .. } => tags,
+                    _ => Vec::new(),
+                })
+                .into();
+                let doc_origin: Signal<Option<String>> = Memo::new(move |_| match route.get() {
+                    ConsoleRoute::Documents { origin, .. } => origin,
+                    _ => None,
+                })
+                .into();
+                let doc_source_prefix: Signal<Option<String>> =
+                    Memo::new(move |_| match route.get() {
+                        ConsoleRoute::Documents { source_prefix, .. } => source_prefix,
+                        _ => None,
+                    })
+                    .into();
+                let doc_sort: Signal<Option<String>> = Memo::new(move |_| match route.get() {
+                    ConsoleRoute::Documents { sort, .. } => sort,
                     _ => None,
                 })
                 .into();
@@ -1201,9 +1219,9 @@ pub fn App() -> impl IntoView {
                     ConsoleRoute::Documents { space, .. } => space,
                     _ => None,
                 };
-                let active_doc_tag = move || match route.get() {
-                    ConsoleRoute::Documents { tag, .. } => tag,
-                    _ => None,
+                let active_doc_tags = move || match route.get() {
+                    ConsoleRoute::Documents { tags, .. } => tags,
+                    _ => Vec::new(),
                 };
                 let is_settings_rail = Memo::new(move |_| route.get().is_settings_rail_route());
                 let has_non_imap_source = Signal::derive(move || {
@@ -1475,7 +1493,7 @@ pub fn App() -> impl IntoView {
                                                             let is_exp = Signal::derive(move || expanded_spaces.get().contains(&label_exp));
                                                             let space_row_active = move || {
                                                                 active_space().as_ref() == Some(&sp_active)
-                                                                    && active_doc_tag().is_none()
+                                                                    && active_doc_tags().is_empty()
                                                             };
                                                             view! {
                                                                 <div class="rail-space-node">
@@ -1506,7 +1524,10 @@ pub fn App() -> impl IntoView {
                                                                             on:click=move |_| navigate(ConsoleRoute::Documents {
                                                                                 space: Some(sp_click.clone()),
                                                                                 query: None,
-                                                                                tag: None,
+                                                                                tags: Vec::new(),
+                                                                                origin: None,
+                                                                                source_prefix: None,
+                                                                                sort: None,
                                                                                 expiring: false,
                                                                                 archived: false,
                                                                             })
@@ -1553,12 +1574,15 @@ pub fn App() -> impl IntoView {
                                                                                                         class="rail-child-item"
                                                                                                         class:rail-nav-item-active=move || {
                                                                                                             active_space().as_ref() == Some(&sp_tag_act)
-                                                                                                                && active_doc_tag().as_deref() == Some(t_act.as_str())
+                                                                                                                && active_doc_tags().iter().any(|t| t == &t_act)
                                                                                                         }
                                                                                                         on:click=move |_| navigate(ConsoleRoute::Documents {
                                                                                                             space: Some(sp_tag_click.clone()),
                                                                                                             query: None,
-                                                                                                            tag: Some(t_click.clone()),
+                                                                                                            tags: vec![t_click.clone()],
+                                                                                                            origin: None,
+                                                                                                            source_prefix: None,
+                                                                                                            sort: None,
                                                                                                             expiring: false,
                                                                                                             archived: false,
                                                                                                         })
@@ -1832,9 +1856,13 @@ pub fn App() -> impl IntoView {
                                         ActivePage::Documents => view! {
                                             <DocumentsView
                                                 api=api
+                                                overview=overview_ok
                                                 space=doc_space
                                                 query=doc_query
-                                                tag=doc_tag
+                                                tags=doc_tags
+                                                origin=doc_origin
+                                                source_prefix=doc_source_prefix
+                                                sort=doc_sort
                                                 expiring=doc_expiring
                                                 archived=doc_archived
                                                 preview_handoff=preview_handoff
@@ -1851,6 +1879,20 @@ pub fn App() -> impl IntoView {
                                                     .get()
                                                     .and_then(|(doc_id, target)| (doc_id == id).then_some(target))
                                             });
+                                            let (init_view, init_hmode, init_ver, init_cmp) =
+                                                match route.get_untracked() {
+                                                    ConsoleRoute::Document {
+                                                        view,
+                                                        hmode,
+                                                        version,
+                                                        compare_from,
+                                                        ..
+                                                    } => (view, hmode, version, compare_from),
+                                                    _ => (None, None, None, None),
+                                                };
+                                            let prev_doc_sig = Signal::derive(move || {
+                                                doc_traversal_stack.get().last().cloned()
+                                            });
                                             view! {
                                                 <DocumentReaderView
                                                     api=api
@@ -1858,18 +1900,49 @@ pub fn App() -> impl IntoView {
                                                     user_id=current_user_id.clone()
                                                     secrets_enabled=allow_secrets
                                                     can_access_vault=can_access_vault
+                                                    can_import_email=can_import
                                                     uploads=uploads.clone()
                                                     allowed_spaces=allowed_spaces
                                                     focus_target=focus_for_doc
+                                                    initial_view=init_view
+                                                    initial_hmode=init_hmode
+                                                    initial_version=init_ver
+                                                    initial_compare_from=init_cmp
+                                                    previous_doc=prev_doc_sig
+                                                    on_open_related_doc=Callback::new(move |(from_id, to_id, from_title): (Uuid, Uuid, String)| {
+                                                        set_doc_traversal_stack.update(|stack| {
+                                                            if stack.len() >= 10 {
+                                                                stack.remove(0);
+                                                            }
+                                                            stack.push((from_id, from_title));
+                                                        });
+                                                        navigate(ConsoleRoute::document(to_id));
+                                                    })
+                                                    on_pop_previous_doc=Callback::new(move |()| {
+                                                        let mut prev_id = None;
+                                                        set_doc_traversal_stack.update(|stack| {
+                                                            prev_id = stack.pop().map(|(pid, _)| pid);
+                                                        });
+                                                        if let Some(pid) = prev_id {
+                                                            navigate(ConsoleRoute::document(pid));
+                                                        }
+                                                    })
                                                     on_clear_focus=Callback::new(move |()| set_pending_doc_focus.set(None))
                                                     on_navigate=Callback::new(navigate)
-                                                    on_back=move |space| navigate(ConsoleRoute::Documents {
-                                                        space,
-                                                        query: None,
-                                                        tag: None,
-                                                        expiring: false,
-                                                        archived: false,
-                                                    })
+                                                    on_replace_route=Callback::new(replace_route)
+                                                    on_back=move |space| {
+                                                        set_doc_traversal_stack.set(Vec::new());
+                                                        navigate(ConsoleRoute::Documents {
+                                                            space,
+                                                            query: None,
+                                                            tags: Vec::new(),
+                                                            origin: None,
+                                                            source_prefix: None,
+                                                            sort: None,
+                                                            expiring: false,
+                                                            archived: false,
+                                                        });
+                                                    }
                                                     on_flash=move |msg| set_flash(Some(msg))
                                                     on_unsaved=move |dirty| set_editor_unsaved.set(dirty)
                                                     on_auth_err=handle_auth_error
@@ -1886,7 +1959,7 @@ pub fn App() -> impl IntoView {
                                                 can_access_vault=can_access_vault
                                                 uploads=uploads.clone()
                                                 on_update_route=update_route_cb
-                                                on_open_doc=move |id| navigate(ConsoleRoute::Document { id })
+                                                on_open_doc=move |id| navigate(ConsoleRoute::document(id))
                                                 on_flash=move |msg| set_flash(Some(msg))
                                                 on_auth_err=handle_auth_error
                                             />
@@ -1927,7 +2000,7 @@ pub fn App() -> impl IntoView {
                                                             link: params.link,
                                                         });
                                                     })
-                                                    on_open_doc=Callback::new(move |id| navigate(ConsoleRoute::Document { id }))
+                                                    on_open_doc=Callback::new(move |id| navigate(ConsoleRoute::document(id)))
                                                     on_open_sources_settings=Callback::new(move |()| {
                                                         navigate(ConsoleRoute::Settings(SettingsRoute::sources(None)));
                                                     })
@@ -1949,7 +2022,10 @@ pub fn App() -> impl IntoView {
                                                     on_open_space=move |sp| navigate(ConsoleRoute::Documents {
                                                         space: Some(sp),
                                                         query: None,
-                                                        tag: None,
+                                                        tags: Vec::new(),
+                                                        origin: None,
+                                                        source_prefix: None,
+                                                        sort: None,
                                                         expiring: false,
                                                         archived: false,
                                                     })
@@ -1975,7 +2051,7 @@ pub fn App() -> impl IntoView {
                                                 on_replace_route=Callback::new(move |next: SettingsRoute| {
                                                     replace_route(ConsoleRoute::Settings(next));
                                                 })
-                                                on_open_doc=Callback::new(move |id| navigate(ConsoleRoute::Document { id }))
+                                                on_open_doc=Callback::new(move |id| navigate(ConsoleRoute::document(id)))
                                                 on_open_feed_source=Callback::new(move |source| {
                                                     navigate(ConsoleRoute::Feed {
                                                         source,
@@ -2014,7 +2090,10 @@ pub fn App() -> impl IntoView {
                                 navigate_checked(ConsoleRoute::Documents {
                                     space: None,
                                     query: Some(q),
-                                    tag: None,
+                                    tags: Vec::new(),
+                                    origin: None,
+                                    source_prefix: None,
+                                    sort: None,
                                     expiring: false,
                                     archived: false,
                                 })

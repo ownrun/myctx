@@ -1,0 +1,246 @@
+use std::collections::BTreeMap;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EmailEnvelope {
+    pub from: Option<String>,
+    pub to: Option<String>,
+    pub cc: Option<String>,
+    pub reply_to: Option<String>,
+    pub date: Option<String>,
+    pub subject: Option<String>,
+    pub source: Option<String>,
+    pub source_id: Option<String>,
+    pub account: Option<String>,
+    pub folder: Option<String>,
+    pub message_id: Option<String>,
+    pub in_reply_to: Option<String>,
+    pub references: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ParsedEmailBody {
+    pub envelope: Option<EmailEnvelope>,
+    pub body: String,
+}
+
+const KNOWN_KEYS: &[&str] = &[
+    "source",
+    "source-id",
+    "account",
+    "from",
+    "reply-to",
+    "to",
+    "cc",
+    "date",
+    "subject",
+    "folder",
+    "message-id",
+    "in-reply-to",
+    "references",
+    "attachments",
+];
+
+fn strip_ticks(raw: &str) -> String {
+    let t = raw.trim();
+    if t.len() >= 2 && t.starts_with('`') && t.ends_with('`') {
+        t[1..t.len() - 1].trim().to_string()
+    } else {
+        t.to_string()
+    }
+}
+
+fn match_meta_line(line: &str) -> Option<(String, String)> {
+    let trimmed = line.trim();
+    let rest = trimmed.strip_prefix("- **")?;
+    let close_idx = rest.find(":**")?;
+    let key = rest[..close_idx].trim().to_ascii_lowercase();
+    if !KNOWN_KEYS.contains(&key.as_str()) {
+        return None;
+    }
+    let value = rest[close_idx + 3..].trim().to_string();
+    Some((key, value))
+}
+
+fn parse_source_and_folder(raw: &str) -> (Option<String>, Option<String>) {
+    let trimmed = raw.trim();
+    if let Some(open_idx) = trimmed.rfind("(`")
+        && let Some(rest) = trimmed.get(open_idx + 2..)
+        && let Some(folder_raw) = rest.strip_suffix("`)")
+        && !folder_raw.contains('`')
+    {
+        let src = trimmed[..open_idx].trim();
+        let src_opt = (!src.is_empty()).then(|| src.to_string());
+        let folder = folder_raw.trim();
+        let folder_opt = (!folder.is_empty()).then(|| folder.to_string());
+        return (src_opt, folder_opt);
+    }
+    let stripped = strip_ticks(trimmed);
+    let src_opt = (!stripped.is_empty()).then_some(stripped);
+    (src_opt, None)
+}
+
+/// Extract auto-generated email metadata header bullets from imported email documents,
+/// returning structured envelope headers and the clean message body.
+pub fn extract_email_envelope(raw_body: &str, external_key: Option<&str>) -> ParsedEmailBody {
+    if raw_body.is_empty() {
+        return ParsedEmailBody {
+            envelope: None,
+            body: String::new(),
+        };
+    }
+
+    let normalized = raw_body.replace("\r\n", "\n").replace('\r', "\n");
+    let lines: Vec<&str> = normalized.split('\n').collect();
+    let is_email_key = external_key.is_some_and(|k| k.starts_with("email:"));
+
+    let mut idx = 0usize;
+    while idx < lines.len() && lines[idx].trim().is_empty() {
+        idx += 1;
+    }
+
+    let mut lead_end = idx;
+    let lead_candidate = lines.get(idx).copied();
+    if let Some(candidate) = lead_candidate
+        && match_meta_line(candidate).is_none()
+    {
+        let first_line = candidate.trim();
+        let looks_auto_lead = first_line.starts_with("Email from ")
+            || (is_email_key && first_line.chars().count() <= 240);
+        if looks_auto_lead {
+            let mut probe = idx + 1;
+            while probe < lines.len() && lines[probe].trim().is_empty() {
+                probe += 1;
+            }
+            if let Some(probed) = lines.get(probe)
+                && match_meta_line(probed).is_some()
+            {
+                lead_end = probe;
+            }
+        }
+    }
+
+    let mut cursor = lead_end;
+    let mut fields: BTreeMap<String, String> = BTreeMap::new();
+    let mut matched_count = 0usize;
+
+    while let Some(cur_line) = lines.get(cursor) {
+        let Some((k, v)) = match_meta_line(cur_line) else {
+            break;
+        };
+        fields.insert(k, v);
+        matched_count += 1;
+        cursor += 1;
+    }
+
+    let has_from = fields.contains_key("from");
+    if matched_count == 0 || (!has_from && !(is_email_key && matched_count >= 2)) {
+        return ParsedEmailBody {
+            envelope: None,
+            body: raw_body.to_string(),
+        };
+    }
+
+    while cursor < lines.len() && lines[cursor].trim().is_empty() {
+        cursor += 1;
+    }
+    if let Some(sep_line) = lines.get(cursor) {
+        let sep_trimmed = sep_line.trim();
+        if sep_trimmed.len() >= 3 && sep_trimmed.chars().all(|c| c == '-') {
+            cursor += 1;
+            while cursor < lines.len() && lines[cursor].trim().is_empty() {
+                cursor += 1;
+            }
+        }
+    }
+
+    let mut folder = fields.get("folder").map(|v| strip_ticks(v));
+    let mut source = None;
+    if let Some(raw_source) = fields.get("source") {
+        let (parsed_src, parsed_folder) = parse_source_and_folder(raw_source);
+        source = parsed_src;
+        if folder.is_none() {
+            folder = parsed_folder;
+        }
+    }
+
+    let envelope = EmailEnvelope {
+        from: fields.get("from").cloned(),
+        to: fields.get("to").cloned(),
+        cc: fields.get("cc").cloned(),
+        reply_to: fields.get("reply-to").cloned(),
+        date: fields.get("date").cloned(),
+        subject: fields.get("subject").cloned(),
+        source,
+        source_id: fields.get("source-id").map(|v| strip_ticks(v)),
+        account: fields.get("account").map(|v| strip_ticks(v)),
+        folder,
+        message_id: fields.get("message-id").map(|v| strip_ticks(v)),
+        in_reply_to: fields.get("in-reply-to").map(|v| strip_ticks(v)),
+        references: fields.get("references").map(|v| strip_ticks(v)),
+    };
+
+    let remaining = lines[cursor..].join("\n");
+    let remaining_trimmed = remaining.trim_start();
+    let lead_trimmed = lead_candidate.map(str::trim).unwrap_or("");
+    let body = if lead_end > idx && !lead_trimmed.starts_with("Email from ") {
+        if remaining_trimmed.is_empty() {
+            lead_trimmed.to_string()
+        } else {
+            format!("{lead_trimmed}\n\n{remaining_trimmed}")
+                .trim()
+                .to_string()
+        }
+    } else {
+        remaining_trimmed.to_string()
+    };
+
+    ParsedEmailBody {
+        envelope: Some(envelope),
+        body,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn extracts_email_envelope_and_strips_auto_lead() {
+        let raw = "\
+Email from Lee <lee@example.com> - Dental receipt
+
+- **From:** Lee <lee@example.com>
+- **To:** alice@example.com
+- **Date:** 2026-12-20T09:00:00Z
+- **Source:** Personal Mail (`INBOX`)
+- **Message-ID:** `<m1@example.com>`
+
+---
+
+Here is the receipt body.
+";
+        let parsed = extract_email_envelope(raw, Some("email:0194f0a01111:42"));
+        assert!(parsed.envelope.is_some());
+        if let Some(env) = parsed.envelope {
+            assert_eq!(env.from.as_deref(), Some("Lee <lee@example.com>"));
+            assert_eq!(env.to.as_deref(), Some("alice@example.com"));
+            assert_eq!(env.source.as_deref(), Some("Personal Mail"));
+            assert_eq!(env.folder.as_deref(), Some("INBOX"));
+            assert_eq!(env.message_id.as_deref(), Some("<m1@example.com>"));
+        }
+        assert_eq!(parsed.body, "Here is the receipt body.\n");
+    }
+
+    #[test]
+    fn leaves_plain_notes_untouched_and_preserves_custom_intro() {
+        let plain = "# Policy\n\nNo headers here.";
+        let parsed = extract_email_envelope(plain, None);
+        assert!(parsed.envelope.is_none());
+        assert_eq!(parsed.body, plain);
+
+        let with_custom = "Summary note\n\n- **From:** bob@example.com\n\nActual message";
+        let parsed2 = extract_email_envelope(with_custom, Some("email:abc:1"));
+        assert!(parsed2.envelope.is_some());
+        assert_eq!(parsed2.body, "Summary note\n\nActual message");
+    }
+}
