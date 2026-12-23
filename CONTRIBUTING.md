@@ -36,7 +36,7 @@ Follow the [project rules](AGENTS.md#hard-rules) and run the [verification comma
 - **Console** - Use the Node.js version in [CI](.github/workflows/ci.yml), run `npm ci` in `server/myctx-http/ui` and commit the rebuilt assets.
 - **Database** - [Prepare a disposable PostgreSQL cluster](docs/setup.md#prepare-postgresql). Tests create databases and change cluster roles. Run SQL tests as a cluster administrator.
 - **Live tests** - Use a disposable PostgreSQL cluster. See [verification commands](AGENTS.md#verification-commands) for the baseline and pgvector suites.
-- **Search performance** - [Compare search revisions](postgres/benchmarks/README.md) using synthetic data and a local encoder.
+- **Search performance** - [Compare search revisions](server/myctx-api-tests/benches/README.md) using synthetic data and a local encoder.
 - **Migrations** - Check [migration reversibility](postgres/tests/postgres.rs). Test both allowed and denied access.
 
 <a name="send-the-change"></a>

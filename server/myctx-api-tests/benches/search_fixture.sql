@@ -11,7 +11,7 @@ SELECT md5('file'||n)::uuid,lpad(to_hex(n),32,'0')::uuid,'notes.pdf','applicatio
 FROM generate_series(current_setting('bench.first')::int,current_setting('bench.last')::int) n;
 
 RESET ROLE;
--- As in semantic_ranking.sql, only one chunk per source matches.
+-- Only one chunk per source matches.
 CREATE OR REPLACE FUNCTION pg_temp.embedding(sign integer) RETURNS real[]
 LANGUAGE sql IMMUTABLE AS $$
     SELECT ARRAY(SELECT sign*sin(i) FROM generate_series(1,768) i)::real[]

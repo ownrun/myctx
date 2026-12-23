@@ -1,4 +1,4 @@
-"""Run by the search Cargo bench target. Only synthetic inputs reach the workers."""
+"""Build and compare authenticated search workers on isolated synthetic data."""
 import argparse
 from contextlib import ExitStack, contextmanager
 from datetime import datetime, timezone
@@ -6,6 +6,7 @@ import hashlib
 import json
 import math
 import os
+import platform
 from pathlib import Path
 import secrets
 import shutil
@@ -16,14 +17,12 @@ import time
 import tomllib
 
 ROOT = Path(__file__).resolve().parents[2]
-SUPPORT = Path("postgres/benchmarks/search_support.rs")
-FIXTURE = Path("postgres/benchmarks/search_fixture.sql")
+PACKAGE = Path("server/myctx-api-tests")
+BENCH = PACKAGE / "benches/search.rs"
+FIXTURE = PACKAGE / "benches/search_fixture.sql"
 SIZES = (64, 512, 4096)
-CASES = {
-    "myctx-store": [(mode, caller) for caller in ("full", "restricted")
-                    for mode in ("keyword", "semantic", "hybrid")],
-    "myctx-api-tests": [("console", "full"), ("mcp", "full"), ("mcp", "restricted")],
-}
+MODES = ("off", "fallback", "hybrid")
+CLIENTS = ("console", "mcp", "mcp-restricted")
 WARMUPS = 3
 SAMPLES = 20
 REFERENCE_NIGHTS = 7
@@ -33,30 +32,40 @@ def output(*args, **kwargs):
     return subprocess.check_output(args, text=True, **kwargs).strip()
 
 
-def drivers(package):
-    return (Path("server") / package / "benches/search.rs", SUPPORT, FIXTURE)
-
-
-def build_base(revision, profile, tree, package):
-    # Use this revision's driver and data with the base's application and migrations.
-    # Keep its target directory separate so neither binary can overwrite the other.
-    with subprocess.Popen(["git", "archive", revision], stdout=subprocess.PIPE) as archive:
+def export_base(revision, tree):
+    # Overlay only the benchmark. Keep each revision's application, support code and migrations.
+    with subprocess.Popen(["git", "archive", revision], stdout=subprocess.PIPE, cwd=ROOT) as archive:
         subprocess.run(["tar", "-xm", "-C", tree], stdin=archive.stdout, check=True)
         if archive.wait():
             raise RuntimeError("cannot export benchmark base")
-    for path in drivers(package):
+    for path in (BENCH, FIXTURE):
         (tree / path).parent.mkdir(parents=True, exist_ok=True)
         shutil.copyfile(ROOT / path, tree / path)
-    manifest = tree / "server" / package / "Cargo.toml"
+    manifest = tree / PACKAGE / "Cargo.toml"
     targets = tomllib.loads(manifest.read_text()).get("bench", [])
     if not any(target["name"] == "search" for target in targets):
         with manifest.open("a") as file:
             file.write('\n[[bench]]\nname = "search"\nharness = false\n')
-    messages = output("cargo", "bench", "--locked", "--profile", profile, "-p", package,
+
+
+def build(tree, profile, target):
+    messages = output("cargo", "bench", "--locked", "--profile", profile, "-p", PACKAGE.name,
                       "--bench", "search", "--no-run", "--message-format=json-render-diagnostics",
-                      "--target-dir", ROOT / "target/search-base", cwd=tree)
+                      "--target-dir", target, cwd=tree)
     return next(Path(m["executable"]) for m in map(json.loads, messages.splitlines())
                 if m.get("executable") and m["target"]["name"] == "search")
+
+
+def build_workers(tree, profile, base):
+    target = ROOT / "target"
+    binaries = {"head": build(ROOT, profile, target)}
+    if base:
+        export_base(base, tree)
+        try:
+            binaries["base"] = build(tree, profile, target / "search-base")
+        except subprocess.CalledProcessError:
+            print("::warning::Base build failed with the current benchmark. Reporting head only.")
+    return binaries
 
 
 def postgres_image():
@@ -68,7 +77,7 @@ def postgres_image():
 
 
 @contextmanager
-def worker(executable, engine):
+def worker(executable, engine, mode):
     password = secrets.token_hex(16)
     container = output(engine, "run", "-d", "--rm", "-p", "127.0.0.1::5432",
                        "-e", "POSTGRES_PASSWORD", postgres_image(), "postgres",
@@ -84,7 +93,7 @@ def worker(executable, engine):
         else:
             raise RuntimeError("benchmark database failed to start")
         url = f"postgresql://postgres:{password}@127.0.0.1:{int(port)}/postgres"
-        with subprocess.Popen([executable, "--worker"], text=True, stdin=subprocess.PIPE,
+        with subprocess.Popen([executable, "--worker", mode], text=True, stdin=subprocess.PIPE,
                               stdout=subprocess.PIPE, env={**os.environ, "MYCTX_TEST_ADMIN_URL": url}) as proc:
             def request(command):
                 print(command, file=proc.stdin, flush=True)
@@ -98,24 +107,35 @@ def worker(executable, engine):
             if proc.wait():
                 raise RuntimeError("worker cleanup failed")
     finally:
-        subprocess.run([engine, "rm", "-f", "-v", container], check=True)
+        subprocess.run([engine, "rm", "-f", "-v", container], check=True, stdout=subprocess.DEVNULL)
 
 
-def measure(workers, sizes, samples, warmups, cases):
+def measure(workers, sizes, samples, warmups, mode):
     results = {label: {} for label in workers}
     for size in sizes:
         for request in workers.values():
             if request(f"seed {size}") != {"size": size}:
                 raise ValueError("fixture not loaded")
-        for mode, caller in cases:
-            case = f"{size} / {caller} / {mode}"
+        for client in CLIENTS:
+            case = f"{size} / {client} / {mode}"
             print(f"Measuring {case}", flush=True)
             for i in range(-warmups, samples):
                 order = list(workers) if i % 2 == 0 else list(reversed(workers))
                 for label in order:
-                    sample = workers[label](f"{mode} {caller}")
+                    sample = workers[label](client)
                     if i >= 0:
                         results[label].setdefault(case, []).append(sample)
+    return results
+
+
+def run(binaries, engine, sizes, samples, warmups):
+    results = {label: {} for label in binaries}
+    for mode in MODES:
+        # Search mode is server configuration. Use a fresh server and database per mode.
+        with ExitStack() as stack:
+            workers = {k: stack.enter_context(worker(v, engine, mode)) for k, v in binaries.items()}
+            for label, cases in measure(workers, sizes, samples, warmups, mode).items():
+                results[label].update(cases)
     return results
 
 
@@ -148,7 +168,7 @@ def report(current, reference, description, samples):
     rows = ["## Search performance", "", description, "",
             f"{samples} measurements per case. Latency in ms. Median shared buffer hits and reads, "
             "maximum temporary blocks written. Values show reference / current when available.",
-            "", "| Documents / caller / case | Median | p95 | Hits | Reads | Temp | Warning |",
+            "", "| Documents / client / embedding mode | Median | p95 | Hits | Reads | Temp | Warning |",
             "|---|---:|---:|---:|---:|---:|---|"]
     for case, metrics in current.items():
         previous = reference.get(case)
@@ -182,11 +202,21 @@ def load_history(path, fingerprint):
     return []
 
 
+def workload_fingerprint(profile, sizes, samples):
+    key = hashlib.sha256()
+    for path in (ROOT / BENCH, ROOT / FIXTURE, Path(__file__), ROOT / ".github/workflows/search-benchmarks.yml"):
+        key.update(path.read_bytes())
+    for src in ("postgres/src", "server/myctx-test-support/src", "server/myctx-api-tests/src"):
+        for path in sorted((ROOT / src).rglob("*.rs")):
+            key.update(path.read_bytes())
+    runner = (platform.system(), platform.machine())
+    key.update(str((output("rustc", "-Vv", cwd=ROOT), runner, postgres_image(), profile, sizes, samples)).encode())
+    return key.hexdigest()
+
+
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument("package", choices=CASES)
-    parser.add_argument("worker", type=Path)
-    parser.add_argument("profile")
+    parser.add_argument("--profile", default="bench", help="Cargo profile for both revisions")
     group = parser.add_mutually_exclusive_group()
     group.add_argument("--base", help="Git revision to compare on the same machine")
     group.add_argument("--history", type=Path, help="Previous nightly history.json")
@@ -194,29 +224,22 @@ def main():
     parser.add_argument("--engine", choices=["docker", "podman"],
                         default="docker" if shutil.which("docker") else "podman")
     args = parser.parse_args()
-    head = output("git", "rev-parse", "HEAD")
-    base = output("git", "rev-parse", "--verify", "--end-of-options", args.base + "^{commit}") if args.base else None
+    head = output("git", "rev-parse", "HEAD", cwd=ROOT)
+    base = output("git", "rev-parse", "--verify", "--end-of-options", args.base + "^{commit}", cwd=ROOT) if args.base else None
     sizes, count, warmups = (SIZES[:1], 2, 1) if args.quick else (SIZES, SAMPLES, WARMUPS)
-    with ExitStack() as stack:
-        binaries = {}
-        if base:
-            tree = Path(stack.enter_context(tempfile.TemporaryDirectory()))
-            binaries["base"] = build_base(base, args.profile, tree, args.package)
-        binaries["head"] = args.worker
-        workers = {k: stack.enter_context(worker(v, args.engine)) for k, v in binaries.items()}
-        raw = measure(workers, sizes, count, warmups, CASES[args.package])
+    fingerprint = workload_fingerprint(args.profile, sizes, count)
+    with tempfile.TemporaryDirectory() as directory:
+        binaries = build_workers(Path(directory), args.profile, base)
+        raw = run(binaries, args.engine, sizes, count, warmups)
 
-    # Reset history when the workload, measurement code or database image changes.
-    key = hashlib.sha256()
-    for path in (*drivers(args.package), Path(__file__)):
-        key.update(path.read_bytes())
-    key.update(str((postgres_image(), args.profile, sizes, count)).encode())
-    fingerprint = key.hexdigest()
     current = {case: summarize(values) for case, values in raw["head"].items()}
     history = load_history(args.history, fingerprint)
-    if base:
+    if "base" in raw:
         reference = {case: summarize(values) for case, values in raw["base"].items()}
         description = f"Alternating `{base[:12]}` and `{head[:12]}` on one runner."
+    elif base:
+        reference = {}
+        description = f"Head only at `{head[:12]}`. Base `{base[:12]}` failed to build. No comparison."
     else:
         reference = rolling_reference(history)
         nights = min(REFERENCE_NIGHTS, len(history))
@@ -225,10 +248,10 @@ def main():
             description = f"Comparing `{head[:12]}` with the previous nightly run."
         elif nights:
             description = f"Comparing `{head[:12]}` with the median of {nights} previous nights."
-    summary = report(current, reference, description + f" Package `{args.package}`, profile `{args.profile}`.", count)
+    summary = report(current, reference, description + f" Cargo profile `{args.profile}`.", count)
     stamp = datetime.now(timezone.utc).isoformat()
     history.append({"commit": head, "time": stamp, "cases": current})
-    directory = ROOT / "target/search-results" / args.package
+    directory = ROOT / "target/search-results"
     directory.mkdir(parents=True, exist_ok=True)
     (directory / "summary.md").write_text(summary)
     (directory / "history.json").write_text(json.dumps({"fingerprint": fingerprint, "runs": history[-30:]}))
