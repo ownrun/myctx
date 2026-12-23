@@ -4,8 +4,6 @@ on:
   pull_request:
     paths:
       - '.github/workflows/search-benchmarks.yml'
-      - '.github/ci/search_benchmarks.py'
-      - '.github/ci/test_search_benchmarks.py'
       - 'Cargo.toml'
       - 'postgres/migrations/**'
       - 'server/myctx-store/**'
@@ -74,7 +72,7 @@ jobs:
           elif [[ "$GITHUB_EVENT_NAME" == schedule ]]; then
             args=(--history "$RUNNER_TEMP/previous/history.json")
           fi
-          python3 .github/ci/search_benchmarks.py "${args[@]}"
+          cargo bench --locked -p myctx-api-tests --bench search -- "${args[@]}"
           cat target/search-results/summary.md >> "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:

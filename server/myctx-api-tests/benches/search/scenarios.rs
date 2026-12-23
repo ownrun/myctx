@@ -25,32 +25,30 @@ const SELECTED: i32 = 16;
 const READ_SCOPES: &str = "context:read vault:read";
 
 #[tokio::main(flavor = "current_thread")]
-async fn main() -> Result<()> {
-    // Cargo also invokes harness-free binaries under test --all-targets.
+pub async fn main() -> Result<()> {
     let args: Vec<_> = std::env::args().skip(1).collect();
-    if args.first().is_none_or(|arg| arg != "--worker") {
-        if args.iter().any(|arg| arg == "--bench") {
-            eprintln!("Run python3 .github/ci/search_benchmarks.py from the repository root.");
-        }
-        return Ok(());
-    }
     let mode = args.get(1).context("missing search mode")?;
     ensure!(
         matches!(mode.as_str(), "off" | "fallback" | "hybrid"),
         "invalid mode"
     );
     let calls = Arc::new(AtomicUsize::new(0));
-    let backend = encoder(calls.clone()).await?;
-    let (model, _) = model_identity(&backend);
+    let mut profiles = std::collections::BTreeMap::new();
+    let mut model = None;
+    if mode != "off" {
+        let backend = encoder(calls.clone()).await?;
+        model = Some(model_identity(&backend).0);
+        profiles.insert("default".into(), backend);
+    }
     with_configured_server(
         &format!("[embeddings]\nmode='{mode}'"),
-        [("default".into(), backend)].into(),
-        async |env| worker(env, &model, &calls).await,
+        profiles,
+        async |env| worker(env, model.as_deref(), &calls).await,
     )
     .await
 }
 
-async fn worker(env: &TestServer, model: &str, calls: &AtomicUsize) -> Result<()> {
+async fn worker(env: &TestServer, model: Option<&str>, calls: &AtomicUsize) -> Result<()> {
     let pool = &env.ephemeral_admin_pool;
     let mode = env.config.embeddings.mode;
     let query = if mode == EmbeddingMode::Fallback {
@@ -62,7 +60,9 @@ async fn worker(env: &TestServer, model: &str, calls: &AtomicUsize) -> Result<()
         "/api/content/documents?q={}&offset=0",
         query.replace(' ', "+")
     );
-    enroll_embeddings(pool, env.alice_id.as_uuid()).await?;
+    if model.is_some() {
+        enroll_embeddings(pool, env.alice_id.as_uuid()).await?;
+    }
     pool.execute("CREATE EXTENSION pg_stat_statements").await?;
     // Create the selected documents before restricting the second MCP client.
     extend_fixture(pool, env.alice_id, model, 0, SELECTED).await?;
@@ -200,7 +200,8 @@ async fn encoder(calls: Arc<AtomicUsize>) -> Result<EmbeddingBackend> {
         dimensions: 768,
         token_file: None,
     };
-    let vector: Vec<f64> = (1..=768).map(|n| f64::from(n).sin()).collect();
+    let mut vector = vec![0.0_f32; 768];
+    vector[0] = 1.0;
     let reply = json!({"data":[{"index":0,"embedding":vector}]});
     let app = Router::new().route(
         "/embeddings",
@@ -216,7 +217,7 @@ async fn encoder(calls: Arc<AtomicUsize>) -> Result<EmbeddingBackend> {
 async fn extend_fixture(
     pool: &PgPool,
     owner: UserId,
-    model: &str,
+    model: Option<&str>,
     size: i32,
     next: i32,
 ) -> Result<()> {
@@ -231,7 +232,10 @@ async fn extend_fixture(
     .bind(FILE_EXTRACTOR_VERSION.to_string())
     .execute(&mut *tx)
     .await?;
-    tx.execute(include_str!("search_fixture.sql")).await?;
+    tx.execute(include_str!("fixture.sql")).await?;
+    if model.is_some() {
+        tx.execute(include_str!("vectors.sql")).await?;
+    }
     tx.commit().await?;
     Ok(())
 }

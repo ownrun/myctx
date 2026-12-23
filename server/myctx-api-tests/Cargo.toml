@@ -16,6 +16,7 @@ myctx-test-support = { workspace = true }
 age = { workspace = true }
 base64 = { workspace = true }
 chrono = { workspace = true }
+clap = { workspace = true }
 futures-util = { workspace = true }
 http = { workspace = true }
 jsonwebtoken = { workspace = true }
@@ -24,8 +25,11 @@ myctx-postgres-tests = { workspace = true }
 reqwest = { workspace = true }
 rstest = { workspace = true }
 secrecy = { workspace = true }
+serde = { workspace = true }
 serde_json = { workspace = true }
+sha2 = { workspace = true }
 sqlx = { workspace = true, features = ["chrono", "uuid", "json"] }
+tempfile = { workspace = true }
 tokio = { workspace = true, features = ["io-util", "net", "sync", "time"] }
 tower = { workspace = true }
 url = { workspace = true }
@@ -37,3 +41,7 @@ workspace = true
 [[bench]]
 name = "search"
 harness = false
+
+[[test]]
+name = "search_benchmark"
+path = "benches/search/tests.rs"

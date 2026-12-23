@@ -1,28 +1,42 @@
 # Search benchmarks
 
-From the repository root, use Python 3.11 or later, Cargo, Git, tar and Docker
-or Podman. The [coordinator](../../../.github/ci/search_benchmarks.py) starts
-disposable PostgreSQL containers on loopback using the [project image](../../../examples/compose.postgres.yaml).
-It needs no existing database, credentials or embedding service.
+Run the [Rust benchmark](search/main.rs) from the repository root with
+Cargo, Git and Docker or Podman. Each revision gets a disposable PostgreSQL
+container on loopback using the [project image](../../../examples/compose.postgres.yaml).
+Each search mode uses a fresh database in that container. No external
+embedding service or existing credentials are needed.
 
 ```sh
-python3 .github/ci/search_benchmarks.py --base origin/main
+cargo bench --locked -p myctx-api-tests --bench search -- --base origin/main
 ```
 
-Omit `--base origin/main` for a single run. Use `--quick --profile dev` for
-a smoke test. Keep a clean checkout when recording results. The current
-side includes local changes and uses HEAD as its label.
+Omit `--base origin/main` for a single run. Use `--engine podman` to select
+Podman when Docker is also installed. These commands run a smoke test and
+the reporting tests, respectively.
+
+```sh
+cargo bench --locked --profile dev -p myctx-api-tests --bench search -- --quick
+cargo test --locked -p myctx-api-tests --test search_benchmark
+```
+
+Use the standard bench or dev profile. Keep a clean checkout when recording
+results. The current side includes local changes and uses HEAD as its label.
 
 ## What is measured
 
-The [Rust worker](search.rs) makes authenticated requests through the
+The [Rust worker](search/scenarios.rs) makes authenticated requests through the
 [application router](../src/lib.rs) over loopback HTTP. Each stage grows the
-[synthetic dataset](search_fixture.sql) and exercises the default first page
+[synthetic dataset](search/fixture.sql) and exercises the default first page
 for a signed-in Console user and two MCP clients of the same account. Both
 clients have the same read scopes. The Console restricts one to selected
 documents. It also fetches facets and vault counts for its own page.
 
-Each embedding mode runs in a fresh server and database.
+Only fallback and hybrid modes enroll the user, start the local encoder
+and load [synthetic vectors](search/vectors.sql). Passage counts vary by
+document and file. The first chunk of each source clears the similarity
+threshold. Scores vary by document to give both revisions the same ranking
+inputs. Use these measurements to study retrieval cost and access checks. They do
+not measure relevance quality.
 
 - With embeddings off, `repo review` exercises keyword ranking.
 - In fallback mode, `nebula` misses the keyword index and triggers semantic
@@ -43,8 +57,8 @@ Use the [manual SQL probes](../../../postgres/benchmarks/) to isolate individual
 The [workflow](../../../.github/workflows/search-benchmarks.yml) compares the
 PR merge commit with its base. The coordinator builds the same Rust worker
 and SQL dataset against each revision's application, test helpers and
-migrations with the same Cargo profile. The base uses a temporary source
-tree and separate build directory. If the base fails to compile with the
+migrations with the same Cargo profile. The base comparison also requires tar.
+The base uses a temporary source tree and separate build directory. If the base fails to compile with the
 current benchmark, the report warns and shows head measurements alone.
 Head build errors, setup failures and incorrect results fail the run.
 
@@ -59,6 +73,6 @@ Scheduled runs compare each metric with its median over recent successful
 nights. Changes to the benchmark, test helpers, workflow, compiler, profile,
 platform or database image start a new series. Runner load still varies.
 Download the `search-results` artifact or look in `target/search-results/`
-for the summary, raw samples and rolling history. Use
-`--history /path/to/history.json` to replay a nightly comparison locally
+for the summary, raw samples and rolling history. Pass
+`--history /path/to/history.json` after `--` to replay a nightly comparison locally
 with a matching environment.
