@@ -23,11 +23,24 @@ class SearchBenchmarks(unittest.TestCase):
             return request
 
         with redirect_stdout(StringIO()):
-            rows = search.measure({"base": worker("a"), "head": worker("b")}, [64], 2, 1)
+            rows = search.measure({"base": worker("a"), "head": worker("b")}, [64], 2, 1, search.CASES["myctx-store"])
         self.assertEqual("".join(label for label, _ in calls[:6]), "baabba")
         self.assertEqual(rows["base"]["64 / full / keyword"], [3, 6])
         self.assertEqual(rows["head"]["64 / full / keyword"], [4, 5])
         self.assertEqual(len(rows["head"]), 6)
+
+    def test_api_scenarios_use_real_caller_combinations(self):
+        calls = []
+
+        def worker(command):
+            calls.append(command)
+            return {"size": 64} if command.startswith("seed ") else command
+
+        with redirect_stdout(StringIO()):
+            rows = search.measure({"head": worker}, [64], 1, 0, search.CASES["myctx-api-tests"])
+        self.assertEqual(calls, ["seed 64", "console full", "mcp full", "mcp restricted"])
+        self.assertEqual(rows["head"]["64 / restricted / mcp"], ["mcp restricted"])
+        self.assertEqual(len(rows["head"]), 3)
 
     def test_nearest_rank_and_transient_spills(self):
         stats = search.summarize([{"ms": n, "hits": n, "reads": 3, "temp": int(n == 1)}

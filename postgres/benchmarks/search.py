@@ -16,11 +16,14 @@ import time
 import tomllib
 
 ROOT = Path(__file__).resolve().parents[2]
-BENCH = Path("server/myctx-store/benches/search.rs")
+SUPPORT = Path("postgres/benchmarks/search_support.rs")
 FIXTURE = Path("postgres/benchmarks/search_fixture.sql")
 SIZES = (64, 512, 4096)
-MODES = ("keyword", "semantic", "hybrid")
-CALLERS = ("full", "restricted")
+CASES = {
+    "myctx-store": [(mode, caller) for caller in ("full", "restricted")
+                    for mode in ("keyword", "semantic", "hybrid")],
+    "myctx-api-tests": [("console", "full"), ("mcp", "full"), ("mcp", "restricted")],
+}
 WARMUPS = 3
 SAMPLES = 20
 REFERENCE_NIGHTS = 7
@@ -30,22 +33,26 @@ def output(*args, **kwargs):
     return subprocess.check_output(args, text=True, **kwargs).strip()
 
 
-def build_base(revision, profile, tree):
+def drivers(package):
+    return (Path("server") / package / "benches/search.rs", SUPPORT, FIXTURE)
+
+
+def build_base(revision, profile, tree, package):
     # Use this revision's driver and data with the base's application and migrations.
     # Keep its target directory separate so neither binary can overwrite the other.
     with subprocess.Popen(["git", "archive", revision], stdout=subprocess.PIPE) as archive:
         subprocess.run(["tar", "-xm", "-C", tree], stdin=archive.stdout, check=True)
         if archive.wait():
             raise RuntimeError("cannot export benchmark base")
-    for path in (BENCH, FIXTURE):
+    for path in drivers(package):
         (tree / path).parent.mkdir(parents=True, exist_ok=True)
         shutil.copyfile(ROOT / path, tree / path)
-    manifest = tree / "server/myctx-store/Cargo.toml"
+    manifest = tree / "server" / package / "Cargo.toml"
     targets = tomllib.loads(manifest.read_text()).get("bench", [])
     if not any(target["name"] == "search" for target in targets):
         with manifest.open("a") as file:
             file.write('\n[[bench]]\nname = "search"\nharness = false\n')
-    messages = output("cargo", "bench", "--locked", "--profile", profile, "-p", "myctx-store",
+    messages = output("cargo", "bench", "--locked", "--profile", profile, "-p", package,
                       "--bench", "search", "--no-run", "--message-format=json-render-diagnostics",
                       "--target-dir", ROOT / "target/search-base", cwd=tree)
     return next(Path(m["executable"]) for m in map(json.loads, messages.splitlines())
@@ -94,22 +101,21 @@ def worker(executable, engine):
         subprocess.run([engine, "rm", "-f", "-v", container], check=True)
 
 
-def measure(workers, sizes, samples, warmups):
+def measure(workers, sizes, samples, warmups, cases):
     results = {label: {} for label in workers}
     for size in sizes:
         for request in workers.values():
             if request(f"seed {size}") != {"size": size}:
                 raise ValueError("fixture not loaded")
-        for caller in CALLERS:
-            for mode in MODES:
-                case = f"{size} / {caller} / {mode}"
-                print(f"Measuring {case}", flush=True)
-                for i in range(-warmups, samples):
-                    order = list(workers) if i % 2 == 0 else list(reversed(workers))
-                    for label in order:
-                        sample = workers[label](f"{mode} {caller}")
-                        if i >= 0:
-                            results[label].setdefault(case, []).append(sample)
+        for mode, caller in cases:
+            case = f"{size} / {caller} / {mode}"
+            print(f"Measuring {case}", flush=True)
+            for i in range(-warmups, samples):
+                order = list(workers) if i % 2 == 0 else list(reversed(workers))
+                for label in order:
+                    sample = workers[label](f"{mode} {caller}")
+                    if i >= 0:
+                        results[label].setdefault(case, []).append(sample)
     return results
 
 
@@ -142,7 +148,7 @@ def report(current, reference, description, samples):
     rows = ["## Search performance", "", description, "",
             f"{samples} measurements per case. Latency in ms. Median shared buffer hits and reads, "
             "maximum temporary blocks written. Values show reference / current when available.",
-            "", "| Documents / caller / mode | Median | p95 | Hits | Reads | Temp | Warning |",
+            "", "| Documents / caller / case | Median | p95 | Hits | Reads | Temp | Warning |",
             "|---|---:|---:|---:|---:|---:|---|"]
     for case, metrics in current.items():
         previous = reference.get(case)
@@ -178,6 +184,7 @@ def load_history(path, fingerprint):
 
 def main():
     parser = argparse.ArgumentParser()
+    parser.add_argument("package", choices=CASES)
     parser.add_argument("worker", type=Path)
     parser.add_argument("profile")
     group = parser.add_mutually_exclusive_group()
@@ -194,14 +201,14 @@ def main():
         binaries = {}
         if base:
             tree = Path(stack.enter_context(tempfile.TemporaryDirectory()))
-            binaries["base"] = build_base(base, args.profile, tree)
+            binaries["base"] = build_base(base, args.profile, tree, args.package)
         binaries["head"] = args.worker
         workers = {k: stack.enter_context(worker(v, args.engine)) for k, v in binaries.items()}
-        raw = measure(workers, sizes, count, warmups)
+        raw = measure(workers, sizes, count, warmups, CASES[args.package])
 
     # Reset history when the workload, measurement code or database image changes.
     key = hashlib.sha256()
-    for path in (BENCH, FIXTURE, Path(__file__)):
+    for path in (*drivers(args.package), Path(__file__)):
         key.update(path.read_bytes())
     key.update(str((postgres_image(), args.profile, sizes, count)).encode())
     fingerprint = key.hexdigest()
@@ -218,10 +225,10 @@ def main():
             description = f"Comparing `{head[:12]}` with the previous nightly run."
         elif nights:
             description = f"Comparing `{head[:12]}` with the median of {nights} previous nights."
-    summary = report(current, reference, description + f" Cargo profile `{args.profile}`.", count)
+    summary = report(current, reference, description + f" Package `{args.package}`, profile `{args.profile}`.", count)
     stamp = datetime.now(timezone.utc).isoformat()
     history.append({"commit": head, "time": stamp, "cases": current})
-    directory = ROOT / "target/search-results"
+    directory = ROOT / "target/search-results" / args.package
     directory.mkdir(parents=True, exist_ok=True)
     (directory / "summary.md").write_text(summary)
     (directory / "history.json").write_text(json.dumps({"fingerprint": fingerprint, "runs": history[-30:]}))

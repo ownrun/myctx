@@ -8,7 +8,15 @@ on:
       - 'postgres/migrations/**'
       - 'server/myctx-store/**'
       - 'server/myctx-core/src/db*'
-      - 'server/myctx-api-tests/tests/search.rs'
+      - 'server/myctx-api-tests/**'
+      - 'server/myctx-test-support/**'
+      - 'server/myctx-http/src/**'
+      - 'server/myctx-mcp/src/**'
+      - 'server/myctx-oauth/src/**'
+      - 'server/myctx/src/server*'
+      - 'server/myctx/src/server/**'
+      - 'server/myctx-config/src/**'
+      - 'postgres/src/**'
       - 'server/myctx/sql/roles.sql'
       - 'examples/compose.postgres.yaml'
       - 'Cargo.lock'
@@ -58,14 +66,16 @@ jobs:
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
         run: |
           set -euo pipefail
-          args=()
-          if [[ -n "$BASE_SHA" ]]; then
-            args=(--base "$BASE_SHA")
-          elif [[ "$GITHUB_EVENT_NAME" == schedule ]]; then
-            args=(--history "$RUNNER_TEMP/previous/history.json")
-          fi
-          cargo bench --locked -p myctx-store --bench search -- "${args[@]}"
-          cat target/search-results/summary.md >> "$GITHUB_STEP_SUMMARY"
+          for package in myctx-store myctx-api-tests; do
+            args=()
+            if [[ -n "$BASE_SHA" ]]; then
+              args=(--base "$BASE_SHA")
+            elif [[ "$GITHUB_EVENT_NAME" == schedule ]]; then
+              args=(--history "$RUNNER_TEMP/previous/$package/history.json")
+            fi
+            cargo bench --locked -p "$package" --bench search -- "${args[@]}"
+            cat "target/search-results/$package/summary.md" >> "$GITHUB_STEP_SUMMARY"
+          done
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: search-results
