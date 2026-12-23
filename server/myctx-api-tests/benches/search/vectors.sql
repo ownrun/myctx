@@ -1,23 +1,31 @@
--- The query points along the first axis. Give each document a distinct
--- cosine score. Later chunks fall below the relevance cutoff.
-CREATE OR REPLACE FUNCTION pg_temp.embedding(n integer,k integer) RETURNS real[]
-LANGUAGE sql IMMUTABLE AS $$
-    SELECT ARRAY[CASE WHEN k=0 THEN 1 ELSE -1 END,0.2+n/4096.0]::real[]
-           || array_fill(0::real,ARRAY[766])
+-- Unit vectors. The normal query points along axis one. A separate query
+-- on axis two matches hundreds of passages of just one parent.
+CREATE OR REPLACE FUNCTION pg_temp.embedding(score real,clustered boolean DEFAULT false)
+RETURNS real[] LANGUAGE sql STABLE AS $$
+    SELECT ARRAY[score,y,sqrt(1-score*score-y*y)::real]
+           || array_fill(0::real,ARRAY[current_setting('bench.width')::int-3])
+    FROM (SELECT CASE WHEN clustered THEN 0.74 ELSE 0 END::real AS y) q
 $$;
 
+-- The highest scores belong to another owner. Later chunks and most
+-- documents fall below the cutoff. Keep a few near the decision boundary.
 INSERT INTO context.document_embeddings(document_id,model,chunk_no,start_char,end_char,embedding)
-SELECT lpad(to_hex(n),32,'0')::uuid,current_setting('bench.model'),k,k,k+1,
-       pg_temp.embedding(n,k)
-FROM generate_series(current_setting('bench.first')::int,current_setting('bench.last')::int) n
-CROSS JOIN generate_series(0,n%4) k;
+SELECT id,current_setting('bench.model'),k,k*1440,least(k*1440+1600,chars),
+       pg_temp.embedding((CASE WHEN k>0 THEN -0.1 WHEN other_owner THEN 0.99
+            WHEN slot<=40 THEN 0.94-slot*0.005 WHEN slot%17=0 THEN 0.501
+            ELSE 0.499 END)::real)
+FROM batch CROSS JOIN LATERAL generate_series(0,chunks-1) k WHERE NOT archived;
 
 INSERT INTO context.target_embeddings
     (document_id,model,file_id,label,page_no,extractor,chunk_no,start_char,end_char,embedding)
-SELECT lpad(to_hex(n),32,'0')::uuid,current_setting('bench.model'),md5('file'||n)::uuid,'notes.pdf',
-       1,current_setting('bench.extractor')::int,k,k,k+1,
-       pg_temp.embedding(n,k)
-FROM generate_series(current_setting('bench.first')::int,current_setting('bench.last')::int) n
-CROSS JOIN generate_series(0,n%2) k;
+SELECT b.id,current_setting('bench.model'),f.id,f.filename,0,0,0,0,length(f.filename),
+       pg_temp.embedding(CASE WHEN b.slot<=32 AND j=1 THEN 0.85 ELSE 0.05 END::real)
+FROM batch b CROSS JOIN LATERAL generate_series(1,b.files) j
+JOIN vault.files f ON f.id=md5(b.n||':'||j)::uuid;
 
-ANALYZE context.document_embeddings,context.target_embeddings;
+INSERT INTO context.target_embeddings
+    (document_id,model,file_id,label,page_no,extractor,chunk_no,start_char,end_char,embedding)
+SELECT id,current_setting('bench.model'),file_id,filename,1,current_setting('bench.extractor')::int,
+       k,k*1440,least(k*1440+1600,(chunks-1)*1440+800),
+       pg_temp.embedding(CASE WHEN k=0 OR n=1 THEN 0.61 ELSE 0.1 END::real,n=1)
+FROM pages CROSS JOIN LATERAL generate_series(0,chunks-1) k;

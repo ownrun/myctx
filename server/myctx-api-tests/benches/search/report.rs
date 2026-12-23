@@ -93,7 +93,7 @@ pub fn regression(old: f64, new: f64) -> bool {
 
 fn render(current: &Summary, previous: &Summary, description: &str) -> Result<String> {
     let mut text = format!(
-        "## Search performance\n\n{description}\n\nLatency in ms. Median shared buffer hits and reads, maximum temporary blocks written. Paired values show reference / current.\n\n| Documents / client / embedding mode | Median | p95 | Hits | Reads | Temp | Warning |\n|---|---:|---:|---:|---:|---:|---|\n"
+        "## Search performance\n\n{description}\n\nLatency in ms. Median shared buffer hits and reads, maximum temporary blocks written. Paired values show reference / current.\n\n| Documents / client and query / embedding mode | Median | p95 | Hits | Reads | Temp | Warning |\n|---|---:|---:|---:|---:|---:|---|\n"
     );
     for (case, values) in current {
         write!(text, "| {case} |")?;
@@ -122,6 +122,8 @@ fn render(current: &Summary, previous: &Summary, description: &str) -> Result<St
 }
 
 pub struct Metadata<'a> {
+    pub workload: &'a str,
+    pub stats: &'a Value,
     pub head: &'a str,
     pub base: Option<&'a str>,
     pub profile: &'a str,
@@ -136,6 +138,8 @@ pub fn write(
     samples: Vec<Samples>,
 ) -> Result<()> {
     let Metadata {
+        workload,
+        stats,
         head,
         base,
         profile,
@@ -183,18 +187,37 @@ pub fn write(
         )
     };
     let count = samples[0].values().next().map_or(0, Vec::len);
-    let text = render(
+    let mut text = render(
         &current,
         &reference,
         &format!("{description} Cargo profile `{profile}`. {count} measurements per case."),
     )?;
+    writeln!(text, "\n### Generated workload ({workload})\n")?;
+    writeln!(
+        text,
+        "| Fixture | Off | Fallback | Hybrid |\n|---|---:|---:|---:|"
+    )?;
+    for metric in stats["hybrid"]
+        .as_object()
+        .into_iter()
+        .flat_map(|m| m.keys())
+    {
+        writeln!(
+            text,
+            "| {} | {} | {} | {} |",
+            metric.replace('_', " "),
+            stats["off"][metric],
+            stats["fallback"][metric],
+            stats["hybrid"][metric]
+        )?;
+    }
     let time = chrono::Utc::now().to_rfc3339();
     fs::create_dir_all(out)?;
     fs::write(out.join("summary.md"), &text)?;
     fs::write(
         out.join("samples.json"),
         serde_json::to_vec(&json!({
-            "head":head,"base":base,"time":time,"profile":profile,"image":image,
+            "workload":workload,"stats":stats,"head":head,"base":base,"time":time,"profile":profile,"image":image,
             "fingerprint":fingerprint,"samples":raw,"reference":reference
         }))?,
     )?;

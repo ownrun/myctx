@@ -13,6 +13,7 @@ use sha2::{Digest, Sha256};
 
 use crate::report::Samples;
 use crate::runtime::{Cluster, WORKLOAD, output};
+use crate::scenarios::corpus::BLOCK;
 
 #[derive(Parser)]
 struct Options {
@@ -22,7 +23,10 @@ struct Options {
     /// Previous scheduled run's history.json.
     #[arg(long)]
     history: Option<PathBuf>,
-    /// Smoke test with one size and two measured samples.
+    /// Size of the generated corpus.
+    #[arg(long, default_value = "representative", value_parser = ["representative", "growth", "stress"])]
+    workload: String,
+    /// Smoke test with two measured samples.
     #[arg(long)]
     quick: bool,
     #[arg(long, value_parser = ["docker", "podman"])]
@@ -78,13 +82,21 @@ fn main() -> Result<()> {
         .find_map(|line| line.trim().strip_prefix("image: "))
         .context("missing PostgreSQL image")?;
     let image = format!("docker.io/{image}");
-    let key = fingerprint(profile, &image, options.quick)?;
-    let samples = measure(&binaries, &engine, &image, options.quick)?;
+    let size = BLOCK
+        * match options.workload.as_str() {
+            "growth" => 10,
+            "stress" => 50,
+            _ => 1,
+        };
+    let key = fingerprint(profile, &image, options.quick, size)?;
+    let (samples, stats) = measure(&binaries, &engine, &image, options.quick, size)?;
     report::write(
         Path::new("target/search-results"),
         options.history.as_deref(),
         report::Metadata {
             fingerprint: &key,
+            workload: &options.workload,
+            stats: &stats,
             head: &head,
             base: base.as_deref(),
             profile,
@@ -110,46 +122,89 @@ fn profile(exe: &Path) -> Result<&'static str> {
     }
 }
 
-fn measure(binaries: &[PathBuf], engine: &str, image: &str, quick: bool) -> Result<Vec<Samples>> {
+fn measure(
+    binaries: &[PathBuf],
+    engine: &str,
+    image: &str,
+    quick: bool,
+    size: i32,
+) -> Result<(Vec<Samples>, serde_json::Value)> {
+    let mut stats = serde_json::json!({});
     let clusters = binaries
         .iter()
         .map(|_| Cluster::start(engine, image))
         .collect::<Result<Vec<_>>>()?;
     let mut results = vec![Samples::new(); binaries.len()];
-    let (sizes, warmups, count): (&[i32], usize, usize) = if quick {
-        (&[64], 1, 2)
-    } else {
-        (&[64, 512, 4096], 3, 20)
-    };
-    for mode in ["off", "fallback", "hybrid"] {
+    let (warmups, count) = if quick { (1, 2) } else { (3, 20) };
+    let modes: &[(&str, &[&str])] = &[
+        (
+            "off",
+            &[
+                "console repo review",
+                "mcp repo review",
+                "selected repo review",
+                "console project",
+                "mcp cobaltfinch",
+                "selected cobaltfinch",
+                "circle cobaltfinch",
+                "console lunarledger",
+                "mcp moonquartz",
+                "circle moonquartz",
+                "console xylophonicvoid",
+            ],
+        ),
+        (
+            "fallback",
+            &[
+                "console nebula",
+                "mcp nebula",
+                "selected nebula",
+                "mcp repo review",
+                "mcp quasar",
+            ],
+        ),
+        (
+            "hybrid",
+            &[
+                "console repo review",
+                "mcp repo review",
+                "selected repo review",
+                "circle repo review",
+                "text repo review",
+            ],
+        ),
+    ];
+    for &(mode, cases) in modes {
         let mut workers = clusters
             .iter()
             .zip(binaries)
             .map(|(db, exe)| db.worker(exe, mode))
             .collect::<Result<Vec<_>>>()?;
-        for &size in sizes {
-            for worker in &mut workers {
-                ensure!(
-                    worker.request(&format!("seed {size}"))?["size"] == size,
-                    "fixture not loaded"
-                );
-            }
-            for client in ["console", "mcp", "mcp-restricted"] {
-                let case = format!("{size} / {client} / {mode}");
-                println!("Measuring {case}");
-                report::sample(&mut results, &case, warmups, count, |side| {
-                    Ok(serde_json::from_value(workers[side].request(client)?)?)
-                })?;
-            }
+        for worker in &mut workers {
+            let counts = worker.request(&format!("seed {size}"))?;
+            ensure!(counts["active"] == size, "fixture not loaded");
+            ensure!(
+                stats[mode].is_null() || stats[mode] == counts,
+                "base and head fixture counts differ"
+            );
+            stats[mode] = counts;
+        }
+        println!("Loaded {mode} {}", stats[mode]);
+        for &command in cases {
+            let case = format!("{size} / {command} / {mode}");
+            println!("Measuring {case}");
+            report::sample(&mut results, &case, warmups, count, |side| {
+                Ok(serde_json::from_value(workers[side].request(command)?)?)
+            })?;
         }
         for worker in workers {
             worker.finish()?;
         }
     }
-    Ok(results)
+    Ok((results, stats))
 }
 
-fn fingerprint(profile: &str, image: &str, quick: bool) -> Result<String> {
+fn fingerprint(profile: &str, image: &str, quick: bool, size: i32) -> Result<String> {
     let mut key = Sha256::new();
     for (_, source) in WORKLOAD {
         key.update(source);
@@ -165,6 +220,7 @@ fn fingerprint(profile: &str, image: &str, quick: bool) -> Result<String> {
         key.update(source);
     }
     key.update([u8::from(quick)]);
+    key.update(size.to_le_bytes());
     key.update(output(Command::new("rustc").arg("-Vv"))?);
     let helpers = output(Command::new("git").args([
         "ls-files",

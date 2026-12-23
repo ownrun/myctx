@@ -23,6 +23,15 @@ on:
   schedule:
     - cron: '20 5 * * *'
   workflow_dispatch:
+    inputs:
+      workload:
+        description: Synthetic search workload
+        type: choice
+        default: representative
+        options:
+          - representative
+          - growth
+          - stress
 
 permissions:
   contents: read
@@ -35,7 +44,7 @@ concurrency:
 jobs:
   search:
     runs-on: blacksmith-8vcpu-ubuntu-2604
-    timeout-minutes: 30
+    timeout-minutes: ${{ inputs.workload == 'stress' && 90 || 30 }}
     env:
       CARGO_INCREMENTAL: 0
     steps:
@@ -64,13 +73,16 @@ jobs:
       - name: Measure search latency and database work
         env:
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          WORKLOAD: ${{ inputs.workload }}
         run: |
           set -euo pipefail
           args=()
           if [[ -n "$BASE_SHA" ]]; then
             args=(--base "$BASE_SHA")
           elif [[ "$GITHUB_EVENT_NAME" == schedule ]]; then
-            args=(--history "$RUNNER_TEMP/previous/history.json")
+            args=(--workload growth --history "$RUNNER_TEMP/previous/history.json")
+          elif [[ "$GITHUB_EVENT_NAME" == workflow_dispatch ]]; then
+            args=(--workload "$WORKLOAD")
           fi
           cargo bench --locked -p myctx-api-tests --bench search -- "${args[@]}"
           cat target/search-results/summary.md >> "$GITHUB_STEP_SUMMARY"

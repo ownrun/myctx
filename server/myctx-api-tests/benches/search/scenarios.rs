@@ -12,7 +12,6 @@ use http::StatusCode;
 use myctx::config::{EmbeddingBackend, EmbeddingMode};
 use myctx::store::embeddings::model_identity;
 use myctx::types::FILE_EXTRACTOR_VERSION;
-use myctx::validated::UserId;
 use myctx_api_tests::with_configured_server;
 use myctx_postgres_tests::{begin_role_tx, enroll_embeddings};
 use myctx_test_support::fixtures::{TestServer, WebClient, json_str};
@@ -21,7 +20,11 @@ use sqlx::{Executor as _, PgPool};
 use tokio::net::TcpListener;
 use uuid::Uuid;
 
-const SELECTED: i32 = 16;
+#[path = "corpus.rs"]
+pub mod corpus;
+use corpus::{BLOCK, SELECTED, STRIDE};
+
+const DIMENSIONS: usize = 1024;
 const READ_SCOPES: &str = "context:read vault:read";
 
 #[tokio::main(flavor = "current_thread")]
@@ -51,64 +54,88 @@ pub async fn main() -> Result<()> {
 async fn worker(env: &TestServer, model: Option<&str>, calls: &AtomicUsize) -> Result<()> {
     let pool = &env.ephemeral_admin_pool;
     let mode = env.config.embeddings.mode;
-    let query = if mode == EmbeddingMode::Fallback {
-        "nebula"
-    } else {
-        "repo review"
-    };
-    let console_path = format!(
-        "/api/content/documents?q={}&offset=0",
-        query.replace(' ', "+")
-    );
     if model.is_some() {
         enroll_embeddings(pool, env.alice_id.as_uuid()).await?;
+        sqlx::query(
+            "INSERT INTO context.embedding_users(user_id,include_files) VALUES ($1,true),($2,true)",
+        )
+        .bind(env.bob_id.as_uuid())
+        .bind(env.kid_id.as_uuid())
+        .execute(pool)
+        .await?;
     }
     pool.execute("CREATE EXTENSION pg_stat_statements").await?;
-    // Create the selected documents before restricting the second MCP client.
-    extend_fixture(pool, env.alice_id, model, 0, SELECTED).await?;
+    let mut input = io::stdin().lock().lines();
+    let seed = input.next().context("missing seed command")??;
+    let size: i32 = seed
+        .strip_prefix("seed ")
+        .context("expected seed")?
+        .parse()?;
+    ensure!(size > 0 && size % BLOCK == 0, "invalid fixture size");
+    for block in 0..size / BLOCK {
+        load_block(env, model, block).await?;
+    }
+    if model.is_some() {
+        pool.execute("INSERT INTO context.embedding_circles(circle,include_files) VALUES ('expedition',true)").await?;
+    }
+    pool.execute("SELECT gin_clean_pending_list('context.idx_documents_search_tsv');
+        ANALYZE context.documents,context.document_members,context.document_circles,context.title_terms,
+        context.document_embeddings,context.target_embeddings,vault.files,vault.file_pages,vault.file_terms").await?;
     let alice = env.alice_web().await?;
     let full = env.mint_jwt_with_scopes("rauthy-sub-alice", READ_SCOPES)?;
+    let circle = env.mint_jwt_with_scopes("rauthy-sub-bob", READ_SCOPES)?;
+    let text = env.mint_jwt_with_scopes("rauthy-sub-kid", READ_SCOPES)?;
     let restricted = restricted_client(env, &alice).await?;
-    let mut size = SELECTED;
-    for line in io::stdin().lock().lines() {
+    let stats: Value = sqlx::query_scalar(include_str!("stats.sql"))
+        .fetch_one(pool)
+        .await?;
+    let expected = corpus::expected_counts(size / BLOCK, model.is_some());
+    ensure!(
+        stats == expected,
+        "unexpected fixture counts: {stats}, expected {expected}"
+    );
+    println!("{stats}");
+    io::stdout().flush()?;
+    for line in input {
         let line = line?;
-        if let Some(arg) = line.strip_prefix("seed ") {
-            let next = arg.parse()?;
-            ensure!(next > size, "invalid fixture size");
-            extend_fixture(pool, env.alice_id, model, size, next).await?;
-            size = next;
-            println!("{}", json!({"size": size}));
+        let (client, query) = line.split_once(' ').context("missing query")?;
+        let token = match client {
+            "console" => None,
+            "mcp" => Some(&full),
+            "selected" => Some(&restricted),
+            "circle" => Some(&circle),
+            "text" => Some(&text),
+            _ => bail!("unknown search client"),
+        };
+        let before = counters(pool).await?;
+        calls.store(0, Ordering::Relaxed);
+        let start = Instant::now();
+        let result = if let Some(jwt) = token {
+            env.tool_ok(jwt, "search_documents", json!({"query":query}))
+                .await?
         } else {
-            let before = counters(pool).await?;
-            calls.store(0, Ordering::Relaxed);
-            let start = Instant::now();
-            let result = match line.as_str() {
-                "console" => alice.get_json(&console_path).await?,
-                "mcp" | "mcp-restricted" => {
-                    let token = if line == "mcp" { &full } else { &restricted };
-                    env.tool_ok(token, "search_documents", json!({"query": query}))
-                        .await?
-                }
-                _ => bail!("unknown search case"),
-            };
-            let ms = start.elapsed().as_secs_f64() * 1000.0;
-            let after = counters(pool).await?;
-            ensure!(after.0 > before.0, "missing statement statistics");
-            ensure!(
-                calls.load(Ordering::Relaxed) == usize::from(mode != EmbeddingMode::Off),
-                "unexpected query encoder call count"
-            );
-            let visible = if line == "mcp-restricted" {
-                SELECTED
-            } else {
-                size
-            };
-            check_page(&result, line == "console", mode, visible)?;
-            println!(
-                "{}",
-                json!({"ms":ms,"hits":after.0-before.0,"reads":after.1-before.1,"temp":after.2-before.2})
-            );
-        }
+            alice
+                .get_json(&format!(
+                    "/api/content/documents?q={}&offset=0",
+                    query.replace(' ', "+")
+                ))
+                .await?
+        };
+        let ms = start.elapsed().as_secs_f64() * 1000.0;
+        let after = counters(pool).await?;
+        ensure!(after.0 > before.0, "missing statement statistics");
+        let semantic = mode == EmbeddingMode::Hybrid
+            || (mode == EmbeddingMode::Fallback && query != "repo review");
+        ensure!(
+            calls.load(Ordering::Relaxed) == usize::from(semantic),
+            "unexpected query encoder call count"
+        );
+        check_page(&result, client, query, semantic, size)
+            .with_context(|| format!("checking {line}"))?;
+        println!(
+            "{}",
+            json!({"ms":ms,"hits":after.0-before.0,"reads":after.1-before.1,"temp":after.2-before.2})
+        );
         io::stdout().flush()?;
     }
     Ok(())
@@ -146,47 +173,80 @@ async fn restricted_client(env: &TestServer, alice: &WebClient<'_>) -> Result<St
     Ok(jwt)
 }
 
-fn check_page(result: &Value, console: bool, mode: EmbeddingMode, visible: i32) -> Result<()> {
-    let documents = result["documents"]
+fn check_page(result: &Value, client: &str, query: &str, semantic: bool, size: i32) -> Result<()> {
+    let docs = result["documents"]
         .as_array()
         .context("missing documents")?;
-    let limit = if console { 30 } else { 10 };
-    // Only every fourth document among the first 64 contains the literal query.
-    let hits = if mode == EmbeddingMode::Off {
-        visible.min(64) / 4
+    let limit = if client == "console" { 30 } else { 10 };
+    let exact = match query {
+        "lunarledger" => Some(6),
+        "moonquartz" | "quasar" => Some(1),
+        "cobaltfinch" => Some(111),
+        _ => None,
+    };
+    let hits = if query == "xylophonicvoid" || (query == "cobaltfinch" && client != "mcp") {
+        0
+    } else if exact.is_some() {
+        1
     } else {
-        visible
+        limit + 1
     };
     ensure!(
-        documents.len() == hits.min(limit) as usize && result["has_more"] == (hits > limit),
-        "unexpected page"
+        docs.len() == hits.min(limit) && result["has_more"] == (hits > limit),
+        "unexpected page: {} results, more={}",
+        docs.len(),
+        result["has_more"]
     );
     let mut seen = HashSet::new();
-    for (index, document) in documents.iter().enumerate() {
-        let id = Uuid::parse_str(json_str(document, "id")?)?.as_u128();
-        ensure!((1..=visible as u128).contains(&id), "inaccessible document");
-        ensure!(seen.insert(id), "duplicate document");
-        if console {
-            ensure!(document["file_count"] == 1, "missing Console file count");
-        }
-        if mode == EmbeddingMode::Off || (mode == EmbeddingMode::Hybrid && index == 0) {
+    for doc in docs {
+        let n = i32::try_from(Uuid::parse_str(json_str(doc, "id")?)?.as_u128())?;
+        let slot = n % STRIDE;
+        ensure!(
+            n > 0
+                && n / STRIDE < size / BLOCK
+                && match client {
+                    "text" => (261..=BLOCK).contains(&slot),
+                    "selected" => (1..=SELECTED).contains(&n),
+                    "circle" => (1..=100).contains(&slot),
+                    _ => (1..=260).contains(&slot),
+                },
+            "inaccessible or archived document {n}"
+        );
+        ensure!(seen.insert(n), "duplicate document");
+        ensure!(
+            exact.is_none_or(|id| id == n),
+            "wrong document for selective query"
+        );
+        if client == "console" {
             ensure!(
-                id <= 64 && id % 4 == 0 && document["match_type"] == "fts",
-                "missing keyword evidence"
+                doc["file_count"] == corpus::files(slot),
+                "wrong file count for {n}"
             );
         }
-        if mode == EmbeddingMode::Fallback {
-            ensure!(
-                document["match_type"] == "semantic",
-                "expected semantic fallback"
-            );
+        let evidence = &doc["matches"][0];
+        match query {
+            "lunarledger" => ensure!(evidence["filename"] == "lunarledger.pdf", "wrong filename"),
+            "moonquartz" | "quasar" => ensure!(
+                evidence["page"] == 1 && evidence["filename"].is_string(),
+                "missing extracted page"
+            ),
+            _ => {}
         }
-        if mode != EmbeddingMode::Off {
-            ensure!(
-                document["matches"][0]["filename"] == "notes.pdf",
-                "missing semantic file"
-            );
+        if matches!(query, "nebula" | "quasar") || client == "text" {
+            ensure!(doc["match_type"] == "semantic", "missing semantic match");
         }
+    }
+    if semantic && client != "text" {
+        ensure!(
+            docs.iter().any(|d| d["matches"][0]["filename"].is_string()),
+            "missing semantic file"
+        );
+    }
+    if query == "repo review" && client != "text" {
+        ensure!(
+            docs.iter().any(|d| d["match_type"] == "fts"),
+            "missing keyword evidence"
+        );
     }
     Ok(())
 }
@@ -197,39 +257,41 @@ async fn encoder(calls: Arc<AtomicUsize>) -> Result<EmbeddingBackend> {
         endpoint: format!("http://{}/embeddings", listener.local_addr()?).parse()?,
         trusted_local: true,
         model: "fixture".into(),
-        dimensions: 768,
+        dimensions: DIMENSIONS as _,
         token_file: None,
     };
-    let mut vector = vec![0.0_f32; 768];
-    vector[0] = 1.0;
-    let reply = json!({"data":[{"index":0,"embedding":vector}]});
     let app = Router::new().route(
         "/embeddings",
-        post(move || async move {
+        post(move |Json(request): Json<Value>| async move {
             calls.fetch_add(1, Ordering::Relaxed);
-            Json(reply)
+            let mut vector = vec![0.0_f32; DIMENSIONS];
+            let input = &request["input"];
+            vector[usize::from(input == "quasar" || input[0] == "quasar")] = 1.0;
+            Json(json!({"data":[{"index":0,"embedding":vector}]}))
         }),
     );
     tokio::spawn(axum::serve(listener, app).into_future());
     Ok(backend)
 }
 
-async fn extend_fixture(
-    pool: &PgPool,
-    owner: UserId,
-    model: Option<&str>,
-    size: i32,
-    next: i32,
-) -> Result<()> {
-    let mut tx = begin_role_tx(pool, "myctx_vault", owner.as_uuid()).await?;
-    sqlx::query(
-        "SELECT set_config('bench.first',$1,true),set_config('bench.last',$2,true),
-                set_config('bench.model',$3,true),set_config('bench.extractor',$4,true)",
+async fn load_block(env: &TestServer, model: Option<&str>, block: i32) -> Result<()> {
+    let mut tx = begin_role_tx(
+        &env.ephemeral_admin_pool,
+        "myctx_vault",
+        env.alice_id.as_uuid(),
     )
-    .bind((size + 1).to_string())
-    .bind(next.to_string())
+    .await?;
+    sqlx::query(
+        "SELECT set_config('bench.layout',$1,true),set_config('bench.reader',$2,true),
+                set_config('bench.model',$3,true),set_config('bench.extractor',$4,true),
+                set_config('bench.other',$5,true),set_config('bench.width',$6,true)",
+    )
+    .bind(corpus::layout(block).to_string())
+    .bind(env.bob_id.as_uuid().to_string())
     .bind(model)
     .bind(FILE_EXTRACTOR_VERSION.to_string())
+    .bind(env.kid_id.as_uuid().to_string())
+    .bind(DIMENSIONS.to_string())
     .execute(&mut *tx)
     .await?;
     tx.execute(include_str!("fixture.sql")).await?;

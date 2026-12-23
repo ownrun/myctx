@@ -1,9 +1,10 @@
-//! Exercise the coordinator without a database or container engine.
+//! Exercise the generator and coordinator without a database or container engine.
+mod corpus;
 mod report;
 
 use std::fs;
 
-use anyhow::{Result, bail};
+use anyhow::{Context, Result, bail};
 use serde_json::Value;
 
 use crate::report::{Metadata, Sample, Samples, regression, sample, summarize, write};
@@ -65,6 +66,8 @@ fn warnings_require_both_thresholds() {
 
 fn metadata() -> Metadata<'static> {
     Metadata {
+        workload: "test",
+        stats: &Value::Null,
         head: "current",
         base: None,
         profile: "bench",
@@ -118,5 +121,80 @@ fn history_uses_recent_matching_runs_and_resets_on_change() -> Result<()> {
         vec![cases(11)],
     )?;
     assert_eq!(read()?["reference"], serde_json::json!({}));
+    Ok(())
+}
+
+#[test]
+fn scaling_preserves_skew_and_one_live_rare_hit() -> Result<()> {
+    use corpus::{ARCHIVED, BLOCK, SELECTED, STRIDE, layout};
+    let first = layout(0);
+    assert_eq!(first, layout(0));
+    let mut rare = Vec::new();
+    for (block, batch) in [first, layout(1)].iter().enumerate() {
+        let docs = batch.as_array().context("batch")?;
+        assert_eq!(docs.len(), (BLOCK + ARCHIVED) as usize);
+        let mut both = 0;
+        let mut partial = 0;
+        let mut selected_files = 0;
+        let mut body_chunks = 0;
+        for (index, doc) in docs.iter().enumerate() {
+            let slot = index as i32 + 1;
+            assert_eq!(doc["n"], block as i32 * STRIDE + slot);
+            assert_eq!(doc["archived"], slot > BLOCK);
+            if slot > BLOCK {
+                continue;
+            }
+            let terms = doc["terms"].as_str().context("terms")?;
+            match (terms.contains("repo"), terms.contains("review")) {
+                (true, true) => {
+                    assert!(!terms.contains("repo review"));
+                    both += 1;
+                }
+                (true, false) | (false, true) => partial += 1,
+                _ => {}
+            }
+            if terms.contains("cobaltfinch") {
+                rare.push(doc["n"].as_i64().context("n")?);
+            }
+            if slot <= SELECTED {
+                selected_files += doc["files"].as_i64().context("files")?;
+            }
+            body_chunks += doc["chunks"].as_i64().context("chunks")?;
+        }
+        let stats = corpus::expected_counts(1, true);
+        assert_eq!((both, partial), (24, 40));
+        assert_eq!(stats["heavy_files"], selected_files);
+        assert_eq!(stats["body_vectors"], body_chunks);
+    }
+    assert_eq!(rare, [111]);
+    Ok(())
+}
+
+#[test]
+fn report_records_actual_distribution_by_mode() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let stats = serde_json::json!({
+        "off": corpus::expected_counts(10, false),
+        "fallback": corpus::expected_counts(10, true),
+        "hybrid": corpus::expected_counts(10, true)
+    });
+    write(
+        dir.path(),
+        None,
+        Metadata {
+            stats: &stats,
+            ..metadata()
+        },
+        vec![cases(1)],
+    )?;
+    let raw: Value = serde_json::from_slice(&fs::read(dir.path().join("samples.json"))?)?;
+    assert_eq!(raw["stats"], stats);
+    assert!(
+        fs::read_to_string(dir.path().join("summary.md"))?
+            .contains("| page vectors | 0 | 22000 | 22000 |")
+    );
+    assert_eq!(raw["stats"]["off"]["page_vectors"], 0);
+    assert_eq!(raw["stats"]["hybrid"]["name_vectors"], 22000);
+    assert_eq!(raw["workload"], "test");
     Ok(())
 }

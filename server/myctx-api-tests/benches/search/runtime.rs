@@ -24,7 +24,9 @@ pub fn output(cmd: &mut Command) -> Result<String> {
 // revision's CLI, reporting code or lockfile.
 pub const WORKLOAD: &[(&str, &str)] = &[
     ("scenarios.rs", include_str!("scenarios.rs")),
+    ("corpus.rs", include_str!("corpus.rs")),
     ("fixture.sql", include_str!("fixture.sql")),
+    ("stats.sql", include_str!("stats.sql")),
     ("vectors.sql", include_str!("vectors.sql")),
 ];
 
