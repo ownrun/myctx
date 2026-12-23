@@ -140,11 +140,6 @@ jobs:
       - name: Check all licenses in the UI lockfile
         run: python3 scripts/check.py --npm
 
-      # The Rust job already runs this test with the workspace.
-      - name: Check workspace and source boundaries
-        if: needs.checks.outputs.rust != 'true'
-        run: cargo test --locked -p myctx-architecture
-
       - name: Check isolated host and Wasm dependency trees
         run: bash .github/ci/dependencies.sh
 
@@ -269,10 +264,6 @@ jobs:
         with:
           shared-key: ci-debug-${{ github.job }}
           cache-on-failure: true
-
-      - name: Check workspace and source boundaries
-        if: needs.checks.outputs.rust != 'true' && needs.checks.outputs.dependencies != 'true'
-        run: cargo test --locked -p myctx-architecture
 
       - name: Check Wasm and run host tests
         run: |

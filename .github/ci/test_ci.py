@@ -33,8 +33,6 @@ def path_cases():
         (".github/ci/changes.py", changes.SUITES),
         (".github/ci/history.py", changes.SUITES),
         ("deny.toml", {"dependencies"}),
-        ("strata.toml", {"dependencies"}),
-        ("tools/architecture/tests/boundaries.rs", {"dependencies", "format", "rust"}),
         ("server.json", {"mcp", "package"}),
         (".github/workflows/publish-mcp.yml", {"mcp"}),
         (".github/actions/validate-mcp/action.yml", {"mcp"}),

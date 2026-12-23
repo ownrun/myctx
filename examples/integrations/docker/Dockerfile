@@ -27,7 +27,6 @@ COPY domain ./domain
 # Only the fresh console build belongs in the Rust stage.
 COPY --exclude=**/myctx-http/ui server ./server
 # Cargo needs the other workspace members and their targets to load the workspace.
-COPY tools/architecture ./tools/architecture
 COPY webapp/myctx-text/Cargo.toml ./webapp/myctx-text/
 COPY webapp/myctx-text/src/lib.rs ./webapp/myctx-text/src/
 COPY webapp/myctx-http-client/Cargo.toml ./webapp/myctx-http-client/

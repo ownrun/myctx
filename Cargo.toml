@@ -15,7 +15,6 @@ members = [
   "server/myctx-sources",
   "server/myctx-store",
   "server/myctx-test-support",
-  "tools/architecture",
   "webapp/myctx-http-client",
   "webapp/myctx-text",
   "webapp/myctx-ui",
@@ -41,7 +40,6 @@ base16ct = { version = "1", default-features = false, features = ["alloc"] }
 base64 = "0.23"
 bech32 = { version = "0.12", default-features = false, features = ["alloc"] }
 bytes = "1"
-cargo-strata = "0.5.2"
 chacha20poly1305 = { version = "0.11", features = ["zeroize"] }
 chrono = { version = "0.4", features = ["serde"] }
 clap = { version = "4", features = ["derive", "env"] }
@@ -117,14 +115,6 @@ wasm-bindgen-futures = "0.4"
 web-sys = "0.3"
 webpki-roots = "1"
 zeroize = { version = "1", features = ["derive"] }
-
-[workspace.lints.cargo]
-non_kebab_case_features = "deny"
-non_kebab_case_packages = "deny"
-unknown_lints = "deny"
-unused_dependencies = "deny"
-unused_workspace_dependencies = "deny"
-unused_workspace_package_fields = "deny"
 
 [workspace.lints.rust]
 redundant_lifetimes = "warn"

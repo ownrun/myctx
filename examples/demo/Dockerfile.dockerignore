@@ -3,7 +3,6 @@
 !Cargo.lock
 !domain
 !server
-!tools/architecture
 !webapp
 server/myctx-api-tests/tests
 server/myctx-files/tests
