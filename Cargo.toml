@@ -134,7 +134,6 @@ unused_lifetimes = "warn"
 unused_macro_rules = "warn"
 
 [workspace.lints.clippy]
-all = { level = "warn", priority = -1 }
 allow_attributes_without_reason = "deny"
 cast_lossless = "warn"
 checked_conversions = "warn"
