@@ -91,7 +91,12 @@ pub fn regression(old: f64, new: f64) -> bool {
     new - old > 5.0 && new * 100.0 > old * 115.0
 }
 
-fn render(current: &Summary, previous: &Summary, description: &str) -> Result<String> {
+fn render(
+    current: &Summary,
+    previous: &Summary,
+    description: &str,
+) -> Result<(String, Vec<String>)> {
+    let mut alerts = Vec::new();
     let mut text = format!(
         "## Search performance\n\n{description}\n\nLatency in ms. Median shared buffer hits and reads, maximum temporary blocks written. Paired values show reference / current.\n\n| Documents / client and query / embedding mode | Median | p95 | Hits | Reads | Temp | Warning |\n|---|---:|---:|---:|---:|---:|---|\n"
     );
@@ -114,11 +119,13 @@ fn render(current: &Summary, previous: &Summary, description: &str) -> Result<St
         }
         let warnings = warnings.join(", ");
         if !warnings.is_empty() {
-            println!("::warning::Search {case} {warnings} increased by over 15% and 5 ms");
+            alerts.push(format!(
+                "Search {case} {warnings} increased by over 15% and 5 ms"
+            ));
         }
         writeln!(text, " {warnings} |")?;
     }
-    Ok(text)
+    Ok((text, alerts))
 }
 
 pub struct Metadata<'a> {
@@ -136,7 +143,7 @@ pub fn write(
     history: Option<&Path>,
     meta: Metadata<'_>,
     samples: Vec<Samples>,
-) -> Result<()> {
+) -> Result<Vec<String>> {
     let Metadata {
         workload,
         stats,
@@ -187,7 +194,7 @@ pub fn write(
         )
     };
     let count = samples[0].values().next().map_or(0, Vec::len);
-    let mut text = render(
+    let (mut text, alerts) = render(
         &current,
         &reference,
         &format!("{description} Cargo profile `{profile}`. {count} measurements per case."),
@@ -232,5 +239,5 @@ pub fn write(
         serde_json::to_vec(&json!({"fingerprint":fingerprint,"runs":runs}))?,
     )?;
     print!("{text}");
-    Ok(())
+    Ok(alerts)
 }

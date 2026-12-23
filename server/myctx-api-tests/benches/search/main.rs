@@ -90,7 +90,7 @@ fn main() -> Result<()> {
         };
     let key = fingerprint(profile, &image, options.quick, size)?;
     let (samples, stats) = measure(&binaries, &engine, &image, options.quick, size)?;
-    report::write(
+    let alerts = report::write(
         Path::new("target/search-results"),
         options.history.as_deref(),
         report::Metadata {
@@ -103,7 +103,11 @@ fn main() -> Result<()> {
             image: &image,
         },
         samples,
-    )
+    )?;
+    for message in alerts {
+        println!("::warning::{message}");
+    }
+    Ok(())
 }
 
 // Only compare standard Cargo profiles. Never infer optimization from debug assertions.

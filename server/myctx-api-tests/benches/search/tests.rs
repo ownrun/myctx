@@ -88,11 +88,15 @@ fn failed_base_build_is_distinct_from_paired_warning() -> Result<()> {
         base: Some("base"),
         ..metadata()
     };
-    write(out, None, paired(), vec![cases(120), cases(100)])?;
+    let alerts = write(out, None, paired(), vec![cases(120), cases(100)])?;
+    assert_eq!(
+        alerts,
+        ["Search case median, p95 increased by over 15% and 5 ms"]
+    );
     let summary = fs::read_to_string(out.join("summary.md"))?;
     assert!(summary.contains("100.00 / 120.00 (+20.0%)"));
     assert!(summary.contains("median, p95"));
-    write(out, None, paired(), vec![cases(120)])?;
+    assert!(write(out, None, paired(), vec![cases(120)])?.is_empty());
     assert!(fs::read_to_string(out.join("summary.md"))?.contains("Head only"));
     Ok(())
 }
