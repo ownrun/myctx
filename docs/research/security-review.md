@@ -2,7 +2,7 @@
 
 Review date 2026-12-19, at commit `23b9f5f` (v0.1.0-rc.2)
 
-Some weaknesses described here are not fixed yet. Keep this file out of any public copy of the repository until the [open items](#3-open-items) are closed.
+Some weaknesses described here are not fixed yet. See the [open items](#3-open-items).
 
 <!-- contents -->
 **Contents** &nbsp; [1. What was reviewed](#1-what-was-reviewed) | [2. Status of the high and medium findings](#2-status-of-the-high-and-medium-findings) | [3. Open items](#3-open-items) | [4. Lessons from checking the fixes](#4-lessons-from-checking-the-fixes) | [5. All findings](#5-all-findings) | [6. Not reviewed](#6-not-reviewed)
@@ -67,6 +67,24 @@ The listener has no header, idle or write timeout and no connection limit, and `
 - **Sign-in.** The callback guard does not cover an invite redemption that was in flight during a sign-out.
 - **RC1.** Between import and `myctx migrate`, the server starts and reports ready on the base schema, and `myctx check` exits successfully. If no RC1 installation with data remains, delete `examples/upgrade/rc1.sql` and its changelog section.
 - **Mail sync.** A single message that never downloads within the operation timeout blocks its folder and every folder after it.
+
+<a name="administrator-commands"></a>
+
+### 3.6 Commands that run as the database administrator
+
+Added 2026-12-24. Someone who controls the database owner `context` can become the PostgreSQL administrator when an operator runs one of these as `postgres`:
+
+- **Running `roles.sql` again on an installed database.** It calls `context.grant_static_roles()`, which the owner can replace, and uses functions without naming their schema. Reproduced on PostgreSQL 18.7.
+- **Restoring a backup with `pg_restore --role=context` from a `postgres` login.** Code in the backup can switch back to the administrator. Reproduced on PostgreSQL 18.7. Restoring from a `context` login closed it, but a full myctx backup was not tested that way.
+- **`myctx db migrate` with an administrator login.** The command does not refuse it. Not reproduced.
+
+Until this is fixed, do not run `roles.sql` again on an installed database, use the owner login for migrations and restore only backups you trust. [Decision 0010](../decisions/0010-database-setup.md) proposes the fix.
+
+<a name="merging-accounts"></a>
+
+### 3.7 Merging accounts hides older versions
+
+Added 2026-12-24. When only the old account had access to a document or circle, `myctx users merge` copies its access date, but the trigger `version_history_start` replaces it with the current time. The merged person no longer sees older versions. They stay in the audit log. The document case was reproduced with the same SQL. Until this is fixed, do not merge accounts.
 
 ## 4. Lessons from checking the fixes
 
