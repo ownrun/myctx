@@ -69,7 +69,8 @@ Repo conventions and verification gates for contributors and coding agents worki
 
 ```bash
 ./scripts/fmt.sh --check
-CARGO_INCREMENTAL=0 cargo clippy --workspace --exclude myctx-http-client --exclude myctx-text --exclude myctx-ui --exclude myctx-web --all-targets --locked -- -D warnings
+CARGO_INCREMENTAL=0 cargo clippy --workspace --exclude myctx-browser-tests --exclude myctx-http-client --exclude myctx-text --exclude myctx-ui --exclude myctx-web --all-targets --locked -- -D warnings
+CARGO_INCREMENTAL=0 cargo clippy -p myctx-browser-tests --all-targets --locked -- -D warnings
 CARGO_INCREMENTAL=0 cargo clippy -p myctx-types --no-default-features --all-targets --locked -- -D warnings
 CARGO_INCREMENTAL=0 cargo clippy -p myctx-wire --all-targets --locked -- -D warnings
 CARGO_INCREMENTAL=0 cargo clippy -p myctx-types --no-default-features --target wasm32-unknown-unknown --locked -- -D warnings
@@ -80,8 +81,9 @@ CARGO_INCREMENTAL=0 cargo clippy -p myctx-text -p myctx-http-client -p myctx-ui 
 CARGO_INCREMENTAL=0 cargo clippy -p myctx-config --all-targets --locked -- -D warnings
 CARGO_INCREMENTAL=0 cargo clippy -p myctx-blobs --all-targets --locked -- -D warnings
 CARGO_INCREMENTAL=0 cargo test --workspace --exclude myctx-http-client --exclude myctx-text --exclude myctx-ui --exclude myctx-web --exclude myctx-browser-tests --exclude myctx-api-tests --exclude myctx-postgres-tests --locked
-CARGO_INCREMENTAL=0 cargo test --locked -p myctx-postgres-tests -p myctx-api-tests -p myctx-browser-tests --lib
+CARGO_INCREMENTAL=0 cargo test --locked -p myctx-postgres-tests -p myctx-api-tests --lib
 CARGO_INCREMENTAL=0 cargo test -p myctx-text -p myctx-http-client -p myctx-ui -p myctx-web --locked
+CARGO_INCREMENTAL=0 cargo test -p myctx-browser-tests --lib --locked
 ./scripts/build-web.sh
 # Use a fresh PostgreSQL 18 service with a UTF-8 LC_CTYPE such as en_US.UTF-8.
 # Set MYCTX_TEST_ADMIN_URL to its TCP administrator URL. Run one Cargo command

@@ -49,6 +49,9 @@ encoded_rustflags="$(IFS=$'\x1f'; printf '%s' "${encoded_parts[*]}")"
     trunk build --locked --release "${trunk_args[@]+"${trunk_args[@]}"}"
 )
 
+# Trunk >=0.22 creates a lock file inside dist/; remove it so dist/ stays clean.
+rm -f "$repo_root_physical/webapp/myctx-web/dist/.trunk-lock"
+
 (
   cd "$repo_root_physical"
   if [[ "$write_manifest" -eq 1 ]]; then

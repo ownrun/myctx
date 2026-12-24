@@ -229,6 +229,42 @@ def check_web_manifest(root=Path("."), dist_dir=WEB_DIST_DIR):
     return errors
 
 
+def check_wasm_bindgen_pins(root=Path(".")):
+    root_path = Path(root)
+    lock = tomllib.loads((root_path / "Cargo.lock").read_text(encoding="utf-8"))
+    versions = sorted(
+        {
+            pkg["version"]
+            for pkg in lock.get("package", [])
+            if pkg.get("name") == "wasm-bindgen"
+        }
+    )
+    if len(versions) != 1:
+        return [f"Cargo.lock: expected exactly one wasm-bindgen version, found {versions}"]
+    locked = versions[0]
+    errors = []
+    dockerfile = root_path / "examples/integrations/docker/Dockerfile"
+    match = re.search(
+        r"^ARG WASM_BINDGEN_VERSION=([^\s]+)$",
+        dockerfile.read_text(encoding="utf-8"),
+        re.MULTILINE,
+    )
+    if not match or match.group(1) != locked:
+        found = match.group(1) if match else "missing"
+        errors.append(
+            f"{dockerfile}: WASM_BINDGEN_VERSION={found} does not match Cargo.lock wasm-bindgen {locked}"
+        )
+    ci_yml = root_path / ".github/workflows/ci.yml"
+    ci_versions = set(
+        re.findall(r"wasm-bindgen/releases/download/([0-9]+\.[0-9]+\.[0-9]+)/", ci_yml.read_text(encoding="utf-8"))
+    )
+    if ci_versions != {locked}:
+        errors.append(
+            f"{ci_yml}: wasm-bindgen CLI pin {sorted(ci_versions)} does not match Cargo.lock wasm-bindgen {locked}"
+        )
+    return errors
+
+
 if __name__ == "__main__":
     args = sys.argv[1:]
     if args and args[0] == "--dist-hygiene" and len(args) <= 2:
@@ -246,8 +282,12 @@ if __name__ == "__main__":
             errors = check_web_manifest(Path("."), WEB_DIST_DIR)
         ok_msg = f"Wrote {WEB_DIST_DIR / WEB_MANIFEST_NAME}."
     elif not args:
-        errors = check_sources() + check_web_manifest(Path("."), WEB_DIST_DIR)
-        ok_msg = "Printable characters and WebAssembly bundle checks OK."
+        errors = (
+            check_sources()
+            + check_web_manifest(Path("."), WEB_DIST_DIR)
+            + check_wasm_bindgen_pins(Path("."))
+        )
+        ok_msg = "Printable characters, WebAssembly bundle, and tool pin checks OK."
     else:
         sys.exit(
             "Usage: python3 scripts/check.py [--dist-hygiene [DIR] | --write-web-manifest]"

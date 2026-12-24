@@ -13,6 +13,5 @@ webapp/myctx-browser-tests/tests
 !postgres/Cargo.toml
 !postgres/src/lib.rs
 !postgres/migrations
-**/node_modules
 **/.env
 !examples/integrations/rauthy-external-as/myctx.toml

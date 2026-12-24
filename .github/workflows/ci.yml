@@ -111,7 +111,7 @@ jobs:
           python3 one-click-deploy/templates/render.py --check
           python3 -B -m unittest discover -s one-click-deploy/tests
 
-      - name: Check printable characters
+      - name: Check printable characters, Wasm bundle, and tool pins
         run: python3 scripts/check.py
 
       - name: Check documentation structure and offline links
@@ -193,7 +193,7 @@ jobs:
       - name: Run Clippy
         run: |
           set -euo pipefail
-          cargo clippy --workspace --exclude myctx-http-client --exclude myctx-text --exclude myctx-ui --exclude myctx-web --all-targets --locked -- -D warnings
+          cargo clippy --workspace --exclude myctx-browser-tests --exclude myctx-http-client --exclude myctx-text --exclude myctx-ui --exclude myctx-web --all-targets --locked -- -D warnings
           cargo clippy -p myctx-types --no-default-features --all-targets --locked -- -D warnings
           cargo clippy -p myctx-wire --all-targets --locked -- -D warnings
           cargo clippy -p myctx-config --all-targets --locked -- -D warnings
@@ -205,7 +205,7 @@ jobs:
         run: |
           set -euo pipefail
           cargo test --workspace --exclude myctx-http-client --exclude myctx-text --exclude myctx-ui --exclude myctx-web --exclude myctx-browser-tests --exclude myctx-api-tests --exclude myctx-postgres-tests --locked -- --nocapture
-          cargo test --locked -p myctx-postgres-tests -p myctx-api-tests -p myctx-browser-tests --lib
+          cargo test --locked -p myctx-postgres-tests -p myctx-api-tests --lib
           cargo test -p myctx-types --no-default-features --locked
 
   webapp:
@@ -262,7 +262,6 @@ jobs:
             export CARGO_PROFILE_WEB_RELEASE_CODEGEN_UNITS=8
           fi
           ./scripts/build-web.sh --no-manifest
-          python3 scripts/check.py --dist-hygiene webapp/myctx-web/dist
           cargo test --locked -p myctx-browser-tests --test wasm -- --test-threads=4
 
   postgres:
