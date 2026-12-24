@@ -144,76 +144,73 @@ enum MarkdownSection {
 
 fn group_collapsible_sections(blocks: Vec<BlockNode>) -> Vec<MarkdownSection> {
     let mut sections: Vec<MarkdownSection> = Vec::new();
-    for block in blocks {
-        match block {
-            BlockNode::Heading {
+    blocks.into_iter().for_each(|block| match block {
+        BlockNode::Heading {
+            id,
+            level: 2,
+            inlines,
+        } => {
+            sections.push(MarkdownSection::Collapsible {
                 id,
                 level: 2,
                 inlines,
-            } => {
-                sections.push(MarkdownSection::Collapsible {
-                    id,
-                    level: 2,
-                    inlines,
-                    children: Vec::new(),
-                });
-            }
-            BlockNode::Heading {
+                children: Vec::new(),
+            });
+        }
+        BlockNode::Heading {
+            id,
+            level: 3,
+            inlines,
+        } => {
+            let sub = MarkdownSection::Collapsible {
                 id,
                 level: 3,
                 inlines,
-            } => {
-                let sub = MarkdownSection::Collapsible {
-                    id,
-                    level: 3,
-                    inlines,
-                    children: Vec::new(),
-                };
-                if let Some(MarkdownSection::Collapsible {
-                    level: 2, children, ..
-                }) = sections.last_mut()
-                {
-                    children.push(sub);
-                } else {
-                    sections.push(sub);
-                }
+                children: Vec::new(),
+            };
+            if let Some(MarkdownSection::Collapsible {
+                level: 2, children, ..
+            }) = sections.last_mut()
+            {
+                children.push(sub);
+            } else {
+                sections.push(sub);
             }
-            BlockNode::Heading {
+        }
+        BlockNode::Heading {
+            id,
+            level: 1,
+            inlines,
+        } => {
+            sections.push(MarkdownSection::Loose(BlockNode::Heading {
                 id,
                 level: 1,
                 inlines,
-            } => {
-                sections.push(MarkdownSection::Loose(BlockNode::Heading {
-                    id,
-                    level: 1,
-                    inlines,
-                }));
-            }
-            other => {
+            }));
+        }
+        other => {
+            if let Some(MarkdownSection::Collapsible {
+                level: 2, children, ..
+            }) = sections.last_mut()
+            {
                 if let Some(MarkdownSection::Collapsible {
-                    level: 2, children, ..
-                }) = sections.last_mut()
+                    level: 3,
+                    children: sub_children,
+                    ..
+                }) = children.last_mut()
                 {
-                    if let Some(MarkdownSection::Collapsible {
-                        level: 3,
-                        children: sub_children,
-                        ..
-                    }) = children.last_mut()
-                    {
-                        sub_children.push(MarkdownSection::Loose(other));
-                    } else {
-                        children.push(MarkdownSection::Loose(other));
-                    }
-                } else if let Some(MarkdownSection::Collapsible { children, .. }) =
-                    sections.last_mut()
-                {
-                    children.push(MarkdownSection::Loose(other));
+                    sub_children.push(MarkdownSection::Loose(other));
                 } else {
-                    sections.push(MarkdownSection::Loose(other));
+                    children.push(MarkdownSection::Loose(other));
                 }
+            } else if let Some(MarkdownSection::Collapsible { children, .. }) = sections.last_mut()
+            {
+                children.push(MarkdownSection::Loose(other));
+            } else {
+                sections.push(MarkdownSection::Loose(other));
             }
         }
-    }
+    });
     sections
 }
 

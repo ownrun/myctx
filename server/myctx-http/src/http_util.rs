@@ -9,19 +9,14 @@ pub fn escape_html(input: &str) -> String {
 
 /// Extract a named cookie value from the HTTP `Cookie` request header.
 pub fn extract_cookie<'a>(headers: &'a HeaderMap, name: &str) -> Option<&'a str> {
-    for val in headers.get_all(header::COOKIE) {
-        let Ok(s) = val.to_str() else {
-            continue;
-        };
-        for parsed in Cookie::split_parse(s) {
-            if let Ok(cookie) = parsed
-                && cookie.name() == name
-            {
-                return cookie.value_raw();
-            }
-        }
-    }
-    None
+    headers
+        .get_all(header::COOKIE)
+        .iter()
+        .filter_map(|val| val.to_str().ok())
+        .flat_map(Cookie::split_parse)
+        .filter_map(Result::ok)
+        .find(|cookie| cookie.name() == name)
+        .and_then(|cookie| cookie.value_raw())
 }
 
 /// Apply standard no-store, nosniff, and no-referrer security headers to JSON/API/redirect responses.

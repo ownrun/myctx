@@ -324,24 +324,25 @@ pub fn parse_stored_sessions_json(raw: &str) -> (Vec<StoredMultipartSession>, bo
         return (Vec::new(), false);
     };
     let mut migrated = false;
-    let mut out = Vec::new();
-    for mut item in items {
-        if let Some(obj) = item.as_object_mut()
-            && !obj.contains_key("document_id")
-            && let Some(item_id) = obj.remove("item_id")
-        {
-            obj.insert("document_id".to_string(), item_id);
-            migrated = true;
-        }
-        if let Ok(session) = serde_json::from_value::<StoredMultipartSession>(item)
-            && session.size > 0
-            && session.part_size_bytes > 0
-            && session.total_parts >= 1
-            && !session.filename.is_empty()
-        {
-            out.push(session);
-        }
-    }
+    let out = items
+        .into_iter()
+        .filter_map(|mut item| {
+            if let Some(obj) = item.as_object_mut()
+                && !obj.contains_key("document_id")
+                && let Some(item_id) = obj.remove("item_id")
+            {
+                obj.insert("document_id".to_string(), item_id);
+                migrated = true;
+            }
+            serde_json::from_value::<StoredMultipartSession>(item).ok()
+        })
+        .filter(|session| {
+            session.size > 0
+                && session.part_size_bytes > 0
+                && session.total_parts >= 1
+                && !session.filename.is_empty()
+        })
+        .collect();
     (out, migrated)
 }
 

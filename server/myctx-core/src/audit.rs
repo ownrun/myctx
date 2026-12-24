@@ -307,22 +307,22 @@ pub async fn list_user_auth_audit_log(
     .await
     .map_err(AppError::from_sqlx)?;
 
-    let mut out = Vec::with_capacity(rows.len());
-    for row in rows {
-        let raw_uid: Option<Uuid> = row.get("user_id");
-        let parsed_uid = raw_uid
-            .map(|u| UserId::from_non_nil(u).map_err(|e| AppError::Internal(e.into())))
-            .transpose()?;
-        out.push(AuthAuditRow {
-            id: row.get("id"),
-            occurred_at: row.get("occurred_at"),
-            user_id: parsed_uid,
-            action: row.get("action"),
-            actor: row.get("actor"),
-            provider_id: row.get("provider_id"),
-            session_id: row.get("session_id"),
-            details: row.get("details"),
-        });
-    }
-    Ok(out)
+    rows.into_iter()
+        .map(|row| {
+            let raw_uid: Option<Uuid> = row.get("user_id");
+            let parsed_uid = raw_uid
+                .map(|u| UserId::from_non_nil(u).map_err(|e| AppError::Internal(e.into())))
+                .transpose()?;
+            Ok(AuthAuditRow {
+                id: row.get("id"),
+                occurred_at: row.get("occurred_at"),
+                user_id: parsed_uid,
+                action: row.get("action"),
+                actor: row.get("actor"),
+                provider_id: row.get("provider_id"),
+                session_id: row.get("session_id"),
+                details: row.get("details"),
+            })
+        })
+        .collect()
 }

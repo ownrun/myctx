@@ -67,22 +67,25 @@ impl OAuthState {
         if raw_providers.is_empty() {
             bail!("at least one OIDC provider must be configured");
         }
-        let mut providers = Vec::with_capacity(raw_providers.len());
-        let mut providers_by_id = HashMap::with_capacity(raw_providers.len());
-        for provider_cfg in raw_providers {
-            let id_key = provider_cfg.id.as_str().to_string();
-            let client_secret = config.secrets.oidc_client_secret(&id_key).cloned();
-            let runtime = OidcProviderRuntime {
+        let providers: Vec<_> = raw_providers
+            .iter()
+            .map(|provider_cfg| OidcProviderRuntime {
                 config: provider_cfg.clone(),
-                client_secret,
+                client_secret: config
+                    .secrets
+                    .oidc_client_secret(provider_cfg.id.as_str())
+                    .cloned(),
                 discovery: RwLock::new(DiscoveryCache::default()),
                 discovery_refresh_lock: Mutex::new(()),
                 jwks: RwLock::new(JwksCache::default()),
                 jwks_refresh_lock: Mutex::new(()),
-            };
-            providers_by_id.insert(id_key, providers.len());
-            providers.push(runtime);
-        }
+            })
+            .collect();
+        let providers_by_id = raw_providers
+            .iter()
+            .enumerate()
+            .map(|(idx, provider_cfg)| (provider_cfg.id.as_str().to_string(), idx))
+            .collect();
 
         Ok(Self {
             config,

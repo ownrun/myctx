@@ -74,26 +74,19 @@ pub fn parse_tags_filter(
     raw_tags: Option<&str>,
     legacy_tag: Option<&str>,
 ) -> Result<Vec<String>, QueryError> {
-    let mut out = Vec::new();
     let mut seen = HashSet::new();
-    let iter = raw_tags
+    let tags: Vec<_> = raw_tags
         .into_iter()
         .flat_map(|csv| csv.split(','))
-        .chain(legacy_tag);
-    for part in iter {
-        let trimmed = part.trim();
-        if trimmed.is_empty() {
-            continue;
-        }
-        let lower = trimmed.to_lowercase();
-        if seen.insert(lower.clone()) {
-            if out.len() >= MAX_FILTER_TAGS_COUNT {
-                return Err(QueryError::TooManyTags);
-            }
-            out.push(lower);
-        }
+        .chain(legacy_tag)
+        .map(|part| part.trim().to_lowercase())
+        .filter(|tag| !tag.is_empty() && seen.insert(tag.clone()))
+        .take(MAX_FILTER_TAGS_COUNT + 1)
+        .collect();
+    if tags.len() > MAX_FILTER_TAGS_COUNT {
+        return Err(QueryError::TooManyTags);
     }
-    Ok(out)
+    Ok(tags)
 }
 
 fn parse_origin_filter(raw: Option<&str>) -> Result<Option<OriginFilter>, QueryError> {
@@ -258,22 +251,12 @@ pub fn parse_search_snippet(raw: &str) -> (String, Vec<SnippetSegment>) {
     }
 
     let mut segments = Vec::new();
-    let mut rest = raw;
-
-    while let Some(open_idx) = rest.find("**") {
-        push_seg(&mut segments, &rest[..open_idx], false);
-        let after_open = &rest[open_idx + 2..];
-        if let Some(close_idx) = after_open.find("**") {
-            push_seg(&mut segments, &after_open[..close_idx], true);
-            rest = &after_open[close_idx + 2..];
-        } else {
-            // Unmatched trailing `**` (e.g. truncated by `left(..., 260)`): strip marker cleanly.
-            push_seg(&mut segments, after_open, false);
-            rest = "";
-            break;
-        }
-    }
-    push_seg(&mut segments, rest, false);
+    let parts: Vec<_> = raw.split("**").collect();
+    parts.iter().enumerate().for_each(|(idx, text)| {
+        // An unmatched trailing `**` (e.g. truncated by `left(..., 260)`) does not highlight.
+        let highlight = idx % 2 == 1 && idx + 1 < parts.len();
+        push_seg(&mut segments, text, highlight);
+    });
 
     let plain: String = segments.iter().map(|s| s.text.as_str()).collect();
     (plain, segments)
@@ -282,24 +265,15 @@ pub fn parse_search_snippet(raw: &str) -> (String, Vec<SnippetSegment>) {
 /// Strip Markdown table pipe/divider noise and heading `#` markers from browse/expiring
 /// plain-text snippets so list previews read like clean prose.
 pub fn clean_browse_snippet(raw: &str) -> String {
-    let mut out = String::with_capacity(raw.len());
-    let mut prev_space = true;
-    for token in raw.split_whitespace() {
-        let stripped = token.trim_matches(|c| matches!(c, '|' | '#' | '*'));
-        if stripped.is_empty()
-            || stripped
+    raw.split_whitespace()
+        .map(|token| token.trim_matches(|c| matches!(c, '|' | '#' | '*')))
+        .filter(|token| {
+            !token
                 .chars()
                 .all(|c| matches!(c, '-' | ':' | '=' | '_' | '|'))
-        {
-            continue;
-        }
-        if !prev_space {
-            out.push(' ');
-        }
-        out.push_str(stripped);
-        prev_space = false;
-    }
-    out
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
 }
 
 /// Classify a file attachment for JSON presentation:

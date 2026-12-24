@@ -43,16 +43,14 @@ pub fn build_content_disposition(filename: &str, inline: bool) -> String {
     let disposition = if inline { "inline" } else { "attachment" };
     let clean = sanitize_filename(filename, "application/octet-stream");
 
-    let mut ascii = String::with_capacity(clean.len());
-    for ch in clean.chars() {
-        if ch.is_ascii_graphic() && !matches!(ch, '"' | '\\' | ';' | '/' | '<' | '>') {
-            ascii.push(ch);
-        } else if ch == ' ' {
-            ascii.push(' ');
-        } else {
-            ascii.push('_');
-        }
-    }
+    let ascii: String = clean
+        .chars()
+        .map(|ch| match ch {
+            '"' | '\\' | ';' | '/' | '<' | '>' => '_',
+            _ if ch == ' ' || ch.is_ascii_graphic() => ch,
+            _ => '_',
+        })
+        .collect();
     let ascii = ascii.trim();
     let ascii_fallback = if ascii.is_empty() || ascii.chars().all(|c| c == '_') {
         "download"

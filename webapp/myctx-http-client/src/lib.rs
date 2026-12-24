@@ -1112,18 +1112,27 @@ impl ConsoleApi {
     }
 }
 
+fn append_non_empty(
+    ser: &mut form_urlencoded::Serializer<'_, String>,
+    pairs: &[(&str, Option<&str>)],
+) {
+    ser.extend_pairs(
+        pairs
+            .iter()
+            .filter_map(|(key, value)| Some((key, value.filter(|s| !s.is_empty())?))),
+    );
+}
+
 /// Percent-encode an arbitrary single URL path segment (RFC 3986 unreserved characters kept).
 pub fn encode_path_segment(segment: &str) -> String {
-    let mut out = String::with_capacity(segment.len());
-    for byte in segment.as_bytes() {
-        let unreserved = byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'.' | b'_' | b'~');
-        if unreserved {
-            out.push(*byte as char);
-        } else {
-            out.push_str(&format!("%{byte:02X}"));
-        }
-    }
-    out
+    segment
+        .bytes()
+        .map(|byte| match byte {
+            b'-' | b'.' | b'_' | b'~' => char::from(byte).to_string(),
+            _ if byte.is_ascii_alphanumeric() => char::from(byte).to_string(),
+            _ => format!("%{byte:02X}"),
+        })
+        .collect()
 }
 
 pub fn build_file_download_url(file_id: Uuid, inline: bool, history_of: Option<Uuid>) -> String {
@@ -1194,11 +1203,7 @@ pub fn build_documents_path(query: &DocumentsQuery) -> String {
         ("limit", query.limit.as_deref()),
         ("offset", query.offset.as_deref()),
     ];
-    for (key, value) in pairs {
-        if let Some(val) = value.filter(|s| !s.is_empty()) {
-            ser.append_pair(key, val);
-        }
-    }
+    append_non_empty(&mut ser, &pairs);
     let qs = ser.finish();
     if qs.is_empty() {
         "/api/content/documents".to_string()
@@ -1217,11 +1222,7 @@ pub fn build_document_detail_path(id: Uuid, query: &DocumentDetailQuery) -> Stri
         ("max_body_chars", query.max_body_chars.as_deref()),
         ("include_archived", query.include_archived.as_deref()),
     ];
-    for (key, value) in pairs {
-        if let Some(val) = value.filter(|s| !s.is_empty()) {
-            ser.append_pair(key, val);
-        }
-    }
+    append_non_empty(&mut ser, &pairs);
     let qs = ser.finish();
     if qs.is_empty() {
         format!("/api/content/documents/{id}")
@@ -1278,11 +1279,7 @@ pub fn build_files_path(query: &FilesQuery) -> String {
         ("space", query.space.as_deref()),
         ("before", query.before.as_deref()),
     ];
-    for (key, value) in pairs {
-        if let Some(val) = value.filter(|s| !s.is_empty()) {
-            ser.append_pair(key, val);
-        }
-    }
+    append_non_empty(&mut ser, &pairs);
     if let Some(limit) = query.limit {
         ser.append_pair("limit", &limit.to_string());
     }
