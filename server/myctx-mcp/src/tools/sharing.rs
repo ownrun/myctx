@@ -55,13 +55,13 @@ pub async fn manage_circle(
     let action = input.action;
     match action {
         ManageCircleAction::List => require_scopes(auth, &[AuthScope::ContextRead])?,
-        ManageCircleAction::Create
-        | ManageCircleAction::Update
-        | ManageCircleAction::Archive
-        | ManageCircleAction::Restore => {
+        ManageCircleAction::Create => {
             require_scopes(auth, &[AuthScope::ContextRead, AuthScope::ContextWrite])?;
         }
-        ManageCircleAction::Invite
+        ManageCircleAction::Update
+        | ManageCircleAction::Archive
+        | ManageCircleAction::Restore
+        | ManageCircleAction::Invite
         | ManageCircleAction::SetRole
         | ManageCircleAction::Remove
         | ManageCircleAction::Leave => {

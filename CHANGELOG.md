@@ -27,6 +27,8 @@ The migration gives each existing key to the user who last set it. It drops a ke
 
 **Security:** The runtime database login could become the database owner through a temporary type. Runtime roles can no longer create temporary objects. The migration applies this when `context` owns the database, as in every documented setup. Otherwise, run `REVOKE TEMPORARY ON DATABASE <name> FROM PUBLIC` as the database owner.
 
+**Security:** An assistant limited to selected documents could archive, restore or change the settings of a selected circle that its user owns, which changes who can open the linked documents. Updating, archiving and restoring a circle now need `sharing:write` instead of `context:write`, as the sharing guide says. Sign in again with `sharing:write` if an assistant should manage circles. That permission alone is now enough to invite, change or remove members.
+
 Startup no longer reads the whole audit log, which could stop a server with a long history from restarting.
 
 Saving a document by `external_key` keeps the body, tags and dates that the request leaves out. Send an empty value to clear the body or tags, and use `clear_fields` with the document ID to clear a date. Importing part of a saved email thread is now refused instead of dropping the messages left out.

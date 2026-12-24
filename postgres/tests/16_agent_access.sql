@@ -92,6 +92,8 @@ BEGIN
     OR context.has_scope('vault:read') OR context.has_scope('vault:write')
     OR EXISTS (SELECT FROM vault.files) OR EXISTS(SELECT FROM context.vault_parent_document_meta(direct,false))
     THEN RAISE EXCEPTION 'agent exceeded scope limit'; END IF;
+  UPDATE context.circles SET archived_at=now() WHERE name='agent_selected';
+  IF FOUND THEN RAISE EXCEPTION 'limited agent archived a selected circle'; END IF;
   BEGIN
     INSERT INTO context.documents(space,title) VALUES('limit_owner','Unselected');
     RAISE EXCEPTION 'limited agent created record';

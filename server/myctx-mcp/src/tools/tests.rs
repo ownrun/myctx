@@ -331,24 +331,31 @@ async fn tool_handlers_enforce_exact_scope_matrix_before_db_access() -> anyhow::
     .context("manage_circle create must require context:write")?;
     assert_insufficient_scope(err, &["context:read", "context:write"])?;
 
-    let err = manage_circle(
-        &deps_secrets,
-        &ctx_rw,
-        ManageCircleInput {
-            action: ManageCircleAction::Invite,
-            include_archived: None,
-            circle: Some("family".to_string()),
-            description: None,
-            auto_co_own: None,
-            member: Some("bob".to_string()),
-            role: Some(AclRole::Write),
-            reason: Some("test".to_string()),
-        },
-    )
-    .await
-    .err()
-    .context("manage_circle invite must require sharing:write")?;
-    assert_insufficient_scope(err, &["context:read", "sharing:write"])?;
+    for action in [
+        ManageCircleAction::Update,
+        ManageCircleAction::Archive,
+        ManageCircleAction::Restore,
+        ManageCircleAction::Invite,
+    ] {
+        let err = manage_circle(
+            &deps_secrets,
+            &ctx_rw,
+            ManageCircleInput {
+                action,
+                include_archived: None,
+                circle: Some("family".to_string()),
+                description: None,
+                auto_co_own: None,
+                member: None,
+                role: None,
+                reason: Some("test".to_string()),
+            },
+        )
+        .await
+        .err()
+        .with_context(|| format!("{} must require sharing:write", action.as_str()))?;
+        assert_insufficient_scope(err, &["context:read", "sharing:write"])?;
+    }
 
     let err = manage_document_access(
         &deps_secrets,
