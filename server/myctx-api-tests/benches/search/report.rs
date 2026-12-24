@@ -43,7 +43,7 @@ pub fn sample(
 fn median(values: &mut [f64]) -> f64 {
     values.sort_by(f64::total_cmp);
     let n = values.len();
-    (values[(n - 1) / 2] + values[n / 2]) / 2.0
+    f64::midpoint(values[(n - 1) / 2], values[n / 2])
 }
 
 pub fn summarize(samples: &Samples) -> Summary {
