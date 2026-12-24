@@ -101,7 +101,7 @@ async fn command_palette_live_search_hands_off_in_flight_preview_on_enter_reuses
     page.keyboard().press("Control+k").await?;
     let palette = page.get_by_role("dialog", Some(NameMatch::contains("Quick jump and search")));
     let input = palette.get_by_role(
-        "textbox",
+        "combobox",
         Some(NameMatch::contains("Search all spaces or jump to view")),
     );
     input.wait_for().await?;
@@ -244,7 +244,7 @@ async fn command_palette_invalidates_stale_results_on_query_extension_and_opens_
     // Extending a query and immediately pressing Enter must NOT open the previous selection.
     page.keyboard().press("Control+k").await?;
     let input = page.get_by_role(
-        "textbox",
+        "combobox",
         Some(NameMatch::contains("Search all spaces or jump to view")),
     );
     input.fill("policy").await?;
@@ -351,7 +351,7 @@ async fn command_palette_transitions_to_sign_in_on_401_and_preserves_explicit_se
     page.keyboard().press("Control+k").await?;
     let palette = page.get_by_role("dialog", Some(NameMatch::contains("Quick jump and search")));
     let input = palette.get_by_role(
-        "textbox",
+        "combobox",
         Some(NameMatch::contains("Search all spaces or jump to view")),
     );
     input.fill("account").await?;
@@ -483,7 +483,7 @@ async fn fake_clock_command_palette_and_inline_search_handle_gt_i32_timer_cancel
     // 1. Late preview for earlier query cannot overwrite newer preview results.
     page.keyboard().press("Control+k").await?;
     let palette_input = page.get_by_role(
-        "textbox",
+        "combobox",
         Some(NameMatch::contains("Search all spaces or jump to view")),
     );
     drop(

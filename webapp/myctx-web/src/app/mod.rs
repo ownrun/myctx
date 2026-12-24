@@ -35,9 +35,16 @@ pub fn App() -> impl IntoView {
         let prev = state.drawer_was_open.get_value();
         state.drawer_was_open.set_value(open);
         if open && !prev {
-            if let Some(btn) = state.drawer_close_ref.get_untracked() {
-                myctx_ui::hooks::try_focus(&btn);
-            }
+            request_animation_frame(move || {
+                if state
+                    .mobile_drawer_open
+                    .try_get_untracked()
+                    .unwrap_or(false)
+                    && let Some(btn) = state.drawer_close_ref.get_untracked()
+                {
+                    myctx_ui::hooks::try_focus(&btn);
+                }
+            });
         } else if !open
             && prev
             && !state.modal_open.get_untracked()
@@ -357,7 +364,12 @@ fn SignedInWorkspace(state: AppState, session: SignedInSession) -> impl IntoView
                         aria-label="Close navigation menu"
                         on:click=move |_| state.set_mobile_drawer_open.set(false)
                     ></button>
-                    <div class="drawer-panel">
+                    <div
+                        class="drawer-panel"
+                        role="dialog"
+                        aria-modal="true"
+                        aria-label="Navigation menu"
+                    >
                         <PrimaryRail
                             state=state
                             session=session_drawer.clone()

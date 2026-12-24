@@ -665,7 +665,6 @@
   min-width: 0;
 }
 .upload-picker .choice small { color: var(--muted); font-size: 12px; flex-shrink: 0; }
-.upload-picker .pages { display: flex; gap: 8px; margin-top: 10px; }
 
 /* -- FilesView -- */
 .files-subnote { margin: 0 0 12px; font-size: 12.5px; color: var(--muted); line-height: 1.45; }

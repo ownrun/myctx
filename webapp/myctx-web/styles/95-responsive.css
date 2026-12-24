@@ -25,7 +25,7 @@
   .collection-canvas { padding: 20px 24px 56px; }
 }
 
-@media (max-width: 640px) {
+@media (max-width: 639px) {
   .canvas-topbar-inner { padding: 0 12px; }
   .settings-d2-mobile-topbar-inner { padding: 0 16px; }
 

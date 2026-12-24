@@ -29,11 +29,13 @@
   --focus: #3B5BDB;
   --ok-dot: #16A34A;
   --paused-dot: #A1A1AA;
-  --warn: #B45309;
-  --danger: #DC2626;
-  --danger-hover: #B91C1C;
-  --danger-soft: rgba(220, 38, 38, 0.06);
-  --danger-border: rgba(220, 38, 38, 0.24);
+  --warn: #9A4307;
+  --danger: #C81E1E;
+  --danger-solid-bg: #C81E1E;
+  --danger-solid-fg: #FFFFFF;
+  --danger-hover: #991B1B;
+  --danger-soft: rgba(200, 30, 30, 0.06);
+  --danger-border: rgba(200, 30, 30, 0.24);
   --diff-add-bg: rgba(22, 163, 74, 0.08);
   --diff-add-fg: #15803D;
   --diff-del-bg: rgba(220, 38, 38, 0.07);
@@ -90,10 +92,11 @@
   --ok-dot: #16A34A;
   --paused-dot: #71717A;
   --warn: #F59E0B;
-  --danger: #EF4444;
-  --danger-hover: #DC2626;
-  --danger-soft: rgba(239, 68, 68, 0.10);
-  --danger-border: rgba(239, 68, 68, 0.28);
+  --danger: #F87171;
+  --danger-solid-bg: #DC2626;
+  --danger-hover: #B91C1C;
+  --danger-soft: rgba(248, 113, 113, 0.12);
+  --danger-border: rgba(248, 113, 113, 0.30);
   --diff-add-bg: rgba(34, 197, 94, 0.12);
   --diff-add-fg: #4ADE80;
   --diff-del-bg: rgba(239, 68, 68, 0.13);
@@ -109,6 +112,7 @@
 
 @media (prefers-color-scheme: dark) {
   :root:not([data-theme="light"]) {
+    color-scheme: dark;
     --rail-bg: #0B0B0D;
     --list-bg: #111114;
     --bg: #0B0B0D;
@@ -137,10 +141,11 @@
     --ok-dot: #16A34A;
     --paused-dot: #71717A;
     --warn: #F59E0B;
-    --danger: #EF4444;
-    --danger-hover: #DC2626;
-    --danger-soft: rgba(239, 68, 68, 0.10);
-    --danger-border: rgba(239, 68, 68, 0.28);
+    --danger: #F87171;
+    --danger-solid-bg: #DC2626;
+    --danger-hover: #B91C1C;
+    --danger-soft: rgba(248, 113, 113, 0.12);
+    --danger-border: rgba(248, 113, 113, 0.30);
     --diff-add-bg: rgba(34, 197, 94, 0.12);
     --diff-add-fg: #4ADE80;
     --diff-del-bg: rgba(239, 68, 68, 0.13);
@@ -179,6 +184,6 @@ code {
 
 .tabular { font-variant-numeric: tabular-nums; }
 .mono-wrap { overflow-wrap: anywhere; }
-.text-danger, .req { color: var(--danger); }
+.req { color: var(--danger); }
 .icon { width: 15px; height: 15px; flex-shrink: 0; }
 .icon-sm { width: 14px; height: 14px; }

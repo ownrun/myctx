@@ -315,9 +315,9 @@ pub fn FilePreviewModal(
                                 } else if kind == "text" {
                                     view! {
                                         {move || match text_data.get() {
-                                            None => view! { <div class="preview-status">"Loading text preview..."</div> }.into_any(),
+                                            None => view! { <div class="preview-status" role="status">"Loading text preview..."</div> }.into_any(),
                                             Some(Err(err)) => view! {
-                                                <div class="preview-status preview-status-err">{err.message}</div>
+                                                <div class="preview-status preview-status-err" role="alert">{err.message}</div>
                                             }.into_any(),
                                             Some(Ok(resp)) => view! {
                                                 <div class="file-preview-text-wrap">

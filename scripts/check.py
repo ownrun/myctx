@@ -164,16 +164,25 @@ def check_web_css(root=Path(".")):
     partial_set = set(partials)
 
     corpus_tokens = set()
-    for base in ("webapp", "server"):
-        base_dir = root_path / base
-        if not base_dir.is_dir():
-            continue
-        for file_path in base_dir.rglob("*"):
+    scan_roots = (
+        root_path / "webapp" / "myctx-web" / "src",
+        root_path / "webapp" / "myctx-web" / "index.html",
+        root_path / "webapp" / "myctx-ui" / "src",
+        root_path / "webapp" / "myctx-text" / "src",
+        root_path / "server" / "myctx-http" / "src" / "routes" / "assets.rs",
+    )
+    for target in scan_roots:
+        files = [target] if target.is_file() else (list(target.rglob("*")) if target.is_dir() else [])
+        for file_path in files:
             if not file_path.is_file() or "dist" in file_path.parts or file_path in partial_set:
                 continue
             if file_path.suffix not in (".rs", ".html", ".js", ".mjs", ".ts", ".svg"):
                 continue
+            if file_path.name == "tests.rs":
+                continue
             text = file_path.read_text(encoding="utf-8", errors="ignore")
+            if file_path.suffix == ".rs":
+                text = _strip_rust_comments(_strip_inline_test_modules(text))
             corpus_tokens.update(re.findall(r"[A-Za-z_-][A-Za-z0-9_-]*", text))
 
     var_owners = {}
@@ -223,6 +232,24 @@ def check_web_css(root=Path(".")):
             continue
         if cls not in corpus_tokens:
             errors.append(f"{class_owners[cls]}: dead CSS class selector .{cls}")
+
+    # Verify dark-mode custom property parity between explicit data-theme="dark" and prefers-color-scheme.
+    tokens_path = root_path / "webapp" / "myctx-web" / "styles" / "00-tokens.css"
+    if tokens_path.is_file():
+        tokens_css = re.sub(r"/\*.*?\*/", "", tokens_path.read_text(encoding="utf-8"), flags=re.S)
+        dark_explicit = re.search(r':root\[data-theme="dark"\]\s*\{([^}]*)\}', tokens_css)
+        dark_media = re.search(
+            r'@media\s*\(\s*prefers-color-scheme:\s*dark\s*\)\s*\{\s*:root:not\(\[data-theme="light"\]\)\s*\{([^}]*)\}',
+            tokens_css,
+        )
+        if dark_explicit and dark_media:
+            exp_props = dict(re.findall(r"(--[A-Za-z0-9_-]+)\s*:\s*([^;]+);", dark_explicit.group(1)))
+            med_props = dict(re.findall(r"(--[A-Za-z0-9_-]+)\s*:\s*([^;]+);", dark_media.group(1)))
+            for prop in sorted(set(exp_props) | set(med_props)):
+                if exp_props.get(prop, "").strip() != med_props.get(prop, "").strip():
+                    errors.append(
+                        f"webapp/myctx-web/styles/00-tokens.css: dark-mode token {prop} differs between data-theme=\"dark\" and prefers-color-scheme"
+                    )
     return errors
 
 
