@@ -1,3 +1,7 @@
+mod model;
+#[cfg(test)]
+mod tests;
+
 use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::rc::Rc;
@@ -9,13 +13,13 @@ use leptos::prelude::*;
 use leptos::task::spawn_local;
 use myctx_http_client::upload::{
     AttachmentUploadMode, COMPLETION_ABORT_CONFLICT_WARNING, LeasePollErrorClass, MAX_PART_RETRIES,
-    PendingInitAction, SINGLE_SHOT_CANCEL_WARNING, SessionIdentity, StatusFailureAction,
-    StoredMultipartSession, UploadPhase, calculate_upload_progress, can_upload_attachment,
-    classify_lease_poll_error, classify_status_failure, compute_retry_delay_ms,
-    is_completion_abort_conflict, is_lease_retry_code, is_retryable_http_status,
-    is_terminal_upload_http_status, list_stored_sessions_for_document, load_stored_sessions,
-    remove_stored_session, resolve_attachment_upload_mode, resolve_resumable_session,
-    save_stored_session, should_use_chunked_multipart, slice_part_range,
+    PendingInitAction, SINGLE_SHOT_CANCEL_WARNING, StatusFailureAction, StoredMultipartSession,
+    UploadPhase, calculate_upload_progress, can_upload_attachment, classify_lease_poll_error,
+    classify_status_failure, compute_retry_delay_ms, is_completion_abort_conflict,
+    is_lease_retry_code, is_retryable_http_status, is_terminal_upload_http_status,
+    list_stored_sessions_for_document, load_stored_sessions, remove_stored_session,
+    resolve_attachment_upload_mode, resolve_resumable_session, save_stored_session,
+    should_use_chunked_multipart, slice_part_range,
 };
 use myctx_http_client::{ApiClientError, ConsoleApi, build_file_download_url};
 use myctx_types::{ShortDescription, UploadFilename};
@@ -34,82 +38,10 @@ use wasm_bindgen::JsCast;
 use wasm_bindgen::closure::Closure;
 use wasm_bindgen_futures::JsFuture;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum ActiveUploadKind {
-    SingleShot,
-    Multipart,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum UploadAbortReason {
-    Pause,
-    Cancel,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-struct PendingChoiceMeta {
-    filename: String,
-    size_bytes: u64,
-    replace_file_id: Option<Uuid>,
-    replace_filename: Option<String>,
-    resuming_session_id: Option<Uuid>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-struct ActiveFileMeta {
-    filename: String,
-    size_bytes: u64,
-    last_modified: i64,
-    mime_type: String,
-    replace_file_id: Option<Uuid>,
-    replace_filename: Option<String>,
-    is_secret: bool,
-    description: String,
-}
-
-impl ActiveFileMeta {
-    fn identity<'a>(&'a self, user_id: &'a str, document_id: Uuid) -> SessionIdentity<'a> {
-        SessionIdentity {
-            user_id,
-            document_id,
-            filename: &self.filename,
-            size: self.size_bytes,
-            last_modified: self.last_modified,
-            replace_file_id: self.replace_file_id,
-            is_secret: self.is_secret,
-            description: &self.description,
-        }
-    }
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-struct UploadUiState {
-    phase: UploadPhase,
-    pending_init_action: PendingInitAction,
-    active_file: Option<ActiveFileMeta>,
-    active_session: Option<StoredMultipartSession>,
-    uploaded_bytes: u64,
-    next_part_number: u32,
-    status_note: Option<String>,
-    error_text: Option<String>,
-    saved_sessions: Vec<StoredMultipartSession>,
-}
-
-impl UploadUiState {
-    fn idle(saved_sessions: Vec<StoredMultipartSession>) -> Self {
-        Self {
-            phase: UploadPhase::Idle,
-            pending_init_action: PendingInitAction::None,
-            active_file: None,
-            active_session: None,
-            uploaded_bytes: 0,
-            next_part_number: 1,
-            status_note: None,
-            error_text: None,
-            saved_sessions,
-        }
-    }
-}
+use self::model::{
+    ActiveFileMeta, ActiveUploadKind, PendingChoiceMeta, UploadAbortReason, UploadUiState,
+    count_attachment_kinds, filter_attachments,
+};
 
 struct ActiveRun {
     seq: u64,
@@ -2170,21 +2102,11 @@ pub fn AttachmentsPanel(
 
             <Show when=move || files.with(|f| f.len() >= 6)>
                 {move || {
-                    let list = files.get();
-                    let total = list.len();
-                    let mut pdf_count = 0usize;
-                    let mut img_count = 0usize;
-                    let mut other_count = 0usize;
-                    list.iter().for_each(|f| {
-                        let m = f.mime_type.to_ascii_lowercase();
-                        if m == "application/pdf" || f.filename.to_ascii_lowercase().ends_with(".pdf") {
-                            pdf_count += 1;
-                        } else if m.starts_with("image/") {
-                            img_count += 1;
-                        } else {
-                            other_count += 1;
-                        }
-                    });
+                    let counts = files.with(|list| count_attachment_kinds(list));
+                    let total = counts.total;
+                    let pdf_count = counts.pdf;
+                    let img_count = counts.image;
+                    let other_count = counts.other;
                     view! {
                         <div class="files-toolbar">
                             <div class="files-filter-pills" role="group" aria-label="Filter by file type">
@@ -2289,30 +2211,9 @@ pub fn AttachmentsPanel(
                         </div>
                     }.into_any();
                 }
-                let needle = file_filter.get().trim().to_ascii_lowercase();
+                let query = file_filter.get();
                 let kind_filter = file_kind_filter.get();
-                let list: Vec<ContentFileView> = all_list
-                    .into_iter()
-                    .filter(|f| {
-                        let m = f.mime_type.to_ascii_lowercase();
-                        let is_pdf = f.preview_kind.as_deref() == Some("pdf")
-                            || m == "application/pdf";
-                        let is_img = f.preview_kind.as_deref() == Some("image")
-                            || m.starts_with("image/");
-                        match kind_filter {
-                            "pdf" if !is_pdf => return false,
-                            "image" if !is_img => return false,
-                            "other" if is_pdf || is_img => return false,
-                            _ => {}
-                        }
-                        if needle.is_empty() {
-                            return true;
-                        }
-                        f.filename.to_ascii_lowercase().contains(&needle)
-                            || f.description.to_ascii_lowercase().contains(&needle)
-                            || f.mime_type.to_ascii_lowercase().contains(&needle)
-                    })
-                    .collect();
+                let list = filter_attachments(all_list, kind_filter, &query);
                 let vault_ok = can_access_vault.get();
                 let show_replace = can_upload();
                 let agents_map = file_agents_map.get();

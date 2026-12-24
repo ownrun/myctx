@@ -1,3 +1,7 @@
+mod model;
+#[cfg(test)]
+mod tests;
+
 use std::collections::BTreeSet;
 use std::sync::atomic::Ordering;
 
@@ -18,50 +22,14 @@ use myctx_wire::content::{
 use uuid::Uuid;
 use wasm_bindgen::JsCast;
 
+use self::model::{
+    INLINE_DEBOUNCE_MS, MAX_BULK_SELECT, MAX_FILTER_TAGS, date_group_label, default_sort_for_view,
+    expiry_group_label, is_archivable_row, resolve_effective_sort, toggle_tag_list,
+};
 use crate::app::AppOverlayState;
 use crate::components::{ResolvedShellTopbar, SidebarExpandButton, TopbarSearchButton};
 use crate::routes::{ConsoleRoute, SettingsRoute};
 use crate::search_preview::{PreviewFetchState, PreviewHandoffSlot, SearchPreviewHandle};
-
-const INLINE_DEBOUNCE_MS: u64 = 180;
-const MAX_FILTER_TAGS: usize = 10;
-const MAX_BULK_SELECT: usize = 100;
-
-fn is_archivable_row(doc: &ContentDocumentSummary) -> bool {
-    doc.archived_at.is_none() && doc.my_access == "owner"
-}
-
-fn date_group_label(iso: &str, now_ms: f64) -> &'static str {
-    let ts = js_sys::Date::parse(iso);
-    if !ts.is_finite() {
-        return "Earlier";
-    }
-    let now_date = js_sys::Date::new(&wasm_bindgen::JsValue::from_f64(now_ms));
-    let start_of_today = js_sys::Date::new_with_year_month_day(
-        now_date.get_full_year(),
-        now_date.get_month() as i32,
-        now_date.get_date() as i32,
-    )
-    .get_time();
-    if ts >= start_of_today {
-        "Today"
-    } else if ts >= start_of_today - 6.0 * 86_400_000.0 {
-        "This Week"
-    } else if ts >= start_of_today - 29.0 * 86_400_000.0 {
-        "This Month"
-    } else {
-        "Earlier"
-    }
-}
-
-fn expiry_group_label(days_left: Option<i32>) -> &'static str {
-    match days_left {
-        Some(d) if d < 0 => "Expired",
-        Some(d) if d <= 30 => "Next 30 days",
-        Some(_) => "Later",
-        None => "No expiry",
-    }
-}
 
 #[component]
 pub fn DocumentsView(
@@ -127,22 +95,8 @@ pub fn DocumentsView(
 
     let effective_origin = Memo::new(move |_| origin.get().unwrap_or_else(|| "all".to_string()));
 
-    let effective_sort = Memo::new(move |_| {
-        let is_search = searching.get();
-        let is_expiring = expiring.get();
-        if let Some(chosen) = sort.get()
-            && (is_search || chosen != "relevance")
-        {
-            return chosen;
-        }
-        if is_search {
-            "relevance".to_string()
-        } else if is_expiring {
-            "expiring".to_string()
-        } else {
-            "updated".to_string()
-        }
-    });
+    let effective_sort =
+        Memo::new(move |_| resolve_effective_sort(searching.get(), expiring.get(), sort.get()));
 
     let cancel_debounce = move || {
         inline_debounce.clear();
@@ -418,15 +372,10 @@ pub fn DocumentsView(
     });
 
     let toggle_tag = move |tag_val: String| {
-        let mut next = tags.get_untracked();
-        if let Some(pos) = next.iter().position(|t| t == &tag_val) {
-            next.remove(pos);
-        } else if next.len() < MAX_FILTER_TAGS {
-            next.push(tag_val);
-        } else {
+        let Some(next) = toggle_tag_list(tags.get_untracked(), tag_val) else {
             on_flash(format!("You can filter by at most {MAX_FILTER_TAGS} tags."));
             return;
-        }
+        };
         emit_route(
             build_current_route(
                 space.get_untracked(),
@@ -443,14 +392,8 @@ pub fn DocumentsView(
     };
 
     let set_sort_choice = move |next_sort: String| {
-        let is_search = searching.get_untracked();
-        let default_sort = if is_search {
-            "relevance"
-        } else if expiring.get_untracked() {
-            "expiring"
-        } else {
-            "updated"
-        };
+        let default_sort =
+            default_sort_for_view(searching.get_untracked(), expiring.get_untracked());
         let stored = (next_sort != default_sort).then_some(next_sort);
         emit_route(
             build_current_route(

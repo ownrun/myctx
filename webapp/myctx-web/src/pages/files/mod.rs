@@ -1,3 +1,7 @@
+mod model;
+#[cfg(test)]
+mod tests;
+
 use std::sync::atomic::Ordering;
 
 use leptos::ev;
@@ -18,14 +22,11 @@ use strum::VariantArray;
 use uuid::Uuid;
 use wasm_bindgen::JsCast;
 
+use self::model::{
+    UploadTargetMode, can_upload_any, initial_upload_target_mode, validate_staged_file_size,
+};
 use crate::components::{ResolvedShellTopbar, SidebarExpandButton, TopbarSearchButton};
 use crate::routes::{ConsoleRoute, FileKindFilter};
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum UploadTargetMode {
-    PrivateDoc,
-    AttachToDoc,
-}
 
 #[component]
 pub fn FilesView(
@@ -50,25 +51,21 @@ pub fn FilesView(
     let personal_space_store = StoredValue::new(personal_space);
     let uploads_store = StoredValue::new(uploads.clone());
     let can_upload = move || {
-        uploads_store.try_get_value().is_some_and(|u| {
-            can_access_vault.get() && (u.single_shot_enabled || u.multipart_enabled)
-        })
+        uploads_store
+            .try_get_value()
+            .is_some_and(|u| can_upload_any(can_access_vault.get(), &u))
     };
     let can_upload_untracked = move || {
-        uploads_store.try_get_value().is_some_and(|u| {
-            can_access_vault.get_untracked() && (u.single_shot_enabled || u.multipart_enabled)
-        })
+        uploads_store
+            .try_get_value()
+            .is_some_and(|u| can_upload_any(can_access_vault.get_untracked(), &u))
     };
     let can_upload_private = move || {
         uploads_store
             .try_get_value()
             .is_some_and(|u| can_upload_private_file(can_access_vault.get(), Some(&u)))
     };
-    let initial_upload_mode = if uploads.single_shot_enabled {
-        UploadTargetMode::PrivateDoc
-    } else {
-        UploadTargetMode::AttachToDoc
-    };
+    let initial_upload_mode = initial_upload_target_mode(&uploads);
     let max_blob_bytes = uploads.max_blob_bytes;
     let upload_abort = StoredValue::new_local(Option::<web_sys::AbortController>::None);
     let pending_file = StoredValue::new_local(Option::<web_sys::File>::None);
@@ -300,15 +297,7 @@ pub fn FilesView(
             return;
         }
         let size_bytes = file.size() as u64;
-        if size_bytes == 0 || (max_blob_bytes > 0 && size_bytes > max_blob_bytes) {
-            let msg = if max_blob_bytes > 0 {
-                format!(
-                    "Choose a non-empty file up to {}.",
-                    format_bytes(max_blob_bytes)
-                )
-            } else {
-                "Choose a non-empty file within the upload limit.".to_string()
-            };
+        if let Some(msg) = validate_staged_file_size(size_bytes, max_blob_bytes) {
             on_flash(msg);
             return;
         }
