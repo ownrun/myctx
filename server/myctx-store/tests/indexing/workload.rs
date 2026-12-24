@@ -11,7 +11,7 @@ use myctx_store::documents::{
 };
 use myctx_store::{FileSearch, browse_files};
 use serde_json::Value;
-use sqlx::Executor as _;
+use sqlx::{Connection as _, Executor as _};
 use uuid::Uuid;
 
 use super::StoreFixture;
@@ -556,24 +556,36 @@ async fn attachment_window(env: &StoreFixture) -> Result<()> {
     Ok(())
 }
 
-// Files checks access once per file, never once per page. Names match like
-// document search, ignoring accents and punctuation.
+// Files checks access once per file, never once per page. Names and titles
+// match like document search, ignoring accents and punctuation.
 async fn files_list(env: &StoreFixture) -> Result<()> {
     let mut tx = env.begin_vault_tx().await?;
     tx.execute("RESET ROLE").await?;
     sqlx::query(
-        "WITH added AS (
-            INSERT INTO vault.files(document_id,filename,description,mime_type,data,is_secret)
-            SELECT d.id,v.filename,v.description,'application/pdf','sample',v.hidden
-            FROM context.documents d, (VALUES
-                ('R\u{e9}sum\u{e9}-2026.pdf','Caf\u{e9} lease',false),
-                ('Safe_Code.pdf','quokka',true)) v(filename,description,hidden)
-            WHERE d.title='Review 1' RETURNING id,checksum,is_secret
+        "WITH doc AS (
+            INSERT INTO context.documents(space,title)
+            VALUES (context.acting_user(),'D\u{e9}m\u{e9}nagement') RETURNING id,title
+         ), added AS (
+            INSERT INTO vault.files(document_id,filename,description,mime_type,data,is_secret,archived_at)
+            SELECT d.id,v.filename,v.description,v.mime,'sample',v.hidden,v.archived
+            FROM (SELECT id,title FROM context.documents WHERE title='Review 1'
+                  UNION ALL SELECT id,title FROM doc) d
+            JOIN (VALUES
+                ('Review 1','R\u{e9}sum\u{e9}-2026.pdf','Caf\u{e9} lease','application/pdf',false,NULL),
+                ('Review 1','Safe_Code.pdf','quokka','application/pdf',true,NULL),
+                ('Review 1','Outdated.pdf','','application/pdf',false,now()),
+                ('D\u{e9}m\u{e9}nagement','scan.png','','image/png',false,NULL)
+            ) v(title,filename,description,mime,hidden,archived) USING(title)
+            RETURNING id,checksum,filename
          )
          INSERT INTO vault.file_pages(file_id,checksum,extractor,page_no,body)
-         SELECT id,checksum,$1,p,'wombat page '||p FROM added CROSS JOIN generate_series(1,100) p",
+         SELECT id,checksum,$1,p,'wombat page '||p FROM added CROSS JOIN generate_series(1,100) p
+         WHERE filename<>'scan.png'
+         UNION ALL SELECT id,checksum,$2,1,'numbat' FROM added WHERE filename='scan.png'
+         UNION ALL SELECT id,checksum,$1+$2,1,'bilby' FROM added WHERE filename='scan.png'",
     )
     .bind(FILE_EXTRACTOR_VERSION)
+    .bind(IMPORTED_OCR_VERSION)
     .execute(&mut *tx)
     .await?;
     let meta = "SELECT coalesce(pg_stat_get_xact_function_calls(
@@ -590,24 +602,45 @@ async fn files_list(env: &StoreFixture) -> Result<()> {
     );
     tx.execute("SET LOCAL ROLE myctx_vault; SET LOCAL myctx.scopes='console:full'")
         .await?;
-    let searches: [(&str, &[&str]); 7] = [
-        ("wombat", &["R\u{e9}sum\u{e9}-2026.pdf"]),
-        ("resume 2026", &["R\u{e9}sum\u{e9}-2026.pdf"]),
-        ("CAFE", &["R\u{e9}sum\u{e9}-2026.pdf"]),
-        ("safe code", &["Safe_Code.pdf"]),
-        ("quokka", &[]),
-        ("absentword", &[]),
-        ("-", &[]),
+    // Query, kind and space, then the only match with its page.
+    let resume = "R\u{e9}sum\u{e9}-2026.pdf";
+    let searches = [
+        ("wombat", None, None, Some((resume, Some(1)))),
+        ("resume 2026", None, None, Some((resume, None))),
+        ("CAFE", None, None, Some((resume, None))),
+        ("demenagement", None, None, Some(("scan.png", None))),
+        ("safe code", None, None, Some(("Safe_Code.pdf", None))),
+        // Imported text has no page numbers.
+        ("numbat", Some("image"), None, Some(("scan.png", None))),
+        ("numbat", Some("pdf"), None, None),
+        ("numbat", None, Some("elsewhere"), None),
+        // Text from another extractor version, a replaced file, a protected
+        // description, an absent word and a query without words.
+        ("bilby", None, None, None),
+        ("outdated", None, None, None),
+        ("quokka", None, None, None),
+        ("absentword", None, None, None),
+        ("-", None, None, None),
     ];
-    for (query, expected) in searches {
-        let search = FileSearch::new(Some(query.into()), None, None, None, 10)?;
+    for (query, kind, space, expected) in searches {
+        let search = FileSearch::new(
+            Some(query.into()),
+            kind.map(str::to_owned),
+            space.map(str::to_owned),
+            None,
+            10,
+        )?;
         let found = browse_files(&mut tx, search).await?;
-        let names: Vec<_> = found
+        let matches: Vec<_> = found
             .files
             .iter()
-            .map(|f| f.file.filename.as_str())
+            .map(|f| (f.file.filename.as_str(), f.page))
             .collect();
-        assert_eq!(names, expected, "{query}");
+        assert_eq!(
+            matches,
+            Vec::from_iter(expected),
+            "{query} {kind:?} {space:?}"
+        );
     }
     tx.execute("RESET ROLE").await?;
     let calls = sqlx::query_scalar::<_, i64>(meta)
@@ -625,6 +658,26 @@ async fn files_list(env: &StoreFixture) -> Result<()> {
         "scalar document access checks"
     );
     tx.rollback().await?;
+
+    // The batch mode must end with the transaction, not stay on the pooled
+    // connection. Only a commit can leak it.
+    let mut conn = env.ephemeral_admin_pool.acquire().await?;
+    let mut tx = conn.begin().await?;
+    sqlx::query(
+        "SELECT set_config('myctx.user_id',$1,true),set_config('myctx.scopes','console:full',true)",
+    )
+    .bind(env.alice_id.as_uuid().to_string())
+    .execute(&mut *tx)
+    .await?;
+    tx.execute("SET LOCAL ROLE myctx_vault").await?;
+    let page = browse_files(&mut tx, FileSearch::new(None, None, None, None, 1)?).await?;
+    assert_eq!(page.files.len(), 1);
+    tx.commit().await?;
+    let mode: Option<String> =
+        sqlx::query_scalar("SELECT nullif(current_setting('myctx.keyword_search',true),'')")
+            .fetch_one(&mut *conn)
+            .await?;
+    assert_eq!(mode, None);
     Ok(())
 }
 
