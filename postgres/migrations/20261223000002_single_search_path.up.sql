@@ -2,9 +2,8 @@
 -- copy that only tests still called, and keep context.search as a thin
 -- wrapper so that SQL users get the same results as the app.
 
--- One place for every static grant. Earlier migrations wrapped the previous
--- version, which made it impossible to drop a function they mentioned.
--- Change the grants by replacing this function.
+-- Merge the 21 layers of static grants, several of which name the functions
+-- dropped below. Later migrations can wrap this one to add grants.
 CREATE OR REPLACE FUNCTION context.grant_static_roles() RETURNS void LANGUAGE plpgsql SECURITY DEFINER
 SET search_path=pg_catalog,pg_temp AS $$
 BEGIN

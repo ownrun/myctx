@@ -15,12 +15,11 @@ ranking stayed behind `context.search`, with its own attachment search and
 spelling helpers. Only tests, benchmarks and the demo called it. Most SQL suites
 checked the old copy, so every ranking change had to be made twice.
 
-The old copy could not be dropped because each migration that added grants
-wrapped the previous grant function. A
+The old copy could not simply be dropped because several of the 21 layered
+grant functions named it. A
 [migration](../../postgres/migrations/20261223000002_single_search_path.up.sql)
-now lists all static grants in one function, removes the old copy and makes
-`context.search` a wrapper over the app's search. The suites check what
-users get.
+merges those layers, removes the old copy and makes `context.search` a
+wrapper over the app's search. The suites check what users get.
 
 ## 2. Next: match attachment pages by words
 
