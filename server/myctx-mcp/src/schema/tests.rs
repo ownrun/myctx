@@ -6,10 +6,10 @@ use rstest::rstest;
 use schemars::schema_for;
 
 use super::documents::{
-    GetDocumentInput, MAX_BODY_CHARS, ManageDocumentAction, ManageDocumentInput, OrientInput,
-    SaveDocumentInput, SearchDocumentsInput, normalize_search_aliases, validate_body_offset,
+    MAX_BODY_CHARS, ManageDocumentAction, ManageDocumentInput, normalize_search_aliases,
+    validate_body_offset,
 };
-use super::files::{CreateUploadLinkInput, GetFileInput, UploadFileInput, decode_upload_content};
+use super::files::{SearchFilesInput, UploadFileInput, decode_upload_content};
 use super::secrets::GetSecretInput;
 use super::sharing::{
     CircleLinkAccess, ManageCircleAction, ManageCircleInput, ManageDocumentAccessAction,
@@ -127,47 +127,39 @@ fn validate_body_offset_cases(
 }
 
 #[test]
-fn all_tool_input_schemas_are_flat_objects() -> anyhow::Result<()> {
-    let schemas = [
-        serde_json::to_value(schema_for!(OrientInput))?,
-        serde_json::to_value(schema_for!(SearchDocumentsInput))?,
-        serde_json::to_value(schema_for!(GetDocumentInput))?,
-        serde_json::to_value(schema_for!(SaveDocumentInput))?,
-        serde_json::to_value(schema_for!(ManageDocumentInput))?,
-        serde_json::to_value(schema_for!(GetFileInput))?,
-        serde_json::to_value(schema_for!(CreateUploadLinkInput))?,
-        serde_json::to_value(schema_for!(UploadFileInput))?,
-        serde_json::to_value(schema_for!(GetSecretInput))?,
-        serde_json::to_value(schema_for!(SearchSourcesInput))?,
-        serde_json::to_value(schema_for!(GetSourceDocumentInput))?,
-        serde_json::to_value(schema_for!(ImportSourceDocumentInput))?,
-        serde_json::to_value(schema_for!(ManageSourceInput))?,
-        serde_json::to_value(schema_for!(ManageCircleInput))?,
-        serde_json::to_value(schema_for!(ManageDocumentAccessInput))?,
-        serde_json::to_value(schema_for!(ManageDocumentLinksInput))?,
-    ];
-    assert_eq!(schemas.len(), 16);
-
-    for schema in &schemas {
-        assert_eq!(schema.get("type").and_then(|v| v.as_str()), Some("object"));
-        assert!(
-            schema.get("oneOf").is_none(),
-            "schema must not have top-level oneOf"
+fn registered_tool_inputs_are_flat_objects_that_reject_unknown_fields() {
+    // Inspect the full router before configuration filters out optional tools.
+    let tools = crate::MyctxMcpServer::tool_router().list_all();
+    assert!(!tools.is_empty());
+    for tool in tools {
+        let name = tool.name;
+        let schema = tool.input_schema;
+        assert_eq!(
+            schema.get("type").and_then(|v| v.as_str()),
+            Some("object"),
+            "{name} must accept an object"
         );
-        assert!(
-            schema.get("anyOf").is_none(),
-            "schema must not have top-level anyOf"
-        );
-        assert!(
-            schema.get("allOf").is_none(),
-            "schema must not have top-level allOf"
-        );
+        for keyword in ["oneOf", "anyOf", "allOf"] {
+            assert!(
+                !schema.contains_key(keyword),
+                "{name} has top-level {keyword}"
+            );
+        }
         assert_eq!(
             schema.get("additionalProperties").and_then(|v| v.as_bool()),
             Some(false),
-            "schema must set additionalProperties: false"
+            "{name} must reject unknown fields"
         );
     }
+}
+
+#[test]
+fn search_files_rejects_misspelled_filters() -> anyhow::Result<()> {
+    let valid: SearchFilesInput = serde_json::from_value(serde_json::json!({"space": "family"}))?;
+    assert_eq!(valid.space.as_deref(), Some("family"));
+    assert!(
+        serde_json::from_value::<SearchFilesInput>(serde_json::json!({"spcae": "family"})).is_err()
+    );
     Ok(())
 }
 
