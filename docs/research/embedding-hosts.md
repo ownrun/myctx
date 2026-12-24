@@ -2,9 +2,6 @@
 
 Checked 2026-12-24
 
-<!-- contents -->
-<!-- /contents -->
-
 ## 1. Decision
 
 Keep BGE-M3 and support several hosts for it. The model decides search
@@ -45,11 +42,18 @@ document BGE-M3 as a pay-per-use service with its exact model name.
 | [Cloudflare](https://developers.cloudflare.com/workers-ai/models/bge-m3/) | `MYCTX_CLOUDFLARE_ACCOUNT_ID` | In use |
 | [DeepInfra](https://deepinfra.com/BAAI/bge-m3) | `deepinfra` | Public model list, 8,192 tokens |
 | [Novita](https://novita.ai/docs/api-reference/model-apis-llm-create-embeddings) | `novita` | API reference |
+| [OpenRouter](https://openrouter.ai/baai/bge-m3) | `openrouter` | Public model list, sends requests on to DeepInfra or Parasail |
 | [OVHcloud](https://www.ovhcloud.com/en/public-cloud/ai-endpoints/catalog/bge-m3/) | `ovhcloud` | Public model list, 8,192 tokens, one call without a key succeeded |
 | [SiliconFlow](https://docs.siliconflow.com/en/api-reference/embeddings/create-embeddings) | `siliconflow` | API reference, 8,192 tokens |
 
+OpenRouter is a broker, not a host. One key reaches several hosts, and it uses
+another one if the first is down. The text passes through one more company and
+the extra step takes time. myctx asks it to use only hosts that do not
+collect data. If none qualifies, requests fail and search uses keywords.
+`myctx embeddings check` tests only the host that OpenRouter picks for that call.
+
 Left out: Parasail sells BGE-M3 but its documentation does not name the model
-ID. Fireworks runs it only on a rented GPU. OpenAI, Google, Cohere, Voyage and
+ID, so it is available only through OpenRouter. Fireworks runs it only on a rented GPU. OpenAI, Google, Cohere, Voyage and
 Jina sell their own models. OpenAI works through its
 [endpoint URL](../setup.md#embeddings-and-semantic-search) at the full vector size.
 

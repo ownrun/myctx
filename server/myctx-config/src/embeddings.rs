@@ -25,14 +25,17 @@ pub struct EmbeddingsConfig {
 pub enum BgeM3Host {
     DeepInfra,
     Novita,
+    /// Passes requests on to other hosts of the model.
+    OpenRouter,
     OvhCloud,
     SiliconFlow,
 }
 
 impl BgeM3Host {
-    pub const ALL: [Self; 4] = [
+    pub const ALL: [Self; 5] = [
         Self::DeepInfra,
         Self::Novita,
+        Self::OpenRouter,
         Self::OvhCloud,
         Self::SiliconFlow,
     ];
@@ -41,6 +44,7 @@ impl BgeM3Host {
         match self {
             Self::DeepInfra => "deepinfra",
             Self::Novita => "novita",
+            Self::OpenRouter => "openrouter",
             Self::OvhCloud => "ovhcloud",
             Self::SiliconFlow => "siliconflow",
         }
@@ -54,6 +58,7 @@ impl BgeM3Host {
                 "BAAI/bge-m3",
             ),
             Self::Novita => ("https://api.novita.ai/openai/v1/embeddings", "baai/bge-m3"),
+            Self::OpenRouter => ("https://openrouter.ai/api/v1/embeddings", "baai/bge-m3"),
             Self::OvhCloud => (
                 "https://oai.endpoints.kepler.ai.cloud.ovh.net/v1/embeddings",
                 "bge-m3",

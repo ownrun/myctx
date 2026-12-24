@@ -2,7 +2,7 @@ use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 
 use anyhow::{Result, anyhow, ensure};
-use myctx_core::config::{EmbeddingBackend, check_owner_only_file_mode};
+use myctx_core::config::{BgeM3Host, EmbeddingBackend, check_owner_only_file_mode};
 use reqwest::Client;
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
@@ -200,6 +200,15 @@ fn compatible_body(model: &str, texts: &[&str]) -> serde_json::Value {
     serde_json::json!({"model":model,"input":texts,"encoding_format":"float"})
 }
 
+fn host_body(host: BgeM3Host, texts: &[&str]) -> serde_json::Value {
+    let mut body = compatible_body(host.endpoint().1, texts);
+    if host == BgeM3Host::OpenRouter {
+        // By default it may pick a host that stores the text.
+        body["provider"] = serde_json::json!({"data_collection":"deny"});
+    }
+    body
+}
+
 async fn send(
     backend: &EmbeddingBackend,
     texts: &[&str],
@@ -235,10 +244,9 @@ async fn send(
                 "https://api.cloudflare.com/client/v4/accounts/{account_id}/ai/run/{MODEL}"
             ))
             .json(&serde_json::json!({"text":texts})),
-        EmbeddingBackend::BgeM3 { host, .. } => {
-            let (url, model) = host.endpoint();
-            client.post(url).json(&compatible_body(model, texts))
-        }
+        EmbeddingBackend::BgeM3 { host, .. } => client
+            .post(host.endpoint().0)
+            .json(&host_body(*host, texts)),
         EmbeddingBackend::OpenAiCompatible {
             endpoint, model, ..
         } => client
@@ -287,8 +295,6 @@ async fn send(
 
 #[cfg(test)]
 mod tests {
-    use myctx_core::config::BgeM3Host;
-
     use super::*;
 
     #[test]
@@ -315,6 +321,18 @@ mod tests {
                 token_file: "/token".into(),
             };
             assert_eq!(model_identity(&backend), model_identity(&cloudflare));
+        });
+    }
+
+    #[test]
+    fn openrouter_must_avoid_hosts_that_store_text() {
+        BgeM3Host::ALL.into_iter().for_each(|host| {
+            let body = host_body(host, &["a"]);
+            assert_eq!(body["input"], serde_json::json!(["a"]));
+            assert_eq!(
+                body["provider"]["data_collection"] == "deny",
+                host == BgeM3Host::OpenRouter
+            );
         });
     }
 

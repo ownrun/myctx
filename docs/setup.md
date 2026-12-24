@@ -363,7 +363,7 @@ In the [configuration](../examples/config/config.toml), uncomment both `[embeddi
 **Choose who runs the model.** The recommended model is BGE-M3, and [several companies host it](research/embedding-hosts.md). Each receives the text of enrolled notes and queries, so read its privacy terms first. Name the host and give it a key:
 
 ```sh
-# deepinfra, novita, ovhcloud or siliconflow
+# deepinfra, novita, openrouter, ovhcloud or siliconflow
 MYCTX_EMBEDDING_PROVIDER=deepinfra
 MYCTX_EMBEDDING_TOKEN_FILE=/etc/myctx/encoder_token
 ```
