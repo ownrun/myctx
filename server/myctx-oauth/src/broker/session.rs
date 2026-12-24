@@ -177,9 +177,11 @@ impl WebSessionUser {
 
 /// Typed failure returned by `OAuthState::verify_web_session` so Console `/api/*` can distinguish
 /// normal unauthenticated requests from stale group-eligibility sessions requiring re-auth.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum ConsoleSessionError {
+    #[error("Unauthorized")]
     Unauthorized,
+    #[error("Sign in again to confirm eligibility")]
     EligibilityRecheckRequired {
         provider_id: String,
         reauth_url: String,

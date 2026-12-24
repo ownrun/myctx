@@ -5,15 +5,19 @@ use serde::Deserialize;
 #[serde(try_from = "Vec<f32>")]
 pub(super) struct Embedding(Vec<f32>);
 
+#[derive(Debug, thiserror::Error)]
+#[error("invalid embedding")]
+pub(super) struct InvalidEmbedding;
+
 impl TryFrom<Vec<f32>> for Embedding {
-    type Error = &'static str;
+    type Error = InvalidEmbedding;
 
     fn try_from(values: Vec<f32>) -> Result<Self, Self::Error> {
         if !(2..=4096).contains(&values.len())
             || !values.iter().all(|v| v.is_finite())
             || !values.iter().any(|v| *v != 0.0)
         {
-            return Err("invalid embedding");
+            return Err(InvalidEmbedding);
         }
         Ok(Self(values))
     }

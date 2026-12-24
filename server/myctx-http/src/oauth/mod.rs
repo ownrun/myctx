@@ -299,7 +299,8 @@ async fn backchannel_logout(
         Err(LogoutError::Invalid(message)) => {
             return json_error(StatusCode::BAD_REQUEST, "invalid_request", message);
         }
-        Err(LogoutError::Persistence) => {
+        Err(LogoutError::Persistence(err)) => {
+            tracing::error!(error = %err, "failed applying backchannel logout");
             return json_error(
                 StatusCode::INTERNAL_SERVER_ERROR,
                 "server_error",

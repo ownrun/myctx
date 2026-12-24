@@ -72,6 +72,20 @@ fn active_agent_scopes(agent: &AgentView, now_ms: f64) -> HashSet<String> {
         .collect()
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+enum EditSaveError {
+    #[error("Not currently editing agent access.")]
+    NotEditing,
+    #[error("Agent is no longer available. Refresh and try again.")]
+    Unavailable,
+    #[error("Access changed in another session. Refresh and review before saving.")]
+    Stale,
+    #[error("Document list failed to load. Retry before saving.")]
+    BrowseFailed,
+    #[error("Wait for the document list to finish loading before saving.")]
+    Loading,
+}
+
 /// Validate that an edit snapshot may be saved against the current agent and loaded browse page.
 /// Fails closed if the agent changed revision, disappeared, or the browse page is missing/stale.
 fn validate_edit_save(
@@ -79,24 +93,24 @@ fn validate_edit_save(
     current_agent: Option<&AgentView>,
     page: Option<&AgentDocumentsPage>,
     has_browse_error: bool,
-) -> Result<(AgentId, i64), &'static str> {
+) -> Result<(AgentId, i64), EditSaveError> {
     let Some(snap) = snapshot else {
-        return Err("Not currently editing agent access.");
+        return Err(EditSaveError::NotEditing);
     };
     let Some(agent) = current_agent else {
-        return Err("Agent is no longer available. Refresh and try again.");
+        return Err(EditSaveError::Unavailable);
     };
     if agent.id != snap.agent_id || agent.revision != snap.revision {
-        return Err("Access changed in another session. Refresh and review before saving.");
+        return Err(EditSaveError::Stale);
     }
     if has_browse_error {
-        return Err("Document list failed to load. Retry before saving.");
+        return Err(EditSaveError::BrowseFailed);
     }
     let Some(loaded_page) = page else {
-        return Err("Wait for the document list to finish loading before saving.");
+        return Err(EditSaveError::Loading);
     };
     if loaded_page.revision != snap.revision {
-        return Err("Access changed in another session. Refresh and review before saving.");
+        return Err(EditSaveError::Stale);
     }
     Ok((snap.agent_id.clone(), snap.revision))
 }

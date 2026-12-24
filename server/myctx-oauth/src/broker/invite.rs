@@ -10,11 +10,16 @@ pub struct PendingInvite<'a> {
     token_hash: [u8; 32],
 }
 
+#[derive(Debug, thiserror::Error)]
 pub enum InviteError {
+    #[error("Unknown invite provider")]
     UnknownProvider,
+    #[error("Missing invite issuer")]
     MissingIssuer,
+    #[error("Invite issuer mismatch")]
     IssuerMismatch,
-    Provider(anyhow::Error),
+    #[error("Invite provider unavailable")]
+    Provider(#[source] anyhow::Error),
 }
 
 impl OAuthState {

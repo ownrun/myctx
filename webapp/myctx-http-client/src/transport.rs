@@ -261,7 +261,9 @@ fn build_gloo_request(
             .body("{}")
             .map_err(|err| ApiClientError::local(format!("Failed building request: {err}"))),
         RequestBody::Json(payload) => {
-            let json = payload.map_err(ApiClientError::local)?;
+            let json = payload.map_err(|err| {
+                ApiClientError::local(format!("Failed serializing request: {err}"))
+            })?;
             builder
                 .header("Content-Type", "application/json")
                 .body(json)

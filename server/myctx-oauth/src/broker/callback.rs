@@ -28,11 +28,17 @@ pub struct SignIn {
     pub session_cookie: Option<String>,
 }
 
+#[derive(Debug, thiserror::Error)]
 pub enum CallbackError {
+    #[error("Invalid sign-in request")]
     Invalid(&'static str, String),
+    #[error("Sign-in denied")]
     Denied(&'static str, &'static str),
+    #[error("Sign-in failed")]
     Failed(&'static str, &'static str),
-    Account(&'static str, AppError),
+    #[error("Account operation failed")]
+    Account(&'static str, #[source] AppError),
+    #[error("Sign-in requires a redirect")]
     Redirect {
         return_to: String,
         message: &'static str,

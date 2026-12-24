@@ -764,21 +764,33 @@ pub struct UploadedFileView {
     pub created_at: String,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+pub enum UploadResponseError {
+    #[error("Uploaded file response is missing filename.")]
+    MissingFilename,
+    #[error("Uploaded file response is missing mime_type.")]
+    MissingMimeType,
+    #[error("Uploaded file response is missing checksum.")]
+    MissingChecksum,
+    #[error("Uploaded file response document_id does not match the target document.")]
+    WrongDocument,
+}
+
 impl UploadedFileView {
-    pub fn validate(&self, expected_document_id: Option<Uuid>) -> Result<(), &'static str> {
+    pub fn validate(&self, expected_document_id: Option<Uuid>) -> Result<(), UploadResponseError> {
         if self.filename.trim().is_empty() {
-            return Err("Uploaded file response is missing filename.");
+            return Err(UploadResponseError::MissingFilename);
         }
         if self.mime_type.trim().is_empty() {
-            return Err("Uploaded file response is missing mime_type.");
+            return Err(UploadResponseError::MissingMimeType);
         }
         if self.checksum.trim().is_empty() {
-            return Err("Uploaded file response is missing checksum.");
+            return Err(UploadResponseError::MissingChecksum);
         }
         if let Some(expected) = expected_document_id
             && self.document_id != expected
         {
-            return Err("Uploaded file response document_id does not match the target document.");
+            return Err(UploadResponseError::WrongDocument);
         }
         Ok(())
     }

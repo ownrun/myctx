@@ -68,7 +68,19 @@ fn secret_data_to_rows(data: &serde_json::Value, next_id: &mut u64) -> Vec<Secre
     rows
 }
 
-fn validate_secret_rows(rows: &[SecretFieldRow]) -> Result<serde_json::Value, String> {
+#[derive(Debug, thiserror::Error)]
+enum SecretFieldsError {
+    #[error("Field key exceeds {MAX_KEY_CHARS} characters.")]
+    KeyTooLong,
+    #[error("Duplicate field key \"{0}\".")]
+    DuplicateKey(String),
+    #[error("Add at least one named field before saving.")]
+    Empty,
+    #[error("A vault secret can contain at most {MAX_SECRET_FIELDS} fields.")]
+    TooManyFields,
+}
+
+fn validate_secret_rows(rows: &[SecretFieldRow]) -> Result<serde_json::Value, SecretFieldsError> {
     let mut map = serde_json::Map::new();
     for row in rows {
         let k = row.key.trim();
@@ -76,20 +88,18 @@ fn validate_secret_rows(rows: &[SecretFieldRow]) -> Result<serde_json::Value, St
             continue;
         }
         if k.chars().count() > MAX_KEY_CHARS {
-            return Err(format!("Field key exceeds {MAX_KEY_CHARS} characters."));
+            return Err(SecretFieldsError::KeyTooLong);
         }
         if map.contains_key(k) {
-            return Err(format!("Duplicate field key \"{k}\"."));
+            return Err(SecretFieldsError::DuplicateKey(k.to_owned()));
         }
         map.insert(k.to_string(), serde_json::Value::String(row.value.clone()));
     }
     if map.is_empty() {
-        return Err("Add at least one named field before saving.".to_string());
+        return Err(SecretFieldsError::Empty);
     }
     if map.len() > MAX_SECRET_FIELDS {
-        return Err(format!(
-            "A vault secret can contain at most {MAX_SECRET_FIELDS} fields."
-        ));
+        return Err(SecretFieldsError::TooManyFields);
     }
     Ok(serde_json::Value::Object(map))
 }
@@ -381,8 +391,8 @@ pub fn SecretPanel(
         set_save_error.set(None);
         let data = match validate_secret_rows(&edit_rows.get_untracked()) {
             Ok(v) => v,
-            Err(msg) => {
-                set_save_error.set(Some(msg));
+            Err(err) => {
+                set_save_error.set(Some(err.to_string()));
                 return;
             }
         };
@@ -951,5 +961,22 @@ pub fn SecretPanel(
                 />
             })}
         </div>
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn duplicate_secret_keys_report_the_trimmed_name_without_the_value() {
+        let rows = [" label ", "label"].map(|key| SecretFieldRow {
+            id: 0,
+            key: key.to_owned(),
+            value: "private contents".to_owned(),
+        });
+        let result = validate_secret_rows(&rows);
+        assert!(matches!(&result, Err(SecretFieldsError::DuplicateKey(key)) if key == "label"));
+        assert!(result.is_err_and(|err| !err.to_string().contains("private contents")));
     }
 }

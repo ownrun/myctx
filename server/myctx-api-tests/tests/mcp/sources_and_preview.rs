@@ -955,10 +955,7 @@ async fn verify_content_preview_api(
     sqlx::query("SELECT set_config('myctx.scopes','vault:read',true)")
         .execute(&mut *tx)
         .await?;
-    let filter = |q: &str| {
-        myctx::store::FileSearch::new(Some(q.into()), None, None, None, 10)
-            .map_err(anyhow::Error::msg)
-    };
+    let filter = |q: &str| myctx::store::FileSearch::new(Some(q.into()), None, None, None, 10);
     let visible = myctx::store::browse_files(&mut tx, filter("family-dossier.pdf")?).await?;
     assert_eq!(visible.files.len(), 1);
     assert!(visible.files[0].title.is_none());

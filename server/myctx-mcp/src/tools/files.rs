@@ -35,7 +35,7 @@ pub async fn search_files(
         input.cursor,
         input.limit.unwrap_or(10),
     )
-    .map_err(|msg| AppError::tool(McpErrorCode::InvalidInput, msg))?;
+    .map_err(|msg| AppError::tool(McpErrorCode::InvalidInput, msg.to_string()))?;
     let page = deps
         .pools
         .with_user_tx(&ro_ctx(deps, auth), move |tx| {

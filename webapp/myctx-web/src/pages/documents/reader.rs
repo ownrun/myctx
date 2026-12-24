@@ -467,7 +467,7 @@ pub fn DocumentReaderView(
                 true
             }
             Err(msg) => {
-                set_tag_error.set(Some(msg));
+                set_tag_error.set(Some(msg.to_string()));
                 false
             }
         }

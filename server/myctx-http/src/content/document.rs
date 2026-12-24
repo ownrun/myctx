@@ -207,29 +207,34 @@ struct ValidatedUpdateDocument {
 
 fn validate_update_document_request(
     req: UpdateContentDocumentRequest,
-) -> Result<ValidatedUpdateDocument, String> {
+) -> Result<ValidatedUpdateDocument, AppError> {
     if req.expected_version < 1 {
-        return Err("expected_version must be >= 1.".to_string());
+        return Err(AppError::UnprocessableEntity(
+            "expected_version must be >= 1.".to_string(),
+        ));
     }
     if req.title.is_none() && req.body.is_none() && req.tags.is_none() {
-        return Err("Provide at least one of title, body, or tags to update.".to_string());
+        return Err(AppError::UnprocessableEntity(
+            "Provide at least one of title, body, or tags to update.".to_string(),
+        ));
     }
 
     let title = req
         .title
         .map(DocumentTitle::try_new)
-        .transpose()
-        .map_err(|err| err.to_string())?
+        .transpose()?
         .map(DocumentTitle::into_inner);
 
     if let Some(body) = &req.body {
         if body.contains('\0') {
-            return Err("`body` must not contain NUL bytes.".to_string());
+            return Err(AppError::UnprocessableEntity(
+                "`body` must not contain NUL bytes.".to_string(),
+            ));
         }
         if body.len() > MAX_DOCUMENT_BODY_CHARS && body.chars().count() > MAX_DOCUMENT_BODY_CHARS {
-            return Err(format!(
+            return Err(AppError::UnprocessableEntity(format!(
                 "`body` exceeds maximum length of {MAX_DOCUMENT_BODY_CHARS} characters."
-            ));
+            )));
         }
     }
 
@@ -237,11 +242,9 @@ fn validate_update_document_request(
         .tags
         .as_deref()
         .map(Tag::normalize_document_tags)
-        .transpose()
-        .map_err(|err| err.to_string())?;
+        .transpose()?;
 
-    let reason = validate_reason(req.reason.as_deref(), "Edited in web console")
-        .map_err(|e| e.to_string())?;
+    let reason = validate_reason(req.reason.as_deref(), "Edited in web console")?;
 
     Ok(ValidatedUpdateDocument {
         expected_version: req.expected_version,
@@ -269,11 +272,11 @@ fn parse_patch_json<T>(payload: Result<Json<T>, JsonRejection>) -> Result<T, Api
     })
 }
 
-fn unprocessable_entity(msg: impl Into<String>) -> ApiErr {
+fn unprocessable_entity(msg: AppError) -> ApiErr {
     ApiErr::from(api_error_with_code(
         StatusCode::UNPROCESSABLE_ENTITY,
         "invalid_input",
-        msg,
+        msg.to_string(),
     ))
 }
 

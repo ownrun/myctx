@@ -89,14 +89,20 @@ pub struct OidcProviderRuntime {
     pub jwks_refresh_lock: Mutex<()>,
 }
 
+#[derive(Debug, thiserror::Error)]
 pub enum AccessTokenVerifyError {
-    InvalidToken(anyhow::Error),
+    #[error("Invalid access token")]
+    InvalidToken(#[source] anyhow::Error),
+    #[error("Access denied")]
     AccessDenied {
         description: String,
+        #[source]
         detail: anyhow::Error,
     },
+    #[error("Insufficient scope")]
     InsufficientScope {
         required_scopes: String,
+        #[source]
         detail: anyhow::Error,
     },
 }

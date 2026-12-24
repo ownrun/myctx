@@ -1,4 +1,4 @@
-use myctx_types::{DocumentTitle, Tag};
+use myctx_types::{DocumentTitle, Tag, ValidationError};
 use myctx_wire::content::{ContentDocumentDetailResponse, UpdateContentDocumentRequest};
 
 #[derive(Debug, Clone, PartialEq)]
@@ -168,14 +168,13 @@ impl EditorState {
         self.mark_dirty();
     }
 
-    pub fn add_tag(&mut self, raw: &str) -> Result<(), String> {
+    pub fn add_tag(&mut self, raw: &str) -> Result<(), ValidationError> {
         if self.draft_tags.len() >= Tag::MAX_PER_DOCUMENT {
-            return Err(format!(
-                "Maximum {} tags per document",
-                Tag::MAX_PER_DOCUMENT
-            ));
+            return Err(ValidationError::TooManyTags {
+                max_count: Tag::MAX_PER_DOCUMENT,
+            });
         }
-        let valid = Tag::try_new(raw).map_err(|e| e.to_string())?.into_inner();
+        let valid = Tag::try_new(raw)?.into_inner();
         if !self.draft_tags.iter().any(|t| t == &valid) {
             self.draft_tags.push(valid);
             self.tags_modified = true;
@@ -203,10 +202,8 @@ impl EditorState {
 
     /// Build a minimal `PATCH` payload for only the changed fields, validating inputs.
     /// Returns `Ok(None)` when nothing changed relative to the acknowledged server state.
-    pub fn build_patch(&self) -> Result<Option<UpdateContentDocumentRequest>, String> {
-        let valid_title = DocumentTitle::try_new(&self.draft_title)
-            .map_err(|e| e.to_string())?
-            .into_inner();
+    pub fn build_patch(&self) -> Result<Option<UpdateContentDocumentRequest>, ValidationError> {
+        let valid_title = DocumentTitle::try_new(&self.draft_title)?.into_inner();
         let title_change = (valid_title != self.acked_title).then_some(valid_title);
 
         let body_change = if self.body_editable && self.draft_body != self.acked_body {
@@ -219,7 +216,7 @@ impl EditorState {
         {
             let mut normalized = Vec::with_capacity(self.draft_tags.len());
             for raw in &self.draft_tags {
-                let valid = Tag::try_new(raw).map_err(|e| e.to_string())?.into_inner();
+                let valid = Tag::try_new(raw)?.into_inner();
                 if !normalized.contains(&valid) {
                     normalized.push(valid);
                 }
@@ -291,7 +288,7 @@ impl EditorState {
             }
             Err(msg) => {
                 self.pending_close = false;
-                self.banner = SaveBanner::ValidationError(msg);
+                self.banner = SaveBanner::ValidationError(msg.to_string());
                 None
             }
         }

@@ -39,19 +39,41 @@ pub fn normalize_opt_filter(raw: Option<&str>) -> Option<String> {
         .map(str::to_lowercase)
 }
 
-fn parse_opt_i64(raw: Option<&str>, name: &str) -> Result<Option<i64>, String> {
+#[derive(Debug, PartialEq, Eq, thiserror::Error)]
+pub enum QueryError {
+    #[error(transparent)]
+    Boolean(#[from] crate::http::InvalidBoolean),
+    #[error("Invalid integer for `{name}`.")]
+    Integer {
+        name: &'static str,
+        #[source]
+        source: std::num::ParseIntError,
+    },
+    #[error("Too many tag filters (maximum {MAX_FILTER_TAGS_COUNT}).")]
+    TooManyTags,
+    #[error("Invalid value for `origin`. Expected `email` or `note`.")]
+    Origin,
+    #[error("Invalid `source_prefix`: expected 8 to 32 hexadecimal characters.")]
+    SourcePrefix,
+    #[error("Invalid sort parameter.")]
+    Sort,
+    #[error("Search query exceeds maximum length of {MAX_QUERY_CHARS} characters.")]
+    TooLong,
+}
+
+fn parse_opt_i64(raw: Option<&str>, name: &'static str) -> Result<Option<i64>, QueryError> {
     let Some(s) = raw.map(str::trim).filter(|s| !s.is_empty()) else {
         return Ok(None);
     };
     s.parse::<i64>()
         .map(Some)
-        .map_err(|_| format!("Invalid integer for `{name}`."))
+        .map_err(|source| QueryError::Integer { name, source })
 }
 
 pub fn parse_tags_filter(
     raw_tags: Option<&str>,
     legacy_tag: Option<&str>,
-) -> Result<Vec<String>, String> {
+) -> Result<Vec<String>, QueryError> {
     let mut out = Vec::new();
     let mut seen = HashSet::new();
     let iter = raw_tags
@@ -66,9 +88,7 @@ pub fn parse_tags_filter(
         let lower = trimmed.to_lowercase();
         if seen.insert(lower.clone()) {
             if out.len() >= MAX_FILTER_TAGS_COUNT {
-                return Err(format!(
-                    "Too many tag filters (maximum {MAX_FILTER_TAGS_COUNT})."
-                ));
+                return Err(QueryError::TooManyTags);
             }
             out.push(lower);
         }
@@ -76,18 +96,18 @@ pub fn parse_tags_filter(
     Ok(out)
 }
 
-fn parse_origin_filter(raw: Option<&str>) -> Result<Option<OriginFilter>, String> {
+fn parse_origin_filter(raw: Option<&str>) -> Result<Option<OriginFilter>, QueryError> {
     let Some(s) = raw.map(str::trim).filter(|s| !s.is_empty()) else {
         return Ok(None);
     };
     match s.to_ascii_lowercase().as_str() {
         "email" => Ok(Some(OriginFilter::Email)),
         "note" => Ok(Some(OriginFilter::Note)),
-        _ => Err("Invalid value for `origin`. Expected `email` or `note`.".to_string()),
+        _ => Err(QueryError::Origin),
     }
 }
 
-fn parse_source_prefix(raw: Option<&str>) -> Result<Option<String>, String> {
+fn parse_source_prefix(raw: Option<&str>) -> Result<Option<String>, QueryError> {
     let Some(s) = raw.map(str::trim).filter(|s| !s.is_empty()) else {
         return Ok(None);
     };
@@ -97,14 +117,12 @@ fn parse_source_prefix(raw: Option<&str>) -> Result<Option<String>, String> {
             .bytes()
             .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
     {
-        return Err(
-            "Invalid `source_prefix`: expected 8 to 32 hexadecimal characters.".to_string(),
-        );
+        return Err(QueryError::SourcePrefix);
     }
     Ok(Some(format!("email:{lower}:")))
 }
 
-fn parse_sort_param(raw: Option<&str>) -> Result<Option<SortOrder>, String> {
+fn parse_sort_param(raw: Option<&str>) -> Result<Option<SortOrder>, QueryError> {
     let Some(s) = raw.map(str::trim).filter(|s| !s.is_empty()) else {
         return Ok(None);
     };
@@ -115,11 +133,11 @@ fn parse_sort_param(raw: Option<&str>) -> Result<Option<SortOrder>, String> {
         "expiring" => Ok(Some(SortOrder::Expiring)),
         "version" => Ok(Some(SortOrder::Version)),
         "relevance" => Ok(Some(SortOrder::Relevance)),
-        _ => Err("Invalid sort parameter.".to_string()),
+        _ => Err(QueryError::Sort),
     }
 }
 
-pub fn parse_documents_params(q: &DocumentsQuery) -> Result<ListingParams, String> {
+pub fn parse_documents_params(q: &DocumentsQuery) -> Result<ListingParams, QueryError> {
     let query =
         q.q.as_deref()
             .map(str::trim)
@@ -128,9 +146,7 @@ pub fn parse_documents_params(q: &DocumentsQuery) -> Result<ListingParams, Strin
     if let Some(ref text) = query
         && text.chars().count() > MAX_QUERY_CHARS
     {
-        return Err(format!(
-            "Search query exceeds maximum length of {MAX_QUERY_CHARS} characters."
-        ));
+        return Err(QueryError::TooLong);
     }
 
     let space = normalize_opt_filter(q.space.as_deref());
@@ -164,7 +180,7 @@ pub fn parse_documents_params(q: &DocumentsQuery) -> Result<ListingParams, Strin
     })
 }
 
-fn parse_body_page(offset: Option<&str>, size: Option<&str>) -> Result<(i32, i32), String> {
+fn parse_body_page(offset: Option<&str>, size: Option<&str>) -> Result<(i32, i32), QueryError> {
     let offset = parse_opt_i64(offset, "body_offset")?
         .unwrap_or(0)
         .clamp(0, i64::from(i32::MAX - 1));
@@ -174,7 +190,7 @@ fn parse_body_page(offset: Option<&str>, size: Option<&str>) -> Result<(i32, i32
     Ok((offset as i32, size as i32))
 }
 
-pub fn parse_detail_params(q: &DocumentDetailQuery) -> Result<ParsedDetailParams, String> {
+pub fn parse_detail_params(q: &DocumentDetailQuery) -> Result<ParsedDetailParams, QueryError> {
     let (body_offset, max_body_chars) =
         parse_body_page(q.body_offset.as_deref(), q.max_body_chars.as_deref())?;
     let include_archived = parse_opt_bool(q.include_archived.as_deref(), "include_archived")?;
@@ -188,7 +204,7 @@ pub fn parse_detail_params(q: &DocumentDetailQuery) -> Result<ParsedDetailParams
 
 pub fn parse_version_detail_params(
     q: &VersionDetailQuery,
-) -> Result<ParsedVersionDetailParams, String> {
+) -> Result<ParsedVersionDetailParams, QueryError> {
     let (body_offset, max_body_chars) =
         parse_body_page(q.body_offset.as_deref(), q.max_body_chars.as_deref())?;
 

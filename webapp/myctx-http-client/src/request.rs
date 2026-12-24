@@ -125,7 +125,7 @@ impl TimeoutPolicy {
 pub(crate) enum RequestBody {
     None,
     EmptyJson,
-    Json(Result<String, String>),
+    Json(serde_json::Result<String>),
     Blob(Blob),
     MultipartForm {
         file: web_sys::File,
@@ -287,10 +287,7 @@ impl ApiRequest<UploadedFileView> {
 
 impl<T> ApiRequest<T> {
     pub fn json<B: Serialize>(mut self, payload: &B) -> Self {
-        self.body = RequestBody::Json(
-            serde_json::to_string(payload)
-                .map_err(|err| format!("Failed serializing request: {err}")),
-        );
+        self.body = RequestBody::Json(serde_json::to_string(payload));
         self
     }
 
@@ -340,10 +337,9 @@ impl<T> ApiRequest<T> {
         !matches!(self.method, HttpMethod::Get)
     }
 
-    pub fn json_body(&self) -> Option<Result<&str, &str>> {
+    pub fn json_body(&self) -> Option<Result<&str, &serde_json::Error>> {
         match &self.body {
-            RequestBody::Json(Ok(s)) => Some(Ok(s.as_str())),
-            RequestBody::Json(Err(e)) => Some(Err(e.as_str())),
+            RequestBody::Json(body) => Some(body.as_deref()),
             RequestBody::EmptyJson => Some(Ok("{}")),
             RequestBody::None | RequestBody::Blob(_) | RequestBody::MultipartForm { .. } => None,
         }
@@ -438,12 +434,12 @@ mod tests {
         assert_eq!(put_req.effect_kind(), Effect::Mutation);
         assert_eq!(put_req.group(), RouteGroup::Slow);
         assert!(put_req.requires_csrf());
-        assert_eq!(
+        assert!(matches!(
             put_req.json_body(),
             Some(Ok(
                 r#"{"description":"Home","auto_co_own":null,"reason":null}"#
             ))
-        );
+        ));
 
         let del = ApiRequest::delete_empty("/api/content/documents/1/files/multipart/2");
         assert_eq!(del.method(), HttpMethod::Delete);

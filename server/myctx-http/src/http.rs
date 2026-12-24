@@ -55,7 +55,16 @@ pub fn same_origin() -> SetResponseHeaderLayer<HeaderValue> {
 }
 
 /// Unified error type for Console JSON handlers allowing clean `?` propagation.
+#[derive(thiserror::Error)]
+#[error("HTTP {}", .0.status())]
 pub struct ApiErr(Response);
+
+// Avoid formatting the response headers or body in diagnostic reports.
+impl std::fmt::Debug for ApiErr {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        std::fmt::Display::fmt(self, f)
+    }
+}
 
 impl From<Response> for ApiErr {
     fn from(resp: Response) -> Self {
@@ -101,14 +110,18 @@ pub fn parse_query<T>(query: Result<Query<T>, QueryRejection>) -> Result<T, ApiE
     })
 }
 
-pub fn parse_opt_bool(raw: Option<&str>, name: &str) -> Result<bool, String> {
+#[derive(Debug, PartialEq, Eq, thiserror::Error)]
+#[error("Invalid boolean for `{0}`.")]
+pub struct InvalidBoolean(&'static str);
+
+pub fn parse_opt_bool(raw: Option<&str>, name: &'static str) -> Result<bool, InvalidBoolean> {
     let value = raw.unwrap_or_default().trim();
     match value {
         "" | "0" => Ok(false),
         "1" => Ok(true),
         _ if value.eq_ignore_ascii_case("true") || value.eq_ignore_ascii_case("yes") => Ok(true),
         _ if value.eq_ignore_ascii_case("false") || value.eq_ignore_ascii_case("no") => Ok(false),
-        _ => Err(format!("Invalid boolean for `{name}`.")),
+        _ => Err(InvalidBoolean(name)),
     }
 }
 
@@ -122,8 +135,8 @@ pub fn parse_document_id(raw: &str) -> Result<Uuid, ApiErr> {
     parse_uuid(raw, "document")
 }
 
-pub fn bad_request(msg: impl Into<String>) -> ApiErr {
-    ApiErr(api_error(StatusCode::BAD_REQUEST, msg))
+pub fn bad_request(msg: impl std::fmt::Display) -> ApiErr {
+    ApiErr(api_error(StatusCode::BAD_REQUEST, msg.to_string()))
 }
 
 pub fn parse_uuid(raw: &str, label: &str) -> Result<Uuid, ApiErr> {

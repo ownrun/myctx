@@ -10,9 +10,12 @@ use super::repo::LogoutRequest;
 
 const BCL_JTI_RETENTION_SECS: i64 = 86_400;
 
+#[derive(Debug, thiserror::Error)]
 pub enum LogoutError {
+    #[error("{0}")]
     Invalid(&'static str),
-    Persistence,
+    #[error("Failed processing logout notification.")]
+    Persistence(#[from] anyhow::Error),
 }
 
 pub struct Backchannel<'a> {
@@ -87,8 +90,7 @@ impl Backchannel<'_> {
                 return Err(LogoutError::Invalid("Replayed logout_token jti."));
             }
             Err(err) => {
-                tracing::error!(error = %err, "failed persisting BCL logout_token jti");
-                return Err(LogoutError::Persistence);
+                return Err(LogoutError::Persistence(err));
             }
         };
 
