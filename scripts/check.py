@@ -1,4 +1,4 @@
-"""Check printable characters, Wasm bundle hygiene/freshness, and npm licenses."""
+"""Check printable characters and Wasm bundle hygiene/freshness."""
 import hashlib
 import json
 from pathlib import Path
@@ -51,7 +51,7 @@ def check_sources():
     for path in subprocess.check_output(["git", "ls-files", "-z"], text=True).split("\0"):
         if not path or not Path(path).exists() or path.endswith((".png", ".ico", ".lock", ".wasm")):
             continue
-        if "/dist/" in path or path == "webapp/tests/package-lock.json":
+        if "/dist/" in path:
             continue
         text = Path(path).read_text(encoding="utf-8")
         check_characters(path, text, errors)
@@ -208,26 +208,9 @@ def check_web_manifest(root=Path("."), dist_dir=WEB_DIST_DIR):
     return errors
 
 
-def check_licenses(packages):
-    allowed = tomllib.loads(Path("deny.toml").read_text())["licenses"]["allow"]
-    if not any(packages):
-        return ["Empty npm lockfile"]
-    errors = []
-    for path, info in packages.items():
-        license_id = info.get("license") or "UNLICENSED"
-        if not path or license_id in allowed:
-            continue
-        errors.append(f"{path}: license needs review ({license_id})")
-    return errors
-
-
 if __name__ == "__main__":
     args = sys.argv[1:]
-    if args == ["--npm"]:
-        lock = Path("webapp/tests/package-lock.json")
-        errors = check_licenses(json.loads(lock.read_text())["packages"])
-        ok_msg = "npm license checks passed."
-    elif args and args[0] == "--dist-hygiene" and len(args) <= 2:
+    if args and args[0] == "--dist-hygiene" and len(args) <= 2:
         target = Path(args[1]) if len(args) == 2 else WEB_DIST_DIR
         errors = check_dist_hygiene(target)
         ok_msg = f"WebAssembly dist hygiene OK ({target})."
@@ -246,7 +229,7 @@ if __name__ == "__main__":
         ok_msg = "Printable characters and WebAssembly bundle checks OK."
     else:
         sys.exit(
-            "Usage: python3 scripts/check.py [--npm | --dist-hygiene [DIR] | --write-web-manifest]"
+            "Usage: python3 scripts/check.py [--dist-hygiene [DIR] | --write-web-manifest]"
         )
     if errors:
         sys.exit("\n".join(errors[:100]))

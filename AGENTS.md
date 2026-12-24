@@ -14,8 +14,8 @@ Repo conventions and verification gates for contributors and coding agents worki
 - `server/myctx-config/` - configuration parsing, validation, and runtime prerequisite checks (zero `axum`/`sqlx`/`tokio`).
 - `server/myctx-core/` - PostgreSQL pools (`with_user_tx`), audit, runtime types, and error mapping.
 - `server/myctx-mcp/` - Streamable HTTP `/mcp` protocol and tool handlers (library only).
-- `server/myctx-{oauth,blobs,files,sources,store,http}/` - OAuth 2.1/OIDC broker, PQ-encrypted blob storage engine, file transfers and capability links, external source connectors, PostgreSQL RLS domain store, and HTTP routes with embedded Svelte Web Console (`server/myctx-http/ui/`).
-- `webapp/` - Leptos CSR WebAssembly frontend split into `myctx-text` (pure Markdown AST + diff), `myctx-http-client` (typed `/api/*` fetch/upload client), `myctx-ui` (reusable Leptos widgets and hooks), and `myctx-web` (Trunk CSR binary using `domain/myctx-types` and `domain/myctx-wire`).
+- `server/myctx-{oauth,blobs,files,sources,store,http}/` - OAuth 2.1/OIDC broker, PQ-encrypted blob storage engine, file transfers and capability links, external source connectors, PostgreSQL RLS domain store, and HTTP routes embedding the Leptos WebAssembly Console (`webapp/myctx-web/dist/`).
+- `webapp/` - Leptos CSR WebAssembly frontend split into `myctx-text` (pure Markdown AST + diff), `myctx-http-client` (typed `/api/*` fetch/upload client), `myctx-ui` (reusable Leptos widgets and hooks), `myctx-web` (Trunk CSR binary using `domain/myctx-types` and `domain/myctx-wire`), and `myctx-browser-tests` (pure-Rust Chrome DevTools Protocol browser E2E test suite).
 - `postgres/migrations/` - paired `sqlx` PostgreSQL 18 migrations (`<ts>_<desc>.up.sql` + `<ts>_<desc>.down.sql`; run as DB owner `context`).
 - `postgres/` - the `myctx-postgres-tests` crate provides disposable databases and discovers `tests/*.sql` at runtime. Keep manual benchmarks in `postgres/benchmarks/`.
 - `.github/docker/` - build, verify and publish release artifacts. The upgrade and encrypted-store recovery checks share `restore_pg.sh`.
@@ -32,12 +32,12 @@ Repo conventions and verification gates for contributors and coding agents worki
 - **Formatting & imports:** Run `./scripts/fmt.sh` to apply the pinned nightly formatter. Keep import groups in order (`std`/`core`/`alloc` -> external crates -> `crate`/`super`/`self`, separated by one blank line).
 - **Printable characters:** Only printable ASCII (`0x20..=0x7E`), `\t`, `\r`, `\n`, and Unicode letters are allowed in git-tracked non-`dist` files (no em-dashes, smart quotes, or Unicode arrows).
 - **No personal context leaks:** Never put real names, handles, personal domains/hosts, IPs, account IDs, keys, or live `myctx` records into code, tests, docs, examples, screenshots, commit messages, or PR descriptions. Use fictional names (`Mom`, `Dad`, `Lee`, `Harvey`, `alice`, `bob`) and reserved domains (`example.com`, `*.example`) per [`CONTRIBUTING.md`](CONTRIBUTING.md#send-the-change).
-- **Licenses & supply chain:** `deny.toml` enforces permissive Apache-2.0-compatible licenses (anti-GPL/AGPL), crates.io-only sources, and RustSec advisories. Never add copyleft-only crates or npm packages.
+- **Licenses & supply chain:** `deny.toml` enforces permissive Apache-2.0-compatible licenses (anti-GPL/AGPL), crates.io-only sources, and RustSec advisories. Never add copyleft-only crates.
 - **SQL & RLS invariants:** All `postgres/migrations/` files must be paired `<ts>_<desc>.up.sql` + `<ts>_<desc>.down.sql`; never modify already-applied `.up.sql` files. New migrations must pass CI `up -> down -> up` (genuinely irreversible data rewrites must fail closed in `.down.sql` with `ERRCODE = '0A000'`). Enforce all access control inside PostgreSQL RLS under `myctx_user` / `myctx_vault` via `with_user_tx` (never app-only checks, never grant `myctx_mcp` `USAGE` on `context` or `vault`). Add static grants by renaming and wrapping `context.grant_static_roles()`, so parallel branches cannot overwrite each other's grants. Before dropping a function, replace the layer that names it.
 - **HTTP boundaries:** Keep Axum handlers, browser pages, response headers and status mapping in `myctx-http`. Keep file storage, OAuth and session operations independent of Axum. See the [dependency checks](.github/ci/dependencies.sh).
 - **Standalone blob engine:** Keep `myctx-blobs` extractable as an independent OSS crate: preserve the design boundary documented in [`server/myctx-blobs/src/lib.rs`](server/myctx-blobs/src/lib.rs) (no `unsafe`, no `axum`/`sqlx`/DB/app coupling, app-agnostic public types and errors).
 - **Docs single source of truth:** Never duplicate volatile facts (role/tool/migration counts, CLI subcommand lists, vendor/client/directory inventories, SQL object lists, or numeric defaults) outside the file or code that owns them; link to the owning file or `--help` instead.
-- **Web Console UI:** Whenever editing `server/myctx-http/ui/src/`, run `npm run check && npm run build` and commit the updated `server/myctx-http/ui/dist/`.
+- **Web Console UI:** Whenever editing `webapp/` or `domain/` inputs to the web bundle, run `./scripts/build-web.sh` and commit the updated `webapp/myctx-web/dist/`.
 - **Performance fixes:** Add a regression test that reproduces the unnecessary work. Count requests, database operations or concurrent tasks where possible. Keep elapsed times as diagnostics when runner load can affect them.
 
 ## Docs SSOT Ownership Map
@@ -79,10 +79,10 @@ CARGO_INCREMENTAL=0 cargo clippy -p myctx-text -p myctx-http-client -p myctx-ui 
 CARGO_INCREMENTAL=0 cargo clippy -p myctx-text -p myctx-http-client -p myctx-ui -p myctx-web --tests --locked -- -D warnings
 CARGO_INCREMENTAL=0 cargo clippy -p myctx-config --all-targets --locked -- -D warnings
 CARGO_INCREMENTAL=0 cargo clippy -p myctx-blobs --all-targets --locked -- -D warnings
-CARGO_INCREMENTAL=0 cargo test --workspace --exclude myctx-http-client --exclude myctx-text --exclude myctx-ui --exclude myctx-web --exclude myctx-api-tests --exclude myctx-postgres-tests --locked
-CARGO_INCREMENTAL=0 cargo test --locked -p myctx-postgres-tests -p myctx-api-tests --lib
+CARGO_INCREMENTAL=0 cargo test --workspace --exclude myctx-http-client --exclude myctx-text --exclude myctx-ui --exclude myctx-web --exclude myctx-browser-tests --exclude myctx-api-tests --exclude myctx-postgres-tests --locked
+CARGO_INCREMENTAL=0 cargo test --locked -p myctx-postgres-tests -p myctx-api-tests -p myctx-browser-tests --lib
 CARGO_INCREMENTAL=0 cargo test -p myctx-text -p myctx-http-client -p myctx-ui -p myctx-web --locked
-(cd webapp/myctx-web && trunk build --locked --release)
+./scripts/build-web.sh
 # Use a fresh PostgreSQL 18 service with a UTF-8 LC_CTYPE such as en_US.UTF-8.
 # Set MYCTX_TEST_ADMIN_URL to its TCP administrator URL. Run one Cargo command
 # at a time per cluster. The upgrade and vector suites require pgvector.
@@ -99,18 +99,14 @@ cargo deny check bans licenses sources advisories
 
 # Repository checks (Python 3.11+ and lychee, see CI for the pinned version):
 python3 scripts/check.py
-python3 scripts/check.py --npm
 python3 scripts/docs.py
 BASE_SHA=origin/main python3 -B .github/ci/history.py
 python3 -B -m unittest discover -s .github/ci
 python3 -B -m unittest discover -s one-click-deploy/tests
 python3 one-click-deploy/templates/render.py --check
 
-# When UI source changes (the browser suite uses Google Chrome):
-(cd server/myctx-http/ui && npm run check && npm test && npm run build && npm run test:browser)
-
-# With a fresh browser demo running, after npm ci in the console UI:
-node --test server/myctx-http/ui/tests/demo.browser.mjs
-# With webapp/dist served at the loopback address used by the webapp job:
-node --test server/myctx-http/ui/tests/wasm.browser.mjs
+# Pure-Rust Chrome browser E2E suites (uses Google Chrome):
+cargo test --locked -p myctx-browser-tests --test wasm -- --test-threads=4
+# With a fresh browser demo running on http://127.0.0.1:8091/:
+cargo test --locked -p myctx-browser-tests --test demo -- --ignored
 ```

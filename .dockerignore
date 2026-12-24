@@ -5,7 +5,7 @@ server/myctx-files/tests
 server/myctx-sources/tests
 server/myctx-store/tests
 server/myctx/tests
-server/myctx-http/ui/tests
+webapp/myctx-browser-tests/tests
 **/node_modules
 **/.env
 examples/integrations/docker/secrets

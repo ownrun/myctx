@@ -52,7 +52,7 @@ COPY postgres/src/lib.rs ./postgres/src/
 COPY postgres/migrations ./postgres/migrations
 COPY domain ./domain
 COPY server ./server
-COPY --exclude=**/dist --exclude=webapp/tests webapp ./webapp
+COPY --exclude=**/dist --exclude=webapp/myctx-browser-tests/tests webapp ./webapp
 
 # Build a fresh WebAssembly console bundle (offline, path-remapped) and embed it into the server binary.
 RUN --mount=type=cache,id=myctx-cargo-registry,target=/usr/local/cargo/registry \

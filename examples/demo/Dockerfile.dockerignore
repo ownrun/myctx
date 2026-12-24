@@ -9,6 +9,7 @@ server/myctx-files/tests
 server/myctx-sources/tests
 server/myctx-store/tests
 server/myctx/tests
+webapp/myctx-browser-tests/tests
 !postgres/Cargo.toml
 !postgres/src/lib.rs
 !postgres/migrations

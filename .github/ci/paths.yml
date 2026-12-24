@@ -16,13 +16,12 @@ server:
   - '!**/*.[mM][dD]'
   - '!docs/assets/**'
   - '!{LICENSE,deny.toml,rustfmt.toml,server.json}'
-  - '!scripts/{fmt.sh,docs.py}'
+  - '!scripts/{fmt.sh,docs.py,build-web.sh}'
   - '!.github/{ci,docker,actions}/**'
   - '!.github/workflows/{demo,release,package,publish-mcp,providers}.yml'
   - '!.github/release.py'
   - '!examples/{demo,integrations/{docker,caddy,pdf,rauthy-external-as}}/**'
   - '!one-click-deploy/**'
-  - '!server/myctx-http/ui/**'
   - '!server/{myctx-api-tests,myctx-test-support}/**'
   - '!server/{myctx,myctx-files,myctx-sources,myctx-store}/tests/**'
   - '!postgres/{tests,benchmarks}/**'
@@ -36,20 +35,11 @@ format:
 dependencies:
   - deny.toml
   - .github/ci/dependencies.sh
-  - &npm 'server/myctx-http/ui/package{,-lock}.json'
-console:
-  - &browser .github/actions/browser/**
-  - 'server/myctx-http/ui/**'
-  - '!server/myctx-http/ui/tests/{demo,wasm}.browser.mjs'
-  - '!server/myctx-http/ui/tests/wasm/**'
-embedded: 'server/myctx-http/ui/dist/**'
+embedded: 'webapp/myctx-web/dist/**'
 webapp:
-  - *browser
-  - server/myctx-http/ui/tests/browser.mjs
-  - server/myctx-http/ui/tests/wasm.browser.mjs
-  - 'server/myctx-http/ui/tests/wasm/**'
-  - *npm
+  - scripts/build-web.sh
   - 'webapp/**'
+  - '!webapp/myctx-browser-tests/tests/demo.rs'
   - 'domain/**'
   - '!**/*.[mM][dD]'
 rust:
@@ -78,7 +68,6 @@ mcp:
   - .github/actions/validate-mcp/**
   - '.github/workflows/{publish-mcp,release}.yml'
 package:
-  - *npm
   - server.json
   - .github/release.py
   - '.github/workflows/{package,release}.yml'
@@ -94,12 +83,10 @@ package:
   - &database ['postgres/migrations/**', 'server/myctx/sql/roles.sql', 'examples/compose.postgres.yaml']
   - '!**/*.[mM][dD]'
 demo:
-  - *browser
-  - server/myctx-http/ui/tests/browser.mjs
-  - server/myctx-http/ui/tests/demo.browser.mjs
-  - 'server/myctx-http/ui/dist/**'
+  - 'webapp/myctx-web/dist/**'
+  - 'webapp/myctx-browser-tests/src/**'
+  - webapp/myctx-browser-tests/tests/demo.rs
   - 'server/myctx-http/src/**'
-  - *npm
   - *database
   - *config
   - examples/demo/**
