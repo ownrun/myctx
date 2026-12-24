@@ -408,7 +408,7 @@ fn validate_and_build_oidc_provider(
 
     let mut normalized_scopes = Vec::with_capacity(raw.scopes.len());
     let mut seen_scopes = HashSet::new();
-    for scope in &raw.scopes {
+    raw.scopes.iter().try_for_each(|scope| {
         let trimmed = scope.trim();
         if trimmed.is_empty()
             || trimmed.len() > 64
@@ -421,7 +421,8 @@ fn validate_and_build_oidc_provider(
         if seen_scopes.insert(trimmed.to_string()) {
             normalized_scopes.push(trimmed.to_string());
         }
-    }
+        anyhow::Ok(())
+    })?;
     if !normalized_scopes.iter().any(|s| s == "openid") {
         bail!("{label}.scopes must include \"openid\"");
     }
@@ -455,7 +456,7 @@ fn validate_and_build_oidc_provider(
 
     let mut allowed_groups = Vec::with_capacity(raw.allowed_groups.len());
     let mut seen_groups = HashSet::new();
-    for raw_group in &raw.allowed_groups {
+    raw.allowed_groups.iter().try_for_each(|raw_group| {
         let trimmed = raw_group.trim();
         if trimmed.is_empty() || trimmed.len() > 128 || trimmed.chars().any(char::is_control) {
             bail!("invalid {label}.allowed_groups entry: {raw_group:?}");
@@ -463,7 +464,8 @@ fn validate_and_build_oidc_provider(
         if seen_groups.insert(trimmed.to_string()) {
             allowed_groups.push(trimmed.to_string());
         }
-    }
+        anyhow::Ok(())
+    })?;
 
     match raw.registration {
         ProviderRegistrationMode::Group => {
@@ -517,11 +519,11 @@ fn is_public_consumer_issuer(canonical_issuer: &str) -> bool {
     }
     if host_lower == "login.microsoftonline.com" {
         let path_lower = parsed.path().trim_end_matches('/').to_ascii_lowercase();
-        for blocked in ["/common", "/consumers", "/organizations"] {
-            if path_lower == blocked || path_lower.starts_with(&format!("{blocked}/")) {
-                return true;
-            }
-        }
+        return ["/common", "/consumers", "/organizations"]
+            .into_iter()
+            .any(|blocked| {
+                path_lower == blocked || path_lower.starts_with(&format!("{blocked}/"))
+            });
     }
     false
 }
@@ -529,7 +531,7 @@ fn is_public_consumer_issuer(canonical_issuer: &str) -> bool {
 fn validate_external_as_scope_list(raw_scopes: &[String], label: &str) -> Result<Vec<String>> {
     let mut normalized = Vec::with_capacity(raw_scopes.len());
     let mut seen = HashSet::new();
-    for scope in raw_scopes {
+    raw_scopes.iter().try_for_each(|scope| {
         let trimmed = scope.trim();
         if trimmed == AuthScope::ConsoleFull.as_str() {
             bail!("{label} must never include internal-only scope \"console:full\"");
@@ -544,7 +546,8 @@ fn validate_external_as_scope_list(raw_scopes: &[String], label: &str) -> Result
         if seen.insert(trimmed.to_string()) {
             normalized.push(trimmed.to_string());
         }
-    }
+        anyhow::Ok(())
+    })?;
     if normalized.is_empty() {
         bail!("{label} must contain at least one scope");
     }
@@ -555,8 +558,7 @@ fn validate_external_as_default_scopes(raw_scopes: &[String]) -> Result<Effectiv
     if raw_scopes.is_empty() {
         return Ok(EffectiveScopes::default());
     }
-    let mut parsed = Vec::with_capacity(raw_scopes.len());
-    for scope in raw_scopes {
+    let parsed = raw_scopes.iter().map(|scope| {
         let trimmed = scope.trim();
         if trimmed == AuthScope::ConsoleFull.as_str() {
             bail!(
@@ -568,8 +570,8 @@ fn validate_external_as_default_scopes(raw_scopes: &[String]) -> Result<Effectiv
                 "invalid auth.external_as.default_scopes entry {scope:?}: must be a canonical external capability scope (context:read, context:write, sharing:write, vault:read, vault:write, sources:read, sources:write)"
             );
         };
-        parsed.push(canonical);
-    }
+        Ok(canonical)
+    }).collect::<Result<Vec<_>>>()?;
     EffectiveScopes::from_scopes(parsed)
         .context("invalid auth.external_as.default_scopes combination")
 }
@@ -609,13 +611,14 @@ fn validate_and_build_external_as(
     let required_scopes =
         validate_external_as_scope_list(&raw.required_scopes, "auth.external_as.required_scopes")?;
 
-    for req in &required_scopes {
+    required_scopes.iter().try_for_each(|req| {
         if !scopes_supported.iter().any(|s| s == req) {
             bail!(
                 "auth.external_as.required_scopes entry {req:?} must also be listed in auth.external_as.scopes_supported"
             );
         }
-    }
+        anyhow::Ok(())
+    })?;
 
     // Ensure canonical scopes in required_scopes satisfy the write-requires-read lattice.
     let required_joined = required_scopes.join(" ");
@@ -749,22 +752,20 @@ pub fn resolve_raw_auth(raw: RawAuthConfig) -> Result<AuthConfig> {
                 bail!("[[auth.providers]] must configure at least one OIDC provider");
             }
             let require_explicit_id = list.len() > 1;
-            let mut resolved = Vec::with_capacity(list.len());
-            for (idx, item) in list.into_iter().enumerate() {
-                let label = format!("auth.providers[{idx}]");
-                resolved.push(validate_and_build_oidc_provider(
-                    item,
-                    &label,
-                    require_explicit_id,
-                )?);
-            }
-            resolved
+
+            list.into_iter()
+                .enumerate()
+                .map(|(idx, item)| {
+                    let label = format!("auth.providers[{idx}]");
+                    validate_and_build_oidc_provider(item, &label, require_explicit_id)
+                })
+                .collect::<Result<Vec<_>>>()?
         }
     };
 
     let mut seen_ids = HashSet::with_capacity(providers.len());
     let mut seen_issuers = HashSet::with_capacity(providers.len());
-    for provider in &providers {
+    providers.iter().try_for_each(|provider| {
         if !seen_ids.insert(provider.id.clone()) {
             bail!("duplicate OIDC provider id: {}", provider.id);
         }
@@ -774,7 +775,8 @@ pub fn resolve_raw_auth(raw: RawAuthConfig) -> Result<AuthConfig> {
                 provider.issuer_trimmed()
             );
         }
-    }
+        anyhow::Ok(())
+    })?;
 
     let external_as = validate_and_build_external_as(raw.external_as, &providers)?;
     let sessions = validate_sessions_config(raw.sessions)?;

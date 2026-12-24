@@ -281,22 +281,23 @@ impl Config {
         // Enforce runtime S3 credentials (S3Encrypted only) & age identities (ALL encrypted stores) in strict mode.
         let s3_names = self.files.s3_store_names();
         let single_s3 = s3_names.len() == 1;
-        for name in &s3_names {
+        s3_names.iter().try_for_each(|name| {
             if let Some(filter) = target_store
                 && name != filter
             {
-                continue;
+                return anyhow::Ok(());
             }
             if self.secrets.s3_credentials(name).is_none() {
                 bail!("{}", missing_s3_creds_message(name, single_s3));
             }
-        }
+            anyhow::Ok(())
+        })?;
         if files_mode == FilesValidationMode::Strict && require_identities {
-            for name in self.files.encrypted_store_names() {
+            self.files.encrypted_store_names().into_iter().try_for_each(|name| {
                 if let Some(filter) = target_store
                     && &name != filter
                 {
-                    continue;
+                    return anyhow::Ok(());
                 }
                 let Some(identities) = self.secrets.store_identities(&name) else {
                     let upper = name.env_suffix();
@@ -309,7 +310,8 @@ impl Config {
                         "age identities for store {name:?} exceed maximum size of {MAX_IDENTITIES_BYTES} bytes"
                     );
                 }
-            }
+                anyhow::Ok(())
+            })?;
         }
 
         if self.sources.poll_tick_secs < 10 {

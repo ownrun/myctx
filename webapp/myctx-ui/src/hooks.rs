@@ -55,14 +55,9 @@ pub fn trap_dialog_tab(dialog: &web_sys::Element, ev: &web_sys::KeyboardEvent) {
     let Ok(list) = dialog.query_selector_all(FOCUSABLE_SELECTOR) else {
         return;
     };
-    let mut focusables = Vec::new();
-    for idx in 0..list.length() {
-        if let Some(node) = list.item(idx)
-            && let Ok(el) = node.dyn_into::<web_sys::HtmlElement>()
-        {
-            focusables.push(el);
-        }
-    }
+    let focusables: Vec<_> = (0..list.length())
+        .filter_map(|idx| list.item(idx)?.dyn_into::<web_sys::HtmlElement>().ok())
+        .collect();
     if focusables.is_empty() {
         ev.prevent_default();
         return;

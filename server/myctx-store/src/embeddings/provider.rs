@@ -202,17 +202,20 @@ mod tests {
 
     #[test]
     fn checks_batch_shape_and_values() -> Result<()> {
-        for (vector, valid) in [
+        [
             (vec![1.0; DIMENSIONS], true),
             (vec![0.0; DIMENSIONS], false),
             (vec![1.0; 12], false),
-        ] {
+        ]
+        .into_iter()
+        .try_for_each(|(vector, valid)| {
             let bytes = serde_json::to_vec(
                 &serde_json::json!({"success":true, "result":{"data":[vector]}}),
             )?;
             assert_eq!(decode(&bytes, 1).is_ok(), valid);
             assert!(decode(&bytes, 2).is_err());
-        }
+            anyhow::Ok(())
+        })?;
         assert!(decode(br#"{"success":false}"#, 1).is_err());
         Ok(())
     }

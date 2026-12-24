@@ -155,16 +155,18 @@ fn documents_query_rejects_invalid_tags_origin_and_source_prefix() -> anyhow::Re
     );
 
     // Invalid source_prefix: too short, too long, non-hex
-    for bad in ["1234567", &"a".repeat(33), "zzzzzzzz", "1234-5678"] {
-        assert!(
-            parse_documents_params(&DocumentsQuery {
-                source_prefix: Some(bad.into()),
-                ..Default::default()
-            })
-            .is_err(),
-            "expected source_prefix `{bad}` to be rejected"
-        );
-    }
+    ["1234567", &"a".repeat(33), "zzzzzzzz", "1234-5678"]
+        .into_iter()
+        .for_each(|bad| {
+            assert!(
+                parse_documents_params(&DocumentsQuery {
+                    source_prefix: Some(bad.into()),
+                    ..Default::default()
+                })
+                .is_err(),
+                "expected source_prefix `{bad}` to be rejected"
+            );
+        });
     // Valid 8-char and 32-char hex prefixes accepted
     assert_eq!(
         parse_source_prefix(Some("deadbeef"))?.as_deref(),

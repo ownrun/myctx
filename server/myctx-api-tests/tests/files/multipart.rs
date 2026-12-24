@@ -44,13 +44,16 @@ fn make_pdf_payload(len: usize, seed: u8) -> Vec<u8> {
     let prefix = b"%PDF-1.7\n";
     let head_len = prefix.len().min(len);
     out[..head_len].copy_from_slice(&prefix[..head_len]);
-    for (idx, b) in out.iter_mut().enumerate().skip(head_len) {
-        *b = seed
-            .wrapping_mul(31)
-            .wrapping_add((idx & 0xFF) as u8)
-            .wrapping_add(((idx >> 8) & 0xFF) as u8)
-            .wrapping_add(((idx >> 16) & 0xFF) as u8);
-    }
+    out.iter_mut()
+        .enumerate()
+        .skip(head_len)
+        .for_each(|(idx, b)| {
+            *b = seed
+                .wrapping_mul(31)
+                .wrapping_add((idx & 0xFF) as u8)
+                .wrapping_add(((idx >> 8) & 0xFF) as u8)
+                .wrapping_add(((idx >> 16) & 0xFF) as u8);
+        });
     out
 }
 
@@ -904,9 +907,9 @@ async fn retry_after_interrupted_part(env: &TestServer, fixture: UploadFixture) 
     let part2_v1 = payload_splice[PART_PLAINTEXT_BYTES..2 * PART_PLAINTEXT_BYTES].to_vec();
     let mut part2_v2 = part2_v1.clone();
     // Mutate bytes across all 5 chunks of Part 2 on retry!
-    for chunk_idx in 0..(PART_CHUNKS as usize) {
+    (0..(PART_CHUNKS as usize)).for_each(|chunk_idx| {
         part2_v2[chunk_idx * MIB + 128] ^= 0xA5;
-    }
+    });
     payload_splice[PART_PLAINTEXT_BYTES..2 * PART_PLAINTEXT_BYTES].copy_from_slice(&part2_v2);
 
     let init_sp: Value = env
@@ -1003,8 +1006,8 @@ async fn retry_after_interrupted_part(env: &TestServer, fixture: UploadFixture) 
     assert_eq!(attempts[1].len(), expected_part_ct);
 
     let mut nonces: HashSet<[u8; LCB2_NONCE_BYTES]> = HashSet::new();
-    for attempt_ct in &attempts {
-        for chunk_idx in 0..(PART_CHUNKS as usize) {
+    attempts.iter().for_each(|attempt_ct| {
+        (0..(PART_CHUNKS as usize)).for_each(|chunk_idx| {
             let offset = chunk_idx * (LCB2_FULL_RECORD_BYTES as usize);
             let mut nonce = [0u8; LCB2_NONCE_BYTES];
             nonce.copy_from_slice(&attempt_ct[offset..offset + LCB2_NONCE_BYTES]);
@@ -1012,8 +1015,8 @@ async fn retry_after_interrupted_part(env: &TestServer, fixture: UploadFixture) 
                 nonces.insert(nonce),
                 "AEAD nonce reuse detected on Part 2 retry chunk {chunk_idx}!"
             );
-        }
-    }
+        });
+    });
     assert_eq!(nonces.len(), (PART_CHUNKS as usize) * 2);
 
     // Finish Part 3 and complete -> intact GET returns exact attempt-2 plaintext.

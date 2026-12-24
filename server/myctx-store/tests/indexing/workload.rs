@@ -396,12 +396,12 @@ async fn keyword_search(env: &StoreFixture) -> Result<()> {
 
     // Only the selected page should render, even with a cached plan.
     load_search_previews(&mut tx, &mut hits[3..5], query.query.as_deref()).await?;
-    for (pos, hit) in hits.iter().enumerate() {
+    hits.iter().enumerate().for_each(|(pos, hit)| {
         assert_eq!(
             hit.snippet.as_deref(),
             (3..5).contains(&pos).then_some("abcdefgh")
         );
-    }
+    });
     // A changed version or narrower read scope must suppress the second read.
     hits[5].version -= 1;
     load_search_previews(&mut tx, &mut hits[5..6], query.query.as_deref()).await?;
@@ -423,18 +423,18 @@ async fn keyword_search(env: &StoreFixture) -> Result<()> {
     );
     let after = checks(&mut tx).await?;
     tx.rollback().await?;
-    for (pos, hit) in hits.iter().enumerate() {
+    hits.iter().enumerate().for_each(|(pos, hit)| {
         assert!(hit.my_access_level >= 1);
         if !(3..5).contains(&pos) {
             assert!(hit.matches.is_none());
-            continue;
+            return;
         }
         assert_eq!(hit.match_type.as_deref(), Some("title+fts"));
         assert_eq!(
             hit.matches.as_ref().map(|m| &m[0]["filename"]),
             Some(&serde_json::json!("review.txt"))
         );
-    }
+    });
     assert_eq!(
         after.4 - ranked.4,
         4,

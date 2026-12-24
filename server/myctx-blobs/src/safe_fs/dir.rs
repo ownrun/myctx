@@ -719,19 +719,16 @@ impl SafeDir {
             Mode::empty(),
         )
         .map_err(io::Error::from)?;
-        let mut dir = Dir::new(iter_fd).map_err(io::Error::from)?;
-        let mut names = Vec::new();
-        while let Some(entry_res) = dir.read() {
-            let entry = entry_res.map_err(io::Error::from)?;
-            let Ok(name) = entry.file_name().to_str() else {
-                continue;
-            };
-            if name == "." || name == ".." {
-                continue;
-            }
-            names.push(name.to_string());
-        }
-        Ok(names)
+        Dir::new(iter_fd)
+            .map_err(io::Error::from)?
+            .filter_map(|entry| match entry {
+                Ok(entry) => {
+                    let name = entry.file_name().to_str().ok()?;
+                    (name != "." && name != "..").then(|| Ok(name.to_string()))
+                }
+                Err(err) => Some(Err(io::Error::from(err))),
+            })
+            .collect()
     }
 
     /// Durably synchronize this directory descriptor.
@@ -897,14 +894,15 @@ where
             root.display()
         );
     }
-    for comp in root.components() {
+    root.components().try_for_each(|comp| {
         if matches!(comp, Component::ParentDir | Component::CurDir) {
             bail!(
                 "encrypted local store root must not contain '.' or '..' components: {}",
                 root.display()
             );
         }
-    }
+        anyhow::Ok(())
+    })?;
 
     match openat(
         CWD,
@@ -981,7 +979,7 @@ where
     }
 
     // Open the first pre-existing ancestor (propagating any error rather than skipping sync).
-    let mut parent_fd = openat(
+    let parent_fd = openat(
         CWD,
         ancestor,
         OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC,
@@ -995,74 +993,66 @@ where
             root.display()
         )
     })?;
-    let mut cur_path = ancestor.to_path_buf();
+    let cur_path = ancestor.to_path_buf();
     let mut before_leaf = Some(before_leaf_mkdir);
-    let mut leaf_fd: Option<OwnedFd> = None;
     let mut leaf_created = false;
     let mut created_leaf_parent: Option<(OwnedFd, OsString)> = None;
 
-    for (idx, comp) in missing_components.iter().enumerate() {
-        let is_leaf = idx + 1 == missing_components.len();
-        let next_path = cur_path.join(comp);
-        if is_leaf && let Some(hook) = before_leaf.take() {
-            hook().with_context(|| {
-                format!("pre-leaf mkdir hook failed for {}", next_path.display())
+    let (leaf_fd, _) = missing_components.iter().enumerate().try_fold(
+        (parent_fd, cur_path),
+        |(parent_fd, cur_path), (idx, comp)| {
+            let is_leaf = idx + 1 == missing_components.len();
+            let next_path = cur_path.join(comp);
+            if is_leaf && let Some(hook) = before_leaf.take() {
+                hook().with_context(|| {
+                    format!("pre-leaf mkdir hook failed for {}", next_path.display())
+                })?;
+            }
+            let mode = Mode::from_raw_mode(if is_leaf { 0o700 } else { 0o777 });
+            let created_this = match mkdirat(&parent_fd, comp.as_os_str(), mode) {
+                Ok(()) => true,
+                Err(Errno::EXIST) => false,
+                Err(err) => {
+                    return Err(io::Error::from(err)).with_context(|| {
+                        format!(
+                            "failed creating directory {} while initializing {}",
+                            next_path.display(),
+                            root.display()
+                        )
+                    });
+                }
+            };
+            // Durability barrier: sync the parent holding the component before descending.
+            sync_fd(&parent_fd).with_context(|| {
+                format!(
+                    "failed syncing parent directory {} after creating {}",
+                    cur_path.display(),
+                    next_path.display()
+                )
             })?;
-        }
-        let mode = Mode::from_raw_mode(if is_leaf { 0o700 } else { 0o777 });
-        let created_this = match mkdirat(&parent_fd, comp.as_os_str(), mode) {
-            Ok(()) => true,
-            Err(Errno::EXIST) => false,
-            Err(err) => {
-                return Err(io::Error::from(err)).with_context(|| {
-                    format!(
-                        "failed creating directory {} while initializing {}",
-                        next_path.display(),
-                        root.display()
-                    )
-                });
-            }
-        };
-        // Durability barrier: sync the parent holding the component before descending.
-        sync_fd(&parent_fd).with_context(|| {
-            format!(
-                "failed syncing parent directory {} after creating {}",
-                cur_path.display(),
-                next_path.display()
+            let child_fd = openat(
+                &parent_fd,
+                comp.as_os_str(),
+                OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+                Mode::empty(),
             )
-        })?;
-        let child_fd = openat(
-            &parent_fd,
-            comp.as_os_str(),
-            OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
-            Mode::empty(),
-        )
-        .map_err(io::Error::from)
-        .with_context(|| {
-            format!(
-                "failed opening directory {} with O_DIRECTORY|O_NOFOLLOW",
-                next_path.display()
-            )
-        })?;
-        if is_leaf {
-            leaf_fd = Some(child_fd);
-            leaf_created = created_this;
-            if created_this {
-                created_leaf_parent = Some((parent_fd, comp.clone()));
+            .map_err(io::Error::from)
+            .with_context(|| {
+                format!(
+                    "failed opening directory {} with O_DIRECTORY|O_NOFOLLOW",
+                    next_path.display()
+                )
+            })?;
+            if is_leaf {
+                leaf_created = created_this;
+                if created_this {
+                    created_leaf_parent = Some((parent_fd, comp.clone()));
+                }
             }
-            break;
-        }
-        parent_fd = child_fd;
-        cur_path = next_path;
-    }
-
-    let fd = leaf_fd.ok_or_else(|| {
-        anyhow::anyhow!(
-            "internal error: failed opening leaf directory for {}",
-            root.display()
-        )
-    })?;
-    let dir = SafeDir::from_opened_dir_fd(fd, root.to_path_buf(), false)?;
+            anyhow::Ok((child_fd, next_path))
+        },
+    )?;
+    let dir = SafeDir::from_opened_dir_fd(leaf_fd, root.to_path_buf(), false)?;
     Ok(OpenedOrCreatedRootDir {
         dir,
         leaf_created,

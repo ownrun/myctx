@@ -326,17 +326,19 @@ mod tests {
         assert!(!pre_timeout.ambiguous);
 
         // Reads are never ambiguous across transport or HTTP errors.
-        for (end, status) in [
+        [
             (End::Caller, None),
             (End::Timeout, None),
             (End::Timeout, Some(200)),
             (End::Network, None),
             (End::BodyRead, Some(200)),
-        ] {
+        ]
+        .into_iter()
+        .for_each(|(end, status)| {
             let err = ApiClientError::transport(Effect::Read, end, status, None, "boom");
             assert!(!err.ambiguous, "read end={end:?} must not be ambiguous");
             assert!(!(err.aborted && err.timed_out));
-        }
+        });
         assert!(
             !parse_api_error_for_effect(Effect::Read, 503, "Service Unavailable", None).ambiguous
         );

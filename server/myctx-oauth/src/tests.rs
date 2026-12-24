@@ -49,7 +49,7 @@ fn auth_cookie_builds_exact_security_attributes_for_http_and_https() {
 fn validate_oidc_endpoint_url_blocks_rfc6890_non_public_ips_on_non_issuer_origins()
 -> anyhow::Result<()> {
     let issuer = url::Url::parse("https://id.example.com/auth/v1")?;
-    for blocked in [
+    [
         "https://127.0.0.1/jwks",
         "https://10.0.0.1/jwks",
         "https://100.64.0.10/jwks",
@@ -62,12 +62,14 @@ fn validate_oidc_endpoint_url_blocks_rfc6890_non_public_ips_on_non_issuer_origin
         "https://[2001::1]/jwks",
         "https://[2002:7f00:1::1]/jwks",
         "https://localhost/jwks",
-    ] {
+    ]
+    .into_iter()
+    .for_each(|blocked| {
         assert!(
             broker::validate_oidc_endpoint_url(blocked, "jwks_uri", &issuer, false).is_err(),
             "expected SSRF guard to block {blocked}"
         );
-    }
+    });
     assert!(
         broker::validate_oidc_endpoint_url(
             "https://142.250.185.109/jwks",

@@ -216,12 +216,12 @@ fn validate_email_external_key_enforces_exact_source_bound_hash_format() {
         "Subject: Bank Statement".to_string(),
         String::new(),
     ];
-    for bad in bad_cases {
+    bad_cases.into_iter().for_each(|bad| {
         assert!(
             validate_email_external_key(src_a, &bad).is_err(),
             "expected invalid key {bad:?} to be rejected"
         );
-    }
+    });
 }
 
 #[test]
@@ -237,18 +237,20 @@ fn validate_paperless_external_key_and_config_roundtrip() -> anyhow::Result<()> 
     assert!(validate_paperless_external_key(src_b, &valid).is_err());
 
     // Leading zero, doc_id 0, >12 digits, non-digits rejected
-    for bad in [
+    [
         format!("paperless:{}:0", src_a.simple()),
         format!("paperless:{}:0418", src_a.simple()),
         format!("paperless:{}:1234567890123", src_a.simple()),
         format!("paperless:{}:418abc", src_a.simple()),
         format!("paperless:{}:", src_a.simple()),
-    ] {
+    ]
+    .into_iter()
+    .for_each(|bad| {
         assert!(
             validate_paperless_external_key(src_a, &bad).is_err(),
             "expected invalid paperless key {bad:?} to be rejected"
         );
-    }
+    });
 
     // PaperlessSourceConfig validation & JSON roundtrip
     let mut cfg = PaperlessSourceConfig {

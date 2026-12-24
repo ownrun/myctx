@@ -54,29 +54,18 @@ fn split_lines(text: &str) -> Vec<&str> {
     if text.is_empty() {
         return Vec::new();
     }
-    let bytes = text.as_bytes();
-    let mut out = Vec::new();
-    let mut start = 0usize;
-    let mut i = 0usize;
-    while i < bytes.len() {
-        if bytes[i] == b'\r' {
-            out.push(&text[start..i]);
-            if i + 1 < bytes.len() && bytes[i + 1] == b'\n' {
-                i += 2;
-            } else {
-                i += 1;
-            }
-            start = i;
-        } else if bytes[i] == b'\n' {
-            out.push(&text[start..i]);
-            i += 1;
-            start = i;
-        } else {
-            i += 1;
-        }
-    }
-    out.push(&text[start..]);
-    out
+    let mut rest = Some(text);
+    std::iter::from_fn(|| {
+        let line = rest?;
+        let Some(end) = line.find(['\r', '\n']) else {
+            rest = None;
+            return Some(line);
+        };
+        let tail = &line[end..];
+        rest = Some(tail.strip_prefix("\r\n").unwrap_or(&tail[1..]));
+        Some(&line[..end])
+    })
+    .collect()
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -110,120 +99,104 @@ fn myers_diff(a: &[&str], b: &[&str], max_d: usize) -> Option<Vec<EditOp>> {
     let mut v = vec![0isize; size];
     let mut trace: Vec<Vec<isize>> = Vec::new();
 
-    for d in 0..=limit {
-        trace.push(v.clone());
-        let mut next = v.clone();
-        let d_i = d as isize;
-        let mut k = -d_i;
-        while k <= d_i {
-            let mut x = if k == -d_i
-                || (k != d_i && get_v(&v, k - 1 + offset) < get_v(&v, k + 1 + offset))
-            {
-                get_v(&v, k + 1 + offset)
-            } else {
-                get_v(&v, k - 1 + offset) + 1
-            };
-            let mut y = x - k;
-            while (x as usize) < n && (y as usize) < m && a[x as usize] == b[y as usize] {
-                x += 1;
-                y += 1;
+    (0..=limit)
+        .find_map(|d| {
+            trace.push(v.clone());
+            let mut next = v.clone();
+            let d_i = d as isize;
+            let reached_end = (-d_i..=d_i).step_by(2).any(|k| {
+                let start = if k == -d_i
+                    || (k != d_i && get_v(&v, k - 1 + offset) < get_v(&v, k + 1 + offset))
+                {
+                    get_v(&v, k + 1 + offset)
+                } else {
+                    get_v(&v, k - 1 + offset) + 1
+                };
+                let matching = a
+                    .iter()
+                    .skip(start as usize)
+                    .zip(b.iter().skip((start - k) as usize))
+                    .take_while(|(left, right)| left == right)
+                    .count();
+                let x = start + matching as isize;
+                set_v(&mut next, k + offset, x);
+                (x as usize) >= n && ((x - k) as usize) >= m
+            });
+            if reached_end {
+                return Some(backtrack(&trace, n, m, offset));
             }
-            set_v(&mut next, k + offset, x);
-            if (x as usize) >= n && (y as usize) >= m {
-                let mut ops = Vec::new();
-                let mut bx = n as isize;
-                let mut by = m as isize;
-                for step in (1..=d).rev() {
-                    let prev_v = trace.get(step)?;
-                    let step_i = step as isize;
-                    let cur_k = bx - by;
-                    let prev_k = if cur_k == -step_i
-                        || (cur_k != step_i
-                            && get_v(prev_v, cur_k - 1 + offset)
-                                < get_v(prev_v, cur_k + 1 + offset))
-                    {
-                        cur_k + 1
-                    } else {
-                        cur_k - 1
-                    };
-                    let prev_x = get_v(prev_v, prev_k + offset);
-                    let prev_y = prev_x - prev_k;
+            v = next;
+            None
+        })
+        .flatten()
+}
 
-                    while bx > prev_x && by > prev_y {
-                        ops.push(EditOp::Eq);
-                        bx -= 1;
-                        by -= 1;
-                    }
-                    if bx == prev_x {
-                        ops.push(EditOp::Add);
-                    } else {
-                        ops.push(EditOp::Del);
-                    }
-                    bx = prev_x;
-                    by = prev_y;
-                }
-                while bx > 0 && by > 0 {
-                    ops.push(EditOp::Eq);
-                    bx -= 1;
-                    by -= 1;
-                }
-                ops.reverse();
-                return Some(ops);
-            }
-            k += 2;
-        }
-        v = next;
-    }
+fn backtrack(trace: &[Vec<isize>], n: usize, m: usize, offset: isize) -> Option<Vec<EditOp>> {
+    let mut ops = Vec::new();
+    let mut bx = n as isize;
+    let mut by = m as isize;
+    (1..trace.len()).rev().try_for_each(|step| {
+        let prev_v = trace.get(step)?;
+        let step_i = step as isize;
+        let cur_k = bx - by;
+        let prev_k = if cur_k == -step_i
+            || (cur_k != step_i
+                && get_v(prev_v, cur_k - 1 + offset) < get_v(prev_v, cur_k + 1 + offset))
+        {
+            cur_k + 1
+        } else {
+            cur_k - 1
+        };
+        let prev_x = get_v(prev_v, prev_k + offset);
+        let prev_y = prev_x - prev_k;
 
-    None
+        let diagonal = (bx - prev_x).min(by - prev_y).max(0);
+        ops.extend(std::iter::repeat_n(EditOp::Eq, diagonal as usize));
+        ops.push(if bx - diagonal == prev_x {
+            EditOp::Add
+        } else {
+            EditOp::Del
+        });
+        bx = prev_x;
+        by = prev_y;
+        Some(())
+    })?;
+    ops.extend(std::iter::repeat_n(EditOp::Eq, bx.min(by).max(0) as usize));
+    ops.reverse();
+    Some(ops)
 }
 
 fn collapse_unchanged(lines: Vec<DiffLine>) -> Vec<DiffRenderItem> {
     let mut out = Vec::new();
     let mut collapse_id = 0usize;
     let total = lines.len();
-    let mut i = 0usize;
+    let mut run_end = 0usize;
 
-    while i < total {
-        if lines[i].kind != DiffLineKind::Context {
-            out.push(DiffRenderItem::Line(lines[i].clone()));
-            i += 1;
-            continue;
-        }
-
-        let run_start = i;
-        while i < total && lines[i].kind == DiffLineKind::Context {
-            i += 1;
-        }
-        let run_end = i;
-        let run_len = run_end - run_start;
-
-        if run_len < COLLAPSE_MIN_RUN {
-            for line in &lines[run_start..run_end] {
-                out.push(DiffRenderItem::Line(line.clone()));
+    lines
+        .chunk_by(|left, right| {
+            left.kind == DiffLineKind::Context && right.kind == DiffLineKind::Context
+        })
+        .for_each(|run| {
+            let run_start = run_end;
+            run_end += run.len();
+            if run.len() < COLLAPSE_MIN_RUN {
+                out.extend(run.iter().cloned().map(DiffRenderItem::Line));
+                return;
             }
-            continue;
-        }
 
-        let head_keep = if run_start == 0 { 0 } else { CONTEXT_KEEP };
-        let tail_keep = if run_end == total { 0 } else { CONTEXT_KEEP };
-        let hidden_start = run_start + head_keep;
-        let hidden_end = run_end.saturating_sub(tail_keep);
+            let head_keep = if run_start == 0 { 0 } else { CONTEXT_KEEP };
+            let tail_keep = if run_end == total { 0 } else { CONTEXT_KEEP };
+            let (head, rest) = run.split_at(head_keep);
+            let (hidden, tail) = rest.split_at(rest.len() - tail_keep);
 
-        for line in &lines[run_start..hidden_start] {
-            out.push(DiffRenderItem::Line(line.clone()));
-        }
-        if hidden_end > hidden_start {
+            out.extend(head.iter().cloned().map(DiffRenderItem::Line));
             out.push(DiffRenderItem::Collapsed {
                 id: collapse_id,
-                lines: lines[hidden_start..hidden_end].to_vec(),
+                lines: hidden.to_vec(),
             });
             collapse_id += 1;
-        }
-        for line in &lines[hidden_end..run_end] {
-            out.push(DiffRenderItem::Line(line.clone()));
-        }
-    }
+            out.extend(tail.iter().cloned().map(DiffRenderItem::Line));
+        });
 
     out
 }
@@ -244,15 +217,13 @@ pub fn compute_line_diff(before: &str, after: &str) -> LineDiffResult {
 
     // O(N) common prefix/suffix trimming keeps large documents with localized edits fast
     // and well within the Myers edit-distance budget.
-    let mut prefix = 0usize;
-    let min_len = a.len().min(b.len());
-    while prefix < min_len && a[prefix] == b[prefix] {
-        prefix += 1;
-    }
-    let mut suffix = 0usize;
-    while suffix < (min_len - prefix) && a[a.len() - 1 - suffix] == b[b.len() - 1 - suffix] {
-        suffix += 1;
-    }
+    let prefix = a.iter().zip(&b).take_while(|(x, y)| x == y).count();
+    let suffix = a[prefix..]
+        .iter()
+        .rev()
+        .zip(b[prefix..].iter().rev())
+        .take_while(|(x, y)| x == y)
+        .count();
 
     let a_mid = &a[prefix..a.len() - suffix];
     let b_mid = &b[prefix..b.len() - suffix];
@@ -264,7 +235,7 @@ pub fn compute_line_diff(before: &str, after: &str) -> LineDiffResult {
         let mut added = 0usize;
         let mut removed = 0usize;
 
-        for line in &a[..prefix] {
+        a[..prefix].iter().for_each(|line| {
             old_idx += 1;
             new_idx += 1;
             lines.push(DiffLine {
@@ -273,47 +244,45 @@ pub fn compute_line_diff(before: &str, after: &str) -> LineDiffResult {
                 new_line: Some(new_idx),
                 text: (*line).to_string(),
             });
-        }
+        });
 
-        for op in mid_ops {
-            match op {
-                EditOp::Eq => {
-                    let text = a.get(old_idx).copied().unwrap_or_default().to_string();
-                    old_idx += 1;
-                    new_idx += 1;
-                    lines.push(DiffLine {
-                        kind: DiffLineKind::Context,
-                        old_line: Some(old_idx),
-                        new_line: Some(new_idx),
-                        text,
-                    });
-                }
-                EditOp::Del => {
-                    let text = a.get(old_idx).copied().unwrap_or_default().to_string();
-                    old_idx += 1;
-                    removed += 1;
-                    lines.push(DiffLine {
-                        kind: DiffLineKind::Del,
-                        old_line: Some(old_idx),
-                        new_line: None,
-                        text,
-                    });
-                }
-                EditOp::Add => {
-                    let text = b.get(new_idx).copied().unwrap_or_default().to_string();
-                    new_idx += 1;
-                    added += 1;
-                    lines.push(DiffLine {
-                        kind: DiffLineKind::Add,
-                        old_line: None,
-                        new_line: Some(new_idx),
-                        text,
-                    });
-                }
+        mid_ops.into_iter().for_each(|op| match op {
+            EditOp::Eq => {
+                let text = a.get(old_idx).copied().unwrap_or_default().to_string();
+                old_idx += 1;
+                new_idx += 1;
+                lines.push(DiffLine {
+                    kind: DiffLineKind::Context,
+                    old_line: Some(old_idx),
+                    new_line: Some(new_idx),
+                    text,
+                });
             }
-        }
+            EditOp::Del => {
+                let text = a.get(old_idx).copied().unwrap_or_default().to_string();
+                old_idx += 1;
+                removed += 1;
+                lines.push(DiffLine {
+                    kind: DiffLineKind::Del,
+                    old_line: Some(old_idx),
+                    new_line: None,
+                    text,
+                });
+            }
+            EditOp::Add => {
+                let text = b.get(new_idx).copied().unwrap_or_default().to_string();
+                new_idx += 1;
+                added += 1;
+                lines.push(DiffLine {
+                    kind: DiffLineKind::Add,
+                    old_line: None,
+                    new_line: Some(new_idx),
+                    text,
+                });
+            }
+        });
 
-        for line in &a[a.len() - suffix..] {
+        a[a.len() - suffix..].iter().for_each(|line| {
             old_idx += 1;
             new_idx += 1;
             lines.push(DiffLine {
@@ -322,7 +291,7 @@ pub fn compute_line_diff(before: &str, after: &str) -> LineDiffResult {
                 new_line: Some(new_idx),
                 text: (*line).to_string(),
             });
-        }
+        });
 
         return LineDiffResult {
             too_large: false,
@@ -337,7 +306,7 @@ pub fn compute_line_diff(before: &str, after: &str) -> LineDiffResult {
     let mut lines = Vec::with_capacity(prefix + a_mid.len() + b_mid.len() + suffix);
     let mut old_idx = 0usize;
     let mut new_idx = 0usize;
-    for line in &a[..prefix] {
+    a[..prefix].iter().for_each(|line| {
         old_idx += 1;
         new_idx += 1;
         lines.push(DiffLine {
@@ -346,8 +315,8 @@ pub fn compute_line_diff(before: &str, after: &str) -> LineDiffResult {
             new_line: Some(new_idx),
             text: (*line).to_string(),
         });
-    }
-    for line in a_mid {
+    });
+    a_mid.iter().for_each(|line| {
         old_idx += 1;
         lines.push(DiffLine {
             kind: DiffLineKind::Del,
@@ -355,8 +324,8 @@ pub fn compute_line_diff(before: &str, after: &str) -> LineDiffResult {
             new_line: None,
             text: (*line).to_string(),
         });
-    }
-    for line in b_mid {
+    });
+    b_mid.iter().for_each(|line| {
         new_idx += 1;
         lines.push(DiffLine {
             kind: DiffLineKind::Add,
@@ -364,8 +333,8 @@ pub fn compute_line_diff(before: &str, after: &str) -> LineDiffResult {
             new_line: Some(new_idx),
             text: (*line).to_string(),
         });
-    }
-    for line in &a[a.len() - suffix..] {
+    });
+    a[a.len() - suffix..].iter().for_each(|line| {
         old_idx += 1;
         new_idx += 1;
         lines.push(DiffLine {
@@ -374,7 +343,7 @@ pub fn compute_line_diff(before: &str, after: &str) -> LineDiffResult {
             new_line: Some(new_idx),
             text: (*line).to_string(),
         });
-    }
+    });
     LineDiffResult {
         too_large: false,
         fallback_used: true,

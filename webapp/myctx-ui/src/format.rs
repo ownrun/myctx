@@ -153,17 +153,19 @@ pub fn format_email_date(raw: &str) -> String {
     let date = js_sys::Date::new(&wasm_bindgen::JsValue::from_f64(ms));
     let now = js_sys::Date::new_0();
     let opts = js_sys::Object::new();
-    for (key, val) in [
+    [
         ("month", "short"),
         ("day", "numeric"),
         ("hour", "numeric"),
         ("minute", "2-digit"),
-    ] {
+    ]
+    .into_iter()
+    .for_each(|(key, val)| {
         crate::report_browser_error(
             js_sys::Reflect::set(&opts, &key.into(), &val.into()),
             "format email date option",
         );
-    }
+    });
     if date.get_full_year() != now.get_full_year() {
         crate::report_browser_error(
             js_sys::Reflect::set(&opts, &"year".into(), &"numeric".into()),
@@ -248,49 +250,35 @@ pub fn middle_truncate_filename(name: &str, max_len: usize) -> String {
 /// Strip light Markdown punctuation from browse/search snippets so compact previews stay readable.
 pub fn clean_browse_snippet(raw: &str) -> String {
     // Replace inline markdown links `[label](url)` with `label`.
-    let mut unlinked = String::with_capacity(raw.len());
-    let mut rest = raw;
-    while let Some(open) = rest.find('[') {
-        unlinked.push_str(&rest[..open]);
-        let after_open = &rest[open + 1..];
-        if let Some(close) = after_open.find("](") {
-            let label = &after_open[..close];
-            let after_mid = &after_open[close + 2..];
-            if let Some(end_paren) = after_mid.find(')') {
-                unlinked.push_str(label);
-                rest = &after_mid[end_paren + 1..];
-                continue;
-            }
-        }
-        unlinked.push('[');
-        rest = after_open;
-    }
-    unlinked.push_str(rest);
+    let mut rest = Some(raw);
+    let unlinked: String = std::iter::from_fn(|| {
+        let text = rest?;
+        let Some((before, after)) = text.split_once('[') else {
+            rest = None;
+            return Some([text, ""]);
+        };
+        let link = after
+            .split_once("](")
+            .and_then(|(label, url)| Some((label, url.split_once(')')?.1)));
+        let (shown, next) = link.unwrap_or(("[", after));
+        rest = Some(next);
+        Some([before, shown])
+    })
+    .flatten()
+    .collect();
 
-    let mut out = String::with_capacity(unlinked.len());
-    for token in unlinked.split_whitespace() {
-        let stripped = token.trim_matches(|c| matches!(c, '#' | '*' | '_' | '`' | '~' | '|'));
-        if stripped.is_empty()
-            || stripped
+    let out = unlinked
+        .split_whitespace()
+        .map(|token| token.trim_matches(|c| matches!(c, '#' | '*' | '_' | '`' | '~' | '|')))
+        .filter(|token| {
+            !token
                 .chars()
                 .all(|c| matches!(c, '-' | ':' | '=' | '_' | '|'))
-        {
-            continue;
-        }
-        if !out.is_empty() {
-            out.push(' ');
-        }
-        for ch in stripped.chars() {
-            if matches!(ch, '`' | '*' | '~') {
-                continue;
-            }
-            if ch == '|' {
-                out.push(' ');
-            } else {
-                out.push(ch);
-            }
-        }
-    }
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
+        .replace(['`', '*', '~'], "")
+        .replace('|', " ");
     out.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 

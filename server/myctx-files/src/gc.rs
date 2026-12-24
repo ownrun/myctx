@@ -262,12 +262,11 @@ pub async fn run_gc_blobs_with_options(
     };
 
     // 1. Prepare ALL targeted least-privilege admin handles BEFORE connecting to PostgreSQL.
-    let mut prepared: Vec<(StoreName, PreparedGcAdmin)> = Vec::with_capacity(target_stores.len());
-    for store_name in &target_stores {
+    let prepared = target_stores.iter().map(|store_name| {
         let Some(store_cfg) = config.files.stores.get(store_name) else {
             bail!("gc-blobs target store {store_name:?} not found in config");
         };
-        match store_cfg {
+        let admin = match store_cfg {
             StoreConfig::LocalCas(local_cfg) => {
                 let local = if opts.dry_run {
                     LocalFsBlobStore::open_readonly(local_cfg.blob_dir.clone())
@@ -280,7 +279,7 @@ pub async fn run_gc_blobs_with_options(
                         local_cfg.blob_dir.display()
                     )
                 })?;
-                prepared.push((store_name.clone(), PreparedGcAdmin::LocalCas(local)));
+                PreparedGcAdmin::LocalCas(local)
             }
             StoreConfig::LocalEncrypted(enc_cfg) => {
                 // Identity-free admin handle; validates `.myctx-store` including strict
@@ -292,10 +291,7 @@ pub async fn run_gc_blobs_with_options(
                                 "gc-blobs failed opening local encrypted admin handle for {store_name:?}"
                             )
                         })?;
-                prepared.push((
-                    store_name.clone(),
-                    PreparedGcAdmin::LocalEncrypted(Box::new(admin)),
-                ));
+                PreparedGcAdmin::LocalEncrypted(Box::new(admin))
             }
             StoreConfig::S3Encrypted(s3_cfg) => {
                 let creds = config.secrets.s3_credentials(store_name).with_context(|| {
@@ -306,13 +302,11 @@ pub async fn run_gc_blobs_with_options(
                     .with_context(|| {
                         format!("gc-blobs failed initializing S3 admin handle for {store_name:?}")
                     })?;
-                prepared.push((
-                    store_name.clone(),
-                    PreparedGcAdmin::S3Encrypted(Box::new(admin)),
-                ));
+                PreparedGcAdmin::S3Encrypted(Box::new(admin))
             }
-        }
-    }
+        };
+        Ok((store_name.clone(), admin))
+    }).collect::<Result<Vec<_>>>()?;
 
     // Stage 2: Validate dirfd `(st_dev, st_ino)` non-overlap across all configured local stores.
     #[cfg(unix)]
@@ -484,7 +478,7 @@ async fn validate_referenced_stores_against_config(
     .await
     .context("gc-blobs failed checking store:* external_uri rows in vault.files")?;
 
-    for uri in &all_store_uris {
+    all_store_uris.iter().try_for_each(|uri| {
         let Some(BlobRef::StoreV1 { store, .. }) = BlobRef::parse_uri(uri) else {
             bail!(
                 "gc-blobs encountered invalid or unparseable store external_uri {uri:?} in \
@@ -498,7 +492,8 @@ async fn validate_referenced_stores_against_config(
                  to prevent wiping a renamed or repointed store"
             );
         }
-    }
+        Ok(())
+    })?;
 
     let upload_stores = sqlx::query(
         "SELECT DISTINCT store_name, store_id
@@ -509,7 +504,7 @@ async fn validate_referenced_stores_against_config(
     .await
     .context("gc-blobs failed checking non-terminal mcp.blob_uploads store references")?;
 
-    for row in upload_stores {
+    upload_stores.into_iter().try_for_each(|row| {
         let raw_name: String = row.try_get("store_name")?;
         let raw_store_id: Uuid = row.try_get("store_id")?;
         let parsed_name = StoreName::parse_strict(&raw_name).map_err(|e| {
@@ -531,9 +526,8 @@ async fn validate_referenced_stores_against_config(
                  refusing to sweep a mismatched or repointed store"
             );
         }
-    }
-
-    Ok(())
+        Ok(())
+    })
 }
 
 async fn load_local_live_references(
@@ -551,21 +545,17 @@ async fn load_local_live_references(
     .await
     .context("gc-blobs failed querying local vault.files external_uri")?;
 
-    let mut referenced = HashSet::with_capacity(uris.len());
-    for uri in &uris {
-        match BlobRef::parse_uri(uri) {
-            Some(blob_ref @ BlobRef::LocalSha256(_)) => {
-                referenced.insert(blob_ref);
-            }
+    uris.iter()
+        .map(|uri| match BlobRef::parse_uri(uri) {
+            Some(blob_ref @ BlobRef::LocalSha256(_)) => Ok(blob_ref),
             _ => {
                 bail!(
                     "gc-blobs encountered invalid local external_uri {uri:?} in vault.files; \
                      refusing to sweep to prevent data loss"
                 );
             }
-        }
-    }
-    Ok(referenced)
+        })
+        .collect()
 }
 
 async fn load_encrypted_store_live_references(
@@ -604,22 +594,19 @@ async fn load_encrypted_store_live_references(
         format!("gc-blobs failed querying vault.files external_uri for S3 store {store_name:?}")
     })?;
 
-    let mut referenced = HashSet::with_capacity(uris.len() + upload_rows.len());
-    for uri in &uris {
-        match BlobRef::parse_uri(uri) {
-            Some(BlobRef::StoreV1 { store, blob_id }) if &store == store_name => {
-                referenced.insert(BlobRef::StoreV1 { store, blob_id });
-            }
-            _ => {
-                bail!(
-                    "gc-blobs encountered invalid S3 external_uri {uri:?} for store {store_name:?} \
-                     in vault.files; refusing to sweep to prevent data loss"
-                );
-            }
+    let committed = uris.iter().map(|uri| match BlobRef::parse_uri(uri) {
+        Some(BlobRef::StoreV1 { store, blob_id }) if &store == store_name => {
+            Ok(BlobRef::StoreV1 { store, blob_id })
         }
-    }
+        _ => {
+            bail!(
+                "gc-blobs encountered invalid S3 external_uri {uri:?} for store {store_name:?} \
+                     in vault.files; refusing to sweep to prevent data loss"
+            );
+        }
+    });
 
-    for row in upload_rows {
+    let uploading = upload_rows.into_iter().map(|row| {
         let raw_id: Uuid = row.try_get("blob_id")?;
         let raw_store_id: Uuid = row.try_get("store_id")?;
         if raw_store_id != expected_store_id.as_uuid() {
@@ -635,13 +622,13 @@ async fn load_encrypted_store_live_references(
                  {store_name:?}; refusing to sweep to prevent data loss"
             )
         })?;
-        referenced.insert(BlobRef::StoreV1 {
+        Ok(BlobRef::StoreV1 {
             store: store_name.clone(),
             blob_id,
-        });
-    }
+        })
+    });
 
-    Ok(referenced)
+    committed.chain(uploading).collect()
 }
 
 /// Core paginated GC sweep logic over [`BlobStoreAdmin`] (`list_page` + `delete_batch`),
@@ -704,21 +691,21 @@ async fn sweep_unreferenced_blobs_with_limits(
         let mut to_delete: Vec<BlobRef> = Vec::new();
         let mut sizes_by_ref: HashMap<BlobRef, u64> = HashMap::new();
 
-        for entry in page.entries {
+        page.entries.into_iter().for_each(|entry| {
             stats.scanned += 1;
             if referenced.contains(&entry.blob_ref) {
                 stats.referenced += 1;
-                continue;
+                return;
             }
             // Strict timestamp safety (RFC 0008 Section 6.1): if modified_at > now (future timestamp or
             // invalid-timestamp sentinel), ALWAYS skip deletion even when grace_period == ZERO!
             let Ok(age) = now.duration_since(entry.modified_at) else {
                 stats.skipped_grace += 1;
-                continue;
+                return;
             };
             if age < grace_period {
                 stats.skipped_grace += 1;
-                continue;
+                return;
             }
             stats.eligible += 1;
             if dry_run {
@@ -728,27 +715,27 @@ async fn sweep_unreferenced_blobs_with_limits(
                 sizes_by_ref.insert(entry.blob_ref.clone(), entry.size_bytes);
                 to_delete.push(entry.blob_ref);
             }
-        }
+        });
 
         if !dry_run && !to_delete.is_empty() {
             let batch = store
                 .delete_batch(&to_delete)
                 .await
                 .context("failed deleting orphan blob batch")?;
-            for deleted_ref in batch.deleted {
+            batch.deleted.into_iter().for_each(|deleted_ref| {
                 stats.deleted += 1;
                 if let Some(sz) = sizes_by_ref.get(&deleted_ref) {
                     stats.freed_bytes = stats.freed_bytes.saturating_add(*sz);
                 }
-            }
-            for (failed_ref, reason) in batch.failed {
+            });
+            batch.failed.into_iter().for_each(|(failed_ref, reason)| {
                 stats.failed += 1;
                 tracing::warn!(
                     blob_ref = %failed_ref,
                     reason = %reason,
                     "gc-blobs failed to delete orphan blob"
                 );
-            }
+            });
         }
 
         match page.next_cursor {

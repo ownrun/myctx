@@ -695,41 +695,47 @@ mod tests {
                 .with_context(|| format!("missing tool {name}"))
         };
 
-        for ro in [
+        [
             "orient",
             "search_documents",
             "get_document",
             "search_files",
             "get_file",
-        ] {
+        ]
+        .into_iter()
+        .try_for_each(|ro| {
             let ann = by_name(ro)?.annotations.as_ref().context("annotations")?;
             assert_eq!(ann.read_only_hint, Some(true), "{ro} read_only_hint");
             assert_eq!(ann.destructive_hint, Some(false), "{ro} destructive_hint");
             assert_eq!(ann.idempotent_hint, Some(true), "{ro} idempotent_hint");
             assert_eq!(ann.open_world_hint, Some(false), "{ro} open_world_hint");
-        }
+            anyhow::Ok(())
+        })?;
 
-        for destructive in ["manage_document", "manage_circle", "manage_document_access"] {
-            let ann = by_name(destructive)?
-                .annotations
-                .as_ref()
-                .context("annotations")?;
-            assert_eq!(
-                ann.read_only_hint,
-                Some(false),
-                "{destructive} read_only_hint"
-            );
-            assert_eq!(
-                ann.destructive_hint,
-                Some(true),
-                "{destructive} destructive_hint"
-            );
-            assert_eq!(
-                ann.open_world_hint,
-                Some(false),
-                "{destructive} open_world_hint"
-            );
-        }
+        ["manage_document", "manage_circle", "manage_document_access"]
+            .into_iter()
+            .try_for_each(|destructive| {
+                let ann = by_name(destructive)?
+                    .annotations
+                    .as_ref()
+                    .context("annotations")?;
+                assert_eq!(
+                    ann.read_only_hint,
+                    Some(false),
+                    "{destructive} read_only_hint"
+                );
+                assert_eq!(
+                    ann.destructive_hint,
+                    Some(true),
+                    "{destructive} destructive_hint"
+                );
+                assert_eq!(
+                    ann.open_world_hint,
+                    Some(false),
+                    "{destructive} open_world_hint"
+                );
+                anyhow::Ok(())
+            })?;
 
         let manage_document_ann = by_name("manage_document")?
             .annotations
@@ -737,25 +743,30 @@ mod tests {
             .context("annotations")?;
         assert_eq!(manage_document_ann.idempotent_hint, Some(true));
 
-        for non_idempotent_acl in ["manage_circle", "manage_document_access"] {
-            let ann = by_name(non_idempotent_acl)?
-                .annotations
-                .as_ref()
-                .context("annotations")?;
-            assert_eq!(
-                ann.idempotent_hint,
-                Some(false),
-                "{non_idempotent_acl} idempotent_hint"
-            );
-        }
+        ["manage_circle", "manage_document_access"]
+            .into_iter()
+            .try_for_each(|non_idempotent_acl| {
+                let ann = by_name(non_idempotent_acl)?
+                    .annotations
+                    .as_ref()
+                    .context("annotations")?;
+                assert_eq!(
+                    ann.idempotent_hint,
+                    Some(false),
+                    "{non_idempotent_acl} idempotent_hint"
+                );
+                anyhow::Ok(())
+            })?;
 
-        for non_destructive_write in [
+        [
             "save_document",
             "create_upload_link",
             "upload_file",
             "get_secret",
             "manage_document_links",
-        ] {
+        ]
+        .into_iter()
+        .try_for_each(|non_destructive_write| {
             let ann = by_name(non_destructive_write)?
                 .annotations
                 .as_ref()
@@ -775,34 +786,38 @@ mod tests {
                 Some(false),
                 "{non_destructive_write} open_world_hint"
             );
-        }
+            anyhow::Ok(())
+        })?;
 
-        for ro_open_world in ["search_sources", "get_source_document"] {
-            let ann = by_name(ro_open_world)?
-                .annotations
-                .as_ref()
-                .context("annotations")?;
-            assert_eq!(
-                ann.read_only_hint,
-                Some(true),
-                "{ro_open_world} read_only_hint"
-            );
-            assert_eq!(
-                ann.destructive_hint,
-                Some(false),
-                "{ro_open_world} destructive_hint"
-            );
-            assert_eq!(
-                ann.idempotent_hint,
-                Some(true),
-                "{ro_open_world} idempotent_hint"
-            );
-            assert_eq!(
-                ann.open_world_hint,
-                Some(true),
-                "{ro_open_world} open_world_hint"
-            );
-        }
+        ["search_sources", "get_source_document"]
+            .into_iter()
+            .try_for_each(|ro_open_world| {
+                let ann = by_name(ro_open_world)?
+                    .annotations
+                    .as_ref()
+                    .context("annotations")?;
+                assert_eq!(
+                    ann.read_only_hint,
+                    Some(true),
+                    "{ro_open_world} read_only_hint"
+                );
+                assert_eq!(
+                    ann.destructive_hint,
+                    Some(false),
+                    "{ro_open_world} destructive_hint"
+                );
+                assert_eq!(
+                    ann.idempotent_hint,
+                    Some(true),
+                    "{ro_open_world} idempotent_hint"
+                );
+                assert_eq!(
+                    ann.open_world_hint,
+                    Some(true),
+                    "{ro_open_world} open_world_hint"
+                );
+                anyhow::Ok(())
+            })?;
 
         let import_ann = by_name("import_source_document")?
             .annotations
@@ -827,18 +842,20 @@ mod tests {
             .description
             .as_deref()
             .context("get_secret guidance")?;
-        for term in [
+        [
             "approval_url",
             "request_id",
             "Never poll",
             "denied",
             "rate_limited",
-        ] {
+        ]
+        .into_iter()
+        .for_each(|term| {
             assert!(
                 guidance.contains(term),
                 "get_secret guidance missing {term}"
             );
-        }
+        });
         let get_secret_ann = get_secret.annotations.as_ref().context("annotations")?;
         assert_eq!(get_secret_ann.idempotent_hint, Some(false));
 

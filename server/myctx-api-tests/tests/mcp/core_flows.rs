@@ -69,7 +69,7 @@ pub async fn tools_and_rls(
     );
     let tool_names: Vec<&str> = tools.iter().filter_map(|t| t["name"].as_str()).collect();
     assert!(!tool_names.contains(&"set_secret"));
-    for expected in [
+    [
         "get_secret",
         "upload_file",
         "search_files",
@@ -81,12 +81,14 @@ pub async fn tools_and_rls(
         "get_source_document",
         "import_source_document",
         "manage_source",
-    ] {
+    ]
+    .into_iter()
+    .for_each(|expected| {
         assert!(
             tool_names.contains(&expected),
             "missing MCP tool {expected}"
         );
-    }
+    });
 
     // 3.1 orient
     let orient_out = env.tool_ok(alice_jwt, "orient", json!({})).await?;

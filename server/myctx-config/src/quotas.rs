@@ -53,14 +53,16 @@ mod tests {
         assert!(q.any_limit(|l| l.file_bytes));
         assert!(!q.any_limit(|l| l.embedding_bytes));
         assert_eq!(q.period, QuotaPeriod::Day);
-        for invalid in [
+        [
             "period='week'",
             "[per_user]\ndocuments=-1",
             "[server]\nfiles_bytes=1",
             "[users.postgres]\nfile_bytes=0",
-        ] {
+        ]
+        .into_iter()
+        .for_each(|invalid| {
             assert!(toml::from_str::<QuotasConfig>(invalid).is_err());
-        }
+        });
         Ok(())
     }
 }

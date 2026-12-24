@@ -241,12 +241,13 @@ pub async fn create_user_invite(pool: &PgPool, args: &UsersInviteArgs) -> Result
         .map(|email| email.as_str().to_ascii_lowercase());
 
     let mut circle_set = BTreeSet::new();
-    for raw in &args.circles {
+    args.circles.iter().try_for_each(|raw| {
         if raw.trim().is_empty() {
-            continue;
+            return anyhow::Ok(());
         }
         circle_set.insert(CircleName::try_new(raw)?.into_inner());
-    }
+        anyhow::Ok(())
+    })?;
     let circles: Vec<String> = circle_set.into_iter().collect();
 
     let (token, token_hash) = generate_invite_token();

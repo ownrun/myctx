@@ -88,11 +88,7 @@ impl HttpError for AppError {
                 let mut body = serde_json::Map::new();
                 body.insert("code".to_string(), code);
                 if let Some(Value::Object(map)) = details {
-                    for (k, v) in map {
-                        if k != "code" && k != "error" {
-                            body.insert(k, v);
-                        }
-                    }
+                    body.extend(map.into_iter().filter(|(k, _)| k != "code" && k != "error"));
                 }
                 body.insert("error".to_string(), Value::Object(err_obj));
                 (status, Json(Value::Object(body))).into_response()
@@ -323,12 +319,15 @@ mod tests {
             ),
         ];
 
-        for (code, wire_name, expected_status) in cases {
-            let err = AppError::tool(code, "test");
-            assert_eq!(err.status_code(), expected_status);
-            let json = serde_json::to_value(err.mcp_error_payload())?;
-            assert_eq!(json["error"]["code"].as_str(), Some(wire_name));
-        }
+        cases
+            .into_iter()
+            .try_for_each(|(code, wire_name, expected_status)| {
+                let err = AppError::tool(code, "test");
+                assert_eq!(err.status_code(), expected_status);
+                let json = serde_json::to_value(err.mcp_error_payload())?;
+                assert_eq!(json["error"]["code"].as_str(), Some(wire_name));
+                anyhow::Ok(())
+            })?;
         Ok(())
     }
 

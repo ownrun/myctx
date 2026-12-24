@@ -703,9 +703,9 @@ pub fn DocumentsView(
             {
                 let mut exp_past = 0usize;
                 let mut exp_30 = 0usize;
-                for d in &page.documents {
+                page.documents.iter().for_each(|d| {
                     if d.archived_at.is_some() {
-                        continue;
+                        return;
                     }
                     if let Some(days) = d.days_left {
                         if days < 0 {
@@ -714,7 +714,7 @@ pub fn DocumentsView(
                             exp_30 += 1;
                         }
                     }
-                }
+                });
                 let _ = set_expired_count.try_set(exp_past);
                 let _ = set_expiring_soon_30_count.try_set(exp_30);
             }
@@ -811,7 +811,7 @@ pub fn DocumentsView(
         ];
         if let Some(ov) = overview.get() {
             let circles: BTreeSet<String> = ov.circles.into_iter().map(|c| c.circle).collect();
-            for sp in ov.spaces {
+            ov.spaces.into_iter().for_each(|sp| {
                 let is_circle = circles.contains(&sp.space);
                 let checked = cur_space == sp.space;
                 opts.push(
@@ -824,7 +824,7 @@ pub fn DocumentsView(
                         })
                         .checked(checked),
                 );
-            }
+            });
         }
         opts
     });
@@ -888,7 +888,7 @@ pub fn DocumentsView(
                     overview.get().map(|o| o.tags).unwrap_or_default()
                 }
             };
-            for t in facet_source {
+            facet_source.into_iter().for_each(|t| {
                 if !selected_tags.contains(&t.tag)
                     && (space_lower.is_empty() || t.tag.to_ascii_lowercase() != space_lower)
                 {
@@ -897,7 +897,7 @@ pub fn DocumentsView(
                             .group("Tags"),
                     );
                 }
-            }
+            });
         }
         opts
     });
@@ -1801,22 +1801,22 @@ pub fn DocumentsView(
                                         };
                                         let mut buckets: std::collections::BTreeMap<&'static str, Vec<ContentDocumentSummary>> =
                                             std::collections::BTreeMap::new();
-                                        for d in items.get() {
+                                        items.get().into_iter().for_each(|d| {
                                             let key = if group_by_expiry {
                                                 expiry_group_label(d.days_left)
                                             } else {
                                                 date_group_label(&d.updated_at, now_ms)
                                             };
                                             buckets.entry(key).or_default().push(d);
-                                        }
+                                        });
                                         let mut flat = Vec::new();
-                                        for &lbl in order {
+                                        order.iter().for_each(|&lbl| {
                                             if let Some(docs) = buckets.remove(lbl) {
-                                                for (idx, d) in docs.into_iter().enumerate() {
+                                                docs.into_iter().enumerate().for_each(|(idx, d)| {
                                                     flat.push(((idx == 0).then_some(lbl), d));
-                                                }
+                                                });
                                             }
-                                        }
+                                        });
                                         flat
                                     } else {
                                         items.get().into_iter().map(|d| (None, d)).collect()

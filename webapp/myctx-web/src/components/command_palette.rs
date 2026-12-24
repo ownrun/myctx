@@ -78,7 +78,7 @@ struct RenderedPaletteRow {
 
 fn option_dom_id(key: &str) -> String {
     let mut out = String::from("palette-opt-");
-    for byte in key.bytes() {
+    key.bytes().for_each(|byte| {
         if byte.is_ascii_alphanumeric() || byte == b'-' || byte == b'_' {
             out.push(char::from(byte));
         } else {
@@ -86,7 +86,7 @@ fn option_dom_id(key: &str) -> String {
             let hex = format!("{byte:02x}");
             out.push_str(&hex);
         }
-    }
+    });
     out
 }
 
@@ -201,9 +201,9 @@ fn build_nav_targets(
 
     if let Some(ov) = overview {
         let circles: BTreeSet<&str> = ov.circles.iter().map(|c| c.circle.as_str()).collect();
-        for sp in &ov.spaces {
+        ov.spaces.iter().for_each(|sp| {
             let Ok(space_name) = SpaceName::try_new(sp.space.clone()) else {
-                continue;
+                return;
             };
             let kind_label = if circles.contains(sp.space.as_str()) {
                 "Circle"
@@ -226,7 +226,7 @@ fn build_nav_targets(
                     archived: false,
                 },
             });
-        }
+        });
     }
 
     targets.push(NavTarget {
@@ -273,17 +273,20 @@ pub fn build_palette_entries(
     let mut out = Vec::new();
 
     if trimmed.is_empty() {
-        for doc in recent_documents.iter().take(MAX_RECENT_DOCS) {
-            out.push(PaletteEntry {
-                key: format!("recent:{}", doc.id),
-                section: PaletteSection::Recent,
-                kind: PaletteEntryKind::Document {
-                    doc: Box::new(doc.clone()),
-                    hit: None,
-                },
+        recent_documents
+            .iter()
+            .take(MAX_RECENT_DOCS)
+            .for_each(|doc| {
+                out.push(PaletteEntry {
+                    key: format!("recent:{}", doc.id),
+                    section: PaletteSection::Recent,
+                    kind: PaletteEntryKind::Document {
+                        doc: Box::new(doc.clone()),
+                        hit: None,
+                    },
+                });
             });
-        }
-        for nav in nav_targets {
+        nav_targets.into_iter().for_each(|nav| {
             out.push(PaletteEntry {
                 key: nav.key,
                 section: PaletteSection::Jump,
@@ -293,12 +296,12 @@ pub fn build_palette_entries(
                     route: nav.route,
                 },
             });
-        }
+        });
         return out;
     }
 
     let lower = trimmed.to_ascii_lowercase();
-    for doc in results.iter().take(MAX_SEARCH_RESULTS) {
+    results.iter().take(MAX_SEARCH_RESULTS).for_each(|doc| {
         let hits = doc.parsed_matches();
         if hits.is_empty() || !doc.snippet.trim().is_empty() {
             out.push(PaletteEntry {
@@ -310,7 +313,7 @@ pub fn build_palette_entries(
                 },
             });
         }
-        for hit in hits.into_iter().take(MAX_MATCHES_PER_DOC) {
+        hits.into_iter().take(MAX_MATCHES_PER_DOC).for_each(|hit| {
             out.push(PaletteEntry {
                 key: format!("res:{}:{}", doc.id, hit.unique_key()),
                 section: PaletteSection::Results,
@@ -319,10 +322,10 @@ pub fn build_palette_entries(
                     hit: Some(hit),
                 },
             });
-        }
-    }
+        });
+    });
 
-    for nav in nav_targets {
+    nav_targets.into_iter().for_each(|nav| {
         if nav.label.to_ascii_lowercase().contains(&lower)
             || nav.keywords.to_ascii_lowercase().contains(&lower)
         {
@@ -336,7 +339,7 @@ pub fn build_palette_entries(
                 },
             });
         }
-    }
+    });
 
     out.push(PaletteEntry {
         key: format!("search-all:{trimmed}"),

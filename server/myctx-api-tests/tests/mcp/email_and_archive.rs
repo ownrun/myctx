@@ -850,12 +850,12 @@ pub async fn on_demand_email(
     assert_eq!(unified_console_src["ok"], true);
     assert_eq!(unified_console_src["hit_count"], 1);
     assert_eq!(unified_console_src["new_count"], 1);
-    for hit in json_arr(&unified_all, "documents")? {
+    json_arr(&unified_all, "documents")?.iter().for_each(|hit| {
         assert!(hit["source_id"].is_string());
         assert!(hit["source_name"].is_string());
         assert_eq!(hit["folder"], "INBOX");
         assert_eq!(hit["uidvalidity"], 9001);
-    }
+    });
 
     let unified_new = env
         .tool_ok(

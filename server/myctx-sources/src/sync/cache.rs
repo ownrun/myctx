@@ -109,13 +109,13 @@ impl RawFeedHit {
                 if seen.insert(thread_id.clone()) {
                     out.push(thread_id.clone());
                 }
-                for m in members {
+                members.iter().for_each(|m| {
                     if let Some(ref k) = m.external_key
                         && seen.insert(k.clone())
                     {
                         out.push(k.clone());
                     }
-                }
+                });
             }
         }
     }
@@ -156,27 +156,27 @@ fn evict_lru_caps<K, V>(
 ) where
     K: Eq + std::hash::Hash + Clone,
 {
-    while map.keys().filter(|k| key_owner(k) == owner_user_id).count() >= max_per_owner {
-        let Some(victim) = map
+    let victims = |map: &HashMap<K, V>, owner: Option<UserId>, max: usize| -> Vec<K> {
+        let mut entries: Vec<_> = map
             .iter()
-            .filter(|(k, _)| key_owner(k) == owner_user_id)
-            .min_by_key(|(_, e)| last_used(e))
+            .filter(|(k, _)| owner.is_none_or(|owner| key_owner(k) == owner))
+            .collect();
+        let excess = (entries.len() + 1).saturating_sub(max);
+        entries.sort_by_key(|(_, e)| last_used(e));
+        entries
+            .into_iter()
+            .take(excess)
             .map(|(k, _)| k.clone())
-        else {
-            break;
-        };
-        map.remove(&victim);
-    }
-    while map.len() >= max_global {
-        let Some(victim) = map
-            .iter()
-            .min_by_key(|(_, e)| last_used(e))
-            .map(|(k, _)| k.clone())
-        else {
-            break;
-        };
-        map.remove(&victim);
-    }
+            .collect()
+    };
+    victims(map, Some(owner_user_id), max_per_owner)
+        .iter()
+        .for_each(|key| {
+            map.remove(key);
+        });
+    victims(map, None, max_global).iter().for_each(|key| {
+        map.remove(key);
+    });
 }
 
 impl FeedHeaderCache {

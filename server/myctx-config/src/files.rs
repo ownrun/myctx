@@ -690,26 +690,23 @@ fn prefixes_overlap(a: &S3Prefix, b: &S3Prefix) -> bool {
 fn normalize_lexical_path(path: &Path) -> PathBuf {
     let mut out = PathBuf::new();
     let mut has_root = false;
-    for comp in path.components() {
-        match comp {
-            Component::Prefix(p) => out.push(p.as_os_str()),
-            Component::RootDir => {
-                has_root = true;
+    path.components().for_each(|comp| match comp {
+        Component::Prefix(p) => out.push(p.as_os_str()),
+        Component::RootDir => {
+            has_root = true;
+            out.push(comp.as_os_str());
+        }
+        Component::CurDir => {}
+        Component::ParentDir => {
+            let last_is_normal = matches!(out.components().next_back(), Some(Component::Normal(_)));
+            if last_is_normal {
+                out.pop();
+            } else if !has_root {
                 out.push(comp.as_os_str());
             }
-            Component::CurDir => {}
-            Component::ParentDir => {
-                let last_is_normal =
-                    matches!(out.components().next_back(), Some(Component::Normal(_)));
-                if last_is_normal {
-                    out.pop();
-                } else if !has_root {
-                    out.push(comp.as_os_str());
-                }
-            }
-            Component::Normal(seg) => out.push(seg),
         }
-    }
+        Component::Normal(seg) => out.push(seg),
+    });
     if out.as_os_str().is_empty() {
         PathBuf::from(".")
     } else {
@@ -737,9 +734,9 @@ fn resolve_local_path_for_overlap(path: &Path) -> PathBuf {
     loop {
         if let Ok(canonical_ancestor) = fs::canonicalize(cursor) {
             let mut resolved = canonical_ancestor;
-            for seg in tail.into_iter().rev() {
+            tail.into_iter().rev().for_each(|seg| {
                 resolved.push(seg);
-            }
+            });
             return resolved;
         }
         let Some(file_name) = cursor.file_name() else {
@@ -796,7 +793,7 @@ fn validate_store_namespaces(stores: &BTreeMap<StoreName, StoreConfig>) -> Resul
     let mut s3_entries: Vec<(&StoreName, &S3StoreConfig, String)> = Vec::new();
     let mut local_entries: Vec<(&StoreName, &Path, PathBuf)> = Vec::new();
 
-    for (name, cfg) in stores {
+    stores.iter().try_for_each(|(name, cfg)| {
         if let Some(enc) = cfg.encryption()
             && let Some(store_id) = enc.store_id
             && let Some(prev) = seen_store_ids.insert(store_id, name)
@@ -822,11 +819,12 @@ fn validate_store_namespaces(stores: &BTreeMap<StoreName, StoreConfig>) -> Resul
                 local_entries.push((name, local.blob_dir.as_path(), resolved));
             }
         }
-    }
+        anyhow::Ok(())
+    })?;
 
     // 2. S3 physical namespace overlap check on (canonical_endpoint, bucket, prefix).
-    for (idx, (name_a, s3_a, endpoint_a)) in s3_entries.iter().enumerate() {
-        for (name_b, s3_b, endpoint_b) in &s3_entries[idx + 1..] {
+    s3_entries.iter().enumerate().try_for_each(|(idx, (name_a, s3_a, endpoint_a))| {
+        s3_entries[idx + 1..].iter().try_for_each(|(name_b, s3_b, endpoint_b)| {
             if endpoint_a == endpoint_b
                 && s3_a.bucket == s3_b.bucket
                 && prefixes_overlap(&s3_a.prefix, &s3_b.prefix)
@@ -839,12 +837,13 @@ fn validate_store_namespaces(stores: &BTreeMap<StoreName, StoreConfig>) -> Resul
                     s3_a.bucket
                 );
             }
-        }
-    }
+            anyhow::Ok(())
+        })
+    })?;
 
     // 3. Stage 1 local directory overlap check across all LocalCas and LocalEncrypted stores.
-    for (idx, (name_a, raw_a, resolved_a)) in local_entries.iter().enumerate() {
-        for (name_b, raw_b, resolved_b) in &local_entries[idx + 1..] {
+    local_entries.iter().enumerate().try_for_each(|(idx, (name_a, raw_a, resolved_a))| {
+        local_entries[idx + 1..].iter().try_for_each(|(name_b, raw_b, resolved_b)| {
             if local_paths_overlap(resolved_a, resolved_b) {
                 bail!(
                     "local stores {name_a:?} ({}) and {name_b:?} ({}) have equal or nested blob_dir paths (resolved: {} and {})",
@@ -854,8 +853,9 @@ fn validate_store_namespaces(stores: &BTreeMap<StoreName, StoreConfig>) -> Resul
                     resolved_b.display(),
                 );
             }
-        }
-    }
+            anyhow::Ok(())
+        })
+    })?;
 
     Ok(())
 }
@@ -881,7 +881,7 @@ fn validate_store_encryption(
     let mut seen_recipients = HashSet::with_capacity(raw.recipients.len());
     let mut has_pq = false;
     let mut has_classical = false;
-    for raw_recipient in raw.recipients {
+    raw.recipients.into_iter().try_for_each(|raw_recipient| {
         let parsed = AgeRecipient::try_new(&raw_recipient)
             .with_context(|| format!("invalid {label}.encryption.recipients entry"))?;
         if !seen_recipients.insert(parsed.as_str().to_string()) {
@@ -893,7 +893,8 @@ fn validate_store_encryption(
             has_classical = true;
         }
         recipients.push(parsed);
-    }
+        anyhow::Ok(())
+    })?;
 
     if has_pq && has_classical {
         bail!(
@@ -924,7 +925,7 @@ fn validate_store_encryption(
     let mut generations = Vec::with_capacity(raw.generations.len());
     let mut seen_gen_ids = HashSet::with_capacity(raw.generations.len());
     let mut max_gen_id: Option<u32> = None;
-    for g in raw.generations {
+    raw.generations.into_iter().try_for_each(|g| {
         if g.id == 0 {
             bail!("{label}.encryption.generations[].id must be >= 1");
         }
@@ -945,7 +946,8 @@ fn validate_store_encryption(
             id: g.id,
             commitment,
         });
-    }
+        anyhow::Ok(())
+    })?;
 
     if let Some(active_gen) = raw.active_gen {
         if active_gen == 0 {
@@ -1078,7 +1080,7 @@ pub fn resolve_raw_files(raw: RawFilesConfig, mode: FilesValidationMode) -> Resu
                 bail!("[files.stores] must configure at least one store");
             }
             let mut local_cas_count = 0usize;
-            for (raw_name, raw_store) in raw_stores {
+            raw_stores.into_iter().try_for_each(|(raw_name, raw_store)| {
                 let name = StoreName::try_new(&raw_name)
                     .with_context(|| format!("invalid store name in [files.stores.{raw_name}]"))?;
                 if stores.contains_key(&name) {
@@ -1233,7 +1235,8 @@ pub fn resolve_raw_files(raw: RawFilesConfig, mode: FilesValidationMode) -> Resu
                         stores.insert(name, StoreConfig::S3Encrypted(Box::new(s3)));
                     }
                 }
-            }
+                anyhow::Ok(())
+            })?;
         }
     }
 

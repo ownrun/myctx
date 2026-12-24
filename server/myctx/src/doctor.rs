@@ -46,13 +46,13 @@ impl DoctorReport {
 
     pub fn format_report(&self) -> String {
         let mut out = String::new();
-        for check in &self.checks {
+        self.checks.iter().for_each(|check| {
             let badge = if check.passed { "[PASS]" } else { "[FAIL]" };
             out.push_str(&format!(
                 "{} [{}] {}: {}\n",
                 badge, check.index, check.name, check.detail
             ));
-        }
+        });
         out
     }
 }
@@ -114,7 +114,7 @@ pub fn check_config_and_secrets(config: &Config) -> DoctorCheck {
 
         // 1. Provider client secrets
         let mut oidc_secret_parts = Vec::new();
-        for provider in config.auth.providers() {
+        config.auth.providers().iter().try_for_each(|provider| {
             let pid = provider.id.as_str();
             if provider.client_auth != ClientAuthMethod::None
                 && config.secrets.oidc_client_secret(pid).is_none()
@@ -134,7 +134,8 @@ pub fn check_config_and_secrets(config: &Config) -> DoctorCheck {
             } else if config.secrets.oidc_client_secret(pid).is_some() {
                 oidc_secret_parts.push(format!("{pid}:env var"));
             }
-        }
+            anyhow::Ok(())
+        })?;
         if !oidc_secret_parts.is_empty() {
             parts.push(format!(
                 "OIDC client secrets ok ({})",
@@ -448,11 +449,11 @@ async fn verify_encrypted_store_keys(
     let min_next_gen = enc.require_min_next_gen()?;
 
     let listed = backend.list_generations().await?;
-    for name in &listed.non_canonical {
+    listed.non_canonical.iter().for_each(|name| {
         warnings.push(format!(
             "non-canonical key filename {name:?} in {location_label}"
         ));
-    }
+    });
 
     // Eagerly read, decrypt, and commitment-verify EVERY allowlisted generation (zeroizing KEKs).
     let mut configured_gen_ids: HashSet<u32> = HashSet::with_capacity(enc.generations.len());
@@ -479,7 +480,7 @@ async fn verify_encrypted_store_keys(
     let verified_gens = configured_gen_ids.len();
     drop(identities);
 
-    for gen_id in listed.canonical {
+    listed.canonical.into_iter().for_each(|gen_id| {
         if !configured_gen_ids.contains(&gen_id) {
             warnings.push(format!(
                 "unlisted/retired gen-{gen_id}.age present in {location_label}"
@@ -490,7 +491,7 @@ async fn verify_encrypted_store_keys(
                 "gen-{gen_id}.age in {location_label} has id >= min_next_gen ({min_next_gen})"
             ));
         }
-    }
+    });
 
     let warning_suffix = if warnings.is_empty() {
         String::new()
@@ -1106,9 +1107,12 @@ enabled = {enabled}
         let enc_dir = base.join("enc");
         fs::create_dir_all(cas_dir.join("sha256"))?;
         fs::create_dir_all(cas_dir.join(".tmp"))?;
-        for d in [&cas_dir, &cas_dir.join("sha256"), &cas_dir.join(".tmp")] {
-            fs::set_permissions(d, fs::Permissions::from_mode(0o700))?;
-        }
+        [&cas_dir, &cas_dir.join("sha256"), &cas_dir.join(".tmp")]
+            .into_iter()
+            .try_for_each(|d| {
+                fs::set_permissions(d, fs::Permissions::from_mode(0o700))?;
+                anyhow::Ok(())
+            })?;
 
         // Initialize `LocalEncrypted` store under initial name `orig_enc`
         let id = age::pq::Identity::generate();

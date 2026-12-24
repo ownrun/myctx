@@ -185,30 +185,30 @@ impl LocalEncryptedAdminStore {
             names.sort();
 
             let mut deleted_any = false;
-            for name in names {
+            names.into_iter().try_for_each(|name| {
                 if !name.ends_with(".part") {
-                    continue;
+                    return Ok::<_, BlobError>(());
                 }
                 let Some(st) = tmp_dir.lstat_child(&name).map_err(BlobError::Io)? else {
-                    continue;
+                    return Ok::<_, BlobError>(());
                 };
                 if FileType::from_raw_mode(st.st_mode) != FileType::RegularFile {
-                    continue;
+                    return Ok::<_, BlobError>(());
                 }
                 stats.scanned += 1;
 
                 let Some(effective_ts) = checked_stat_effective_timestamp(&st) else {
                     stats.skipped_grace += 1;
-                    continue;
+                    return Ok::<_, BlobError>(());
                 };
                 let Ok(age) = cutoff_now.duration_since(effective_ts) else {
                     // Future timestamp: skip even when grace_period == Duration::ZERO.
                     stats.skipped_grace += 1;
-                    continue;
+                    return Ok::<_, BlobError>(());
                 };
                 if age < grace_period {
                     stats.skipped_grace += 1;
-                    continue;
+                    return Ok::<_, BlobError>(());
                 }
 
                 let size_bytes = u64::try_from(st.st_size).unwrap_or(0);
@@ -234,7 +234,8 @@ impl LocalEncryptedAdminStore {
                         }
                     }
                 }
-            }
+                Ok::<_, BlobError>(())
+            })?;
 
             if deleted_any {
                 tmp_dir.sync().map_err(BlobError::Io)?;
@@ -350,12 +351,12 @@ pub fn delete_local_encrypted_blobs_batch_sync(
     let mut out = BlobDeleteBatchResult::default();
     let mut synced_shards: BTreeSet<(String, String)> = BTreeSet::new();
 
-    for bref in blobs {
+    blobs.iter().for_each(|bref| {
         let blob_id = match extract_encrypted_blob_id(store_name, bref) {
             Ok(id) => id,
             Err(err) => {
                 out.failed.push((bref.clone(), err.to_string()));
-                continue;
+                return;
             }
         };
         match unlink_blob_in_shard(blobs_dir, blob_id) {
@@ -370,15 +371,16 @@ pub fn delete_local_encrypted_blobs_batch_sync(
                 out.failed.push((bref.clone(), err.to_string()));
             }
         }
-    }
+    });
 
-    for (hh, jj) in synced_shards {
+    synced_shards.into_iter().try_for_each(|(hh, jj)| {
         if let Ok(Some(hh_dir)) = blobs_dir.open_child_dir_optional(&hh, false)
             && let Ok(Some(jj_dir)) = hh_dir.open_child_dir_optional(&jj, false)
         {
             jj_dir.sync().map_err(BlobError::Io)?;
         }
-    }
+        Ok::<_, BlobError>(())
+    })?;
 
     Ok(out)
 }
@@ -414,23 +416,26 @@ pub fn list_local_encrypted_blobs_page_sync(
     let mut entries: Vec<BlobListEntry> = Vec::with_capacity(limit.min(1024));
     let mut has_more = false;
 
-    'outer: for hh in l1_names {
+    l1_names.into_iter().try_for_each(|hh| {
+        if has_more {
+            return Ok::<_, BlobError>(());
+        }
         if let Some((c_hh, _)) = cursor_prefix
             && hh.as_str() < c_hh
         {
-            continue;
+            return Ok::<_, BlobError>(());
         }
         let Some(l1_st) = blobs_dir.lstat_child(&hh).map_err(BlobError::Io)? else {
-            continue;
+            return Ok::<_, BlobError>(());
         };
         if FileType::from_raw_mode(l1_st.st_mode) != FileType::Directory {
-            continue;
+            return Ok::<_, BlobError>(());
         }
         let Some(hh_dir) = blobs_dir
             .open_child_dir_optional(&hh, false)
             .map_err(BlobError::Internal)?
         else {
-            continue;
+            return Ok::<_, BlobError>(());
         };
 
         let mut l2_names: Vec<String> = hh_dir
@@ -441,52 +446,58 @@ pub fn list_local_encrypted_blobs_page_sync(
             .collect();
         l2_names.sort();
 
-        for jj in l2_names {
+        l2_names.into_iter().try_for_each(|jj| {
+            if has_more {
+                return Ok::<_, BlobError>(());
+            }
             if let Some((c_hh, c_jj)) = cursor_prefix
                 && (hh.as_str(), jj.as_str()) < (c_hh, c_jj)
             {
-                continue;
+                return Ok::<_, BlobError>(());
             }
             let Some(l2_st) = hh_dir.lstat_child(&jj).map_err(BlobError::Io)? else {
-                continue;
+                return Ok::<_, BlobError>(());
             };
             if FileType::from_raw_mode(l2_st.st_mode) != FileType::Directory {
-                continue;
+                return Ok::<_, BlobError>(());
             }
             let Some(jj_dir) = hh_dir
                 .open_child_dir_optional(&jj, false)
                 .map_err(BlobError::Internal)?
             else {
-                continue;
+                return Ok::<_, BlobError>(());
             };
 
             let mut item_names = jj_dir.read_dir_names().map_err(BlobError::Io)?;
             item_names.sort();
 
-            for item_name in item_names {
+            item_names.into_iter().try_for_each(|item_name| {
+                if has_more {
+                    return Ok::<_, BlobError>(());
+                }
                 let Ok(blob_id) = BlobId::parse_canonical(&item_name) else {
-                    continue;
+                    return Ok::<_, BlobError>(());
                 };
                 let (exp_hh, exp_jj) = blob_id.shard_components();
                 if exp_hh != hh || exp_jj != jj {
-                    continue;
+                    return Ok::<_, BlobError>(());
                 }
                 let key = format!("{hh}/{jj}/{item_name}");
                 if let Some(after) = cursor
                     && key.as_str() <= after
                 {
-                    continue;
+                    return Ok::<_, BlobError>(());
                 }
                 let Some(st) = jj_dir.lstat_child(&item_name).map_err(BlobError::Io)? else {
-                    continue;
+                    return Ok::<_, BlobError>(());
                 };
                 if FileType::from_raw_mode(st.st_mode) != FileType::RegularFile {
-                    continue;
+                    return Ok::<_, BlobError>(());
                 }
 
                 if entries.len() >= limit {
                     has_more = true;
-                    break 'outer;
+                    return Ok::<_, BlobError>(());
                 }
 
                 let size_bytes = u64::try_from(st.st_size).unwrap_or(0);
@@ -501,9 +512,10 @@ pub fn list_local_encrypted_blobs_page_sync(
                     size_bytes,
                     modified_at,
                 });
-            }
-        }
-    }
+                Ok(())
+            })
+        })
+    })?;
 
     let next_cursor = if has_more {
         entries.last().map(|e| e.key.clone())

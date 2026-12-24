@@ -241,7 +241,7 @@ pub(crate) fn merge_targets(hit: &mut DocumentListRow, other: Option<serde_json:
             .enumerate()
             .map(|(i, target)| (identity(target), i))
             .collect();
-        for target in extra {
+        extra.into_iter().for_each(|target| {
             if let Some(&index) = positions.get(&identity(&target)) {
                 let same = &mut matches[index];
                 if same.get("page").is_none() && target.get("page").is_some() {
@@ -251,7 +251,7 @@ pub(crate) fn merge_targets(hit: &mut DocumentListRow, other: Option<serde_json:
                 positions.insert(identity(&target), matches.len());
                 matches.push(target);
             }
-        }
+        });
     }
 }
 
@@ -272,8 +272,10 @@ pub(crate) fn fuse(
     let reciprocal_rank = |pos: usize| 1.0 / (11 + pos) as f64;
     let mut indices = HashMap::new();
     let mut hits: Vec<(f64, DocumentListRow)> = Vec::new();
-    for arm in [lexical, dense] {
-        for (pos, row) in arm.into_iter().enumerate() {
+    [lexical, dense]
+        .into_iter()
+        .flat_map(|arm| arm.into_iter().enumerate())
+        .for_each(|(pos, row)| {
             let idx = match indices.entry(row.id) {
                 std::collections::hash_map::Entry::Vacant(entry) => {
                     let index = hits.len();
@@ -296,8 +298,7 @@ pub(crate) fn fuse(
                 }
             };
             hits[idx].0 += reciprocal_rank(pos);
-        }
-    }
+        });
     hits.sort_by(|a, b| b.0.total_cmp(&a.0));
     hits.into_iter()
         .take(limit)
@@ -429,15 +430,17 @@ mod tests {
     #[test]
     fn keep_structured_search_local() {
         assert!(plain_text("как починить EB-1A"));
-        for q in [
+        [
             "",
             "  ",
             "!!",
             "travel -visa",
             "\"exact phrase\"",
             "foo OR bar",
-        ] {
+        ]
+        .into_iter()
+        .for_each(|q| {
             assert!(!plain_text(q));
-        }
+        });
     }
 }

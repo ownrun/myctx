@@ -379,10 +379,10 @@ impl ImapTransport for LiveImapTransport {
 
             let mut seen_uids = HashSet::with_capacity(matched_uids.len());
             let mut hits = Vec::with_capacity(matched_uids.len());
-            for f in fetches {
-                let Some(uid) = f.uid else { continue };
+            fetches.into_iter().for_each(|f| {
+                let Some(uid) = f.uid else { return };
                 if !wanted_set.contains(&uid) || !seen_uids.insert(uid) {
-                    continue;
+                    return;
                 }
                 let is_seen = f
                     .flags()
@@ -405,7 +405,7 @@ impl ImapTransport for LiveImapTransport {
                     unseen: !is_seen,
                     has_attachments: preview.has_attachments,
                 });
-            }
+            });
 
             // Return newest UIDs first so agents see the most recent matching mail at the top.
             hits.sort_by_key(|a| std::cmp::Reverse(a.uid));
@@ -827,7 +827,7 @@ async fn fetch_messages_by_uid_inner(
 
     // Preserve first-seen order within each mailbox and validity period.
     let mut groups: Vec<(String, u32, Vec<u32>)> = Vec::new();
-    for message in refs {
+    refs.iter().for_each(|message| {
         let folder = message.folder.as_str();
         let uid = message.uid.get();
         let validity = message.uidvalidity.get();
@@ -841,7 +841,7 @@ async fn fetch_messages_by_uid_inner(
         } else {
             groups.push((folder.to_owned(), validity, vec![uid]));
         }
-    }
+    });
 
     let session_deadline = TokioInstant::now() + IMAP_SESSION_TIMEOUT;
     let initial_capacity = refs.len();
@@ -1051,31 +1051,30 @@ fn validate_search_term<'a>(label: &str, raw: &'a str) -> Result<Option<&'a str>
 }
 
 fn request_has_non_ascii_term(req: &ImapSearchRequest) -> Result<bool, AppError> {
-    for (label, opt) in [
+    [
         ("query", req.query.as_deref()),
         ("from", req.from.as_deref()),
         ("subject", req.subject.as_deref()),
-    ] {
-        if let Some(raw) = opt
-            && let Some(term) = validate_search_term(label, raw)?
-            && !term.is_ascii()
-        {
-            return Ok(true);
-        }
-    }
-    Ok(false)
+    ]
+    .into_iter()
+    .find_map(|(label, opt)| match validate_search_term(label, opt?) {
+        Ok(Some(term)) if !term.is_ascii() => Some(Ok(true)),
+        Ok(_) => None,
+        Err(err) => Some(Err(err)),
+    })
+    .unwrap_or(Ok(false))
 }
 
 fn encode_imap_search_string(term: &str, supports_utf8_literal: bool) -> Result<String, AppError> {
     if term.is_ascii() {
         let mut out = String::with_capacity(term.len() + 2);
         out.push('"');
-        for ch in term.chars() {
+        term.chars().for_each(|ch| {
             if matches!(ch, '"' | '\\') {
                 out.push('\\');
             }
             out.push(ch);
-        }
+        });
         out.push('"');
         Ok(out)
     } else if supports_utf8_literal {
@@ -1100,11 +1099,13 @@ pub fn build_imap_search_query(
     let mut parts: Vec<String> = Vec::new();
     let mut needs_utf8_charset = false;
 
-    for (keyword, label, opt) in [
+    [
         ("FROM", "from", req.from.as_deref()),
         ("SUBJECT", "subject", req.subject.as_deref()),
         ("TEXT", "query", req.query.as_deref()),
-    ] {
+    ]
+    .into_iter()
+    .try_for_each(|(keyword, label, opt)| {
         if let Some(raw) = opt
             && let Some(term) = validate_search_term(label, raw)?
         {
@@ -1114,7 +1115,8 @@ pub fn build_imap_search_query(
             let encoded = encode_imap_search_string(term, supports_utf8_literal)?;
             parts.push(format!("{keyword} {encoded}"));
         }
-    }
+        Ok::<_, AppError>(())
+    })?;
 
     if let Some(since) = req.since {
         parts.push(format!("SINCE {}", format_imap_date(since)));
@@ -1365,7 +1367,7 @@ pub async fn resolve_and_validate_imap_addr(
         bail!("DNS resolution for {normalized} returned no addresses");
     }
 
-    for addr in &addrs {
+    addrs.iter().try_for_each(|addr| {
         if !allow_private && is_disallowed_ip(addr.ip()) {
             tracing::warn!(
                 host = %normalized,
@@ -1376,7 +1378,8 @@ pub async fn resolve_and_validate_imap_addr(
                 "refusing IMAP connection to private/reserved address for host {normalized:?} (add to sources.allowed_private_hosts if this is an intentional local mail server)",
             );
         }
-    }
+        anyhow::Ok(())
+    })?;
 
     Ok(addrs)
 }
@@ -1647,13 +1650,15 @@ mod tests {
         assert!(build_imap_search_query(&ru_req, false).is_err());
 
         // 4. IMAP command injection attempts (CR, LF, NUL, ESC) are strictly rejected
-        for bad in [
+        [
             "foo\r\nA002 DELETE INBOX",
             "foo\nLOGOUT",
             "foo\rbar",
             "foo\0bar",
             "foo\x1bbar",
-        ] {
+        ]
+        .into_iter()
+        .for_each(|bad| {
             let inj = ImapSearchRequest {
                 query: Some(bad.to_string()),
                 ..Default::default()
@@ -1665,7 +1670,7 @@ mod tests {
                 ),
                 "injection payload must be rejected: {bad:?}"
             );
-        }
+        });
 
         // 5. Folder normalization & injection guard
         assert_eq!(normalize_imap_folder("")?, "INBOX");

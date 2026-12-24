@@ -423,7 +423,7 @@ impl ThreadMessages {
         }
         let mut seen = HashMap::with_capacity(messages.len());
         let mut refs = Vec::with_capacity(messages.len());
-        for input in messages {
+        messages.iter().try_for_each(|input| {
             let message =
                 ImapMessageFetchRef::try_new(&input.folder, input.uid, input.uidvalidity)?;
             let key = (message.folder.clone(), message.uid);
@@ -435,10 +435,11 @@ impl ThreadMessages {
                         message.uid
                     )));
                 }
-                continue;
+                return Ok::<_, AppError>(());
             }
             refs.push(message);
-        }
+            Ok::<_, AppError>(())
+        })?;
         Ok(Self(refs))
     }
 

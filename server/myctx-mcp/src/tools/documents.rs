@@ -889,19 +889,19 @@ fn parse_create_circles(
         ));
     }
     let mut seen = HashSet::with_capacity(raw.len());
-    let mut out = Vec::with_capacity(raw.len());
-    for link in raw {
-        let circle_name = SpaceName::try_new(&link.circle)?.into_inner();
-        if !seen.insert(circle_name.clone()) {
-            return Err(AppError::tool(
-                McpErrorCode::InvalidInput,
-                format!("Duplicate circle `{circle_name}` in `circles`."),
-            ));
-        }
-        let access = link.access.unwrap_or(CircleLinkAccess::Write);
-        out.push((circle_name, access));
-    }
-    Ok(out)
+    raw.into_iter()
+        .map(|link| {
+            let circle_name = SpaceName::try_new(&link.circle)?.into_inner();
+            if !seen.insert(circle_name.clone()) {
+                return Err(AppError::tool(
+                    McpErrorCode::InvalidInput,
+                    format!("Duplicate circle `{circle_name}` in `circles`."),
+                ));
+            }
+            let access = link.access.unwrap_or(CircleLinkAccess::Write);
+            Ok((circle_name, access))
+        })
+        .collect()
 }
 
 fn parse_create_co_owners(
@@ -918,13 +918,11 @@ fn parse_create_co_owners(
             format!("Too many `co_owners`: maximum is {MAX_CREATE_CO_OWNERS}."),
         ));
     }
-    let mut out = Vec::with_capacity(raw.len());
-    for m in raw {
-        let norm = normalize_member_role(&m, "co_owners")?;
-        if norm != caller_role {
-            out.push(norm);
-        }
-    }
+    let mut out = raw
+        .iter()
+        .map(|m| normalize_member_role(m, "co_owners"))
+        .filter(|role| !matches!(role, Ok(name) if name == caller_role))
+        .collect::<Result<Vec<_>, _>>()?;
     out.sort();
     out.dedup();
     Ok((supplied, out))
@@ -1250,10 +1248,10 @@ async fn archive_document(
                 format!("`ids` must contain between 1 and {MAX_BULK_ARCHIVE_IDS} document UUIDs."),
             ));
         }
-        let mut requested_ids = Vec::with_capacity(raw_ids.len());
-        for raw in &raw_ids {
-            requested_ids.push(parse_uuid(raw, "ids")?);
-        }
+        let mut requested_ids = raw_ids
+            .iter()
+            .map(|raw| parse_uuid(raw, "ids"))
+            .collect::<Result<Vec<_>, _>>()?;
         requested_ids.sort();
         requested_ids.dedup();
 

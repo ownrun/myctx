@@ -207,9 +207,9 @@ pub fn parse_list_objects_v2_xml(xml: &str) -> Result<ListObjectsV2Output, S3Err
         .filter(|s| !s.is_empty());
 
     let mut objects = Vec::with_capacity(parsed.contents.len());
-    for entry in parsed.contents {
+    parsed.contents.into_iter().try_for_each(|entry| {
         if entry.key.is_empty() {
-            continue;
+            return Ok::<_, S3Error>(());
         }
         let size = match entry.size {
             Some(raw) => raw.trim().parse::<u64>().map_err(|_| {
@@ -240,7 +240,8 @@ pub fn parse_list_objects_v2_xml(xml: &str) -> Result<ListObjectsV2Output, S3Err
             etag,
             last_modified,
         });
-    }
+        Ok::<_, S3Error>(())
+    })?;
 
     if is_truncated && next_continuation_token.is_none() {
         return Err(S3Error::Protocol(

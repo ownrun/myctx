@@ -143,13 +143,7 @@ fn validate_bulk_archive_ids(ids: &[Uuid]) -> Result<Vec<Uuid>, MutationError> {
         return Err(MutationError::TooManyIds);
     }
     let mut seen = HashSet::with_capacity(ids.len());
-    let mut out = Vec::with_capacity(ids.len());
-    for &id in ids {
-        if seen.insert(id) {
-            out.push(id);
-        }
-    }
-    Ok(out)
+    Ok(ids.iter().copied().filter(|id| seen.insert(*id)).collect())
 }
 
 async fn post_api_content_document_archive(
@@ -321,17 +315,20 @@ fn validate_put_secret_payload(
         return Err(MutationError::TooManyKeys);
     }
 
-    let mut normalized = serde_json::Map::with_capacity(map.len());
-    for (raw_key, val) in map {
-        let key = SecretFieldKey::try_new(raw_key.trim())?;
-        if normalized.contains_key(key.as_str()) {
-            return Err(MutationError::DuplicateKey);
-        }
-        if json_contains_nul(val) {
-            return Err(MutationError::NullByte);
-        }
-        normalized.insert(key.into_inner(), val.clone());
-    }
+    let normalized = map.iter().try_fold(
+        serde_json::Map::with_capacity(map.len()),
+        |mut normalized, (raw_key, val)| {
+            let key = SecretFieldKey::try_new(raw_key.trim())?;
+            if normalized.contains_key(key.as_str()) {
+                return Err(MutationError::DuplicateKey);
+            }
+            if json_contains_nul(val) {
+                return Err(MutationError::NullByte);
+            }
+            normalized.insert(key.into_inner(), val.clone());
+            Ok(normalized)
+        },
+    )?;
 
     let normalized_value = serde_json::Value::Object(normalized);
     let serialized_len = serde_json::to_vec(&normalized_value)

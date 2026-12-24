@@ -184,7 +184,7 @@ pub async fn load_members_by_circle(
 
     let mut members_by_circle: HashMap<String, Vec<CircleMemberRow>> = HashMap::new();
     let mut my_roles: HashMap<String, String> = HashMap::new();
-    for mr in rows {
+    rows.into_iter().for_each(|mr| {
         let circle_name: String = mr.get("circle");
         let role: String = mr.get("role");
         if caller_user_id.is_some_and(|cid| mr.get::<Uuid, _>("user_id") == cid.as_uuid()) {
@@ -198,22 +198,22 @@ pub async fn load_members_by_circle(
                 role,
                 joined_at: mr.get("joined_at"),
             });
-    }
+    });
 
     match order {
         MemberOrder::RoleThenUsername => {
-            for list in members_by_circle.values_mut() {
+            members_by_circle.values_mut().for_each(|list| {
                 list.sort_by(|a, b| {
                     role_rank(&a.role)
                         .cmp(&role_rank(&b.role))
                         .then_with(|| a.member.cmp(&b.member))
                 });
-            }
+            });
         }
         MemberOrder::RoleAlphaThenUsername => {
-            for list in members_by_circle.values_mut() {
+            members_by_circle.values_mut().for_each(|list| {
                 list.sort_by(|a, b| a.role.cmp(&b.role).then_with(|| a.member.cmp(&b.member)));
-            }
+            });
         }
         MemberOrder::UsernameAsc => {}
     }

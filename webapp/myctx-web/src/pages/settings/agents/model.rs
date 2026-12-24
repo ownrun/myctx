@@ -134,15 +134,17 @@ pub(super) fn merge_directory_entries(
             agent: Some(a.clone()),
         })
         .collect();
-    for group in group_approvals_by_agent(live_approvals) {
-        if !existing.contains(&group.id) {
-            list.push(DirectoryEntry {
-                id: group.id,
-                name: group.label,
-                agent: None,
-            });
-        }
-    }
+    group_approvals_by_agent(live_approvals)
+        .into_iter()
+        .for_each(|group| {
+            if !existing.contains(&group.id) {
+                list.push(DirectoryEntry {
+                    id: group.id,
+                    name: group.label,
+                    agent: None,
+                });
+            }
+        });
     list
 }
 

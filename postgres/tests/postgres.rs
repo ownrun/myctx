@@ -77,7 +77,7 @@ async fn transactional_sql() -> Result<()> {
         owner.close().await;
 
         let url = Url::parse(&env::var("MYCTX_TEST_ADMIN_URL")?)?;
-        for suite in suites {
+        suites.into_iter().try_for_each(|suite| {
             let output = Command::new("psql")
                 .env_clear()
                 .env("PATH", env::var_os("PATH").context("PATH")?)
@@ -104,7 +104,8 @@ async fn transactional_sql() -> Result<()> {
                 suite.display(),
                 String::from_utf8_lossy(&output.stderr)
             );
-        }
+            anyhow::Ok(())
+        })?;
         Ok(())
     })
     .await

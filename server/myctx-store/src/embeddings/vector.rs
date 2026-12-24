@@ -35,10 +35,12 @@ mod tests {
 
     #[test]
     fn rejects_non_finite_coordinates() {
-        for value in [f32::INFINITY, f32::NEG_INFINITY, f32::NAN] {
-            let mut values = vec![1.0; 3];
-            values[0] = value;
-            assert!(Embedding::try_from(values).is_err());
-        }
+        [f32::INFINITY, f32::NEG_INFINITY, f32::NAN]
+            .into_iter()
+            .for_each(|value| {
+                let mut values = vec![1.0; 3];
+                values[0] = value;
+                assert!(Embedding::try_from(values).is_err());
+            });
     }
 }

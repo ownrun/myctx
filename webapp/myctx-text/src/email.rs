@@ -93,10 +93,14 @@ pub fn extract_email_envelope(raw_body: &str, external_key: Option<&str>) -> Par
     let lines: Vec<&str> = normalized.split('\n').collect();
     let is_email_key = external_key.is_some_and(|k| k.starts_with("email:"));
 
-    let mut idx = 0usize;
-    while idx < lines.len() && lines[idx].trim().is_empty() {
-        idx += 1;
-    }
+    let skip_blank = |from: usize| {
+        from + lines[from..]
+            .iter()
+            .take_while(|line| line.trim().is_empty())
+            .count()
+    };
+
+    let idx = skip_blank(0);
 
     let mut lead_end = idx;
     let lead_candidate = lines.get(idx).copied();
@@ -107,10 +111,7 @@ pub fn extract_email_envelope(raw_body: &str, external_key: Option<&str>) -> Par
         let looks_auto_lead = first_line.starts_with("Email from ")
             || (is_email_key && first_line.chars().count() <= 240);
         if looks_auto_lead {
-            let mut probe = idx + 1;
-            while probe < lines.len() && lines[probe].trim().is_empty() {
-                probe += 1;
-            }
+            let probe = skip_blank(idx + 1);
             if let Some(probed) = lines.get(probe)
                 && match_meta_line(probed).is_some()
             {
@@ -119,18 +120,13 @@ pub fn extract_email_envelope(raw_body: &str, external_key: Option<&str>) -> Par
         }
     }
 
-    let mut cursor = lead_end;
-    let mut fields: BTreeMap<String, String> = BTreeMap::new();
-    let mut matched_count = 0usize;
-
-    while let Some(cur_line) = lines.get(cursor) {
-        let Some((k, v)) = match_meta_line(cur_line) else {
-            break;
-        };
-        fields.insert(k, v);
-        matched_count += 1;
-        cursor += 1;
-    }
+    let matched: Vec<(String, String)> = lines[lead_end..]
+        .iter()
+        .map_while(|line| match_meta_line(line))
+        .collect();
+    let matched_count = matched.len();
+    let mut cursor = lead_end + matched_count;
+    let fields: BTreeMap<String, String> = matched.into_iter().collect();
 
     let has_from = fields.contains_key("from");
     if matched_count == 0 || (!has_from && !(is_email_key && matched_count >= 2)) {
@@ -140,16 +136,11 @@ pub fn extract_email_envelope(raw_body: &str, external_key: Option<&str>) -> Par
         };
     }
 
-    while cursor < lines.len() && lines[cursor].trim().is_empty() {
-        cursor += 1;
-    }
+    cursor = skip_blank(cursor);
     if let Some(sep_line) = lines.get(cursor) {
         let sep_trimmed = sep_line.trim();
         if sep_trimmed.len() >= 3 && sep_trimmed.chars().all(|c| c == '-') {
-            cursor += 1;
-            while cursor < lines.len() && lines[cursor].trim().is_empty() {
-                cursor += 1;
-            }
+            cursor = skip_blank(cursor + 1);
         }
     }
 

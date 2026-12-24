@@ -404,28 +404,36 @@ impl Config {
             |k| std::env::var(k).ok(),
             |p| fs::read_to_string(p),
         )?;
-        for name in cfg.files.s3_store_names() {
-            if let Some(filter) = target_store
-                && &name != filter
-            {
-                continue;
-            }
-            if let Some(creds) = cfg.secrets.s3_credentials(&name) {
-                verify_s3_credentials_file_modes(&name, creds)?;
-            }
-        }
-        if require_identities {
-            for name in cfg.files.encrypted_store_names() {
+        cfg.files
+            .s3_store_names()
+            .into_iter()
+            .try_for_each(|name| {
                 if let Some(filter) = target_store
                     && &name != filter
                 {
-                    continue;
+                    return anyhow::Ok(());
                 }
-                if let Some(path) = cfg.secrets.store_identities_path(&name) {
-                    let label = format!("age identities file for store {name:?}");
-                    check_owner_only_file_mode(path, &label)?;
+                if let Some(creds) = cfg.secrets.s3_credentials(&name) {
+                    verify_s3_credentials_file_modes(&name, creds)?;
                 }
-            }
+                anyhow::Ok(())
+            })?;
+        if require_identities {
+            cfg.files
+                .encrypted_store_names()
+                .into_iter()
+                .try_for_each(|name| {
+                    if let Some(filter) = target_store
+                        && &name != filter
+                    {
+                        return anyhow::Ok(());
+                    }
+                    if let Some(path) = cfg.secrets.store_identities_path(&name) {
+                        let label = format!("age identities file for store {name:?}");
+                        check_owner_only_file_mode(path, &label)?;
+                    }
+                    anyhow::Ok(())
+                })?;
         }
         Ok(cfg)
     }

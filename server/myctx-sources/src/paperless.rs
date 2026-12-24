@@ -260,7 +260,7 @@ impl PaperlessTransport for LivePaperlessTransport {
                 }
             };
             let mut documents = Vec::with_capacity(page.results.len());
-            for raw in page.results {
+            page.results.into_iter().for_each(|raw| {
                 let summary = map_raw_summary(raw, &corr_map, &types_map, &tags_map);
                 if !wanted_tags.is_empty()
                     && !summary
@@ -268,10 +268,10 @@ impl PaperlessTransport for LivePaperlessTransport {
                         .iter()
                         .any(|t| wanted_tags.contains(&t.trim().to_lowercase()))
                 {
-                    continue;
+                    return;
                 }
                 documents.push(summary);
-            }
+            });
 
             let has_more = page.next.is_some() || page.count > documents.len() as u64;
             Ok(PaperlessListResult {
@@ -459,7 +459,7 @@ pub async fn resolve_and_validate_paperless_addr(
         )));
     }
 
-    for addr in &addrs {
+    addrs.iter().try_for_each(|addr| {
         if !allow_private && is_disallowed_ip(addr.ip()) {
             tracing::warn!(
                 host = %host,
@@ -470,7 +470,8 @@ pub async fn resolve_and_validate_paperless_addr(
                 "Paperless connection refused for private/reserved address {host:?} (add to sources.allowed_private_hosts if this is an intentional local Paperless instance)."
             )));
         }
-    }
+        Ok::<_, AppError>(())
+    })?;
 
     Ok((host, addrs))
 }
@@ -672,11 +673,11 @@ async fn fetch_tags(
             let has_more = page.next.is_some();
             let count = page.count;
             let empty = page.results.is_empty();
-            for (id, name) in page.names() {
+            page.names().for_each(|(id, name)| {
                 if missing.as_mut().is_none_or(|wanted| wanted.remove(&id)) {
                     names.insert(id, name);
                 }
-            }
+            });
             if missing.as_ref().is_some_and(BTreeSet::is_empty) {
                 return Ok(names);
             }
@@ -750,15 +751,16 @@ pub fn parse_paperless_datetime(raw: &str) -> Option<DateTime<Utc>> {
     if let Ok(dt) = DateTime::parse_from_rfc3339(trimmed) {
         return Some(dt.with_timezone(&Utc));
     }
-    for fmt in [
+    let naive = [
         "%Y-%m-%dT%H:%M:%S%.f",
         "%Y-%m-%d %H:%M:%S%.f",
         "%Y-%m-%dT%H:%M:%S",
         "%Y-%m-%d %H:%M:%S",
-    ] {
-        if let Ok(ndt) = NaiveDateTime::parse_from_str(trimmed, fmt) {
-            return Some(ndt.and_utc());
-        }
+    ]
+    .into_iter()
+    .find_map(|fmt| NaiveDateTime::parse_from_str(trimmed, fmt).ok());
+    if let Some(ndt) = naive {
+        return Some(ndt.and_utc());
     }
     if let Ok(d) = NaiveDate::parse_from_str(trimmed, "%Y-%m-%d") {
         return d.and_hms_opt(0, 0, 0).map(|ndt| ndt.and_utc());
@@ -837,19 +839,14 @@ fn map_raw_detail(
 }
 
 fn extract_content_disposition_filename(header_val: &str) -> Option<String> {
-    for part in header_val.split(';') {
+    header_val.split(';').find_map(|part| {
         let trimmed = part.trim();
-        if let Some(rest) = trimmed
+        let rest = trimmed
             .strip_prefix("filename=")
-            .or_else(|| trimmed.strip_prefix("FILENAME="))
-        {
-            let unquoted = rest.trim().trim_matches('"').trim_matches('\'');
-            if !unquoted.is_empty() {
-                return Some(unquoted.to_string());
-            }
-        }
-    }
-    None
+            .or_else(|| trimmed.strip_prefix("FILENAME="))?;
+        let unquoted = rest.trim().trim_matches('"').trim_matches('\'');
+        (!unquoted.is_empty()).then(|| unquoted.to_string())
+    })
 }
 
 /// Sanitize a Paperless document filename to a safe basename (no path traversal or control chars).
@@ -986,12 +983,12 @@ mod tests {
             "https://paperless.example.com/with space",
             "paperless.example.com",
         ];
-        for bad in bad_urls {
+        bad_urls.into_iter().for_each(|bad| {
             assert!(
                 validate_and_normalize_base_url(bad).is_err(),
                 "expected invalid base_url to be rejected: {bad:?}"
             );
-        }
+        });
         Ok(())
     }
 

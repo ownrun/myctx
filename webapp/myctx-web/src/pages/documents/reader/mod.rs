@@ -1191,7 +1191,7 @@ pub fn DocumentReaderView(
             {
                 let mut rows: Vec<(Uuid, String, String)> = Vec::new();
                 let mut seen = BTreeSet::<Uuid>::new();
-                for l in rel.links {
+                rel.links.into_iter().for_each(|l| {
                     if seen.insert(l.document.id) {
                         let sub = format!(
                             "{} \u{00B7} {}",
@@ -1200,14 +1200,14 @@ pub fn DocumentReaderView(
                         );
                         rows.push((l.document.id, l.document.title, sub));
                     }
-                }
-                for r in rel.related {
+                });
+                rel.related.into_iter().for_each(|r| {
                     if seen.insert(r.id) {
                         let sub =
                             format!("{} \u{00B7} {}", r.relation_kind.replace('_', " "), r.space);
                         rows.push((r.id, r.title, sub));
                     }
-                }
+                });
                 let _ = set_inspector_links.try_set(rows);
             }
         });
@@ -1217,7 +1217,7 @@ pub fn DocumentReaderView(
                     && alive_tok.load(Ordering::Acquire)
                 {
                     let mut chips: Vec<(myctx_types::SecretFieldId, String, String)> = Vec::new();
-                    for a in approvals {
+                    approvals.into_iter().for_each(|a| {
                         if a.document_id == doc_id
                             && a.file_id.is_none()
                             && matches!(
@@ -1238,7 +1238,7 @@ pub fn DocumentReaderView(
                                 chips.push((a.field_id, a.key, agent));
                             }
                         }
-                    }
+                    });
                     let _ = set_inspector_shared_agents.try_set(chips);
                 }
             });
@@ -2630,18 +2630,11 @@ pub fn DocumentReaderView(
                                                             on:input=move |ev| {
                                                                 let val = event_target_value(&ev);
                                                                 if val.contains(',') {
-                                                                    let parts: Vec<String> = val
-                                                                        .split(',')
-                                                                        .map(|s| s.trim().to_string())
-                                                                        .filter(|s| !s.is_empty())
-                                                                        .collect();
                                                                     set_tag_input.set(String::new());
-                                                                    for part in parts {
-                                                                        set_tag_input.set(part);
-                                                                        if !commit_pending_tag() {
-                                                                            break;
-                                                                        }
-                                                                    }
+                                                                    val.split(',').map(str::trim).filter(|part| !part.is_empty()).all(|part| {
+                                                                        set_tag_input.set(part.to_string());
+                                                                        commit_pending_tag()
+                                                                    });
                                                                 } else {
                                                                     set_tag_input.set(val);
                                                                 }
@@ -2928,9 +2921,9 @@ pub fn DocumentReaderView(
                                                                     let ancestors = toc_ancestors.get_untracked();
                                                                     set_collapsed_sections.update(|set| {
                                                                         if let Some(chain) = ancestors.get(&hid) {
-                                                                            for anc in chain {
+                                                                            chain.iter().for_each(|anc| {
                                                                                 set.remove(anc);
-                                                                            }
+                                                                            });
                                                                         } else {
                                                                             set.remove(&hid);
                                                                         }

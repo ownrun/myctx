@@ -212,14 +212,14 @@ pub async fn cmd_status(pool: &PgPool) -> Result<()> {
         HashMap::new()
     };
 
-    for m in up_migrations() {
+    up_migrations().for_each(|m| {
         let state = match applied.get(&m.version) {
             Some(true) => "applied",
             Some(false) => "FAILED",
             None => "pending",
         };
         println!("{:<8} {}  {}", state, m.version, m.description);
-    }
+    });
     Ok(())
 }
 
@@ -301,8 +301,7 @@ pub async fn cmd_revert(pool: &PgPool, args: &RevertArgs) -> Result<()> {
             .fetch_all(pool)
             .await?;
 
-    let mut applied_versions = Vec::with_capacity(rows.len());
-    for row in rows {
+    let applied_versions = rows.into_iter().map(|row| {
         let ver: i64 = row.get("version");
         let ok: bool = row.get("success");
         if !ok {
@@ -310,8 +309,8 @@ pub async fn cmd_revert(pool: &PgPool, args: &RevertArgs) -> Result<()> {
                 "cannot revert while migration {ver} is recorded as FAILED in _sqlx_migrations; resolve it manually first"
             );
         }
-        applied_versions.push(ver);
-    }
+        Ok(ver)
+    }).collect::<Result<Vec<_>>>()?;
 
     let (target, to_revert) = plan_revert(&applied_versions, args.steps, args.to)?;
     if to_revert.is_empty() {
@@ -325,20 +324,21 @@ pub async fn cmd_revert(pool: &PgPool, args: &RevertArgs) -> Result<()> {
         .map(|m| (m.version, m))
         .collect();
 
-    for &ver in &to_revert {
+    to_revert.iter().try_for_each(|&ver| {
         if !down_by_version.contains_key(&ver) {
             bail!(
                 "cannot revert migration {ver}: no paired .down.sql migration is embedded in this binary"
             );
         }
-    }
+        anyhow::Ok(())
+    })?;
 
     println!("Planned migration reversions (newest first):");
-    for &ver in &to_revert {
+    to_revert.iter().for_each(|&ver| {
         if let Some(m) = down_by_version.get(&ver) {
             println!("  revert  {}  {}", m.version, m.description);
         }
-    }
+    });
 
     if args.dry_run {
         println!("Dry run: no changes made (target version: {target}).");
@@ -406,7 +406,7 @@ pub async fn cmd_check(pool: &PgPool) -> Result<()> {
     let mut has_users_table = false;
     let mut has_user_directory = false;
     let mut has_users_ro = false;
-    for t in &tables {
+    tables.iter().for_each(|t| {
         let schema: String = t.get("table_schema");
         let name: String = t.get("table_name");
         if schema == "context" && name == "users" {
@@ -416,7 +416,7 @@ pub async fn cmd_check(pool: &PgPool) -> Result<()> {
         } else if schema == "mcp" && name == "users_ro" {
             has_users_ro = true;
         }
-    }
+    });
 
     let mut identity_issues = Vec::new();
     if has_users_table {
@@ -500,7 +500,7 @@ pub async fn cmd_check(pool: &PgPool) -> Result<()> {
         println!("Objects:  (none yet - run `myctx db migrate`)");
     } else {
         println!("Objects:");
-        for t in tables {
+        tables.into_iter().for_each(|t| {
             let table_type: String = t.get("table_type");
             let kind = match table_type.as_str() {
                 "BASE TABLE" => "table",
@@ -512,7 +512,7 @@ pub async fn cmd_check(pool: &PgPool) -> Result<()> {
                 t.get::<String, _>("table_schema"),
                 t.get::<String, _>("table_name")
             );
-        }
+        });
     }
     if !missing.is_empty() || !identity_issues.is_empty() {
         bail!("Database check failed");

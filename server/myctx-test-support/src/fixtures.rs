@@ -76,14 +76,14 @@ pub fn build_multipart_body(
     file_part: Option<(&str, &str, &str, &[u8])>,
 ) -> Vec<u8> {
     let mut body = Vec::new();
-    for (name, val) in fields {
+    fields.iter().for_each(|(name, val)| {
         body.extend_from_slice(format!("--{boundary}\r\n").as_bytes());
         body.extend_from_slice(
             format!("Content-Disposition: form-data; name=\"{name}\"\r\n\r\n").as_bytes(),
         );
         body.extend_from_slice(val.as_bytes());
         body.extend_from_slice(b"\r\n");
-    }
+    });
     if let Some((field_name, filename, content_type, data)) = file_part {
         body.extend_from_slice(format!("--{boundary}\r\n").as_bytes());
         body.extend_from_slice(
@@ -173,14 +173,14 @@ pub fn count_disk_blobs(blob_dir: &Path) -> usize {
             return 0;
         };
         let mut total = 0;
-        for entry in rd.flatten() {
+        rd.flatten().for_each(|entry| {
             let p = entry.path();
             if p.is_dir() {
                 total += walk(&p);
             } else if p.is_file() {
                 total += 1;
             }
-        }
+        });
         total
     }
     walk(&blob_dir.join("sha256"))

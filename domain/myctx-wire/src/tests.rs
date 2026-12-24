@@ -518,7 +518,7 @@ fn strum_and_serde_enum_representations_stay_in_lockstep() -> Result<(), Box<dyn
             + DeserializeOwned,
         <T as FromStr>::Err: std::error::Error + 'static,
     {
-        for &variant in T::VARIANTS {
+        T::VARIANTS.iter().try_for_each(|&variant| {
             let as_ref_str = variant.as_ref();
             let into_static: &'static str = variant.into();
             assert_eq!(as_ref_str, into_static);
@@ -531,8 +531,8 @@ fn strum_and_serde_enum_representations_stay_in_lockstep() -> Result<(), Box<dyn
             );
             let roundtripped: T = serde_json::from_value(serialized)?;
             assert_eq!(roundtripped, variant);
-        }
-        Ok(())
+            Ok(())
+        })
     }
 
     assert_lockstep::<SourceKindWire>()?;
