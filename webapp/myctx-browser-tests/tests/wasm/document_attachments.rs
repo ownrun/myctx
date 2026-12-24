@@ -10,10 +10,11 @@ use myctx_browser_tests::{FilePayload, NameMatch, RouteAction, WasmTestEnv};
 use myctx_wire::auth::UploadCapabilitiesView;
 use myctx_wire::circles::CirclesListResponse;
 use myctx_wire::content::{
-    ContentDocumentDetailResponse, ContentFileView, FileStorageKind, FileVersionsResponse,
-    MultipartInitResponse, MultipartPartResponse, RestoreFileVersionResponse, UploadedFileView,
+    ContentDocumentDetailResponse, ContentFileTextResponse, ContentFileView, FileStorageKind,
+    FileVersionsResponse, MultipartInitResponse, MultipartPartResponse, RestoreFileVersionResponse,
+    UploadedFileView,
 };
-use myctx_wire::{DocumentMemberView, OkResponse};
+use myctx_wire::{DocumentCircleView, DocumentMemberView, OkResponse};
 use serde_json::{Value, json};
 use tokio::sync::{Mutex, Notify, watch};
 use uuid::Uuid;
@@ -570,6 +571,123 @@ async fn attachments_panel_multipart_upload_retries_409_completion_in_progress()
         .wait_for()
         .await?;
     assert_eq!(complete_attempts.load(Ordering::Acquire), 2);
+
+    page.close().await
+}
+
+#[tokio::test]
+async fn attachments_preview_gallery_steps_between_files_with_arrow_keys() -> Result<()> {
+    let env = WasmTestEnv::shared().await?;
+    let page = env.new_page().await?;
+    let doc_id = Uuid::parse_str("01950000-0000-7000-8000-000000000931")?;
+    let file1 = Uuid::parse_str("01950000-0000-7000-8000-000000000932")?;
+    let file2 = Uuid::parse_str("01950000-0000-7000-8000-000000000933")?;
+
+    let mut f1 = content_file_view(file1, "one.txt", "text/plain");
+    f1.size_bytes = Some(23);
+    f1.description = "First note".to_string();
+    f1.preview_kind = Some("text".to_string());
+    f1.created_at = "2026-12-20T10:00:00Z".to_string();
+
+    let mut f2 = content_file_view(file2, "two.txt", "text/plain");
+    f2.size_bytes = Some(24);
+    f2.description = "Second note".to_string();
+    f2.preview_kind = Some("text".to_string());
+    f2.created_at = "2026-12-20T10:01:00Z".to_string();
+
+    let mut doc = document_detail(
+        doc_id,
+        "family",
+        "Shared Household Vault",
+        "Household notes",
+    );
+    doc.version = 2;
+    doc.created_at = "2026-12-19T10:00:00Z".to_string();
+    doc.updated_at = "2026-12-20T10:00:00Z".to_string();
+    doc.has_secret = true;
+    doc.secret_version = Some(2);
+    doc.can_reveal_secret = true;
+    doc.can_manage_secret = true;
+    doc.members = vec![
+        DocumentMemberView {
+            member: "alice".to_string(),
+            role: "owner".to_string(),
+            from_version: 1,
+        },
+        DocumentMemberView {
+            member: "bob".to_string(),
+            role: "read".to_string(),
+            from_version: 1,
+        },
+    ];
+    doc.circles = vec![DocumentCircleView {
+        circle: "family".to_string(),
+        access: "write".to_string(),
+        from_version: 1,
+    }];
+    doc.files = vec![f1, f2];
+
+    page.route_json("**/api/me", signed_in_secrets_me()?)
+        .await?;
+    page.route_json("**/api/content/overview*", vault_overview())
+        .await?;
+    page.route_json(
+        format!("**/api/content/files/{file1}/text*"),
+        ContentFileTextResponse {
+            id: file1,
+            filename: "one.txt".to_string(),
+            mime_type: "text/plain".to_string(),
+            text: "First file text content".to_string(),
+            truncated: false,
+            total_bytes: 23,
+        },
+    )
+    .await?;
+    page.route_json(
+        format!("**/api/content/files/{file2}/text*"),
+        ContentFileTextResponse {
+            id: file2,
+            filename: "two.txt".to_string(),
+            mime_type: "text/plain".to_string(),
+            text: "Second file text content".to_string(),
+            truncated: false,
+            total_bytes: 24,
+        },
+    )
+    .await?;
+    page.route_json(format!("**/api/content/documents/{doc_id}*"), doc)
+        .await?;
+
+    page.goto(&env.url(&format!("/?document={doc_id}"))).await?;
+    page.get_by_role(
+        "heading",
+        Some(NameMatch::contains("Shared Household Vault")),
+    )
+    .wait_for()
+    .await?;
+
+    // Attachments gallery preview steps from 1/2 -> 2/2 with ArrowRight.
+    page.get_by_role("button", Some(NameMatch::exact("Attached files")))
+        .click()
+        .await?;
+    page.get_by_role("button", Some(NameMatch::exact("Preview")))
+        .first()
+        .click()
+        .await?;
+    page.get_by_text(NameMatch::regex("1 / 2"))
+        .wait_for()
+        .await?;
+    page.get_by_text("First file text content")
+        .wait_for()
+        .await?;
+    page.keyboard().press("ArrowRight").await?;
+    page.get_by_text(NameMatch::regex("2 / 2"))
+        .wait_for()
+        .await?;
+    page.get_by_text("Second file text content")
+        .wait_for()
+        .await?;
+    page.keyboard().press("Escape").await?;
 
     page.close().await
 }

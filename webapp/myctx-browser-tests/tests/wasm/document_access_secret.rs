@@ -1,5 +1,4 @@
 use std::sync::Arc;
-use std::time::Duration;
 
 use anyhow::Result;
 use myctx_browser_tests::fixtures::{
@@ -9,8 +8,8 @@ use myctx_browser_tests::fixtures::{
 use myctx_browser_tests::{NameMatch, RouteAction, WasmTestEnv};
 use myctx_wire::circles::{CircleMemberView, CircleView, CirclesListResponse};
 use myctx_wire::content::{
-    ContentDocumentDetailResponse, ContentFileTextResponse, PutSecretResponse,
-    SecretRevealResponse, SecretVersionSummary, SecretVersionsResponse,
+    ContentDocumentDetailResponse, PutSecretResponse, SecretRevealResponse, SecretVersionSummary,
+    SecretVersionsResponse,
 };
 use myctx_wire::{DocumentCircleView, DocumentMemberView};
 use serde_json::{Value, json};
@@ -157,8 +156,10 @@ async fn delayed_full_body_load_does_not_wipe_unsaved_secret_edits_archive_disab
     let val_input = page.get_by_label("Field value").first();
     val_input.wait_for().await?;
     val_input.fill("draft-value").await?;
+    let chunk_resp =
+        page.watch_response(|url, _| url.query_pairs().any(|(k, _)| k == "body_offset"));
     let _ = release_tx.send_replace(true);
-    page.wait_for_timeout(Duration::from_millis(150)).await;
+    drop(chunk_resp.await?);
 
     // Secret panel must remain mounted with draft intact, Archive must be disabled, and Cancel clears dirty guard.
     assert_eq!(val_input.input_value().await?, "draft-value");
@@ -395,82 +396,6 @@ async fn secret_panel_auto_loads_versions_and_restores_v1_behind_confirm_modal()
             "reason": "Restored secret from v1",
         })]
     );
-
-    page.close().await
-}
-
-#[tokio::test]
-async fn attachments_preview_gallery_steps_between_files_with_arrow_keys() -> Result<()> {
-    let env = WasmTestEnv::shared().await?;
-    let page = env.new_page().await?;
-    let doc_id = Uuid::parse_str("01950000-0000-7000-8000-000000000931")?;
-    let file1 = Uuid::parse_str("01950000-0000-7000-8000-000000000932")?;
-    let file2 = Uuid::parse_str("01950000-0000-7000-8000-000000000933")?;
-
-    page.route_json("**/api/me", signed_in_secrets_me()?)
-        .await?;
-    page.route_json("**/api/content/overview*", vault_overview())
-        .await?;
-    page.route_json(
-        format!("**/api/content/files/{file1}/text*"),
-        ContentFileTextResponse {
-            id: file1,
-            filename: "one.txt".to_string(),
-            mime_type: "text/plain".to_string(),
-            text: "First file text content".to_string(),
-            truncated: false,
-            total_bytes: 23,
-        },
-    )
-    .await?;
-    page.route_json(
-        format!("**/api/content/files/{file2}/text*"),
-        ContentFileTextResponse {
-            id: file2,
-            filename: "two.txt".to_string(),
-            mime_type: "text/plain".to_string(),
-            text: "Second file text content".to_string(),
-            truncated: false,
-            total_bytes: 24,
-        },
-    )
-    .await?;
-    page.route_json(
-        format!("**/api/content/documents/{doc_id}*"),
-        household_vault_doc(doc_id, file1, file2),
-    )
-    .await?;
-
-    page.goto(&env.url(&format!("/?document={doc_id}"))).await?;
-    page.get_by_role(
-        "heading",
-        Some(NameMatch::contains("Shared Household Vault")),
-    )
-    .wait_for()
-    .await?;
-
-    // Attachments gallery preview steps from 1/2 -> 2/2 with ArrowRight.
-    page.get_by_role("button", Some(NameMatch::exact("Attached files")))
-        .click()
-        .await?;
-    page.get_by_role("button", Some(NameMatch::exact("Preview")))
-        .first()
-        .click()
-        .await?;
-    page.get_by_text(NameMatch::regex("1 / 2"))
-        .wait_for()
-        .await?;
-    page.get_by_text("First file text content")
-        .wait_for()
-        .await?;
-    page.keyboard().press("ArrowRight").await?;
-    page.get_by_text(NameMatch::regex("2 / 2"))
-        .wait_for()
-        .await?;
-    page.get_by_text("Second file text content")
-        .wait_for()
-        .await?;
-    page.keyboard().press("Escape").await?;
 
     page.close().await
 }

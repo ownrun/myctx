@@ -295,6 +295,7 @@ async fn inline_debounce_type_and_revert_cancels_cleanly_and_failed_replacement_
     })
     .await?;
 
+    page.clock().install(None).await?;
     page.goto(&env.url("/")).await?;
     page.get_by_text(NameMatch::exact("Initial Cached Row"))
         .wait_for()
@@ -309,12 +310,13 @@ async fn inline_debounce_type_and_revert_cancels_cleanly_and_failed_replacement_
     inline.wait_for().await?;
     inline.fill("abc").await?;
     inline.fill("").await?;
-    page.wait_for_timeout(Duration::from_millis(260)).await;
+    page.clock().run_for(260).await?;
     let recorded = doc_queries.lock().await.clone();
     assert_eq!(recorded, vec![None]);
 
     // Now fail a replacement search: stale rows, topics, Load more, AND empty-state card must all be hidden!
     inline.fill("failme").await?;
+    page.clock().run_for(200).await?;
     page.get_by_text("Search backend down").wait_for().await?;
     assert_eq!(page.get_by_text("Initial Cached Row").count().await?, 0);
     assert_eq!(
@@ -384,10 +386,14 @@ async fn palette_search_resets_origin_filter_and_reuses_preview_in_one_request()
     )
     .click()
     .await?;
+    let origin_resp = page.watch_response(|url, _| {
+        url.path() == "/api/content/documents"
+            && url.query_pairs().any(|(k, v)| k == "origin" && v == "note")
+    });
     page.get_by_role("menuitem", Some(NameMatch::contains("Notes & docs")))
         .click()
         .await?;
-    page.wait_for_timeout(Duration::from_millis(100)).await;
+    drop(origin_resp.await?);
     doc_calls.lock().await.clear();
 
     // Open Command Palette while origin=note is selected: Show all must reset origin=all and reuse the single preview!
@@ -536,6 +542,41 @@ async fn documents_list_owner_only_select_mode_and_confirmed_bulk_archive_with_r
     assert_eq!(
         recorded_after,
         vec![json!({ "ids": [owned_id.to_string()], "reason": "Expired policy" })]
+    );
+
+    page.close().await
+}
+
+#[tokio::test]
+async fn documents_capability_empty_state_reflects_sources_enabled() -> Result<()> {
+    let env = WasmTestEnv::shared().await?;
+    let page = env.new_page().await?;
+
+    // Empty documents with sources_enabled=false shows AI-only subtitle and primary MCP setup button.
+    page.route_json("**/api/me", signed_in_me()?).await?;
+    page.route_json("**/api/content/overview*", empty_overview())
+        .await?;
+    page.route_json("**/api/content/documents*", empty_documents_response())
+        .await?;
+
+    page.goto(&env.url("/")).await?;
+    page.get_by_text(NameMatch::exact(
+        "Connect your AI assistant and ask it to save a note.",
+    ))
+    .wait_for()
+    .await?;
+    assert_eq!(
+        page.get_by_role("button", Some(NameMatch::contains("Connect a source")))
+            .count()
+            .await?,
+        0
+    );
+    let mcp_btn = page.get_by_role("button", Some(NameMatch::exact("MCP setup")));
+    mcp_btn.wait_for().await?;
+    let mcp_class = mcp_btn.get_attribute("class").await?.unwrap_or_default();
+    assert!(
+        mcp_class.split_whitespace().any(|c| c == "btn-primary"),
+        "expected btn-primary class on MCP setup button, got: {mcp_class}"
     );
 
     page.close().await

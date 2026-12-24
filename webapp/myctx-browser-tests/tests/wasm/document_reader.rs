@@ -16,7 +16,7 @@ use myctx_wire::content::{
     SecretRevealResponse,
 };
 use serde_json::{Map, Value, json};
-use tokio::sync::{Mutex, watch};
+use tokio::sync::{Mutex, Notify, watch};
 use url::Url;
 use uuid::Uuid;
 
@@ -41,7 +41,6 @@ fn router_setup_email_doc(doc_id: Uuid) -> ContentDocumentDetailResponse {
     .join("\n");
 
     let mut doc = document_detail(doc_id, "alice", "Router Setup Email", body);
-    doc.body_total_chars = 210;
     doc.tags = vec!["network".to_string()];
     doc.external_key = Some("email:abc:42".to_string());
     doc.version = 2;
@@ -91,6 +90,7 @@ async fn repeated_e_on_truncated_document_triggers_one_full_load_and_file_previe
     let doc_id = Uuid::parse_str("88888888-8888-4888-8888-888888888888")?;
     let file_id = Uuid::parse_str("99999999-9999-4999-8999-999999999999")?;
     let chunk_calls = Arc::new(AtomicUsize::new(0));
+    let chunk_started = Arc::new(Notify::new());
     let (release_tx, release_rx) = watch::channel(false);
 
     page.route_json("**/api/me", signed_in_me()?).await?;
@@ -110,13 +110,16 @@ async fn repeated_e_on_truncated_document_triggers_one_full_load_and_file_previe
     .await?;
 
     let chunk_calls_route = Arc::clone(&chunk_calls);
+    let chunk_started_route = Arc::clone(&chunk_started);
     page.route(format!("**/api/content/documents/{doc_id}*"), move |req| {
         let chunk_calls_route = Arc::clone(&chunk_calls_route);
+        let chunk_started_route = Arc::clone(&chunk_started_route);
         let mut rx = release_rx.clone();
         async move {
             let offset = req.query_param("body_offset").filter(|s| !s.is_empty());
             if offset.is_some() {
                 chunk_calls_route.fetch_add(1, Ordering::AcqRel);
+                chunk_started_route.notify_one();
                 drop(rx.wait_for(|released| *released).await);
                 let mut tail = document_detail(doc_id, "alice", "Truncated Doc", " + full tail");
                 tail.body_total_chars = 24;
@@ -173,13 +176,13 @@ async fn repeated_e_on_truncated_document_triggers_one_full_load_and_file_previe
     // only ONE chunk request must run!
     page.keyboard().press("1").await?;
     page.keyboard().press("e").await?;
+    chunk_started.notified().await;
     page.keyboard().press("e").await?;
-    page.wait_for_timeout(Duration::from_millis(100)).await;
-    assert_eq!(chunk_calls.load(Ordering::Acquire), 1);
     let _ = release_tx.send_replace(true);
     let editor = page.get_by_label("Document Markdown body");
     editor.wait_for().await?;
     assert_eq!(editor.input_value().await?, "Initial head + full tail");
+    assert_eq!(chunk_calls.load(Ordering::Acquire), 1);
 
     page.close().await
 }

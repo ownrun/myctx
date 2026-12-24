@@ -8,10 +8,15 @@ use myctx_browser_tests::fixtures::{
     signed_in_secrets_me,
 };
 use myctx_browser_tests::{NameMatch, RouteAction, WasmTestEnv};
+use myctx_types::{AgentId, CircleName, ConnectionId, SecretFieldId};
 use myctx_wire::OkResponse;
-use serde_json::{Value, json};
+use myctx_wire::agents::{
+    AgentDocumentView, AgentDocumentsPage, AgentLimitsRequest, AgentTokenView, AgentView,
+    ApprovalDecision, InactiveAgentView, SecretApprovalView,
+};
 use tokio::sync::{Mutex, watch};
 use url::Url;
+use uuid::uuid;
 
 #[tokio::test]
 async fn settings_agents_tab_edits_access_limits_enforces_optimistic_revision_and_keeps_direct_vs_circle_inclusion_independent()
@@ -23,32 +28,40 @@ async fn settings_agents_tab_edits_access_limits_enforces_optimistic_revision_an
     page.route_json("**/api/content/overview*", empty_overview())
         .await?;
 
-    let doc_in_circle = "44444444-4444-4444-8444-444444444444";
-    let doc_excluded = "77777777-7777-4777-8777-777777777777";
+    let doc_in_circle = uuid!("44444444-4444-4444-8444-444444444444");
+    let doc_excluded = uuid!("77777777-7777-4777-8777-777777777777");
+    let agent_1 = AgentId::try_new(AGENT_1)?;
+    let family_circle = CircleName::try_new("family")?;
     let future_expiry = future_expiry_iso(3_600);
 
-    let agent = Arc::new(Mutex::new(json!({
-        "id": AGENT_1,
-        "name": "Research Bot",
-        "client": "dyn$bot",
-        "issuer": "https://idp.example.com",
-        "seen": "2026-12-20T12:00:00Z",
-        "revision": 3,
-        "selected": false,
-        "files": true,
-        "documents": [],
-        "circles": [],
-        "tokens": [{ "until": future_expiry, "scopes": ["context:read", "context:write"] }],
-    })));
-    let saved_payload: Arc<Mutex<Option<Value>>> = Arc::new(Mutex::new(None));
+    let agent = Arc::new(Mutex::new(AgentView {
+        id: agent_1,
+        name: "Research Bot".to_string(),
+        client: "dyn$bot".to_string(),
+        issuer: "https://idp.example.com".to_string(),
+        seen: "2026-12-20T12:00:00Z".to_string(),
+        revision: 3,
+        selected: false,
+        files: true,
+        documents: Vec::new(),
+        circles: Vec::new(),
+        tokens: vec![AgentTokenView {
+            until: future_expiry,
+            scopes: vec!["context:read".to_string(), "context:write".to_string()],
+        }],
+    }));
+    let saved_payload: Arc<Mutex<Option<AgentLimitsRequest>>> = Arc::new(Mutex::new(None));
     let put_checks = Arc::new(Mutex::new(
-        Vec::<(String, Option<String>, Option<u64>, u64)>::new(),
+        Vec::<(String, Option<String>, Option<i64>, i64)>::new(),
     ));
     let force_browse_mismatch = Arc::new(AtomicBool::new(false));
 
-    page.route_json("**/api/secret-agents/inactive", json!([]))
-        .await?;
-    page.route_json("**/api/secret-approvals*", json!([]))
+    page.route_json(
+        "**/api/secret-agents/inactive",
+        Vec::<InactiveAgentView>::new(),
+    )
+    .await?;
+    page.route_json("**/api/secret-approvals*", Vec::<SecretApprovalView>::new())
         .await?;
 
     let agent_list = Arc::clone(&agent);
@@ -56,7 +69,7 @@ async fn settings_agents_tab_edits_access_limits_enforces_optimistic_revision_an
         let agent_list = Arc::clone(&agent_list);
         async move {
             let current = agent_list.lock().await.clone();
-            RouteAction::json(json!([current]))
+            RouteAction::json(vec![current])
         }
     })
     .await?;
@@ -65,78 +78,70 @@ async fn settings_agents_tab_edits_access_limits_enforces_optimistic_revision_an
     let saved_payload_route = Arc::clone(&saved_payload);
     let put_checks_route = Arc::clone(&put_checks);
     let force_mismatch_route = Arc::clone(&force_browse_mismatch);
+    let family_circle_route = family_circle.clone();
     page.route(format!("**/api/agents/{AGENT_1}*"), move |req| {
         let agent_detail = Arc::clone(&agent_detail);
         let saved_payload_route = Arc::clone(&saved_payload_route);
         let put_checks_route = Arc::clone(&put_checks_route);
         let force_mismatch_route = Arc::clone(&force_mismatch_route);
+        let family_circle_route = family_circle_route.clone();
         async move {
             if req.method == "GET" {
                 let edit_mode = req.query_param("edit").as_deref() == Some("true");
-                let mut docs = vec![json!({
-                    "id": doc_in_circle,
-                    "title": "Tax Return",
-                    "space": "alice",
-                    "role": "owner",
-                    "archived": false,
-                    "has_secret": false,
-                    "files": [],
-                    "circles": ["family"],
-                })];
+                let mut docs = vec![AgentDocumentView {
+                    id: doc_in_circle,
+                    title: "Tax Return".to_string(),
+                    space: "alice".to_string(),
+                    role: "owner".to_string(),
+                    archived: false,
+                    has_secret: false,
+                    files: Vec::new(),
+                    circles: vec![family_circle_route.clone()],
+                }];
                 if edit_mode {
-                    docs.push(json!({
-                        "id": doc_excluded,
-                        "title": "Private Diary",
-                        "space": "alice",
-                        "role": "owner",
-                        "archived": false,
-                        "has_secret": false,
-                        "files": [],
-                        "circles": [],
-                    }));
+                    docs.push(AgentDocumentView {
+                        id: doc_excluded,
+                        title: "Private Diary".to_string(),
+                        space: "alice".to_string(),
+                        role: "owner".to_string(),
+                        archived: false,
+                        has_secret: false,
+                        files: Vec::new(),
+                        circles: Vec::new(),
+                    });
                 }
-                let rev = agent_detail
-                    .lock()
-                    .await
-                    .get("revision")
-                    .and_then(Value::as_u64)
-                    .unwrap_or(0);
+                let rev = agent_detail.lock().await.revision;
                 let out_rev = if force_mismatch_route.load(Ordering::Acquire) {
                     rev + 5
                 } else {
                     rev
                 };
-                return RouteAction::json(json!({
-                    "revision": out_rev,
-                    "circles": ["family"],
-                    "documents": docs,
-                }));
+                return RouteAction::json(AgentDocumentsPage {
+                    revision: out_rev,
+                    circles: vec![family_circle_route],
+                    documents: docs,
+                });
             }
 
             let csrf = req.header("x-csrf-token").map(str::to_string);
-            let payload = req.post_data_json().unwrap_or(Value::Null);
-            let payload_rev = payload.get("revision").and_then(Value::as_u64);
+            let payload = req
+                .post_data_json()
+                .ok()
+                .and_then(|val| serde_json::from_value::<AgentLimitsRequest>(val).ok());
+            let payload_rev = payload.as_ref().map(|p| p.revision);
             let mut current = agent_detail.lock().await;
-            let expected_rev = current.get("revision").and_then(Value::as_u64).unwrap_or(0);
+            let expected_rev = current.revision;
             put_checks_route
                 .lock()
                 .await
                 .push((req.method, csrf, payload_rev, expected_rev));
-            *saved_payload_route.lock().await = Some(payload.clone());
-            if let Some(obj) = current.as_object_mut() {
-                obj.insert("revision".to_string(), json!(expected_rev + 1));
-                if let Some(selected) = payload.get("selected") {
-                    obj.insert("selected".to_string(), selected.clone());
-                }
-                if let Some(files) = payload.get("files") {
-                    obj.insert("files".to_string(), files.clone());
-                }
-                if let Some(documents) = payload.get("documents") {
-                    obj.insert("documents".to_string(), documents.clone());
-                }
-                if let Some(circles) = payload.get("circles") {
-                    obj.insert("circles".to_string(), circles.clone());
-                }
+            *saved_payload_route.lock().await = payload.clone();
+            current.revision = expected_rev + 1;
+            if let Some(limits) = payload {
+                current.selected = limits.selected;
+                current.files = limits.files;
+                current.documents = limits.documents;
+                current.circles = limits.circles;
             }
             RouteAction::json(OkResponse::OK)
         }
@@ -216,13 +221,13 @@ async fn settings_agents_tab_edits_access_limits_enforces_optimistic_revision_an
     let recorded_payload = saved_payload.lock().await.clone();
     assert_eq!(
         recorded_payload,
-        Some(json!({
-            "revision": 3,
-            "selected": true,
-            "files": true,
-            "documents": [doc_in_circle],
-            "circles": ["family"],
-        }))
+        Some(AgentLimitsRequest {
+            revision: 3,
+            selected: true,
+            files: true,
+            documents: vec![doc_in_circle],
+            circles: vec![family_circle],
+        })
     );
 
     // Browse revision mismatch must discard the `edit=true` page and never leak `Private Diary`.
@@ -252,43 +257,50 @@ async fn settings_agents_tab_disables_edit_during_delayed_refresh_clears_browse_
     page.route_json("**/api/content/overview*", empty_overview())
         .await?;
 
-    let approval_id = "88888888-8888-4888-8888-888888888888";
-    let doc_id = "99999999-9999-4999-8999-999999999999";
+    let approval_id = uuid!("88888888-8888-4888-8888-888888888888");
+    let doc_id = uuid!("99999999-9999-4999-8999-999999999999");
+    let agent_1 = AgentId::try_new(AGENT_1)?;
+    let agent_2 = AgentId::try_new(AGENT_2)?;
+    let conn_1 = ConnectionId::try_new(CONN_1)?;
+    let field_1 = SecretFieldId::try_new(FIELD_1)?;
     let future_expiry = future_expiry_iso(3_600);
 
     let approvals_get_count = Arc::new(AtomicUsize::new(0));
     let agents_get_count = Arc::new(AtomicUsize::new(0));
     let revoke_checks = Arc::new(Mutex::new(Vec::<(String, Option<String>)>::new()));
-    let approvals_list = Arc::new(Mutex::new(vec![json!({
-        "id": approval_id,
-        "document_id": doc_id,
-        "title": "Vault Key",
-        "space": "alice",
-        "key": "secret.api_key",
-        "file_id": null,
-        "issuer": "https://idp.example.com",
-        "client_id": "dyn$bot",
-        "connection_id": CONN_1,
-        "agent_id": AGENT_1,
-        "access_agent_id": AGENT_1,
-        "default_name": "Connected Bot",
-        "custom_name": null,
-        "reported_name": null,
-        "field_id": FIELD_1,
-        "can_remember": true,
-        "decision": "always",
-        "requested_at": "2026-12-20T12:00:00Z",
-        "granted_at": "2026-12-20T12:01:00Z",
-        "expires_at": null,
-        "available": true,
-        "nested": false,
-    })]));
+    let approvals_list = Arc::new(Mutex::new(vec![SecretApprovalView {
+        id: approval_id,
+        document_id: doc_id,
+        title: Some("Vault Key".to_string()),
+        space: Some("alice".to_string()),
+        key: "secret.api_key".to_string(),
+        file_id: None,
+        issuer: "https://idp.example.com".to_string(),
+        client_id: "dyn$bot".to_string(),
+        connection_id: conn_1,
+        agent_id: agent_1.clone(),
+        access_agent_id: Some(agent_1.clone()),
+        default_name: Some("Connected Bot".to_string()),
+        custom_name: None,
+        reported_name: None,
+        field_id: field_1,
+        can_remember: true,
+        decision: ApprovalDecision::Always,
+        requested_at: "2026-12-20T12:00:00Z".to_string(),
+        granted_at: Some("2026-12-20T12:01:00Z".to_string()),
+        expires_at: None,
+        available: true,
+        nested: Some(false),
+    }]));
 
     let (release_stalled_browse, stalled_browse_rx) = watch::channel(false);
     let (release_delayed_refresh, delayed_refresh_rx) = watch::channel(false);
 
-    page.route_json("**/api/secret-agents/inactive", json!([]))
-        .await?;
+    page.route_json(
+        "**/api/secret-agents/inactive",
+        Vec::<InactiveAgentView>::new(),
+    )
+    .await?;
 
     // Register the broader wildcard before the specific approval ID so LIFO precedence
     // routes POST /api/secret-approvals/{approval_id} to the specific handler.
@@ -300,7 +312,7 @@ async fn settings_agents_tab_disables_edit_during_delayed_refresh_clears_browse_
         async move {
             approvals_get_count_route.fetch_add(1, Ordering::AcqRel);
             let list = approvals_list_get.lock().await.clone();
-            RouteAction::json(Value::Array(list))
+            RouteAction::json(list)
         }
     })
     .await?;
@@ -327,39 +339,44 @@ async fn settings_agents_tab_disables_edit_during_delayed_refresh_clears_browse_
         let agents_get_count_route = Arc::clone(&agents_get_count_route);
         let mut delayed_rx = delayed_refresh_rx.clone();
         let future_expiry = future_expiry.clone();
+        let agent_1 = agent_1.clone();
+        let agent_2 = agent_2.clone();
         async move {
             let count = agents_get_count_route.fetch_add(1, Ordering::AcqRel) + 1;
             if count == 2 && delayed_rx.wait_for(|released| *released).await.is_err() {
                 return RouteAction::Abort;
             }
-            RouteAction::json(json!([
-                {
-                    "id": AGENT_1,
-                    "name": "Connected Bot",
-                    "client": "dyn$bot",
-                    "issuer": "https://idp.example.com",
-                    "seen": "2026-12-20T12:00:00Z",
-                    "revision": if count >= 2 { 2 } else { 1 },
-                    "selected": false,
-                    "files": true,
-                    "documents": [],
-                    "circles": [],
-                    "tokens": [{ "until": future_expiry, "scopes": ["context:read"] }],
+            RouteAction::json(vec![
+                AgentView {
+                    id: agent_1,
+                    name: "Connected Bot".to_string(),
+                    client: "dyn$bot".to_string(),
+                    issuer: "https://idp.example.com".to_string(),
+                    seen: "2026-12-20T12:00:00Z".to_string(),
+                    revision: if count >= 2 { 2 } else { 1 },
+                    selected: false,
+                    files: true,
+                    documents: Vec::new(),
+                    circles: Vec::new(),
+                    tokens: vec![AgentTokenView {
+                        until: future_expiry,
+                        scopes: vec!["context:read".to_string()],
+                    }],
                 },
-                {
-                    "id": AGENT_2,
-                    "name": "Offline Bot",
-                    "client": "dyn$offline",
-                    "issuer": "https://idp.example.com",
-                    "seen": "2026-12-19T12:00:00Z",
-                    "revision": 1,
-                    "selected": false,
-                    "files": true,
-                    "documents": [],
-                    "circles": [],
-                    "tokens": [],
+                AgentView {
+                    id: agent_2,
+                    name: "Offline Bot".to_string(),
+                    client: "dyn$offline".to_string(),
+                    issuer: "https://idp.example.com".to_string(),
+                    seen: "2026-12-19T12:00:00Z".to_string(),
+                    revision: 1,
+                    selected: false,
+                    files: true,
+                    documents: Vec::new(),
+                    circles: Vec::new(),
+                    tokens: Vec::new(),
                 },
-            ]))
+            ])
         }
     })
     .await?;
@@ -370,7 +387,11 @@ async fn settings_agents_tab_disables_edit_during_delayed_refresh_clears_browse_
             if stalled_rx.wait_for(|released| *released).await.is_err() {
                 return RouteAction::Abort;
             }
-            RouteAction::json(json!({ "revision": 1, "circles": [], "documents": [] }))
+            RouteAction::json(AgentDocumentsPage {
+                revision: 1,
+                circles: Vec::new(),
+                documents: Vec::new(),
+            })
         }
     })
     .await?;
@@ -440,7 +461,10 @@ async fn settings_agents_tab_renders_capability_summary_and_connected_sources_no
 {
     let env = WasmTestEnv::shared().await?;
     let page = env.new_page().await?;
-    let doc_id = "01950000-0000-7000-8000-00000000e201";
+    let doc_id = uuid!("01950000-0000-7000-8000-00000000e201");
+    let agent_1 = AgentId::try_new(AGENT_1)?;
+    let conn_1 = ConnectionId::try_new(CONN_1)?;
+    let field_1 = SecretFieldId::try_new(FIELD_1)?;
     let future_expiry = future_expiry_iso(3_600);
 
     let me = signed_in_me_builder()
@@ -452,87 +476,97 @@ async fn settings_agents_tab_renders_capability_summary_and_connected_sources_no
         .await?;
     page.route_json(
         "**/api/secret-approvals*",
-        json!([
-            {
-                "id": "01950000-0000-7000-8000-00000000e301",
-                "document_id": doc_id,
-                "title": "Policy",
-                "space": "family",
-                "key": "policy_number",
-                "file_id": null,
-                "issuer": "https://idp.example.com",
-                "client_id": "dyn$bot",
-                "connection_id": CONN_1,
-                "agent_id": AGENT_1,
-                "access_agent_id": AGENT_1,
-                "default_name": "Research Bot",
-                "custom_name": null,
-                "reported_name": "codex-mcp-client",
-                "field_id": FIELD_1,
-                "can_remember": true,
-                "decision": "pending",
-                "requested_at": "2026-12-20T12:00:00Z",
-                "granted_at": null,
-                "expires_at": future_expiry,
-                "available": true,
-                "nested": false,
+        vec![
+            SecretApprovalView {
+                id: uuid!("01950000-0000-7000-8000-00000000e301"),
+                document_id: doc_id,
+                title: Some("Policy".to_string()),
+                space: Some("family".to_string()),
+                key: "policy_number".to_string(),
+                file_id: None,
+                issuer: "https://idp.example.com".to_string(),
+                client_id: "dyn$bot".to_string(),
+                connection_id: conn_1.clone(),
+                agent_id: agent_1.clone(),
+                access_agent_id: Some(agent_1.clone()),
+                default_name: Some("Research Bot".to_string()),
+                custom_name: None,
+                reported_name: Some("codex-mcp-client".to_string()),
+                field_id: field_1.clone(),
+                can_remember: true,
+                decision: ApprovalDecision::Pending,
+                requested_at: "2026-12-20T12:00:00Z".to_string(),
+                granted_at: None,
+                expires_at: Some(future_expiry.clone()),
+                available: true,
+                nested: Some(false),
             },
-            {
-                "id": "01950000-0000-7000-8000-00000000e302",
-                "document_id": doc_id,
-                "title": "Policy",
-                "space": "family",
-                "key": "agent_pin",
-                "file_id": null,
-                "issuer": "https://idp.example.com",
-                "client_id": "dyn$bot",
-                "connection_id": CONN_1,
-                "agent_id": AGENT_1,
-                "access_agent_id": AGENT_1,
-                "default_name": "Research Bot",
-                "custom_name": null,
-                "reported_name": null,
-                "field_id": FIELD_1,
-                "can_remember": true,
-                "decision": "always",
-                "requested_at": "2026-12-20T11:00:00Z",
-                "granted_at": "2026-12-20T11:01:00Z",
-                "expires_at": null,
-                "available": true,
-                "nested": false,
+            SecretApprovalView {
+                id: uuid!("01950000-0000-7000-8000-00000000e302"),
+                document_id: doc_id,
+                title: Some("Policy".to_string()),
+                space: Some("family".to_string()),
+                key: "agent_pin".to_string(),
+                file_id: None,
+                issuer: "https://idp.example.com".to_string(),
+                client_id: "dyn$bot".to_string(),
+                connection_id: conn_1,
+                agent_id: agent_1.clone(),
+                access_agent_id: Some(agent_1.clone()),
+                default_name: Some("Research Bot".to_string()),
+                custom_name: None,
+                reported_name: None,
+                field_id: field_1,
+                can_remember: true,
+                decision: ApprovalDecision::Always,
+                requested_at: "2026-12-20T11:00:00Z".to_string(),
+                granted_at: Some("2026-12-20T11:01:00Z".to_string()),
+                expires_at: None,
+                available: true,
+                nested: Some(false),
             },
-        ]),
+        ],
     )
     .await?;
     page.route_json(
         "**/api/agents",
-        json!([
-            {
-                "id": AGENT_1,
-                "name": "Research Bot",
-                "client": "dyn$bot",
-                "issuer": "https://idp.example.com",
-                "seen": "2026-12-20T12:00:00Z",
-                "revision": 1,
-                "selected": false,
-                "files": true,
-                "documents": [],
-                "circles": [],
-                "tokens": [{
-                    "until": future_expiry,
-                    "scopes": ["context:read", "context:write", "vault:read", "sources:read"],
-                }],
-            },
-        ]),
+        vec![AgentView {
+            id: agent_1,
+            name: "Research Bot".to_string(),
+            client: "dyn$bot".to_string(),
+            issuer: "https://idp.example.com".to_string(),
+            seen: "2026-12-20T12:00:00Z".to_string(),
+            revision: 1,
+            selected: false,
+            files: true,
+            documents: Vec::new(),
+            circles: Vec::new(),
+            tokens: vec![AgentTokenView {
+                until: future_expiry,
+                scopes: vec![
+                    "context:read".to_string(),
+                    "context:write".to_string(),
+                    "vault:read".to_string(),
+                    "sources:read".to_string(),
+                ],
+            }],
+        }],
     )
     .await?;
     page.route_json(
         format!("**/api/agents/{AGENT_1}*"),
-        json!({ "revision": 1, "circles": [], "documents": [] }),
+        AgentDocumentsPage {
+            revision: 1,
+            circles: Vec::new(),
+            documents: Vec::new(),
+        },
     )
     .await?;
-    page.route_json("**/api/secret-agents/inactive", json!([]))
-        .await?;
+    page.route_json(
+        "**/api/secret-agents/inactive",
+        Vec::<InactiveAgentView>::new(),
+    )
+    .await?;
 
     // Read-only 3-column capability summary + connected sources notice.
     page.goto(&env.url(&format!("/?tab=agents&agent={AGENT_1}")))

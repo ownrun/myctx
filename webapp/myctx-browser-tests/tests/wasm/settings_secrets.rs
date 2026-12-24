@@ -2,42 +2,45 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use anyhow::{Context, Result};
+use chrono::{DateTime, SecondsFormat};
 use myctx_browser_tests::fixtures::{
     AGENT_1, CONN_1, FIELD_1, empty_overview, future_expiry_iso, signed_in_secrets_me,
 };
 use myctx_browser_tests::{NameMatch, RouteAction, WasmTestEnv};
+use myctx_types::{AgentId, ConnectionId, SecretFieldId};
 use myctx_wire::OkResponse;
+use myctx_wire::agents::{ApprovalDecision, SecretApprovalView};
 use serde_json::{Value, json};
 use tokio::sync::Mutex;
+use uuid::uuid;
+
+// Deterministic fixed epoch: 2025-12-20T12:00:00Z.
+const FIXED_NOW_MS: i64 = 1_766_232_000_000;
+const FIXED_NOW_MS_F64: f64 = 1_766_232_000_000.0;
 
 #[tokio::test]
 async fn settings_secrets_tab_resolves_approval_hash_deep_link_details_reactive_expiry_and_shared_redirect()
 -> Result<()> {
     let env = WasmTestEnv::shared().await?;
     let page = env.new_page().await?;
-    let now_ms = page
-        .eval_json("Date.now()")
-        .await?
-        .as_f64()
-        .context("Date.now() must return a number")?;
-    page.clock().install(Some(now_ms)).await?;
+    page.clock().pause_at(FIXED_NOW_MS_F64).await?;
 
     page.route_json("**/api/me", signed_in_secrets_me()?)
         .await?;
     page.route_json("**/api/content/overview*", empty_overview())
         .await?;
 
-    let approval_id = "55555555-5555-4555-8555-555555555555";
-    let shared_grant_id = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
-    let doc_id = "66666666-6666-4666-8666-666666666666";
-    let short_expiry = page
-        .eval_json(&format!("new Date({now_ms} + 4000).toISOString()"))
-        .await?
-        .as_str()
-        .context("toISOString() must return a string")?
-        .to_string();
+    let approval_id = uuid!("55555555-5555-4555-8555-555555555555");
+    let shared_grant_id = uuid!("aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa");
+    let doc_id = uuid!("66666666-6666-4666-8666-666666666666");
+    let agent_1 = AgentId::try_new(AGENT_1)?;
+    let conn_1 = ConnectionId::try_new(CONN_1)?;
+    let field_1 = SecretFieldId::try_new(FIELD_1)?;
+    let short_expiry = DateTime::from_timestamp_millis(FIXED_NOW_MS + 4_000)
+        .context("build fixed expiry timestamp")?
+        .to_rfc3339_opts(SecondsFormat::Millis, true);
 
-    let decision = Arc::new(Mutex::new("pending".to_string()));
+    let decision = Arc::new(Mutex::new(ApprovalDecision::Pending));
     let posted_body: Arc<Mutex<Option<Value>>> = Arc::new(Mutex::new(None));
     let post_checks = Arc::new(Mutex::new(Vec::<(String, Option<String>)>::new()));
 
@@ -45,63 +48,66 @@ async fn settings_secrets_tab_resolves_approval_hash_deep_link_details_reactive_
     page.route("**/api/secret-approvals", move |_| {
         let decision_get = Arc::clone(&decision_get);
         let short_expiry = short_expiry.clone();
+        let agent_1 = agent_1.clone();
+        let conn_1 = conn_1.clone();
+        let field_1 = field_1.clone();
         async move {
-            let current_decision = decision_get.lock().await.clone();
-            let granted_at = if current_decision == "pending" {
-                Value::Null
+            let current_decision = *decision_get.lock().await;
+            let granted_at = if current_decision.is_pending() {
+                None
             } else {
-                json!("2026-12-20T12:01:00Z")
+                Some("2026-12-20T12:01:00Z".to_string())
             };
-            RouteAction::json(json!([
-                {
-                    "id": approval_id,
-                    "document_id": doc_id,
-                    "title": "Router Credentials",
-                    "space": "alice",
-                    "key": "wifi_password",
-                    "file_id": null,
-                    "issuer": "https://idp.example.com",
-                    "client_id": "dyn$bot",
-                    "connection_id": CONN_1,
-                    "agent_id": AGENT_1,
-                    "access_agent_id": AGENT_1,
-                    "default_name": "Research Bot",
-                    "custom_name": null,
-                    "reported_name": "Desktop Client",
-                    "field_id": FIELD_1,
-                    "can_remember": true,
-                    "decision": current_decision,
-                    "requested_at": "2026-12-20T12:00:00Z",
-                    "granted_at": granted_at,
-                    "expires_at": short_expiry,
-                    "available": true,
-                    "nested": true,
+            RouteAction::json(vec![
+                SecretApprovalView {
+                    id: approval_id,
+                    document_id: doc_id,
+                    title: Some("Router Credentials".to_string()),
+                    space: Some("alice".to_string()),
+                    key: "wifi_password".to_string(),
+                    file_id: None,
+                    issuer: "https://idp.example.com".to_string(),
+                    client_id: "dyn$bot".to_string(),
+                    connection_id: conn_1.clone(),
+                    agent_id: agent_1.clone(),
+                    access_agent_id: Some(agent_1.clone()),
+                    default_name: Some("Research Bot".to_string()),
+                    custom_name: None,
+                    reported_name: Some("Desktop Client".to_string()),
+                    field_id: field_1.clone(),
+                    can_remember: true,
+                    decision: current_decision,
+                    requested_at: "2026-12-20T12:00:00Z".to_string(),
+                    granted_at,
+                    expires_at: Some(short_expiry),
+                    available: true,
+                    nested: Some(true),
                 },
-                {
-                    "id": shared_grant_id,
-                    "document_id": doc_id,
-                    "title": "Router Credentials",
-                    "space": "alice",
-                    "key": "wifi_password",
-                    "file_id": null,
-                    "issuer": "https://idp.example.com",
-                    "client_id": "dyn$bot",
-                    "connection_id": CONN_1,
-                    "agent_id": AGENT_1,
-                    "access_agent_id": AGENT_1,
-                    "default_name": "Research Bot",
-                    "custom_name": null,
-                    "reported_name": null,
-                    "field_id": FIELD_1,
-                    "can_remember": true,
-                    "decision": "always",
-                    "requested_at": "2026-12-20T11:00:00Z",
-                    "granted_at": "2026-12-20T11:01:00Z",
-                    "expires_at": null,
-                    "available": true,
-                    "nested": false,
+                SecretApprovalView {
+                    id: shared_grant_id,
+                    document_id: doc_id,
+                    title: Some("Router Credentials".to_string()),
+                    space: Some("alice".to_string()),
+                    key: "wifi_password".to_string(),
+                    file_id: None,
+                    issuer: "https://idp.example.com".to_string(),
+                    client_id: "dyn$bot".to_string(),
+                    connection_id: conn_1,
+                    agent_id: agent_1.clone(),
+                    access_agent_id: Some(agent_1),
+                    default_name: Some("Research Bot".to_string()),
+                    custom_name: None,
+                    reported_name: None,
+                    field_id: field_1,
+                    can_remember: true,
+                    decision: ApprovalDecision::Always,
+                    requested_at: "2026-12-20T11:00:00Z".to_string(),
+                    granted_at: Some("2026-12-20T11:01:00Z".to_string()),
+                    expires_at: None,
+                    available: true,
+                    nested: Some(false),
                 },
-            ]))
+            ])
         }
     })
     .await?;
@@ -119,8 +125,10 @@ async fn settings_secrets_tab_resolves_approval_hash_deep_link_details_reactive_
                 let csrf = req.header("x-csrf-token").map(str::to_string);
                 let body = req.post_data_json().unwrap_or(Value::Null);
                 post_checks_route.lock().await.push((req.method, csrf));
-                if let Some(action) = body.get("action").and_then(Value::as_str) {
-                    *decision_post.lock().await = action.to_string();
+                if let Some(action) = body.get("action").and_then(Value::as_str)
+                    && let Ok(parsed) = action.parse::<ApprovalDecision>()
+                {
+                    *decision_post.lock().await = parsed;
                 }
                 *posted_body_route.lock().await = Some(body);
                 RouteAction::json(OkResponse::OK)
@@ -197,7 +205,10 @@ async fn settings_secrets_tab_resolves_approval_hash_deep_link_details_reactive_
 async fn settings_secrets_shared_table_shows_granted_key_and_excludes_pending_key() -> Result<()> {
     let env = WasmTestEnv::shared().await?;
     let page = env.new_page().await?;
-    let doc_id = "01950000-0000-7000-8000-00000000e201";
+    let doc_id = uuid!("01950000-0000-7000-8000-00000000e201");
+    let agent_1 = AgentId::try_new(AGENT_1)?;
+    let conn_1 = ConnectionId::try_new(CONN_1)?;
+    let field_1 = SecretFieldId::try_new(FIELD_1)?;
     let future_expiry = future_expiry_iso(3_600);
 
     page.route_json("**/api/me", signed_in_secrets_me()?)
@@ -206,56 +217,56 @@ async fn settings_secrets_shared_table_shows_granted_key_and_excludes_pending_ke
         .await?;
     page.route_json(
         "**/api/secret-approvals*",
-        json!([
-            {
-                "id": "01950000-0000-7000-8000-00000000e301",
-                "document_id": doc_id,
-                "title": "Policy",
-                "space": "family",
-                "key": "policy_number",
-                "file_id": null,
-                "issuer": "https://idp.example.com",
-                "client_id": "dyn$bot",
-                "connection_id": CONN_1,
-                "agent_id": AGENT_1,
-                "access_agent_id": AGENT_1,
-                "default_name": "Research Bot",
-                "custom_name": null,
-                "reported_name": "codex-mcp-client",
-                "field_id": FIELD_1,
-                "can_remember": true,
-                "decision": "pending",
-                "requested_at": "2026-12-20T12:00:00Z",
-                "granted_at": null,
-                "expires_at": future_expiry,
-                "available": true,
-                "nested": false,
+        vec![
+            SecretApprovalView {
+                id: uuid!("01950000-0000-7000-8000-00000000e301"),
+                document_id: doc_id,
+                title: Some("Policy".to_string()),
+                space: Some("family".to_string()),
+                key: "policy_number".to_string(),
+                file_id: None,
+                issuer: "https://idp.example.com".to_string(),
+                client_id: "dyn$bot".to_string(),
+                connection_id: conn_1.clone(),
+                agent_id: agent_1.clone(),
+                access_agent_id: Some(agent_1.clone()),
+                default_name: Some("Research Bot".to_string()),
+                custom_name: None,
+                reported_name: Some("codex-mcp-client".to_string()),
+                field_id: field_1.clone(),
+                can_remember: true,
+                decision: ApprovalDecision::Pending,
+                requested_at: "2026-12-20T12:00:00Z".to_string(),
+                granted_at: None,
+                expires_at: Some(future_expiry),
+                available: true,
+                nested: Some(false),
             },
-            {
-                "id": "01950000-0000-7000-8000-00000000e302",
-                "document_id": doc_id,
-                "title": "Policy",
-                "space": "family",
-                "key": "agent_pin",
-                "file_id": null,
-                "issuer": "https://idp.example.com",
-                "client_id": "dyn$bot",
-                "connection_id": CONN_1,
-                "agent_id": AGENT_1,
-                "access_agent_id": AGENT_1,
-                "default_name": "Research Bot",
-                "custom_name": null,
-                "reported_name": null,
-                "field_id": FIELD_1,
-                "can_remember": true,
-                "decision": "always",
-                "requested_at": "2026-12-20T11:00:00Z",
-                "granted_at": "2026-12-20T11:01:00Z",
-                "expires_at": null,
-                "available": true,
-                "nested": false,
+            SecretApprovalView {
+                id: uuid!("01950000-0000-7000-8000-00000000e302"),
+                document_id: doc_id,
+                title: Some("Policy".to_string()),
+                space: Some("family".to_string()),
+                key: "agent_pin".to_string(),
+                file_id: None,
+                issuer: "https://idp.example.com".to_string(),
+                client_id: "dyn$bot".to_string(),
+                connection_id: conn_1,
+                agent_id: agent_1.clone(),
+                access_agent_id: Some(agent_1),
+                default_name: Some("Research Bot".to_string()),
+                custom_name: None,
+                reported_name: None,
+                field_id: field_1,
+                can_remember: true,
+                decision: ApprovalDecision::Always,
+                requested_at: "2026-12-20T11:00:00Z".to_string(),
+                granted_at: Some("2026-12-20T11:01:00Z".to_string()),
+                expires_at: None,
+                available: true,
+                nested: Some(false),
             },
-        ]),
+        ],
     )
     .await?;
 

@@ -46,14 +46,18 @@ RUN set -eu; \
     rm -f /tmp/trunk.tar.gz /tmp/wbg.tar.gz /tmp/binaryen.tar.gz
 
 # Build the WebAssembly console bundle (offline Trunk, path-remapped). Cargo needs every workspace member
-# to resolve, so stub the server crates. Server source edits then reuse this layer.
+# to resolve, so stub the server and browser-test crates. Server and test edits then reuse this layer.
 FROM base AS web
 ARG TARGETARCH
 COPY Cargo.toml Cargo.lock ./
-COPY --parents postgres/Cargo.toml server/*/Cargo.toml server/*/benches ./
-RUN for crate in postgres server/*; do mkdir -p "$crate/src" && touch "$crate/src/lib.rs"; done
+COPY --parents postgres/Cargo.toml server/*/Cargo.toml webapp/myctx-browser-tests/Cargo.toml ./
+RUN for crate in postgres server/* webapp/myctx-browser-tests; do mkdir -p "$crate/src" && touch "$crate/src/lib.rs"; done && \
+    mkdir -p server/myctx-api-tests/benches/search && touch server/myctx-api-tests/benches/search/main.rs
 COPY domain ./domain
-COPY --exclude=**/dist --exclude=myctx-browser-tests/tests webapp ./webapp
+COPY webapp/myctx-text ./webapp/myctx-text
+COPY webapp/myctx-http-client ./webapp/myctx-http-client
+COPY webapp/myctx-ui ./webapp/myctx-ui
+COPY --exclude=dist webapp/myctx-web ./webapp/myctx-web
 RUN --mount=type=cache,id=myctx-cargo-registry,target=/usr/local/cargo/registry \
     --mount=type=cache,id=myctx-cargo-git,target=/usr/local/cargo/git \
     --mount=type=cache,id=myctx-cargo-target-${TARGETARCH},target=/src/target,sharing=locked \
@@ -62,7 +66,8 @@ RUN --mount=type=cache,id=myctx-cargo-registry,target=/usr/local/cargo/registry 
     cd webapp/myctx-web && \
     CARGO_INCREMENTAL=0 \
     RUSTFLAGS="--remap-path-prefix=/root=/env --remap-path-prefix=/usr/local/rustup=/rustc --remap-path-prefix=/usr/local/cargo=/cargo --remap-path-prefix=/src=/myctx" \
-    trunk build --offline --locked --release
+    trunk build --offline --locked --release && \
+    rm -f dist/.trunk-lock
 
 # The bundle is the same on every architecture. CI builds this stage once and passes it to each image build
 # with --build-context web-dist=<dir>.

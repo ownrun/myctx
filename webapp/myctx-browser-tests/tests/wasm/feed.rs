@@ -3,8 +3,7 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 use anyhow::{Context, Result};
 use myctx_browser_tests::fixtures::{
-    circle_summary, empty_documents_response, empty_files_response, empty_overview, signed_in_me,
-    signed_in_me_builder, space_summary,
+    circle_summary, empty_overview, signed_in_me_builder, space_summary,
 };
 use myctx_browser_tests::{NameMatch, Page, RouteAction, WasmTestEnv};
 use myctx_wire::sources::{
@@ -1051,43 +1050,165 @@ async fn narrow_mobile_viewports_avoid_horizontal_overflow_on_feed_and_source_ru
 }
 
 #[tokio::test]
-async fn documents_and_files_capability_empty_states_reflect_sources_and_vault_access() -> Result<()>
-{
+async fn feed_renders_markdown_skips_inline_attachments_by_default_and_advances_after_skip()
+-> Result<()> {
     let env = WasmTestEnv::shared().await?;
     let page = env.new_page().await?;
+    let src_id = uuid!("01950000-0000-7000-8000-00000000e101");
 
-    // 1. Empty documents with sources_enabled=false shows AI-only subtitle and primary MCP setup button.
-    page.route_json("**/api/me", signed_in_me()?).await?;
+    let mut imap_source = imap_source_view(src_id, "Personal Mail", vec!["INBOX"]);
+    imap_source.host = "imap.gmail.com".to_string();
+    imap_source.last_sync_at = Some("2026-12-20T09:00:00Z".to_string());
+    imap_source.consecutive_errors = 1;
+    imap_source.last_error = Some("Authentication failed".to_string());
+
+    let me = signed_in_me_builder()
+        .with_sources(vec![imap_source])
+        .build()?;
+
+    let mut source_status = imap_source_status(src_id, "Personal Mail", "INBOX", 2, 2);
+    source_status.uidvalidity = Some(1);
+
+    let mut hit_alpha = imap_feed_hit(
+        src_id,
+        "Personal Mail",
+        "INBOX",
+        10,
+        "Lee <lee@example.com>",
+        "Invoice Alpha",
+        Some("email:10"),
+    );
+    hit_alpha.uidvalidity = 1;
+    hit_alpha.date = Some("2026-12-20T10:00:00Z".to_string());
+    hit_alpha.message_id = Some("<a@example.com>".to_string());
+    hit_alpha.size_bytes = 1024;
+    hit_alpha.unseen = true;
+    hit_alpha.has_attachments = true;
+
+    let mut hit_beta = imap_feed_hit(
+        src_id,
+        "Personal Mail",
+        "INBOX",
+        11,
+        "Harvey <harvey@example.com>",
+        "Invoice Beta",
+        Some("email:11"),
+    );
+    hit_beta.uidvalidity = 1;
+    hit_beta.date = Some("2026-12-20T09:00:00Z".to_string());
+    hit_beta.message_id = Some("<b@example.com>".to_string());
+    hit_beta.size_bytes = 1024;
+    hit_beta.unseen = false;
+    hit_beta.has_attachments = false;
+
+    page.route_json("**/api/me", me).await?;
     page.route_json("**/api/content/overview*", empty_overview())
         .await?;
-    page.route_json("**/api/content/documents*", empty_documents_response())
-        .await?;
-    page.route_json("**/api/content/files*", empty_files_response())
-        .await?;
-
-    page.goto(&env.url("/")).await?;
-    page.get_by_text(NameMatch::exact(
-        "Connect your AI assistant and ask it to save a note.",
-    ))
-    .wait_for()
+    page.route_json(
+        "**/api/sources/feed",
+        EmailFeedResponse {
+            cached: false,
+            sources: vec![source_status],
+            counts: EmailFeedCountsView {
+                new: 2,
+                imported: 0,
+                dismissed: 0,
+                archived: 0,
+                total: 2,
+            },
+            messages: vec![hit_alpha, hit_beta],
+            has_more: false,
+            next_before: None,
+        },
+    )
     .await?;
-    assert_eq!(
-        page.get_by_role("button", Some(NameMatch::contains("Connect a source")))
-            .count()
-            .await?,
-        0
-    );
-    let mcp_btn = page.get_by_role("button", Some(NameMatch::exact("MCP setup")));
-    mcp_btn.wait_for().await?;
-    let mcp_class = mcp_btn.get_attribute("class").await?.unwrap_or_default();
-    assert!(
-        mcp_class.split_whitespace().any(|c| c == "btn-primary"),
-        "expected btn-primary class on MCP setup button, got: {mcp_class}"
-    );
+    page.route(
+        format!("**/api/sources/{src_id}/emails/preview"),
+        move |req| async move {
+            let uid = req
+                .post_data_json()
+                .ok()
+                .and_then(|v| v.get("uid").and_then(Value::as_u64))
+                .and_then(|v| u32::try_from(v).ok())
+                .unwrap_or(0);
+            let subject = if uid == 10 {
+                "Invoice Alpha"
+            } else {
+                "Invoice Beta"
+            };
+            let attachments = if uid == 10 {
+                vec![
+                    EmailAttachmentMetaView {
+                        filename: "bill.pdf".to_string(),
+                        mime_type: "application/pdf".to_string(),
+                        size_bytes: 4096,
+                        importable: true,
+                        is_inline: false,
+                    },
+                    EmailAttachmentMetaView {
+                        filename: "sig.png".to_string(),
+                        mime_type: "image/png".to_string(),
+                        size_bytes: 512,
+                        importable: true,
+                        is_inline: true,
+                    },
+                ]
+            } else {
+                Vec::new()
+            };
+            RouteAction::json(GetEmailOutcomeView {
+                source_id: src_id,
+                source_name: "Personal Mail".to_string(),
+                folder: "INBOX".to_string(),
+                uid,
+                uidvalidity: 1,
+                from: "Lee <lee@example.com>".to_string(),
+                to: Some("alice@example.com".to_string()),
+                cc: None,
+                reply_to: Some("billing@example.com".to_string()),
+                subject: subject.to_string(),
+                date: Some("2026-12-20T10:00:00Z".to_string()),
+                message_id: Some("<a@example.com>".to_string()),
+                external_key: format!("email:{uid}"),
+                import_status: EmailImportStatusWire::New,
+                existing_document_id: None,
+                existing_space: None,
+                body: "## Summary\n\nTotal due: **$42**".to_string(),
+                body_total_chars: 30,
+                body_truncated: false,
+                attachments,
+            })
+        },
+    )
+    .await?;
+    page.route_json(
+        format!("**/api/sources/{src_id}/emails/dismiss"),
+        EmailTriageResponse {
+            source_id: src_id,
+            external_key: "email:10".to_string(),
+            import_status: EmailImportStatusWire::Dismissed,
+        },
+    )
+    .await?;
 
-    // 2. Vault-disabled Files view shows explicit vault notice.
-    page.goto(&env.url("/?tab=files")).await?;
-    page.get_by_role("heading", Some(NameMatch::exact("Vault access required")))
+    // Feed: Markdown body, inline attachment skipped by default, and auto-advance after Skip.
+    page.goto(&env.url("/?tab=feed")).await?;
+    page.get_by_role("heading", Some(NameMatch::contains("Summary")))
+        .wait_for()
+        .await?;
+    page.get_by_text("1 of 2 selected").wait_for().await?;
+    page.get_by_text("Inline image - skipped by default")
+        .wait_for()
+        .await?;
+    page.locator("summary")
+        .filter_has_text("Details")
+        .click()
+        .await?;
+    page.get_by_text("billing@example.com").wait_for().await?;
+    page.get_by_role("button", Some(NameMatch::exact("Skip")))
+        .click()
+        .await?;
+    page.get_by_role("heading", Some(NameMatch::contains("Invoice Beta")))
         .wait_for()
         .await?;
 
