@@ -63,7 +63,7 @@ The listener has no header, idle or write timeout and no connection limit, and `
 ### 3.5 Smaller residuals
 
 - **Import keys.** Keys planted before the upgrade still match; the changelog has a query that lists them. The owner's own agent can still put the owner's import key on a shared record. Within the audience the user chose, a steered conversation can still overwrite an older thread record. A record that was once in an `auto_co_own` circle can become unmergeable.
-- **Scopes.** A `context:write` token can still create a record directly in an `auto_co_own` circle. Circle archive, restore and `auto_co_own` changes need only `context:write` (F23).
+- **Scopes.** A `context:write` token can still create a record directly in an `auto_co_own` circle.
 - **Sign-in.** The callback guard does not cover an invite redemption that was in flight during a sign-out.
 - **RC1.** Between import and `myctx migrate`, the server starts and reports ready on the base schema, and `myctx check` exits successfully. If no RC1 installation with data remains, delete `examples/upgrade/rc1.sql` and its changelog section.
 - **Mail sync.** A single message that never downloads within the operation timeout blocks its folder and every folder after it.

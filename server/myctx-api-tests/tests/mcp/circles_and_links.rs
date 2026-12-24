@@ -235,9 +235,12 @@ pub async fn circles_and_acls(
             .any(|m| m["member"] == env.bob_role && m["role"] == "owner")
     );
 
+    // Managing a circle needs only the documented scopes.
+    let sharing_jwt =
+        &env.mint_jwt_with_scopes("rauthy-sub-alice", "context:read sharing:write")?;
     let parents_arch = env
         .tool_ok(
-            alice_jwt,
+            sharing_jwt,
             "manage_circle",
             json!({ "action": "archive", "circle": "parents", "reason": "archive parents circle" }),
         )
@@ -269,7 +272,7 @@ pub async fn circles_and_acls(
 
     let parents_restored = env
         .tool_ok(
-            alice_jwt,
+            sharing_jwt,
             "manage_circle",
             json!({ "action": "restore", "circle": "parents", "reason": "restore parents circle" }),
         )
@@ -289,7 +292,7 @@ pub async fn circles_and_acls(
     )
     .await?;
     env.tool_ok(
-        alice_jwt,
+        sharing_jwt,
         "manage_circle",
         json!({
             "action": "invite",

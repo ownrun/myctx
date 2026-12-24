@@ -723,7 +723,25 @@ pub async fn tools_and_rls(
     alice
         .put_status(
             &access_path,
-            json!({"revision":2,"selected":false,"files":true,"documents":[],"circles":[]}),
+            json!({"revision":2,"selected":true,"files":false,"documents":[],"circles":["family"]}),
+            StatusCode::OK,
+        )
+        .await?;
+    env.tool_err(
+        alice_jwt,
+        "manage_circle",
+        json!({
+            "action": "archive",
+            "circle": "family",
+            "reason": "limited agent cannot suspend access through a circle"
+        }),
+        "INSUFFICIENT_SCOPE",
+    )
+    .await?;
+    alice
+        .put_status(
+            &access_path,
+            json!({"revision":3,"selected":false,"files":true,"documents":[],"circles":[]}),
             StatusCode::OK,
         )
         .await?;

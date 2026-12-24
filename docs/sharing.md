@@ -41,6 +41,7 @@ PostgreSQL checks both the person's role on the document and the permissions (OA
 | Search and open ordinary files | `read` | `vault:read` (plus `context:read` for parent titles) |
 | Read one secret field or download one secret file | `read` | [Approval for this field or file](#vault-access-and-attachments) on a document the assistant can access |
 | Upload files | `write` | `vault:read` + `vault:write` (plus `context:read` + `context:write` to archive or restore files via `manage_document`) |
+| Create a circle | any | `context:read` + `context:write` |
 | Manage shares, circles, move space | `owner` (or circle `owner`) | `context:read` + `sharing:write` (plus `context:write` for `move_space`) |
 
 The web console uses the full permissions of the signed-in person. For example, Alex can open a floor plan attached to a shared note. An assistant with only `context:read` can read the directions but cannot open the floor plan.

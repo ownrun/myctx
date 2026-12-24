@@ -217,13 +217,17 @@ BEGIN
 
   -- 3c. context:read,context:write (NO sharing:write!) ->
   --     CAN write documents, circles (trigger auto-owner!), document_links, AND document_circles narrow initial-space INSERT;
-  --     CANNOT mutate circle_members, document_members, cross-circle document_circles, or UPDATE/DELETE document_circles!
+  --     CANNOT update circles or mutate circle_members, document_members, cross-circle document_circles, or UPDATE/DELETE document_circles!
   PERFORM pg_catalog.set_config('myctx.scopes', 'context:read,context:write', true);
 
   INSERT INTO context.circles (name, description) VALUES ('sc_cw_circle', 'Created under context:write');
   IF context.my_circle_role('sc_cw_circle') <> 'owner' THEN
     RAISE EXCEPTION 'FAIL: creating circle under context:write did not assign owner';
   END IF;
+  -- Archiving, restoring and auto_co_own change who can open the linked documents.
+  UPDATE context.circles SET archived_at = now(), auto_co_own = TRUE WHERE name = 'sc_cw_circle';
+  GET DIAGNOSTICS v_rows = ROW_COUNT;
+  IF v_rows <> 0 THEN RAISE EXCEPTION 'FAIL: context:write updated context.circles without sharing:write'; END IF;
 
   INSERT INTO context.documents (space, title, body)
   VALUES ('sc_home', 'Created under context:write', 'Home document')
@@ -288,8 +292,13 @@ BEGIN
   IF NOT v_blocked THEN RAISE EXCEPTION 'FAIL: context:write inserted document_members without sharing:write'; END IF;
 
   -- 3d. context:read,sharing:write (NO context:write!) ->
-  --     CAN mutate circle_members, document_members, document_circles; CANNOT mutate documents/circles/document_links!
+  --     CAN update circles and mutate circle_members, document_members, document_circles; CANNOT mutate documents/document_links!
   PERFORM pg_catalog.set_config('myctx.scopes', 'context:read,sharing:write', true);
+
+  UPDATE context.circles SET archived_at = now() WHERE name = 'sc_cw_circle';
+  UPDATE context.circles SET archived_at = NULL WHERE name = 'sc_cw_circle';
+  GET DIAGNOSTICS v_rows = ROW_COUNT;
+  IF v_rows <> 1 THEN RAISE EXCEPTION 'FAIL: sharing:write could not archive and restore a circle'; END IF;
 
   INSERT INTO context.circle_members (circle, user_id, role) VALUES ('sc_cw_circle', v_carol_uid, 'read');
   UPDATE context.circle_members SET role = 'write' WHERE circle = 'sc_cw_circle' AND user_id = v_carol_uid;
