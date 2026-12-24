@@ -18,7 +18,7 @@ WITH visible AS (
     OFFSET 0
 ), per_target AS MATERIALIZED (
     SELECT DISTINCT ON (document_id,file_id,label) *
-    FROM scored WHERE distance<=0.5
+    FROM scored WHERE distance<=(SELECT context.embedding_cutoff($2))
     ORDER BY document_id,file_id,label,distance,CASE WHEN extractor<>$5 THEN page_no END,start_char
 ), best AS MATERIALIZED (
     SELECT document_id,min(distance) AS distance FROM per_target GROUP BY document_id

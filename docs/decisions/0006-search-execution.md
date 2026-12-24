@@ -273,6 +273,8 @@ vectors. Purging deletes only that retired model's vectors.
 **Rank each list independently.** Keyword search weighs title matches,
 word coverage and relevance in the readable documents. Semantic search
 uses pgvector to compute exact cosine distance over eligible vectors.
+Matches beyond the [model's cutoff](../operations/search.md#manage-embedding-models)
+are dropped.
 The closest qualifying passage or name determines the document's semantic
 rank. In the [indexed retrieval experiment](../research/embedding-retrieval.md),
 a global approximate index missed readable results, especially for an

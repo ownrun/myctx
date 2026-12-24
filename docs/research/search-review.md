@@ -70,17 +70,21 @@ check per page.
 Names, descriptions and titles now also match without accents or
 punctuation, so `resume` finds `Résumé.pdf`.
 
-## 4. Later
+## 4. Fixed: one cutoff for every embedding model
 
-- **One cutoff for every embedding model.** Semantic search drops matches
-  beyond a [fixed distance](../../server/myctx-store/src/embeddings/rank.sql).
-  Distances are not comparable between models, so another model can return
-  too much or nothing. Store the cutoff with the registered model.
+Semantic search dropped matches beyond one fixed distance. Distances are not
+comparable between models, so another model could return too much or nothing.
+Each registered model can now have its
+[own cutoff](../operations/search.md#manage-embedding-models). Existing
+installations keep the previous value.
+
+## 5. Later
+
 - **A common title word can beat a rare word in the text.** With several
   notes titled "... visit", `visit lisbon` lists them above the only note
   about Lisbon. The relevance suite records this as a known miss.
 
-## 5. Checking relevance
+## 6. Checking relevance
 
 The [quality study](search-quality.md) ran in a lab on private data and
 cannot be repeated here. The [relevance suite](../../postgres/tests/35_relevance.sql)
