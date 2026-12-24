@@ -1,3 +1,7 @@
+mod model;
+#[cfg(test)]
+mod tests;
+
 use std::sync::atomic::Ordering;
 
 use leptos::ev;
@@ -16,46 +20,7 @@ use myctx_wire::content::{
 };
 use uuid::Uuid;
 
-const RELATION_OPTIONS: &[(&str, &str, &str)] = &[
-    (
-        "related_to",
-        "related to",
-        "General association between documents",
-    ),
-    (
-        "part_of",
-        "part of",
-        "This document belongs to a parent dossier or trip",
-    ),
-    (
-        "evidence_for",
-        "evidence for",
-        "Supports a claim, application, or filing",
-    ),
-    (
-        "supersedes",
-        "supersedes",
-        "Replaces an older physical or legal document",
-    ),
-];
-
-fn relation_label(raw: &str) -> String {
-    match raw {
-        "related_to" => "related to".to_string(),
-        "part_of" => "part of".to_string(),
-        "evidence_for" => "evidence for".to_string(),
-        "supersedes" => "supersedes".to_string(),
-        other => other.replace('_', " "),
-    }
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-struct PendingUnlink {
-    to_id: Uuid,
-    title: String,
-    relation: String,
-    direction: String,
-}
+use self::model::{PendingUnlink, RELATION_OPTIONS, group_related_documents, relation_label};
 
 #[component]
 pub fn RelationsPanel(
@@ -383,19 +348,10 @@ pub fn RelationsPanel(
                     </div>
                 }.into_any(),
                 Some(Ok(resp)) => {
-                    let mut superseded: Vec<RelatedDocumentView> = Vec::new();
-                    let mut mentioned: Vec<RelatedDocumentView> = Vec::new();
-                    let mut similar: Vec<RelatedDocumentView> = Vec::new();
-                    resp.related.into_iter().for_each(|item| {
-                        match item.relation_kind.as_str() {
-                            "predecessor" | "supersedes" | "superseded_by" => superseded.push(item),
-                            "reference" | "mention" | "mentioned_in" | "backlink" => {
-                                mentioned.push(item);
-                            }
-                            "shared_tags" => similar.push(item),
-                            _ => {}
-                        }
-                    });
+                    let grouped = group_related_documents(resp.related);
+                    let superseded = grouped.superseded;
+                    let mentioned = grouped.mentioned;
+                    let similar = grouped.similar;
 
                     view! {
                         <>

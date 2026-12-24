@@ -1,3 +1,7 @@
+mod model;
+#[cfg(test)]
+mod tests;
+
 use std::collections::BTreeMap;
 use std::sync::atomic::Ordering;
 
@@ -13,33 +17,9 @@ use myctx_ui::{
 use myctx_wire::content::{ContentDocumentVersionsResponse, ContentVersionDetailResponse};
 use uuid::Uuid;
 
+use self::model::{BaseVersionState, resolve_compare_base, resolve_initial_version_selection};
+pub use self::model::{HistoryMode, HistoryStateUpdate};
 use crate::routes::ConsoleRoute;
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum HistoryMode {
-    Diff,
-    Snapshot,
-}
-
-impl HistoryMode {
-    pub fn from_query(raw: Option<&str>) -> Self {
-        if raw.is_some_and(|s| s.eq_ignore_ascii_case("snapshot")) {
-            Self::Snapshot
-        } else {
-            Self::Diff
-        }
-    }
-}
-
-#[derive(Debug, Clone)]
-enum BaseVersionState {
-    Initial,
-    HiddenEarlier,
-    Loaded(Box<ContentVersionDetailResponse>),
-    Failed { version: i32, message: String },
-}
-
-pub type HistoryStateUpdate = (HistoryMode, Option<i32>, Option<i32>);
 
 #[component]
 pub fn HistoryPanel(
@@ -89,29 +69,17 @@ pub fn HistoryPanel(
             }
             match res {
                 Ok(mut resp) => {
-                    resp.versions.sort_by_key(|a| std::cmp::Reverse(a.version));
-                    let can_diff = resp.versions.len() >= 2;
-                    if !can_diff {
+                    let sel = resolve_initial_version_selection(
+                        &mut resp.versions,
+                        selected_ver.get_untracked(),
+                        compare_from.get_untracked(),
+                    );
+                    if sel.force_snapshot {
                         let _ = set_view_mode.try_set(HistoryMode::Snapshot);
                     }
-                    let existing = selected_ver.get_untracked();
-                    let chosen = existing
-                        .filter(|v| resp.versions.iter().any(|row| row.version == *v))
-                        .or_else(|| resp.versions.first().map(|v| v.version));
-                    let existing_cmp = compare_from.get_untracked();
-                    let chosen_cmp = chosen.and_then(|v| {
-                        existing_cmp
-                            .filter(|c| resp.versions.iter().any(|row| row.version == *c))
-                            .or_else(|| {
-                                resp.versions
-                                    .iter()
-                                    .find(|row| row.version < v)
-                                    .map(|row| row.version)
-                            })
-                    });
                     let _ = set_versions_res.try_set(Some(Ok(resp)));
-                    let _ = set_compare_from.try_set(chosen_cmp);
-                    if let Some(v) = chosen {
+                    let _ = set_compare_from.try_set(sel.compare_from);
+                    if let Some(v) = sel.selected_version {
                         let _ = set_selected_ver.try_set(Some(v));
                     }
                 }
@@ -158,14 +126,7 @@ pub fn HistoryPanel(
             .get_untracked()
             .and_then(Result::ok)
             .map(|list| {
-                let pv = explicit_cmp
-                    .filter(|c| list.versions.iter().any(|row| row.version == *c))
-                    .or_else(|| {
-                        list.versions
-                            .iter()
-                            .find(|v| v.version < ver)
-                            .map(|v| v.version)
-                    });
+                let pv = resolve_compare_base(&list.versions, ver, explicit_cmp);
                 (pv, list.hidden_earlier_versions)
             })
             .unwrap_or((None, false));
