@@ -690,7 +690,8 @@ async fn exercise(env: &TestServer, inputs: &Mutex<Vec<String>>) -> Result<()> {
 async fn lifecycle(env: &TestServer, inputs: &Mutex<Vec<String>>, doc: Uuid) -> Result<()> {
     let db = &env.ephemeral_admin_pool;
     let profiles = &env.config.secrets.embedding_profiles;
-    let manage = async |action: ModelAction| run_models(db, &action, profiles, true).await;
+    let owner = myctx::connect(&env.context_url).await?;
+    let manage = async |action: ModelAction| run_models(&owner, &action, profiles, true).await;
     let activate = async |name: &str| manage(ModelAction::Activate { name: name.into() }).await;
     let jwt = env.alice_jwt()?;
     let search = || env.tool_ok(&jwt, "search_documents", json!({"query":"expenses"}));

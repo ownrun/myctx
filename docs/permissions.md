@@ -152,13 +152,29 @@ An operator is someone with the [database owner login](#operator-commands). A ve
 
 ### 2.4 Merging accounts
 
-An operator can merge one account into another. Sign-ins, documents, sources, shares and circle memberships move over. Where both accounts had access, the stronger role and the earlier start date win. Where only the old account had access, access starts again on the merge date, so older versions are hidden. That is a [known bug](research/security-review.md#merging-accounts). The old account is disabled and its sessions and invites end.
+An operator can merge one account into another. Sign-ins, documents, sources, shares and circle memberships move over. Where both accounts had access, the stronger role and the earlier start date win. Where only the old account had access, the new account keeps its role and start date. The old account is disabled and its sessions and invites end.
 
 Limits and approvals for assistants do not move. Assistant tokens issued before the merge work on the new account without the old limits, so set the limits there again.
 
 <a name="database-roles"></a>
 
 ## 3. Database roles
+
+People are not database roles. Each person is a row in `context.users`, and the server passes that person's ID to PostgreSQL with every request. Adding a person never creates a role.
+
+There are four roles. The PostgreSQL administrator creates them once, with [`roles.sql`](../server/myctx/sql/roles.sql). None of them can create another role.
+
+```mermaid
+flowchart TD
+    accTitle: How the database is set up
+    accDescr: The administrator postgres creates the four roles and hands the database to context. The role context then creates the tables, row rules and grants. The running server uses myctx_mcp.
+    A["postgres<br/>administrator"] -->|"1. creates four roles once,<br/>hands over the database"| O["context<br/>database owner"]
+    O -->|"2. migrations"| T["Tables, functions<br/>and row rules"]
+    O -->|"3. grants"| R["myctx_mcp, myctx_user, myctx_vault<br/>may use only what they need"]
+    R -->|"4. every request"| P["Row rules compare the person's ID<br/>with owners, shares and circles"]
+```
+
+### 3.1 Which role a request uses
 
 The server logs in to PostgreSQL as one role. For documents, files and secrets it switches to another role in each transaction. When the connection returns to the pool, the role and all settings are reset.
 
@@ -192,7 +208,7 @@ Anyone who has the `myctx_mcp` password can act as any enabled person and read a
 
 <a name="tables-without-row-rules"></a>
 
-### 3.1 Tables without row rules
+### 3.2 Tables without row rules
 
 A server role that can reach these tables sees everyone's rows. The server filters them by person.
 
@@ -581,12 +597,10 @@ An import that you or an assistant start uses the caller's own scopes and limits
 
 | Access | What it allows | Row rules apply |
 | --- | --- | --- |
-| Database administrator (`postgres`) | Setting up the database. Most commands for the database owner also accept it | No |
+| Database administrator (`postgres`) | Setting up the database. `myctx` commands for the database owner refuse it | No |
 | Database owner (`context`) | Migrations, accounts, invites, sign-ins, merging, assigning owners, enrolment and blob maintenance | No |
 | Server login and the key for source passwords | `sync-sources` and `upsert-source`: syncing, creating or changing the mail sources of any enabled person | Only for the documents it saves |
 | Encryption keys and the blob store | Creating keys and decrypting any file in an encrypted store, without the database. Moving stored files to a new key also needs the database owner | No database involved |
-
-Some of these commands still [trust the database owner too much](research/security-review.md#administrator-commands) when they run as `postgres`.
 
 Assigning an owner adds one. It does not remove the previous owner. See `myctx --help` for the commands.
 

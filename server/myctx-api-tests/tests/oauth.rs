@@ -605,7 +605,9 @@ pub async fn external_as(env: &TestServer) -> Result<()> {
     assert!(raw_bytes.starts_with(b"%PDF-1.7"));
 
     // 7. Revoking user sessions advances `tokens_valid_after` and invalidates both prior JWTs and capability links.
-    let revoked = revoke_user_sessions(&env.ephemeral_admin_pool, Some(&jit_username)).await?;
+    let owner = myctx::connect(&env.context_url).await?;
+    let revoked = revoke_user_sessions(&owner, Some(&jit_username)).await?;
+    owner.close().await;
     assert_eq!(revoked.users_updated, 1);
 
     let after_revoke_cap = program().await?;

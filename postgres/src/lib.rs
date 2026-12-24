@@ -283,11 +283,12 @@ impl TestDatabase {
             .connect(&self.owner_url)
             .await?;
         migrations.run(&owner).await?;
-        owner.close().await;
 
         // roles.sql grants access in each database but also updates cluster-wide settings.
         let mut roles = ROLES.lock().await;
         self.admin.execute(ROLES_SQL).await?;
+        owner.execute("SELECT context.grant_static_roles()").await?;
+        owner.close().await;
         if roles.proxy.is_none() {
             let password = Uuid::now_v7().simple().to_string();
             self.admin

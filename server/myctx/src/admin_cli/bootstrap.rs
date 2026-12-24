@@ -3,6 +3,7 @@ use std::fs;
 
 use anyhow::{Context, Result};
 use clap::Args;
+use myctx_files::assert_db_owner_context;
 use sqlx::postgres::PgPoolOptions;
 use sqlx::{PgPool, Row};
 use uuid::Uuid;
@@ -86,10 +87,12 @@ pub fn resolve_owner_database_url(explicit: Option<&str>) -> Result<String> {
 
 pub async fn connect(database_url: &str) -> Result<PgPool> {
     let url = normalize_database_url(database_url);
-    owner_pool_options()
+    let pool = owner_pool_options()
         .connect(&url)
         .await
-        .context("failed to connect to PostgreSQL")
+        .context("failed to connect to PostgreSQL")?;
+    assert_owner_role(&pool).await?;
+    Ok(pool)
 }
 
 pub(super) fn owner_pool_options() -> PgPoolOptions {
@@ -108,19 +111,10 @@ pub(super) fn owner_pool_options() -> PgPoolOptions {
         })
 }
 
-/// Fail-closed check ensuring offline owner maintenance commands run as `context` or `postgres`,
-/// never accidentally as the runtime proxy `myctx_mcp`.
+/// Require a login as `context` and return its name for the audit log.
 pub async fn assert_owner_role(pool: &PgPool) -> Result<String> {
-    let usr: String = sqlx::query_scalar("SELECT current_user::text")
-        .fetch_one(pool)
-        .await
-        .context("failed querying current_user")?;
-    if usr != "context" && usr != "postgres" {
-        anyhow::bail!(
-            "this command must run as database owner `context` (or `postgres`), got current_user = {usr:?}"
-        );
-    }
-    Ok(usr)
+    assert_db_owner_context(pool).await?;
+    Ok("context".to_string())
 }
 
 pub async fn cmd_migrate(pool: &PgPool) -> Result<()> {
@@ -133,6 +127,11 @@ pub async fn cmd_migrate(pool: &PgPool) -> Result<()> {
         .execute(pool)
         .await
         .context("failed to enable native embedding storage")?;
+    // The roles may have been created after the schema was migrated.
+    sqlx::query("SELECT context.grant_static_roles()")
+        .execute(pool)
+        .await
+        .context("failed to apply object grants")?;
     println!("Migrations are up to date.");
     cmd_status(pool).await
 }
@@ -390,7 +389,7 @@ pub async fn cmd_check(pool: &PgPool) -> Result<()> {
         println!("Roles:    OK (all 4 static roles present)");
     } else {
         println!(
-            "Roles:    MISSING [{}] (run: myctx db roles-sql | psql -U postgres -d context -v ON_ERROR_STOP=1)",
+            "Roles:    MISSING [{}] (run: myctx db roles-sql | psql -U postgres -d context -v ON_ERROR_STOP=1, then myctx db migrate)",
             missing.join(", ")
         );
     }

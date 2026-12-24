@@ -142,7 +142,7 @@ fn generate_invite_token() -> (String, [u8; 32]) {
 }
 
 /// Advance `tokens_valid_after` (whole-second precision) and revoke active `mcp.web_sessions`
-/// for either one user or all users (requires owner role `context` or `postgres`).
+/// for either one user or all users (requires a login as `context`).
 pub async fn revoke_user_sessions(
     pool: &PgPool,
     target_user: Option<&str>,

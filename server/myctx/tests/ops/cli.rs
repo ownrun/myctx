@@ -59,6 +59,7 @@ async fn cli_lifecycle() -> Result<()> {
                 .execute(sqlx::AssertSqlSafe(roles.as_str()))
                 .await?;
         }
+        run(&["db", "migrate"])?;
         run(&["db", "check"])?;
         db.admin
             .execute("ALTER VIEW mcp.users_ro RENAME TO missing_users_ro")

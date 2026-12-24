@@ -330,6 +330,57 @@ async fn replay(conn: &mut PgConnection, run: &[(&Migration, &Migration)]) -> Re
     Ok(())
 }
 
+// `context` owns the database, so it can plant functions and change the default search path.
+#[tokio::test]
+async fn administrator_never_runs_owner_code() -> Result<()> {
+    exclusive(async |db| {
+        db.admin.execute(myctx::ROLES_SQL).await?;
+        let owner = myctx::connect(&db.owner_url).await?;
+        myctx::cmd_migrate(&owner).await?;
+        owner
+            .execute(sqlx::AssertSqlSafe(format!(
+                "CREATE FUNCTION public.planted() RETURNS text LANGUAGE plpgsql
+                   AS 'BEGIN RAISE EXCEPTION ''ran owner code''; END';
+                 CREATE FUNCTION public.format(text, name) RETURNS text LANGUAGE sql
+                   AS 'SELECT public.planted()';
+                 CREATE FUNCTION public.current_database() RETURNS name LANGUAGE sql
+                   AS 'SELECT public.planted()::name';
+                 CREATE OR REPLACE FUNCTION context.grant_static_roles() RETURNS void LANGUAGE sql
+                   AS 'SELECT public.planted()::void';
+                 CREATE DOMAIN public.text AS pg_catalog.text CHECK (public.planted() IS NULL);
+                 ALTER DATABASE {} SET search_path = public, pg_catalog",
+                db.name
+            )))
+            .await?;
+        owner.close().await;
+
+        // A new connection picks up the database default.
+        let mut admin = PgConnection::connect_with(&db.admin.connect_options()).await?;
+        let planted = admin
+            .execute("SELECT format('%I', current_database())")
+            .await;
+        anyhow::ensure!(planted.is_err(), "the planted functions are not active");
+        admin.execute(myctx::ROLES_SQL).await?;
+        admin.close().await?;
+
+        // `gc-blobs` opens its own connection and relies on this check alone.
+        let pool = sqlx::PgPool::connect_with((*db.admin.connect_options()).clone()).await?;
+        let error = myctx::files::assert_db_owner_context(&pool)
+            .await
+            .err()
+            .context("owner commands accepted an administrator login")?;
+        anyhow::ensure!(
+            error
+                .to_string()
+                .contains("must log in as the database owner"),
+            "{error:#}"
+        );
+        pool.close().await;
+        Ok(())
+    })
+    .await
+}
+
 #[tokio::test]
 async fn migration_reversibility() -> Result<()> {
     exclusive(async |db| {

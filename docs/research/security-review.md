@@ -72,19 +72,23 @@ The listener has no header, idle or write timeout and no connection limit, and `
 
 ### 3.6 Commands that run as the database administrator
 
-Added 2026-12-24. Someone who controls the database owner `context` can become the PostgreSQL administrator when an operator runs one of these as `postgres`:
+Added and fixed 2026-12-24. Up to v0.1.8, someone who controls the database owner `context` can become the PostgreSQL administrator when an operator runs one of these as `postgres`:
 
 - **Running `roles.sql` again on an installed database.** It calls `context.grant_static_roles()`, which the owner can replace, and uses functions without naming their schema. Reproduced on PostgreSQL 18.7.
-- **Restoring a backup with `pg_restore --role=context` from a `postgres` login.** Code in the backup can switch back to the administrator. Reproduced on PostgreSQL 18.7. Restoring from a `context` login closed it, but a full myctx backup was not tested that way.
-- **`myctx db migrate` with an administrator login.** The command does not refuse it. Not reproduced.
+- **Restoring a backup with `pg_restore --role=context` from a `postgres` login.** Code in the backup can switch back to the administrator. Reproduced on PostgreSQL 18.7.
+- **An owner command such as `myctx db migrate` or `myctx gc-blobs` with an administrator login.** The commands did not refuse it in time. Reproduced with the query that `gc-blobs` ran.
+- **Running `myctx db bootstrap` again.** It called a function without naming its schema.
+- **Checking for `pgvector` as the setup guide described.** The query ran as `postgres`. Reproduced on PostgreSQL 18.7.
 
-Until this is fixed, do not run `roles.sql` again on an installed database, use the owner login for migrations and restore only backups you trust. [Decision 0010](../decisions/0010-database-setup.md) proposes the fix.
+`roles.sql` and bootstrap now use only built-in functions and call nothing that `context` owns. Owner commands refuse any login except `context`, and backups are restored as `context`. [Decision 0010](../decisions/0010-database-setup.md) proposes to stop using the administrator after setup.
+
+One step is left: adding `pgvector` to an installed database runs `CREATE EXTENSION` as `postgres` in a schema that `context` controls. This was not tested for misuse.
 
 <a name="merging-accounts"></a>
 
 ### 3.7 Merging accounts hides older versions
 
-Added 2026-12-24. When only the old account had access to a document or circle, `myctx users merge` copies its access date, but the trigger `version_history_start` replaces it with the current time. The merged person no longer sees older versions. They stay in the audit log. The document case was reproduced with the same SQL. Until this is fixed, do not merge accounts.
+Added and fixed 2026-12-24. When only the old account had access to a document or circle, `myctx users merge` copied its access date, but the trigger `version_history_start` replaced it with the current time. The merged person no longer saw older versions, although they stay in the audit log. Merges made before the fix keep the later date.
 
 ## 4. Lessons from checking the fixes
 

@@ -29,6 +29,12 @@ The migration gives each existing key to the user who last set it. It drops a ke
 
 **Security:** An assistant limited to selected documents could archive, restore or change the settings of a selected circle that its user owns, which changes who can open the linked documents. Updating, archiving and restoring a circle now need `sharing:write` instead of `context:write`, as the sharing guide says. Sign in again with `sharing:write` if an assistant should manage circles. That permission alone is now enough to invite, change or remove members.
 
+**Security:** Someone who controls the database owner `context` could become the PostgreSQL administrator when an operator ran `roles.sql` or `myctx db bootstrap` again, or restored a backup as `postgres`. `roles.sql` and bootstrap no longer run code that `context` can change. Take `roles.sql` from this release before you apply it to an existing database, and restore with the [new commands](docs/operations/backup-and-restore.md#restore-a-backup).
+
+Commands for the database owner now refuse a `postgres` login. Use `context`. `roles.sql` no longer applies object grants, so run `myctx db migrate` after it, as the upgrade steps already say.
+
+`myctx users merge` keeps the dates on which the old account got access. Before, the merged account could lose sight of older versions.
+
 Startup no longer reads the whole audit log, which could stop a server with a long history from restarting.
 
 Saving a document by `external_key` keeps the body, tags and dates that the request leaves out. Send an empty value to clear the body or tags, and use `clear_fields` with the document ID to clear a date. Importing part of a saved email thread is now refused instead of dropping the messages left out.
