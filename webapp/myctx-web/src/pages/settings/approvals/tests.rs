@@ -12,7 +12,7 @@ fn sample_approval(
     id: u128,
     decision: ApprovalDecision,
     field_id: &str,
-) -> Result<SecretApprovalView, Box<dyn std::error::Error>> {
+) -> anyhow::Result<SecretApprovalView> {
     Ok(SecretApprovalView {
         id: Uuid::from_u128(id),
         document_id: Uuid::from_u128(100),
@@ -40,7 +40,7 @@ fn sample_approval(
 }
 
 #[test]
-fn formats_agent_and_field_labels_and_groups_approvals() -> Result<(), Box<dyn std::error::Error>> {
+fn formats_agent_and_field_labels_and_groups_approvals() -> anyhow::Result<()> {
     let mut row = sample_approval(1, ApprovalDecision::Always, FIELD_1)?;
     assert_eq!(agent_label(&row), "Assistant");
     assert_eq!(secret_label(&row), "secret.wifi_password");
@@ -126,7 +126,7 @@ fn rounds_up_remaining_approval_time_and_schedules_nearest_deadline() {
 }
 
 #[test]
-fn builds_explicit_bulk_revoke_scope_and_actions() -> Result<(), Box<dyn std::error::Error>> {
+fn builds_explicit_bulk_revoke_scope_and_actions() -> anyhow::Result<()> {
     let row = sample_approval(1, ApprovalDecision::Always, FIELD_1)?;
     let (action, spec) = build_revoke_all_spec(false, false, &row, 3, 2);
     assert_eq!(action, ApprovalAction::RevokeField);
@@ -145,8 +145,8 @@ fn builds_explicit_bulk_revoke_scope_and_actions() -> Result<(), Box<dyn std::er
 }
 
 #[test]
-fn matches_default_name_keeps_token_grants_distinct_and_scopes_reported_name()
--> Result<(), Box<dyn std::error::Error>> {
+fn matches_default_name_keeps_token_grants_distinct_and_scopes_reported_name() -> anyhow::Result<()>
+{
     let mut renamed = sample_approval(1, ApprovalDecision::Always, FIELD_1)?;
     renamed.default_name = Some("Pi 2".to_string());
     renamed.custom_name = Some("Cloud".to_string());

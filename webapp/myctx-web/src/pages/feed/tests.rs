@@ -229,8 +229,7 @@ fn feed_helpers_handle_senders_thread_status_and_filters() {
 }
 
 #[test]
-fn custom_import_fields_validate_space_title_relation_and_note()
--> Result<(), Box<dyn std::error::Error>> {
+fn custom_import_fields_validate_space_title_relation_and_note() -> anyhow::Result<()> {
     let doc_id = Uuid::now_v7();
     let c = build_custom_import_fields(&CustomImportInput {
         target_space: "family",

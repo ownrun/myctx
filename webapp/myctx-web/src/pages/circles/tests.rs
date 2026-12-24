@@ -85,8 +85,7 @@ fn enforces_iron_ownership_rule_and_last_owner_guards() {
 }
 
 #[test]
-fn formats_summary_filters_invitees_and_validates_create_inputs()
--> Result<(), Box<dyn std::error::Error>> {
+fn formats_summary_filters_invitees_and_validates_create_inputs() -> anyhow::Result<()> {
     let c = sample_circle(
         &[
             ("alice", "owner"),
@@ -117,7 +116,7 @@ fn formats_summary_filters_invitees_and_validates_create_inputs()
 }
 
 #[test]
-fn builds_partial_circle_update_requests() -> Result<(), Box<dyn std::error::Error>> {
+fn builds_partial_circle_update_requests() -> anyhow::Result<()> {
     let shared = ShortDescription::try_new("Shared")?;
     let updated = ShortDescription::try_new("Updated")?;
 

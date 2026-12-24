@@ -193,10 +193,12 @@ pub fn extract_email_envelope(raw_body: &str, external_key: Option<&str>) -> Par
 
 #[cfg(test)]
 mod tests {
+    use anyhow::Context;
+
     use super::*;
 
     #[test]
-    fn extracts_email_envelope_and_strips_auto_lead() -> Result<(), Box<dyn std::error::Error>> {
+    fn extracts_email_envelope_and_strips_auto_lead() -> anyhow::Result<()> {
         let raw = "\
 Email from Lee <lee@example.com> - Dental receipt
 
@@ -211,7 +213,7 @@ Email from Lee <lee@example.com> - Dental receipt
 Here is the receipt body.
 ";
         let parsed = extract_email_envelope(raw, Some("email:0194f0a01111:42"));
-        let env = parsed.envelope.ok_or("expected parsed email envelope")?;
+        let env = parsed.envelope.context("expected parsed email envelope")?;
         assert_eq!(env.from.as_deref(), Some("Lee <lee@example.com>"));
         assert_eq!(env.to.as_deref(), Some("alice@example.com"));
         assert_eq!(env.source.as_deref(), Some("Personal Mail"));
@@ -235,8 +237,8 @@ Here is the receipt body.
     }
 
     #[test]
-    fn handles_crlf_folder_override_long_lead_and_missing_from_with_email_key()
-    -> Result<(), Box<dyn std::error::Error>> {
+    fn handles_crlf_folder_override_long_lead_and_missing_from_with_email_key() -> anyhow::Result<()>
+    {
         let crlf_raw = "\
 - **To:** alice@example.com\r\n\
 - **Date:** 2026-12-20T09:00:00Z\r\n\
@@ -245,7 +247,7 @@ Here is the receipt body.
 \r\n\
 Body without separator";
         let parsed = extract_email_envelope(crlf_raw, Some("email:0194f0a01111:7"));
-        let env = parsed.envelope.ok_or("expected parsed email envelope")?;
+        let env = parsed.envelope.context("expected parsed email envelope")?;
         assert_eq!(env.from, None);
         assert_eq!(env.to.as_deref(), Some("alice@example.com"));
         assert_eq!(env.source.as_deref(), Some("Personal Mail"));

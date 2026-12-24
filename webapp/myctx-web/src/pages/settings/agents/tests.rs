@@ -3,7 +3,7 @@ use myctx_wire::agents::AgentDocumentView;
 
 use super::*;
 
-fn sample_agent(selected: bool) -> Result<AgentView, Box<dyn std::error::Error>> {
+fn sample_agent(selected: bool) -> anyhow::Result<AgentView> {
     Ok(AgentView {
         id: AgentId::try_new("0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef")?,
         name: "Assistant".to_string(),
@@ -19,10 +19,7 @@ fn sample_agent(selected: bool) -> Result<AgentView, Box<dyn std::error::Error>>
     })
 }
 
-fn sample_doc(
-    role: &str,
-    has_secret: bool,
-) -> Result<AgentDocumentView, Box<dyn std::error::Error>> {
+fn sample_doc(role: &str, has_secret: bool) -> anyhow::Result<AgentDocumentView> {
     Ok(AgentDocumentView {
         id: Uuid::from_u128(1),
         title: "Taxes".to_string(),
@@ -36,7 +33,7 @@ fn sample_doc(
 }
 
 #[test]
-fn validates_agent_names_and_toggles_selection_items() -> Result<(), Box<dyn std::error::Error>> {
+fn validates_agent_names_and_toggles_selection_items() -> anyhow::Result<()> {
     assert_eq!(
         AgentName::try_new("  My Assistant  ")?.as_str(),
         "My Assistant"
@@ -56,7 +53,7 @@ fn validates_agent_names_and_toggles_selection_items() -> Result<(), Box<dyn std
 }
 
 #[test]
-fn computes_effective_document_access_summary() -> Result<(), Box<dyn std::error::Error>> {
+fn computes_effective_document_access_summary() -> anyhow::Result<()> {
     let agent = sample_agent(false)?;
     let scopes: HashSet<String> = [
         "context:read",
@@ -91,8 +88,7 @@ fn computes_effective_document_access_summary() -> Result<(), Box<dyn std::error
 }
 
 #[test]
-fn validates_edit_snapshot_optimistic_lock_and_browse_page_consistency()
--> Result<(), Box<dyn std::error::Error>> {
+fn validates_edit_snapshot_optimistic_lock_and_browse_page_consistency() -> anyhow::Result<()> {
     let agent = sample_agent(false)?;
     let snap = AgentEditSnapshot {
         agent_id: agent.id.clone(),
@@ -129,7 +125,7 @@ fn validates_edit_snapshot_optimistic_lock_and_browse_page_consistency()
 
 #[test]
 fn formats_independent_direct_and_circle_inclusion_and_merges_approval_only_agents()
--> Result<(), Box<dyn std::error::Error>> {
+-> anyhow::Result<()> {
     let doc_id = Uuid::from_u128(7);
     let family = CircleName::try_new("family")?;
     let cabin = CircleName::try_new("cabin")?;

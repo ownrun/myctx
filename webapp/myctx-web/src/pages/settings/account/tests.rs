@@ -12,8 +12,7 @@ fn formats_identity_labels() {
 }
 
 #[test]
-fn resolves_provider_display_names_user_agents_and_short_subjects()
--> Result<(), Box<dyn std::error::Error>> {
+fn resolves_provider_display_names_user_agents_and_short_subjects() -> anyhow::Result<()> {
     let providers = vec![
         AuthProviderView {
             id: OidcProviderId::try_new("dex")?,
@@ -101,7 +100,7 @@ fn resolves_provider_display_names_user_agents_and_short_subjects()
 }
 
 #[test]
-fn filters_linkable_providers_and_audit_entries() -> Result<(), Box<dyn std::error::Error>> {
+fn filters_linkable_providers_and_audit_entries() -> anyhow::Result<()> {
     let providers = vec![
         AuthProviderView {
             id: OidcProviderId::try_new("dex")?,

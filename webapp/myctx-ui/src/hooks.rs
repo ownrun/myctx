@@ -511,18 +511,19 @@ impl Default for TimerSlot {
 
 #[cfg(test)]
 mod tests {
+    use anyhow::Context;
+
     use super::*;
 
     #[test]
-    fn alive_guard_flips_false_and_disposes_when_owner_unsets()
-    -> Result<(), Box<dyn std::error::Error>> {
+    fn alive_guard_flips_false_and_disposes_when_owner_unsets() -> anyhow::Result<()> {
         let owner = Owner::new();
         let (guard, tok) = owner.with(|| {
             let g = AliveGuard::new();
             let t = g.token();
             (g, t)
         });
-        let tok = tok.ok_or("expected alive token while owner is active")?;
+        let tok = tok.context("expected alive token while owner is active")?;
         assert!(tok.load(Ordering::Acquire));
         assert!(guard.token().is_some());
 
@@ -533,30 +534,29 @@ mod tests {
     }
 
     #[test]
-    fn gen_counter_advances_monotonically_and_handles_disposal()
-    -> Result<(), Box<dyn std::error::Error>> {
+    fn gen_counter_advances_monotonically_and_handles_disposal() -> anyhow::Result<()> {
         let owner = Owner::new();
         let counter = owner.with(GenCounter::new);
 
         let (cur0, arc0) = counter
             .current_token()
-            .ok_or("expected initial current_token")?;
+            .context("expected initial current_token")?;
         assert_eq!(cur0, 0);
         assert_eq!(arc0.load(Ordering::Acquire), 0);
 
-        let (next1, arc1) = counter.next_token().ok_or("expected first next_token")?;
+        let (next1, arc1) = counter.next_token().context("expected first next_token")?;
         assert_eq!(next1, 1);
         assert_eq!(arc0.load(Ordering::Acquire), 1);
         assert_eq!(arc1.load(Ordering::Acquire), 1);
 
-        let (next2, _) = counter.next_token().ok_or("expected second next_token")?;
+        let (next2, _) = counter.next_token().context("expected second next_token")?;
         assert_eq!(next2, 2);
         assert_eq!(arc1.load(Ordering::Acquire), 2);
 
         counter.bump();
         let (cur3, _) = counter
             .current_token()
-            .ok_or("expected current_token after bump")?;
+            .context("expected current_token after bump")?;
         assert_eq!(cur3, 3);
         assert_eq!(arc0.load(Ordering::Acquire), 3);
 

@@ -881,7 +881,7 @@ mod tests {
     use crate::routes::{CircleRouteTarget, FeedStatusFilter, FileKindFilter, SourceRouteTarget};
 
     #[test]
-    fn maps_every_console_route_variant_to_active_page() -> Result<(), Box<dyn std::error::Error>> {
+    fn maps_every_console_route_variant_to_active_page() -> anyhow::Result<()> {
         assert_eq!(
             ActivePage::from_route(&ConsoleRoute::documents_all()),
             ActivePage::Documents

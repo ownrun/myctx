@@ -578,6 +578,7 @@ fn same_tag_set(a: &[String], b: &[String]) -> bool {
 
 #[cfg(test)]
 mod tests {
+    use anyhow::Context;
     use uuid::Uuid;
 
     use super::*;
@@ -613,15 +614,14 @@ mod tests {
     }
 
     #[test]
-    fn title_only_edit_on_truncated_document_never_sends_body()
-    -> Result<(), Box<dyn std::error::Error>> {
+    fn title_only_edit_on_truncated_document_never_sends_body() -> anyhow::Result<()> {
         let doc = sample_doc(3, true);
         let mut ed = EditorState::from_document(&doc);
         ed.enter_edit(&doc);
         assert!(!ed.body_editable);
 
         ed.set_title("Updated title".to_string());
-        let (_, req) = ed.begin_save().ok_or("expected save request")?;
+        let (_, req) = ed.begin_save().context("expected save request")?;
         assert_eq!(req.expected_version, 3);
         assert_eq!(req.title.as_deref(), Some("Updated title"));
         assert_eq!(req.body, None);
@@ -703,15 +703,14 @@ mod tests {
     }
 
     #[test]
-    fn untouched_legacy_tags_are_preserved_when_editing_title()
-    -> Result<(), Box<dyn std::error::Error>> {
+    fn untouched_legacy_tags_are_preserved_when_editing_title() -> anyhow::Result<()> {
         let mut doc = sample_doc(1, false);
         doc.tags = vec!["Legacy Bad Tag!".to_string()];
         let mut ed = EditorState::from_document(&doc);
         ed.enter_edit(&doc);
 
         ed.set_title("New title".to_string());
-        let (_, req) = ed.begin_save().ok_or("expected save request")?;
+        let (_, req) = ed.begin_save().context("expected save request")?;
         assert_eq!(req.title.as_deref(), Some("New title"));
         assert_eq!(req.tags, None);
         Ok(())
@@ -800,8 +799,7 @@ mod tests {
     }
 
     #[test]
-    fn local_draft_backup_round_trips_and_rejects_malformed_json()
-    -> Result<(), Box<dyn std::error::Error>> {
+    fn local_draft_backup_round_trips_and_rejects_malformed_json() -> anyhow::Result<()> {
         let original = LocalDraftBackup {
             version: 12,
             title: "Family travel plan".to_string(),
@@ -812,7 +810,7 @@ mod tests {
         };
         let raw = original
             .to_json_string()
-            .ok_or("expected encoded draft backup JSON")?;
+            .context("expected encoded draft backup JSON")?;
         let decoded = LocalDraftBackup::from_json_str(&raw);
         assert_eq!(decoded, Some(original));
 

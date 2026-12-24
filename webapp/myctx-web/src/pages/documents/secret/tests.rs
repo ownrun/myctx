@@ -16,7 +16,7 @@ fn sample_approval(
     id: u128,
     key: &str,
     decision: ApprovalDecision,
-) -> Result<SecretApprovalView, Box<dyn std::error::Error>> {
+) -> anyhow::Result<SecretApprovalView> {
     Ok(SecretApprovalView {
         id: Uuid::from_u128(id),
         document_id: Uuid::from_u128(10),
@@ -219,8 +219,7 @@ fn validate_secret_rows_enforces_empty_key_length_and_field_count_limits() {
 }
 
 #[test]
-fn granted_agents_by_field_filters_fallbacks_and_deduplicates()
--> Result<(), Box<dyn std::error::Error>> {
+fn granted_agents_by_field_filters_fallbacks_and_deduplicates() -> anyhow::Result<()> {
     // Ignored: file approval (file_id is Some).
     let mut file_approval = sample_approval(1, "pin", ApprovalDecision::Always)?;
     file_approval.file_id = Some(Uuid::from_u128(999));

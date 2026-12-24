@@ -113,8 +113,7 @@ fn csv_presets_rules_and_url_helpers_work_cleanly() {
 }
 
 #[test]
-fn draft_binding_enforces_target_isolation_and_missing_source_errors()
--> Result<(), Box<dyn std::error::Error>> {
+fn draft_binding_enforces_target_isolation_and_missing_source_errors() -> anyhow::Result<()> {
     let existing_id = Uuid::from_u128(10);
     let missing_id = Uuid::from_u128(99);
     let sources = vec![sample_source(existing_id, SourceKindWire::Imap)];
@@ -155,8 +154,7 @@ fn draft_binding_enforces_target_isolation_and_missing_source_errors()
 }
 
 #[test]
-fn imap_and_paperless_payload_builders_enforce_rules_and_redact_debug()
--> Result<(), Box<dyn std::error::Error>> {
+fn imap_and_paperless_payload_builders_enforce_rules_and_redact_debug() -> anyhow::Result<()> {
     let valid_imap = ImapFormInput {
         is_edit: false,
         connection_changed: false,
