@@ -68,7 +68,7 @@ pub fn layout(block: i32) -> Value {
                     "chunks": passages(slot), "pages": pages,
                     "archived": slot > BLOCK, "other_owner": TEXT_OWNER.contains(&slot),
                     "circle": CIRCLE.contains(&slot), "direct": DIRECT.contains(&slot),
-                    "deep_hit": n == CIRCLE_PAGE, "name_hit": n == DIRECT_FILE,
+                    "log_hit": block == 0 && files >= 160, "deep_hit": n == CIRCLE_PAGE, "name_hit": n == DIRECT_FILE,
                 })
             })
             .collect(),

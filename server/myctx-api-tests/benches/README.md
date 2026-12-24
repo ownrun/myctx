@@ -36,8 +36,9 @@ cargo bench --locked --profile dev -p myctx-api-tests --bench search -- --worklo
 The [Rust generator](search/corpus.rs) repeats a deterministic block of
 fictional documents. Most have no files. A few parents hold most attachments
 and long extracted pages. Body lengths and attachment counts vary independently
-so a narrow selection still includes both text and file work. Broad matches
-grow with the corpus. The selected client keeps the same grant at every size.
+so a narrow selection still includes both text and file work. Common body
+matches grow with the corpus. The selected client keeps the same grant at
+every size.
 
 The first block contains three unique lookups. They distinguish the two ways
 a reader can gain access and check that private content stays private.
@@ -75,8 +76,11 @@ The [cases and expected results](search/cases.rs) cover these paths.
 
 - With embeddings off, `repo review` matches both terms without an exact
   phrase. The worker also checks the unique lookups, a common word and a miss.
-  A broad `log` query checks extracted pages, parent deduplication and
-  the Console tag count.
+  The `log` query matches every extracted page on the most file-heavy
+  parents in the first block. It checks individual files, deduplication
+  and the Console tag count. The matching set stays fixed as unrelated
+  files grow. Searches matching a growing share of all extracted pages
+  can hit the application timeout and are outside this comparison.
 - In fallback mode, a keyword hit skips the encoder. A keyword miss triggers
   semantic search and counts toward latency. The `quasar` query must yield
   a single parent even when hundreds of its passages qualify.

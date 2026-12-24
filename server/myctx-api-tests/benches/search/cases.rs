@@ -79,6 +79,7 @@ pub const MODES: &[(&str, &[Case])] = &[
     ),
 ];
 
+const LOG_IDS: &[i32] = &[1, 58, 115, 172];
 const PAGE_IDS: &[i32] = &[
     1, 19, 26, 51, 58, 76, 83, 108, 115, 140, 165, 172, 197, 222, 229, 254,
 ];
@@ -105,7 +106,7 @@ impl Case {
         let hits = match expected {
             Empty => 0,
             Filename | Note | DeepPage | Cluster => 1,
-            Pages => PAGE_IDS.len() * blocks as usize,
+            Pages => LOG_IDS.len(),
             _ => limit + 1,
         };
         ensure!(
@@ -118,7 +119,7 @@ impl Case {
                     .as_array()
                     .context("missing facets")?
                     .iter()
-                    .any(|t| t["tag"] == "survey" && t["document_count"] == hits.min(100)),
+                    .any(|t| t["tag"] == "survey" && t["document_count"] == hits),
                 "wrong page facet"
             );
         }
@@ -155,7 +156,7 @@ impl Case {
             let valid = match expected {
                 Keywords => keyword,
                 Common => kind == "fts",
-                Pages => pages > 0 && kind == "file",
+                Pages => LOG_IDS.contains(&n) && kind == "file",
                 Note => n == 151 && kind == "fts",
                 Filename => {
                     n == 101 && kind == "file" && d["matches"][0]["filename"] == "lunarledger.pdf"

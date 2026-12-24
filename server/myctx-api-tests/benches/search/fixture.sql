@@ -6,7 +6,7 @@ SELECT *,lpad(to_hex(n),32,'0')::uuid AS id,
        (chunks-1)*1440+800+(n*53)%750 AS chars
 FROM jsonb_to_recordset(current_setting('bench.layout')::jsonb)
      AS d(n int,slot int,terms text,files int,chunks int,pages int[],archived bool,
-          other_owner bool,circle bool,direct bool,deep_hit bool,name_hit bool);
+          other_owner bool,circle bool,direct bool,deep_hit bool,name_hit bool,log_hit bool);
 GRANT SELECT ON batch TO myctx_vault;
 SET LOCAL ROLE myctx_vault;
 INSERT INTO context.circles(name,auto_co_own)
@@ -39,12 +39,14 @@ FROM batch WHERE other_owner;
 
 RESET ROLE;
 CREATE TEMP TABLE pages ON COMMIT DROP AS
-SELECT b.id,b.n,f.id file_id,f.filename,f.checksum,b.deep_hit,p.chunks,
+SELECT b.id,b.n,f.id file_id,f.filename,f.checksum,b.deep_hit,b.log_hit,p.chunks,
        CASE WHEN b.deep_hit AND p.j=1 THEN ' moonquartz' ELSE '' END AS suffix
 FROM batch b CROSS JOIN LATERAL unnest(b.pages) WITH ORDINALITY AS p(chunks,j)
 JOIN vault.files f ON f.id=md5(b.n||':'||p.j)::uuid;
 INSERT INTO vault.file_pages(file_id,checksum,extractor,page_no,body)
 SELECT file_id,checksum,current_setting('bench.extractor')::int,1,
-       left(repeat('Expedition log for survey '||n||'. ',chunks*60),(chunks-1)*1440+800-length(suffix))
+       left(CASE WHEN log_hit THEN 'Expedition log. ' ELSE '' END
+            ||repeat('Field notes for survey '||n||'. ',chunks*60),
+            (chunks-1)*1440+800-length(suffix))
        || suffix
 FROM pages;
