@@ -2,6 +2,7 @@
 -- Synthetic cosine distances measure retrieval fidelity, not relevance.
 \set ON_ERROR_STOP on
 BEGIN;
+SELECT format('GRANT TEMPORARY ON DATABASE %I TO myctx_user, myctx_vault', current_database()) \gexec
 SET LOCAL jit=off;
 SET LOCAL max_parallel_maintenance_workers=0;
 SET LOCAL maintenance_work_mem='192MB';

@@ -174,6 +174,24 @@ pub async fn tools_and_rls(
     assert_eq!(upserted["outcome"], "updated");
     assert_eq!(upserted["version"], 2);
 
+    // An upsert keeps the fields it leaves out.
+    let partial = env
+        .tool_ok(
+            alice_jwt,
+            "save_document",
+            json!({
+                "space": env.alice_space,
+                "title": "Alice US Passport <Secret & \"Meta\">",
+                "external_key": "passport:alice-us",
+                "reason": "title only"
+            }),
+        )
+        .await?;
+    assert_eq!(partial["outcome"], "unchanged");
+    assert_eq!(partial["version"], 2);
+    assert_eq!(partial["tags"], json!(["alice", "passport"]));
+    assert_eq!(partial["ends_on"], upserted["ends_on"]);
+
     // A changed body invalidates the old terms. A later alias refresh is version-neutral.
     let stale = env
         .tool_ok(alice_jwt, "search_documents", query.clone())

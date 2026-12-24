@@ -659,6 +659,24 @@ pub async fn circles_and_acls(
         }),
     )
     .await?;
+    // A writer can edit the document but not choose the key its owner's saves land on.
+    let shared = env
+        .tool_ok(bob_jwt, "get_document", json!({ "id": acl_document_id }))
+        .await?;
+    let refused = env
+        .tool_err(
+            bob_jwt,
+            "save_document",
+            json!({
+                "id": acl_document_id,
+                "expected_version": shared["version"],
+                "external_key": "journal",
+                "reason": "set a key in another personal space"
+            }),
+            "INVALID_INPUT",
+        )
+        .await?;
+    assert!(json_str(&refused["error"], "message")?.contains("owner of a personal space"));
     let bob_minted_ul = env
         .tool_ok(
             bob_jwt,

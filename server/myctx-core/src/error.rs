@@ -293,6 +293,11 @@ impl AppError {
                                 McpErrorCode::OwnerAccessRequired,
                                 "This action requires owner access on the document or circle.",
                             )
+                        } else if detail == "personal_space_key" {
+                            Self::tool(
+                                McpErrorCode::InvalidInput,
+                                "Only the owner of a personal space can set `external_key` there. Retry without `external_key`.",
+                            )
                         } else if detail == "source_key_reserved" {
                             Self::tool(
                                 McpErrorCode::InvalidInput,

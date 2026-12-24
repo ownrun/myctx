@@ -1646,12 +1646,13 @@ impl DbPools {
                 );
             }
 
+            // Leave out context.audit_log: its policies run per row and it only grows, so
+            // counting it would eventually hit the role's statement timeout.
             let counts = sqlx::query(
                 "SELECT
                    (SELECT count(*)::bigint FROM context.user_directory) AS dir_cnt,
                    (SELECT count(*)::bigint FROM context.documents)          AS documents_cnt,
-                   (SELECT count(*)::bigint FROM context.circles)        AS circles_cnt,
-                   (SELECT count(*)::bigint FROM context.audit_log)      AS audit_cnt",
+                   (SELECT count(*)::bigint FROM context.circles)        AS circles_cnt",
             )
             .fetch_one(&mut *tx)
             .await
@@ -1659,11 +1660,10 @@ impl DbPools {
             let dir_cnt: i64 = counts.get("dir_cnt");
             let documents_cnt: i64 = counts.get("documents_cnt");
             let circles_cnt: i64 = counts.get("circles_cnt");
-            let audit_cnt: i64 = counts.get("audit_cnt");
-            if dir_cnt != 0 || documents_cnt != 0 || circles_cnt != 0 || audit_cnt != 0 {
+            if dir_cnt != 0 || documents_cnt != 0 || circles_cnt != 0 {
                 roll_back(tx).await;
                 bail!(
-                    "boot self-check failed: empty-GUC SELECT as myctx_user leaked rows (user_directory={dir_cnt}, documents={documents_cnt}, circles={circles_cnt}, audit_log={audit_cnt})"
+                    "boot self-check failed: empty-GUC SELECT as myctx_user leaked rows (user_directory={dir_cnt}, documents={documents_cnt}, circles={circles_cnt})"
                 );
             }
 

@@ -1157,7 +1157,24 @@ pub async fn on_demand_email(
         .await?;
     assert_eq!(merged["outcome"], "existing");
     assert_eq!(merged["document_id"], thread_id);
-    assert!(thread_body(alice_jwt).await?.0.contains("REPLY-204"));
+    let before = thread_body(alice_jwt).await?;
+    assert!(before.0.contains("REPLY-204"));
+
+    // The update rebuilds the record, so a request without the saved messages must not run.
+    let partial = env
+        .tool_err(
+            alice_jwt,
+            "import_source_document",
+            json!({
+                "source_id": manual_source_id,
+                "thread_messages": thread_msgs(&[204, 205]),
+                "reason": "only the newest replies are in the feed"
+            }),
+            "EXTERNAL_KEY_CONFLICT",
+        )
+        .await?;
+    assert!(json_str(&partial["error"], "message")?.contains("one at a time"));
+    assert_eq!(thread_body(alice_jwt).await?, before);
 
     env.tool_ok(
         alice_jwt,

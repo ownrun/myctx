@@ -60,7 +60,7 @@ Choose **History** beside a replacement to download earlier versions you can see
 <a name="5-optional-email-or-paperless-ngx-invoice-to-searchable-pdf-page"></a>
 <a name="import"></a>
 
-**From email or Paperless-ngx**, first [enable connectors](operations.md#enable-imap-or-paperless-ngx). Open **Settings > Connectors > Add connector** or ask your agent for a single-use setup link. Keep credentials out of chat. Check the destination space. Paperless can supply searchable text even when you keep the PDF in Paperless. New replies are added to an already imported thread only when everyone who can read that document can also read the destination you chose.
+**From email or Paperless-ngx**, first [enable connectors](operations.md#enable-imap-or-paperless-ngx). Open **Settings > Connectors > Add connector** or ask your agent for a single-use setup link. Keep credentials out of chat. Check the destination space. Paperless can supply searchable text even when you keep the PDF in Paperless. New replies are added to an already imported thread only when everyone who can read that document can also read the destination you chose. The import must also include every message the document already holds. Otherwise nothing changes and you can import the new messages one at a time.
 
 <a name="find-a-source"></a>
 

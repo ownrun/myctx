@@ -4,13 +4,17 @@ use std::env;
 use std::fs;
 use std::path::Path;
 use std::process::Command;
+use std::time::Duration;
 
 use anyhow::{Context, Result, ensure};
-use myctx_postgres_tests::{exclusive, irreversible, replace_db_and_creds};
+use myctx_postgres_tests::{
+    allow_temporary_objects, begin_role_tx, exclusive, irreversible, isolated, replace_db_and_creds,
+};
 use percent_encoding::percent_decode_str;
 use sqlx::migrate::Migration;
 use sqlx::{Connection, Executor, PgConnection};
 use url::Url;
+use uuid::Uuid;
 
 #[tokio::test]
 async fn error_drops_test_database() -> Result<()> {
@@ -76,6 +80,17 @@ async fn transactional_sql() -> Result<()> {
         myctx::cmd_migrate(&owner).await?;
         owner.close().await;
 
+        // A temporary type can shadow a built-in one inside a SECURITY DEFINER function
+        // and run its CHECK as the owner.
+        let temporary: bool = sqlx::query_scalar(
+            "SELECT bool_or(has_database_privilege(r, current_database(), 'TEMP'))
+             FROM unnest(ARRAY['myctx_mcp', 'myctx_user', 'myctx_vault']) r",
+        )
+        .fetch_one(&db.admin)
+        .await?;
+        ensure!(!temporary, "a runtime role can create temporary objects");
+        allow_temporary_objects(&db.admin).await?;
+
         let url = Url::parse(&env::var("MYCTX_TEST_ADMIN_URL")?)?;
         suites.into_iter().try_for_each(|suite| {
             let output = Command::new("psql")
@@ -106,6 +121,91 @@ async fn transactional_sql() -> Result<()> {
             );
             anyhow::Ok(())
         })?;
+        Ok(())
+    })
+    .await
+}
+
+// The RLS check of an insert that waits for the document lock still sees the old owner.
+#[tokio::test]
+async fn former_owner_cannot_regain_a_moved_document() -> Result<()> {
+    isolated(async |db| {
+        db.prepare().await?;
+        let ana = db.create_user("ana").await?;
+        let ben = db.create_user("ben").await?;
+        let mut tx = begin_role_tx(&db.admin, "myctx_vault", ben).await?;
+        tx.execute("INSERT INTO context.circles (name) VALUES ('trip'), ('other')")
+            .await?;
+        tx.commit().await?;
+
+        for regain in [
+            "INSERT INTO context.document_members (document_id, user_id, role)
+             VALUES ($1, context.acting_user_id(), 'read')",
+            "INSERT INTO context.document_circles (document_id, circle, access)
+             VALUES ($1, 'other', 'read')",
+        ] {
+            let mut tx = begin_role_tx(&db.admin, "myctx_vault", ben).await?;
+            let doc: Uuid = sqlx::query_scalar(
+                "INSERT INTO context.documents (space, title, external_key)
+                 VALUES ('trip', 'Planted', 'journal') RETURNING id",
+            )
+            .fetch_one(&mut *tx)
+            .await?;
+            sqlx::query(
+                "INSERT INTO context.document_members (document_id, user_id, role)
+                 VALUES ($1, $2, 'owner')",
+            )
+            .bind(doc)
+            .bind(ana)
+            .execute(&mut *tx)
+            .await?;
+            tx.commit().await?;
+
+            let mut leave = begin_role_tx(&db.admin, "myctx_vault", ben).await?;
+            for step in [
+                "DELETE FROM context.document_members
+                 WHERE document_id = $1 AND user_id = context.acting_user_id()",
+                "DELETE FROM context.document_circles WHERE document_id = $1",
+            ] {
+                sqlx::query(step).bind(doc).execute(&mut *leave).await?;
+            }
+
+            let mut back = begin_role_tx(&db.admin, "myctx_vault", ben).await?;
+            let commit_once_blocked = async {
+                while !sqlx::query_scalar::<_, bool>(
+                    "SELECT EXISTS (SELECT FROM pg_stat_activity
+                     WHERE datname = current_database() AND cardinality(pg_blocking_pids(pid)) > 0)",
+                )
+                .fetch_one(&db.admin)
+                .await?
+                {}
+                leave.commit().await
+            };
+            let (committed, regained) = tokio::time::timeout(Duration::from_secs(10), async {
+                tokio::join!(
+                    commit_once_blocked,
+                    sqlx::query(regain).bind(doc).execute(&mut *back)
+                )
+            })
+            .await
+            .context("the insert never waited for the document lock")?;
+            committed?;
+            let error = regained.err().context("a former owner regained access")?;
+            ensure!(
+                error.as_database_error().and_then(|e| e.code()).as_deref() == Some("42501"),
+                "unexpected refusal: {error}"
+            );
+            back.rollback().await?;
+
+            let key: Option<String> = sqlx::query_scalar(
+                "UPDATE context.documents SET archived_at = now() WHERE id = $1 AND space = 'ana'
+                 RETURNING external_key",
+            )
+            .bind(doc)
+            .fetch_one(&db.admin)
+            .await?;
+            assert_eq!(key.as_deref(), Some("journal"), "nobody else can read it now");
+        }
         Ok(())
     })
     .await

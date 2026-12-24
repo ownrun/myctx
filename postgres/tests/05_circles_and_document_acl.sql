@@ -388,6 +388,67 @@ BEGIN
   END;
   IF NOT v_blocked THEN RAISE EXCEPTION 'FAIL: app role was allowed to call internal _document_access_for_user'; END IF;
 
+  -- ==========================================================================
+  -- 7. One user cannot choose the external_key another user's saves land on
+  -- ==========================================================================
+  -- Bob shares a keyed document with Carol, keeps read access and moves it into her space, either
+  -- by unlinking the circle himself or by waiting for Carol to leave it.
+  FOREACH v_ext IN ARRAY ARRAY['unlinked', 'left'] LOOP
+    PERFORM pg_catalog.set_config('myctx.user_id', v_bob_uid::text, true);
+    v_space := 'c_plant_' || v_ext;
+    INSERT INTO context.circles (name) VALUES (v_space);
+    INSERT INTO context.circle_members (circle, user_id, role) VALUES (v_space, v_carol_uid, 'write');
+    INSERT INTO context.documents (space, title, external_key) VALUES (v_space, 'Planted', v_ext)
+    RETURNING id INTO v_ghost_doc;
+    INSERT INTO context.document_members (document_id, user_id, role) VALUES (v_ghost_doc, v_carol_uid, 'owner');
+    UPDATE context.document_members SET role = 'read' WHERE document_id = v_ghost_doc AND user_id = v_bob_uid;
+    IF v_ext = 'unlinked' THEN
+      DELETE FROM context.document_circles WHERE document_id = v_ghost_doc AND circle = v_space;
+    ELSE
+      PERFORM pg_catalog.set_config('myctx.user_id', v_carol_uid::text, true);
+      DELETE FROM context.circle_members WHERE circle = v_space AND user_id = v_carol_uid;
+    END IF;
+
+    PERFORM pg_catalog.set_config('myctx.user_id', v_carol_uid::text, true);
+    IF NOT EXISTS (
+      SELECT FROM context.documents WHERE id = v_ghost_doc AND space = 'c_carol' AND external_key IS NULL
+    ) THEN
+      RAISE EXCEPTION 'FAIL: planted key % survived the move into another personal space', v_ext;
+    END IF;
+    INSERT INTO context.documents (space, title, body, external_key) VALUES ('c_carol', 'Private', 'private', v_ext)
+    ON CONFLICT (space, external_key) WHERE external_key IS NOT NULL AND archived_at IS NULL
+    DO UPDATE SET body = EXCLUDED.body
+    RETURNING id INTO v_carol_doc;
+    PERFORM pg_catalog.set_config('myctx.user_id', v_bob_uid::text, true);
+    IF NOT EXISTS (SELECT FROM context.documents WHERE id = v_ghost_doc) THEN
+      RAISE EXCEPTION 'FAIL: bob lost his own read access, so the check below proves nothing';
+    END IF;
+    IF EXISTS (SELECT FROM context.documents WHERE id = v_carol_doc OR body = 'private') THEN
+      RAISE EXCEPTION 'FAIL: carol''s private save under key % reached bob', v_ext;
+    END IF;
+  END LOOP;
+
+  -- A writer on one of Carol's documents can edit it but not set its key. The refusal comes before
+  -- the unique index, so it does not reveal which keys Carol uses.
+  PERFORM pg_catalog.set_config('myctx.user_id', v_carol_uid::text, true);
+  INSERT INTO context.documents (space, title, external_key) VALUES ('c_carol', 'Shared for edits', 'carol-own')
+  RETURNING id INTO v_ghost_doc;
+  INSERT INTO context.document_members (document_id, user_id, role) VALUES (v_ghost_doc, v_bob_uid, 'write');
+  PERFORM pg_catalog.set_config('myctx.user_id', v_bob_uid::text, true);
+  UPDATE context.documents SET body = 'edited by bob' WHERE id = v_ghost_doc;
+  FOREACH v_ext IN ARRAY ARRAY['diary', 'left'] LOOP
+    v_blocked := FALSE;
+    BEGIN
+      UPDATE context.documents SET external_key = v_ext WHERE id = v_ghost_doc;
+    EXCEPTION WHEN insufficient_privilege THEN
+      v_blocked := TRUE;
+    END;
+    IF NOT v_blocked THEN RAISE EXCEPTION 'FAIL: a writer set key % in another personal space', v_ext; END IF;
+  END LOOP;
+  PERFORM pg_catalog.set_config('myctx.user_id', v_carol_uid::text, true);
+  UPDATE context.documents SET external_key = 'carol-renamed' WHERE id = v_ghost_doc;
+  IF NOT FOUND THEN RAISE EXCEPTION 'FAIL: carol could not change a key in her own space'; END IF;
+
   RAISE NOTICE 'PASS: 05_circles_and_document_acl.sql';
 END $$;
 

@@ -4,7 +4,7 @@ use myctx_core::db::TxContext;
 use myctx_core::error::AppError;
 use myctx_core::types::{FILE_EXTRACTOR_VERSION, IMPORTED_OCR_VERSION};
 use myctx_core::validated::EffectiveScopes;
-use myctx_postgres_tests::enroll_embeddings;
+use myctx_postgres_tests::{allow_temporary_objects, enroll_embeddings};
 use myctx_store::documents::{
     DocumentSortOrder, SEARCH_CANDIDATES, SearchDocumentsQuery, load_search_previews,
     query_lexical_in_tx,
@@ -46,6 +46,7 @@ pub async fn run(env: &StoreFixture) -> Result<()> {
     mixed_evidence(env).await?;
     passage_search(env).await?;
     enroll_embeddings(&env.ephemeral_admin_pool, env.alice_id.as_uuid()).await?;
+    allow_temporary_objects(&env.ephemeral_admin_pool).await?;
     queue_work(env).await?;
 
     // Same documents, files and top hits, with eight times as many chunks.
