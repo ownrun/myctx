@@ -54,17 +54,28 @@ each, using the median of 12 local runs:
 The page table with its indexes grew from 89 MB to 110 MB. The migration
 took 28 seconds for these 12,000 pages on a busy laptop.
 
-## 3. Later
+## 3. Fixed: the Files list was slow
+
+The Files list took about 0.7 seconds on the 12,000 pages above. The missing
+index was not the main cause. The access policy looked up the parent
+document again for every page. The [list](../../server/myctx-store/src/lib.rs)
+now resolves the caller's documents once, as document search already did,
+and takes about 65 ms. The policies are unchanged.
+
+It still reads the words of every page the caller can see, so the time
+grows with the number of pages. A lookup through the index would need
+another privileged function. Clients with only `vault:read` keep the slower
+check per page.
+
+Names, descriptions and titles now also match without accents or
+punctuation, so `resume` finds `Résumé.pdf`.
+
+## 4. Later
 
 - **One cutoff for every embedding model.** Semantic search drops matches
   beyond a [fixed distance](../../server/myctx-store/src/embeddings/rank.sql).
   Distances are not comparable between models, so another model can return
   too much or nothing. Store the cutoff with the registered model.
-- **The Files list is slow on many pages.** It checks access and
-  [reads the words](../../server/myctx-store/src/lib.rs) page by page
-  without an index, which took 0.7 to 0.9 seconds on the 12,000 pages above,
-  slightly less than before. It also matches names without normalizing
-  accents. Move it to the same lookup as document search.
 - **Relevance has no repeatable check.** The [quality study](search-quality.md)
   ran in a lab on private data. The SQL suites pin a few orders. Add a small
   set of fictional queries with expected results before tuning the ranking.

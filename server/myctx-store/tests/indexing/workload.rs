@@ -9,6 +9,7 @@ use myctx_store::documents::{
     DocumentSortOrder, SEARCH_CANDIDATES, SearchDocumentsQuery, load_search_previews,
     query_lexical_in_tx,
 };
+use myctx_store::{FileSearch, browse_files};
 use serde_json::Value;
 use sqlx::Executor as _;
 use uuid::Uuid;
@@ -41,6 +42,7 @@ pub async fn run(env: &StoreFixture) -> Result<()> {
     compilation(env).await?;
     keyword_search(env).await?;
     attachment_window(env).await?;
+    files_list(env).await?;
     mixed_evidence(env).await?;
     passage_search(env).await?;
     enroll_embeddings(&env.ephemeral_admin_pool, env.alice_id.as_uuid()).await?;
@@ -550,6 +552,78 @@ async fn attachment_window(env: &StoreFixture) -> Result<()> {
         .await?;
     load_search_previews(&mut tx, &mut hits[1..], query.query.as_deref()).await?;
     assert!(hits[1].matches.is_none());
+    tx.rollback().await?;
+    Ok(())
+}
+
+// Files checks access once per file, never once per page. Names match like
+// document search, ignoring accents and punctuation.
+async fn files_list(env: &StoreFixture) -> Result<()> {
+    let mut tx = env.begin_vault_tx().await?;
+    tx.execute("RESET ROLE").await?;
+    sqlx::query(
+        "WITH added AS (
+            INSERT INTO vault.files(document_id,filename,description,mime_type,data,is_secret)
+            SELECT d.id,v.filename,v.description,'application/pdf','sample',v.hidden
+            FROM context.documents d, (VALUES
+                ('R\u{e9}sum\u{e9}-2026.pdf','Caf\u{e9} lease',false),
+                ('Safe_Code.pdf','quokka',true)) v(filename,description,hidden)
+            WHERE d.title='Review 1' RETURNING id,checksum,is_secret
+         )
+         INSERT INTO vault.file_pages(file_id,checksum,extractor,page_no,body)
+         SELECT id,checksum,$1,p,'wombat page '||p FROM added CROSS JOIN generate_series(1,2) p",
+    )
+    .bind(FILE_EXTRACTOR_VERSION)
+    .execute(&mut *tx)
+    .await?;
+    let meta = "SELECT coalesce(pg_stat_get_xact_function_calls(
+        'context.vault_parent_document_meta(uuid,boolean)'::regprocedure),0)";
+    let files: i64 = sqlx::query_scalar("SELECT count(*) FROM vault.files")
+        .fetch_one(&mut *tx)
+        .await?;
+    tx.execute("SET LOCAL track_functions='all'").await?;
+    let before = (
+        checks(&mut tx).await?.0,
+        sqlx::query_scalar::<_, i64>(meta)
+            .fetch_one(&mut *tx)
+            .await?,
+    );
+    tx.execute("SET LOCAL ROLE myctx_vault; SET LOCAL myctx.scopes='console:full'")
+        .await?;
+    let searches: [(&str, &[&str]); 7] = [
+        ("wombat", &["R\u{e9}sum\u{e9}-2026.pdf"]),
+        ("resume 2026", &["R\u{e9}sum\u{e9}-2026.pdf"]),
+        ("CAFE", &["R\u{e9}sum\u{e9}-2026.pdf"]),
+        ("safe code", &["Safe_Code.pdf"]),
+        ("quokka", &[]),
+        ("absentword", &[]),
+        ("-", &[]),
+    ];
+    for (query, expected) in searches {
+        let search = FileSearch::new(Some(query.into()), None, None, None, 10)?;
+        let found = browse_files(&mut tx, search).await?;
+        let names: Vec<_> = found
+            .files
+            .iter()
+            .map(|f| f.file.filename.as_str())
+            .collect();
+        assert_eq!(names, expected, "{query}");
+    }
+    tx.execute("RESET ROLE").await?;
+    let calls = sqlx::query_scalar::<_, i64>(meta)
+        .fetch_one(&mut *tx)
+        .await?
+        - before.1;
+    assert!(calls > 0, "access measurement inactive");
+    assert!(
+        calls <= files * searches.len() as i64,
+        "{calls} parent checks for {files} files"
+    );
+    assert_eq!(
+        checks(&mut tx).await?.0,
+        before.0,
+        "scalar document access checks"
+    );
     tx.rollback().await?;
     Ok(())
 }
