@@ -1,4 +1,3 @@
-use std::error::Error as StdError;
 use std::pin::Pin;
 use std::task::{Context as TaskContext, Poll};
 
@@ -22,18 +21,6 @@ use tokio::io::{AsyncRead, ReadBuf};
 /// Hard byte cap when reading the `description` form field or `X-Description` header (`4 KiB`).
 pub const MAX_DESCRIPTION_BYTES: usize = 4 * 1024;
 
-fn is_length_limit_error(err: &(dyn StdError + 'static)) -> bool {
-    let mut cur: Option<&(dyn StdError + 'static)> = Some(err);
-    while let Some(e) = cur {
-        let msg = e.to_string();
-        if msg.contains("length limit exceeded") || msg.contains("LengthLimitError") {
-            return true;
-        }
-        cur = e.source();
-    }
-    false
-}
-
 /// Map an Axum `MultipartRejection` into a bounded `AppError` (preserving `413 Payload Too Large`).
 pub fn map_multipart_rejection(rej: MultipartRejection, max_bytes: u64) -> AppError {
     if rej.status() == StatusCode::PAYLOAD_TOO_LARGE {
@@ -51,7 +38,7 @@ pub fn map_multipart_rejection(rej: MultipartRejection, max_bytes: u64) -> AppEr
 /// Map an Axum `MultipartError` into a bounded `AppError` (preserving `413 Payload Too Large`
 /// including nested `http_body_util::LengthLimitError` causes).
 pub fn map_multipart_error(err: MultipartError, max_bytes: u64) -> AppError {
-    if err.status() == StatusCode::PAYLOAD_TOO_LARGE || is_length_limit_error(&err) {
+    if err.status() == StatusCode::PAYLOAD_TOO_LARGE {
         return AppError::PayloadTooLarge(format!(
             "File exceeds maximum allowed size of {}.",
             format_bytes(max_bytes)
