@@ -149,10 +149,10 @@ fn report(baseline: &Results, results: &Results, args: &Args) {
         args.docs, args.samples
     );
     println!("| Case | Median ms | Blocks | Temp blocks |\n|---|---:|---:|---:|");
-    for (name, new) in results {
+    results.iter().for_each(|(name, new)| {
         let Some(old) = baseline.get(name) else {
             println!("| {name} | {:.1} | {:.0} | {:.0} |", new[0], new[1], new[2]);
-            continue;
+            return;
         };
         println!(
             "| {name} | {:.1} / {:.1} ({:+.1}%) | {:.0} / {:.0} | {:.0} / {:.0} |",
@@ -170,7 +170,7 @@ fn report(baseline: &Results, results: &Results, args: &Args) {
                 old[0], new[0]
             );
         }
-    }
+    });
 }
 
 async fn load(env: &TestServer, model: &str, docs: i32) -> Result<()> {

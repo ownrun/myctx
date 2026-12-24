@@ -974,39 +974,42 @@ mod tests {
     -> anyhow::Result<()> {
         use std::os::unix::fs::symlink;
 
-        for artifact in [".myctx-store", "keys", "blobs"] {
-            // Regular file/dir case
-            let root = temp_root(&format!("downgrade-real-{artifact}"));
-            fs::create_dir_all(root.path())?;
-            if artifact == ".myctx-store" {
-                fs::write(root.join(artifact), b"{}")?;
-            } else {
-                fs::create_dir_all(root.join(artifact))?;
-            }
-            assert!(
-                LocalFsBlobStore::open(root.path().to_path_buf()).is_err(),
-                "LocalFsBlobStore::open must fail closed when {artifact} exists"
-            );
-            assert!(
-                !root.join("sha256").exists(),
-                "must NOT create sha256/ before failing closed on {artifact}"
-            );
-            assert!(
-                !root.join(".tmp").exists(),
-                "must NOT create .tmp/ before failing closed on {artifact}"
-            );
+        [".myctx-store", "keys", "blobs"]
+            .into_iter()
+            .try_for_each(|artifact| {
+                // Regular file/dir case
+                let root = temp_root(&format!("downgrade-real-{artifact}"));
+                fs::create_dir_all(root.path())?;
+                if artifact == ".myctx-store" {
+                    fs::write(root.join(artifact), b"{}")?;
+                } else {
+                    fs::create_dir_all(root.join(artifact))?;
+                }
+                assert!(
+                    LocalFsBlobStore::open(root.path().to_path_buf()).is_err(),
+                    "LocalFsBlobStore::open must fail closed when {artifact} exists"
+                );
+                assert!(
+                    !root.join("sha256").exists(),
+                    "must NOT create sha256/ before failing closed on {artifact}"
+                );
+                assert!(
+                    !root.join(".tmp").exists(),
+                    "must NOT create .tmp/ before failing closed on {artifact}"
+                );
 
-            // Dangling symlink case
-            let sym_root = temp_root(&format!("downgrade-dangling-{artifact}"));
-            fs::create_dir_all(sym_root.path())?;
-            symlink("/nonexistent/dangling-target", sym_root.join(artifact))?;
-            assert!(
-                LocalFsBlobStore::open(sym_root.path().to_path_buf()).is_err(),
-                "LocalFsBlobStore::open must fail closed on dangling symlink {artifact}"
-            );
-            assert!(!sym_root.join("sha256").exists());
-            assert!(!sym_root.join(".tmp").exists());
-        }
+                // Dangling symlink case
+                let sym_root = temp_root(&format!("downgrade-dangling-{artifact}"));
+                fs::create_dir_all(sym_root.path())?;
+                symlink("/nonexistent/dangling-target", sym_root.join(artifact))?;
+                assert!(
+                    LocalFsBlobStore::open(sym_root.path().to_path_buf()).is_err(),
+                    "LocalFsBlobStore::open must fail closed on dangling symlink {artifact}"
+                );
+                assert!(!sym_root.join("sha256").exists());
+                assert!(!sym_root.join(".tmp").exists());
+                anyhow::Ok(())
+            })?;
 
         // Mount/inode replacement detection via verify_health()
         let mount_root = temp_root("health-mount");

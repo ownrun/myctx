@@ -1107,9 +1107,12 @@ enabled = {enabled}
         let enc_dir = base.join("enc");
         fs::create_dir_all(cas_dir.join("sha256"))?;
         fs::create_dir_all(cas_dir.join(".tmp"))?;
-        for d in [&cas_dir, &cas_dir.join("sha256"), &cas_dir.join(".tmp")] {
-            fs::set_permissions(d, fs::Permissions::from_mode(0o700))?;
-        }
+        [&cas_dir, &cas_dir.join("sha256"), &cas_dir.join(".tmp")]
+            .into_iter()
+            .try_for_each(|d| {
+                fs::set_permissions(d, fs::Permissions::from_mode(0o700))?;
+                anyhow::Ok(())
+            })?;
 
         // Initialize `LocalEncrypted` store under initial name `orig_enc`
         let id = age::pq::Identity::generate();

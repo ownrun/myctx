@@ -225,19 +225,22 @@ fn parse_email_search_payload_validates_clamps_and_rejects_bad_inputs() -> anyho
 
     // Overlong query / from / subject (> 200 chars) -> 400
     let long_term = "a".repeat(201);
-    for field in ["query", "from", "subject"] {
-        let mut p = EmailSearchPayload::default();
-        match field {
-            "query" => p.query = Some(long_term.clone()),
-            "from" => p.from = Some(long_term.clone()),
-            "subject" => p.subject = Some(long_term.clone()),
-            _ => anyhow::bail!("unsupported search field {field}"),
-        }
-        let Err(err) = parse_email_search_payload(&p) else {
-            anyhow::bail!("expected 400 for overlong {field}");
-        };
-        assert_eq!(err.status_code(), StatusCode::BAD_REQUEST);
-    }
+    ["query", "from", "subject"]
+        .into_iter()
+        .try_for_each(|field| {
+            let mut p = EmailSearchPayload::default();
+            match field {
+                "query" => p.query = Some(long_term.clone()),
+                "from" => p.from = Some(long_term.clone()),
+                "subject" => p.subject = Some(long_term.clone()),
+                _ => anyhow::bail!("unsupported search field {field}"),
+            }
+            let Err(err) = parse_email_search_payload(&p) else {
+                anyhow::bail!("expected 400 for overlong {field}");
+            };
+            assert_eq!(err.status_code(), StatusCode::BAD_REQUEST);
+            anyhow::Ok(())
+        })?;
 
     // Control chars in query/folder -> 400
     let crlf_query = EmailSearchPayload {
@@ -259,16 +262,19 @@ fn parse_email_search_payload_validates_clamps_and_rejects_bad_inputs() -> anyho
     assert_eq!(err.status_code(), StatusCode::BAD_REQUEST);
 
     // Invalid date strings & inverted date range -> 400
-    for bad_date in ["2026/01/01", "not-a-date", "2026-02-30"] {
-        let p = EmailSearchPayload {
-            since: Some(bad_date.to_string()),
-            ..Default::default()
-        };
-        let Err(err) = parse_email_search_payload(&p) else {
-            anyhow::bail!("expected 400 for invalid date {bad_date}");
-        };
-        assert_eq!(err.status_code(), StatusCode::BAD_REQUEST);
-    }
+    ["2026/01/01", "not-a-date", "2026-02-30"]
+        .into_iter()
+        .try_for_each(|bad_date| {
+            let p = EmailSearchPayload {
+                since: Some(bad_date.to_string()),
+                ..Default::default()
+            };
+            let Err(err) = parse_email_search_payload(&p) else {
+                anyhow::bail!("expected 400 for invalid date {bad_date}");
+            };
+            assert_eq!(err.status_code(), StatusCode::BAD_REQUEST);
+            anyhow::Ok(())
+        })?;
 
     let inverted = EmailSearchPayload {
         since: Some("2026-06-01".to_string()),

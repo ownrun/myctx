@@ -41,7 +41,7 @@ fn single_shot_body_limit_and_query_parsing() -> anyhow::Result<()> {
     };
     assert_eq!(parse_single_shot_replace_file_id(&valid_q)?, Some(target));
 
-    for bad in ["", "   ", "not-a-uuid"] {
+    ["", "   ", "not-a-uuid"].into_iter().try_for_each(|bad| {
         let Err(err) = parse_single_shot_replace_file_id(&SingleShotUploadQuery {
             is_secret: false,
             replace_file_id: Some(bad.to_string()),
@@ -49,7 +49,8 @@ fn single_shot_body_limit_and_query_parsing() -> anyhow::Result<()> {
             anyhow::bail!("invalid replace_file_id `{bad}` must fail");
         };
         assert_eq!(err.status_code(), StatusCode::BAD_REQUEST);
-    }
+        anyhow::Ok(())
+    })?;
 
     // Unknown query parameter rejected by deny_unknown_fields.
     let unknown_res: Result<SingleShotUploadQuery, _> =
@@ -68,12 +69,15 @@ fn single_shot_mime_and_filename_policy_matches_multipart_contract() -> anyhow::
     let text_prefix = b"hello plain text attachment";
 
     // Empty / traversal-only filenames fail closed with 400.
-    for bad in ["", "   ", "../..", "..."] {
-        let Err(err) = resolve_and_enforce_upload_policy(bad, None, pdf_prefix, false) else {
-            anyhow::bail!("bad filename `{bad}` must fail");
-        };
-        assert_eq!(err.status_code(), StatusCode::BAD_REQUEST);
-    }
+    ["", "   ", "../..", "..."]
+        .into_iter()
+        .try_for_each(|bad| {
+            let Err(err) = resolve_and_enforce_upload_policy(bad, None, pdf_prefix, false) else {
+                anyhow::bail!("bad filename `{bad}` must fail");
+            };
+            assert_eq!(err.status_code(), StatusCode::BAD_REQUEST);
+            anyhow::Ok(())
+        })?;
 
     // Non-strict mode: upgrades octet-stream PDF and enforces safe extension.
     let (name, mime) = resolve_and_enforce_upload_policy(
@@ -111,16 +115,19 @@ fn single_shot_mime_and_filename_policy_matches_multipart_contract() -> anyhow::
     assert_eq!(strict_png_mime, "image/png");
 
     // Strict mode: rejects text/plain, spoofed PDF header, and declared/sniffed mismatch with 415.
-    for (raw_name, declared, bytes) in [
+    [
         ("notes.txt", Some("text/plain"), text_prefix.as_slice()),
         ("fake.pdf", Some("application/pdf"), text_prefix.as_slice()),
         ("mismatch.png", Some("image/png"), pdf_prefix.as_slice()),
-    ] {
+    ]
+    .into_iter()
+    .try_for_each(|(raw_name, declared, bytes)| {
         let Err(err) = resolve_and_enforce_upload_policy(raw_name, declared, bytes, true) else {
             anyhow::bail!("strict MIME mismatch `{raw_name}` must fail");
         };
         assert_eq!(err.status_code(), StatusCode::UNSUPPORTED_MEDIA_TYPE);
-    }
+        anyhow::Ok(())
+    })?;
 
     Ok(())
 }
@@ -129,26 +136,28 @@ type MultipartPartSpec<'a> = (&'a str, Option<&'a str>, Option<&'a str>, &'a [u8
 
 fn build_multipart_body(boundary: &str, parts: &[MultipartPartSpec<'_>]) -> Vec<u8> {
     let mut out = Vec::new();
-    for (name, filename, content_type, data) in parts {
-        out.extend_from_slice(format!("--{boundary}\r\n").as_bytes());
-        match filename {
-            Some(fname) => out.extend_from_slice(
-                format!(
-                    "Content-Disposition: form-data; name=\"{name}\"; filename=\"{fname}\"\r\n"
-                )
-                .as_bytes(),
-            ),
-            None => out.extend_from_slice(
-                format!("Content-Disposition: form-data; name=\"{name}\"\r\n").as_bytes(),
-            ),
-        }
-        if let Some(ct) = content_type {
-            out.extend_from_slice(format!("Content-Type: {ct}\r\n").as_bytes());
-        }
-        out.extend_from_slice(b"\r\n");
-        out.extend_from_slice(data);
-        out.extend_from_slice(b"\r\n");
-    }
+    parts
+        .iter()
+        .for_each(|(name, filename, content_type, data)| {
+            out.extend_from_slice(format!("--{boundary}\r\n").as_bytes());
+            match filename {
+                Some(fname) => out.extend_from_slice(
+                    format!(
+                        "Content-Disposition: form-data; name=\"{name}\"; filename=\"{fname}\"\r\n"
+                    )
+                    .as_bytes(),
+                ),
+                None => out.extend_from_slice(
+                    format!("Content-Disposition: form-data; name=\"{name}\"\r\n").as_bytes(),
+                ),
+            }
+            if let Some(ct) = content_type {
+                out.extend_from_slice(format!("Content-Type: {ct}\r\n").as_bytes());
+            }
+            out.extend_from_slice(b"\r\n");
+            out.extend_from_slice(data);
+            out.extend_from_slice(b"\r\n");
+        });
     out.extend_from_slice(format!("--{boundary}--\r\n").as_bytes());
     out
 }
@@ -702,21 +711,30 @@ async fn single_shot_encrypted_local_store_write_lock_and_inline_bypass() -> any
 
     // Only the 1 committed test blob from step 1 should exist under blobs/.
     let mut blob_files = 0usize;
-    for hh in std::fs::read_dir(fix.root.join("blobs"))? {
-        let hh = hh?;
-        if hh.file_type()?.is_dir() {
-            for jj in std::fs::read_dir(hh.path())? {
-                let jj = jj?;
-                if jj.file_type()?.is_dir() {
-                    for entry in std::fs::read_dir(jj.path())? {
-                        if entry?.file_type()?.is_file() {
-                            blob_files += 1;
+    std::fs::read_dir(fix.root.join("blobs"))?
+        .into_iter()
+        .try_for_each(|hh| {
+            let hh = hh?;
+            if hh.file_type()?.is_dir() {
+                std::fs::read_dir(hh.path())?
+                    .into_iter()
+                    .try_for_each(|jj| {
+                        let jj = jj?;
+                        if jj.file_type()?.is_dir() {
+                            std::fs::read_dir(jj.path())?
+                                .into_iter()
+                                .try_for_each(|entry| {
+                                    if entry?.file_type()?.is_file() {
+                                        blob_files += 1;
+                                    }
+                                    anyhow::Ok(())
+                                })?;
                         }
-                    }
-                }
+                        anyhow::Ok(())
+                    })?;
             }
-        }
-    }
+            anyhow::Ok(())
+        })?;
     assert_eq!(
         blob_files, 1,
         "uncommitted encrypted blob must be cleaned up"

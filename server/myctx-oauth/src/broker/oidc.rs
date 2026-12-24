@@ -1514,19 +1514,22 @@ mod tests {
         let parsed = verified_email(Some(&full), Some(&yes))?.context("verified address")?;
         assert_eq!(parsed.as_str(), full);
         assert!(verified_email(Some("lee@localhost"), Some(&yes))?.is_some());
-        for invalid in [
+        [
             format!("x{full}"),
             "lee\n@example.com".into(),
             "lee@@example.com".into(),
             " ".into(),
-        ] {
+        ]
+        .into_iter()
+        .try_for_each(|invalid| {
             assert!(verified_email(Some(&invalid), Some(&yes)).is_err());
             assert_eq!(
                 verified_email(Some(&invalid), Some(&serde_json::json!("true")))?,
                 None
             );
             assert_eq!(verified_email(Some(&invalid), None)?, None);
-        }
+            anyhow::Ok(())
+        })?;
         assert_eq!(verified_email(None, Some(&yes))?, None);
         Ok(())
     }

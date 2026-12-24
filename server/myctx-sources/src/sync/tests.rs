@@ -226,10 +226,10 @@ fn feed_header_cache_enforces_tenant_isolation_ttl_caps_and_invalidation() -> Re
     let t1 = t0 + Duration::from_secs(50);
     let bob_keep = feed_key(bob, Some("keep"), 30);
     cache.insert(bob_keep.clone(), dummy_cached_payload("bob-keep"), t1);
-    for i in 0..16 {
+    (0..16).for_each(|i| {
         let k = feed_key(alice, Some(&format!("q{i}")), 30);
         cache.insert(k, dummy_cached_payload(&format!("a{i}")), t1);
-    }
+    });
     // Touch q0 so q1 becomes Alice's LRU
     assert!(cache.get(&feed_key(alice, Some("q0"), 30), t1).is_some());
     cache.insert(
@@ -389,14 +389,14 @@ fn sanitize_feed_source_error_never_leaks_secrets_ips_or_sql() {
             "sqlx: relation ingest.sources password leak 192.168.1.5"
         )),
     ];
-    for err in cases {
+    cases.into_iter().for_each(|err| {
         let msg = sanitize_feed_source_error(&err);
         assert!(!msg.contains("10.0.0.42"));
         assert!(!msg.contains("192.168.1.5"));
         assert!(!msg.contains("secret-pw"));
         assert!(!msg.contains("sqlx"));
         assert!(!msg.contains("alice@gmail.com"));
-    }
+    });
 }
 
 #[test]
@@ -492,12 +492,12 @@ fn fair_per_source_quota_preserves_quiet_mailbox_and_computes_accurate_new_count
     assert_eq!(noisy_selected, vec![130, 129, 128, 127, 126, 125, 124, 123]);
 
     // Final order must be strictly newest-first `(date DESC NULLS LAST, uid DESC)`
-    for pair in selected.windows(2) {
+    selected.windows(2).for_each(|pair| {
         assert!(
             pair[0].date() >= pair[1].date(),
             "selected hits must be sorted newest-first"
         );
-    }
+    });
 
     // Annotate against live statuses: 1 noisy imported, 1 noisy dismissed -> noisy has 6 new, quiet has 2 new
     let mut existing = HashMap::new();
@@ -1408,20 +1408,23 @@ fn thread_messages_validate_bounds_and_deduplicate() -> Result<()> {
         McpErrorCode::InvalidInput
     );
 
-    for (folder, uid, uidvalidity) in [(" ", 1, 1), ("Inbox", 0, 1), ("Inbox", 1, 0)] {
-        let input = ImportThreadMessageInput {
-            folder: folder.into(),
-            uid,
-            uidvalidity,
-        };
-        let Err(error) = ThreadMessages::parse(&[input]) else {
-            anyhow::bail!("accepted invalid message reference");
-        };
-        assert_eq!(
-            error.mcp_error_payload().error.code,
-            McpErrorCode::InvalidInput
-        );
-    }
+    [(" ", 1, 1), ("Inbox", 0, 1), ("Inbox", 1, 0)]
+        .into_iter()
+        .try_for_each(|(folder, uid, uidvalidity)| {
+            let input = ImportThreadMessageInput {
+                folder: folder.into(),
+                uid,
+                uidvalidity,
+            };
+            let Err(error) = ThreadMessages::parse(&[input]) else {
+                anyhow::bail!("accepted invalid message reference");
+            };
+            assert_eq!(
+                error.mcp_error_payload().error.code,
+                McpErrorCode::InvalidInput
+            );
+            anyhow::Ok(())
+        })?;
 
     let over: Vec<ImportThreadMessageInput> = (1..=u32::try_from(MAX_THREAD_IMPORT_MESSAGES)? + 1)
         .map(|uid| ImportThreadMessageInput {

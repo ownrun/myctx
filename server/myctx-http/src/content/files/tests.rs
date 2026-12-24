@@ -171,14 +171,16 @@ fn content_file_etag_revalidation_and_headers() -> anyhow::Result<()> {
     assert!(build_content_file_etag("not-a-sha256", true).is_none());
 
     // If-None-Match matching: exact, weak prefix, comma list, wildcard, mismatch.
-    for (hdr, expected) in [
+    [
         (etag_inline.as_str(), true),
         (&format!("W/{etag_inline}"), true),
         (&format!("\"other\", {etag_inline}, \"third\""), true),
         ("*", true),
         (etag_dl.as_str(), false),
         ("\"different\"", false),
-    ] {
+    ]
+    .into_iter()
+    .try_for_each(|(hdr, expected)| {
         let mut req_h = HeaderMap::new();
         req_h.insert(header::IF_NONE_MATCH, HeaderValue::from_str(hdr)?);
         assert_eq!(
@@ -186,7 +188,8 @@ fn content_file_etag_revalidation_and_headers() -> anyhow::Result<()> {
             expected,
             "If-None-Match={hdr}"
         );
-    }
+        anyhow::Ok(())
+    })?;
 
     // 200 headers with ETag use `private, no-cache` + `Vary: Cookie`.
     let mut ok_h = HeaderMap::new();

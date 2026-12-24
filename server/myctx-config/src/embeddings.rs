@@ -195,13 +195,15 @@ mod tests {
             }))
         ));
         assert!(load(local, Some("/secret")).is_err());
-        for url in [
+        [
             "http://example.com",
             "https://user:pass@example.com",
             "https://example.com/?token=x",
-        ] {
+        ]
+        .into_iter()
+        .for_each(|url| {
             assert!(load(url, None).is_err());
-        }
+        });
     }
 
     #[test]
@@ -255,9 +257,11 @@ mod tests {
         assert!(profiles["default"].accepts_protected_inputs());
         assert!(!profiles["green"].accepts_protected_inputs());
         assert!(profiles["green"].token_file().is_none());
-        for invalid in ["green,green", "default", "green,missing", "Green", ""] {
-            assert!(load(invalid).is_err());
-        }
+        ["green,green", "default", "green,missing", "Green", ""]
+            .into_iter()
+            .for_each(|invalid| {
+                assert!(load(invalid).is_err());
+            });
         Ok(())
     }
 
@@ -271,14 +275,16 @@ mod tests {
             toml::from_str::<EmbeddingsConfig>("mode='fallback'")?.mode,
             EmbeddingMode::Fallback
         );
-        for input in [
+        [
             "mode='auto'",
             "user_ids=[]",
             "token_file='path'",
             "include_circles=true",
-        ] {
+        ]
+        .into_iter()
+        .for_each(|input| {
             assert!(toml::from_str::<EmbeddingsConfig>(input).is_err());
-        }
+        });
         Ok(())
     }
 }

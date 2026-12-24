@@ -68,9 +68,11 @@ fn search_aliases_are_bounded_multilingual_phrases() -> anyhow::Result<()> {
         ["dental care", "брекеты"]
     );
     assert!(normalize_search_aliases(&[])?.is_empty());
-    for bad in ["", "?!", "a\0b", &"x".repeat(41), &"x ".repeat(33)] {
-        assert!(normalize_search_aliases(&[bad.into()]).is_err());
-    }
+    ["", "?!", "a\0b", &"x".repeat(41), &"x ".repeat(33)]
+        .into_iter()
+        .for_each(|bad| {
+            assert!(normalize_search_aliases(&[bad.into()]).is_err());
+        });
     assert!(normalize_search_aliases(&vec!["test".into(); 33]).is_err());
     Ok(())
 }
@@ -131,7 +133,7 @@ fn registered_tool_inputs_are_flat_objects_that_reject_unknown_fields() {
     // Inspect the full router before configuration filters out optional tools.
     let tools = crate::MyctxMcpServer::tool_router().list_all();
     assert!(!tools.is_empty());
-    for tool in tools {
+    tools.into_iter().for_each(|tool| {
         let name = tool.name;
         let schema = tool.input_schema;
         assert_eq!(
@@ -139,18 +141,18 @@ fn registered_tool_inputs_are_flat_objects_that_reject_unknown_fields() {
             Some("object"),
             "{name} must accept an object"
         );
-        for keyword in ["oneOf", "anyOf", "allOf"] {
+        ["oneOf", "anyOf", "allOf"].into_iter().for_each(|keyword| {
             assert!(
                 !schema.contains_key(keyword),
                 "{name} has top-level {keyword}"
             );
-        }
+        });
         assert_eq!(
             schema.get("additionalProperties").and_then(|v| v.as_bool()),
             Some(false),
             "{name} must reject unknown fields"
         );
-    }
+    });
 }
 
 #[test]
@@ -686,12 +688,12 @@ fn validated_newtype_schemas_delegate_to_flat_primitives() -> anyhow::Result<()>
         serde_json::to_value(schema_for!(Sha256Hex))?,
     ];
     let expected_string = serde_json::to_value(schema_for!(String))?;
-    for schema in &string_schemas {
+    string_schemas.iter().for_each(|schema| {
         assert_eq!(schema, &expected_string);
         assert!(schema.get("$defs").is_none());
         assert!(schema.get("oneOf").is_none());
         assert!(schema.get("anyOf").is_none());
-    }
+    });
 
     let expected_u32 = serde_json::to_value(schema_for!(u32))?;
     let expected_i32 = serde_json::to_value(schema_for!(i32))?;
@@ -720,27 +722,32 @@ fn get_secret_supports_files_and_rejects_legacy_fields() -> anyhow::Result<()> {
     let field: GetSecretInput =
         serde_json::from_value(serde_json::json!({"id":input["id"],"key":" pin "}))?;
     assert!(matches!(field.target()?, SecretTarget::Field(key) if key.as_str() == " pin "));
-    for invalid in [
+    [
         input.clone(),
         serde_json::json!({"id":input["id"],"file_id":file_id,"key":"pin"}),
         serde_json::json!({"id":input["id"],"file_id":"invalid"}),
         serde_json::json!({"id":input["id"],"key":" "}),
-    ] {
+    ]
+    .into_iter()
+    .try_for_each(|invalid| {
         assert!(
             serde_json::from_value::<GetSecretInput>(invalid)?
                 .target()
                 .is_err()
         );
-    }
+        anyhow::Ok(())
+    })?;
     assert_eq!(file.file_id, Some(file_id));
     assert!(file.key.is_none());
     input["key"] = "door_code".into();
     let parsed: GetSecretInput = serde_json::from_value(input.clone())?;
     assert_eq!(parsed.key.as_deref(), Some("door_code"));
-    for name in ["version", "external_key", "client_id", "trusted", "secret"] {
-        let mut invalid = input.clone();
-        invalid[name] = "fake".into();
-        assert!(serde_json::from_value::<GetSecretInput>(invalid).is_err());
-    }
+    ["version", "external_key", "client_id", "trusted", "secret"]
+        .into_iter()
+        .for_each(|name| {
+            let mut invalid = input.clone();
+            invalid[name] = "fake".into();
+            assert!(serde_json::from_value::<GetSecretInput>(invalid).is_err());
+        });
     Ok(())
 }

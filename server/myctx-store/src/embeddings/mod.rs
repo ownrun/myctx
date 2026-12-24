@@ -430,15 +430,17 @@ mod tests {
     #[test]
     fn keep_structured_search_local() {
         assert!(plain_text("как починить EB-1A"));
-        for q in [
+        [
             "",
             "  ",
             "!!",
             "travel -visa",
             "\"exact phrase\"",
             "foo OR bar",
-        ] {
+        ]
+        .into_iter()
+        .for_each(|q| {
             assert!(!plain_text(q));
-        }
+        });
     }
 }

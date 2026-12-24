@@ -254,12 +254,13 @@ async fn protected_passage_requires_approval_at_display_time() -> Result<()> {
         let mut tx = env.begin_vault_tx().await?;
         let mut allowed = pending.clone();
         load_search_previews(&mut tx, &mut allowed, Some("nebula")).await?;
-        for row in allowed {
+        allowed.into_iter().try_for_each(|row| {
             let matches = row.matches.context("missing protected passage")?;
             assert_eq!(matches[0]["kind"], "secret_file");
             assert_eq!(matches[0]["page"], 3);
             assert!(matches[0].get("excerpt").is_none());
-        }
+            anyhow::Ok(())
+        })?;
         // The filename remains discoverable. A passage requires its own approval.
         tx.execute("SET LOCAL myctx.scopes='context:read,vault:read'")
             .await?;
@@ -505,16 +506,18 @@ async fn check_search_timing(
         assert_eq!(hits[0].match_type, expected[0].match_type, "{outcome}");
         assert_eq!(hits[0].snippet, expected[0].snippet, "{outcome}");
     }
-    for key in [
+    [
         "keyword_us",
         "access_us",
         "readiness_us",
         "budget_us",
         "preview_us",
         "total_us",
-    ] {
+    ]
+    .into_iter()
+    .for_each(|key| {
         assert!(fields[key].is_u64(), "missing timing for {key}");
-    }
+    });
     assert_eq!(fields["encode_us"].is_u64(), outcome != "quota");
     assert_eq!(fields["scoring_us"].is_u64(), outcome == "ranked");
     assert!(!line.to_lowercase().contains(text));

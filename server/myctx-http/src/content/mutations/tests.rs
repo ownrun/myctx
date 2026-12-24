@@ -137,26 +137,28 @@ fn put_secret_request_validation_and_debug_redaction() -> anyhow::Result<()> {
     );
 
     // Reject non-object data and empty object.
-    for bad_data in [
+    [
         serde_json::json!([]),
         serde_json::json!("secret"),
         serde_json::json!(123),
         serde_json::json!(null),
         serde_json::json!({}),
-    ] {
+    ]
+    .into_iter()
+    .for_each(|bad_data| {
         let bad = PutSecretRequest {
             data: bad_data,
             expected_version: None,
             reason: None,
         };
         assert!(validate_put_secret_payload(&bad).is_err());
-    }
+    });
 
     // Key count boundary: 64 accepted, 65 rejected.
     let mut map_64 = serde_json::Map::new();
-    for i in 0..MAX_SECRET_KEYS {
+    (0..MAX_SECRET_KEYS).for_each(|i| {
         map_64.insert(format!("k{i}"), serde_json::json!("v"));
-    }
+    });
     assert!(
         validate_put_secret_payload(&PutSecretRequest {
             data: serde_json::Value::Object(map_64.clone()),
@@ -188,13 +190,15 @@ fn put_secret_request_validation_and_debug_redaction() -> anyhow::Result<()> {
         .is_ok()
     );
 
-    for bad_key in [
+    [
         "   ".to_string(),
         "a".repeat(129),
         "bad\nkey".to_string(),
         "bad\0key".to_string(),
         "bad\tkey".to_string(),
-    ] {
+    ]
+    .into_iter()
+    .for_each(|bad_key| {
         let mut m = serde_json::Map::new();
         m.insert(bad_key, serde_json::json!("val"));
         assert!(
@@ -205,7 +209,7 @@ fn put_secret_request_validation_and_debug_redaction() -> anyhow::Result<()> {
             })
             .is_err()
         );
-    }
+    });
 
     // Duplicate key after trimming rejected.
     assert!(
@@ -353,12 +357,14 @@ fn document_link_create_and_delete_validation() -> anyhow::Result<()> {
         }))
         .is_ok()
     );
-    for bad_note in [
+    [
         "n".repeat(ShortDescription::MAX_CHARS + 1),
         "bad\nnewline".to_string(),
         "bad\0nul".to_string(),
         "bad\ttab".to_string(),
-    ] {
+    ]
+    .into_iter()
+    .for_each(|bad_note| {
         assert!(
             serde_json::from_value::<CreateDocumentLinkRequest>(serde_json::json!({
                 "to_id": b,
@@ -367,7 +373,7 @@ fn document_link_create_and_delete_validation() -> anyhow::Result<()> {
             }))
             .is_err()
         );
-    }
+    });
 
     // Direction parsing: None defaults to Outgoing, trimmed & case-insensitive, rejects unknown values.
     assert_eq!(
@@ -489,7 +495,7 @@ async fn raw_approval_decision_rejects_enum_object_and_preserves_unknown_action_
         serde_json::from_str::<RawApprovalDecisionInput>(r#"{"action":"once","extra":1}"#).is_err()
     );
 
-    for (raw_str, expected) in [
+    [
         ("once", ApprovalAction::Once),
         ("always", ApprovalAction::Always),
         ("deny", ApprovalAction::Deny),
@@ -497,13 +503,16 @@ async fn raw_approval_decision_rejects_enum_object_and_preserves_unknown_action_
         ("revoke_agent", ApprovalAction::RevokeAgent),
         ("revoke_connection", ApprovalAction::RevokeConnection),
         ("revoke_field", ApprovalAction::RevokeField),
-    ] {
+    ]
+    .into_iter()
+    .try_for_each(|(raw_str, expected)| {
         let raw: RawApprovalDecisionInput =
             serde_json::from_str(&format!(r#"{{"action":"{raw_str}"}}"#))?;
         let parsed = parse_approval_decision(raw)
             .map_err(|_| anyhow::anyhow!("expected `{raw_str}` to parse"))?;
         assert_eq!(parsed.action, expected);
-    }
+        anyhow::Ok(())
+    })?;
 
     let raw: RawApprovalDecisionInput = serde_json::from_str(r#"{"action":"allow"}"#)?;
     let Err(err) = parse_approval_decision(raw) else {

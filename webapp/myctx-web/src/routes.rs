@@ -1219,7 +1219,7 @@ mod tests {
             ConsoleRoute::Settings(SettingsRoute::secrets(None, Some(doc_id))),
             ConsoleRoute::Settings(SettingsRoute::secrets_shared(doc_id)),
         ];
-        for route in cases {
+        cases.into_iter().for_each(|route| {
             let href = route.to_href();
             let (before_hash, hash) = href
                 .split_once('#')
@@ -1228,7 +1228,7 @@ mod tests {
                 });
             let search = before_hash.split_once('?').map_or("", |(_, s)| s);
             assert_eq!(ConsoleRoute::from_search_and_hash(search, &hash), route);
-        }
+        });
         Ok(())
     }
 

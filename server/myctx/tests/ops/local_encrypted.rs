@@ -624,7 +624,7 @@ async fn restore_snapshot(
 }
 
 fn backup_and_restore(source: &str, target: &str, toml: &str) -> Result<TestTempDir> {
-    for name in [source, target] {
+    [source, target].into_iter().try_for_each(|name| {
         let id = name
             .strip_prefix("lc_e2e_")
             .context("expected an E2E database")?;
@@ -632,7 +632,8 @@ fn backup_and_restore(source: &str, target: &str, toml: &str) -> Result<TestTemp
             id.len() == 32 && id.bytes().all(|b| b.is_ascii_hexdigit()),
             "invalid database name"
         );
-    }
+        anyhow::Ok(())
+    })?;
     anyhow::ensure!(source != target, "restore requires a separate database");
     let root = TestTempDir::new("recovery")?;
     #[cfg(unix)]

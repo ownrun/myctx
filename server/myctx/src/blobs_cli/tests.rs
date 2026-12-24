@@ -727,11 +727,18 @@ async fn local_encrypted_keys_rewrap_verify_identity_and_rotate_gen_init() -> Re
     assert_eq!(out_step2.rewrapped.len(), 2);
 
     // Verify `id2` alone decrypts both gen 1 and gen 2, while `id1` can no longer decrypt!
-    for (gid, commit) in [(1u32, &fx.init.commitment), (2u32, &g2.commitment)] {
-        let ct = fs::read(fx.enc_dir.join(format!("keys/gen-{gid}.age")))?;
-        assert!(decrypt_gen_kek_envelope(&ct, &parsed_id2, fx.init.store_id, gid, commit).is_ok());
-        assert!(decrypt_gen_kek_envelope(&ct, &parsed_id1, fx.init.store_id, gid, commit).is_err());
-    }
+    [(1u32, &fx.init.commitment), (2u32, &g2.commitment)]
+        .into_iter()
+        .try_for_each(|(gid, commit)| {
+            let ct = fs::read(fx.enc_dir.join(format!("keys/gen-{gid}.age")))?;
+            assert!(
+                decrypt_gen_kek_envelope(&ct, &parsed_id2, fx.init.store_id, gid, commit).is_ok()
+            );
+            assert!(
+                decrypt_gen_kek_envelope(&ct, &parsed_id1, fx.init.store_id, gid, commit).is_err()
+            );
+            anyhow::Ok(())
+        })?;
     Ok(())
 }
 
@@ -848,9 +855,12 @@ async fn backup_manifest_json_null_and_fail_closed_cases() -> Result<()> {
     let cas_dir = fx.base.join("cas");
     fs::create_dir_all(cas_dir.join("sha256"))?;
     fs::create_dir_all(cas_dir.join(".tmp"))?;
-    for d in [&cas_dir, &cas_dir.join("sha256"), &cas_dir.join(".tmp")] {
-        fs::set_permissions(d, fs::Permissions::from_mode(0o700))?;
-    }
+    [&cas_dir, &cas_dir.join("sha256"), &cas_dir.join(".tmp")]
+        .into_iter()
+        .try_for_each(|d| {
+            fs::set_permissions(d, fs::Permissions::from_mode(0o700))?;
+            anyhow::Ok(())
+        })?;
 
     let cfg_path = fx.base.join("config.toml");
     let full_toml = format!(
@@ -907,14 +917,14 @@ async fn backup_manifest_json_null_and_fail_closed_cases() -> Result<()> {
     ];
     assert_eq!(manifest.backup_paths, expected_paths);
     // Never includes `.tmp` or `.maintenance.lock`
-    for p in &manifest.backup_paths {
+    manifest.backup_paths.iter().for_each(|p| {
         let s = p.to_string_lossy();
         assert!(!s.contains(".tmp"), "backup_paths must exclude .tmp: {s}");
         assert!(
             !s.contains(".maintenance.lock"),
             "backup_paths must exclude .maintenance.lock: {s}"
         );
-    }
+    });
 
     // Verify JSON schema fields (`store_id` omitted on local_cas, present on local_encrypted)
     let json_val = serde_json::to_value(&manifest)?;
@@ -933,9 +943,13 @@ async fn backup_manifest_json_null_and_fail_closed_cases() -> Result<()> {
         .filter(|s| !s.is_empty())
         .collect();
     assert_eq!(split.len(), expected_paths.len());
-    for (actual, expected) in split.iter().zip(expected_paths.iter()) {
-        assert_eq!(std::str::from_utf8(actual)?, expected.to_string_lossy());
-    }
+    split
+        .iter()
+        .zip(expected_paths.iter())
+        .try_for_each(|(actual, expected)| {
+            assert_eq!(std::str::from_utf8(actual)?, expected.to_string_lossy());
+            anyhow::Ok(())
+        })?;
 
     // 2. Fail-closed: missing pinned `keys/gen-1.age`
     let gen1_path = fx.enc_dir.join("keys/gen-1.age");
@@ -1043,10 +1057,12 @@ async fn backup_manifest_validates_identities_and_escapes_restic_excludes() -> R
     );
 
     // 2. Identity paths containing `.` or `..` components are rejected fail-closed.
-    for bad_id in [
+    [
         format!("{}/blobs/../keys/id.key", fx.enc_dir.display()),
         format!("{}/./id.key", sibling_keys_dir.display()),
-    ] {
+    ]
+    .into_iter()
+    .try_for_each(|bad_id| {
         let Err(dot_err) =
             build_backup_manifest_with_env(&cfg_path, &[("MYCTX_BLOBS_IDENTITIES_FILE", &bad_id)])
         else {
@@ -1056,7 +1072,8 @@ async fn backup_manifest_validates_identities_and_escapes_restic_excludes() -> R
             format!("{dot_err:#}").contains("must not contain '.' or '..' path components"),
             "unexpected error for {bad_id}: {dot_err:#}"
         );
-    }
+        anyhow::Ok(())
+    })?;
 
     // 3. Identity path inside store via symlinked parent (even when leaf doesn't exist yet).
     let store_alias = fx.base.join("store_alias");
@@ -1077,18 +1094,21 @@ async fn backup_manifest_validates_identities_and_escapes_restic_excludes() -> R
     symlink("../enc/keys/leaked.key", &rel_sym)?;
     let dangling_rel_sym = sibling_keys_dir.join("dangling-to-store.key");
     symlink("../enc/keys/future.key", &dangling_rel_sym)?;
-    for sym_id in [&abs_sym, &rel_sym, &dangling_rel_sym] {
-        let s = sym_id.display().to_string();
-        let Err(err) =
-            build_backup_manifest_with_env(&cfg_path, &[("MYCTX_BLOBS_IDENTITIES_FILE", &s)])
-        else {
-            bail!("symlinked identity file into store must fail: {s}");
-        };
-        assert!(
-            format!("{err:#}").contains("refusing to back up path"),
-            "unexpected error for {s}: {err:#}"
-        );
-    }
+    [&abs_sym, &rel_sym, &dangling_rel_sym]
+        .into_iter()
+        .try_for_each(|sym_id| {
+            let s = sym_id.display().to_string();
+            let Err(err) =
+                build_backup_manifest_with_env(&cfg_path, &[("MYCTX_BLOBS_IDENTITIES_FILE", &s)])
+            else {
+                bail!("symlinked identity file into store must fail: {s}");
+            };
+            assert!(
+                format!("{err:#}").contains("refusing to back up path"),
+                "unexpected error for {s}: {err:#}"
+            );
+            anyhow::Ok(())
+        })?;
 
     // 3c. Symlink loop as identity file fails closed.
     let loop_a = sibling_keys_dir.join("loop-a.key");
@@ -1494,10 +1514,10 @@ fn restic_backup_script_smoke_and_sanity_guards() -> Result<()> {
 
     let write_nul = |path: &Path, items: &[&str]| -> Result<()> {
         let mut bytes = Vec::new();
-        for item in items {
+        items.iter().for_each(|item| {
             bytes.extend_from_slice(item.as_bytes());
             bytes.push(0);
-        }
+        });
         fs::write(path, bytes)?;
         Ok(())
     };
@@ -1564,14 +1584,16 @@ fn restic_backup_script_smoke_and_sanity_guards() -> Result<()> {
     // 2. Bash 3.2 sanity guards reject relative paths, `.`/`..` components, `/` and `//` paths.
     let dot_path = store_dir.join("blobs/../keys").display().to_string();
     let double_slash_path = format!("{}//blobs", store_dir.display());
-    for bad_entry in [
+    [
         "relative/store/blobs",
         dot_path.as_str(),
         "/",
         "//",
         "///",
         double_slash_path.as_str(),
-    ] {
+    ]
+    .into_iter()
+    .try_for_each(|bad_entry| {
         write_nul(&manifest_src, &[bad_entry])?;
         let out_bad = run_script()?;
         assert!(
@@ -1582,7 +1604,8 @@ fn restic_backup_script_smoke_and_sanity_guards() -> Result<()> {
             !restic_log.exists(),
             "restic must not run on bad manifest path: {bad_entry}"
         );
-    }
+        anyhow::Ok(())
+    })?;
 
     Ok(())
 }

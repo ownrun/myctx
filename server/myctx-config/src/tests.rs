@@ -195,12 +195,12 @@ client_id = "lc"
 "#,
     ];
 
-    for (idx, toml) in legacy_cases.iter().enumerate() {
+    legacy_cases.iter().enumerate().for_each(|(idx, toml)| {
         assert!(
             Config::from_toml_and_secrets(toml, minimal_secrets()).is_err(),
             "legacy case #{idx} should have been rejected"
         );
-    }
+    });
 }
 
 #[test]
@@ -341,14 +341,16 @@ client_id = "lc"
     );
 
     // registration = "anyone" rejects all well-known public consumer issuers.
-    for bad_issuer in [
+    [
         "https://accounts.google.com",
         "https://appleid.apple.com",
         "https://github.com",
         "https://login.microsoftonline.com/common",
         "https://login.microsoftonline.com/consumers/v2.0",
         "https://login.microsoftonline.com/organizations/v2.0",
-    ] {
+    ]
+    .into_iter()
+    .for_each(|bad_issuer| {
         assert!(
             Config::from_toml_and_secrets(
                 &make(bad_issuer, r#"registration = "anyone""#, ""),
@@ -357,7 +359,7 @@ client_id = "lc"
             .is_err(),
             "expected {bad_issuer} to fail under registration = anyone"
         );
-    }
+    });
 
     // console:full forbidden in scopes_supported and required_scopes.
     assert!(
@@ -428,12 +430,14 @@ required_scopes = ["context:read", "context:write"]
     );
 
     // Session TTL invariants fail closed.
-    for bad_sessions in [
+    [
         "[auth.sessions]\nidle_ttl_secs = 0",
         "[auth.sessions]\nidle_ttl_secs = 100\nabsolute_ttl_secs = 50",
         "[auth.sessions]\nfresh_auth_ttl_secs = 0",
         "[auth.sessions]\neligibility_recheck_ttl_secs = 9999999",
-    ] {
+    ]
+    .into_iter()
+    .for_each(|bad_sessions| {
         assert!(
             Config::from_toml_and_secrets(
                 &make("https://auth.example.com/auth/v1", "", bad_sessions),
@@ -442,7 +446,7 @@ required_scopes = ["context:read", "context:write"]
             .is_err(),
             "expected {bad_sessions} to fail"
         );
-    }
+    });
 
     // Valid multi-provider selecting provider #2 as external_as.
     let multi = r#"
@@ -618,20 +622,25 @@ fn shipped_example_configs_and_rauthy_bootstrap_are_valid() -> Result<()> {
         .iter()
         .map(|item| item["name"].as_str().context("scope entry missing name"))
         .collect::<Result<_>>()?;
-    for scope in &scope_names {
+    scope_names.iter().for_each(|scope| {
         assert!(
             AuthScope::parse_external(scope).is_some(),
             "bootstrap/scopes.json contains non-canonical scope {scope:?}"
         );
-    }
-    for supported in &rauthy_cfg.auth.external_as.scopes_supported {
-        if AuthScope::parse_external(supported).is_some() {
-            assert!(
-                scope_names.contains(&supported.as_str()),
-                "myctx.toml scope {supported:?} missing from bootstrap/scopes.json"
-            );
-        }
-    }
+    });
+    rauthy_cfg
+        .auth
+        .external_as
+        .scopes_supported
+        .iter()
+        .for_each(|supported| {
+            if AuthScope::parse_external(supported).is_some() {
+                assert!(
+                    scope_names.contains(&supported.as_str()),
+                    "myctx.toml scope {supported:?} missing from bootstrap/scopes.json"
+                );
+            }
+        });
 
     let clients_json: serde_json::Value = serde_json::from_str(
         &fs::read_to_string(rauthy_dir.join("bootstrap/clients.json"))
@@ -672,12 +681,12 @@ fn shipped_example_configs_and_rauthy_bootstrap_are_valid() -> Result<()> {
         .iter()
         .filter_map(|g| g["name"].as_str())
         .collect();
-    for required_group in &provider.allowed_groups {
+    provider.allowed_groups.iter().for_each(|required_group| {
         assert!(
             group_names.contains(&required_group.as_str()),
             "bootstrap/groups.json missing allowed group {required_group:?}"
         );
-    }
+    });
 
     let users_json: serde_json::Value = serde_json::from_str(
         &fs::read_to_string(rauthy_dir.join("bootstrap/users.json"))
@@ -730,7 +739,7 @@ required_scopes = ["context:read"]
 
 fn s3_test_secrets(stores: &[&str]) -> anyhow::Result<RuntimeSecrets> {
     let mut secrets = minimal_secrets();
-    for name in stores {
+    stores.iter().try_for_each(|name| {
         let store_name = StoreName::try_new(*name)?;
         secrets.store_secrets.insert(
             store_name,
@@ -747,7 +756,8 @@ fn s3_test_secrets(stores: &[&str]) -> anyhow::Result<RuntimeSecrets> {
                 identities_path: None,
             },
         );
-    }
+        anyhow::Ok(())
+    })?;
     Ok(secrets)
 }
 
@@ -1360,18 +1370,20 @@ fn store_secret_precedence_scoping_and_debug_redaction() -> anyhow::Result<()> {
     let mut rt = minimal_secrets();
     rt.store_secrets = multi;
     let dbg = format!("{rt:?}");
-    for secret in [
+    [
         "b2-ak-from-file",
         "b2-sk-inline",
         "b2-sts-token",
         "AGE-SECRET-KEY-PQ-1B2ONLY",
         "AGE-SECRET-KEY-PQ-1SHARED",
-    ] {
+    ]
+    .into_iter()
+    .for_each(|secret| {
         assert!(
             !dbg.contains(secret),
             "secret {secret:?} leaked in Debug: {dbg}"
         );
-    }
+    });
     assert!(dbg.contains("myb2"));
     assert!(dbg.contains("[REDACTED]"));
     Ok(())
@@ -1495,18 +1507,20 @@ blob_dir = "/tmp/lc-blobs"
     );
 
     // Reject out-of-range TTL and chunk bounds
-    for bad in [
+    [
         "multipart_session_ttl_secs = 59\n",
         "multipart_session_ttl_secs = 604801\n",
         "multipart_chunks_per_part = 5\nmax_proxied_chunks_per_part = 4\n",
         "max_proxied_chunks_per_part = 5120\n",
         "multipart_chunks_per_part = 32\nmax_proxied_chunks_per_part = 16\n",
-    ] {
+    ]
+    .into_iter()
+    .for_each(|bad| {
         assert!(
             Config::from_toml_and_secrets(&base(bad), minimal_secrets()).is_err(),
             "expected config error for: {bad:?}"
         );
-    }
+    });
 
     // Reject max_proxied_chunks_per_part exceeding S3 store provider_max_chunks_per_part (R2 = 5114)
     let pq = myctx_types::validated::test_pq_age_recipient(42)?;
@@ -1568,7 +1582,7 @@ recipients = [
 
 fn local_enc_test_secrets(stores: &[&str]) -> anyhow::Result<RuntimeSecrets> {
     let mut secrets = minimal_secrets();
-    for name in stores {
+    stores.iter().try_for_each(|name| {
         let store_name = StoreName::try_new(*name)?;
         secrets.store_secrets.insert(
             store_name,
@@ -1578,7 +1592,8 @@ fn local_enc_test_secrets(stores: &[&str]) -> anyhow::Result<RuntimeSecrets> {
                 identities_path: None,
             },
         );
-    }
+        anyhow::Ok(())
+    })?;
     Ok(secrets)
 }
 
@@ -1666,7 +1681,7 @@ blob_dir = "/tmp/lc-mixed-cas"
         s3_store_block("myb2", "https://s3.example.com", "bkt", "prod", &id3, &pq2),
     );
     let mut secrets = s3_test_secrets(&["myb2"])?;
-    for name in ["enc_a", "enc_ro"] {
+    ["enc_a", "enc_ro"].into_iter().try_for_each(|name| {
         secrets.store_secrets.insert(
             StoreName::try_new(name)?,
             StoreSecrets {
@@ -1675,7 +1690,8 @@ blob_dir = "/tmp/lc-mixed-cas"
                 identities_path: None,
             },
         );
-    }
+        anyhow::Ok(())
+    })?;
     let cfg = Config::from_toml_and_secrets(&mixed_toml, secrets)?;
     assert_eq!(cfg.files.stores.len(), 4);
 
@@ -1843,17 +1859,20 @@ fn local_encrypted_rejects_mode_none_relative_path_and_max_blob_overflow() -> an
         ),
     ];
 
-    for (label, toml, secrets, expected_substr) in cases {
-        let err = Config::from_toml_and_secrets(&toml, secrets)
-            .err()
-            .with_context(|| format!("expected rejection for {label}"))?;
-        if let Some(substr) = expected_substr {
-            assert!(
-                err.to_string().contains(substr),
-                "case {label}: expected {substr:?} in {err}"
-            );
-        }
-    }
+    cases
+        .into_iter()
+        .try_for_each(|(label, toml, secrets, expected_substr)| {
+            let err = Config::from_toml_and_secrets(&toml, secrets)
+                .err()
+                .with_context(|| format!("expected rejection for {label}"))?;
+            if let Some(substr) = expected_substr {
+                assert!(
+                    err.to_string().contains(substr),
+                    "case {label}: expected {substr:?} in {err}"
+                );
+            }
+            anyhow::Ok(())
+        })?;
 
     Ok(())
 }
@@ -1902,13 +1921,15 @@ fn stage1_namespace_overlap_and_global_store_id_uniqueness() -> anyhow::Result<(
     );
 
     // 3. Lexical normalization: equal, trailing slash, .., and nested paths rejected; sibling allowed
-    for (dir_a, dir_b, allowed) in [
+    [
         ("/tmp/lc-ov-same", "/tmp/lc-ov-same/", false),
         ("/tmp/lc-ov-dot/./x/../y", "/tmp/lc-ov-dot/y", false),
         ("/tmp/lc-ov-parent", "/tmp/lc-ov-parent/child", false),
         ("/tmp/lc-ov-parent/child", "/tmp/lc-ov-parent", false),
         ("/tmp/lc-ov-sib", "/tmp/lc-ov-sib2", true),
-    ] {
+    ]
+    .into_iter()
+    .try_for_each(|(dir_a, dir_b, allowed)| {
         let toml = two_local_toml(dir_a, &id_a, dir_b, &id_b);
         let res =
             Config::from_toml_and_secrets(&toml, local_enc_test_secrets(&["enc_a", "enc_b"])?);
@@ -1917,7 +1938,8 @@ fn stage1_namespace_overlap_and_global_store_id_uniqueness() -> anyhow::Result<(
             allowed,
             "unexpected overlap result for ({dir_a}, {dir_b}): {res:?}"
         );
-    }
+        anyhow::Ok(())
+    })?;
 
     // 4. LocalCas + LocalEncrypted overlap rejected (equal & nested)
     let cas_overlap = wrap_files_toml(&format!(
@@ -2199,41 +2221,46 @@ fn verify_runtime_prereqs_pre_mutation_downgrade_and_local_encrypted_checks() ->
 
     // 1. LocalCas with real or dangling symlink `.myctx-store`, `keys`, or `blobs`
     //    MUST fail closed BEFORE any directory creation or chmod!
-    for sentinel in [".myctx-store", "keys", "blobs"] {
-        for dangling in [false, true] {
-            let cas_dir = base.join(format!("cas-{sentinel}-{dangling}"));
-            fs::create_dir_all(&cas_dir)?;
-            // Intentionally set 0755 so we can verify verify_runtime_prereqs does NOT chmod it!
-            fs::set_permissions(&cas_dir, fs::Permissions::from_mode(0o755))?;
-            let entry = cas_dir.join(sentinel);
-            if dangling {
-                symlink(base.join("does-not-exist-target"), &entry)?;
-            } else if sentinel == ".myctx-store" {
-                fs::write(&entry, "{}")?;
-            } else {
-                fs::create_dir_all(&entry)?;
-            }
+    [".myctx-store", "keys", "blobs"]
+        .into_iter()
+        .try_for_each(|sentinel| {
+            [false, true].into_iter().try_for_each(|dangling| {
+                let cas_dir = base.join(format!("cas-{sentinel}-{dangling}"));
+                fs::create_dir_all(&cas_dir)?;
+                // Intentionally set 0755 so we can verify verify_runtime_prereqs does NOT chmod it!
+                fs::set_permissions(&cas_dir, fs::Permissions::from_mode(0o755))?;
+                let entry = cas_dir.join(sentinel);
+                if dangling {
+                    symlink(base.join("does-not-exist-target"), &entry)?;
+                } else if sentinel == ".myctx-store" {
+                    fs::write(&entry, "{}")?;
+                } else {
+                    fs::create_dir_all(&entry)?;
+                }
 
-            let toml = wrap_files_toml(&format!("[files]\nblob_dir = \"{}\"", cas_dir.display()));
-            let cfg = Config::from_toml_and_secrets(&toml, minimal_secrets())?;
-            let err = cfg
-                .verify_runtime_prereqs()
-                .err()
-                .context("LocalCas downgrade sentinel must fail closed")?;
-            assert!(
-                err.to_string().contains("encrypted-store entry"),
-                "unexpected error for {sentinel} (dangling={dangling}): {err}"
-            );
-            // Verify ZERO mutations occurred: no sha256/, no .tmp/, mode still 0755!
-            assert!(!cas_dir.join("sha256").exists());
-            assert!(!cas_dir.join(".tmp").exists());
-            assert_eq!(
-                fs::metadata(&cas_dir)?.permissions().mode() & 0o777,
-                0o755,
-                "pre-mutation check must fail BEFORE chmod"
-            );
-        }
-    }
+                let toml =
+                    wrap_files_toml(&format!("[files]\nblob_dir = \"{}\"", cas_dir.display()));
+                let cfg = Config::from_toml_and_secrets(&toml, minimal_secrets())?;
+                let err = cfg
+                    .verify_runtime_prereqs()
+                    .err()
+                    .context("LocalCas downgrade sentinel must fail closed")?;
+                assert!(
+                    err.to_string().contains("encrypted-store entry"),
+                    "unexpected error for {sentinel} (dangling={dangling}): {err}"
+                );
+                // Verify ZERO mutations occurred: no sha256/, no .tmp/, mode still 0755!
+                assert!(!cas_dir.join("sha256").exists());
+                assert!(!cas_dir.join(".tmp").exists());
+                assert_eq!(
+                    fs::metadata(&cas_dir)?.permissions().mode() & 0o777,
+                    0o755,
+                    "pre-mutation check must fail BEFORE chmod"
+                );
+                anyhow::Ok(())
+            })?;
+            anyhow::Ok(())
+        })?;
 
     // 2. LocalEncrypted pointing to nonexistent directory fails closed and never creates it
     let missing_enc = base.join("missing-enc-root");
@@ -2281,7 +2308,7 @@ fn verify_runtime_prereqs_pre_mutation_downgrade_and_local_encrypted_checks() ->
     assert!(!uninit_enc.join(".myctx-store").exists());
 
     // 4. LocalEncrypted containing `sha256` (both real dir and dangling symlink) fails closed
-    for dangling in [false, true] {
+    [false, true].into_iter().try_for_each(|dangling| {
         let enc_with_sha = base.join(format!("enc-with-sha-{dangling}"));
         fs::create_dir_all(&enc_with_sha)?;
         fs::set_permissions(&enc_with_sha, fs::Permissions::from_mode(0o700))?;
@@ -2309,7 +2336,8 @@ fn verify_runtime_prereqs_pre_mutation_downgrade_and_local_encrypted_checks() ->
                 .is_some_and(|e| e.to_string().contains("sha256")),
             "LocalEncrypted with sha256 (dangling={dangling}) must fail closed"
         );
-    }
+        anyhow::Ok(())
+    })?;
 
     // 5. Properly initialized LocalEncrypted (0700 root, 0600 marker, 0400 identity file) passes,
     //    and overly permissive identity file (0644) fails!
@@ -2434,7 +2462,7 @@ default_scopes = [
     assert!(!cfg.auth.external_as.default_scopes.is_console_full());
 
     // Reject console:full, OIDC protocol scopes, unknown scopes, and write-without-read.
-    for bad in [
+    [
         r#"default_scopes = ["console:full"]"#,
         r#"default_scopes = ["openid"]"#,
         r#"default_scopes = ["unknown:scope"]"#,
@@ -2442,7 +2470,9 @@ default_scopes = [
         r#"default_scopes = ["vault:write"]"#,
         r#"default_scopes = ["sharing:write"]"#,
         r#"default_scopes = ["sources:write"]"#,
-    ] {
+    ]
+    .into_iter()
+    .for_each(|bad| {
         let toml = format!(
             r#"
 [server]
@@ -2464,7 +2494,7 @@ required_scopes = ["openid"]
             Config::from_toml_and_secrets(&toml, minimal_secrets()).is_err(),
             "expected config error for {bad}"
         );
-    }
+    });
 
     Ok(())
 }
