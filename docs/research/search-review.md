@@ -76,6 +76,15 @@ punctuation, so `resume` finds `Résumé.pdf`.
   beyond a [fixed distance](../../server/myctx-store/src/embeddings/rank.sql).
   Distances are not comparable between models, so another model can return
   too much or nothing. Store the cutoff with the registered model.
-- **Relevance has no repeatable check.** The [quality study](search-quality.md)
-  ran in a lab on private data. The SQL suites pin a few orders. Add a small
-  set of fictional queries with expected results before tuning the ranking.
+- **A common title word can beat a rare word in the text.** With several
+  notes titled "... visit", `visit lisbon` lists them above the only note
+  about Lisbon. The relevance suite records this as a known miss.
+
+## 5. Checking relevance
+
+The [quality study](search-quality.md) ran in a lab on private data and
+cannot be repeated here. The [relevance suite](../../postgres/tests/35_relevance.sql)
+holds a small fictional library and the document a person would expect first
+for each query. It runs with the other SQL suites. Add a query there before
+tuning the ranking. It is too small to compare two good rankings, and it
+does not cover semantic search.
