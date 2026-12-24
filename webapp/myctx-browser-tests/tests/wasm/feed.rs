@@ -758,7 +758,7 @@ async fn narrow_mobile_viewports_avoid_horizontal_overflow_on_feed_and_source_ru
 }
 
 #[tokio::test]
-async fn mid_breakpoint_1000px_feed_hides_split_toggle_and_uses_select_mailbox_and_capability_empty_states_match_svelte()
+async fn mid_breakpoint_1000px_feed_hides_split_toggle_and_uses_select_mailbox_and_capability_empty_states()
 -> Result<()> {
     let env = WasmTestEnv::shared().await?;
     let page = env.new_page().await?;
@@ -1045,7 +1045,7 @@ async fn narrow_feed_filter_menu_orders_folder_before_attachments_and_renders_ac
         .wait_for()
         .await?;
 
-    // Switching to Skipped with no skipped items hides Select and uses Svelte's flush-empty-action + exact copy.
+    // Switching to Skipped with no skipped items hides Select and uses flush-empty-action + exact copy.
     page.get_by_role("button", Some(NameMatch::regex("Filter")))
         .click()
         .await?;

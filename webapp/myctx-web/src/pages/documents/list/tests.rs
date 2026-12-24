@@ -1,0 +1,179 @@
+use myctx_wire::content::ContentDocumentSummary;
+use uuid::Uuid;
+
+use super::model::{
+    DocTableEntry, DocTableKey, MAX_FILTER_TAGS, build_doc_table_entries_with,
+    date_group_label_from_ms, default_sort_for_view, expiry_group_label, is_archivable_row,
+    resolve_effective_sort, toggle_tag_list,
+};
+
+fn sample_summary(my_access: &str, archived_at: Option<&str>) -> ContentDocumentSummary {
+    ContentDocumentSummary {
+        id: Uuid::from_u128(1),
+        space: "alice".to_string(),
+        title: "Policy".to_string(),
+        snippet: String::new(),
+        snippet_segments: None,
+        tags: Vec::new(),
+        external_key: None,
+        starts_on: None,
+        ends_on: None,
+        days_left: None,
+        version: 1,
+        updated_at: "2026-01-01T00:00:00Z".to_string(),
+        archived_at: archived_at.map(str::to_string),
+        file_count: 0,
+        has_secret: false,
+        my_access: my_access.to_string(),
+        score: None,
+        matches: None,
+        match_type: None,
+    }
+}
+
+#[test]
+fn is_archivable_row_requires_active_owner() {
+    assert!(is_archivable_row(&sample_summary("owner", None)));
+    assert!(!is_archivable_row(&sample_summary("write", None)));
+    assert!(!is_archivable_row(&sample_summary("read", None)));
+    assert!(!is_archivable_row(&sample_summary(
+        "owner",
+        Some("2026-01-02T00:00:00Z"),
+    )));
+}
+
+#[test]
+fn date_group_and_expiry_group_labels_bucket_boundaries() {
+    let today_start = 1_760_000_000_000.0;
+    let day = 86_400_000.0;
+    assert_eq!(date_group_label_from_ms(today_start, today_start), "Today");
+    assert_eq!(
+        date_group_label_from_ms(today_start + 3_600_000.0, today_start),
+        "Today"
+    );
+    assert_eq!(
+        date_group_label_from_ms(today_start - 1.0, today_start),
+        "This Week"
+    );
+    assert_eq!(
+        date_group_label_from_ms(today_start - 6.0 * day, today_start),
+        "This Week"
+    );
+    assert_eq!(
+        date_group_label_from_ms(today_start - 7.0 * day, today_start),
+        "This Month"
+    );
+    assert_eq!(
+        date_group_label_from_ms(today_start - 30.0 * day, today_start),
+        "Earlier"
+    );
+    assert_eq!(date_group_label_from_ms(f64::NAN, today_start), "Earlier");
+
+    assert_eq!(expiry_group_label(Some(-1)), "Expired");
+    assert_eq!(expiry_group_label(Some(0)), "Next 30 days");
+    assert_eq!(expiry_group_label(Some(30)), "Next 30 days");
+    assert_eq!(expiry_group_label(Some(31)), "Later");
+    assert_eq!(expiry_group_label(None), "No expiry");
+}
+
+#[test]
+fn sort_resolution_drops_relevance_outside_search_and_respects_expiring() {
+    assert_eq!(default_sort_for_view(true, true), "relevance");
+    assert_eq!(default_sort_for_view(false, true), "expiring");
+    assert_eq!(default_sort_for_view(false, false), "updated");
+
+    assert_eq!(
+        resolve_effective_sort(false, false, Some("relevance".to_string())),
+        "updated"
+    );
+    assert_eq!(
+        resolve_effective_sort(false, true, Some("relevance".to_string())),
+        "expiring"
+    );
+    assert_eq!(
+        resolve_effective_sort(true, false, Some("title".to_string())),
+        "title"
+    );
+    assert_eq!(resolve_effective_sort(true, false, None), "relevance");
+}
+
+#[test]
+fn toggle_tag_list_adds_removes_and_caps_at_max_filter_tags() {
+    let added = toggle_tag_list(vec!["tax".to_string()], "home".to_string());
+    assert_eq!(added, Some(vec!["tax".to_string(), "home".to_string()]));
+
+    let removed = toggle_tag_list(
+        vec!["tax".to_string(), "home".to_string()],
+        "tax".to_string(),
+    );
+    assert_eq!(removed, Some(vec!["home".to_string()]));
+
+    let full: Vec<String> = (0..MAX_FILTER_TAGS).map(|i| format!("tag{i}")).collect();
+    assert_eq!(toggle_tag_list(full.clone(), "extra".to_string()), None);
+    let after_remove = toggle_tag_list(full, "tag0".to_string());
+    assert_eq!(
+        after_remove.as_ref().map(Vec::len),
+        Some(MAX_FILTER_TAGS - 1)
+    );
+}
+
+#[test]
+fn build_doc_table_entries_groups_by_date_or_expiry_and_preserves_stable_keys() {
+    let mut doc_a = sample_summary("owner", None);
+    doc_a.id = Uuid::from_u128(10);
+    doc_a.days_left = Some(5);
+    doc_a.updated_at = "today".to_string();
+
+    let mut doc_b = sample_summary("owner", None);
+    doc_b.id = Uuid::from_u128(20);
+    doc_b.days_left = Some(-2);
+    doc_b.updated_at = "earlier".to_string();
+
+    let by_expiry = build_doc_table_entries_with(
+        vec![doc_a.clone(), doc_b.clone()],
+        "expiring",
+        false,
+        |_| "Earlier",
+    );
+    let expiry_keys: Vec<DocTableKey> = by_expiry.iter().map(DocTableEntry::key).collect();
+    assert_eq!(
+        expiry_keys,
+        vec![
+            DocTableKey::Group("Expired"),
+            DocTableKey::Doc {
+                id: Uuid::from_u128(20),
+                version: 1,
+                archived: false,
+                is_search: false,
+            },
+            DocTableKey::Group("Next 30 days"),
+            DocTableKey::Doc {
+                id: Uuid::from_u128(10),
+                version: 1,
+                archived: false,
+                is_search: false,
+            },
+        ]
+    );
+
+    let flat_title = build_doc_table_entries_with(
+        vec![doc_a.clone(), doc_b.clone()],
+        "title",
+        true,
+        |_| "Today",
+    );
+    assert_eq!(flat_title.len(), 2);
+    assert!(matches!(
+        flat_title[0].key(),
+        DocTableKey::Doc {
+            is_search: true,
+            ..
+        }
+    ));
+
+    let by_date = build_doc_table_entries_with(vec![doc_b, doc_a], "updated", false, |s| {
+        if s == "today" { "Today" } else { "Earlier" }
+    });
+    assert_eq!(by_date[0].key(), DocTableKey::Group("Today"));
+    assert_eq!(by_date[2].key(), DocTableKey::Group("Earlier"));
+}

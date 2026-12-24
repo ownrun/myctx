@@ -27,7 +27,7 @@ def path_cases():
         ("rustfmt.toml", {"format"}),
         ("scripts/fmt.sh", {"format"}),
         ("server/myctx/src/main.rs", server | {"format"}),
-        ("webapp/myctx-web/src/main.rs", {"format", "webapp"}),
+        ("webapp/myctx-web/src/main.rs", {"format", "webapp", "demo"}),
         ("scripts/docs.py", set()),
         ("scripts/check.py", changes.SUITES),
         (".github/ci/changes.py", changes.SUITES),
@@ -43,8 +43,8 @@ def path_cases():
         ("examples/demo/home-policy.pdf", {"demo", "pdf", "preview"}),
         ("postgres/tests/example file.sql", {"sql"}),
         ("server/myctx/assets/icon.svg", server),
-        ("webapp/myctx-web/dist/index.html", server | {"webapp", "demo"}),
-        ("scripts/build-web.sh", {"webapp"}),
+        (".github/actions/build-web/action.yml", {"webapp", "demo"}),
+        ("scripts/build-web.sh", {"webapp", "demo"}),
         ("examples/demo/compose.yaml", {"demo"}),
         ("examples/demo/demo.toml", {"demo", "rust"}),
         ("examples/integrations/rauthy-external-as/myctx.toml", {"agent", "rust"}),
@@ -91,12 +91,12 @@ def path_cases():
         ("server/myctx-store/tests/indexing/main.rs", {"format", "rust", "components"}),
         ("server/myctx-files/tests/links.rs", {"format", "rust", "components"}),
         ("server/myctx-sources/tests/drafts.rs", {"format", "rust", "components"}),
-        ("webapp/myctx-web/style.css", {"webapp"}),
-        ("webapp/myctx-web/src/app.rs", {"format", "webapp"}),
-        ("webapp/myctx-web/Trunk.toml", {"webapp"}),
-        ("domain/myctx-types/src/lib.rs", server | {"format", "webapp"}),
+        ("webapp/myctx-web/styles/00-tokens.css", {"webapp", "demo"}),
+        ("webapp/myctx-web/src/app.rs", {"format", "webapp", "demo"}),
+        ("webapp/myctx-web/Trunk.toml", {"webapp", "demo"}),
+        ("domain/myctx-types/src/lib.rs", server | {"format", "webapp", "demo"}),
         ("Cargo.toml", changes.SUITES),
-        ("webapp/myctx-web/Cargo.toml", server | {"format", "dependencies", "package", "webapp"}),
+        ("webapp/myctx-web/Cargo.toml", server | {"format", "dependencies", "package", "webapp", "demo"}),
     ]
 
 
@@ -258,6 +258,87 @@ class RepositoryChecks(unittest.TestCase):
         errors = []
         check.check_characters("example.md", "example\u2014text", errors)
         self.assertTrue(errors)
+
+    def test_web_css_catches_dead_class_and_unused_var(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / "webapp/myctx-web/src").mkdir(parents=True)
+            (root / "webapp/myctx-web/styles").mkdir(parents=True)
+            (root / "webapp/myctx-web/styles/00-tokens.css").write_text(
+                ":root { --used: #111; --used-alt: #333; --prefix-only: #444; --prefix-only-soft: #555; }\n",
+                encoding="utf-8",
+            )
+            (root / "webapp/myctx-web/styles/20-primitives.css").write_text(
+                '.live-btn::before { content: "{ .not-a-class }"; color: var( --used ); background: var(--prefix-only-soft, #000); }\n'
+                'a[href$=".pdf"].live-btn { border-color: var(--used-alt); }\n'
+                ".toc-level-3 { padding-left: 12px; }\n"
+                ".dead-class { display: none; }\n",
+                encoding="utf-8",
+            )
+            (root / "webapp/myctx-web/src/main.rs").write_text(
+                'fn render() { let _ = "live-btn"; }\n',
+                encoding="utf-8",
+            )
+            errors = check.check_web_css(root)
+            self.assertEqual(
+                errors,
+                [
+                    "webapp/myctx-web/styles/00-tokens.css: unused CSS custom property --prefix-only",
+                    "webapp/myctx-web/styles/20-primitives.css: dead CSS class selector .dead-class",
+                ],
+            )
+            (root / "webapp/myctx-web/styles/unnumbered.css").write_text(".x {}\n", encoding="utf-8")
+            _, layout_errors = check.web_style_partials(root)
+            self.assertEqual(
+                layout_errors,
+                [
+                    "webapp/myctx-web/styles/unnumbered.css: unexpected stylesheet path (expected NN-name.css directly under webapp/myctx-web/styles)",
+                ],
+            )
+
+    def test_webapp_dead_exports_catches_reexport_fn_and_variant(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / "webapp/myctx-ui/src").mkdir(parents=True)
+            (root / "webapp/myctx-web/src").mkdir(parents=True)
+            (root / "webapp/myctx-ui/src/lib.rs").write_text(
+                "#[cfg(test)]\n"
+                "mod tests;\n"
+                "pub mod icon;\n"
+                "pub use crate::{\n"
+                "    // keep comments out of parsed symbols\n"
+                "    icon::{IconName, live_helper, unused_reexport},\n"
+                "};\n",
+                encoding="utf-8",
+            )
+            (root / "webapp/myctx-ui/src/icon.rs").write_text(
+                "pub enum IconName {\n"
+                "    Live(String, Payload),\n"
+                "    Structured { label: String },\n"
+                "    Dead,\n"
+                "}\n"
+                "pub fn live_helper() {}\n"
+                "pub fn unused_reexport() { live_helper(); }\n"
+                "pub fn dead_fn() {}\n"
+                "#[cfg(test)]\n"
+                "mod tests {\n"
+                "    fn use_dead() { super::dead_fn(); }\n"
+                "}\n",
+                encoding="utf-8",
+            )
+            (root / "webapp/myctx-web/src/main.rs").write_text(
+                "fn main() { let _ = (IconName::Live, IconName::Structured { label: String::new() }); live_helper(); }\n",
+                encoding="utf-8",
+            )
+            errors = check.check_webapp_dead_exports(root)
+            self.assertEqual(
+                errors,
+                [
+                    "webapp/myctx-ui/src/lib.rs: unused pub re-export `unused_reexport`",
+                    "webapp/myctx-ui/src/icon.rs: dead pub fn `dead_fn` (unused in production code)",
+                    "webapp/myctx-ui/src/icon.rs: dead pub enum variant `IconName::Dead`",
+                ],
+            )
 
 
 class Packaging(unittest.TestCase):

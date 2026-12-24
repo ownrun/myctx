@@ -19,7 +19,7 @@ def plan(filters):
     if "changed" not in matches or "full" in matches:
         return SUITES
     suites = matches & SUITES
-    if matches & {"server", "embedded"}:
+    if "server" in matches:
         suites.update(SERVER)
     if "manifest" in matches:
         suites.update(SERVER | {"format", "dependencies", "package", "webapp"})

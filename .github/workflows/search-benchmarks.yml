@@ -40,6 +40,7 @@ jobs:
     timeout-minutes: 30
     env:
       CARGO_INCREMENTAL: 0
+      MYCTX_REQUIRE_WEB_DIST: "0"
       MYCTX_TEST_ADMIN_URL: postgresql://postgres:postgres@127.0.0.1:5432/postgres
     steps:
       - uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1.8.3

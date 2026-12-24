@@ -1,3 +1,7 @@
+mod model;
+#[cfg(test)]
+mod tests;
+
 use std::sync::atomic::Ordering;
 
 use leptos::ev;
@@ -7,8 +11,8 @@ use myctx_http_client::{ApiClientError, ConsoleApi};
 use myctx_types::{LinkRelation, ShortDescription};
 use myctx_ui::{
     AliveGuard, ConfirmDialogSpec, ConfirmModal, DropdownAlign, DropdownMenu, DropdownOption,
-    DropdownSize, DropdownVariant, GenCounter, Icon, IconName, IconSize, JsTimeoutHandle,
-    format_relative_past, set_js_timeout,
+    DropdownSize, DropdownVariant, FlashError, GenCounter, Icon, IconName, IconSize, LoadingBox,
+    SectionHead, TimerSlot, format_relative_past,
 };
 use myctx_wire::content::{
     ContentDocumentRelationsResponse, ContentDocumentSummary, CreateDocumentLinkRequest,
@@ -16,46 +20,7 @@ use myctx_wire::content::{
 };
 use uuid::Uuid;
 
-const RELATION_OPTIONS: &[(&str, &str, &str)] = &[
-    (
-        "related_to",
-        "related to",
-        "General association between documents",
-    ),
-    (
-        "part_of",
-        "part of",
-        "This document belongs to a parent dossier or trip",
-    ),
-    (
-        "evidence_for",
-        "evidence for",
-        "Supports a claim, application, or filing",
-    ),
-    (
-        "supersedes",
-        "supersedes",
-        "Replaces an older physical or legal document",
-    ),
-];
-
-fn relation_label(raw: &str) -> String {
-    match raw {
-        "related_to" => "related to".to_string(),
-        "part_of" => "part of".to_string(),
-        "evidence_for" => "evidence for".to_string(),
-        "supersedes" => "supersedes".to_string(),
-        other => other.replace('_', " "),
-    }
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-struct PendingUnlink {
-    to_id: Uuid,
-    title: String,
-    relation: String,
-    direction: String,
-}
+use self::model::{PendingUnlink, RELATION_OPTIONS, group_related_documents, relation_label};
 
 #[component]
 pub fn RelationsPanel(
@@ -72,14 +37,7 @@ pub fn RelationsPanel(
     let alive = AliveGuard::new();
     let search_gen = GenCounter::new();
     let api_store = StoredValue::new(api);
-    let search_timer = StoredValue::new_local(Option::<JsTimeoutHandle>::None);
-    on_cleanup(move || {
-        search_timer.update_value(|slot| {
-            if let Some(h) = slot.take() {
-                h.clear();
-            }
-        });
-    });
+    let search_timer = TimerSlot::new();
 
     let (data, set_data) =
         signal(Option::<Result<ContentDocumentRelationsResponse, ApiClientError>>::None);
@@ -116,7 +74,7 @@ pub fn RelationsPanel(
                     let _ = set_data.try_set(Some(Ok(resp)));
                 }
                 Err(err) => {
-                    if err.is_unauthorized() || err.reauth_url.is_some() {
+                    if err.requires_auth_redirect() {
                         let _ = on_auth_err.try_run(err);
                     } else if !silent {
                         let _ = set_data.try_set(Some(Err(err)));
@@ -170,7 +128,7 @@ pub fn RelationsPanel(
                 }
                 Err(err) => {
                     let _ = set_picker_results.try_set(Vec::new());
-                    if err.is_unauthorized() || err.reauth_url.is_some() {
+                    if err.requires_auth_redirect() {
                         let _ = on_auth_err.try_run(err);
                     } else {
                         let _ = set_search_error.try_set(Some(err.message));
@@ -181,11 +139,7 @@ pub fn RelationsPanel(
     };
 
     let schedule_doc_search = move |raw: String| {
-        search_timer.update_value(|slot| {
-            if let Some(h) = slot.take() {
-                h.clear();
-            }
-        });
+        search_timer.clear();
         let trimmed = raw.trim().to_string();
         if trimmed.is_empty() {
             fetch_candidates(String::new());
@@ -202,21 +156,15 @@ pub fn RelationsPanel(
         }
         set_picker_searching.set(true);
         let alive_tok = alive.token();
-        if let Some(handle) = set_js_timeout(
-            move || {
-                if alive_tok
-                    .as_ref()
-                    .is_some_and(|t| !t.load(Ordering::Acquire))
-                {
-                    return;
-                }
-                let _ = search_timer.try_set_value(None);
-                fetch_candidates(trimmed);
-            },
-            200,
-        ) {
-            search_timer.set_value(Some(handle));
-        }
+        search_timer.schedule(200, move || {
+            if alive_tok
+                .as_ref()
+                .is_some_and(|t| !t.load(Ordering::Acquire))
+            {
+                return;
+            }
+            fetch_candidates(trimmed);
+        });
     };
 
     Effect::new(move || {
@@ -299,7 +247,7 @@ pub fn RelationsPanel(
                     reload_impl(true);
                 }
                 Err(err) => {
-                    if err.is_unauthorized() || err.reauth_url.is_some() {
+                    if err.requires_auth_redirect() {
                         let _ = on_auth_err.try_run(err);
                     } else {
                         let _ = set_submit_error.try_set(Some(err.message));
@@ -352,7 +300,7 @@ pub fn RelationsPanel(
                     reload_impl(true);
                 }
                 Err(err) => {
-                    if err.is_unauthorized() || err.reauth_url.is_some() {
+                    if err.requires_auth_redirect() {
                         let _ = on_auth_err.try_run(err);
                     } else {
                         let _ = on_flash.try_run(err.message);
@@ -389,15 +337,10 @@ pub fn RelationsPanel(
     view! {
         <div class="relations-panel">
             {move || match data.get() {
-                None => view! { <div class="loading-box" role="status">"Loading links..."</div> }.into_any(),
+                None => view! { <LoadingBox message="Loading links..." /> }.into_any(),
                 Some(Err(err)) => view! {
                     <div class="flush-error-block">
-                        <div class="flash flash-err" role="alert">
-                            <span class="flash-content">
-                                <span class="flash-icon"><Icon name=IconName::Alert size=IconSize::Sm /></span>
-                                <span>{err.message}</span>
-                            </span>
-                        </div>
+                        <FlashError message=err.message />
                         <button type="button" class="btn btn-sm" on:click=move |_| reload()>
                             <Icon name=IconName::Refresh size=IconSize::Sm />
                             <span>"Retry"</span>
@@ -405,19 +348,10 @@ pub fn RelationsPanel(
                     </div>
                 }.into_any(),
                 Some(Ok(resp)) => {
-                    let mut superseded: Vec<RelatedDocumentView> = Vec::new();
-                    let mut mentioned: Vec<RelatedDocumentView> = Vec::new();
-                    let mut similar: Vec<RelatedDocumentView> = Vec::new();
-                    resp.related.into_iter().for_each(|item| {
-                        match item.relation_kind.as_str() {
-                            "predecessor" | "supersedes" | "superseded_by" => superseded.push(item),
-                            "reference" | "mention" | "mentioned_in" | "backlink" => {
-                                mentioned.push(item);
-                            }
-                            "shared_tags" => similar.push(item),
-                            _ => {}
-                        }
-                    });
+                    let grouped = group_related_documents(resp.related);
+                    let superseded = grouped.superseded;
+                    let mentioned = grouped.mentioned;
+                    let similar = grouped.similar;
 
                     view! {
                         <>
@@ -459,12 +393,7 @@ pub fn RelationsPanel(
                                 <Show when=move || can_write && link_form_open.get()>
                                     <form on:submit=add_link class="flush-form link-create-form">
                                         {move || submit_error.get().map(|err| view! {
-                                            <div class="flash flash-err" role="alert">
-                                                <span class="flash-content">
-                                                    <span class="flash-icon"><Icon name=IconName::Alert size=IconSize::Sm /></span>
-                                                    <span>{err}</span>
-                                                </span>
-                                            </div>
+                                            <FlashError message=err />
                                         })}
                                         <div class="link-form-target">
                                             {move || match selected_target.get() {
@@ -580,11 +509,7 @@ pub fn RelationsPanel(
                                                     class="btn btn-sm"
                                                     disabled=move || busy.get()
                                                     on:click=move |_| {
-                                                        search_timer.update_value(|slot| {
-                                                            if let Some(h) = slot.take() {
-                                                                h.clear();
-                                                            }
-                                                        });
+                                                        search_timer.clear();
                                                         set_link_form_open.set(false);
                                                         set_selected_target.set(None);
                                                         set_picker_query.set(String::new());
@@ -759,9 +684,7 @@ fn render_related_group(
     }
     view! {
         <section class="section-block">
-            <div class="section-head">
-                <h2>{heading}</h2>
-            </div>
+            <SectionHead title=heading />
             <div class="flush-list">
                 {items.into_iter().map(|r| {
                     let rid = r.id;

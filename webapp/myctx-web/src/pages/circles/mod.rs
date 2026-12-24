@@ -11,8 +11,8 @@ use myctx_http_client::{ApiClientError, ConsoleApi};
 use myctx_types::{CircleName, ShortDescription, SpaceName, Username};
 use myctx_ui::{
     AliveGuard, ConfirmDialogSpec, ConfirmModal, DropdownAlign, DropdownMenu, DropdownOption,
-    DropdownSize, DropdownVariant, FolderMascot, GenCounter, Icon, IconName, IconSize, MascotScene,
-    ToggleSwitch,
+    DropdownSize, DropdownVariant, FlashError, FolderMascot, GenCounter, Icon, IconName, IconSize,
+    LoadingBox, MascotScene, SectionHead, ToggleSwitch,
 };
 use myctx_wire::circles::{
     AclRole, CreateCircleRequest, InviteCircleMemberRequest, SetRoleRequest,
@@ -132,7 +132,7 @@ pub fn CirclesView(
                     }
                 }
                 Err(err) => {
-                    if err.is_unauthorized() || err.reauth_url.is_some() {
+                    if err.requires_auth_redirect() {
                         on_auth_err(err);
                     } else {
                         let _ = set_load_error.try_set(Some(err));
@@ -208,7 +208,7 @@ pub fn CirclesView(
                                       same_selection: bool,
                                       inline_error: WriteSignal<Option<String>>,
                                       context_label: &str| {
-        if err.is_unauthorized() || err.reauth_url.is_some() {
+        if err.requires_auth_redirect() {
             let _ = coordinator
                 .state
                 .try_update(|m| m.finish_definitive_error(circle_name, epoch));
@@ -843,12 +843,7 @@ pub fn CirclesView(
                     <form class="surface-box" on:submit=on_create_submit>
                         <div class="circles-detail-form">
                             {move || create_error.get().map(|err| view! {
-                                <div class="flash flash-err" role="alert">
-                                    <span class="flash-content">
-                                        <span class="flash-icon"><Icon name=IconName::Alert size=IconSize::Sm /></span>
-                                        <span>{err}</span>
-                                    </span>
-                                </div>
+                                <FlashError message=err />
                             })}
 
                             <div class="field">
@@ -940,13 +935,11 @@ pub fn CirclesView(
                                 </div>
                             </Show>
                             {render_refresh_error}
-                            <div class="loading-box" role="status">
-                                {if loading.get() {
-                                    format!("Loading circle \"{target_name}\"...")
-                                } else {
-                                    format!("Circle \"{target_name}\" is not visible in the current list.")
-                                }}
-                            </div>
+                            <LoadingBox message=if loading.get() {
+                                format!("Loading circle \"{target_name}\"...")
+                            } else {
+                                format!("Circle \"{target_name}\" is not visible in the current list.")
+                            } />
                             <Show when=move || !loading.get() && !coordinator.include_archived.get()>
                                 <div class="circles-footer-toggle">
                                     <button
@@ -1038,12 +1031,7 @@ pub fn CirclesView(
                         })}
 
                         {move || member_error.get().map(|err| view! {
-                            <div class="flash flash-err" role="alert">
-                                <span class="flash-content">
-                                    <span class="flash-icon"><Icon name=IconName::Alert size=IconSize::Sm /></span>
-                                    <span>{err}</span>
-                                </span>
-                            </div>
+                            <FlashError message=err />
                         })}
 
                         <section class="section-block" aria-label="Circle overview">
@@ -1056,15 +1044,9 @@ pub fn CirclesView(
                                             href=href
                                             class="btn btn-sm"
                                             on:click=move |ev: ev::MouseEvent| {
-                                                if ev.button() != 0
-                                                    || ev.meta_key()
-                                                    || ev.ctrl_key()
-                                                    || ev.shift_key()
-                                                    || ev.alt_key()
-                                                {
+                                                if !myctx_ui::consume_spa_click(&ev) {
                                                     return;
                                                 }
-                                                ev.prevent_default();
                                                 on_open_space(sp.clone());
                                             }
                                         >
@@ -1078,12 +1060,7 @@ pub fn CirclesView(
                             <form class="surface-box" on:submit=on_save_settings>
                                 {move || settings_error.get().map(|err| view! {
                                     <div class="circles-inline-flash">
-                                        <div class="flash flash-err" role="alert">
-                                            <span class="flash-content">
-                                                <span class="flash-icon"><Icon name=IconName::Alert size=IconSize::Sm /></span>
-                                                <span>{err}</span>
-                                            </span>
-                                        </div>
+                                        <FlashError message=err />
                                     </div>
                                 })}
 
@@ -1170,9 +1147,7 @@ pub fn CirclesView(
                         </section>
 
                         <section class="section-block" aria-label="Circle members">
-                            <div class="section-head">
-                                <h2>"Members"</h2>
-                            </div>
+                            <SectionHead title="Members" />
                             <div class="surface-box">
                                 {circle.members.into_iter().map(|m| {
                                     let is_self = m.member == me;
@@ -1421,9 +1396,7 @@ pub fn CirclesView(
                         </section>
 
                         <section class="section-block" aria-label="Danger zone">
-                            <div class="section-head">
-                                <h2>"Danger zone"</h2>
-                            </div>
+                            <SectionHead title="Danger zone" />
                             <div class="surface-box danger-box">
                                 {(!is_archived).then(|| {
                                     let cname_text = cname_leave.clone();
@@ -1555,9 +1528,9 @@ pub fn CirclesView(
                     {move || match coordinator.list_data.get() {
                         None => {
                             if load_error.get().is_some() {
-                                view! { <div class="loading-box" role="status">"Could not load circles."</div> }.into_any()
+                                view! { <LoadingBox message="Could not load circles." /> }.into_any()
                             } else {
-                                view! { <div class="loading-box" role="status">"Loading circles..."</div> }.into_any()
+                                view! { <LoadingBox message="Loading circles..." /> }.into_any()
                             }
                         }
                         Some(resp) if resp.circles.is_empty() => view! {

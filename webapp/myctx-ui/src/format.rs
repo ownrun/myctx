@@ -61,7 +61,7 @@ pub fn format_short_date_with_year(iso: &str, current_year: Option<i32>) -> Stri
     }
 }
 
-/// Pure relative-past helper matching Svelte's `formatRelativePast`.
+/// Pure relative-past helper for human-readable timestamps (`just now`, `5m ago`, `Jan 5`).
 pub fn format_relative_past_from_ms(
     ts_ms: f64,
     now_ms: f64,
@@ -87,7 +87,7 @@ pub fn format_relative_past_from_ms(
     format_short_date_with_year(iso, current_year)
 }
 
-/// Pure relative-future helper matching Svelte's `formatRelativeFuture`.
+/// Pure relative-future helper for expiry countdowns (`in 3m`, `in 2d`, `expired`).
 pub fn format_relative_future_from_ms(ts_ms: f64, now_ms: f64, iso: &str) -> String {
     if !ts_ms.is_finite() || !now_ms.is_finite() {
         return iso.to_string();
@@ -143,20 +143,8 @@ pub fn format_relative_future(iso: &str) -> String {
     iso.trim().to_string()
 }
 
-#[cfg(target_arch = "wasm32")]
-pub fn format_short_date(iso: &str) -> String {
-    let now = js_sys::Date::new_0();
-    let current_year = i32::try_from(now.get_full_year()).ok();
-    format_short_date_with_year(iso, current_year)
-}
-
-#[cfg(not(target_arch = "wasm32"))]
-pub fn format_short_date(iso: &str) -> String {
-    format_short_date_with_year(iso, None)
-}
-
 /// Format an email timestamp (`Date` header or ISO-8601 string) cleanly for display,
-/// returning invalid strings verbatim (matching Svelte's `formatEmailDate`).
+/// returning invalid strings verbatim.
 #[cfg(target_arch = "wasm32")]
 pub fn format_email_date(raw: &str) -> String {
     let trimmed = raw.trim();
@@ -199,7 +187,7 @@ pub fn format_email_date(raw: &str) -> String {
     raw.trim().to_string()
 }
 
-/// Concise human-readable file type pill label matching Svelte's `formatFileTypeLabel`.
+/// Concise human-readable file type pill label (`PDF`, `JPEG`, `MD`, `LINK`, `FILE`).
 pub fn format_file_type_label(
     mime_type: &str,
     filename: &str,

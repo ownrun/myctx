@@ -1,7 +1,7 @@
 //! Small, self-contained JS helpers evaluated inside Chrome via CDP.
 
 /// Locator query evaluator matching Playwright's role/label/placeholder/text/filter/visibility semantics.
-pub const LOCATOR_RESOLVER_JS: &str = r#"
+pub(crate) const LOCATOR_RESOLVER_JS: &str = r#"
 (function(spec) {
   function norm(s) {
     return String(s == null ? '' : s).replace(/\s+/g, ' ').trim();
@@ -311,7 +311,7 @@ pub const LOCATOR_RESOLVER_JS: &str = r#"
 
 /// Synthetic browser clock shim matching Playwright's `page.clock` (`install`, `pauseAt`, `runFor`, `fastForward`),
 /// including support for >32-bit timer IDs.
-pub const FAKE_CLOCK_INIT_JS: &str = r#"
+pub(crate) const FAKE_CLOCK_INIT_JS: &str = r#"
 (function() {
   if (window.__myctxClock) return;
   const RealDate = window.Date;

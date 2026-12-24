@@ -347,7 +347,8 @@ impl<T> ApiRequest<T> {
         !matches!(self.method, HttpMethod::Get)
     }
 
-    pub fn json_body(&self) -> Option<Result<&str, &serde_json::Error>> {
+    #[cfg(test)]
+    pub(crate) fn json_body(&self) -> Option<Result<&str, &serde_json::Error>> {
         match &self.body {
             RequestBody::Json(body) => Some(body.as_deref()),
             RequestBody::EmptyJson => Some(Ok("{}")),

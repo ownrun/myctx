@@ -35,8 +35,8 @@ format:
 dependencies:
   - deny.toml
   - .github/ci/dependencies.sh
-embedded: 'webapp/myctx-web/dist/**'
 webapp:
+  - .github/actions/build-web/**
   - scripts/build-web.sh
   - 'webapp/**'
   - '!webapp/myctx-browser-tests/tests/demo.rs'
@@ -83,7 +83,13 @@ package:
   - &database ['postgres/migrations/**', 'server/myctx/sql/roles.sql', 'examples/compose.postgres.yaml']
   - '!**/*.[mM][dD]'
 demo:
-  - 'webapp/myctx-web/dist/**'
+  - .github/actions/build-web/**
+  - scripts/build-web.sh
+  - 'webapp/myctx-web/**'
+  - 'webapp/myctx-ui/**'
+  - 'webapp/myctx-http-client/**'
+  - 'webapp/myctx-text/**'
+  - 'domain/**'
   - webapp/myctx-browser-tests/Cargo.toml
   - 'webapp/myctx-browser-tests/src/**'
   - webapp/myctx-browser-tests/tests/demo.rs

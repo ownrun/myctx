@@ -1,6 +1,6 @@
 use leptos::ev;
 use leptos::prelude::*;
-use myctx_ui::{FlushRadioRow, Icon, IconName, IconSize, SectionHead};
+use myctx_ui::{FlashError, FlushRadioRow, Icon, IconName, IconSize, SectionHead};
 use myctx_wire::sources::{SourceDraftView, SourcePayload, SourceView};
 use uuid::Uuid;
 
@@ -183,12 +183,7 @@ pub(super) fn PaperlessSourceEditor(
                 </div>
 
                 {move || validation_error.get().or_else(|| server_error.get()).map(|err| view! {
-                    <div class="flash flash-err paperless-editor-flash" role="alert">
-                        <span class="flash-content">
-                            <span class="flash-icon"><Icon name=IconName::Alert size=IconSize::Sm /></span>
-                            <span>{err}</span>
-                        </span>
-                    </div>
+                    <FlashError message=err extra_class="paperless-editor-flash" />
                 })}
 
                 {move || show_draft_banner.get().then(|| view! {
@@ -211,12 +206,7 @@ pub(super) fn PaperlessSourceEditor(
                 })}
 
                 {move || live_source.get().and_then(|s| s.last_error).map(|e| view! {
-                    <div class="flash flash-err paperless-editor-flash" role="alert">
-                        <span class="flash-content">
-                            <span class="flash-icon"><Icon name=IconName::Alert size=IconSize::Sm /></span>
-                            <span>{format!("Last connection error: {e}")}</span>
-                        </span>
-                    </div>
+                    <FlashError message=format!("Last connection error: {e}") extra_class="paperless-editor-flash" />
                 })}
 
                 <form class="paperless-form" on:submit=handle_submit>

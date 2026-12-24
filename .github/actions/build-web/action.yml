@@ -1,0 +1,29 @@
+name: Build WebAssembly console bundle
+description: Install SHA-256-verified Trunk, wasm-bindgen, and Binaryen binaries and build webapp/myctx-web/dist.
+runs:
+  using: composite
+  steps:
+    - name: Install verified Trunk, wasm-bindgen, and Binaryen binaries
+      shell: bash
+      run: |
+        set -euo pipefail
+        mkdir -p "$RUNNER_TEMP/web-tools"
+        curl -fsSL --retry 3 "https://github.com/trunk-rs/trunk/releases/download/v0.22.2/trunk-x86_64-unknown-linux-musl.tar.gz" -o "$RUNNER_TEMP/trunk.tar.gz"
+        echo "4a90216d93c553f3d8b7401fce0dee588e0fb1eb1c6a379ebac81fabe820f25b  $RUNNER_TEMP/trunk.tar.gz" | sha256sum -c -
+        tar xzf "$RUNNER_TEMP/trunk.tar.gz" -C "$RUNNER_TEMP/web-tools" trunk
+        curl -fsSL --retry 3 "https://github.com/wasm-bindgen/wasm-bindgen/releases/download/0.2.130/wasm-bindgen-0.2.130-x86_64-unknown-linux-musl.tar.gz" -o "$RUNNER_TEMP/wbg.tar.gz"
+        echo "9687f3bb551b9f66f37ed32a40d7913a00f7962db653054e56857bc306c3227f  $RUNNER_TEMP/wbg.tar.gz" | sha256sum -c -
+        tar xzf "$RUNNER_TEMP/wbg.tar.gz" -C "$RUNNER_TEMP/web-tools" --strip-components=1 "wasm-bindgen-0.2.130-x86_64-unknown-linux-musl/wasm-bindgen"
+        curl -fsSL --retry 3 "https://github.com/WebAssembly/binaryen/releases/download/version_131/binaryen-version_131-x86_64-linux.tar.gz" -o "$RUNNER_TEMP/binaryen.tar.gz"
+        echo "b5bf1f0eaf17c63ee588ff7a5954dc8f6ce2c26989051c66f24dfe9ece3e46db  $RUNNER_TEMP/binaryen.tar.gz" | sha256sum -c -
+        tar xzf "$RUNNER_TEMP/binaryen.tar.gz" -C "$RUNNER_TEMP/web-tools" --strip-components=2 "binaryen-version_131/bin/wasm-opt"
+        echo "$RUNNER_TEMP/web-tools" >> "$GITHUB_PATH"
+    - name: Build webapp/myctx-web/dist
+      shell: bash
+      run: |
+        set -euo pipefail
+        if [[ "${GITHUB_EVENT_NAME:-}" == pull_request ]]; then
+          export CARGO_PROFILE_WEB_RELEASE_LTO=thin
+          export CARGO_PROFILE_WEB_RELEASE_CODEGEN_UNITS=8
+        fi
+        ./scripts/build-web.sh

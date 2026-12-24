@@ -157,7 +157,7 @@ async fn files_view_shows_personal_circle_space_menu_details_type_filter_chips_a
         .wait_for()
         .await?;
 
-    // 1. Space menu shows Personal / Circle details matching Svelte.
+    // 1. Space menu shows Personal / Circle details.
     page.get_by_role("button", Some(NameMatch::contains("Switch space scope")))
         .click()
         .await?;
@@ -188,7 +188,7 @@ async fn files_view_shows_personal_circle_space_menu_details_type_filter_chips_a
         .wait_for()
         .await?;
 
-    // 3. Clicking Upload shows Svelte's dashed dropzone first (NOT destination tabs before choosing a file).
+    // 3. Clicking Upload shows the dashed dropzone first (NOT destination tabs before choosing a file).
     page.get_by_role("button", Some(NameMatch::exact("Upload")))
         .click()
         .await?;

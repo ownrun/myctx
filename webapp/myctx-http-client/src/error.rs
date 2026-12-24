@@ -203,11 +203,13 @@ impl fmt::Display for ApiClientError {
 
 impl std::error::Error for ApiClientError {}
 
-pub fn parse_api_error(status: u16, body: &str) -> ApiClientError {
+#[cfg(test)]
+pub(crate) fn parse_api_error(status: u16, body: &str) -> ApiClientError {
     parse_api_error_for_effect(Effect::Mutation, status, body, None)
 }
 
-pub fn parse_api_error_with_retry_after(
+#[cfg(test)]
+pub(crate) fn parse_api_error_with_retry_after(
     status: u16,
     body: &str,
     retry_after: Option<String>,
@@ -265,7 +267,8 @@ pub fn parse_api_error_for_effect(
     }
 }
 
-pub fn parse_and_validate_uploaded_file(
+#[cfg(test)]
+pub(crate) fn parse_and_validate_uploaded_file(
     status: u16,
     body: &str,
     allowed_statuses: &[u16],

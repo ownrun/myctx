@@ -3,8 +3,8 @@ use std::collections::HashSet;
 use leptos::ev;
 use leptos::prelude::*;
 use myctx_ui::{
-    DropdownAlign, DropdownMenu, DropdownOption, DropdownSize, DropdownVariant, Icon, IconName,
-    IconSize,
+    DropdownAlign, DropdownMenu, DropdownOption, DropdownSize, DropdownVariant, FlashError, Icon,
+    IconName, IconSize,
 };
 use myctx_wire::sources::{
     ImapTlsModeWire, SourceDefaultsView, SourceDraftView, SourcePayload, SourceView, SyncModeWire,
@@ -483,21 +483,11 @@ pub(super) fn ImapSourceEditor(
                 })}
 
                 {move || validation_error.get().or_else(|| server_error.get()).map(|err| view! {
-                    <div class="flash flash-err" role="alert">
-                        <span class="flash-content">
-                            <span class="flash-icon"><Icon name=IconName::Alert size=IconSize::Sm /></span>
-                            <span>{err}</span>
-                        </span>
-                    </div>
+                    <FlashError message=err />
                 })}
 
                 {move || live_source.get().and_then(|s| s.last_error).map(|e| view! {
-                    <div class="flash flash-err" role="alert">
-                        <span class="flash-content">
-                            <span class="flash-icon"><Icon name=IconName::Alert size=IconSize::Sm /></span>
-                            <span>{format!("Last sync error: {e}")}</span>
-                        </span>
-                    </div>
+                    <FlashError message=format!("Last sync error: {e}") />
                 })}
 
                 <form class="surface-box" on:submit=handle_submit novalidate=true>

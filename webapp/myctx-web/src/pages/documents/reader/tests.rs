@@ -1,3 +1,4 @@
+use myctx_text::markdown::HeadingEntry;
 use myctx_types::SourcePrefix;
 
 use super::*;

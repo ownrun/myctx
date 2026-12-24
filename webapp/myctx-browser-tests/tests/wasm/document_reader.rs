@@ -853,7 +853,7 @@ async fn reader_expands_parent_h2_on_h3_toc_click_caps_secret_fields_copies_link
     assert_eq!(page.eval_json("window.__copiedText").await?, json!(doc_url));
     assert_eq!(page.locator(".flash").count().await?, 0);
 
-    // 5. Exact demo.browser.mjs selector contract: Access share + role + Files upload + download.
+    // 5. Demo selector contract: Access share + role + Files upload + download.
     page.get_by_role("button", Some(NameMatch::exact("Access and sharing")))
         .click()
         .await?;

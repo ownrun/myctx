@@ -240,7 +240,8 @@ fn sanitize_internal_query(query: &str) -> Option<String> {
 /// Allows only `https:`, `http:`, `mailto:`, and canonical internal Console permalinks (`/?...`).
 /// Rejects `javascript:`, `data:`, protocol-relative `//`, backslashes, control characters,
 /// and never preserves one-shot `?draft=` tokens.
-pub fn sanitize_link(raw: &str) -> Option<SanitizedLink> {
+#[cfg(test)]
+fn sanitize_link(raw: &str) -> Option<SanitizedLink> {
     sanitize_link_with(raw, None)
 }
 
@@ -358,7 +359,8 @@ fn bounded_find(
     found.map(|rel| from + rel)
 }
 
-pub fn parse_inlines(src: &str) -> Vec<InlineNode> {
+#[cfg(test)]
+fn parse_inlines(src: &str) -> Vec<InlineNode> {
     parse_inlines_with(src, None)
 }
 
@@ -783,7 +785,8 @@ fn is_block_start(lines: &[&str], idx: usize) -> bool {
     idx + 1 < lines.len() && line.contains('|') && is_table_separator(lines[idx + 1])
 }
 
-pub fn parse_markdown(src: &str) -> ParsedMarkdown {
+#[cfg(test)]
+fn parse_markdown(src: &str) -> ParsedMarkdown {
     parse_markdown_with(src, None)
 }
 

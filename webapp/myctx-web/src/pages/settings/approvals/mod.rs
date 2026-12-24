@@ -542,15 +542,9 @@ pub fn SecretApprovalsView(
                                         class="back"
                                         href="/?tab=secrets"
                                         on:click=move |ev: ev::MouseEvent| {
-                                            if ev.button() != 0
-                                                || ev.meta_key()
-                                                || ev.ctrl_key()
-                                                || ev.shift_key()
-                                                || ev.alt_key()
-                                            {
+                                            if !myctx_ui::consume_spa_click(&ev) {
                                                 return;
                                             }
-                                            ev.prevent_default();
                                             let _ = on_select_route.try_run(SettingsRoute::secrets(None, None));
                                         }
                                     >
@@ -607,15 +601,9 @@ pub fn SecretApprovalsView(
                                         <a
                                             href=agent_href
                                             on:click=move |ev: ev::MouseEvent| {
-                                                if ev.button() != 0
-                                                    || ev.meta_key()
-                                                    || ev.ctrl_key()
-                                                    || ev.shift_key()
-                                                    || ev.alt_key()
-                                                {
+                                                if !myctx_ui::consume_spa_click(&ev) {
                                                     return;
                                                 }
-                                                ev.prevent_default();
                                                 let _ = on_select_route.try_run(SettingsRoute::agents(Some(agent_id_link.clone())));
                                             }
                                         >
@@ -635,15 +623,9 @@ pub fn SecretApprovalsView(
                                                 <a
                                                     href=field_href
                                                     on:click=move |ev: ev::MouseEvent| {
-                                                        if ev.button() != 0
-                                                            || ev.meta_key()
-                                                            || ev.ctrl_key()
-                                                            || ev.shift_key()
-                                                            || ev.alt_key()
-                                                        {
+                                                        if !myctx_ui::consume_spa_click(&ev) {
                                                             return;
                                                         }
-                                                        ev.prevent_default();
                                                         let _ = on_select_route.try_run(SettingsRoute::secrets(
                                                             Some(field_id_link.clone()),
                                                             None,
@@ -800,15 +782,9 @@ pub fn SecretApprovalsView(
                                             <a
                                                 href=conn_href
                                                 on:click=move |ev: ev::MouseEvent| {
-                                                    if ev.button() != 0
-                                                        || ev.meta_key()
-                                                        || ev.ctrl_key()
-                                                        || ev.shift_key()
-                                                        || ev.alt_key()
-                                                    {
+                                                    if !myctx_ui::consume_spa_click(&ev) {
                                                         return;
                                                     }
-                                                    ev.prevent_default();
                                                     let _ = on_select_route.try_run(SettingsRoute::agents_connection(
                                                         conn_agent_link.clone(),
                                                         conn_id_link.clone(),
@@ -824,15 +800,9 @@ pub fn SecretApprovalsView(
                                     class="back"
                                     href="/?tab=secrets"
                                     on:click=move |ev: ev::MouseEvent| {
-                                        if ev.button() != 0
-                                            || ev.meta_key()
-                                            || ev.ctrl_key()
-                                            || ev.shift_key()
-                                            || ev.alt_key()
-                                        {
+                                        if !myctx_ui::consume_spa_click(&ev) {
                                             return;
                                         }
-                                        ev.prevent_default();
                                         let _ = on_select_route.try_run(SettingsRoute::secrets(None, None));
                                     }
                                 >
@@ -901,15 +871,9 @@ pub fn SecretApprovalsView(
                                                 class="back"
                                                 href=aid_href
                                                 on:click=move |ev: ev::MouseEvent| {
-                                                    if ev.button() != 0
-                                                        || ev.meta_key()
-                                                        || ev.ctrl_key()
-                                                        || ev.shift_key()
-                                                        || ev.alt_key()
-                                                    {
+                                                    if !myctx_ui::consume_spa_click(&ev) {
                                                         return;
                                                     }
-                                                    ev.prevent_default();
                                                     let _ = on_select_route.try_run(SettingsRoute::agents(aid.clone()));
                                                 }
                                             >
@@ -934,15 +898,9 @@ pub fn SecretApprovalsView(
                                                     class="request"
                                                     href=href
                                                     on:click=move |ev: ev::MouseEvent| {
-                                                        if ev.button() != 0
-                                                            || ev.meta_key()
-                                                            || ev.ctrl_key()
-                                                            || ev.shift_key()
-                                                            || ev.alt_key()
-                                                        {
+                                                        if !myctx_ui::consume_spa_click(&ev) {
                                                             return;
                                                         }
-                                                        ev.prevent_default();
                                                         let _ = on_select_route.try_run(SettingsRoute::secrets(None, Some(rid)));
                                                     }
                                                 >
@@ -972,15 +930,9 @@ pub fn SecretApprovalsView(
                                                 class="back"
                                                 href="/?tab=secrets"
                                                 on:click=move |ev: ev::MouseEvent| {
-                                                    if ev.button() != 0
-                                                        || ev.meta_key()
-                                                        || ev.ctrl_key()
-                                                        || ev.shift_key()
-                                                        || ev.alt_key()
-                                                    {
+                                                    if !myctx_ui::consume_spa_click(&ev) {
                                                         return;
                                                     }
-                                                    ev.prevent_default();
                                                     set_search.set(String::new());
                                                     let _ = on_select_route.try_run(SettingsRoute::secrets(None, None));
                                                 }
@@ -1009,15 +961,9 @@ pub fn SecretApprovalsView(
                                                                                 class="document"
                                                                                 href=doc_href
                                                                                 on:click=move |ev: ev::MouseEvent| {
-                                                                                    if ev.button() != 0
-                                                                                        || ev.meta_key()
-                                                                                        || ev.ctrl_key()
-                                                                                        || ev.shift_key()
-                                                                                        || ev.alt_key()
-                                                                                    {
+                                                                                    if !myctx_ui::consume_spa_click(&ev) {
                                                                                         return;
                                                                                     }
-                                                                                    ev.prevent_default();
                                                                                     let _ = on_open_doc.try_run(doc_id);
                                                                                 }
                                                                             >
@@ -1180,15 +1126,9 @@ pub fn SecretApprovalsView(
                                                                             class="entity"
                                                                             href=entity_href
                                                                             on:click=move |ev: ev::MouseEvent| {
-                                                                                if ev.button() != 0
-                                                                                    || ev.meta_key()
-                                                                                    || ev.ctrl_key()
-                                                                                    || ev.shift_key()
-                                                                                    || ev.alt_key()
-                                                                                {
+                                                                                if !myctx_ui::consume_spa_click(&ev) {
                                                                                     return;
                                                                                 }
-                                                                                ev.prevent_default();
                                                                                 if is_embedded {
                                                                                     let _ = on_select_route.try_run(SettingsRoute::secrets(
                                                                                         Some(field_id_link.clone()),
@@ -1231,15 +1171,9 @@ pub fn SecretApprovalsView(
                                                                                             class="document"
                                                                                             href=doc_href
                                                                                             on:click=move |ev: ev::MouseEvent| {
-                                                                                                if ev.button() != 0
-                                                                                                    || ev.meta_key()
-                                                                                                    || ev.ctrl_key()
-                                                                                                    || ev.shift_key()
-                                                                                                    || ev.alt_key()
-                                                                                                {
+                                                                                                if !myctx_ui::consume_spa_click(&ev) {
                                                                                                     return;
                                                                                                 }
-                                                                                                ev.prevent_default();
                                                                                                 let _ = on_open_doc.try_run(doc_id);
                                                                                             }
                                                                                         >
@@ -1258,15 +1192,9 @@ pub fn SecretApprovalsView(
                                                                             class:once=is_once
                                                                             href=status_href
                                                                             on:click=move |ev: ev::MouseEvent| {
-                                                                                if ev.button() != 0
-                                                                                    || ev.meta_key()
-                                                                                    || ev.ctrl_key()
-                                                                                    || ev.shift_key()
-                                                                                    || ev.alt_key()
-                                                                                {
+                                                                                if !myctx_ui::consume_spa_click(&ev) {
                                                                                     return;
                                                                                 }
-                                                                                ev.prevent_default();
                                                                                 let _ = on_select_route.try_run(SettingsRoute::secrets(None, Some(gid)));
                                                                             }
                                                                         >
@@ -1333,15 +1261,9 @@ pub fn SecretApprovalsView(
                                                 class="request"
                                                 href=href
                                                 on:click=move |ev: ev::MouseEvent| {
-                                                    if ev.button() != 0
-                                                        || ev.meta_key()
-                                                        || ev.ctrl_key()
-                                                        || ev.shift_key()
-                                                        || ev.alt_key()
-                                                    {
+                                                    if !myctx_ui::consume_spa_click(&ev) {
                                                         return;
                                                     }
-                                                    ev.prevent_default();
                                                     let _ = on_select_route.try_run(SettingsRoute::secrets(None, Some(rid)));
                                                 }
                                             >
@@ -1417,15 +1339,9 @@ pub fn SecretApprovalsView(
                                                                 class="entity"
                                                                 href=field_href
                                                                 on:click=move |ev: ev::MouseEvent| {
-                                                                    if ev.button() != 0
-                                                                        || ev.meta_key()
-                                                                        || ev.ctrl_key()
-                                                                        || ev.shift_key()
-                                                                        || ev.alt_key()
-                                                                    {
+                                                                    if !myctx_ui::consume_spa_click(&ev) {
                                                                         return;
                                                                     }
-                                                                    ev.prevent_default();
                                                                     set_search.set(String::new());
                                                                     let _ = on_select_route.try_run(SettingsRoute::secrets(
                                                                         Some(field_id_ent.clone()),
@@ -1447,15 +1363,9 @@ pub fn SecretApprovalsView(
                                                                             class="document"
                                                                             href=doc_href
                                                                             on:click=move |ev: ev::MouseEvent| {
-                                                                                if ev.button() != 0
-                                                                                    || ev.meta_key()
-                                                                                    || ev.ctrl_key()
-                                                                                    || ev.shift_key()
-                                                                                    || ev.alt_key()
-                                                                                {
+                                                                                if !myctx_ui::consume_spa_click(&ev) {
                                                                                     return;
                                                                                 }
-                                                                                ev.prevent_default();
                                                                                 let _ = on_open_doc.try_run(doc_id);
                                                                             }
                                                                         >
@@ -1478,15 +1388,9 @@ pub fn SecretApprovalsView(
                                                                             class="tag"
                                                                             href=href
                                                                             on:click=move |ev: ev::MouseEvent| {
-                                                                                if ev.button() != 0
-                                                                                    || ev.meta_key()
-                                                                                    || ev.ctrl_key()
-                                                                                    || ev.shift_key()
-                                                                                    || ev.alt_key()
-                                                                                {
+                                                                                if !myctx_ui::consume_spa_click(&ev) {
                                                                                     return;
                                                                                 }
-                                                                                ev.prevent_default();
                                                                                 set_search.set(String::new());
                                                                                 let _ = on_select_route.try_run(SettingsRoute::agents(Some(aid.clone())));
                                                                             }
@@ -1499,15 +1403,9 @@ pub fn SecretApprovalsView(
                                                                     <a
                                                                         href=field_href_extra
                                                                         on:click=move |ev: ev::MouseEvent| {
-                                                                            if ev.button() != 0
-                                                                                || ev.meta_key()
-                                                                                || ev.ctrl_key()
-                                                                                || ev.shift_key()
-                                                                                || ev.alt_key()
-                                                                            {
+                                                                            if !myctx_ui::consume_spa_click(&ev) {
                                                                                 return;
                                                                             }
-                                                                            ev.prevent_default();
                                                                             set_search.set(String::new());
                                                                             let _ = on_select_route.try_run(SettingsRoute::secrets(
                                                                                 Some(field_id_extra.clone()),
@@ -1525,15 +1423,9 @@ pub fn SecretApprovalsView(
                                                                 class="open"
                                                                 href=field_href_open
                                                                 on:click=move |ev: ev::MouseEvent| {
-                                                                    if ev.button() != 0
-                                                                        || ev.meta_key()
-                                                                        || ev.ctrl_key()
-                                                                        || ev.shift_key()
-                                                                        || ev.alt_key()
-                                                                    {
+                                                                    if !myctx_ui::consume_spa_click(&ev) {
                                                                         return;
                                                                     }
-                                                                    ev.prevent_default();
                                                                     set_search.set(String::new());
                                                                     let _ = on_select_route.try_run(SettingsRoute::secrets(
                                                                         Some(field_id.clone()),

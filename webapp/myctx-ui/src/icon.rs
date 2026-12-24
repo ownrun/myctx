@@ -45,7 +45,6 @@ pub enum IconName {
     Image,
     Sidebar,
     SidebarRight,
-    More,
     Eye,
     EyeOff,
     Upload,
@@ -322,14 +321,6 @@ pub fn Icon(name: IconName, #[prop(default = IconSize::Md)] size: IconSize) -> i
             <>
                 <rect x="2" y="2.75" width="12" height="10.5" rx="1.5" />
                 <path d="M10.25 2.75v10.5" />
-            </>
-        }
-        .into_any(),
-        IconName::More => view! {
-            <>
-                <circle cx="3.75" cy="8" r="1" fill="currentColor" stroke="none" />
-                <circle cx="8" cy="8" r="1" fill="currentColor" stroke="none" />
-                <circle cx="12.25" cy="8" r="1" fill="currentColor" stroke="none" />
             </>
         }
         .into_any(),

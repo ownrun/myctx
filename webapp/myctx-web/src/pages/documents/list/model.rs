@@ -1,0 +1,179 @@
+use std::collections::BTreeMap;
+
+use myctx_wire::content::ContentDocumentSummary;
+use uuid::Uuid;
+
+pub(super) const INLINE_DEBOUNCE_MS: u64 = 180;
+pub(super) const MAX_FILTER_TAGS: usize = 10;
+pub(super) const MAX_BULK_SELECT: usize = 100;
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub(super) enum DocTableKey {
+    Group(&'static str),
+    Doc {
+        id: Uuid,
+        version: i32,
+        archived: bool,
+        is_search: bool,
+    },
+}
+
+#[derive(Clone)]
+pub(super) enum DocTableEntry {
+    Group(&'static str),
+    Doc {
+        doc: Box<ContentDocumentSummary>,
+        is_search: bool,
+    },
+}
+
+impl DocTableEntry {
+    pub(super) fn key(&self) -> DocTableKey {
+        match self {
+            Self::Group(label) => DocTableKey::Group(label),
+            Self::Doc { doc, is_search } => DocTableKey::Doc {
+                id: doc.id,
+                version: doc.version,
+                archived: doc.archived_at.is_some(),
+                is_search: *is_search,
+            },
+        }
+    }
+}
+
+pub(super) fn build_doc_table_entries_with(
+    items: Vec<ContentDocumentSummary>,
+    sort: &str,
+    is_search: bool,
+    date_label: impl Fn(&str) -> &'static str,
+) -> Vec<DocTableEntry> {
+    let group_by_date = matches!(sort, "updated" | "created");
+    let group_by_expiry = sort == "expiring";
+    if !group_by_date && !group_by_expiry {
+        return items
+            .into_iter()
+            .map(|doc| DocTableEntry::Doc {
+                doc: Box::new(doc),
+                is_search,
+            })
+            .collect();
+    }
+
+    let order: &[&'static str] = if group_by_expiry {
+        &["Expired", "Next 30 days", "Later", "No expiry"]
+    } else {
+        &["Today", "This Week", "This Month", "Earlier"]
+    };
+
+    let mut buckets: BTreeMap<&'static str, Vec<ContentDocumentSummary>> = BTreeMap::new();
+    items.into_iter().for_each(|doc| {
+        let key = if group_by_expiry {
+            expiry_group_label(doc.days_left)
+        } else {
+            date_label(&doc.updated_at)
+        };
+        buckets.entry(key).or_default().push(doc);
+    });
+
+    let mut flat = Vec::new();
+    order.iter().for_each(|&lbl| {
+        if let Some(docs) = buckets.remove(lbl) {
+            flat.push(DocTableEntry::Group(lbl));
+            docs.into_iter().for_each(|doc| {
+                flat.push(DocTableEntry::Doc {
+                    doc: Box::new(doc),
+                    is_search,
+                });
+            });
+        }
+    });
+    flat
+}
+
+pub(super) fn build_doc_table_entries(
+    items: Vec<ContentDocumentSummary>,
+    sort: &str,
+    is_search: bool,
+    now_ms: f64,
+) -> Vec<DocTableEntry> {
+    build_doc_table_entries_with(items, sort, is_search, |iso| date_group_label(iso, now_ms))
+}
+
+pub(super) fn is_archivable_row(doc: &ContentDocumentSummary) -> bool {
+    doc.archived_at.is_none() && doc.my_access == "owner"
+}
+
+pub(super) fn date_group_label_from_ms(ts_ms: f64, today_start_ms: f64) -> &'static str {
+    if !ts_ms.is_finite() || !today_start_ms.is_finite() {
+        return "Earlier";
+    }
+    if ts_ms >= today_start_ms {
+        "Today"
+    } else if ts_ms >= today_start_ms - 6.0 * 86_400_000.0 {
+        "This Week"
+    } else if ts_ms >= today_start_ms - 29.0 * 86_400_000.0 {
+        "This Month"
+    } else {
+        "Earlier"
+    }
+}
+
+pub(super) fn date_group_label(iso: &str, now_ms: f64) -> &'static str {
+    let ts = js_sys::Date::parse(iso);
+    if !ts.is_finite() {
+        return "Earlier";
+    }
+    let now_date = js_sys::Date::new(&wasm_bindgen::JsValue::from_f64(now_ms));
+    let today_start = js_sys::Date::new_with_year_month_day(
+        now_date.get_full_year(),
+        now_date.get_month() as i32,
+        now_date.get_date() as i32,
+    )
+    .get_time();
+    date_group_label_from_ms(ts, today_start)
+}
+
+pub(super) fn expiry_group_label(days_left: Option<i32>) -> &'static str {
+    match days_left {
+        Some(d) if d < 0 => "Expired",
+        Some(d) if d <= 30 => "Next 30 days",
+        Some(_) => "Later",
+        None => "No expiry",
+    }
+}
+
+pub(super) fn default_sort_for_view(searching: bool, expiring: bool) -> &'static str {
+    if searching {
+        "relevance"
+    } else if expiring {
+        "expiring"
+    } else {
+        "updated"
+    }
+}
+
+pub(super) fn resolve_effective_sort(
+    searching: bool,
+    expiring: bool,
+    chosen: Option<String>,
+) -> String {
+    if let Some(sort) = chosen
+        && (searching || sort != "relevance")
+    {
+        return sort;
+    }
+    default_sort_for_view(searching, expiring).to_string()
+}
+
+/// Toggle `tag_val` in `current`. Returns `None` when adding would exceed `MAX_FILTER_TAGS`.
+pub(super) fn toggle_tag_list(mut current: Vec<String>, tag_val: String) -> Option<Vec<String>> {
+    if let Some(pos) = current.iter().position(|t| t == &tag_val) {
+        current.remove(pos);
+        Some(current)
+    } else if current.len() < MAX_FILTER_TAGS {
+        current.push(tag_val);
+        Some(current)
+    } else {
+        None
+    }
+}
