@@ -43,22 +43,20 @@ struct Chunk {
 fn chunks(title: &str, body: &str) -> Vec<Chunk> {
     // Postgres substring offsets count Unicode characters, not UTF-8 bytes.
     let chars: Vec<_> = body.chars().collect();
-    let mut chunks = Vec::new();
-    let mut start = 0;
-    loop {
-        let end = (start + WINDOW).min(chars.len());
-        let passage: String = chars[start..end].iter().collect();
-        chunks.push(Chunk {
-            start: start as i32,
-            end: end as i32,
-            input: format!("{title}\n{passage}"),
-        });
-        if end == chars.len() {
-            break;
-        }
-        start = end - OVERLAP;
-    }
-    chunks
+    // A chunk that starts within the last OVERLAP characters would repeat the previous one.
+    let starts = 0..chars.len().saturating_sub(OVERLAP).max(1);
+    starts
+        .step_by(WINDOW - OVERLAP)
+        .map(|start| {
+            let end = (start + WINDOW).min(chars.len());
+            let passage: String = chars[start..end].iter().collect();
+            Chunk {
+                start: start as i32,
+                end: end as i32,
+                input: format!("{title}\n{passage}"),
+            }
+        })
+        .collect()
 }
 
 type Candidate = (Uuid, i32, String, String);

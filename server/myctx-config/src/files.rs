@@ -1,5 +1,4 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
-use std::ffi::OsString;
 use std::fs;
 use std::path::{Component, Path, PathBuf};
 
@@ -729,25 +728,14 @@ fn resolve_local_path_for_overlap(path: &Path) -> PathBuf {
         path.to_path_buf()
     };
     let normalized = normalize_lexical_path(&anchored);
-    let mut tail: Vec<OsString> = Vec::new();
-    let mut cursor = normalized.as_path();
-    loop {
-        if let Ok(canonical_ancestor) = fs::canonicalize(cursor) {
-            let mut resolved = canonical_ancestor;
-            tail.into_iter().rev().for_each(|seg| {
-                resolved.push(seg);
-            });
-            return resolved;
-        }
-        let Some(file_name) = cursor.file_name() else {
-            return normalized;
-        };
-        tail.push(file_name.to_os_string());
-        let Some(parent) = cursor.parent() else {
-            return normalized;
-        };
-        cursor = parent;
-    }
+    normalized
+        .ancestors()
+        .find_map(|ancestor| {
+            let mut resolved = fs::canonicalize(ancestor).ok()?;
+            resolved.extend(normalized.strip_prefix(ancestor).ok()?);
+            Some(resolved)
+        })
+        .unwrap_or(normalized)
 }
 
 fn path_components_equal(a: Component<'_>, b: Component<'_>, case_insensitive: bool) -> bool {

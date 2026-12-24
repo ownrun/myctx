@@ -73,56 +73,56 @@ where
 /// Returns `(stripped_subject, had_reply_or_forward_prefix)`.
 fn strip_subject_prefixes_preserve_case(subject: &str) -> (String, bool) {
     let cleaned = clean_single_line(subject, DocumentTitle::MAX_CHARS);
-    let mut rest = cleaned.as_str();
-    let mut had_reply_or_fwd = false;
-
-    loop {
-        rest = rest.trim_start();
-        if rest.is_empty() {
-            break;
-        }
-
-        // Strip leading `[list-tag]` prefix when followed by a closing `]`.
-        if let Some(after_open) = rest.strip_prefix('[')
-            && let Some(close_idx) = after_open.find(']')
-            && close_idx > 0
-            && !after_open[..close_idx].contains('[')
-        {
-            rest = &after_open[close_idx + 1..];
-            continue;
-        }
-
-        // Strip leading `Re:`, `Fwd:`, `Fw:`, `Aw:`, `Sv:` (case-insensitive, optional `[2]`/`(2)`).
-        let after_prefix = ["fwd", "fw", "re", "aw", "sv"]
-            .into_iter()
-            .find_map(|prefix| {
-                let (head, mut after) = rest.split_at_checked(prefix.len())?;
-                if !head.eq_ignore_ascii_case(prefix) {
-                    return None;
-                }
-                if let Some(after_br) = after.strip_prefix('[')
-                    && let Some(close_idx) = after_br.find(']')
-                    && close_idx > 0
-                    && after_br[..close_idx].bytes().all(|b| b.is_ascii_digit())
-                {
-                    after = &after_br[close_idx + 1..];
-                } else if let Some(after_par) = after.strip_prefix('(')
-                    && let Some(close_idx) = after_par.find(')')
-                    && close_idx > 0
-                    && after_par[..close_idx].bytes().all(|b| b.is_ascii_digit())
-                {
-                    after = &after_par[close_idx + 1..];
-                }
-                after.trim_start().strip_prefix(':')
-            });
-        let Some(after_colon) = after_prefix else {
-            break;
-        };
-        had_reply_or_fwd = true;
-        rest = after_colon;
-    }
+    let (rest, had_reply_or_fwd) = std::iter::successors(
+        Some((cleaned.as_str(), false)),
+        |&(rest, had_reply_or_fwd)| {
+            let (rest, reply_or_fwd) = strip_subject_prefix(rest)?;
+            Some((rest, had_reply_or_fwd || reply_or_fwd))
+        },
+    )
+    .last()
+    .unwrap_or((cleaned.as_str(), false));
 
     (rest.trim().to_string(), had_reply_or_fwd)
+}
+
+/// Strip one leading prefix. Returns the rest and whether it was a reply or forward prefix.
+fn strip_subject_prefix(subject: &str) -> Option<(&str, bool)> {
+    let rest = subject.trim_start();
+
+    // Strip leading `[list-tag]` prefix when followed by a closing `]`.
+    if let Some(after_open) = rest.strip_prefix('[')
+        && let Some(close_idx) = after_open.find(']')
+        && close_idx > 0
+        && !after_open[..close_idx].contains('[')
+    {
+        return Some((&after_open[close_idx + 1..], false));
+    }
+
+    // Strip leading `Re:`, `Fwd:`, `Fw:`, `Aw:`, `Sv:` (case-insensitive, optional `[2]`/`(2)`).
+    let after_colon = ["fwd", "fw", "re", "aw", "sv"]
+        .into_iter()
+        .find_map(|prefix| {
+            let (head, mut after) = rest.split_at_checked(prefix.len())?;
+            if !head.eq_ignore_ascii_case(prefix) {
+                return None;
+            }
+            if let Some(after_br) = after.strip_prefix('[')
+                && let Some(close_idx) = after_br.find(']')
+                && close_idx > 0
+                && after_br[..close_idx].bytes().all(|b| b.is_ascii_digit())
+            {
+                after = &after_br[close_idx + 1..];
+            } else if let Some(after_par) = after.strip_prefix('(')
+                && let Some(close_idx) = after_par.find(')')
+                && close_idx > 0
+                && after_par[..close_idx].bytes().all(|b| b.is_ascii_digit())
+            {
+                after = &after_par[close_idx + 1..];
+            }
+            after.trim_start().strip_prefix(':')
+        })?;
+    Some((after_colon, true))
 }
 
 /// Iteratively strip leading `Re:`, `Fwd:`, `Fw:`, `Aw:`, `Sv:`, and `[tag]` list prefixes,
