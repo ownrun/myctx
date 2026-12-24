@@ -83,7 +83,7 @@ async fn worker(env: &TestServer, model: Option<&str>, calls: &AtomicUsize) -> R
         context.document_embeddings,context.target_embeddings,vault.files,vault.file_pages,vault.file_terms").await?;
     let alice = env.alice_web().await?;
     let full = env.mint_jwt_with_scopes("rauthy-sub-alice", READ_SCOPES)?;
-    let circle = env.mint_jwt_with_scopes("rauthy-sub-bob", READ_SCOPES)?;
+    let shared = env.mint_jwt_with_scopes("rauthy-sub-bob", READ_SCOPES)?;
     let text = env.mint_jwt_with_scopes("rauthy-sub-kid", READ_SCOPES)?;
     let restricted = restricted_client(env, &alice).await?;
     let stats: Value = sqlx::query_scalar(include_str!("stats.sql"))
@@ -103,7 +103,7 @@ async fn worker(env: &TestServer, model: Option<&str>, calls: &AtomicUsize) -> R
             "console" => None,
             "mcp" => Some(&full),
             "selected" => Some(&restricted),
-            "circle" => Some(&circle),
+            "shared" => Some(&shared),
             "text" => Some(&text),
             _ => bail!("unknown search client"),
         };
@@ -131,7 +131,7 @@ async fn worker(env: &TestServer, model: Option<&str>, calls: &AtomicUsize) -> R
             "unexpected query encoder call count"
         );
         check_page(&result, client, query, semantic, size)
-            .with_context(|| format!("checking {line}"))?;
+            .with_context(|| format!("checking {line} after {ms:.1} ms"))?;
         println!(
             "{}",
             json!({"ms":ms,"hits":after.0-before.0,"reads":after.1-before.1,"temp":after.2-before.2})
@@ -179,12 +179,14 @@ fn check_page(result: &Value, client: &str, query: &str, semantic: bool, size: i
         .context("missing documents")?;
     let limit = if client == "console" { 30 } else { 10 };
     let exact = match query {
-        "lunarledger" => Some(6),
-        "moonquartz" | "quasar" => Some(1),
-        "cobaltfinch" => Some(111),
+        "lunarledger" => Some(corpus::DIRECT_FILE),
+        "moonquartz" | "quasar" => Some(corpus::CIRCLE_PAGE),
+        "cobaltfinch" => Some(corpus::PRIVATE_NOTE),
         _ => None,
     };
-    let hits = if query == "xylophonicvoid" || (query == "cobaltfinch" && client != "mcp") {
+    let hits = if query == "xylophonicvoid"
+        || (query == "cobaltfinch" && matches!(client, "selected" | "shared"))
+    {
         0
     } else if exact.is_some() {
         1
@@ -205,10 +207,10 @@ fn check_page(result: &Value, client: &str, query: &str, semantic: bool, size: i
             n > 0
                 && n / STRIDE < size / BLOCK
                 && match client {
-                    "text" => (261..=BLOCK).contains(&slot),
+                    "text" => corpus::TEXT_OWNER.contains(&slot),
                     "selected" => (1..=SELECTED).contains(&n),
-                    "circle" => (1..=100).contains(&slot),
-                    _ => (1..=260).contains(&slot),
+                    "shared" => corpus::CIRCLE.contains(&slot) || corpus::DIRECT.contains(&slot),
+                    _ => corpus::OWNER.contains(&slot),
                 },
             "inaccessible or archived document {n}"
         );
@@ -219,7 +221,7 @@ fn check_page(result: &Value, client: &str, query: &str, semantic: bool, size: i
         );
         if client == "console" {
             ensure!(
-                doc["file_count"] == corpus::files(slot),
+                doc["file_count"] == corpus::attachments(slot).0,
                 "wrong file count for {n}"
             );
         }
@@ -236,10 +238,13 @@ fn check_page(result: &Value, client: &str, query: &str, semantic: bool, size: i
             ensure!(doc["match_type"] == "semantic", "missing semantic match");
         }
     }
-    if semantic && client != "text" {
+    // The fixture keeps both query terms out of filenames and extracted
+    // pages. File evidence for this query must come from vector ranking.
+    if query == "repo review" || semantic {
+        let has_file = docs.iter().any(|d| d["matches"][0]["filename"].is_string());
         ensure!(
-            docs.iter().any(|d| d["matches"][0]["filename"].is_string()),
-            "missing semantic file"
+            has_file == (semantic && client != "text"),
+            "unexpected file evidence for {client} {query}: {has_file}"
         );
     }
     if query == "repo review" && client != "text" {

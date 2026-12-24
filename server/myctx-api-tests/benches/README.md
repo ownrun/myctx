@@ -35,10 +35,20 @@ cargo bench --locked --profile dev -p myctx-api-tests --bench search -- --worklo
 
 The [Rust generator](search/corpus.rs) repeats a deterministic block of
 fictional documents. Most have no files. A few parents hold most attachments
-and long extracted pages. Body lengths vary independently of file counts.
-English and Russian text, archived documents, multiple owners and overlapping
-direct and circle grants exercise the search and access paths. Broad matches
-grow with the corpus. Rare matches stay unique.
+and long extracted pages. Body lengths and attachment counts vary independently
+so a narrow selection still includes both text and file work. Broad matches
+grow with the corpus. The selected client keeps the same grant at every size.
+
+The first block contains three unique lookups. They distinguish the two ways
+a reader can gain access and check that private content stays private.
+
+| Lookup | Where the term appears | Expected result for the shared client |
+|---|---|---|
+| `moonquartz` | End of a long extracted page | One parent through the circle alone |
+| `lunarledger` | Filename | One parent through a direct grant alone |
+| `cobaltfinch` | Private note and archived copies | No results, while the owner sees one active note |
+
+Other documents have both grants. Each parent can appear only once.
 
 The worker [loads the blocks](search/fixture.sql) in bounded transactions
 and checks the [database counts](search/stats.sql) before measuring.
@@ -60,14 +70,13 @@ A third owns only text documents.
 The [case list](search/main.rs) covers these paths.
 
 - With embeddings off, `repo review` matches both terms without an exact
-  phrase. Other queries exercise common words, a rare hit hidden from
-  restricted clients, a filename, a term deep in an extracted page
-  accessible through a circle and an empty result.
+  phrase. The worker also checks the unique lookups, a common word and a miss.
 - In fallback mode, a keyword hit skips the encoder. A keyword miss triggers
   semantic search and counts toward latency. The `quasar` query must yield
   a single parent even when hundreds of its passages qualify.
 - In hybrid mode, `repo review` combines concurrent keyword and semantic
-  ranking. The text-only owner has no matching keywords.
+  ranking. Both terms occur only in document bodies, so a file match proves
+  the semantic branch contributed. The text-only owner has no matching keywords.
 
 Timing includes request authentication, database work, response
 serialization and client JSON decoding. Setup, sign-in, token issuance,

@@ -9,6 +9,9 @@ SELECT jsonb_build_object(
     'pages',(SELECT count(*) FROM vault.file_pages),
     'body_vectors',(SELECT count(*) FROM context.document_embeddings),
     'name_vectors',(SELECT names FROM targets),'page_vectors',(SELECT passages FROM targets),
-    'direct_reads',(SELECT count(*) FROM context.document_members WHERE role='read'),
-    'circle_links',(SELECT count(*) FROM context.document_circles))
+    'circle_only',count(*) FILTER (WHERE c.document_id IS NOT NULL AND m.document_id IS NULL),
+    'direct_only',count(*) FILTER (WHERE c.document_id IS NULL AND m.document_id IS NOT NULL),
+    'both_grants',count(*) FILTER (WHERE c.document_id IS NOT NULL AND m.document_id IS NOT NULL))
 FROM context.documents d LEFT JOIN files f ON d.id=f.document_id
+LEFT JOIN context.document_circles c ON c.document_id=d.id
+LEFT JOIN context.document_members m ON m.document_id=d.id AND m.role='read'

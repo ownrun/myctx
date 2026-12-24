@@ -130,7 +130,7 @@ fn history_uses_recent_matching_runs_and_resets_on_change() -> Result<()> {
 
 #[test]
 fn scaling_preserves_skew_and_one_live_rare_hit() -> Result<()> {
-    use corpus::{ARCHIVED, BLOCK, SELECTED, STRIDE, layout};
+    use corpus::{ARCHIVED, BLOCK, STRIDE, layout};
     let first = layout(0);
     assert_eq!(first, layout(0));
     let mut rare = Vec::new();
@@ -139,7 +139,7 @@ fn scaling_preserves_skew_and_one_live_rare_hit() -> Result<()> {
         assert_eq!(docs.len(), (BLOCK + ARCHIVED) as usize);
         let mut both = 0;
         let mut partial = 0;
-        let mut selected_files = 0;
+        let mut heavy_files = 0;
         let mut body_chunks = 0;
         for (index, doc) in docs.iter().enumerate() {
             let slot = index as i32 + 1;
@@ -160,17 +160,51 @@ fn scaling_preserves_skew_and_one_live_rare_hit() -> Result<()> {
             if terms.contains("cobaltfinch") {
                 rare.push(doc["n"].as_i64().context("n")?);
             }
-            if slot <= SELECTED {
-                selected_files += doc["files"].as_i64().context("files")?;
+            let files = doc["files"].as_i64().context("files")?;
+            if files > 20 {
+                heavy_files += files;
             }
+            assert!(doc["pages"].as_array().context("pages")?.len() <= files as usize);
             body_chunks += doc["chunks"].as_i64().context("chunks")?;
         }
         let stats = corpus::expected_counts(1, true);
         assert_eq!((both, partial), (24, 40));
-        assert_eq!(stats["heavy_files"], selected_files);
+        assert_eq!(stats["heavy_files"], heavy_files);
         assert_eq!(stats["body_vectors"], body_chunks);
     }
-    assert_eq!(rare, [111]);
+    assert_eq!(rare, [i64::from(corpus::PRIVATE_NOTE)]);
+    Ok(())
+}
+
+#[test]
+fn unique_lookups_isolate_grants_and_selection_mixes_file_counts() -> Result<()> {
+    let first = corpus::layout(0);
+    let docs = first.as_array().context("batch")?;
+    let selected = &docs[..corpus::SELECTED as usize];
+    assert!(selected.iter().any(|d| d["files"] == 0));
+    assert!(selected.iter().any(|d| d["files"] == 1));
+    assert!(
+        selected
+            .iter()
+            .any(|d| d["files"].as_i64().is_some_and(|n| n > 20))
+    );
+
+    let page = &docs[(corpus::CIRCLE_PAGE - 1) as usize];
+    let file = &docs[(corpus::DIRECT_FILE - 1) as usize];
+    let note = &docs[(corpus::PRIVATE_NOTE - 1) as usize];
+    assert!(page["deep_hit"] == true && page["pages"][0].as_i64().context("deep page")? > 100);
+    assert!(file["name_hit"] == true && file["files"].as_i64().context("named file")? > 0);
+    assert!(page["circle"] == true && page["direct"] == false);
+    assert!(file["circle"] == false && file["direct"] == true);
+    assert!(note["circle"] == false && note["direct"] == false);
+    assert!(note["n"].as_i64().context("private note")? > i64::from(corpus::SELECTED));
+    let next = corpus::layout(1);
+    assert!(
+        next.as_array()
+            .context("second batch")?
+            .iter()
+            .all(|d| d["deep_hit"] == false && d["name_hit"] == false)
+    );
     Ok(())
 }
 

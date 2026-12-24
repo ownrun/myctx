@@ -27,5 +27,5 @@ INSERT INTO context.target_embeddings
     (document_id,model,file_id,label,page_no,extractor,chunk_no,start_char,end_char,embedding)
 SELECT id,current_setting('bench.model'),file_id,filename,1,current_setting('bench.extractor')::int,
        k,k*1440,least(k*1440+1600,(chunks-1)*1440+800),
-       pg_temp.embedding(CASE WHEN k=0 OR n=1 THEN 0.61 ELSE 0.1 END::real,n=1)
+       pg_temp.embedding(CASE WHEN k=0 OR deep_hit THEN 0.61 ELSE 0.1 END::real,deep_hit)
 FROM pages CROSS JOIN LATERAL generate_series(0,chunks-1) k;
