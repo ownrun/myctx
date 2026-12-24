@@ -200,6 +200,12 @@ jobs:
           persist-credentials: false
       - name: Check workspace formatting and import groups
         run: ./scripts/fmt.sh --check
+      - name: Cache lint dependencies and compiler driver
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          cache-directories: ~/.dylint_drivers
+      - name: Run workspace Dylint rules
+        run: .github/ci/dylint.sh --install
 
   rust:
     needs: checks
