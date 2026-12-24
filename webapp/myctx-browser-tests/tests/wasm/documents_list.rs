@@ -394,7 +394,7 @@ async fn palette_search_resets_origin_filter_and_reuses_preview_in_one_request()
     page.keyboard().press("Control+k").await?;
     let palette = page.get_by_role("dialog", Some(NameMatch::contains("Quick jump and search")));
     let input = palette.get_by_role(
-        "textbox",
+        "combobox",
         Some(NameMatch::contains("Search all spaces or jump to view")),
     );
     input.fill("connector").await?;

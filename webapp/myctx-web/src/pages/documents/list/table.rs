@@ -60,6 +60,7 @@ pub(super) fn DocumentTable(
         <section
             class="doc-table"
             class:doc-table-selecting=move || bulk.select_mode.get()
+            role="table"
             aria-label="Documents"
         >
             <div class="doc-table-head" role="row">
@@ -91,7 +92,11 @@ pub(super) fn DocumentTable(
                         />
                     </div>
                 </Show>
-                <div class="doc-col-title" role="columnheader">
+                <div
+                    class="doc-col-title"
+                    role="columnheader"
+                    aria-sort=move || (effective_sort.get() == "title").then_some("ascending")
+                >
                     <button
                         type="button"
                         class="col-sort-btn"
@@ -112,7 +117,11 @@ pub(super) fn DocumentTable(
                 <div class="doc-col-tags" role="columnheader">
                     <span class="col-static-label">"Tags"</span>
                 </div>
-                <div class="doc-col-ver" role="columnheader">
+                <div
+                    class="doc-col-ver"
+                    role="columnheader"
+                    aria-sort=move || (effective_sort.get() == "version").then_some("descending")
+                >
                     <button
                         type="button"
                         class="col-sort-btn"
@@ -127,7 +136,11 @@ pub(super) fn DocumentTable(
                         </Show>
                     </button>
                 </div>
-                <div class="doc-col-expiry" role="columnheader">
+                <div
+                    class="doc-col-expiry"
+                    role="columnheader"
+                    aria-sort=move || (effective_sort.get() == "expiring").then_some("ascending")
+                >
                     <button
                         type="button"
                         class="col-sort-btn"
@@ -142,7 +155,11 @@ pub(super) fn DocumentTable(
                         </Show>
                     </button>
                 </div>
-                <div class="doc-col-updated" role="columnheader">
+                <div
+                    class="doc-col-updated"
+                    role="columnheader"
+                    aria-sort=move || (effective_sort.get() == "updated").then_some("descending")
+                >
                     <button
                         type="button"
                         class="col-sort-btn col-sort-right"

@@ -139,7 +139,7 @@
 .btn-ghost:hover:not(:disabled) { background: var(--hover-wash); border-color: transparent; color: var(--fg); }
 .btn-danger { border-color: var(--border-input); color: var(--danger); background: var(--surface); box-shadow: var(--btn-shadow); }
 .btn-danger:hover:not(:disabled) { background: var(--danger-soft); border-color: var(--danger-border); color: var(--danger); }
-.btn-danger-solid { background: var(--danger); border-color: var(--danger); color: #FFFFFF; box-shadow: var(--primary-shadow); }
+.btn-danger-solid { background: var(--danger-solid-bg); border-color: var(--danger-solid-bg); color: var(--danger-solid-fg); box-shadow: var(--primary-shadow); }
 .btn-danger-solid:hover:not(:disabled) { background: var(--danger-hover); border-color: var(--danger-hover); }
 
 .icon-btn {
@@ -488,7 +488,7 @@ input[type="text"].link-search-input {
 .sheet-layer {
   position: fixed;
   inset: 0;
-  z-index: 70;
+  z-index: 115;
   display: flex;
   flex-direction: column;
   justify-content: flex-end;

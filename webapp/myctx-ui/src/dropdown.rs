@@ -1,9 +1,14 @@
+use std::sync::atomic::{AtomicU64, Ordering};
+
 use leptos::ev;
+use leptos::portal::Portal;
 use leptos::prelude::*;
 use wasm_bindgen::JsCast;
 use wasm_bindgen::closure::Closure;
 
 use crate::icon::{Icon, IconName, IconSize};
+
+static NEXT_DROPDOWN_ID: AtomicU64 = AtomicU64::new(1);
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DropdownOption {
@@ -119,12 +124,37 @@ pub fn DropdownMenu(
     #[prop(optional)] on_open_change: Option<Callback<bool>>,
     on_select: Callback<String>,
 ) -> impl IntoView {
+    let uid = NEXT_DROPDOWN_ID.fetch_add(1, Ordering::Relaxed);
     let (open, set_open) = signal(false);
     let (flip_up, set_flip_up) = signal(false);
     let (is_mobile_sheet, set_is_mobile_sheet) = signal(false);
     let (focus_idx, set_focus_idx) = signal(Option::<usize>::None);
     let root_ref = NodeRef::<leptos::html::Div>::new();
     let trigger_ref = NodeRef::<leptos::html::Button>::new();
+    let sheet_ref = NodeRef::<leptos::html::Div>::new();
+    let sheet_close_ref = NodeRef::<leptos::html::Button>::new();
+
+    let focus_trigger = move || {
+        if let Some(btn) = trigger_ref.get_untracked() {
+            crate::hooks::try_focus(&btn);
+        }
+    };
+
+    Effect::new(move || {
+        if open.get()
+            && is_mobile_sheet.get()
+            && let Some(btn) = sheet_close_ref.get()
+            && !crate::hooks::try_focus(&btn)
+        {
+            request_animation_frame(move || {
+                if open.try_get_untracked() == Some(true)
+                    && is_mobile_sheet.try_get_untracked() == Some(true)
+                {
+                    crate::hooks::try_focus(&btn);
+                }
+            });
+        }
+    });
 
     let is_disabled = move || disabled.is_some_and(|d| d.get());
     let is_disabled_untracked = move || disabled.is_some_and(|d| d.get_untracked());
@@ -210,8 +240,15 @@ pub fn DropdownMenu(
                     ev.prevent_default();
                     ev.stop_propagation();
                     toggle_open(false);
-                    if let Some(btn) = trigger_ref.get_untracked() {
-                        crate::hooks::try_focus(&btn);
+                    focus_trigger();
+                }
+                "Tab" => {
+                    if is_mobile_sheet.get_untracked() {
+                        if let Some(sheet) = sheet_ref.get_untracked() {
+                            crate::hooks::trap_dialog_tab(sheet.as_ref(), &ev);
+                        }
+                    } else {
+                        toggle_open(false);
                     }
                 }
                 "ArrowDown" | "ArrowUp" | "Home" | "End" => {
@@ -222,9 +259,25 @@ pub fn DropdownMenu(
                         step_focus_index(&opts, focus_idx.get_untracked(), key.as_str())
                     {
                         set_focus_idx.set(Some(next));
+                        if is_mobile_sheet.get_untracked()
+                            && let Some(el) = web_sys::window()
+                                .and_then(|w| w.document())
+                                .and_then(|d| d.get_element_by_id(&format!("dd-{uid}-opt-{next}")))
+                                .and_then(|el| el.dyn_into::<web_sys::HtmlElement>().ok())
+                        {
+                            crate::hooks::try_focus(&el);
+                        }
                     }
                 }
                 "Enter" | " " => {
+                    let on_sheet_close = is_mobile_sheet.get_untracked()
+                        && sheet_close_ref
+                            .get_untracked()
+                            .zip(ev.target().and_then(|t| t.dyn_into::<web_sys::Node>().ok()))
+                            .is_some_and(|(btn, target)| btn.is_same_node(Some(&target)));
+                    if on_sheet_close {
+                        return;
+                    }
                     if let Some(idx) = focus_idx.get_untracked() {
                         let opts = options.get_untracked();
                         if let Some(chosen) = opts.get(idx).filter(|o| !o.disabled) {
@@ -233,9 +286,7 @@ pub fn DropdownMenu(
                             let val = chosen.value.clone();
                             toggle_open(false);
                             let _ = on_select.try_run(val);
-                            if let Some(btn) = trigger_ref.get_untracked() {
-                                crate::hooks::try_focus(&btn);
-                            }
+                            focus_trigger();
                         }
                     }
                 }
@@ -284,11 +335,21 @@ pub fn DropdownMenu(
     let role_list = if is_select { "listbox" } else { "menu" };
     let role_item = if is_select { "option" } else { "menuitem" };
 
+    let active_descendant = move || {
+        if !open.get() {
+            return None;
+        }
+        let idx = focus_idx.get()?;
+        let valid = options.with(|opts| opts.get(idx).is_some_and(|o| !o.disabled));
+        valid.then(|| format!("dd-{uid}-opt-{idx}"))
+    };
+
     let render_options = move |sheet_mode: bool| {
         let opts = options.get();
         opts.iter()
             .enumerate()
             .map(|(i, opt)| {
+                let opt_id = format!("dd-{uid}-opt-{i}");
                 let prev_group = i.checked_sub(1).and_then(|p| opts.get(p)).and_then(|o| o.group.as_deref());
                 let show_group = opt.group.as_deref().is_some_and(|g| prev_group != Some(g));
                 let group_label = opt.group.clone().unwrap_or_default();
@@ -311,9 +372,11 @@ pub fn DropdownMenu(
                         view! { <div class=cls>{group_label}</div> }
                     })}
                     <button
+                        id=opt_id
                         type="button"
                         role=role_item
                         aria-selected=is_select.then_some(if opt_checked { "true" } else { "false" })
+                        aria-current=(!is_select && opt_checked).then_some("true")
                         disabled=opt_disabled
                         class=move || {
                             let mut cls = String::from("menu-item");
@@ -337,12 +400,15 @@ pub fn DropdownMenu(
                             }
                             toggle_open(false);
                             let _ = on_select.try_run(opt_value.clone());
-                            if let Some(btn) = trigger_ref.get_untracked() {
-                                crate::hooks::try_focus(&btn);
-                            }
+                            focus_trigger();
                         }
                         on:mouseenter=move |_| {
                             if !sheet_mode {
+                                set_focus_idx.set(Some(i));
+                            }
+                        }
+                        on:focus=move |_| {
+                            if sheet_mode && !opt_disabled {
                                 set_focus_idx.set(Some(i));
                             }
                         }
@@ -416,6 +482,7 @@ pub fn DropdownMenu(
                 aria-label=move || aria_label.get()
                 aria-haspopup=role_list
                 aria-expanded=move || if open.get() { "true" } else { "false" }
+                aria-activedescendant=active_descendant
                 disabled=is_disabled
                 title=move || title.map(|t| t.get()).filter(|s| !s.is_empty())
                 on:click=move |_| toggle_open(!open.get_untracked())
@@ -466,41 +533,58 @@ pub fn DropdownMenu(
                                 class=popover_cls
                                 role=role_list
                                 aria-label=move || aria_label.get()
+                                aria-activedescendant=active_descendant
                             >
                                 {move || render_options(false)}
                             </div>
                         }
                     }
                 >
-                    <div class="sheet-layer">
-                        <button
-                            type="button"
-                            class="scrim"
-                            tabindex="-1"
-                            aria-label=move || format!("Close {}", effective_sheet_title())
-                            on:click=move |_| toggle_open(false)
-                        ></button>
-                        <div
-                            class="menu-sheet"
-                            role=role_list
-                            aria-label=effective_sheet_title
-                        >
-                            <div class="menu-sheet-head">
-                                <span class="menu-sheet-title">{effective_sheet_title}</span>
-                                <button
-                                    type="button"
-                                    class="icon-btn"
-                                    aria-label="Close"
-                                    on:click=move |_| toggle_open(false)
+                    <Portal>
+                        <div class="sheet-layer">
+                            <button
+                                type="button"
+                                class="scrim"
+                                tabindex="-1"
+                                aria-label=move || format!("Close {}", effective_sheet_title())
+                                on:click=move |_| {
+                                    toggle_open(false);
+                                    focus_trigger();
+                                }
+                            ></button>
+                            <div
+                                node_ref=sheet_ref
+                                class="menu-sheet"
+                                role="dialog"
+                                aria-modal="true"
+                                aria-label=effective_sheet_title
+                            >
+                                <div class="menu-sheet-head">
+                                    <span class="menu-sheet-title">{effective_sheet_title}</span>
+                                    <button
+                                        node_ref=sheet_close_ref
+                                        type="button"
+                                        class="icon-btn"
+                                        aria-label="Close"
+                                        on:click=move |_| {
+                                            toggle_open(false);
+                                            focus_trigger();
+                                        }
+                                    >
+                                        <Icon name=IconName::Close size=IconSize::Sm />
+                                    </button>
+                                </div>
+                                <div
+                                    class="menu-sheet-list"
+                                    role=role_list
+                                    aria-label=effective_sheet_title
+                                    aria-activedescendant=active_descendant
                                 >
-                                    <Icon name=IconName::Close size=IconSize::Sm />
-                                </button>
-                            </div>
-                            <div class="menu-sheet-list">
-                                {move || render_options(true)}
+                                    {move || render_options(true)}
+                                </div>
                             </div>
                         </div>
-                    </div>
+                    </Portal>
                 </Show>
             </Show>
         </div>

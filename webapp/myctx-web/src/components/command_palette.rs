@@ -704,9 +704,11 @@ pub fn CommandPalette(
                     <input
                         node_ref=input_ref
                         type="text"
+                        role="combobox"
+                        aria-expanded="true"
                         aria-autocomplete="list"
                         aria-controls=LISTBOX_ID
-                        aria-activedescendant=move || active_descendant.get().unwrap_or_default()
+                        aria-activedescendant=move || active_descendant.get()
                         class="palette-input"
                         placeholder="Search documents, files and secrets..."
                         aria-label="Search all spaces or jump to view"
@@ -794,7 +796,7 @@ pub fn CommandPalette(
                         }
                         if !trimmed.is_empty() && !searching.get() && results.get().is_empty() {
                             return view! {
-                                <div class="palette-status">
+                                <div class="palette-status" role="status" aria-live="polite">
                                     {format!("No matches for \"{trimmed}\".")}
                                 </div>
                             }.into_any();

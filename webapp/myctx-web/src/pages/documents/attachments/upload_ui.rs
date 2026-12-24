@@ -177,6 +177,7 @@ pub(super) fn UploadStagingAndProgress(
                                         <input
                                             type="text"
                                             placeholder="Optional file description..."
+                                            aria-label="File description (optional)"
                                             class="u-min-w-240"
                                             disabled=is_resuming
                                             prop:value=move || upload.choice_description.get()

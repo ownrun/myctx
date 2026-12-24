@@ -33,8 +33,9 @@ pub(super) fn FeedCustomizeForm(state: FeedState, hit: EmailFeedHitView) -> impl
             </div>
             <div class="feed-customize-grid">
                 <div class="field">
-                    <label>"Document title"</label>
+                    <label for="feed-import-title">"Document title"</label>
                     <input
+                        id="feed-import-title"
                         type="text"
                         maxlength="240"
                         prop:value=move || state.import_title.get()
@@ -42,8 +43,9 @@ pub(super) fn FeedCustomizeForm(state: FeedState, hit: EmailFeedHitView) -> impl
                     />
                 </div>
                 <div class="field">
-                    <label>"Extra tags"</label>
+                    <label for="feed-import-tags">"Extra tags"</label>
                     <input
+                        id="feed-import-tags"
                         type="text"
                         maxlength="200"
                         placeholder="travel, receipts"
@@ -83,6 +85,7 @@ pub(super) fn FeedCustomizeForm(state: FeedState, hit: EmailFeedHitView) -> impl
                                 <div class="link-form-controls u-mt-6">
                                     <select
                                         class="text-input"
+                                        aria-label="Link relation"
                                         prop:value=move || state.link_relation.get()
                                         on:change=move |ev| state.set_link_relation.set(event_target_value(&ev))
                                     >
@@ -94,6 +97,7 @@ pub(super) fn FeedCustomizeForm(state: FeedState, hit: EmailFeedHitView) -> impl
                                     <input
                                         type="text"
                                         class="link-note-input"
+                                        aria-label="Link note"
                                         placeholder="Optional link note..."
                                         prop:value=move || state.link_note.get()
                                         on:input=move |ev| state.set_link_note.set(event_target_value(&ev))
@@ -108,6 +112,7 @@ pub(super) fn FeedCustomizeForm(state: FeedState, hit: EmailFeedHitView) -> impl
                             <input
                                 type="text"
                                 class="link-search-input"
+                                aria-label="Search documents to link"
                                 placeholder="Search documents to link..."
                                 prop:value=move || state.doc_search_q.get()
                                 on:input=move |ev| {
@@ -127,7 +132,7 @@ pub(super) fn FeedCustomizeForm(state: FeedState, hit: EmailFeedHitView) -> impl
                             {move || {
                                 let docs = state.doc_search_results.get();
                                 (!docs.is_empty()).then(|| view! {
-                                    <div class="link-search-results" role="listbox">
+                                    <div class="link-search-results" role="listbox" aria-label="Document link results">
                                         {docs
                                             .into_iter()
                                             .map(|d| {
@@ -139,6 +144,7 @@ pub(super) fn FeedCustomizeForm(state: FeedState, hit: EmailFeedHitView) -> impl
                                                     <button
                                                         type="button"
                                                         class="link-search-hit"
+                                                        role="option"
                                                         on:click=move |_| {
                                                             state.set_link_target_id.set(Some(id));
                                                             state.set_link_target_label.set(Some(lbl_click.clone()));
@@ -406,7 +412,7 @@ pub(super) fn EmailThreadPreviewBody(state: FeedState, hit: EmailFeedHitView) ->
                                         } else if let Some(err) = err_opt {
                                             view! {
                                                 <div class="flush-error-block feed-thread-error">
-                                                    <div class="flash flash-err"><span>{err}</span></div>
+                                                    <div class="flash flash-err" role="alert"><span>{err}</span></div>
                                                     <button
                                                         type="button"
                                                         class="btn btn-sm"

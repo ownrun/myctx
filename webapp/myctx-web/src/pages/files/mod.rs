@@ -1213,7 +1213,7 @@ pub fn FilesView(
                                 }.into_any()
                             }
                         >
-                            <section class="doc-table files-collection-table" aria-label="Files">
+                            <section class="doc-table files-collection-table" role="table" aria-label="Files">
                                 <div class="doc-table-head files-lib-grid" role="row">
                                     <div class="doc-col-title" role="columnheader">
                                         <span class="col-static-label">"File"</span>

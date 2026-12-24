@@ -55,7 +55,7 @@ async fn search_docs(page: &Page) -> Result<Vec<Value>> {
             && url.query_pairs().any(|(k, v)| k == "q" && v == TITLE)
     });
     page.get_by_role(
-        "textbox",
+        "combobox",
         Some(NameMatch::contains("Search all spaces or jump to view")),
     )
     .fill(TITLE)

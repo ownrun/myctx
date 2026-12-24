@@ -120,10 +120,20 @@ pub(super) fn PrimaryRail(
     let retry_tok = StoredValue::new(session.csrf_token);
     let allow_secrets = session.allow_secrets;
     let sources_enabled = session.sources_enabled;
+    let rail_aside_ref = if drawer_mode {
+        state.sidebar_ref
+    } else {
+        NodeRef::new()
+    };
+    let close_btn_ref = if drawer_mode {
+        state.drawer_close_ref
+    } else {
+        NodeRef::new()
+    };
 
     view! {
         <aside
-            node_ref=state.sidebar_ref
+            node_ref=rail_aside_ref
             class=if drawer_mode { "app-rail app-rail-drawer" } else { "app-rail" }
             aria-label="Primary navigation"
         >
@@ -139,7 +149,7 @@ pub(super) fn PrimaryRail(
                 </button>
                 <div class="rail-brand-actions">
                     <button
-                        node_ref=state.drawer_close_ref
+                        node_ref=close_btn_ref
                         type="button"
                         class="rail-icon-btn"
                         aria-label=if drawer_mode {
