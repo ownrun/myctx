@@ -2,8 +2,9 @@ use myctx_wire::content::ContentDocumentSummary;
 use uuid::Uuid;
 
 use super::model::{
-    MAX_FILTER_TAGS, date_group_label_from_ms, default_sort_for_view, expiry_group_label,
-    is_archivable_row, resolve_effective_sort, toggle_tag_list,
+    DocTableEntry, DocTableKey, MAX_FILTER_TAGS, build_doc_table_entries_with,
+    date_group_label_from_ms, default_sort_for_view, expiry_group_label, is_archivable_row,
+    resolve_effective_sort, toggle_tag_list,
 };
 
 fn sample_summary(my_access: &str, archived_at: Option<&str>) -> ContentDocumentSummary {
@@ -114,4 +115,65 @@ fn toggle_tag_list_adds_removes_and_caps_at_max_filter_tags() {
         after_remove.as_ref().map(Vec::len),
         Some(MAX_FILTER_TAGS - 1)
     );
+}
+
+#[test]
+fn build_doc_table_entries_groups_by_date_or_expiry_and_preserves_stable_keys() {
+    let mut doc_a = sample_summary("owner", None);
+    doc_a.id = Uuid::from_u128(10);
+    doc_a.days_left = Some(5);
+    doc_a.updated_at = "today".to_string();
+
+    let mut doc_b = sample_summary("owner", None);
+    doc_b.id = Uuid::from_u128(20);
+    doc_b.days_left = Some(-2);
+    doc_b.updated_at = "earlier".to_string();
+
+    let by_expiry = build_doc_table_entries_with(
+        vec![doc_a.clone(), doc_b.clone()],
+        "expiring",
+        false,
+        |_| "Earlier",
+    );
+    let expiry_keys: Vec<DocTableKey> = by_expiry.iter().map(DocTableEntry::key).collect();
+    assert_eq!(
+        expiry_keys,
+        vec![
+            DocTableKey::Group("Expired"),
+            DocTableKey::Doc {
+                id: Uuid::from_u128(20),
+                version: 1,
+                archived: false,
+                is_search: false,
+            },
+            DocTableKey::Group("Next 30 days"),
+            DocTableKey::Doc {
+                id: Uuid::from_u128(10),
+                version: 1,
+                archived: false,
+                is_search: false,
+            },
+        ]
+    );
+
+    let flat_title = build_doc_table_entries_with(
+        vec![doc_a.clone(), doc_b.clone()],
+        "title",
+        true,
+        |_| "Today",
+    );
+    assert_eq!(flat_title.len(), 2);
+    assert!(matches!(
+        flat_title[0].key(),
+        DocTableKey::Doc {
+            is_search: true,
+            ..
+        }
+    ));
+
+    let by_date = build_doc_table_entries_with(vec![doc_b, doc_a], "updated", false, |s| {
+        if s == "today" { "Today" } else { "Earlier" }
+    });
+    assert_eq!(by_date[0].key(), DocTableKey::Group("Today"));
+    assert_eq!(by_date[2].key(), DocTableKey::Group("Earlier"));
 }
