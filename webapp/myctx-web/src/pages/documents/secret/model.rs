@@ -1,0 +1,135 @@
+use std::collections::BTreeMap;
+
+use myctx_wire::agents::{ApprovalDecision, SecretApprovalView};
+
+pub(super) const MAX_SECRET_FIELDS: usize = 64;
+pub(super) const MAX_KEY_CHARS: usize = 128;
+pub(super) const SECRET_AUTOHIDE_SECS: u32 = 60;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct SecretFieldRow {
+    pub(super) id: u64,
+    pub(super) key: String,
+    pub(super) value: String,
+}
+
+pub(super) fn format_secret_val(val: &serde_json::Value) -> String {
+    match val {
+        serde_json::Value::Null => String::new(),
+        serde_json::Value::String(s) => s.clone(),
+        other => other.to_string(),
+    }
+}
+
+pub(in crate::pages::documents) fn extract_secret_entries(
+    data: &serde_json::Value,
+) -> Vec<(String, String)> {
+    match data {
+        serde_json::Value::Object(map) => map
+            .iter()
+            .map(|(k, v)| (k.clone(), format_secret_val(v)))
+            .collect(),
+        serde_json::Value::Null => Vec::new(),
+        other => vec![("value".to_string(), format_secret_val(other))],
+    }
+}
+
+pub(super) fn secret_data_to_rows(
+    data: &serde_json::Value,
+    next_id: &mut u64,
+) -> Vec<SecretFieldRow> {
+    let mut rows: Vec<SecretFieldRow> = extract_secret_entries(data)
+        .into_iter()
+        .map(|(key, value)| {
+            *next_id += 1;
+            SecretFieldRow {
+                id: *next_id,
+                key,
+                value,
+            }
+        })
+        .collect();
+    if rows.is_empty() {
+        *next_id += 1;
+        rows.push(SecretFieldRow {
+            id: *next_id,
+            key: String::new(),
+            value: String::new(),
+        });
+    }
+    rows
+}
+
+#[derive(Debug, thiserror::Error)]
+pub(super) enum SecretFieldsError {
+    #[error("Field key exceeds {MAX_KEY_CHARS} characters.")]
+    KeyTooLong,
+    #[error("Duplicate field key \"{0}\".")]
+    DuplicateKey(String),
+    #[error("Add at least one named field before saving.")]
+    Empty,
+    #[error("A vault secret can contain at most {MAX_SECRET_FIELDS} fields.")]
+    TooManyFields,
+}
+
+pub(super) fn validate_secret_rows(
+    rows: &[SecretFieldRow],
+) -> Result<serde_json::Value, SecretFieldsError> {
+    let mut map = serde_json::Map::new();
+    rows.iter().try_for_each(|row| {
+        let k = row.key.trim();
+        if k.is_empty() {
+            return Ok(());
+        }
+        if k.chars().count() > MAX_KEY_CHARS {
+            return Err(SecretFieldsError::KeyTooLong);
+        }
+        if map.contains_key(k) {
+            return Err(SecretFieldsError::DuplicateKey(k.to_owned()));
+        }
+        map.insert(k.to_string(), serde_json::Value::String(row.value.clone()));
+        Ok(())
+    })?;
+    if map.is_empty() {
+        return Err(SecretFieldsError::Empty);
+    }
+    if map.len() > MAX_SECRET_FIELDS {
+        return Err(SecretFieldsError::TooManyFields);
+    }
+    Ok(serde_json::Value::Object(map))
+}
+
+pub(super) fn granted_agents_by_field(
+    approvals: &[SecretApprovalView],
+) -> BTreeMap<String, Vec<String>> {
+    let mut map: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    approvals.iter().for_each(|row| {
+        if row.file_id.is_some() {
+            return;
+        }
+        if !matches!(
+            row.decision,
+            ApprovalDecision::Always | ApprovalDecision::Once
+        ) {
+            return;
+        }
+        let field_key = row.key.clone();
+        let name = row
+            .custom_name
+            .as_deref()
+            .filter(|s| !s.trim().is_empty())
+            .or_else(|| row.default_name.as_deref().filter(|s| !s.trim().is_empty()))
+            .or_else(|| {
+                row.reported_name
+                    .as_deref()
+                    .filter(|s| !s.trim().is_empty())
+            })
+            .unwrap_or(&row.client_id)
+            .to_string();
+        let list = map.entry(field_key).or_default();
+        if !list.contains(&name) {
+            list.push(name);
+        }
+    });
+    map
+}

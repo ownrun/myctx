@@ -176,3 +176,41 @@ fn matches_default_name_keeps_token_grants_distinct_and_scopes_reported_name()
     assert_eq!(by_agent[0].label, "Unknown app");
     Ok(())
 }
+
+#[test]
+fn evaluates_expiry_time_left_and_deadline_formatting_from_ms() {
+    let now = 1_700_000_000_000.0;
+
+    assert!(!is_expired_from_ms(None, now));
+    assert!(!is_expired_from_ms(Some(f64::NAN), now));
+    assert!(!is_expired_from_ms(Some(f64::INFINITY), now));
+    assert!(!is_expired_from_ms(Some(now - 1_000.0), f64::NAN));
+    assert!(!is_expired_from_ms(Some(now + 1.0), now));
+    assert!(is_expired_from_ms(Some(now), now));
+    assert!(is_expired_from_ms(Some(now - 1_000.0), now));
+
+    assert_eq!(time_left_from_ms(f64::NAN, now), None);
+    assert_eq!(time_left_from_ms(now + 60_000.0, f64::NAN), None);
+    assert_eq!(time_left_from_ms(now, now), None);
+    assert_eq!(
+        time_left_from_ms(now + 120_000.0, now).as_deref(),
+        Some("2 minutes")
+    );
+
+    assert_eq!(
+        format_deadline_from_ms("not-a-date", f64::NAN, |_| Some(
+            "should not run".to_string()
+        )),
+        "not-a-date"
+    );
+    assert_eq!(
+        format_deadline_from_ms("2026-12-20T00:00:00Z", now, |_| Some(
+            "Dec 20, 2026, 12:00:00 AM".to_string()
+        )),
+        "Dec 20, 2026, 12:00:00 AM"
+    );
+    assert_eq!(
+        format_deadline_from_ms("2026-12-20T00:00:00Z", now, |_| None),
+        "2026-12-20T00:00:00Z"
+    );
+}

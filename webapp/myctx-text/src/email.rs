@@ -196,7 +196,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn extracts_email_envelope_and_strips_auto_lead() {
+    fn extracts_email_envelope_and_strips_auto_lead() -> Result<(), Box<dyn std::error::Error>> {
         let raw = "\
 Email from Lee <lee@example.com> - Dental receipt
 
@@ -211,15 +211,14 @@ Email from Lee <lee@example.com> - Dental receipt
 Here is the receipt body.
 ";
         let parsed = extract_email_envelope(raw, Some("email:0194f0a01111:42"));
-        assert!(parsed.envelope.is_some());
-        if let Some(env) = parsed.envelope {
-            assert_eq!(env.from.as_deref(), Some("Lee <lee@example.com>"));
-            assert_eq!(env.to.as_deref(), Some("alice@example.com"));
-            assert_eq!(env.source.as_deref(), Some("Personal Mail"));
-            assert_eq!(env.folder.as_deref(), Some("INBOX"));
-            assert_eq!(env.message_id.as_deref(), Some("<m1@example.com>"));
-        }
+        let env = parsed.envelope.ok_or("expected parsed email envelope")?;
+        assert_eq!(env.from.as_deref(), Some("Lee <lee@example.com>"));
+        assert_eq!(env.to.as_deref(), Some("alice@example.com"));
+        assert_eq!(env.source.as_deref(), Some("Personal Mail"));
+        assert_eq!(env.folder.as_deref(), Some("INBOX"));
+        assert_eq!(env.message_id.as_deref(), Some("<m1@example.com>"));
         assert_eq!(parsed.body, "Here is the receipt body.\n");
+        Ok(())
     }
 
     #[test]
@@ -236,7 +235,8 @@ Here is the receipt body.
     }
 
     #[test]
-    fn handles_crlf_folder_override_long_lead_and_missing_from_with_email_key() {
+    fn handles_crlf_folder_override_long_lead_and_missing_from_with_email_key()
+    -> Result<(), Box<dyn std::error::Error>> {
         let crlf_raw = "\
 - **To:** alice@example.com\r\n\
 - **Date:** 2026-12-20T09:00:00Z\r\n\
@@ -245,13 +245,11 @@ Here is the receipt body.
 \r\n\
 Body without separator";
         let parsed = extract_email_envelope(crlf_raw, Some("email:0194f0a01111:7"));
-        assert!(parsed.envelope.is_some());
-        if let Some(env) = parsed.envelope {
-            assert_eq!(env.from, None);
-            assert_eq!(env.to.as_deref(), Some("alice@example.com"));
-            assert_eq!(env.source.as_deref(), Some("Personal Mail"));
-            assert_eq!(env.folder.as_deref(), Some("Receipts"));
-        }
+        let env = parsed.envelope.ok_or("expected parsed email envelope")?;
+        assert_eq!(env.from, None);
+        assert_eq!(env.to.as_deref(), Some("alice@example.com"));
+        assert_eq!(env.source.as_deref(), Some("Personal Mail"));
+        assert_eq!(env.folder.as_deref(), Some("Receipts"));
         assert_eq!(parsed.body, "Body without separator");
 
         // A lead line exceeding 240 chars is not treated as an email intro block.
@@ -259,5 +257,6 @@ Body without separator";
         let parsed_long = extract_email_envelope(&long_lead, Some("email:abc:2"));
         assert!(parsed_long.envelope.is_none());
         assert_eq!(parsed_long.body, long_lead);
+        Ok(())
     }
 }

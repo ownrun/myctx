@@ -56,18 +56,47 @@ fn date_group_and_expiry_group_labels_bucket_boundaries() {
         "This Week"
     );
     assert_eq!(
+        date_group_label_from_ms(today_start - day, today_start),
+        "This Week"
+    );
+    assert_eq!(
         date_group_label_from_ms(today_start - 6.0 * day, today_start),
         "This Week"
+    );
+    assert_eq!(
+        date_group_label_from_ms(today_start - 6.0 * day - 1.0, today_start),
+        "This Month"
     );
     assert_eq!(
         date_group_label_from_ms(today_start - 7.0 * day, today_start),
         "This Month"
     );
     assert_eq!(
+        date_group_label_from_ms(today_start - 29.0 * day, today_start),
+        "This Month"
+    );
+    assert_eq!(
+        date_group_label_from_ms(today_start - 29.0 * day - 1.0, today_start),
+        "Earlier"
+    );
+    assert_eq!(
         date_group_label_from_ms(today_start - 30.0 * day, today_start),
         "Earlier"
     );
     assert_eq!(date_group_label_from_ms(f64::NAN, today_start), "Earlier");
+    assert_eq!(
+        date_group_label_from_ms(f64::INFINITY, today_start),
+        "Earlier"
+    );
+    assert_eq!(
+        date_group_label_from_ms(f64::NEG_INFINITY, today_start),
+        "Earlier"
+    );
+    assert_eq!(date_group_label_from_ms(today_start, f64::NAN), "Earlier");
+    assert_eq!(
+        date_group_label_from_ms(today_start, f64::INFINITY),
+        "Earlier"
+    );
 
     assert_eq!(expiry_group_label(Some(-1)), "Expired");
     assert_eq!(expiry_group_label(Some(0)), "Next 30 days");

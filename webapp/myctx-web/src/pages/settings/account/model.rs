@@ -15,31 +15,6 @@ pub(super) enum PendingAccountAction {
 
 pub(super) type PendingAccountConfirm = PendingConfirm<PendingAccountAction>;
 
-#[cfg(test)]
-pub(super) fn format_audit_details(details: &serde_json::Value) -> String {
-    let Some(map) = details.as_object() else {
-        return String::new();
-    };
-    let mut parts: Vec<String> = Vec::new();
-    let mut keys: Vec<&String> = map.keys().collect();
-    keys.sort();
-    keys.into_iter().for_each(|key| {
-        let Some(val) = map.get(key) else {
-            return;
-        };
-        let rendered = match val {
-            serde_json::Value::Null => return,
-            serde_json::Value::String(s) if s.trim().is_empty() => return,
-            serde_json::Value::String(s) => s.clone(),
-            serde_json::Value::Bool(b) => b.to_string(),
-            serde_json::Value::Number(n) => n.to_string(),
-            other => other.to_string(),
-        };
-        parts.push(format!("{key}={rendered}"));
-    });
-    parts.join(", ")
-}
-
 pub(super) fn provider_display_name(
     provider_id: Option<&str>,
     fallback_issuer: &str,

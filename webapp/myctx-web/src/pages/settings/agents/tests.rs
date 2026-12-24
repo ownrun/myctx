@@ -194,3 +194,42 @@ fn formats_independent_direct_and_circle_inclusion_and_merges_approval_only_agen
     assert_eq!(merged[1].name, "Historical Bot");
     Ok(())
 }
+
+#[test]
+fn checks_agent_connection_and_active_scopes_from_expiry_timestamps() {
+    let now = 1_700_000_000_000.0;
+    assert!(!is_agent_connected_from_exp_ms([], now));
+    assert!(!is_agent_connected_from_exp_ms([now - 1_000.0, now], now));
+    assert!(!is_agent_connected_from_exp_ms(
+        [f64::NAN, f64::INFINITY],
+        now
+    ));
+    assert!(!is_agent_connected_from_exp_ms([now + 60_000.0], f64::NAN));
+    assert!(is_agent_connected_from_exp_ms(
+        [now - 1_000.0, now + 60_000.0],
+        now
+    ));
+
+    let expired_scopes = vec!["sharing:write".to_string()];
+    let active_a = vec!["context:read".to_string(), "vault:read".to_string()];
+    let active_b = vec!["context:read".to_string(), "context:write".to_string()];
+    let scopes = active_agent_scopes_from_exp_ms(
+        [
+            (now - 5_000.0, expired_scopes.as_slice()),
+            (now, expired_scopes.as_slice()),
+            (f64::NAN, expired_scopes.as_slice()),
+            (now + 10_000.0, active_a.as_slice()),
+            (now + 30_000.0, active_b.as_slice()),
+        ],
+        now,
+    );
+    let expected: HashSet<String> = ["context:read", "context:write", "vault:read"]
+        .into_iter()
+        .map(str::to_string)
+        .collect();
+    assert_eq!(scopes, expected);
+    assert!(
+        active_agent_scopes_from_exp_ms([(now + 10_000.0, active_a.as_slice())], f64::NAN)
+            .is_empty()
+    );
+}

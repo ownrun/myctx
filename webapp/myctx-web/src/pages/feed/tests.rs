@@ -2,7 +2,7 @@ use std::collections::{HashMap, HashSet};
 
 use myctx_wire::sources::{
     EmailFeedHitView, EmailImportStatusWire, EmailThreadMemberView, GetEmailOutcomeView,
-    SourceKindWire,
+    PaperlessPreviewOutcomeView, SourceKindWire,
 };
 
 use super::*;
@@ -229,9 +229,10 @@ fn feed_helpers_handle_senders_thread_status_and_filters() {
 }
 
 #[test]
-fn custom_import_fields_validate_space_title_relation_and_note() {
+fn custom_import_fields_validate_space_title_relation_and_note()
+-> Result<(), Box<dyn std::error::Error>> {
     let doc_id = Uuid::now_v7();
-    let ok = build_custom_import_fields(&CustomImportInput {
+    let c = build_custom_import_fields(&CustomImportInput {
         target_space: "family",
         base_title: "Original",
         use_custom: true,
@@ -240,16 +241,13 @@ fn custom_import_fields_validate_space_title_relation_and_note() {
         link_to_id: Some(doc_id),
         link_relation_raw: "evidence_for",
         link_note_raw: "Attached bill",
-    });
-    assert!(ok.is_ok());
-    if let Ok(c) = ok {
-        assert_eq!(c.space.as_deref(), Some("family"));
-        assert_eq!(c.title.as_deref(), Some("Custom Title"));
-        assert_eq!(c.tags, vec!["finance".to_string(), "tax".to_string()]);
-        assert_eq!(c.link_to_id, Some(doc_id));
-        assert_eq!(c.link_relation.as_deref(), Some("evidence_for"));
-        assert_eq!(c.link_note.as_deref(), Some("Attached bill"));
-    }
+    })?;
+    assert_eq!(c.space.as_deref(), Some("family"));
+    assert_eq!(c.title.as_deref(), Some("Custom Title"));
+    assert_eq!(c.tags, vec!["finance".to_string(), "tax".to_string()]);
+    assert_eq!(c.link_to_id, Some(doc_id));
+    assert_eq!(c.link_relation.as_deref(), Some("evidence_for"));
+    assert_eq!(c.link_note.as_deref(), Some("Attached bill"));
 
     // Invalid space fails cleanly with typed error variant.
     let err = build_custom_import_fields(&CustomImportInput {
@@ -263,6 +261,7 @@ fn custom_import_fields_validate_space_title_relation_and_note() {
         link_note_raw: "",
     });
     assert!(matches!(err, Err(FeedImportError::Space(_))));
+    Ok(())
 }
 
 #[test]
@@ -474,4 +473,151 @@ fn feed_list_key_changes_when_partial_thread_member_is_imported() {
             ..
         }
     ));
+}
+
+#[test]
+fn triage_candidate_group_labels_paperless_keys_chains_and_thread_status() {
+    let h1 = sample_hit(SourceKindWire::Imap, "INBOX", 1, EmailImportStatusWire::New);
+    let h2 = sample_hit(SourceKindWire::Imap, "INBOX", 2, EmailImportStatusWire::New);
+    let h3 = sample_hit(SourceKindWire::Imap, "INBOX", 3, EmailImportStatusWire::New);
+    let visible = vec![h1.clone(), h2.clone(), h3.clone()];
+
+    // Advances to next item, falls back to previous when at end, and returns None if missing/solo.
+    assert_eq!(
+        next_triage_candidate(&visible, &hit_key(&h1)),
+        Some(h2.clone())
+    );
+    assert_eq!(next_triage_candidate(&visible, &hit_key(&h3)), Some(h2));
+    assert_eq!(
+        next_triage_candidate(std::slice::from_ref(&h1), &hit_key(&h1)),
+        None
+    );
+    assert_eq!(next_triage_candidate(&[], &hit_key(&h1)), None);
+    let missing = sample_hit(
+        SourceKindWire::Imap,
+        "INBOX",
+        99,
+        EmailImportStatusWire::New,
+    );
+    assert_eq!(next_triage_candidate(&visible, &hit_key(&missing)), None);
+
+    // Table group labels and non-finite date fallbacks.
+    assert_eq!(feed_table_group_label("TODAY"), "Today");
+    assert_eq!(feed_table_group_label("THIS WEEK"), "This Week");
+    assert_eq!(feed_table_group_label("EARLIER"), "Earlier");
+    assert_eq!(feed_table_group_label("OTHER"), "Earlier");
+    assert_eq!(
+        feed_date_group_label_from_ms(f64::NAN, 1_700_000_000_000.0),
+        "EARLIER"
+    );
+    assert_eq!(
+        feed_date_group_label_from_ms(1_700_000_000_000.0, f64::INFINITY),
+        "EARLIER"
+    );
+
+    // hit_doc_id prefers explicit doc_id and falls back to uid; paperless_preview_key matches hit_key.
+    let mut pl = sample_hit(
+        SourceKindWire::Paperless,
+        "",
+        42,
+        EmailImportStatusWire::New,
+    );
+    pl.doc_id = Some(777);
+    assert_eq!(hit_doc_id(&pl), 777);
+    let mut pl_no_doc_id = pl.clone();
+    pl_no_doc_id.doc_id = None;
+    assert_eq!(hit_doc_id(&pl_no_doc_id), 42);
+
+    let pl_preview = PaperlessPreviewOutcomeView {
+        source_id: pl.source_id,
+        source_name: pl.source_name.clone(),
+        doc_id: 777,
+        title: "Clinic bill".to_string(),
+        correspondent: Some("City Clinic".to_string()),
+        document_type: None,
+        tags: Vec::new(),
+        created: None,
+        archive_serial_number: None,
+        original_file_name: None,
+        external_key: "paperless:777".to_string(),
+        external_uri: "https://paperless.example.com/documents/777/".to_string(),
+        default_save_pdf: false,
+        import_status: EmailImportStatusWire::New,
+        existing_document_id: None,
+        existing_space: None,
+        content: "Body".to_string(),
+        content_total_chars: 4,
+        content_truncated: false,
+    };
+    assert_eq!(paperless_preview_key(&pl_preview), hit_key(&pl));
+
+    // is_email_chain and chain_count across IMAP single, IMAP chain, and Paperless.
+    let make_member = |uid: u32, status: EmailImportStatusWire| EmailThreadMemberView {
+        uid,
+        uidvalidity: 7,
+        folder: "INBOX".to_string(),
+        from: "Lee <lee@example.com>".to_string(),
+        subject: format!("Re: {uid}"),
+        date: None,
+        has_attachments: false,
+        external_key: Some(format!("email:{uid}")),
+        import_status: status,
+        existing_document_id: None,
+        existing_space: None,
+        matched: true,
+    };
+
+    assert!(!is_email_chain(&h1));
+    assert_eq!(chain_count(&h1), 1);
+
+    let mut by_count = h1.clone();
+    by_count.thread_count = 4;
+    assert!(is_email_chain(&by_count));
+    assert_eq!(chain_count(&by_count), 4);
+
+    let mut by_members = h1;
+    by_members.thread_count = 1;
+    by_members.thread_messages = vec![
+        make_member(1, EmailImportStatusWire::New),
+        make_member(2, EmailImportStatusWire::Imported),
+        make_member(3, EmailImportStatusWire::Dismissed),
+    ];
+    assert!(is_email_chain(&by_members));
+    assert_eq!(chain_count(&by_members), 3);
+
+    pl.thread_count = 5;
+    assert!(!is_email_chain(&pl));
+    assert_eq!(chain_count(&pl), 1);
+
+    // compute_thread_status precedence: New > Imported > all Dismissed > Archived (including empty).
+    assert_eq!(compute_thread_status(&[]), EmailImportStatusWire::Archived);
+    assert_eq!(
+        compute_thread_status(&[
+            make_member(1, EmailImportStatusWire::Imported),
+            make_member(2, EmailImportStatusWire::New),
+        ]),
+        EmailImportStatusWire::New
+    );
+    assert_eq!(
+        compute_thread_status(&[
+            make_member(1, EmailImportStatusWire::Dismissed),
+            make_member(2, EmailImportStatusWire::Imported),
+            make_member(3, EmailImportStatusWire::Archived),
+        ]),
+        EmailImportStatusWire::Imported
+    );
+    assert_eq!(
+        compute_thread_status(&[
+            make_member(1, EmailImportStatusWire::Dismissed),
+            make_member(2, EmailImportStatusWire::Dismissed),
+        ]),
+        EmailImportStatusWire::Dismissed
+    );
+    assert_eq!(
+        compute_thread_status(&[
+            make_member(1, EmailImportStatusWire::Dismissed),
+            make_member(2, EmailImportStatusWire::Archived),
+        ]),
+        EmailImportStatusWire::Archived
+    );
 }

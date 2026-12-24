@@ -15,30 +15,63 @@ use wasm_bindgen_futures::JsFuture;
 
 use super::model::{ActiveUploadKind, UploadAbortReason, UploadUiState};
 
-struct ActiveRun {
+pub(super) trait AbortHandle {
+    fn abort(&self);
+}
+
+impl AbortHandle for web_sys::AbortController {
+    fn abort(&self) {
+        web_sys::AbortController::abort(self);
+    }
+}
+
+struct ActiveRun<C> {
     seq: u64,
     kind: ActiveUploadKind,
-    controller: web_sys::AbortController,
+    controller: C,
     abort_reason: Rc<RefCell<Option<UploadAbortReason>>>,
     deferred_init_action: Rc<RefCell<PendingInitAction>>,
 }
 
-#[derive(Default)]
-pub(super) struct RunTrackerInner {
+pub(super) struct RunTrackerCore<C> {
     seq: u64,
-    active: Option<ActiveRun>,
+    active: Option<ActiveRun<C>>,
 }
 
-#[derive(Clone)]
-pub(super) struct UploadRunHandle {
+impl<C> Default for RunTrackerCore<C> {
+    fn default() -> Self {
+        Self {
+            seq: 0,
+            active: None,
+        }
+    }
+}
+
+pub(super) type RunTrackerInner = RunTrackerCore<web_sys::AbortController>;
+
+pub(super) struct RunHandleCore<C, S> {
     seq: u64,
-    pub signal: web_sys::AbortSignal,
+    pub signal: S,
     abort_reason: Rc<RefCell<Option<UploadAbortReason>>>,
     deferred_init_action: Rc<RefCell<PendingInitAction>>,
-    tracker: Rc<RefCell<RunTrackerInner>>,
+    tracker: Rc<RefCell<RunTrackerCore<C>>>,
 }
 
-impl UploadRunHandle {
+impl<C, S: Clone> Clone for RunHandleCore<C, S> {
+    fn clone(&self) -> Self {
+        Self {
+            seq: self.seq,
+            signal: self.signal.clone(),
+            abort_reason: Rc::clone(&self.abort_reason),
+            deferred_init_action: Rc::clone(&self.deferred_init_action),
+            tracker: Rc::clone(&self.tracker),
+        }
+    }
+}
+
+pub(super) type UploadRunHandle = RunHandleCore<web_sys::AbortController, web_sys::AbortSignal>;
+
+impl<C, S> RunHandleCore<C, S> {
     pub(super) fn is_current(&self) -> bool {
         self.tracker.borrow().seq == self.seq
     }
@@ -62,12 +95,12 @@ impl UploadRunHandle {
     }
 }
 
-pub(super) fn start_run(
-    tracker: &Rc<RefCell<RunTrackerInner>>,
+fn start_run_with<C: AbortHandle, S>(
+    tracker: &Rc<RefCell<RunTrackerCore<C>>>,
     kind: ActiveUploadKind,
-) -> Option<UploadRunHandle> {
-    let controller = web_sys::AbortController::new().ok()?;
-    let signal = controller.signal();
+    controller: C,
+    signal: S,
+) -> RunHandleCore<C, S> {
     let abort_reason = Rc::new(RefCell::new(None));
     let deferred_init_action = Rc::new(RefCell::new(PendingInitAction::None));
     let mut inner = tracker.borrow_mut();
@@ -84,17 +117,26 @@ pub(super) fn start_run(
         abort_reason: Rc::clone(&abort_reason),
         deferred_init_action: Rc::clone(&deferred_init_action),
     });
-    Some(UploadRunHandle {
+    RunHandleCore {
         seq,
         signal,
         abort_reason,
         deferred_init_action,
         tracker: Rc::clone(tracker),
-    })
+    }
 }
 
-pub(super) fn defer_init_action(
+pub(super) fn start_run(
     tracker: &Rc<RefCell<RunTrackerInner>>,
+    kind: ActiveUploadKind,
+) -> Option<UploadRunHandle> {
+    let controller = web_sys::AbortController::new().ok()?;
+    let signal = controller.signal();
+    Some(start_run_with(tracker, kind, controller, signal))
+}
+
+pub(super) fn defer_init_action<C>(
+    tracker: &Rc<RefCell<RunTrackerCore<C>>>,
     action: PendingInitAction,
 ) -> bool {
     let inner = tracker.borrow();
@@ -107,7 +149,10 @@ pub(super) fn defer_init_action(
 }
 
 /// Abort the active upload run. Returns `true` when an in-flight single-shot upload was cancelled.
-pub(super) fn abort_run(tracker: &Rc<RefCell<RunTrackerInner>>, reason: UploadAbortReason) -> bool {
+pub(super) fn abort_run<C: AbortHandle>(
+    tracker: &Rc<RefCell<RunTrackerCore<C>>>,
+    reason: UploadAbortReason,
+) -> bool {
     let mut inner = tracker.borrow_mut();
     let was_single_shot = reason == UploadAbortReason::Cancel
         && inner
@@ -271,4 +316,161 @@ pub(super) async fn poll_status_until_idle(
         }
     }
     LeasePollOutcome::Transient
+}
+
+#[cfg(test)]
+mod tests {
+    use std::cell::{Cell, RefCell};
+    use std::rc::Rc;
+
+    use myctx_http_client::upload::PendingInitAction;
+
+    use super::{AbortHandle, RunTrackerCore, abort_run, defer_init_action, start_run_with};
+    use crate::pages::documents::attachments::model::{ActiveUploadKind, UploadAbortReason};
+
+    #[derive(Clone, Default)]
+    struct MockAbortController {
+        aborts: Rc<Cell<usize>>,
+    }
+
+    impl MockAbortController {
+        fn abort_count(&self) -> usize {
+            self.aborts.get()
+        }
+    }
+
+    impl AbortHandle for MockAbortController {
+        fn abort(&self) {
+            self.aborts.set(self.aborts.get() + 1);
+        }
+    }
+
+    #[test]
+    fn start_run_supersedes_previous_run_and_aborts_its_controller() {
+        let tracker = Rc::new(RefCell::new(
+            RunTrackerCore::<MockAbortController>::default(),
+        ));
+        let first_ctrl = MockAbortController::default();
+        let first = start_run_with(
+            &tracker,
+            ActiveUploadKind::Multipart,
+            first_ctrl.clone(),
+            (),
+        );
+
+        assert!(first.is_current());
+        assert_eq!(first.abort_reason(), None);
+        assert_eq!(first_ctrl.abort_count(), 0);
+
+        let second_ctrl = MockAbortController::default();
+        let second = start_run_with(
+            &tracker,
+            ActiveUploadKind::SingleShot,
+            second_ctrl.clone(),
+            (),
+        );
+
+        assert!(!first.is_current());
+        assert_eq!(first.abort_reason(), Some(UploadAbortReason::Cancel));
+        assert_eq!(first_ctrl.abort_count(), 1);
+
+        assert!(second.is_current());
+        assert_eq!(second.abort_reason(), None);
+        assert_eq!(second_ctrl.abort_count(), 0);
+    }
+
+    #[test]
+    fn defer_init_action_requires_active_run_and_clears_on_take() {
+        let tracker = Rc::new(RefCell::new(
+            RunTrackerCore::<MockAbortController>::default(),
+        ));
+        assert!(!defer_init_action(&tracker, PendingInitAction::Pause));
+
+        let ctrl = MockAbortController::default();
+        let run = start_run_with(&tracker, ActiveUploadKind::Multipart, ctrl, ());
+        assert_eq!(run.take_deferred_init_action(), PendingInitAction::None);
+
+        assert!(defer_init_action(&tracker, PendingInitAction::Pause));
+        assert_eq!(run.take_deferred_init_action(), PendingInitAction::Pause);
+        assert_eq!(run.take_deferred_init_action(), PendingInitAction::None);
+
+        assert!(defer_init_action(&tracker, PendingInitAction::Pause));
+        assert!(defer_init_action(&tracker, PendingInitAction::Cancel));
+        assert_eq!(run.take_deferred_init_action(), PendingInitAction::Cancel);
+
+        run.finish();
+        assert!(!defer_init_action(&tracker, PendingInitAction::Pause));
+    }
+
+    #[test]
+    fn abort_run_cancel_reports_single_shot_and_invalidates_seq() {
+        let tracker = Rc::new(RefCell::new(
+            RunTrackerCore::<MockAbortController>::default(),
+        ));
+
+        let ss_ctrl = MockAbortController::default();
+        let ss_run = start_run_with(&tracker, ActiveUploadKind::SingleShot, ss_ctrl.clone(), ());
+        assert!(abort_run(&tracker, UploadAbortReason::Cancel));
+        assert!(!ss_run.is_current());
+        assert_eq!(ss_run.abort_reason(), Some(UploadAbortReason::Cancel));
+        assert_eq!(ss_ctrl.abort_count(), 1);
+        assert!(!abort_run(&tracker, UploadAbortReason::Cancel));
+
+        let mp_ctrl = MockAbortController::default();
+        let mp_run = start_run_with(&tracker, ActiveUploadKind::Multipart, mp_ctrl.clone(), ());
+        assert!(!abort_run(&tracker, UploadAbortReason::Cancel));
+        assert!(!mp_run.is_current());
+        assert_eq!(mp_run.abort_reason(), Some(UploadAbortReason::Cancel));
+        assert_eq!(mp_ctrl.abort_count(), 1);
+    }
+
+    #[test]
+    fn abort_run_pause_preserves_seq_and_records_pause_reason() {
+        let tracker = Rc::new(RefCell::new(
+            RunTrackerCore::<MockAbortController>::default(),
+        ));
+        let ctrl = MockAbortController::default();
+        let run = start_run_with(&tracker, ActiveUploadKind::SingleShot, ctrl.clone(), ());
+
+        assert!(!abort_run(&tracker, UploadAbortReason::Pause));
+        assert!(run.is_current());
+        assert_eq!(run.abort_reason(), Some(UploadAbortReason::Pause));
+        assert_eq!(ctrl.abort_count(), 1);
+        assert!(!defer_init_action(&tracker, PendingInitAction::Cancel));
+    }
+
+    #[test]
+    fn finish_clears_only_matching_active_run() {
+        let tracker = Rc::new(RefCell::new(
+            RunTrackerCore::<MockAbortController>::default(),
+        ));
+        let first = start_run_with(
+            &tracker,
+            ActiveUploadKind::Multipart,
+            MockAbortController::default(),
+            (),
+        );
+        let second_ctrl = MockAbortController::default();
+        let second = start_run_with(
+            &tracker,
+            ActiveUploadKind::SingleShot,
+            second_ctrl.clone(),
+            (),
+        );
+
+        // Finishing the superseded run must not clear the newer active run.
+        first.finish();
+        assert!(second.is_current());
+        assert!(defer_init_action(&tracker, PendingInitAction::Pause));
+        assert_eq!(second.take_deferred_init_action(), PendingInitAction::Pause);
+
+        // Finishing the active run clears it without aborting its controller.
+        second.finish();
+        assert!(second.is_current());
+        assert_eq!(second_ctrl.abort_count(), 0);
+        assert!(!defer_init_action(&tracker, PendingInitAction::Pause));
+        assert!(!abort_run(&tracker, UploadAbortReason::Cancel));
+        assert_eq!(second_ctrl.abort_count(), 0);
+        assert!(!second.is_current());
+    }
 }

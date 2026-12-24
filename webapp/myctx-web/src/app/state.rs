@@ -45,7 +45,7 @@ pub struct ShellContext {
     pub on_open_command_palette: Callback<()>,
 }
 
-#[derive(Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) enum ActivePage {
     Documents,
     Document { id: Uuid },
@@ -870,5 +870,105 @@ impl AppState {
             keydown_handle.remove();
             self.preview_handoff.clear();
         });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use myctx_types::{CircleName, SpaceName};
+
+    use super::*;
+    use crate::routes::{CircleRouteTarget, FeedStatusFilter, FileKindFilter, SourceRouteTarget};
+
+    #[test]
+    fn maps_every_console_route_variant_to_active_page() -> Result<(), Box<dyn std::error::Error>> {
+        assert_eq!(
+            ActivePage::from_route(&ConsoleRoute::documents_all()),
+            ActivePage::Documents
+        );
+        assert_eq!(
+            ActivePage::from_route(&ConsoleRoute::Documents {
+                space: Some(SpaceName::try_new("family")?),
+                query: Some("taxes".to_string()),
+                tags: vec!["finance".to_string()],
+                origin: Some("note".to_string()),
+                source_prefix: None,
+                sort: Some("updated".to_string()),
+                expiring: false,
+                archived: true,
+            }),
+            ActivePage::Documents
+        );
+
+        let doc_a = Uuid::from_u128(1);
+        let doc_b = Uuid::from_u128(2);
+        assert_eq!(
+            ActivePage::from_route(&ConsoleRoute::document(doc_a)),
+            ActivePage::Document { id: doc_a }
+        );
+        assert_eq!(
+            ActivePage::from_route(&ConsoleRoute::Document {
+                id: doc_a,
+                view: Some("history".to_string()),
+                hmode: Some("snapshot".to_string()),
+                version: Some(3),
+                compare_from: None,
+            }),
+            ActivePage::Document { id: doc_a }
+        );
+        assert_ne!(
+            ActivePage::from_route(&ConsoleRoute::document(doc_a)),
+            ActivePage::from_route(&ConsoleRoute::document(doc_b))
+        );
+
+        assert_eq!(
+            ActivePage::from_route(&ConsoleRoute::Files {
+                kind: FileKindFilter::Pdf,
+                space: Some(SpaceName::try_new("family")?),
+                query: Some("receipt".to_string()),
+            }),
+            ActivePage::Files
+        );
+
+        assert_eq!(
+            ActivePage::from_route(&ConsoleRoute::Feed {
+                source: Some(Uuid::from_u128(3)),
+                status: FeedStatusFilter::New,
+                query: None,
+                link: None,
+            }),
+            ActivePage::Feed
+        );
+
+        assert_eq!(
+            ActivePage::from_route(&ConsoleRoute::Circles { circle: None }),
+            ActivePage::Circles
+        );
+        assert_eq!(
+            ActivePage::from_route(&ConsoleRoute::Circles {
+                circle: Some(CircleRouteTarget::Detail(CircleName::try_new("family")?)),
+            }),
+            ActivePage::Circles
+        );
+
+        assert_eq!(
+            ActivePage::from_route(&ConsoleRoute::Settings(SettingsRoute::account())),
+            ActivePage::Settings
+        );
+        assert_eq!(
+            ActivePage::from_route(&ConsoleRoute::Settings(SettingsRoute::sources(Some(
+                SourceRouteTarget::New
+            )))),
+            ActivePage::Settings
+        );
+        assert_eq!(
+            ActivePage::from_route(&ConsoleRoute::Settings(SettingsRoute::agents(None))),
+            ActivePage::Settings
+        );
+        assert_eq!(
+            ActivePage::from_route(&ConsoleRoute::Settings(SettingsRoute::secrets(None, None))),
+            ActivePage::Settings
+        );
+        Ok(())
     }
 }
