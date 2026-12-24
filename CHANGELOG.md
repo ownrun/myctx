@@ -31,6 +31,8 @@ Startup no longer reads the whole audit log, which could stop a server with a lo
 
 Saving a document by `external_key` keeps the body, tags and dates that the request leaves out. Send an empty value to clear the body or tags, and use `clear_fields` with the document ID to clear a date. Importing part of a saved email thread is now refused instead of dropping the messages left out.
 
+`myctx db bootstrap` now works with managed PostgreSQL such as Amazon RDS, where the administrator is not a superuser. Use `--connection-limit` to raise the connection limit that all app instances share.
+
 ## v0.1.8
 
 Attachment previews for long files now index word lists by page section so search can generate excerpts without reading entire pages.
