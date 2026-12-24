@@ -73,7 +73,7 @@ async fn wait_for_postgres(options: &PgConnectOptions, seconds: u32) -> Result<P
 }
 
 // Keep the marker in a role comment. It needs CREATEROLE, so neither application
-// role can forge it. Releases up to 0.1.6 used a setting only a superuser can write.
+// role can forge it. Releases up to 0.1.7 used a setting only a superuser can write.
 // Hold the session lock across owner migrations.
 async fn prepare(admin: &mut PgConnection, owner: &str, runtime: &str) -> Result<bool> {
     let locked: bool =

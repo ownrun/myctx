@@ -75,7 +75,7 @@ printf '%s\n' "$MYCTX_MCP_PASSWORD" >runtime
     MYCTX_MCP_PASSWORD_FILE=runtime PGHOST=postgres.example PGPORT=1 \
         "$binary" bootstrap --host 127.0.0.1 --port "${address##*:}" >result.log 2>&1
 ) || { cat result.log >&2; exit 1; }
-# Installations made by 0.1.6 and earlier keep the marker in a setting.
+# Installations made by 0.1.7 and earlier keep the marker in a setting.
 sql 'COMMENT ON ROLE myctx_mcp IS NULL'
 expect_failure 'refusing to adopt'
 sql "ALTER ROLE postgres IN DATABASE context SET myctx.bootstrap = 'ready'"
