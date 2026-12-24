@@ -149,3 +149,89 @@ impl Default for PreviewHandoffSlot {
         Self::new()
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn test_handle(id: u64, query: &str) -> SearchPreviewHandle {
+        SearchPreviewHandle {
+            id,
+            query: query.to_string(),
+            abort: None,
+            state: ArcRwSignal::new(PreviewFetchState::Loading),
+        }
+    }
+
+    #[test]
+    fn document_focus_target_maps_all_search_match_variants() {
+        let secret_hit = SearchMatch::SecretField {
+            key: "wifi_password".to_string(),
+        };
+        assert_eq!(
+            DocumentFocusTarget::from_match(&secret_hit),
+            DocumentFocusTarget::SecretField("wifi_password".to_string())
+        );
+
+        let file_id = Uuid::from_u128(42);
+        let file_hit = SearchMatch::File {
+            file_id,
+            filename: "policy.pdf".to_string(),
+            page: Some(3),
+            excerpt: Some("deductible".to_string()),
+        };
+        assert_eq!(
+            DocumentFocusTarget::from_match(&file_hit),
+            DocumentFocusTarget::File(file_id)
+        );
+
+        let secret_file_id = Uuid::from_u128(99);
+        let secret_file_hit = SearchMatch::SecretFile {
+            file_id: secret_file_id,
+            filename: "passport.pdf".to_string(),
+            page: None,
+        };
+        assert_eq!(
+            DocumentFocusTarget::from_match(&secret_file_hit),
+            DocumentFocusTarget::File(secret_file_id)
+        );
+    }
+
+    #[test]
+    fn preview_handoff_slot_accepts_matches_discards_stale_and_clears() {
+        let owner = Owner::new();
+        owner.with(|| {
+            let slot = PreviewHandoffSlot::default();
+            assert_eq!(slot.seq().get_untracked(), 0);
+            assert!(slot.take_matching("passport").is_none());
+
+            // Accept matching query -> increments seq and takes once.
+            let h1 = test_handle(1, "passport");
+            assert!(!h1.is_aborted());
+            slot.accept(Some(h1));
+            assert_eq!(slot.seq().get_untracked(), 1);
+
+            let taken = slot.take_matching("passport");
+            assert!(taken.is_some());
+            assert_eq!(taken.as_ref().map(|h| h.id), Some(1));
+            assert!(slot.take_matching("passport").is_none());
+
+            // Mismatched query discards the stale handle.
+            slot.accept(Some(test_handle(2, "insurance")));
+            assert_eq!(slot.seq().get_untracked(), 2);
+            assert!(slot.take_matching("other").is_none());
+            assert!(slot.take_matching("insurance").is_none());
+
+            // Accepting None still bumps seq to wake subscribers.
+            slot.accept(None);
+            assert_eq!(slot.seq().get_untracked(), 3);
+
+            // Clear discards unconsumed handle without bumping seq.
+            slot.accept(Some(test_handle(3, "taxes")));
+            assert_eq!(slot.seq().get_untracked(), 4);
+            slot.clear();
+            assert_eq!(slot.seq().get_untracked(), 4);
+            assert!(slot.take_matching("taxes").is_none());
+        });
+    }
+}

@@ -11,7 +11,7 @@ use myctx_http_client::{ApiClientError, ConsoleApi};
 use myctx_types::{CircleName, ShortDescription, SpaceName, Username};
 use myctx_ui::{
     AliveGuard, ConfirmDialogSpec, ConfirmModal, DropdownAlign, DropdownMenu, DropdownOption,
-    DropdownSize, DropdownVariant, FlashError, FolderMascot, GenCounter, Icon, IconName, IconSize,
+    DropdownSize, DropdownVariant, EmptyState, FlashError, GenCounter, Icon, IconName, IconSize,
     LoadingBox, MascotScene, SectionHead, ToggleSwitch,
 };
 use myctx_wire::circles::{
@@ -915,84 +915,98 @@ pub fn CirclesView(
             }.into_any(),
 
             CircleSelection::Detail(target_name) => {
-                let maybe_circle = selected_circle.get();
-                let Some(circle) = maybe_circle else {
-                    let missing_title = target_name.clone();
-                    return view! {
-                        <>
-                            <Show when=is_desktop_rail>
-                                <div class="settings-d2-editor-crumb">
-                                    <button
-                                        type="button"
-                                        class="settings-d2-back-btn"
-                                        on:click=move |_| navigate_target(None)
-                                    >
-                                        <Icon name=IconName::ArrowLeft size=IconSize::Sm />
-                                        <span>"Circles"</span>
-                                    </button>
-                                    <span class="topbar-crumb-sep" aria-hidden="true">"/"</span>
-                                    <span class="topbar-crumb-title">{missing_title.clone()}</span>
-                                </div>
-                            </Show>
-                            {render_refresh_error}
-                            <LoadingBox message=if loading.get() {
-                                format!("Loading circle \"{target_name}\"...")
-                            } else {
-                                format!("Circle \"{target_name}\" is not visible in the current list.")
-                            } />
-                            <Show when=move || !loading.get() && !coordinator.include_archived.get()>
-                                <div class="circles-footer-toggle">
-                                    <button
-                                        type="button"
-                                        class="inline-link"
-                                        on:click=move |_| coordinator.include_archived.set(true)
-                                    >
-                                        "Show archived circles"
-                                    </button>
-                                </div>
-                            </Show>
-                        </>
-                    }.into_any();
-                };
-
-                let me = current_user_store.try_get_value().unwrap_or_default();
-                let is_owner = circle.my_role == "owner";
-                let is_archived = circle.archived_at.is_some();
-                let can_edit_settings = is_owner && !is_archived;
-                let owner_count = circle.members.iter().filter(|m| m.role == "owner").count();
-                let cannot_leave = is_owner && owner_count <= 1;
-                let circle_for_invitees = circle.clone();
-                let space_parsed = SpaceName::try_new(circle.name.clone()).ok();
-
-                let orig_desc = circle.description.clone();
-                let orig_desc_for_input = circle.description.clone();
-                let orig_desc_for_reset = circle.description.clone();
-                let orig_co_own = circle.auto_co_own;
-                let settings_dirty = move || {
-                    can_edit_settings
-                        && (edit_desc.get().trim() != orig_desc.trim()
-                            || edit_auto_co_own.get() != orig_co_own)
-                };
-
-                let cname_crumb = circle.name.clone();
-                let cname_leave = circle.name.clone();
-                let cname_archive = circle.name.clone();
-                let cname_restore = circle.name.clone();
-                let me_for_leave = me.clone();
-
-                let cname_locked = circle.name.clone();
-                let is_circle_busy = Signal::derive(move || {
-                    coordinator.state.with(|m| m.is_locked(&cname_locked))
+                let target_store = StoredValue::new(target_name);
+                let has_selected_circle =
+                    Memo::new(move |_| selected_circle.with(Option::is_some));
+                let is_owner = Memo::new(move |_| {
+                    selected_circle.with(|c| c.as_ref().is_some_and(|c| c.my_role == "owner"))
                 });
-                let cname_reconciling = circle.name.clone();
+                let is_archived = Memo::new(move |_| {
+                    selected_circle.with(|c| c.as_ref().is_some_and(|c| c.archived_at.is_some()))
+                });
+                let can_edit_settings = Memo::new(move |_| is_owner.get() && !is_archived.get());
+                let owner_count = Memo::new(move |_| {
+                    selected_circle.with(|c| {
+                        c.as_ref().map_or(0, |c| {
+                            c.members.iter().filter(|m| m.role == "owner").count()
+                        })
+                    })
+                });
+                let cannot_leave = Memo::new(move |_| is_owner.get() && owner_count.get() <= 1);
+                let members_list = Memo::new(move |_| {
+                    selected_circle.with(|c| c.as_ref().map(|c| c.members.clone()).unwrap_or_default())
+                });
+                let orig_desc = Memo::new(move |_| {
+                    selected_circle.with(|c| {
+                        c.as_ref()
+                            .map(|c| c.description.clone())
+                            .unwrap_or_default()
+                    })
+                });
+                let orig_co_own = Memo::new(move |_| {
+                    selected_circle.with(|c| c.as_ref().is_some_and(|c| c.auto_co_own))
+                });
+                let settings_dirty = move || {
+                    can_edit_settings.get()
+                        && (edit_desc.get().trim() != orig_desc.get().trim()
+                            || edit_auto_co_own.get() != orig_co_own.get())
+                };
+                let is_circle_busy = Signal::derive(move || {
+                    target_store.with_value(|cname| coordinator.state.with(|m| m.is_locked(cname)))
+                });
                 let reconciling_note = Signal::derive(move || {
-                    coordinator
-                        .state
-                        .with(|m| m.reconciling_note(&cname_reconciling).map(str::to_string))
+                    target_store.with_value(|cname| {
+                        coordinator
+                            .state
+                            .with(|m| m.reconciling_note(cname).map(str::to_string))
+                    })
                 });
 
                 view! {
-                    <>
+                    <Show
+                        when=move || has_selected_circle.get()
+                        fallback=move || {
+                            view! {
+                                <>
+                                    <Show when=is_desktop_rail>
+                                        <div class="settings-d2-editor-crumb">
+                                            <button
+                                                type="button"
+                                                class="settings-d2-back-btn"
+                                                on:click=move |_| navigate_target(None)
+                                            >
+                                                <Icon name=IconName::ArrowLeft size=IconSize::Sm />
+                                                <span>"Circles"</span>
+                                            </button>
+                                            <span class="topbar-crumb-sep" aria-hidden="true">"/"</span>
+                                            <span class="topbar-crumb-title">{target_store.get_value()}</span>
+                                        </div>
+                                    </Show>
+                                    {render_refresh_error}
+                                    {move || {
+                                        let name = target_store.get_value();
+                                        let msg = if loading.get() {
+                                            format!("Loading circle \"{name}\"...")
+                                        } else {
+                                            format!("Circle \"{name}\" is not visible in the current list.")
+                                        };
+                                        view! { <LoadingBox message=msg /> }
+                                    }}
+                                    <Show when=move || !loading.get() && !coordinator.include_archived.get()>
+                                        <div class="circles-footer-toggle">
+                                            <button
+                                                type="button"
+                                                class="inline-link"
+                                                on:click=move |_| coordinator.include_archived.set(true)
+                                            >
+                                                "Show archived circles"
+                                            </button>
+                                        </div>
+                                    </Show>
+                                </>
+                            }
+                        }
+                    >
                         <Show when=is_desktop_rail>
                             <div class="settings-d2-editor-crumb">
                                 <button
@@ -1004,8 +1018,8 @@ pub fn CirclesView(
                                     <span>"Circles"</span>
                                 </button>
                                 <span class="topbar-crumb-sep" aria-hidden="true">"/"</span>
-                                <span class="topbar-crumb-title">{cname_crumb.clone()}</span>
-                                {is_archived.then(|| view! {
+                                <span class="topbar-crumb-title">{target_store.get_value()}</span>
+                                {move || is_archived.get().then(|| view! {
                                     <span class="archived-badge">"Archived"</span>
                                 })}
                             </div>
@@ -1037,24 +1051,27 @@ pub fn CirclesView(
                         <section class="section-block" aria-label="Circle overview">
                             <div class="section-head">
                                 <h2>"Overview"</h2>
-                                {(!is_archived).then(|| space_parsed.map(|sp| {
-                                    let href = format!("/?space={}", sp.as_str());
-                                    view! {
-                                        <a
-                                            href=href
-                                            class="btn btn-sm"
-                                            on:click=move |ev: ev::MouseEvent| {
-                                                if !myctx_ui::consume_spa_click(&ev) {
-                                                    return;
+                                {move || (!is_archived.get()).then(|| {
+                                    let space_parsed = SpaceName::try_new(target_store.get_value()).ok();
+                                    space_parsed.map(|sp| {
+                                        let href = format!("/?space={}", sp.as_str());
+                                        view! {
+                                            <a
+                                                href=href
+                                                class="btn btn-sm"
+                                                on:click=move |ev: ev::MouseEvent| {
+                                                    if !myctx_ui::consume_spa_click(&ev) {
+                                                        return;
+                                                    }
+                                                    on_open_space(sp.clone());
                                                 }
-                                                on_open_space(sp.clone());
-                                            }
-                                        >
-                                            <Icon name=IconName::FileText size=IconSize::Sm />
-                                            <span>"View documents"</span>
-                                        </a>
-                                    }
-                                }))}
+                                            >
+                                                <Icon name=IconName::FileText size=IconSize::Sm />
+                                                <span>"View documents"</span>
+                                            </a>
+                                        }
+                                    })
+                                })}
                             </div>
 
                             <form class="surface-box" on:submit=on_save_settings>
@@ -1072,16 +1089,16 @@ pub fn CirclesView(
                                             type="text"
                                             placeholder="Short description of this shared space"
                                             maxlength="300"
-                                            disabled=move || !can_edit_settings || is_circle_busy.get()
+                                            disabled=move || !can_edit_settings.get() || is_circle_busy.get()
                                             prop:value=move || {
-                                                if can_edit_settings {
+                                                if can_edit_settings.get() {
                                                     edit_desc.get()
                                                 } else {
-                                                    orig_desc_for_input.clone()
+                                                    orig_desc.get()
                                                 }
                                             }
                                             on:input=move |ev| {
-                                                if can_edit_settings {
+                                                if can_edit_settings.get_untracked() {
                                                     set_edit_desc.set(event_target_value(&ev));
                                                 }
                                             }
@@ -1098,16 +1115,16 @@ pub fn CirclesView(
                                     </div>
                                     <ToggleSwitch
                                         checked=Signal::derive(move || {
-                                            if can_edit_settings {
+                                            if can_edit_settings.get() {
                                                 edit_auto_co_own.get()
                                             } else {
-                                                orig_co_own
+                                                orig_co_own.get()
                                             }
                                         })
                                         aria_label="Toggle joint ownership"
-                                        disabled=Signal::derive(move || !can_edit_settings || is_circle_busy.get())
+                                        disabled=Signal::derive(move || !can_edit_settings.get() || is_circle_busy.get())
                                         on_toggle=Callback::new(move |()| {
-                                            if can_edit_settings {
+                                            if can_edit_settings.get_untracked() {
                                                 set_edit_auto_co_own.update(|v| *v = !*v);
                                             }
                                         })
@@ -1122,13 +1139,10 @@ pub fn CirclesView(
                                                 type="button"
                                                 class="btn btn-sm"
                                                 disabled=move || is_circle_busy.get()
-                                                on:click={
-                                                    let reset_desc = orig_desc_for_reset.clone();
-                                                    move |_| {
-                                                        set_edit_desc.set(reset_desc.clone());
-                                                        set_edit_auto_co_own.set(orig_co_own);
-                                                        set_settings_error.set(None);
-                                                    }
+                                                on:click=move |_| {
+                                                    set_edit_desc.set(orig_desc.get_untracked());
+                                                    set_edit_auto_co_own.set(orig_co_own.get_untracked());
+                                                    set_settings_error.set(None);
                                                 }
                                             >
                                                 "Reset"
@@ -1149,165 +1163,184 @@ pub fn CirclesView(
                         <section class="section-block" aria-label="Circle members">
                             <SectionHead title="Members" />
                             <div class="surface-box">
-                                {circle.members.into_iter().map(|m| {
-                                    let is_self = m.member == me;
-                                    let controls = member_controls(
-                                        is_owner,
-                                        is_archived,
-                                        owner_count,
-                                        is_self,
-                                        &m.role,
-                                    );
-                                    let subtitle = member_subtitle(&m, &me);
-                                    let member_name = m.member.clone();
-                                    let member_for_role = m.member.clone();
-                                    let member_for_step = m.member.clone();
-                                    let member_for_remove = m.member.clone();
-                                    let current_role = m.role;
-                                    let cname_role = circle.name.clone();
-                                    let cname_step = circle.name.clone();
-                                    let cname_remove = circle.name.clone();
+                                <For
+                                    each=move || members_list.get()
+                                    key=|m| (m.member.clone(), m.role.clone())
+                                    children=move |m| {
+                                        let me = current_user_store.try_get_value().unwrap_or_default();
+                                        let is_self = m.member == me;
+                                        let subtitle = member_subtitle(&m, &me);
+                                        let member_name = m.member.clone();
+                                        let member_store = StoredValue::new(m.member);
+                                        let role_store = StoredValue::new(m.role);
+                                        let row_controls = Memo::new(move |_| {
+                                            role_store.with_value(|r| {
+                                                member_controls(
+                                                    is_owner.get(),
+                                                    is_archived.get(),
+                                                    owner_count.get(),
+                                                    is_self,
+                                                    r,
+                                                )
+                                            })
+                                        });
 
-                                    view! {
-                                        <div class="list-row">
-                                            <div class="row-main">
-                                                <div class="row-title-line">
-                                                    <span class="row-title">{member_name}</span>
-                                                    {is_self.then(|| view! {
-                                                        <span class="micro-label">"You"</span>
-                                                    })}
+                                        view! {
+                                            <div class="list-row">
+                                                <div class="row-main">
+                                                    <div class="row-title-line">
+                                                        <span class="row-title">{member_name}</span>
+                                                        {is_self.then(|| view! {
+                                                            <span class="micro-label">"You"</span>
+                                                        })}
+                                                    </div>
+                                                    <div class="row-sub">{subtitle}</div>
                                                 </div>
-                                                <div class="row-sub">{subtitle}</div>
-                                            </div>
 
-                                            <div class="member-row-controls">
-                                                {if controls.can_change_role_to_any {
-                                                    let role_cur = current_role.clone();
-                                                    let role_opts = circle_role_options(&current_role);
-                                                    let aria = format!("Role for {member_for_role}");
-                                                    let sheet = format!("Role for {member_for_role}");
-                                                    view! {
-                                                        <DropdownMenu
-                                                            label=current_role
-                                                            aria_label=aria
-                                                            sheet_title=sheet
-                                                            variant=DropdownVariant::Select
-                                                            size=DropdownSize::Sm
-                                                            align=DropdownAlign::Right
-                                                            options=role_opts
-                                                            disabled=is_circle_busy
-                                                            on_select=Callback::new(move |next_role: String| {
-                                                                if next_role == role_cur {
-                                                                    return;
-                                                                }
-                                                                if next_role == "owner" {
+                                                <div class="member-row-controls">
+                                                    {move || {
+                                                        let controls = row_controls.get();
+                                                        let current_role = role_store.get_value();
+                                                        if controls.can_change_role_to_any {
+                                                            let role_cur = current_role.clone();
+                                                            let role_opts = circle_role_options(&current_role);
+                                                            let member_for_role = member_store.get_value();
+                                                            let cname_role = target_store.get_value();
+                                                            let aria = format!("Role for {member_for_role}");
+                                                            let sheet = format!("Role for {member_for_role}");
+                                                            view! {
+                                                                <DropdownMenu
+                                                                    label=current_role
+                                                                    aria_label=aria
+                                                                    sheet_title=sheet
+                                                                    variant=DropdownVariant::Select
+                                                                    size=DropdownSize::Sm
+                                                                    align=DropdownAlign::Right
+                                                                    options=role_opts
+                                                                    disabled=is_circle_busy
+                                                                    on_select=Callback::new(move |next_role: String| {
+                                                                        if next_role == role_cur {
+                                                                            return;
+                                                                        }
+                                                                        if next_role == "owner" {
+                                                                            open_confirm(PendingConfirm {
+                                                                                spec: ConfirmDialogSpec {
+                                                                                    title: format!(
+                                                                                        "Promote {member_for_role} to owner of \"{cname_role}\"?"
+                                                                                    ),
+                                                                                    body: "Once promoted, owners cannot be demoted or removed by another owner - they can only step down themselves.".to_string(),
+                                                                                    confirm_label: "Promote to Owner".to_string(),
+                                                                                    danger: true,
+                                                                                },
+                                                                                action: PendingCircleAction::ChangeRole {
+                                                                                    circle: cname_role.clone(),
+                                                                                    member: member_for_role.clone(),
+                                                                                    next_role,
+                                                                                },
+                                                                            });
+                                                                        } else {
+                                                                            execute_role_change(
+                                                                                cname_role.clone(),
+                                                                                member_for_role.clone(),
+                                                                                next_role,
+                                                                            );
+                                                                        }
+                                                                    })
+                                                                />
+                                                            }.into_any()
+                                                        } else if controls.can_self_step_down {
+                                                            let step_opts = self_step_down_options();
+                                                            let member_for_step = member_store.get_value();
+                                                            let cname_step = target_store.get_value();
+                                                            view! {
+                                                                <DropdownMenu
+                                                                    label="owner".to_string()
+                                                                    aria_label="Step down from owner role".to_string()
+                                                                    sheet_title="Step down from owner".to_string()
+                                                                    variant=DropdownVariant::Select
+                                                                    size=DropdownSize::Sm
+                                                                    align=DropdownAlign::Right
+                                                                    options=step_opts
+                                                                    disabled=is_circle_busy
+                                                                    on_select=Callback::new(move |next_role: String| {
+                                                                        if next_role == "owner" {
+                                                                            return;
+                                                                        }
+                                                                        open_confirm(PendingConfirm {
+                                                                            spec: ConfirmDialogSpec {
+                                                                                title: format!(
+                                                                                    "Step down from owner of \"{cname_step}\"?"
+                                                                                ),
+                                                                                body: format!(
+                                                                                    "Your role will change from owner to {next_role}. You will no longer be able to manage members or archive this circle unless another owner promotes you again."
+                                                                                ),
+                                                                                confirm_label: format!("Change to {next_role}"),
+                                                                                danger: true,
+                                                                            },
+                                                                            action: PendingCircleAction::ChangeRole {
+                                                                                circle: cname_step.clone(),
+                                                                                member: member_for_step.clone(),
+                                                                                next_role,
+                                                                            },
+                                                                        });
+                                                                    })
+                                                                />
+                                                            }.into_any()
+                                                        } else {
+                                                            view! { <span class="role-static">{current_role}</span> }.into_any()
+                                                        }
+                                                    }}
+
+                                                    {move || row_controls.get().can_remove.then(|| {
+                                                        let member_for_remove = member_store.get_value();
+                                                        let cname_remove = target_store.get_value();
+                                                        view! {
+                                                            <button
+                                                                type="button"
+                                                                class="btn btn-sm btn-danger"
+                                                                disabled=move || is_circle_busy.get()
+                                                                on:click=move |_| {
                                                                     open_confirm(PendingConfirm {
                                                                         spec: ConfirmDialogSpec {
                                                                             title: format!(
-                                                                                "Promote {member_for_role} to owner of \"{cname_role}\"?"
+                                                                                "Remove {member_for_remove} from \"{cname_remove}\"?"
                                                                             ),
-                                                                            body: "Once promoted, owners cannot be demoted or removed by another owner - they can only step down themselves.".to_string(),
-                                                                            confirm_label: "Promote to Owner".to_string(),
+                                                                            body: format!(
+                                                                                "{member_for_remove} will immediately lose access to documents shared exclusively through \"{cname_remove}\"."
+                                                                            ),
+                                                                            confirm_label: "Remove Member".to_string(),
                                                                             danger: true,
                                                                         },
-                                                                        action: PendingCircleAction::ChangeRole {
-                                                                            circle: cname_role.clone(),
-                                                                            member: member_for_role.clone(),
-                                                                            next_role,
+                                                                        action: PendingCircleAction::RemoveMember {
+                                                                            circle: cname_remove.clone(),
+                                                                            member: member_for_remove.clone(),
+                                                                            is_self: false,
                                                                         },
                                                                     });
-                                                                } else {
-                                                                    execute_role_change(
-                                                                        cname_role.clone(),
-                                                                        member_for_role.clone(),
-                                                                        next_role,
-                                                                    );
                                                                 }
-                                                            })
-                                                        />
-                                                    }.into_any()
-                                                } else if controls.can_self_step_down {
-                                                    let step_opts = self_step_down_options();
-                                                    view! {
-                                                        <DropdownMenu
-                                                            label="owner".to_string()
-                                                            aria_label="Step down from owner role".to_string()
-                                                            sheet_title="Step down from owner".to_string()
-                                                            variant=DropdownVariant::Select
-                                                            size=DropdownSize::Sm
-                                                            align=DropdownAlign::Right
-                                                            options=step_opts
-                                                            disabled=is_circle_busy
-                                                            on_select=Callback::new(move |next_role: String| {
-                                                                if next_role == "owner" {
-                                                                    return;
-                                                                }
-                                                                open_confirm(PendingConfirm {
-                                                                    spec: ConfirmDialogSpec {
-                                                                        title: format!(
-                                                                            "Step down from owner of \"{cname_step}\"?"
-                                                                        ),
-                                                                        body: format!(
-                                                                            "Your role will change from owner to {next_role}. You will no longer be able to manage members or archive this circle unless another owner promotes you again."
-                                                                        ),
-                                                                        confirm_label: format!("Change to {next_role}"),
-                                                                        danger: true,
-                                                                    },
-                                                                    action: PendingCircleAction::ChangeRole {
-                                                                        circle: cname_step.clone(),
-                                                                        member: member_for_step.clone(),
-                                                                        next_role,
-                                                                    },
-                                                                });
-                                                            })
-                                                        />
-                                                    }.into_any()
-                                                } else {
-                                                    view! { <span class="role-static">{current_role}</span> }.into_any()
-                                                }}
-
-                                                {controls.can_remove.then(|| view! {
-                                                    <button
-                                                        type="button"
-                                                        class="btn btn-sm btn-danger"
-                                                        disabled=move || is_circle_busy.get()
-                                                        on:click=move |_| {
-                                                            open_confirm(PendingConfirm {
-                                                                spec: ConfirmDialogSpec {
-                                                                    title: format!(
-                                                                        "Remove {member_for_remove} from \"{cname_remove}\"?"
-                                                                    ),
-                                                                    body: format!(
-                                                                        "{member_for_remove} will immediately lose access to documents shared exclusively through \"{cname_remove}\"."
-                                                                    ),
-                                                                    confirm_label: "Remove Member".to_string(),
-                                                                    danger: true,
-                                                                },
-                                                                action: PendingCircleAction::RemoveMember {
-                                                                    circle: cname_remove.clone(),
-                                                                    member: member_for_remove.clone(),
-                                                                    is_self: false,
-                                                                },
-                                                            });
+                                                            >
+                                                                "Remove"
+                                                            </button>
                                                         }
-                                                    >
-                                                        "Remove"
-                                                    </button>
-                                                })}
+                                                    })}
+                                                </div>
                                             </div>
-                                        </div>
+                                        }
                                     }
-                                }).collect_view()}
+                                />
 
-                                {can_edit_settings.then(|| {
-                                    let circle_inv = circle_for_invitees.clone();
+                                {move || can_edit_settings.get().then(|| {
                                     let invitees_memo = Memo::new(move |_| {
                                         let known_users = coordinator
                                             .list_data
                                             .get()
                                             .map(|d| d.known_users)
                                             .unwrap_or_default();
-                                        available_invitees(&circle_inv, &known_users)
+                                        selected_circle.with(|opt| {
+                                            opt.as_ref()
+                                                .map(|c| available_invitees(c, &known_users))
+                                                .unwrap_or_default()
+                                        })
                                     });
                                     let has_invitees = Memo::new(move |_| !invitees_memo.get().is_empty());
                                     let invitee_opts = Signal::derive(move || {
@@ -1398,16 +1431,16 @@ pub fn CirclesView(
                         <section class="section-block" aria-label="Danger zone">
                             <SectionHead title="Danger zone" />
                             <div class="surface-box danger-box">
-                                {(!is_archived).then(|| {
-                                    let cname_text = cname_leave.clone();
-                                    let cname_action = cname_leave.clone();
-                                    let self_user = me_for_leave.clone();
+                                {move || (!is_archived.get()).then(|| {
+                                    let cname_text = target_store.get_value();
+                                    let cname_action = target_store.get_value();
+                                    let self_user = current_user_store.try_get_value().unwrap_or_default();
                                     view! {
                                         <div class="list-row">
                                             <div class="row-main">
                                                 <div class="row-title">"Leave circle"</div>
                                                 <div class="row-sub">
-                                                    {if cannot_leave {
+                                                    {move || if cannot_leave.get() {
                                                         "Promote another member to owner before leaving this circle.".to_string()
                                                     } else {
                                                         format!(
@@ -1419,8 +1452,8 @@ pub fn CirclesView(
                                             <button
                                                 type="button"
                                                 class="btn btn-sm btn-danger"
-                                                disabled=move || is_circle_busy.get() || cannot_leave
-                                                title=cannot_leave.then_some("Cannot leave as the last owner")
+                                                disabled=move || is_circle_busy.get() || cannot_leave.get()
+                                                title=move || cannot_leave.get().then_some("Cannot leave as the last owner")
                                                 on:click=move |_| {
                                                     open_confirm(PendingConfirm {
                                                         spec: ConfirmDialogSpec {
@@ -1445,64 +1478,83 @@ pub fn CirclesView(
                                     }
                                 })}
 
-                                {is_owner.then(|| view! {
-                                    <div class="list-row">
-                                        <div class="row-main">
-                                            <div class="row-title">
-                                                {if is_archived { "Restore circle" } else { "Archive circle" }}
+                                {move || is_owner.get().then(|| {
+                                    let archived = is_archived.get();
+                                    let cname_restore = target_store.get_value();
+                                    let cname_archive = target_store.get_value();
+                                    view! {
+                                        <div class="list-row">
+                                            <div class="row-main">
+                                                <div class="row-title">
+                                                    {if archived { "Restore circle" } else { "Archive circle" }}
+                                                </div>
+                                                <div class="row-sub">
+                                                    {if archived {
+                                                        "Make this circle active again for browsing and new shares."
+                                                    } else {
+                                                        "Hide from active spaces and block new shares. Restorable anytime."
+                                                    }}
+                                                </div>
                                             </div>
-                                            <div class="row-sub">
-                                                {if is_archived {
-                                                    "Make this circle active again for browsing and new shares."
-                                                } else {
-                                                    "Hide from active spaces and block new shares. Restorable anytime."
-                                                }}
-                                            </div>
+                                            {if archived {
+                                                view! {
+                                                    <button
+                                                        type="button"
+                                                        class="btn btn-sm"
+                                                        disabled=move || is_circle_busy.get()
+                                                        on:click=move |_| execute_archive_toggle(cname_restore.clone(), false)
+                                                    >
+                                                        {move || if is_circle_busy.get() { "Restoring..." } else { "Restore" }}
+                                                    </button>
+                                                }.into_any()
+                                            } else {
+                                                view! {
+                                                    <button
+                                                        type="button"
+                                                        class="btn btn-sm btn-danger"
+                                                        disabled=move || is_circle_busy.get()
+                                                        on:click=move |_| {
+                                                            open_confirm(PendingConfirm {
+                                                                spec: ConfirmDialogSpec {
+                                                                    title: format!("Archive circle \"{cname_archive}\"?"),
+                                                                    body: "Archiving hides this circle from active spaces and blocks new shares into it. Existing owners can restore it anytime.".to_string(),
+                                                                    confirm_label: "Archive Circle".to_string(),
+                                                                    danger: true,
+                                                                },
+                                                                action: PendingCircleAction::ArchiveCircle {
+                                                                    circle: cname_archive.clone(),
+                                                                },
+                                                            });
+                                                        }
+                                                    >
+                                                        {move || if is_circle_busy.get() { "Archiving..." } else { "Archive" }}
+                                                    </button>
+                                                }.into_any()
+                                            }}
                                         </div>
-                                        {if is_archived {
-                                            view! {
-                                                <button
-                                                    type="button"
-                                                    class="btn btn-sm"
-                                                    disabled=move || is_circle_busy.get()
-                                                    on:click=move |_| execute_archive_toggle(cname_restore.clone(), false)
-                                                >
-                                                    {move || if is_circle_busy.get() { "Restoring..." } else { "Restore" }}
-                                                </button>
-                                            }.into_any()
-                                        } else {
-                                            view! {
-                                                <button
-                                                    type="button"
-                                                    class="btn btn-sm btn-danger"
-                                                    disabled=move || is_circle_busy.get()
-                                                    on:click=move |_| {
-                                                        open_confirm(PendingConfirm {
-                                                            spec: ConfirmDialogSpec {
-                                                                title: format!("Archive circle \"{cname_archive}\"?"),
-                                                                body: "Archiving hides this circle from active spaces and blocks new shares into it. Existing owners can restore it anytime.".to_string(),
-                                                                confirm_label: "Archive Circle".to_string(),
-                                                                danger: true,
-                                                            },
-                                                            action: PendingCircleAction::ArchiveCircle {
-                                                                circle: cname_archive.clone(),
-                                                            },
-                                                        });
-                                                    }
-                                                >
-                                                    {move || if is_circle_busy.get() { "Archiving..." } else { "Archive" }}
-                                                </button>
-                                            }.into_any()
-                                        }}
-                                    </div>
+                                    }
                                 })}
                             </div>
                         </section>
-                    </>
+                    </Show>
                 }.into_any()
             }
 
-            CircleSelection::List => view! {
+            CircleSelection::List => {
+                let list_state = Memo::new(move |_| {
+                    coordinator.list_data.with(|opt| match opt {
+                        None => 0u8,
+                        Some(resp) if resp.circles.is_empty() => 1u8,
+                        Some(_) => 2u8,
+                    })
+                });
+                let circles_list = Memo::new(move |_| {
+                    coordinator
+                        .list_data
+                        .with(|opt| opt.as_ref().map(|r| r.circles.clone()).unwrap_or_default())
+                });
+
+                view! {
                 <>
                     <div class="settings-d2-pane-head circles-pane-head">
                         <div class="settings-d2-pane-copy">
@@ -1525,18 +1577,19 @@ pub fn CirclesView(
 
                     {render_refresh_error}
 
-                    {move || match coordinator.list_data.get() {
-                        None => {
+                    {move || match list_state.get() {
+                        0 => {
                             if load_error.get().is_some() {
-                                view! { <LoadingBox message="Could not load circles." /> }.into_any()
+                                view! { <FlashError message="Could not load circles." /> }.into_any()
                             } else {
                                 view! { <LoadingBox message="Loading circles..." /> }.into_any()
                             }
                         }
-                        Some(resp) if resp.circles.is_empty() => view! {
-                            <div class="surface-box empty-state">
-                                <FolderMascot scene=MascotScene::Shared />
-                                <h2>"No shared circles yet"</h2>
+                        1 => view! {
+                            <EmptyState
+                                title="No shared circles yet"
+                                scene=MascotScene::Shared
+                            >
                                 <p>
                                     "Create a circle (for example "<code>"family"</code>" or "<code>"home"</code>") to share documents with joint ownership and role-based access."
                                 </p>
@@ -1548,46 +1601,58 @@ pub fn CirclesView(
                                     <Icon name=IconName::Plus size=IconSize::Sm />
                                     <span>"Create your first circle"</span>
                                 </button>
-                            </div>
+                            </EmptyState>
                         }.into_any(),
-                        Some(resp) => view! {
+                        _ => view! {
                             <div class="surface-box" aria-label="Shared circles">
-                                {resp.circles.into_iter().map(|c| {
-                                    let is_archived = c.archived_at.is_some();
-                                    let summary = format_circle_summary(&c);
-                                    let target_open = CircleName::try_new(c.name.clone())
-                                        .ok()
-                                        .map(CircleRouteTarget::Detail);
-                                    let role_label = c.my_role.clone();
-                                    view! {
-                                        <button
-                                            type="button"
-                                            class="settings-dir-row"
-                                            class:circle-row-archived=is_archived
-                                            on:click=move |_| {
-                                                navigate_target(target_open.clone());
-                                            }
-                                        >
-                                            <span class="settings-dir-left">
-                                                <span class="settings-dir-text">
-                                                    <span class="row-title-line">
-                                                        <span class="row-title">{c.name}</span>
-                                                        {(!role_label.is_empty()).then(|| view! {
-                                                            <span class="role-static">{role_label}</span>
-                                                        })}
-                                                        {is_archived.then(|| view! {
-                                                            <span class="archived-badge">"Archived"</span>
-                                                        })}
+                                <For
+                                    each=move || circles_list.get()
+                                    key=|c| (
+                                        c.name.clone(),
+                                        c.description.clone(),
+                                        c.members.len(),
+                                        c.document_count,
+                                        c.my_role.clone(),
+                                        c.archived_at.is_some(),
+                                        format_circle_summary(c),
+                                    )
+                                    children=move |c| {
+                                        let is_archived = c.archived_at.is_some();
+                                        let summary = format_circle_summary(&c);
+                                        let target_open = CircleName::try_new(c.name.clone())
+                                            .ok()
+                                            .map(CircleRouteTarget::Detail);
+                                        let role_label = c.my_role.clone();
+                                        view! {
+                                            <button
+                                                type="button"
+                                                class="settings-dir-row"
+                                                class:circle-row-archived=is_archived
+                                                on:click=move |_| {
+                                                    navigate_target(target_open.clone());
+                                                }
+                                            >
+                                                <span class="settings-dir-left">
+                                                    <span class="settings-dir-text">
+                                                        <span class="row-title-line">
+                                                            <span class="row-title">{c.name}</span>
+                                                            {(!role_label.is_empty()).then(|| view! {
+                                                                <span class="role-static">{role_label}</span>
+                                                            })}
+                                                            {is_archived.then(|| view! {
+                                                                <span class="archived-badge">"Archived"</span>
+                                                            })}
+                                                        </span>
+                                                        <span class="settings-dir-sub">{summary}</span>
                                                     </span>
-                                                    <span class="settings-dir-sub">{summary}</span>
                                                 </span>
-                                            </span>
-                                            <span class="settings-dir-right">
-                                                <Icon name=IconName::Chevron size=IconSize::Sm />
-                                            </span>
-                                        </button>
+                                                <span class="settings-dir-right">
+                                                    <Icon name=IconName::Chevron size=IconSize::Sm />
+                                                </span>
+                                            </button>
+                                        }
                                     }
-                                }).collect_view()}
+                                />
                             </div>
                         }.into_any(),
                     }}
@@ -1607,7 +1672,8 @@ pub fn CirclesView(
                         </button>
                     </div>
                 </>
-            }.into_any(),
+            }.into_any()
+            }
         }}
 
         {move || confirm_modal.get().map(|pending| view! {

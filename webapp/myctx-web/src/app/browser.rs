@@ -200,3 +200,59 @@ pub(super) fn is_mobile_viewport() -> bool {
         .and_then(|w| w.match_media("(max-width: 959px)").ok().flatten())
         .is_some_and(|mql| mql.matches())
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn classify_flash_kind_identifies_error_and_warning_phrases() {
+        let error_messages = [
+            "Upload FAILED for report.pdf",
+            "Unexpected Error saving document",
+            "Could not reach server",
+            "Unable to open attachment",
+            "Invalid filename provided",
+            "Cannot delete archived record",
+            "Finish editing before navigating away",
+            "Save or discard your draft first",
+            "Wait for or cancel the active upload",
+            "Vault secrets are not enabled on this server",
+            "At most 20 tags are allowed",
+            "Choose a non-empty file up to 10 MB.",
+            "Select a target document first",
+            "Skipped 2 read-only documents",
+            "Rejected invalid upload",
+            "Storage quota exceeded",
+            "Version conflict detected",
+            "Warning: upload may still finish on the server.",
+        ];
+        error_messages.iter().for_each(|msg| {
+            assert_eq!(
+                classify_flash_kind(msg),
+                FlashKind::Err,
+                "expected FlashKind::Err for {msg:?}"
+            );
+        });
+    }
+
+    #[test]
+    fn classify_flash_kind_treats_neutral_and_success_messages_as_ok() {
+        let ok_messages = [
+            "",
+            "Saved changes.",
+            "Document archived.",
+            "Restored vault secret from v1 as v2.",
+            "Attached passport.pdf to \"Travel\".",
+            "Copied link to clipboard.",
+            "Finished uploading attachment.",
+        ];
+        ok_messages.iter().for_each(|msg| {
+            assert_eq!(
+                classify_flash_kind(msg),
+                FlashKind::Ok,
+                "expected FlashKind::Ok for {msg:?}"
+            );
+        });
+    }
+}

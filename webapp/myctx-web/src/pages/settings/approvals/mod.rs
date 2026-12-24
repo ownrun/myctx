@@ -990,7 +990,23 @@ pub fn SecretApprovalsView(
                                     <p>"No secret approvals or pending requests."</p>
                                 })}
 
-                                {(active_count > 0).then(|| view! {
+                                {(active_count > 0).then(|| {
+                                    let active_grants_store = StoredValue::new(active_grants);
+                                    let disambiguate_store = StoredValue::new(disambiguate_source);
+                                    let visible_grants = Memo::new(move |_| {
+                                        let query = search.get();
+                                        active_grants_store.with_value(|grants| {
+                                            grants
+                                                .iter()
+                                                .filter(|r| approval_matches_query(r, &query))
+                                                .cloned()
+                                                .collect::<Vec<_>>()
+                                        })
+                                    });
+                                    let has_visible_grants =
+                                        Memo::new(move |_| !visible_grants.with(Vec::is_empty));
+
+                                    view! {
                                     <>
                                         <Show when=move || { is_embedded || active_count > 1 || has_pending || !search.get().is_empty() }>
                                             <div class="heading">
@@ -1050,15 +1066,9 @@ pub fn SecretApprovalsView(
                                             </div>
                                         </Show>
 
-                                        {move || {
-                                            let query = search.get();
-                                            let visible_grants: Vec<SecretApprovalView> = active_grants
-                                                .iter()
-                                                .filter(|r| approval_matches_query(r, &query))
-                                                .cloned()
-                                                .collect();
-                                            if visible_grants.is_empty() {
-                                            view! {
+                                        <Show
+                                            when=move || has_visible_grants.get()
+                                            fallback=move || view! {
                                                 <p>
                                                     "No matches. "
                                                     <button
@@ -1069,20 +1079,22 @@ pub fn SecretApprovalsView(
                                                         "Clear search"
                                                     </button>
                                                 </p>
-                                            }.into_any()
-                                        } else {
-                                            view! {
-                                                <table aria-label="Granted secret access">
-                                                    <thead>
-                                                        <tr>
-                                                            <th>{if is_embedded { "Secret" } else { "Your agent" }}</th>
-                                                            {is_embedded.then(|| view! { <th>"Document"</th> })}
-                                                            <th>"Access"</th>
-                                                            <th aria-label="Actions"></th>
-                                                        </tr>
-                                                    </thead>
-                                                    <tbody>
-                                                        {visible_grants.into_iter().map(|g| {
+                                            }
+                                        >
+                                            <table aria-label="Granted secret access">
+                                                <thead>
+                                                    <tr>
+                                                        <th>{if is_embedded { "Secret" } else { "Your agent" }}</th>
+                                                        {is_embedded.then(|| view! { <th>"Document"</th> })}
+                                                        <th>"Access"</th>
+                                                        <th aria-label="Actions"></th>
+                                                    </tr>
+                                                </thead>
+                                                <tbody>
+                                                    <For
+                                                        each=move || visible_grants.get()
+                                                        key=|g| (g.id, g.decision, g.expires_at.clone(), g.available)
+                                                        children=move |g| {
                                                             let gid = g.id;
                                                             let doc_id = g.document_id;
                                                             let doc_href = format!("/?document={doc_id}");
@@ -1109,9 +1121,11 @@ pub fn SecretApprovalsView(
                                                                 ag_label
                                                             );
                                                             let dup_disambiguator = (!is_embedded
-                                                                && disambiguate_source
-                                                                    .iter()
-                                                                    .any(|(aid, lbl)| aid != &g.agent_id && lbl == &ag_label))
+                                                                && disambiguate_store.with_value(|src| {
+                                                                    src.iter().any(|(aid, lbl)| {
+                                                                        aid != &g.agent_id && lbl == &ag_label
+                                                                    })
+                                                                }))
                                                                 .then(|| {
                                                                     if g.can_remember {
                                                                         g.client_id.clone()
@@ -1229,14 +1243,13 @@ pub fn SecretApprovalsView(
                                                                     </td>
                                                                 </tr>
                                                             }
-                                                        }).collect_view()}
-                                                    </tbody>
-                                                </table>
-                                            }.into_any()
-                                        }
-                                        }}
+                                                        }
+                                                    />
+                                                </tbody>
+                                            </table>
+                                        </Show>
                                     </>
-                                })}
+                                }})}
                             </>
                         }.into_any();
                     }
@@ -1244,6 +1257,18 @@ pub fn SecretApprovalsView(
                     // Top-level Secrets directory (`?tab=secrets`)
                     let groups = group_approvals_by_field(&scoped_rows);
                     let has_groups = !groups.is_empty();
+                    let groups_store = StoredValue::new(groups);
+                    let matched_groups = Memo::new(move |_| {
+                        let query = search.get();
+                        groups_store.with_value(|gs| {
+                            gs.iter()
+                                .filter(|g| g.rows.iter().any(|r| approval_matches_query(r, &query)))
+                                .cloned()
+                                .collect::<Vec<ApprovalGroup<SecretFieldId>>>()
+                        })
+                    });
+                    let has_matched_groups =
+                        Memo::new(move |_| !matched_groups.with(Vec::is_empty));
 
                     view! {
                         <>
@@ -1300,26 +1325,59 @@ pub fn SecretApprovalsView(
                                 </Show>
                             </div>
 
-                            {move || {
-                                let query = search.get();
-                                let matched_groups: Vec<ApprovalGroup<SecretFieldId>> = groups
-                                    .iter()
-                                    .filter(|g| g.rows.iter().any(|r| approval_matches_query(r, &query)))
-                                    .cloned()
-                                    .collect();
-                                if !matched_groups.is_empty() {
-                                view! {
-                                    <table class="directory" aria-label="Secrets shared with your agents">
-                                        <thead>
-                                            <tr>
-                                                <th>"Secret"</th>
-                                                <th>"Document"</th>
-                                                <th>"Your agents"</th>
-                                                <th aria-label="Actions"></th>
-                                            </tr>
-                                        </thead>
-                                        <tbody>
-                                            {matched_groups.into_iter().map(|g| {
+                            <Show
+                                when=move || has_matched_groups.get()
+                                fallback=move || {
+                                    if has_groups {
+                                        view! {
+                                            <p>
+                                                "No matches. "
+                                                <button
+                                                    type="button"
+                                                    class="btn btn-ghost btn-sm"
+                                                    on:click=move |_| set_search.set(String::new())
+                                                >
+                                                    "Clear search"
+                                                </button>
+                                            </p>
+                                        }.into_any()
+                                    } else if !busy.get() && loaded.get() && load_error.get().is_none() {
+                                        view! {
+                                            <p>"None of your agents have approved access to a secret."</p>
+                                        }.into_any()
+                                    } else {
+                                        ().into_any()
+                                    }
+                                }
+                            >
+                                <table class="directory" aria-label="Secrets shared with your agents">
+                                    <thead>
+                                        <tr>
+                                            <th>"Secret"</th>
+                                            <th>"Document"</th>
+                                            <th>"Your agents"</th>
+                                            <th aria-label="Actions"></th>
+                                        </tr>
+                                    </thead>
+                                    <tbody>
+                                        <For
+                                            each=move || matched_groups.get()
+                                            key=|g| (
+                                                g.id.clone(),
+                                                g.label.clone(),
+                                                g.first.title.clone(),
+                                                g.first.space.clone(),
+                                                g.first.file_id.is_some(),
+                                                g.granted,
+                                                g.pending,
+                                                g.related.len(),
+                                                g.related
+                                                    .iter()
+                                                    .take(3)
+                                                    .map(|r| (access_agent_id(r).clone(), agent_label(r)))
+                                                    .collect::<Vec<_>>(),
+                                            )
+                                            children=move |g| {
                                                 let field_id = g.id.clone();
                                                 let field_id_ent = g.id.clone();
                                                 let field_id_extra = g.id.clone();
@@ -1439,31 +1497,11 @@ pub fn SecretApprovalsView(
                                                         </td>
                                                     </tr>
                                                 }
-                                            }).collect_view()}
-                                        </tbody>
-                                    </table>
-                                }.into_any()
-                            } else if !groups.is_empty() {
-                                view! {
-                                    <p>
-                                        "No matches. "
-                                        <button
-                                            type="button"
-                                            class="btn btn-ghost btn-sm"
-                                            on:click=move |_| set_search.set(String::new())
-                                        >
-                                            "Clear search"
-                                        </button>
-                                    </p>
-                                }.into_any()
-                            } else if !busy.get() && loaded.get() && load_error.get().is_none() {
-                                view! {
-                                    <p>"None of your agents have approved access to a secret."</p>
-                                }.into_any()
-                            } else {
-                                ().into_any()
-                            }
-                            }}
+                                            }
+                                        />
+                                    </tbody>
+                                </table>
+                            </Show>
                         </>
                     }.into_any()
                 }}

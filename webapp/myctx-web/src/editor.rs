@@ -800,4 +800,272 @@ mod tests {
             Some("Updated body (+3 lines; added \"Action items\")")
         );
     }
+
+    #[test]
+    fn local_draft_backup_round_trips_and_rejects_malformed_json() {
+        let original = LocalDraftBackup {
+            version: 12,
+            title: "Family travel plan".to_string(),
+            body: "# Flights\n\nConfirmed.".to_string(),
+            tags: vec!["travel".to_string(), "family".to_string()],
+            tags_modified: true,
+            saved_at_ms: 1_760_000_000_000.5,
+        };
+        let encoded = original.to_json_string();
+        assert!(encoded.is_some());
+        if let Some(raw) = encoded {
+            let decoded = LocalDraftBackup::from_json_str(&raw);
+            assert_eq!(decoded, Some(original));
+        }
+
+        // Malformed and missing-field inputs return None.
+        let malformed_cases = [
+            "{not valid json",
+            "[]",
+            "null",
+            "42",
+            r#"{"title":"a","body":"b","tags":[],"tags_modified":false,"saved_at_ms":1}"#,
+            r#"{"version":"not-int","title":"a","body":"b","tags":[],"tags_modified":false,"saved_at_ms":1}"#,
+            r#"{"version":9999999999999,"title":"a","body":"b","tags":[],"tags_modified":false,"saved_at_ms":1}"#,
+            r#"{"version":1,"body":"b","tags":[],"tags_modified":false,"saved_at_ms":1}"#,
+            r#"{"version":1,"title":"a","tags":[],"tags_modified":false,"saved_at_ms":1}"#,
+            r#"{"version":1,"title":"a","body":"b","tags":"not-array","tags_modified":false,"saved_at_ms":1}"#,
+            r#"{"version":1,"title":"a","body":"b","tags":[],"tags_modified":"yes","saved_at_ms":1}"#,
+            r#"{"version":1,"title":"a","body":"b","tags":[],"tags_modified":false}"#,
+        ];
+        malformed_cases.iter().for_each(|raw| {
+            assert_eq!(
+                LocalDraftBackup::from_json_str(raw),
+                None,
+                "expected None for {raw}"
+            );
+        });
+
+        // Non-string entries in tags are skipped and null saved_at_ms defaults to 0.0.
+        let partial = LocalDraftBackup::from_json_str(
+            r#"{"version":2,"title":"T","body":"B","tags":["ok",123,null],"tags_modified":false,"saved_at_ms":null}"#,
+        );
+        assert_eq!(
+            partial,
+            Some(LocalDraftBackup {
+                version: 2,
+                title: "T".to_string(),
+                body: "B".to_string(),
+                tags: vec!["ok".to_string()],
+                tags_modified: false,
+                saved_at_ms: 0.0,
+            })
+        );
+    }
+
+    #[test]
+    fn editor_to_backup_and_restore_backup_respect_body_editable_and_tags_modified() {
+        let doc = sample_doc(5, false);
+        let mut src = EditorState::from_document(&doc);
+        src.enter_edit(&doc);
+        src.set_title("Draft title".to_string());
+        src.set_body("Draft body".to_string());
+        assert!(src.add_tag("urgent").is_ok());
+
+        let backup = src.to_backup(123_456.0);
+        assert_eq!(backup.version, 5);
+        assert_eq!(backup.title, "Draft title");
+        assert_eq!(backup.body, "Draft body");
+        assert_eq!(backup.tags, vec!["review", "urgent"]);
+        assert!(backup.tags_modified);
+        assert_eq!(backup.saved_at_ms, 123_456.0);
+
+        // Full restore on editable document restores title, body, and modified tags.
+        let mut restored = EditorState::from_document(&doc);
+        restored.enter_edit(&doc);
+        restored.restore_backup(&backup);
+        assert_eq!(restored.draft_title, "Draft title");
+        assert_eq!(restored.draft_body, "Draft body");
+        assert_eq!(restored.draft_tags, vec!["review", "urgent"]);
+        assert!(restored.tags_modified);
+        assert!(restored.is_dirty());
+        assert_eq!(restored.banner, SaveBanner::Dirty);
+
+        // Truncated document (`body_editable == false`) ignores backup body.
+        let truncated_doc = sample_doc(5, true);
+        let mut truncated_ed = EditorState::from_document(&truncated_doc);
+        truncated_ed.enter_edit(&truncated_doc);
+        assert!(!truncated_ed.body_editable);
+        truncated_ed.restore_backup(&backup);
+        assert_eq!(truncated_ed.draft_title, "Draft title");
+        assert_eq!(truncated_ed.draft_body, truncated_doc.body);
+        assert_eq!(truncated_ed.draft_tags, vec!["review", "urgent"]);
+
+        // Backup with `tags_modified == false` preserves existing draft tags and leaves flag false.
+        let mut doc_legacy = sample_doc(5, false);
+        doc_legacy.tags = vec!["Legacy Tag!".to_string()];
+        let mut legacy_ed = EditorState::from_document(&doc_legacy);
+        legacy_ed.enter_edit(&doc_legacy);
+        let unmodified_tags_backup = LocalDraftBackup {
+            version: 5,
+            title: "Recovered title".to_string(),
+            body: "Recovered body".to_string(),
+            tags: vec!["different".to_string()],
+            tags_modified: false,
+            saved_at_ms: 999.0,
+        };
+        legacy_ed.restore_backup(&unmodified_tags_backup);
+        assert_eq!(legacy_ed.draft_title, "Recovered title");
+        assert_eq!(legacy_ed.draft_body, "Recovered body");
+        assert_eq!(legacy_ed.draft_tags, vec!["Legacy Tag!"]);
+        assert!(!legacy_ed.tags_modified);
+    }
+
+    #[test]
+    fn add_tag_enforces_max_per_document_and_rejects_invalid_characters() {
+        let mut doc = sample_doc(1, false);
+        doc.tags.clear();
+        let mut ed = EditorState::from_document(&doc);
+        ed.enter_edit(&doc);
+
+        // Blank or hash-only input is ignored cleanly.
+        assert!(ed.add_tag("   ").is_ok());
+        assert!(ed.add_tag("###").is_ok());
+        assert!(ed.draft_tags.is_empty());
+        assert!(!ed.tags_modified);
+
+        // Invalid tag characters (control characters) and oversized tags fail without mutating state.
+        assert!(ed.add_tag("bad\ntag").is_err());
+        assert!(ed.add_tag("bad\rtag").is_err());
+        assert!(ed.add_tag("bad\0tag").is_err());
+        assert!(ed.add_tag(&"t".repeat(Tag::MAX_CHARS + 1)).is_err());
+        assert!(ed.draft_tags.is_empty());
+        assert!(!ed.tags_modified);
+
+        // Fill up to Tag::MAX_PER_DOCUMENT.
+        let fill_res = (0..Tag::MAX_PER_DOCUMENT).try_for_each(|i| ed.add_tag(&format!("tag-{i}")));
+        assert!(fill_res.is_ok());
+        assert_eq!(ed.draft_tags.len(), Tag::MAX_PER_DOCUMENT);
+
+        // Re-adding an existing tag when at capacity is a no-op.
+        assert!(ed.add_tag("#TAG-0").is_ok());
+        assert_eq!(ed.draft_tags.len(), Tag::MAX_PER_DOCUMENT);
+
+        // Adding one more distinct valid tag returns TooManyTags.
+        let overflow = ed.add_tag("one-too-many");
+        assert_eq!(
+            overflow,
+            Err(ValidationError::TooManyTags {
+                max_count: Tag::MAX_PER_DOCUMENT,
+            })
+        );
+    }
+
+    #[test]
+    fn summarize_body_change_handles_crlf_deltas_heading_clipping_and_dedup() {
+        // Clearing body.
+        assert_eq!(summarize_body_change("hello", ""), "Cleared body");
+
+        // CRLF vs LF only change produces no spurious line delta.
+        assert_eq!(
+            summarize_body_change("line1\r\nline2", "line1\nline2"),
+            "Updated body"
+        );
+
+        // Pure single & multi-line deletions.
+        assert_eq!(
+            summarize_body_change("a\nb\nc", "a\nc"),
+            "Updated body (-1 line)"
+        );
+        assert_eq!(
+            summarize_body_change("a\nb\nc\nd", "a\nd"),
+            "Updated body (-2 lines)"
+        );
+
+        // Mixed additions and deletions.
+        assert_eq!(
+            summarize_body_change("a\nold1\nold2\nz", "a\nnew1\nnew2\nnew3\nz"),
+            "Updated body (+3, -2 lines)"
+        );
+
+        // Exact 48-char heading is not clipped; >48-char heading is clipped to 45 chars + "...".
+        let exact_48 = "H".repeat(48);
+        assert_eq!(
+            summarize_body_change("intro", &format!("intro\n## {exact_48}")),
+            format!("Updated body (+1 line; added \"{exact_48}\")")
+        );
+
+        let long_heading = format!("{}   extra words", "A".repeat(44));
+        assert_eq!(
+            summarize_body_change("intro", &format!("intro\n### {long_heading}")),
+            format!("Updated body (+1 line; added \"{}...\")", "A".repeat(44))
+        );
+
+        // Existing heading dedup: skips headings already present in old_body and picks a new one.
+        let old_with_heading = "# Summary\nOld line";
+        let new_with_dup = "# Summary\nOld line\n# Summary\n## Follow up";
+        assert_eq!(
+            summarize_body_change(old_with_heading, new_with_dup),
+            "Updated body (+2 lines; added \"Follow up\")"
+        );
+
+        // Duplicate heading only -> omits added heading clause.
+        let new_only_dup = "# Summary\nOld line\n## Summary";
+        assert_eq!(
+            summarize_body_change(old_with_heading, new_only_dup),
+            "Updated body (+1 line)"
+        );
+
+        // Malformed markdown headings (#no-space, ####### seven hashes, empty #) are ignored.
+        assert_eq!(
+            summarize_body_change("a", "a\n#nospace\n####### seven\n###   "),
+            "Updated body (+3 lines)"
+        );
+    }
+
+    #[test]
+    fn build_auto_edit_reason_formats_multi_field_and_long_single_field_changes() {
+        let no_tags: Vec<String> = Vec::new();
+        assert_eq!(
+            build_auto_edit_reason(None, "a", None, &no_tags, None),
+            "Edited in web console"
+        );
+        assert_eq!(
+            build_auto_edit_reason(Some("New"), "a", Some("b"), &no_tags, None),
+            "Updated title and body"
+        );
+        assert_eq!(
+            build_auto_edit_reason(
+                Some("New"),
+                "a",
+                None,
+                &no_tags,
+                Some(&["home".to_string()])
+            ),
+            "Updated title and tags"
+        );
+        assert_eq!(
+            build_auto_edit_reason(None, "a", Some("b"), &no_tags, Some(&["home".to_string()])),
+            "Updated body and tags"
+        );
+        assert_eq!(
+            build_auto_edit_reason(
+                Some("New"),
+                "a",
+                Some("b"),
+                &no_tags,
+                Some(&["home".to_string()])
+            ),
+            "Updated title, body, and tags"
+        );
+
+        // Title >60 chars clips cleanly at 57 chars + "...".
+        let long_title = format!("{} tail", "T".repeat(58));
+        assert_eq!(
+            build_auto_edit_reason(Some(&long_title), "a", None, &no_tags, None),
+            format!("Renamed to \"{}...\"", "T".repeat(57))
+        );
+
+        // More than 4 tag changes collapses to generic "Updated tags".
+        let many_tags: Vec<String> = (0..5).map(|i| format!("t{i}")).collect();
+        assert_eq!(
+            build_auto_edit_reason(None, "a", None, &no_tags, Some(&many_tags)),
+            "Updated tags"
+        );
+    }
 }

@@ -1318,11 +1318,37 @@ pub fn AgentsSettingsView(
                                         return ().into_any();
                                     }
                                     let aid_s = agent_id_search.clone();
-                                    let aid_p = agent_id_prev.clone();
-                                    let aid_n = agent_id_next.clone();
-                                    let agent_rows = agent_for_rows.clone();
-                                    let scopes_rows = scopes_for_rows.clone();
-                                    let approved_ids = approved_doc_ids.clone();
+                                    let aid_prev_store = StoredValue::new(agent_id_prev.clone());
+                                    let aid_next_store = StoredValue::new(agent_id_next.clone());
+                                    let agent_rows_store = StoredValue::new(agent_for_rows.clone());
+                                    let scopes_rows_store = StoredValue::new(scopes_for_rows.clone());
+                                    let approved_ids_store = StoredValue::new(approved_doc_ids.clone());
+                                    let page_state = Memo::new(move |_| {
+                                        if !show_section {
+                                            0u8
+                                        } else if page.with(Option::is_some) {
+                                            2u8
+                                        } else if browse_loading.get() {
+                                            1u8
+                                        } else {
+                                            0u8
+                                        }
+                                    });
+                                    let visible_docs = Memo::new(move |_| {
+                                        let is_edit = editing.get();
+                                        page.with(|opt| {
+                                            opt.as_ref()
+                                                .map(|p| {
+                                                    p.documents
+                                                        .iter()
+                                                        .take(AGENTS_PER_PAGE as usize)
+                                                        .cloned()
+                                                        .map(|doc| (doc, is_edit))
+                                                        .collect::<Vec<_>>()
+                                                })
+                                                .unwrap_or_default()
+                                        })
+                                    });
                                     view! {
                                         <>
                                             <h2>
@@ -1362,185 +1388,214 @@ pub fn AgentsSettingsView(
                                                 <p role="alert">{err}</p>
                                             })}
 
-                                            {move || {
-                                                if !show_section {
-                                                    return ().into_any();
-                                                }
-                                                if browse_loading.get() && page.get().is_none() {
-                                                    return view! { <p role="status">"Loading access..."</p> }.into_any();
-                                                }
-                                                let Some(p) = page.get() else {
-                                                    return ().into_any();
-                                                };
-                                                let has_more = p.documents.len() > AGENTS_PER_PAGE as usize;
-                                                let is_empty_docs = p.documents.is_empty();
-                                                let cur_offset = doc_offset.get();
-                                                let aid_prev_btn = aid_p.clone();
-                                                let aid_next_btn = aid_n.clone();
-                                                let is_edit = editing.get();
-
-                                                view! {
+                                            {move || match page_state.get() {
+                                                1 => view! { <p role="status">"Loading access..."</p> }.into_any(),
+                                                2 => view! {
                                                     <>
                                                         <table>
                                                             <thead>
                                                                 <tr>
                                                                     <th>"Document"</th>
-                                                                    <th>{if is_edit { "Included by" } else { "Access" }}</th>
+                                                                    <th>{move || if editing.get() { "Included by" } else { "Access" }}</th>
                                                                 </tr>
                                                             </thead>
                                                             <tbody>
-                                                                {p.documents.into_iter().take(AGENTS_PER_PAGE as usize).map(|row| {
-                                                                    let doc_id = row.id;
-                                                                    let row_circles = row.circles.clone();
-                                                                    let row_files = row.files.clone();
-                                                                    let row_archived = row.archived;
-                                                                    let access_text = format_document_access(
-                                                                        &agent_rows,
-                                                                        &scopes_rows,
-                                                                        &row,
-                                                                        secrets_enabled,
-                                                                        approved_ids.contains(&doc_id),
-                                                                        connected,
-                                                                    );
-                                                                    let doc_href = format!("/?document={doc_id}");
-                                                                    let space_sub = if row_archived {
-                                                                        format!("{} / Archived", row.space)
-                                                                    } else {
-                                                                        row.space.clone()
-                                                                    };
-                                                                    view! {
-                                                                        <tr>
-                                                                            <td>
-                                                                                {if is_edit {
-                                                                                    view! {
-                                                                                        <>
-                                                                                            <input
-                                                                                                type="checkbox"
-                                                                                                aria-label=format!("Include {}", row.title)
-                                                                                                disabled=move || saving.get()
-                                                                                                prop:checked=move || {
-                                                                                                    edit_documents.with(|list| list.contains(&doc_id))
-                                                                                                }
-                                                                                                on:change=move |_| {
-                                                                                                    set_edit_documents.update(|list| toggle_item(list, doc_id));
-                                                                                                }
-                                                                                            />
-                                                                                            " "
+                                                                <For
+                                                                    each=move || visible_docs.get()
+                                                                    key=|(row, is_edit)| (
+                                                                        row.id,
+                                                                        row.title.clone(),
+                                                                        row.space.clone(),
+                                                                        row.archived,
+                                                                        row.role.clone(),
+                                                                        row.has_secret,
+                                                                        row.files.clone(),
+                                                                        *is_edit,
+                                                                    )
+                                                                    children=move |(row, is_edit)| {
+                                                                        let doc_id = row.id;
+                                                                        let row_circles = row.circles.clone();
+                                                                        let row_files = row.files.clone();
+                                                                        let row_archived = row.archived;
+                                                                        let access_text = agent_rows_store.with_value(|agent_rows| {
+                                                                            scopes_rows_store.with_value(|scopes_rows| {
+                                                                                approved_ids_store.with_value(|approved_ids| {
+                                                                                    format_document_access(
+                                                                                        agent_rows,
+                                                                                        scopes_rows,
+                                                                                        &row,
+                                                                                        secrets_enabled,
+                                                                                        approved_ids.contains(&doc_id),
+                                                                                        connected,
+                                                                                    )
+                                                                                })
+                                                                            })
+                                                                        });
+                                                                        let doc_href = format!("/?document={doc_id}");
+                                                                        let space_sub = if row_archived {
+                                                                            format!("{} / Archived", row.space)
+                                                                        } else {
+                                                                            row.space.clone()
+                                                                        };
+                                                                        view! {
+                                                                            <tr>
+                                                                                <td>
+                                                                                    {if is_edit {
+                                                                                        view! {
+                                                                                            <>
+                                                                                                <input
+                                                                                                    type="checkbox"
+                                                                                                    aria-label=format!("Include {}", row.title)
+                                                                                                    disabled=move || saving.get()
+                                                                                                    prop:checked=move || {
+                                                                                                        edit_documents.with(|list| list.contains(&doc_id))
+                                                                                                    }
+                                                                                                    on:change=move |_| {
+                                                                                                        set_edit_documents.update(|list| toggle_item(list, doc_id));
+                                                                                                    }
+                                                                                                />
+                                                                                                " "
+                                                                                                <a
+                                                                                                    href=doc_href
+                                                                                                    target="_blank"
+                                                                                                    rel="noopener noreferrer"
+                                                                                                >
+                                                                                                    {row.title}
+                                                                                                </a>
+                                                                                            </>
+                                                                                        }.into_any()
+                                                                                    } else {
+                                                                                        view! {
                                                                                             <a
                                                                                                 href=doc_href
-                                                                                                target="_blank"
-                                                                                                rel="noopener noreferrer"
+                                                                                                on:click=move |ev: ev::MouseEvent| {
+                                                                                                    if !myctx_ui::consume_spa_click(&ev) {
+                                                                                                        return;
+                                                                                                    }
+                                                                                                    let _ = on_open_doc.try_run(doc_id);
+                                                                                                }
                                                                                             >
                                                                                                 {row.title}
                                                                                             </a>
-                                                                                        </>
-                                                                                    }.into_any()
-                                                                                } else {
-                                                                                    view! {
-                                                                                        <a
-                                                                                            href=doc_href
-                                                                                            on:click=move |ev: ev::MouseEvent| {
-                                                                                                if !myctx_ui::consume_spa_click(&ev) {
-                                                                                                    return;
-                                                                                                }
-                                                                                                let _ = on_open_doc.try_run(doc_id);
-                                                                                            }
-                                                                                        >
-                                                                                            {row.title}
-                                                                                        </a>
-                                                                                    }.into_any()
-                                                                                }}
-                                                                                <small>{space_sub}</small>
-                                                                            </td>
-                                                                            <td>
-                                                                                {if is_edit {
-                                                                                    view! {
-                                                                                        <span>
-                                                                                            {move || {
-                                                                                                if !edit_selected_only.get() {
-                                                                                                    "All documents".to_string()
-                                                                                                } else {
-                                                                                                    format_edit_inclusion(
-                                                                                                        doc_id,
-                                                                                                        &row_circles,
-                                                                                                        &edit_documents.get(),
-                                                                                                        &edit_circles.get(),
-                                                                                                    )
-                                                                                                }
-                                                                                            }}
-                                                                                        </span>
-                                                                                    }.into_any()
-                                                                                } else {
-                                                                                    let show_files = has_downloads && !row_archived && !row_files.is_empty();
-                                                                                    let fcount = row_files.len();
-                                                                                    view! {
-                                                                                        <>
-                                                                                            {access_text}
-                                                                                            {show_files.then(|| view! {
-                                                                                                <details>
-                                                                                                    <summary>
-                                                                                                        {format!("{fcount} {}", if fcount == 1 { "file" } else { "files" })}
-                                                                                                    </summary>
-                                                                                                    {row_files.into_iter().map(|fname| view! {
-                                                                                                        <small>{fname}</small>
-                                                                                                    }).collect_view()}
-                                                                                                </details>
-                                                                                            })}
-                                                                                        </>
-                                                                                    }.into_any()
-                                                                                }}
-                                                                            </td>
-                                                                        </tr>
+                                                                                        }.into_any()
+                                                                                    }}
+                                                                                    <small>{space_sub}</small>
+                                                                                </td>
+                                                                                <td>
+                                                                                    {if is_edit {
+                                                                                        view! {
+                                                                                            <span>
+                                                                                                {move || {
+                                                                                                    if !edit_selected_only.get() {
+                                                                                                        "All documents".to_string()
+                                                                                                    } else {
+                                                                                                        format_edit_inclusion(
+                                                                                                            doc_id,
+                                                                                                            &row_circles,
+                                                                                                            &edit_documents.get(),
+                                                                                                            &edit_circles.get(),
+                                                                                                        )
+                                                                                                    }
+                                                                                                }}
+                                                                                            </span>
+                                                                                        }.into_any()
+                                                                                    } else {
+                                                                                        let show_files = has_downloads && !row_archived && !row_files.is_empty();
+                                                                                        let fcount = row_files.len();
+                                                                                        view! {
+                                                                                            <>
+                                                                                                {access_text}
+                                                                                                {show_files.then(|| view! {
+                                                                                                    <details>
+                                                                                                        <summary>
+                                                                                                            {format!("{fcount} {}", if fcount == 1 { "file" } else { "files" })}
+                                                                                                        </summary>
+                                                                                                        {row_files.into_iter().map(|fname| view! {
+                                                                                                            <small>{fname}</small>
+                                                                                                        }).collect_view()}
+                                                                                                    </details>
+                                                                                                })}
+                                                                                            </>
+                                                                                        }.into_any()
+                                                                                    }}
+                                                                                </td>
+                                                                            </tr>
+                                                                        }
                                                                     }
-                                                                }).collect_view()}
+                                                                />
                                                             </tbody>
                                                         </table>
-                                                        {visible_docs_is_empty_note(has_more, is_empty_docs)}
-                                                        {(cur_offset > 0 || has_more).then(|| view! {
-                                                            <div class="row actions">
-                                                                <button
-                                                                    type="button"
-                                                                    class="btn"
-                                                                    disabled=move || browse_loading.get() || cur_offset == 0
-                                                                    on:click=move |_| {
-                                                                        let prev_offset = cur_offset.saturating_sub(AGENTS_PER_PAGE);
-                                                                        let exp_rev = edit_snapshot
-                                                                            .get_untracked()
-                                                                            .map_or(agent_revision, |s| s.revision);
-                                                                        browse_agent_docs(
-                                                                            aid_prev_btn.clone(),
-                                                                            exp_rev,
-                                                                            doc_query.get_untracked(),
-                                                                            prev_offset,
-                                                                            editing.get_untracked(),
-                                                                        );
-                                                                    }
-                                                                >
-                                                                    "Previous"
-                                                                </button>
-                                                                <button
-                                                                    type="button"
-                                                                    class="btn"
-                                                                    disabled=move || browse_loading.get() || !has_more
-                                                                    on:click=move |_| {
-                                                                        let exp_rev = edit_snapshot
-                                                                            .get_untracked()
-                                                                            .map_or(agent_revision, |s| s.revision);
-                                                                        browse_agent_docs(
-                                                                            aid_next_btn.clone(),
-                                                                            exp_rev,
-                                                                            doc_query.get_untracked(),
-                                                                            cur_offset.saturating_add(AGENTS_PER_PAGE),
-                                                                            editing.get_untracked(),
-                                                                        );
-                                                                    }
-                                                                >
-                                                                    "Next"
-                                                                </button>
-                                                            </div>
-                                                        })}
+                                                        {move || {
+                                                            let (has_more, is_empty_docs) = page.with(|opt| {
+                                                                opt.as_ref().map_or((false, false), |p| {
+                                                                    (
+                                                                        p.documents.len() > AGENTS_PER_PAGE as usize,
+                                                                        p.documents.is_empty(),
+                                                                    )
+                                                                })
+                                                            });
+                                                            visible_docs_is_empty_note(has_more, is_empty_docs)
+                                                        }}
+                                                        {move || {
+                                                            let cur_offset = doc_offset.get();
+                                                            let has_more = page.with(|opt| {
+                                                                opt.as_ref().is_some_and(|p| {
+                                                                    p.documents.len() > AGENTS_PER_PAGE as usize
+                                                                })
+                                                            });
+                                                            (cur_offset > 0 || has_more).then(|| view! {
+                                                                <div class="row actions">
+                                                                    <button
+                                                                        type="button"
+                                                                        class="btn"
+                                                                        disabled=move || browse_loading.get() || cur_offset == 0
+                                                                        on:click=move |_| {
+                                                                            let prev_offset = cur_offset.saturating_sub(AGENTS_PER_PAGE);
+                                                                            let exp_rev = edit_snapshot
+                                                                                .get_untracked()
+                                                                                .map_or(agent_revision, |s| s.revision);
+                                                                            let Some(aid_prev_btn) = aid_prev_store.try_get_value() else {
+                                                                                return;
+                                                                            };
+                                                                            browse_agent_docs(
+                                                                                aid_prev_btn,
+                                                                                exp_rev,
+                                                                                doc_query.get_untracked(),
+                                                                                prev_offset,
+                                                                                editing.get_untracked(),
+                                                                            );
+                                                                        }
+                                                                    >
+                                                                        "Previous"
+                                                                    </button>
+                                                                    <button
+                                                                        type="button"
+                                                                        class="btn"
+                                                                        disabled=move || browse_loading.get() || !has_more
+                                                                        on:click=move |_| {
+                                                                            let exp_rev = edit_snapshot
+                                                                                .get_untracked()
+                                                                                .map_or(agent_revision, |s| s.revision);
+                                                                            let Some(aid_next_btn) = aid_next_store.try_get_value() else {
+                                                                                return;
+                                                                            };
+                                                                            browse_agent_docs(
+                                                                                aid_next_btn,
+                                                                                exp_rev,
+                                                                                doc_query.get_untracked(),
+                                                                                cur_offset.saturating_add(AGENTS_PER_PAGE),
+                                                                                editing.get_untracked(),
+                                                                            );
+                                                                        }
+                                                                    >
+                                                                        "Next"
+                                                                    </button>
+                                                                </div>
+                                                            })
+                                                        }}
                                                     </>
-                                                }.into_any()
+                                                }.into_any(),
+                                                _ => ().into_any(),
                                             }}
                                         </>
                                     }.into_any()
@@ -1561,11 +1616,31 @@ pub fn AgentsSettingsView(
                         .filter(|row| !dir_ids.contains(&row.agent_id))
                         .collect();
                     let has_directory = !directory.is_empty();
-                    let dir_for_table = directory.clone();
-                    let dir_for_table_empty = directory;
-                    let by_agent_table = by_agent.clone();
-                    let by_agent_empty = by_agent;
-                    let inactive_ids_table = inactive_ids;
+                    let dir_store = StoredValue::new(directory);
+                    let by_agent_store = StoredValue::new(by_agent);
+                    let inactive_store = StoredValue::new(inactive_ids);
+                    let filtered_agents = Memo::new(move |_| {
+                        let q = dir_query.get().trim().to_ascii_lowercase();
+                        dir_store.with_value(|dir| {
+                            by_agent_store.with_value(|by_ag| {
+                                dir.iter()
+                                    .filter(|entry| {
+                                        q.is_empty()
+                                            || entry.name.to_ascii_lowercase().contains(&q)
+                                            || entry.agent.as_ref().is_some_and(|a| {
+                                                a.client.to_ascii_lowercase().contains(&q)
+                                                    || a.issuer.to_ascii_lowercase().contains(&q)
+                                            })
+                                            || by_ag
+                                                .get(&entry.id)
+                                                .and_then(|g| g.first.default_name.as_deref())
+                                                .is_some_and(|d| d.to_ascii_lowercase().contains(&q))
+                                    })
+                                    .cloned()
+                                    .collect::<Vec<_>>()
+                            })
+                        })
+                    });
 
                     view! {
                         <>
@@ -1592,34 +1667,57 @@ pub fn AgentsSettingsView(
                                                 </tr>
                                             </thead>
                                             <tbody>
-                                                {move || {
-                                                    let q = dir_query.get().trim().to_ascii_lowercase();
-                                                    dir_for_table
-                                                        .iter()
-                                                        .filter(|entry| {
-                                                            q.is_empty()
-                                                                || entry.name.to_ascii_lowercase().contains(&q)
-                                                                || entry.agent.as_ref().is_some_and(|a| {
-                                                                    a.client.to_ascii_lowercase().contains(&q)
-                                                                        || a.issuer.to_ascii_lowercase().contains(&q)
-                                                                })
-                                                                || by_agent_table
-                                                                    .get(&entry.id)
-                                                                    .and_then(|g| g.first.default_name.as_deref())
-                                                                    .is_some_and(|d| d.to_ascii_lowercase().contains(&q))
-                                                        })
-                                                        .cloned()
-                                                        .map(|entry| {
+                                                <For
+                                                    each=move || filtered_agents.get()
+                                                    key=move |entry| {
+                                                        let connected = entry
+                                                            .agent
+                                                            .as_ref()
+                                                            .is_none_or(|a| is_agent_connected(a, cur_now));
+                                                        let rev_seen = entry.agent.as_ref().map(|a| {
+                                                            (
+                                                                a.revision,
+                                                                a.seen.clone(),
+                                                                a.selected,
+                                                                !a.documents.is_empty()
+                                                                    || !a.circles.is_empty(),
+                                                            )
+                                                        });
+                                                        let is_inactive = inactive_store
+                                                            .with_value(|s| s.contains(&entry.id));
+                                                        let (pending_n, granted_n) =
+                                                            by_agent_store.with_value(|m| {
+                                                                m.get(&entry.id).map_or(
+                                                                    (0, 0),
+                                                                    |g| (g.pending, g.granted),
+                                                                )
+                                                            });
+                                                        (
+                                                            entry.id.clone(),
+                                                            entry.name.clone(),
+                                                            connected,
+                                                            is_inactive,
+                                                            pending_n,
+                                                            granted_n,
+                                                            has_approvals_error,
+                                                            rev_seen,
+                                                        )
+                                                    }
+                                                    children=move |entry| {
                                                         let aid_open = entry.id.clone();
                                                         let aid_sec = entry.id.clone();
                                                         let aid_forget = entry.id.clone();
                                                         let name_forget = entry.name.clone();
                                                         let href = format!("/?tab=agents&agent={}", entry.id.as_str());
                                                         let href_sec = href.clone();
-                                                        let is_inactive = inactive_ids_table.contains(&entry.id);
-                                                        let dup_name = dir_for_table
-                                                            .iter()
-                                                            .any(|other| other.id != entry.id && other.name == entry.name);
+                                                        let is_inactive = inactive_store
+                                                            .with_value(|s| s.contains(&entry.id));
+                                                        let dup_name = dir_store.with_value(|dir| {
+                                                            dir.iter().any(|other| {
+                                                                other.id != entry.id
+                                                                    && other.name == entry.name
+                                                            })
+                                                        });
                                                         let (connected, dup_sub, limit_label, seen_label, seen_raw) = match entry.agent {
                                                             Some(ref a) => {
                                                                 let conn = is_agent_connected(a, cur_now);
@@ -1653,105 +1751,94 @@ pub fn AgentsSettingsView(
                                                                 String::new(),
                                                             ),
                                                         };
-                                                        let group = by_agent_table.get(&entry.id);
-                                                        let pending_n = group.map_or(0, |g| g.pending);
-                                                        let granted_n = group.map_or(0, |g| g.granted);
-                                                    view! {
-                                                        <tr>
-                                                            <td>
-                                                                <a
-                                                                    href=href
-                                                                    on:click=move |ev: ev::MouseEvent| {
-                                                                        if !myctx_ui::consume_spa_click(&ev) {
-                                                                            return;
-                                                                        }
-                                                                        let _ = on_select_route.try_run(SettingsRoute::agents(Some(aid_open.clone())));
-                                                                    }
-                                                                >
-                                                                    <strong><bdi>{entry.name}</bdi></strong>
-                                                                </a>
-                                                                {(!connected).then(|| view! {
-                                                                    <small>"Disconnected"</small>
-                                                                })}
-                                                                {dup_sub.map(|sub| view! {
-                                                                    <small>{sub}</small>
-                                                                })}
-                                                                {is_inactive.then(|| view! {
-                                                                    <button
-                                                                        type="button"
-                                                                        class="btn btn-ghost btn-sm"
-                                                                        disabled=move || saving.get()
-                                                                        on:click=move |_| open_forget(aid_forget.clone(), name_forget.clone())
-                                                                    >
-                                                                        "Forget"
-                                                                    </button>
-                                                                })}
-                                                            </td>
-                                                            <td>{limit_label}</td>
-                                                            {secrets_enabled.then(|| view! {
+                                                        let (pending_n, granted_n) =
+                                                            by_agent_store.with_value(|m| {
+                                                                m.get(&entry.id).map_or(
+                                                                    (0, 0),
+                                                                    |g| (g.pending, g.granted),
+                                                                )
+                                                            });
+                                                        view! {
+                                                            <tr>
                                                                 <td>
-                                                                    {if has_approvals_error {
-                                                                        view! { <span>"Unavailable"</span> }.into_any()
-                                                                    } else if pending_n > 0 {
-                                                                        let aid_c = aid_sec.clone();
-                                                                        view! {
-                                                                            <a
-                                                                                href=href_sec.clone()
-                                                                                on:click=move |ev: ev::MouseEvent| {
-                                                                                    if !myctx_ui::consume_spa_click(&ev) {
-                                                                                        return;
-                                                                                    }
-                                                                                    let _ = on_select_route.try_run(SettingsRoute::agents(Some(aid_c.clone())));
-                                                                                }
-                                                                            >
-                                                                                {format!("{pending_n} pending")}
-                                                                            </a>
-                                                                        }.into_any()
-                                                                    } else if granted_n > 0 {
-                                                                        let aid_c = aid_sec.clone();
-                                                                        view! {
-                                                                            <a
-                                                                                href=href_sec.clone()
-                                                                                on:click=move |ev: ev::MouseEvent| {
-                                                                                    if !myctx_ui::consume_spa_click(&ev) {
-                                                                                        return;
-                                                                                    }
-                                                                                    let _ = on_select_route.try_run(SettingsRoute::agents(Some(aid_c.clone())));
-                                                                                }
-                                                                            >
-                                                                                {format!("{granted_n} approved")}
-                                                                            </a>
-                                                                        }.into_any()
-                                                                    } else {
-                                                                        view! { <span>"None"</span> }.into_any()
-                                                                    }}
+                                                                    <a
+                                                                        href=href
+                                                                        on:click=move |ev: ev::MouseEvent| {
+                                                                            if !myctx_ui::consume_spa_click(&ev) {
+                                                                                return;
+                                                                            }
+                                                                            let _ = on_select_route.try_run(SettingsRoute::agents(Some(aid_open.clone())));
+                                                                        }
+                                                                    >
+                                                                        <strong><bdi>{entry.name}</bdi></strong>
+                                                                    </a>
+                                                                    {(!connected).then(|| view! {
+                                                                        <small>"Disconnected"</small>
+                                                                    })}
+                                                                    {dup_sub.map(|sub| view! {
+                                                                        <small>{sub}</small>
+                                                                    })}
+                                                                    {is_inactive.then(|| view! {
+                                                                        <button
+                                                                            type="button"
+                                                                            class="btn btn-ghost btn-sm"
+                                                                            disabled=move || saving.get()
+                                                                            on:click=move |_| open_forget(aid_forget.clone(), name_forget.clone())
+                                                                        >
+                                                                            "Forget"
+                                                                        </button>
+                                                                    })}
                                                                 </td>
-                                                            })}
-                                                            <td class="wide" title=seen_raw>{seen_label}</td>
-                                                        </tr>
+                                                                <td>{limit_label}</td>
+                                                                {secrets_enabled.then(|| view! {
+                                                                    <td>
+                                                                        {if has_approvals_error {
+                                                                            view! { <span>"Unavailable"</span> }.into_any()
+                                                                        } else if pending_n > 0 {
+                                                                            let aid_c = aid_sec.clone();
+                                                                            view! {
+                                                                                <a
+                                                                                    href=href_sec.clone()
+                                                                                    on:click=move |ev: ev::MouseEvent| {
+                                                                                        if !myctx_ui::consume_spa_click(&ev) {
+                                                                                            return;
+                                                                                        }
+                                                                                        let _ = on_select_route.try_run(SettingsRoute::agents(Some(aid_c.clone())));
+                                                                                    }
+                                                                                >
+                                                                                    {format!("{pending_n} pending")}
+                                                                                </a>
+                                                                            }.into_any()
+                                                                        } else if granted_n > 0 {
+                                                                            let aid_c = aid_sec.clone();
+                                                                            view! {
+                                                                                <a
+                                                                                    href=href_sec.clone()
+                                                                                    on:click=move |ev: ev::MouseEvent| {
+                                                                                        if !myctx_ui::consume_spa_click(&ev) {
+                                                                                            return;
+                                                                                        }
+                                                                                        let _ = on_select_route.try_run(SettingsRoute::agents(Some(aid_c.clone())));
+                                                                                    }
+                                                                                >
+                                                                                    {format!("{granted_n} approved")}
+                                                                                </a>
+                                                                            }.into_any()
+                                                                        } else {
+                                                                            view! { <span>"None"</span> }.into_any()
+                                                                        }}
+                                                                    </td>
+                                                                })}
+                                                                <td class="wide" title=seen_raw>{seen_label}</td>
+                                                            </tr>
+                                                        }
                                                     }
-                                                }).collect_view()
-                                                }}
+                                                />
                                             </tbody>
                                         </table>
-                                        {move || {
-                                            let q = dir_query.get().trim().to_ascii_lowercase();
-                                            let any_match = dir_for_table_empty.iter().any(|entry| {
-                                                q.is_empty()
-                                                    || entry.name.to_ascii_lowercase().contains(&q)
-                                                    || entry.agent.as_ref().is_some_and(|a| {
-                                                        a.client.to_ascii_lowercase().contains(&q)
-                                                            || a.issuer.to_ascii_lowercase().contains(&q)
-                                                    })
-                                                    || by_agent_empty
-                                                        .get(&entry.id)
-                                                        .and_then(|g| g.first.default_name.as_deref())
-                                                        .is_some_and(|d| d.to_ascii_lowercase().contains(&q))
-                                            });
-                                            (!any_match).then(|| view! {
-                                                <p>"No matching agents."</p>
-                                            })
-                                        }}
+                                        {move || filtered_agents.with(Vec::is_empty).then(|| view! {
+                                            <p>"No matching agents."</p>
+                                        })}
                                     </>
                                 }.into_any()
                             } else if !loading.get() && load_error.get().is_none() {

@@ -438,3 +438,43 @@ async fn multi_provider_sign_in_url_error_flash_and_retry_recovery() -> Result<(
     );
     page.close().await
 }
+
+#[tokio::test]
+async fn network_disconnect_on_me_shows_connection_error_and_recovers_on_retry() -> Result<()> {
+    let env = WasmTestEnv::shared().await?;
+    let page = env.new_page().await?;
+    let attempts = Arc::new(AtomicUsize::new(0));
+    let attempts_route = Arc::clone(&attempts);
+    page.route("**/api/me", move |_| {
+        let attempts_route = Arc::clone(&attempts_route);
+        async move {
+            let n = attempts_route.fetch_add(1, Ordering::AcqRel) + 1;
+            if n == 1 {
+                RouteAction::Abort
+            } else {
+                RouteAction::json(signed_out_me())
+            }
+        }
+    })
+    .await?;
+    page.route_json(
+        "**/api/auth/providers",
+        AuthProvidersResponse {
+            providers: Vec::new(),
+        },
+    )
+    .await?;
+
+    page.goto(&env.url("/")).await?;
+    page.get_by_role("heading", Some(NameMatch::contains("Unable to connect")))
+        .wait_for()
+        .await?;
+    page.get_by_role("button", Some(NameMatch::exact("Retry")))
+        .click()
+        .await?;
+    page.get_by_role("link", Some(NameMatch::contains("Continue to Demo")))
+        .wait_for()
+        .await?;
+    assert_eq!(attempts.load(Ordering::Acquire), 2);
+    page.close().await
+}

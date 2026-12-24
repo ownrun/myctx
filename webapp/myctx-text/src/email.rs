@@ -234,4 +234,30 @@ Here is the receipt body.
         assert!(parsed2.envelope.is_some());
         assert_eq!(parsed2.body, "Summary note\n\nActual message");
     }
+
+    #[test]
+    fn handles_crlf_folder_override_long_lead_and_missing_from_with_email_key() {
+        let crlf_raw = "\
+- **To:** alice@example.com\r\n\
+- **Date:** 2026-12-20T09:00:00Z\r\n\
+- **Source:** Personal Mail (`INBOX`)\r\n\
+- **Folder:** Receipts\r\n\
+\r\n\
+Body without separator";
+        let parsed = extract_email_envelope(crlf_raw, Some("email:0194f0a01111:7"));
+        assert!(parsed.envelope.is_some());
+        if let Some(env) = parsed.envelope {
+            assert_eq!(env.from, None);
+            assert_eq!(env.to.as_deref(), Some("alice@example.com"));
+            assert_eq!(env.source.as_deref(), Some("Personal Mail"));
+            assert_eq!(env.folder.as_deref(), Some("Receipts"));
+        }
+        assert_eq!(parsed.body, "Body without separator");
+
+        // A lead line exceeding 240 chars is not treated as an email intro block.
+        let long_lead = format!("{}\n\n- **From:** lee@example.com\n\nBody", "x".repeat(250));
+        let parsed_long = extract_email_envelope(&long_lead, Some("email:abc:2"));
+        assert!(parsed_long.envelope.is_none());
+        assert_eq!(parsed_long.body, long_lead);
+    }
 }

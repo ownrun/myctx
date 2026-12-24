@@ -4,7 +4,7 @@ use std::time::Duration;
 use anyhow::{Context, Result};
 use chrono::{DateTime, SecondsFormat};
 use myctx_browser_tests::fixtures::{
-    AGENT_1, CONN_1, FIELD_1, empty_overview, future_expiry_iso, signed_in_secrets_me,
+    AGENT_1, AGENT_2, CONN_1, FIELD_1, empty_overview, future_expiry_iso, signed_in_secrets_me,
 };
 use myctx_browser_tests::{NameMatch, RouteAction, WasmTestEnv};
 use myctx_types::{AgentId, ConnectionId, SecretFieldId};
@@ -283,5 +283,195 @@ async fn settings_secrets_shared_table_shows_granted_key_and_excludes_pending_ke
         .wait_for()
         .await?;
 
+    page.close().await
+}
+
+#[tokio::test]
+async fn settings_secrets_allows_always_denies_and_revokes_all_behind_confirm_modal() -> Result<()>
+{
+    let env = WasmTestEnv::shared().await?;
+    let page = env.new_page().await?;
+    let doc_id = uuid!("01950000-0000-7000-8000-00000000e401");
+    let req_allow_id = uuid!("01950000-0000-7000-8000-00000000e402");
+    let req_deny_id = uuid!("01950000-0000-7000-8000-00000000e403");
+    let agent_1 = AgentId::try_new(AGENT_1)?;
+    let agent_2 = AgentId::try_new(AGENT_2)?;
+    let field_1 = SecretFieldId::try_new(FIELD_1)?;
+    let conn_1 = ConnectionId::try_new(CONN_1)?;
+    let future_expiry = future_expiry_iso(3_600);
+
+    page.route_json("**/api/me", signed_in_secrets_me()?)
+        .await?;
+    page.route_json("**/api/content/overview*", empty_overview())
+        .await?;
+    page.route_json(
+        "**/api/agents*",
+        Vec::<myctx_wire::agents::AgentView>::new(),
+    )
+    .await?;
+
+    let rows = Arc::new(Mutex::new(vec![
+        SecretApprovalView {
+            id: req_allow_id,
+            document_id: doc_id,
+            title: Some("Home Vault".to_string()),
+            space: Some("alice".to_string()),
+            key: "wifi_password".to_string(),
+            file_id: None,
+            issuer: "https://idp.example.com".to_string(),
+            client_id: "dyn$bot".to_string(),
+            connection_id: conn_1.clone(),
+            agent_id: agent_1.clone(),
+            access_agent_id: Some(agent_1.clone()),
+            default_name: Some("Helper Bot".to_string()),
+            custom_name: None,
+            reported_name: None,
+            field_id: field_1.clone(),
+            can_remember: true,
+            decision: ApprovalDecision::Pending,
+            requested_at: "2026-12-20T12:00:00Z".to_string(),
+            granted_at: None,
+            expires_at: Some(future_expiry.clone()),
+            available: true,
+            nested: Some(false),
+        },
+        SecretApprovalView {
+            id: uuid!("01950000-0000-7000-8000-00000000e404"),
+            document_id: doc_id,
+            title: Some("Home Vault".to_string()),
+            space: Some("alice".to_string()),
+            key: "wifi_password".to_string(),
+            file_id: None,
+            issuer: "https://idp.example.com".to_string(),
+            client_id: "dyn$bot2".to_string(),
+            connection_id: conn_1.clone(),
+            agent_id: agent_2.clone(),
+            access_agent_id: Some(agent_2),
+            default_name: Some("Backup Bot".to_string()),
+            custom_name: None,
+            reported_name: None,
+            field_id: field_1.clone(),
+            can_remember: true,
+            decision: ApprovalDecision::Always,
+            requested_at: "2026-12-20T11:00:00Z".to_string(),
+            granted_at: Some("2026-12-20T11:01:00Z".to_string()),
+            expires_at: None,
+            available: true,
+            nested: Some(false),
+        },
+        SecretApprovalView {
+            id: req_deny_id,
+            document_id: doc_id,
+            title: Some("Home Vault".to_string()),
+            space: Some("alice".to_string()),
+            key: "alarm_code".to_string(),
+            file_id: None,
+            issuer: "https://idp.example.com".to_string(),
+            client_id: "dyn$bot".to_string(),
+            connection_id: conn_1,
+            agent_id: agent_1.clone(),
+            access_agent_id: Some(agent_1),
+            default_name: Some("Helper Bot".to_string()),
+            custom_name: None,
+            reported_name: None,
+            field_id: field_1.clone(),
+            can_remember: true,
+            decision: ApprovalDecision::Pending,
+            requested_at: "2026-12-20T12:01:00Z".to_string(),
+            granted_at: None,
+            expires_at: Some(future_expiry),
+            available: true,
+            nested: Some(false),
+        },
+    ]));
+    let actions: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
+
+    let rows_route = Arc::clone(&rows);
+    let actions_route = Arc::clone(&actions);
+    page.route("**/api/secret-approvals*", move |req| {
+        let rows_route = Arc::clone(&rows_route);
+        let actions_route = Arc::clone(&actions_route);
+        async move {
+            if req.method == "GET" {
+                return RouteAction::json(rows_route.lock().await.clone());
+            }
+            if req.method == "POST" {
+                let action = req
+                    .post_data_json()
+                    .ok()
+                    .and_then(|v| v.get("action").and_then(|a| a.as_str()).map(str::to_string))
+                    .unwrap_or_default();
+                actions_route.lock().await.push(action.clone());
+                let mut guard = rows_route.lock().await;
+                if action == "always" {
+                    if let Some(r) = guard.iter_mut().find(|r| r.id == req_allow_id) {
+                        r.decision = ApprovalDecision::Always;
+                        r.granted_at = Some("2026-12-20T12:02:00Z".to_string());
+                        r.expires_at = None;
+                    }
+                } else if action == "deny" {
+                    guard.retain(|r| r.id != req_deny_id);
+                } else if action == "revoke_field" {
+                    guard.clear();
+                }
+                return RouteAction::json(OkResponse::OK);
+            }
+            RouteAction::Continue
+        }
+    })
+    .await?;
+
+    // 1. Always allow on focused request.
+    page.goto(&env.url(&format!("/?tab=secrets#approval-{req_allow_id}")))
+        .await?;
+    page.get_by_role("button", Some(NameMatch::exact("Always allow")))
+        .click()
+        .await?;
+    page.get_by_text(NameMatch::regex(
+        "Always allowed|Secret access saved|Shared",
+    ))
+    .first()
+    .wait_for()
+    .await?;
+
+    // 2. Deny on second pending request via hashchange.
+    drop(
+        page.eval_json(&format!("window.location.hash = 'approval-{req_deny_id}'"))
+            .await?,
+    );
+    page.get_by_role("button", Some(NameMatch::exact("Deny")))
+        .click()
+        .await?;
+    page.get_by_text(NameMatch::regex("Secret request denied"))
+        .wait_for()
+        .await?;
+
+    // 3. Field detail view -> Revoke all behind ConfirmModal.
+    page.goto(&env.url(&format!("/?tab=secrets&field={FIELD_1}")))
+        .await?;
+    page.get_by_role("button", Some(NameMatch::exact("Revoke all")))
+        .click()
+        .await?;
+    let modal = page.get_by_role(
+        "dialog",
+        Some(NameMatch::contains("Stop sharing this secret")),
+    );
+    modal.wait_for().await?;
+    modal
+        .get_by_role("button", Some(NameMatch::exact("Revoke all")))
+        .click()
+        .await?;
+    page.get_by_text(NameMatch::contains("Secret access revoked"))
+        .wait_for()
+        .await?;
+
+    assert_eq!(
+        actions.lock().await.clone(),
+        vec![
+            "always".to_string(),
+            "deny".to_string(),
+            "revoke_field".to_string()
+        ]
+    );
     page.close().await
 }
