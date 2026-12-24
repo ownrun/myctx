@@ -96,7 +96,7 @@ fn tag_external_key_and_reasons_cover_all_variants() -> Result<(), Box<dyn std::
     assert_eq!(k.as_str(), "google_doc:123");
     assert!(!k.is_import());
     let source = "0123456789abcdef".repeat(2);
-    for (key, import) in [
+    [
         (format!("email:{source}:1"), true),
         (format!("thread:{source}:"), true),
         (format!("paperless:{source}:7:detached:01234567"), true),
@@ -104,9 +104,12 @@ fn tag_external_key_and_reasons_cover_all_variants() -> Result<(), Box<dyn std::
         (format!("email:{}:1", source.to_uppercase()), false),
         (format!("note:{source}:1"), false),
         ("email:trip".to_string(), false),
-    ] {
+    ]
+    .into_iter()
+    .try_for_each(|(key, import)| {
         assert_eq!(ExternalKey::try_new(&key)?.is_import(), import, "{key}");
-    }
+        Ok::<_, ExternalKeyError>(())
+    })?;
     assert_eq!(ExternalKey::try_new(" "), Err(ExternalKeyError::Empty));
     assert_eq!(
         ExternalKey::try_new("k".repeat(ExternalKey::MAX_CHARS + 1)),
