@@ -113,34 +113,47 @@ pub(super) fn feed_table_group_label(split_label: &'static str) -> &'static str 
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub(super) enum FeedListKey {
-    Group(&'static str),
+    Group(&'static str, usize),
     Hit {
         key: FeedItemKey,
         status: &'static str,
         thread_count: usize,
+        thread_status_counts: (usize, usize, usize),
     },
 }
 
 #[derive(Clone)]
 pub(super) enum FeedListEntry {
-    Group(&'static str),
+    Group(&'static str, usize),
     Hit(Box<EmailFeedHitView>),
 }
 
 impl FeedListEntry {
     pub(super) fn key(&self) -> FeedListKey {
         match self {
-            Self::Group(lbl) => FeedListKey::Group(lbl),
-            Self::Hit(hit) => FeedListKey::Hit {
-                key: hit_key(hit),
-                status: match hit.import_status {
-                    EmailImportStatusWire::New => "new",
-                    EmailImportStatusWire::Imported => "imported",
-                    EmailImportStatusWire::Dismissed => "dismissed",
-                    EmailImportStatusWire::Archived => "archived",
-                },
-                thread_count: chain_count(hit),
-            },
+            Self::Group(lbl, occ) => FeedListKey::Group(lbl, *occ),
+            Self::Hit(hit) => {
+                let (mut new_n, mut imported_n, mut dismissed_n) = (0usize, 0usize, 0usize);
+                hit.thread_messages
+                    .iter()
+                    .for_each(|m| match m.import_status {
+                        EmailImportStatusWire::New => new_n += 1,
+                        EmailImportStatusWire::Imported => imported_n += 1,
+                        EmailImportStatusWire::Dismissed => dismissed_n += 1,
+                        EmailImportStatusWire::Archived => {}
+                    });
+                FeedListKey::Hit {
+                    key: hit_key(hit),
+                    status: match hit.import_status {
+                        EmailImportStatusWire::New => "new",
+                        EmailImportStatusWire::Imported => "imported",
+                        EmailImportStatusWire::Dismissed => "dismissed",
+                        EmailImportStatusWire::Archived => "archived",
+                    },
+                    thread_count: chain_count(hit),
+                    thread_status_counts: (new_n, imported_n, dismissed_n),
+                }
+            }
         }
     }
 }
@@ -150,12 +163,16 @@ pub(super) fn build_feed_list_entries_with(
     group_for_date: impl Fn(Option<&str>) -> &'static str,
 ) -> Vec<FeedListEntry> {
     let mut last_group: Option<&'static str> = None;
+    let mut group_counts: HashMap<&'static str, usize> = HashMap::new();
     let mut out = Vec::with_capacity(rows.len() + 3);
     rows.into_iter().for_each(|hit| {
         let grp = group_for_date(hit.date.as_deref());
         if last_group != Some(grp) {
             last_group = Some(grp);
-            out.push(FeedListEntry::Group(grp));
+            let occ = group_counts.entry(grp).or_insert(0);
+            let idx = *occ;
+            *occ += 1;
+            out.push(FeedListEntry::Group(grp, idx));
         }
         out.push(FeedListEntry::Hit(Box::new(hit)));
     });

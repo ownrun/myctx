@@ -51,8 +51,11 @@ async fn setup_sign_out_routes(page: &Page) -> Result<()> {
 
 async fn verify_sign_out_clears_local_state(page: &Page, selector: &str) -> Result<()> {
     let uploads = "myctx.multipart.uploads.v1";
+    let draft_key = format!("lc_doc_draft:{ALICE_USER_UUID}:11111111-1111-4111-8111-111111111111");
     let _ = page
-        .eval_json(&format!("sessionStorage.setItem({uploads:?}, '[]')"))
+        .eval_json(&format!(
+            "sessionStorage.setItem({uploads:?}, '[]'); sessionStorage.setItem({draft_key:?}, '{{}}')"
+        ))
         .await?;
     page.locator(selector)
         .filter_has_text(NameMatch::regex("^Sign out$"))
@@ -69,6 +72,10 @@ async fn verify_sign_out_clears_local_state(page: &Page, selector: &str) -> Resu
         .eval_json(&format!("sessionStorage.getItem({uploads:?})"))
         .await?;
     assert_eq!(stored, Value::Null);
+    let stored_draft = page
+        .eval_json(&format!("sessionStorage.getItem({draft_key:?})"))
+        .await?;
+    assert_eq!(stored_draft, Value::Null);
     Ok(())
 }
 

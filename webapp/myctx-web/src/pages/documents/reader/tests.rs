@@ -68,3 +68,17 @@ fn builds_heading_ancestors_for_nested_h3_headings() {
         Some(&["sec-b".to_string()][..])
     );
 }
+
+#[test]
+fn scopes_local_draft_storage_keys_by_user_id() {
+    let doc_id = Uuid::from_u128(42);
+    let alice_key = draft_storage_key("user-alice", doc_id);
+    let bob_key = draft_storage_key("user-bob", doc_id);
+    assert!(alice_key.starts_with(LOCAL_DRAFT_PREFIX));
+    assert!(bob_key.starts_with(LOCAL_DRAFT_PREFIX));
+    assert_ne!(alice_key, bob_key);
+    assert_eq!(
+        draft_storage_key("   ", doc_id),
+        format!("{LOCAL_DRAFT_PREFIX}{doc_id}")
+    );
+}

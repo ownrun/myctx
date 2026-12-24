@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 
 use myctx_wire::content::ContentDocumentSummary;
 use uuid::Uuid;
@@ -15,6 +15,7 @@ pub(super) enum DocTableKey {
         version: i32,
         archived: bool,
         is_search: bool,
+        search_gen: u64,
     },
 }
 
@@ -24,6 +25,7 @@ pub(super) enum DocTableEntry {
     Doc {
         doc: Box<ContentDocumentSummary>,
         is_search: bool,
+        search_gen: u64,
     },
 }
 
@@ -31,22 +33,37 @@ impl DocTableEntry {
     pub(super) fn key(&self) -> DocTableKey {
         match self {
             Self::Group(label) => DocTableKey::Group(label),
-            Self::Doc { doc, is_search } => DocTableKey::Doc {
+            Self::Doc {
+                doc,
+                is_search,
+                search_gen,
+            } => DocTableKey::Doc {
                 id: doc.id,
                 version: doc.version,
                 archived: doc.archived_at.is_some(),
                 is_search: *is_search,
+                search_gen: *search_gen,
             },
         }
     }
+}
+
+pub(super) fn append_unique_documents(
+    all: &mut Vec<ContentDocumentSummary>,
+    next: Vec<ContentDocumentSummary>,
+) {
+    let mut existing: HashSet<Uuid> = all.iter().map(|d| d.id).collect();
+    all.extend(next.into_iter().filter(|d| existing.insert(d.id)));
 }
 
 pub(super) fn build_doc_table_entries_with(
     items: Vec<ContentDocumentSummary>,
     sort: &str,
     is_search: bool,
+    result_gen: u64,
     date_label: impl Fn(&str) -> &'static str,
 ) -> Vec<DocTableEntry> {
+    let search_gen = if is_search { result_gen } else { 0 };
     let group_by_date = matches!(sort, "updated" | "created");
     let group_by_expiry = sort == "expiring";
     if !group_by_date && !group_by_expiry {
@@ -55,6 +72,7 @@ pub(super) fn build_doc_table_entries_with(
             .map(|doc| DocTableEntry::Doc {
                 doc: Box::new(doc),
                 is_search,
+                search_gen,
             })
             .collect();
     }
@@ -83,6 +101,7 @@ pub(super) fn build_doc_table_entries_with(
                 flat.push(DocTableEntry::Doc {
                     doc: Box::new(doc),
                     is_search,
+                    search_gen,
                 });
             });
         }
@@ -94,9 +113,12 @@ pub(super) fn build_doc_table_entries(
     items: Vec<ContentDocumentSummary>,
     sort: &str,
     is_search: bool,
+    result_gen: u64,
     now_ms: f64,
 ) -> Vec<DocTableEntry> {
-    build_doc_table_entries_with(items, sort, is_search, |iso| date_group_label(iso, now_ms))
+    build_doc_table_entries_with(items, sort, is_search, result_gen, |iso| {
+        date_group_label(iso, now_ms)
+    })
 }
 
 pub(super) fn is_archivable_row(doc: &ContentDocumentSummary) -> bool {

@@ -90,6 +90,8 @@ pub(super) struct SignedInSession {
 pub(super) struct AppState {
     pub overview_gen: GenCounter,
     pub nav_gen: GenCounter,
+    pub recent_docs_gen: GenCounter,
+    pub space_tags_gen: GenCounter,
     pub preview_handoff: PreviewHandoffSlot,
     pub history_idx: StoredValue<i32>,
     pub suppress_next_popstate: StoredValue<bool>,
@@ -159,6 +161,8 @@ impl AppState {
     pub(super) fn new() -> Self {
         let overview_gen = GenCounter::new();
         let nav_gen = GenCounter::new();
+        let recent_docs_gen = GenCounter::new();
+        let space_tags_gen = GenCounter::new();
         let preview_handoff = PreviewHandoffSlot::new();
         let initial_route = read_browser_route();
         let initial_draft_token = read_initial_draft_token();
@@ -215,6 +219,8 @@ impl AppState {
         Self {
             overview_gen,
             nav_gen,
+            recent_docs_gen,
+            space_tags_gen,
             preview_handoff,
             history_idx,
             suppress_next_popstate,
@@ -460,12 +466,18 @@ impl AppState {
 
     pub(super) fn handle_auth_error(self, err: ApiClientError) {
         if is_auth_redirect_error(&err) {
+            self.overview_gen.bump();
+            self.recent_docs_gen.bump();
+            self.space_tags_gen.bump();
+            clear_stored_sessions();
+            crate::pages::documents::reader::clear_all_local_drafts();
             self.preview_handoff.clear();
             self.set_editor_unsaved.set(false);
             self.set_overview.set(None);
             self.set_sources.set(Vec::new());
             self.set_expanded_spaces.set(BTreeSet::new());
             self.set_space_tags.set(BTreeMap::new());
+            self.set_loading_space_tags.set(BTreeSet::new());
             self.set_recent_documents.set(Vec::new());
             self.set_recent_documents_fetched.set(false);
             self.set_secret_pending_count.set(0);
@@ -487,12 +499,17 @@ impl AppState {
         oidc_display_name: String,
         logout_url: Option<String>,
     ) {
+        self.overview_gen.bump();
+        self.recent_docs_gen.bump();
+        self.space_tags_gen.bump();
         clear_stored_sessions();
+        crate::pages::documents::reader::clear_all_local_drafts();
         self.set_editor_unsaved.set(false);
         self.set_overview.set(None);
         self.set_sources.set(Vec::new());
         self.set_expanded_spaces.set(BTreeSet::new());
         self.set_space_tags.set(BTreeMap::new());
+        self.set_loading_space_tags.set(BTreeSet::new());
         self.set_sidebar_collapsed.set(false);
         self.set_mobile_drawer_open.set(false);
         self.set_mobile_settings_root.set(false);
@@ -547,19 +564,32 @@ impl AppState {
             && !self.recent_documents_fetched.get_untracked()
             && !matches!(self.route.get_untracked(), ConsoleRoute::Documents { .. })
             && let Some(Ok(MeResponse::SignedIn { csrf_token, .. })) = self.me.get_untracked()
+            && let Some((req_gen, gen_arc)) = self.recent_docs_gen.next_token()
         {
             self.set_recent_documents_fetched.set(true);
             spawn_local(async move {
                 let client = ConsoleApi::new(csrf_token);
-                if let Ok(resp) = client
+                let res = client
                     .documents(&DocumentsQuery {
                         limit: Some("5".to_string()),
                         ..DocumentsQuery::default()
                     })
-                    .await
-                    && self.recent_documents.get_untracked().is_empty()
-                {
-                    let _ = self.set_recent_documents.try_set(resp.documents);
+                    .await;
+                if gen_arc.load(Ordering::Acquire) != req_gen {
+                    return;
+                }
+                match res {
+                    Ok(resp) => {
+                        if self.recent_documents.get_untracked().is_empty() {
+                            let _ = self.set_recent_documents.try_set(resp.documents);
+                        }
+                    }
+                    Err(err) if is_auth_redirect_error(&err) => {
+                        self.handle_auth_error(err);
+                    }
+                    Err(_) => {
+                        let _ = self.set_recent_documents_fetched.try_set(false);
+                    }
                 }
             });
         }

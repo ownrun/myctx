@@ -24,8 +24,8 @@ use uuid::Uuid;
 
 use self::bulk::{BulkActionBar, BulkSelectState};
 use self::model::{
-    INLINE_DEBOUNCE_MS, MAX_FILTER_TAGS, default_sort_for_view, resolve_effective_sort,
-    toggle_tag_list,
+    INLINE_DEBOUNCE_MS, MAX_FILTER_TAGS, append_unique_documents, default_sort_for_view,
+    resolve_effective_sort, toggle_tag_list,
 };
 use self::table::DocumentTable;
 use self::toolbar::{
@@ -54,11 +54,12 @@ pub fn DocumentsView(
     on_update_route: Callback<(ConsoleRoute, bool)>,
     on_open: Callback<(Uuid, Option<SearchMatch>)>,
     on_recent_loaded: Callback<Vec<ContentDocumentSummary>>,
-    on_flash: impl Fn(String) + Copy + Send + Sync + 'static,
-    on_auth_err: impl Fn(ApiClientError) + Copy + Send + Sync + 'static,
+    on_flash: Callback<String>,
+    on_auth_err: Callback<ApiClientError>,
 ) -> impl IntoView {
     let alive = AliveGuard::new();
     let list_gen = GenCounter::new();
+    let expiry_gen = GenCounter::new();
     let api_store = StoredValue::new(api);
     let inflight_abort = StoredValue::new_local(Option::<web_sys::AbortController>::None);
     let append_abort = StoredValue::new_local(Option::<web_sys::AbortController>::None);
@@ -78,6 +79,7 @@ pub fn DocumentsView(
     let filter_input_ref = NodeRef::<leptos::html::Input>::new();
 
     let (items, set_items) = signal(Vec::<ContentDocumentSummary>::new());
+    let (result_gen, set_result_gen) = signal(0u64);
     let (related_tags, set_related_tags) = signal(Vec::<TagSummary>::new());
     let (loading, set_loading) = signal(true);
     let (loading_more, set_loading_more) = signal(false);
@@ -260,8 +262,11 @@ pub fn DocumentsView(
                         let _ = on_recent_loaded.try_run(recent);
                     }
                     if append {
-                        let _ = set_items.try_update(|all| all.extend(page.documents));
+                        let _ = set_items.try_update(|all| {
+                            append_unique_documents(all, page.documents);
+                        });
                     } else {
+                        let _ = set_result_gen.try_update(|n| *n = n.saturating_add(1));
                         let _ = set_items.try_set(page.documents);
                     }
                 }
@@ -271,7 +276,7 @@ pub fn DocumentsView(
                     }
                     last_failed.set_value(true);
                     if err.requires_auth_redirect() {
-                        on_auth_err(err);
+                        let _ = on_auth_err.try_run(err);
                     } else {
                         let _ = set_error.try_set(Some(err.message));
                     }
@@ -299,6 +304,7 @@ pub fn DocumentsView(
                 set_error.set(None);
                 set_next_offset.set(page.next_offset);
                 set_related_tags.set(page.related_tags);
+                set_result_gen.update(|n| *n = n.saturating_add(1));
                 set_items.set(page.documents);
                 set_loading.set(false);
                 active_handoff.set_value(None);
@@ -311,7 +317,7 @@ pub fn DocumentsView(
                 active_handoff.set_value(None);
                 set_loading.set(false);
                 if err.requires_auth_redirect() {
-                    on_auth_err(err);
+                    let _ = on_auth_err.try_run(err);
                 } else {
                     set_error.set(Some(err.message));
                 }
@@ -363,7 +369,7 @@ pub fn DocumentsView(
 
     let toggle_tag = move |tag_val: String| {
         let Some(next) = toggle_tag_list(tags.get_untracked(), tag_val) else {
-            on_flash(format!("You can filter by at most {MAX_FILTER_TAGS} tags."));
+            let _ = on_flash.try_run(format!("You can filter by at most {MAX_FILTER_TAGS} tags."));
             return;
         };
         emit_route(
@@ -500,14 +506,20 @@ pub fn DocumentsView(
         let _ = retry_nonce.get();
         let has_expiring = overview.get().is_some_and(|o| o.expiring_soon_count > 0);
         if !has_expiring {
+            expiry_gen.bump();
             set_expired_count.set(0);
             set_expiring_soon_30_count.set(0);
             return;
         }
         let Some(client) = api_store.try_get_value() else {
+            expiry_gen.bump();
             return;
         };
         let Some(alive_tok) = alive.token() else {
+            expiry_gen.bump();
+            return;
+        };
+        let Some((req_gen, gen_arc)) = expiry_gen.next_token() else {
             return;
         };
         let req = DocumentsQuery {
@@ -518,25 +530,34 @@ pub fn DocumentsView(
             ..DocumentsQuery::default()
         };
         spawn_local(async move {
-            if let Ok(page) = client.documents(&req).await
-                && alive_tok.load(Ordering::Acquire)
-            {
-                let mut exp_past = 0usize;
-                let mut exp_30 = 0usize;
-                page.documents.iter().for_each(|d| {
-                    if d.archived_at.is_some() {
-                        return;
-                    }
-                    if let Some(days) = d.days_left {
-                        if days < 0 {
-                            exp_past += 1;
-                        } else if days <= 30 {
-                            exp_30 += 1;
+            let res = client.documents(&req).await;
+            if !alive_tok.load(Ordering::Acquire) || gen_arc.load(Ordering::Acquire) != req_gen {
+                return;
+            }
+            match res {
+                Ok(page) => {
+                    let mut exp_past = 0usize;
+                    let mut exp_30 = 0usize;
+                    page.documents.iter().for_each(|d| {
+                        if d.archived_at.is_some() {
+                            return;
                         }
+                        if let Some(days) = d.days_left {
+                            if days < 0 {
+                                exp_past += 1;
+                            } else if days <= 30 {
+                                exp_30 += 1;
+                            }
+                        }
+                    });
+                    let _ = set_expired_count.try_set(exp_past);
+                    let _ = set_expiring_soon_30_count.try_set(exp_30);
+                }
+                Err(err) => {
+                    if err.requires_auth_redirect() {
+                        let _ = on_auth_err.try_run(err);
                     }
-                });
-                let _ = set_expired_count.try_set(exp_past);
-                let _ = set_expiring_soon_30_count.try_set(exp_30);
+                }
             }
         });
     });
@@ -619,8 +640,6 @@ pub fn DocumentsView(
         set_filter_input.set(String::new());
     });
     let on_reload_cb = Callback::new(move |()| fetch_page(None, false));
-    let on_flash_cb = Callback::new(on_flash);
-    let on_auth_err_cb = Callback::new(on_auth_err);
 
     let menus = build_toolbar_menus(
         route,
@@ -670,8 +689,8 @@ pub fn DocumentsView(
                     api_store=api_store
                     alive=alive
                     on_reload=on_reload_cb
-                    on_flash=on_flash_cb
-                    on_auth_err=on_auth_err_cb
+                    on_flash=on_flash
+                    on_auth_err=on_auth_err
                 />
 
                 <ActiveFilterChips
@@ -761,6 +780,7 @@ pub fn DocumentsView(
                     >
                         <DocumentTable
                             items=items
+                            result_gen=result_gen
                             searching=searching
                             effective_sort=effective_sort
                             tags=tags
@@ -771,7 +791,7 @@ pub fn DocumentsView(
                             on_set_sort=on_set_sort_cb
                             on_toggle_tag=on_toggle_tag_cb
                             on_open=on_open
-                            on_flash=on_flash_cb
+                            on_flash=on_flash
                         />
 
                         <div class="collection-footer">

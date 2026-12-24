@@ -119,6 +119,7 @@ pub fn FilePreviewModal(
     Effect::new(move || {
         let cur = current_target.get();
         copy_feedback.reset();
+        text_gen.bump();
         if cur.file.preview_kind.as_deref() != Some("text") {
             set_text_data.set(None);
             return;

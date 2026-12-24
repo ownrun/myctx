@@ -53,10 +53,7 @@ pub fn DocumentReaderView(
     uploads: UploadCapabilitiesView,
     allowed_spaces: Signal<Vec<String>>,
     focus_target: Signal<Option<DocumentFocusTarget>>,
-    initial_view: Option<String>,
-    initial_hmode: Option<String>,
-    initial_version: Option<i32>,
-    initial_compare_from: Option<i32>,
+    route_subview: Signal<DocSubviewRoute>,
     #[prop(optional)] previous_doc: Option<Signal<Option<(Uuid, String)>>>,
     #[prop(optional)] on_open_related_doc: Option<Callback<(Uuid, Uuid, String)>>,
     #[prop(optional)] on_pop_previous_doc: Option<Callback<()>>,
@@ -64,9 +61,9 @@ pub fn DocumentReaderView(
     on_navigate: Callback<ConsoleRoute>,
     on_replace_route: Callback<ConsoleRoute>,
     on_back: impl Fn(Option<SpaceName>) + Copy + Send + Sync + 'static,
-    on_flash: impl Fn(String) + Copy + Send + Sync + 'static,
+    on_flash: Callback<String>,
     on_unsaved: impl Fn(bool) + Copy + Send + Sync + 'static,
-    on_auth_err: impl Fn(ApiClientError) + Copy + Send + Sync + 'static,
+    on_auth_err: Callback<ApiClientError>,
 ) -> impl IntoView {
     let alive = AliveGuard::new();
     let load_gen = GenCounter::new();
@@ -75,14 +72,15 @@ pub fn DocumentReaderView(
     let username_store = StoredValue::new(current_username);
     let uploads_store = StoredValue::new(uploads);
 
+    let initial_subview = route_subview.get_untracked();
     let (doc_state, set_doc_state) =
         signal(Option::<Result<ContentDocumentDetailResponse, ApiClientError>>::None);
     let (active_panel, set_active_panel) =
-        signal(DocPanel::from_view_query(initial_view.as_deref()));
+        signal(DocPanel::from_view_query(initial_subview.view.as_deref()));
     let (history_mode_state, set_history_mode_state) =
-        signal(HistoryMode::from_query(initial_hmode.as_deref()));
-    let (history_ver_state, set_history_ver_state) = signal(initial_version);
-    let (history_cmp_state, set_history_cmp_state) = signal(initial_compare_from);
+        signal(HistoryMode::from_query(initial_subview.hmode.as_deref()));
+    let (history_ver_state, set_history_ver_state) = signal(initial_subview.version);
+    let (history_cmp_state, set_history_cmp_state) = signal(initial_subview.compare_from);
     let (collapsed_sections, set_collapsed_sections) = signal(BTreeSet::<String>::new());
     let (preview_target, set_preview_target) = signal(Option::<PreviewTarget>::None);
     let (lifecycle_busy, set_lifecycle_busy) = signal(false);
@@ -97,8 +95,8 @@ pub fn DocumentReaderView(
     let body_copy = CopyFeedback::new();
 
     let on_back_cb = Callback::new(on_back);
-    let on_flash_cb = Callback::new(on_flash);
-    let on_auth_err_cb = Callback::new(on_auth_err);
+    let on_flash_cb = on_flash;
+    let on_auth_err_cb = on_auth_err;
 
     let on_navigate_href = Callback::new(move |href: String| {
         let search = href.strip_prefix('/').unwrap_or(&href);
@@ -148,6 +146,7 @@ pub fn DocumentReaderView(
     let inline_secret = InlineSecretController::new(id, api_store, alive, on_auth_err_cb);
     let edit = EditorController::new(
         id,
+        user_id_store,
         api_store,
         alive,
         load_gen,
@@ -163,7 +162,41 @@ pub fn DocumentReaderView(
         on_flash_cb,
         on_auth_err_cb,
     );
-    let inspector = InspectorState::new(api_store, alive, doc_state, secrets_enabled);
+    let inspector =
+        InspectorState::new(api_store, alive, doc_state, secrets_enabled, on_auth_err_cb);
+
+    // Synchronize same-document sub-view route changes (e.g. internal Markdown links or browser
+    // Back/Forward) into local panel/history state when no dirty/busy guard is active.
+    Effect::new(move || {
+        let sub = route_subview.get();
+        let next_panel = DocPanel::from_view_query(sub.view.as_deref());
+        let next_hmode = HistoryMode::from_query(sub.hmode.as_deref());
+        let blocked = (next_panel != DocPanel::Reader && edit.is_editing.get_untracked())
+            || (next_panel != DocPanel::Secret && secret_dirty.get_untracked())
+            || (next_panel != DocPanel::Files && upload_busy.get_untracked());
+        if blocked {
+            return;
+        }
+        if active_panel.get_untracked() != next_panel {
+            if next_panel != DocPanel::Reader {
+                edit.edit_load_gen.bump();
+                edit.set_loading_full.set(false);
+                if next_panel != DocPanel::Secret {
+                    inline_secret.clear();
+                }
+            }
+            set_active_panel.set(next_panel);
+        }
+        if history_mode_state.get_untracked() != next_hmode {
+            set_history_mode_state.set(next_hmode);
+        }
+        if history_ver_state.get_untracked() != sub.version {
+            set_history_ver_state.set(sub.version);
+        }
+        if history_cmp_state.get_untracked() != sub.compare_from {
+            set_history_cmp_state.set(sub.compare_from);
+        }
+    });
 
     on_cleanup(move || {
         on_unsaved(false);
@@ -219,7 +252,7 @@ pub fn DocumentReaderView(
                 }
                 Err(err) => {
                     if err.requires_auth_redirect() {
-                        on_auth_err(err);
+                        let _ = on_auth_err_cb.try_run(err);
                     } else {
                         let _ = set_doc_state.try_set(Some(Err(err)));
                     }
@@ -246,7 +279,7 @@ pub fn DocumentReaderView(
             && ed.editing
         {
             body_copy.copy(&ed.draft_body, move || {
-                on_flash("Unable to copy to clipboard.".to_string());
+                let _ = on_flash_cb.try_run("Unable to copy to clipboard.".to_string());
             });
             return;
         }
@@ -255,7 +288,7 @@ pub fn DocumentReaderView(
         };
         if !doc.body_truncated {
             body_copy.copy(&doc.body, move || {
-                on_flash("Unable to copy to clipboard.".to_string());
+                let _ = on_flash_cb.try_run("Unable to copy to clipboard.".to_string());
             });
             return;
         }
@@ -263,6 +296,9 @@ pub fn DocumentReaderView(
             return;
         };
         let Some(client) = api_store.try_get_value() else {
+            return;
+        };
+        let Some((req_gen, gen_arc)) = load_gen.next_token() else {
             return;
         };
         let include_arch = doc.archived_at.is_some();
@@ -274,16 +310,21 @@ pub fn DocumentReaderView(
             match res {
                 Ok(full) => {
                     let body = full.body.clone();
-                    let _ = set_doc_state.try_set(Some(Ok(full)));
+                    if gen_arc.load(Ordering::Acquire) == req_gen
+                        && !edit.is_editing.try_get_untracked().unwrap_or(false)
+                    {
+                        let _ = set_doc_state.try_set(Some(Ok(full)));
+                    }
                     body_copy.copy(&body, move || {
-                        on_flash("Unable to copy to clipboard.".to_string());
+                        let _ = on_flash_cb.try_run("Unable to copy to clipboard.".to_string());
                     });
                 }
                 Err(err) => {
                     if err.requires_auth_redirect() {
-                        on_auth_err(err);
+                        let _ = on_auth_err_cb.try_run(err);
                     } else {
-                        on_flash(format!("Failed loading full body to copy: {}", err.message));
+                        let _ = on_flash_cb
+                            .try_run(format!("Failed loading full body to copy: {}", err.message));
                     }
                 }
             }
@@ -295,15 +336,19 @@ pub fn DocumentReaderView(
 
     let open_panel = move |panel: DocPanel| -> bool {
         if panel != DocPanel::Reader && edit.is_editing.get_untracked() {
-            on_flash("Finish editing before switching panels.".to_string());
+            let _ = on_flash_cb.try_run("Finish editing before switching panels.".to_string());
             return false;
         }
         if panel != DocPanel::Secret && secret_dirty.get_untracked() {
-            on_flash("Save or discard unsaved secret edits before switching panels.".to_string());
+            let _ = on_flash_cb.try_run(
+                "Save or discard unsaved secret edits before switching panels.".to_string(),
+            );
             return false;
         }
         if panel != DocPanel::Files && upload_busy.get_untracked() {
-            on_flash("Wait for or cancel the active upload before switching panels.".to_string());
+            let _ = on_flash_cb.try_run(
+                "Wait for or cancel the active upload before switching panels.".to_string(),
+            );
             return false;
         }
         if panel != DocPanel::Reader {
@@ -590,7 +635,8 @@ pub fn DocumentReaderView(
                     {
                         ev.prevent_default();
                         if open_panel(DocPanel::Files) {
-                            on_flash("Drop your file in the Attachments panel to upload.".to_string());
+                            let _ = on_flash_cb
+                                .try_run("Drop your file in the Attachments panel to upload.".to_string());
                         }
                     }
                 }
@@ -730,6 +776,8 @@ pub fn DocumentReaderView(
                                                         id=id
                                                         api_store=api_store
                                                         alive=alive
+                                                        load_gen=load_gen
+                                                        is_editing=edit.is_editing
                                                         doc_state=doc_state
                                                         set_doc_state=set_doc_state
                                                         parsed_email=parsed_email
@@ -762,17 +810,21 @@ pub fn DocumentReaderView(
                                                         .map(|d| d.files)
                                                         .unwrap_or_default()
                                                 });
-                                                let can_write = doc_state
-                                                    .get_untracked()
-                                                    .and_then(Result::ok)
-                                                    .is_some_and(|d| {
-                                                        matches!(d.my_access.as_str(), "owner" | "write")
-                                                            && d.archived_at.is_none()
-                                                    });
-                                                let is_owner = doc_state
-                                                    .get_untracked()
-                                                    .and_then(Result::ok)
-                                                    .is_some_and(|d| d.my_access == "owner" && d.archived_at.is_none());
+                                                let can_write_sig = Signal::derive(move || {
+                                                    doc_state
+                                                        .get()
+                                                        .and_then(Result::ok)
+                                                        .is_some_and(|d| {
+                                                            matches!(d.my_access.as_str(), "owner" | "write")
+                                                                && d.archived_at.is_none()
+                                                        })
+                                                });
+                                                let is_owner_sig = Signal::derive(move || {
+                                                    doc_state
+                                                        .get()
+                                                        .and_then(Result::ok)
+                                                        .is_some_and(|d| d.my_access == "owner" && d.archived_at.is_none())
+                                                });
                                                 view! {
                                                     <AttachmentsPanel
                                                         api=api_store.get_value()
@@ -780,8 +832,8 @@ pub fn DocumentReaderView(
                                                         user_id=user_id_store.get_value()
                                                         files=files_sig
                                                         highlight_file_id=highlighted_file_id.into()
-                                                        can_write=can_write
-                                                        is_owner=is_owner
+                                                        can_write=can_write_sig
+                                                        is_owner=is_owner_sig
                                                         secrets_enabled=secrets_enabled
                                                         can_access_vault=can_access_vault
                                                         uploads=uploads_store.get_value()
@@ -797,19 +849,21 @@ pub fn DocumentReaderView(
 
                                         <Show when=move || active_panel.get() == DocPanel::Relations>
                                             {move || {
-                                                let can_write = doc_state
-                                                    .get_untracked()
-                                                    .and_then(Result::ok)
-                                                    .is_some_and(|d| {
-                                                        matches!(d.my_access.as_str(), "owner" | "write")
-                                                            && d.archived_at.is_none()
-                                                    });
+                                                let can_write_sig = Signal::derive(move || {
+                                                    doc_state
+                                                        .get()
+                                                        .and_then(Result::ok)
+                                                        .is_some_and(|d| {
+                                                            matches!(d.my_access.as_str(), "owner" | "write")
+                                                                && d.archived_at.is_none()
+                                                        })
+                                                });
                                                 view! {
                                                     <RelationsPanel
                                                         api=api_store.get_value()
                                                         document_id=id
-                                                        can_write=can_write
-                                                        can_import_email=can_import_email.get_untracked()
+                                                        can_write=can_write_sig
+                                                        can_import_email=can_import_email
                                                         on_links_mutated=Callback::new(move |()| {
                                                             inspector.set_links_reload_nonce.update(|n| *n = n.saturating_add(1));
                                                         })

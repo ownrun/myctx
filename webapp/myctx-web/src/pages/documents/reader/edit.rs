@@ -21,6 +21,7 @@ use crate::pages::documents::history::HistoryMode;
 #[derive(Clone, Copy)]
 pub(super) struct EditorController {
     pub id: Uuid,
+    pub user_id_store: StoredValue<String>,
     pub api_store: StoredValue<ConsoleApi>,
     pub alive: AliveGuard,
     pub load_gen: GenCounter,
@@ -45,7 +46,6 @@ pub(super) struct EditorController {
     pub set_tag_error: WriteSignal<Option<String>>,
     debounce_timer: TimerSlot,
     backup_failed: StoredValue<bool>,
-    pub pending_restore_backup: StoredValue<Option<LocalDraftBackup>>,
     pub active_panel: ReadSignal<DocPanel>,
     pub set_active_panel: WriteSignal<DocPanel>,
     pub lifecycle_busy: ReadSignal<bool>,
@@ -64,6 +64,7 @@ impl EditorController {
     )]
     pub(super) fn new(
         id: Uuid,
+        user_id_store: StoredValue<String>,
         api_store: StoredValue<ConsoleApi>,
         alive: AliveGuard,
         load_gen: GenCounter,
@@ -81,7 +82,10 @@ impl EditorController {
     ) -> Self {
         let edit_load_gen = GenCounter::new();
         let (editor, set_editor) = signal(Option::<EditorState>::None);
-        let (recovered_draft, set_recovered_draft) = signal(load_local_draft(id));
+        let initial_draft = user_id_store
+            .try_with_value(|uid| load_local_draft(uid, id))
+            .flatten();
+        let (recovered_draft, set_recovered_draft) = signal(initial_draft);
         let (confirm_discard_conflict, set_confirm_discard_conflict) = signal(false);
         let (loading_full, set_loading_full) = signal(false);
         let (reloading_latest, set_reloading_latest) = signal(false);
@@ -89,13 +93,13 @@ impl EditorController {
         let (tag_error, set_tag_error) = signal(Option::<String>::None);
         let debounce_timer = TimerSlot::new();
         let backup_failed = StoredValue::new(false);
-        let pending_restore_backup = StoredValue::new(Option::<LocalDraftBackup>::None);
 
         let is_editing = Memo::new(move |_| editor.get().is_some_and(|ed| ed.editing));
         let is_busy = Memo::new(move |_| editor.get().is_some_and(|ed| ed.is_busy()));
 
         let ctrl = Self {
             id,
+            user_id_store,
             api_store,
             alive,
             load_gen,
@@ -120,7 +124,6 @@ impl EditorController {
             set_tag_error,
             debounce_timer,
             backup_failed,
-            pending_restore_backup,
             active_panel,
             set_active_panel,
             lifecycle_busy,
@@ -161,8 +164,17 @@ impl EditorController {
         self.debounce_timer.clear();
     }
 
+    pub(super) fn clear_draft(self) {
+        let _ = self
+            .user_id_store
+            .try_with_value(|uid| clear_local_draft(uid, self.id));
+    }
+
     fn back_up_draft(self, backup: &LocalDraftBackup) {
-        let failed = !save_local_draft(self.id, backup);
+        let failed = !self
+            .user_id_store
+            .try_with_value(|uid| save_local_draft(uid, self.id, backup))
+            .unwrap_or(false);
         if failed && !self.backup_failed.get_value() {
             let _ = self.on_flash.try_run(
                 "Could not back up the draft in this tab. Check that your edits save before leaving."
@@ -207,7 +219,7 @@ impl EditorController {
                             }
                         });
                         if !still_dirty {
-                            clear_local_draft(self.id);
+                            self.clear_draft();
                             let _ = self.set_recovered_draft.try_set(None);
                         }
                         next = follow_up;
@@ -295,6 +307,10 @@ impl EditorController {
     }
 
     pub(super) fn start_edit(self) {
+        self.start_edit_with_backup(None);
+    }
+
+    pub(super) fn start_edit_with_backup(self, pending_backup: Option<LocalDraftBackup>) {
         if self.lifecycle_busy.get_untracked()
             || self.loading_full.get_untracked()
             || self.secret_dirty.get_untracked()
@@ -318,11 +334,18 @@ impl EditorController {
                 .on_sync_url
                 .try_run((DocPanel::Reader, HistoryMode::Diff, None, None));
             self.set_tag_error.set(None);
+            let had_pending_backup = pending_backup.is_some();
             self.set_editor.update(|slot| {
                 if let Some(ed) = slot.as_mut() {
                     ed.enter_edit(&doc);
+                    if let Some(b) = pending_backup {
+                        ed.restore_backup(&b);
+                    }
                 }
             });
+            if had_pending_backup {
+                self.schedule_autosave();
+            }
             return;
         }
         let Some(client) = self.api_store.try_get_value() else {
@@ -355,9 +378,7 @@ impl EditorController {
                         self.load_gen.bump();
                         let _ = self.set_doc_state.try_set(Some(Ok(full_doc.clone())));
                         let _ = self.set_tag_error.try_set(None);
-                        let pending_backup = self.pending_restore_backup.try_get_value().flatten();
                         let had_pending_backup = pending_backup.is_some();
-                        self.pending_restore_backup.set_value(None);
                         let _ = self.set_editor.try_update(|slot| {
                             if let Some(ed) = slot.as_mut() {
                                 ed.enter_edit(&full_doc);
@@ -408,7 +429,7 @@ impl EditorController {
             }
         });
         if closed_clean {
-            clear_local_draft(self.id);
+            self.clear_draft();
             self.set_recovered_draft.set(None);
         }
         if let Some((rev, req)) = to_send {
@@ -436,7 +457,7 @@ impl EditorController {
             let _ = self.set_reloading_latest.try_set(false);
             match res {
                 Ok(latest) => {
-                    clear_local_draft(self.id);
+                    self.clear_draft();
                     let _ = self.set_recovered_draft.try_set(None);
                     let _ = self.set_confirm_discard_conflict.try_set(false);
                     let _ = self.set_doc_state.try_set(Some(Ok(latest.clone())));
@@ -501,20 +522,20 @@ pub(super) fn EditorBanners(edit: EditorController, on_copy_body: Callback<()>) 
                                         .and_then(Result::ok)
                                         .is_some_and(|d| d.body_truncated);
                                 if needs_full_load {
-                                    edit.pending_restore_backup.set_value(Some(b));
                                     edit.set_recovered_draft.set(None);
-                                    edit.start_edit();
+                                    edit.start_edit_with_backup(Some(b));
                                 } else {
                                     if !edit.is_editing.get_untracked() {
-                                        edit.start_edit();
+                                        edit.start_edit_with_backup(Some(b));
+                                    } else {
+                                        edit.set_editor.update(|slot| {
+                                            if let Some(ed) = slot.as_mut() {
+                                                ed.restore_backup(&b);
+                                            }
+                                        });
+                                        edit.schedule_autosave();
                                     }
-                                    edit.set_editor.update(|slot| {
-                                        if let Some(ed) = slot.as_mut() {
-                                            ed.restore_backup(&b);
-                                        }
-                                    });
                                     edit.set_recovered_draft.set(None);
-                                    edit.schedule_autosave();
                                 }
                             }
                         >
@@ -524,7 +545,7 @@ pub(super) fn EditorBanners(edit: EditorController, on_copy_body: Callback<()>) 
                             type="button"
                             class="btn btn-sm"
                             on:click=move |_| {
-                                clear_local_draft(edit.id);
+                                edit.clear_draft();
                                 edit.set_recovered_draft.set(None);
                             }
                         >

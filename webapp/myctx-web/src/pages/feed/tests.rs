@@ -341,7 +341,7 @@ fn build_feed_list_entries_inserts_group_headers_and_keys_by_item_and_status() {
     assert_eq!(
         keys,
         vec![
-            FeedListKey::Group("Today"),
+            FeedListKey::Group("Today", 0),
             FeedListKey::Hit {
                 key: FeedItemKey::Imap {
                     source_id: src,
@@ -351,6 +351,7 @@ fn build_feed_list_entries_inserts_group_headers_and_keys_by_item_and_status() {
                 },
                 status: "new",
                 thread_count: 1,
+                thread_status_counts: (0, 0, 0),
             },
             FeedListKey::Hit {
                 key: FeedItemKey::Imap {
@@ -361,8 +362,9 @@ fn build_feed_list_entries_inserts_group_headers_and_keys_by_item_and_status() {
                 },
                 status: "imported",
                 thread_count: 1,
+                thread_status_counts: (0, 0, 0),
             },
-            FeedListKey::Group("Earlier"),
+            FeedListKey::Group("Earlier", 0),
             FeedListKey::Hit {
                 key: FeedItemKey::Imap {
                     source_id: src,
@@ -372,7 +374,104 @@ fn build_feed_list_entries_inserts_group_headers_and_keys_by_item_and_status() {
                 },
                 status: "new",
                 thread_count: 1,
+                thread_status_counts: (0, 0, 0),
             },
         ]
     );
+}
+
+#[test]
+fn build_feed_list_entries_disambiguates_non_monotonic_repeated_group_headers() {
+    let mut first = sample_hit(
+        SourceKindWire::Imap,
+        "INBOX",
+        10,
+        EmailImportStatusWire::New,
+    );
+    first.date = Some("today".to_string());
+    let mut second = sample_hit(
+        SourceKindWire::Imap,
+        "INBOX",
+        11,
+        EmailImportStatusWire::New,
+    );
+    second.date = Some("earlier".to_string());
+    let mut third = sample_hit(
+        SourceKindWire::Imap,
+        "INBOX",
+        12,
+        EmailImportStatusWire::New,
+    );
+    third.date = Some("today".to_string());
+
+    let entries = build_feed_list_entries_with(vec![first, second, third], |date| match date {
+        Some("today") => "Today",
+        _ => "Earlier",
+    });
+    let group_keys: Vec<FeedListKey> = entries
+        .iter()
+        .map(FeedListEntry::key)
+        .filter(|k| matches!(k, FeedListKey::Group(_, _)))
+        .collect();
+    assert_eq!(
+        group_keys,
+        vec![
+            FeedListKey::Group("Today", 0),
+            FeedListKey::Group("Earlier", 0),
+            FeedListKey::Group("Today", 1),
+        ]
+    );
+}
+
+#[test]
+fn feed_list_key_changes_when_partial_thread_member_is_imported() {
+    let make_member = |uid: u32, status: EmailImportStatusWire| EmailThreadMemberView {
+        uid,
+        uidvalidity: 7,
+        folder: "INBOX".to_string(),
+        from: "Lee <lee@example.com>".to_string(),
+        subject: format!("Re: Thread {uid}"),
+        date: None,
+        has_attachments: false,
+        external_key: Some(format!("email:{uid}")),
+        import_status: status,
+        existing_document_id: (status == EmailImportStatusWire::Imported)
+            .then(|| Uuid::from_u128(99)),
+        existing_space: (status == EmailImportStatusWire::Imported).then(|| "alice".to_string()),
+        matched: false,
+    };
+
+    let mut before = sample_hit(SourceKindWire::Imap, "INBOX", 2, EmailImportStatusWire::New);
+    before.thread_count = 2;
+    before.thread_messages = vec![
+        make_member(1, EmailImportStatusWire::New),
+        make_member(2, EmailImportStatusWire::New),
+    ];
+
+    let mut after = before.clone();
+    after.thread_messages[0] = make_member(1, EmailImportStatusWire::Imported);
+    recompute_thread_aggregate(&mut after);
+    assert_eq!(after.import_status, EmailImportStatusWire::New);
+
+    let key_before = FeedListEntry::Hit(Box::new(before)).key();
+    let key_after = FeedListEntry::Hit(Box::new(after)).key();
+    assert_ne!(key_before, key_after);
+    assert!(matches!(
+        key_before,
+        FeedListKey::Hit {
+            status: "new",
+            thread_count: 2,
+            thread_status_counts: (2, 0, 0),
+            ..
+        }
+    ));
+    assert!(matches!(
+        key_after,
+        FeedListKey::Hit {
+            status: "new",
+            thread_count: 2,
+            thread_status_counts: (1, 1, 0),
+            ..
+        }
+    ));
 }

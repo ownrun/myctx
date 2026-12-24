@@ -2,9 +2,9 @@ use myctx_wire::content::ContentDocumentSummary;
 use uuid::Uuid;
 
 use super::model::{
-    DocTableEntry, DocTableKey, MAX_FILTER_TAGS, build_doc_table_entries_with,
-    date_group_label_from_ms, default_sort_for_view, expiry_group_label, is_archivable_row,
-    resolve_effective_sort, toggle_tag_list,
+    DocTableEntry, DocTableKey, MAX_FILTER_TAGS, append_unique_documents,
+    build_doc_table_entries_with, date_group_label_from_ms, default_sort_for_view,
+    expiry_group_label, is_archivable_row, resolve_effective_sort, toggle_tag_list,
 };
 
 fn sample_summary(my_access: &str, archived_at: Option<&str>) -> ContentDocumentSummary {
@@ -133,6 +133,7 @@ fn build_doc_table_entries_groups_by_date_or_expiry_and_preserves_stable_keys() 
         vec![doc_a.clone(), doc_b.clone()],
         "expiring",
         false,
+        3,
         |_| "Earlier",
     );
     let expiry_keys: Vec<DocTableKey> = by_expiry.iter().map(DocTableEntry::key).collect();
@@ -145,6 +146,7 @@ fn build_doc_table_entries_groups_by_date_or_expiry_and_preserves_stable_keys() 
                 version: 1,
                 archived: false,
                 is_search: false,
+                search_gen: 0,
             },
             DocTableKey::Group("Next 30 days"),
             DocTableKey::Doc {
@@ -152,6 +154,7 @@ fn build_doc_table_entries_groups_by_date_or_expiry_and_preserves_stable_keys() 
                 version: 1,
                 archived: false,
                 is_search: false,
+                search_gen: 0,
             },
         ]
     );
@@ -160,6 +163,7 @@ fn build_doc_table_entries_groups_by_date_or_expiry_and_preserves_stable_keys() 
         vec![doc_a.clone(), doc_b.clone()],
         "title",
         true,
+        7,
         |_| "Today",
     );
     assert_eq!(flat_title.len(), 2);
@@ -167,13 +171,70 @@ fn build_doc_table_entries_groups_by_date_or_expiry_and_preserves_stable_keys() 
         flat_title[0].key(),
         DocTableKey::Doc {
             is_search: true,
+            search_gen: 7,
             ..
         }
     ));
 
-    let by_date = build_doc_table_entries_with(vec![doc_b, doc_a], "updated", false, |s| {
+    let by_date = build_doc_table_entries_with(vec![doc_b, doc_a], "updated", false, 9, |s| {
         if s == "today" { "Today" } else { "Earlier" }
     });
     assert_eq!(by_date[0].key(), DocTableKey::Group("Today"));
     assert_eq!(by_date[2].key(), DocTableKey::Group("Earlier"));
+}
+
+#[test]
+fn doc_table_key_tracks_search_gen_only_in_search_mode() {
+    let mut doc = sample_summary("owner", None);
+    doc.id = Uuid::from_u128(42);
+
+    let search_gen_1 =
+        build_doc_table_entries_with(vec![doc.clone()], "relevance", true, 1, |_| "Today");
+    let search_gen_2 =
+        build_doc_table_entries_with(vec![doc.clone()], "relevance", true, 2, |_| "Today");
+    assert_ne!(search_gen_1[0].key(), search_gen_2[0].key());
+    assert_eq!(
+        search_gen_2[0].key(),
+        DocTableKey::Doc {
+            id: Uuid::from_u128(42),
+            version: 1,
+            archived: false,
+            is_search: true,
+            search_gen: 2,
+        }
+    );
+
+    let browse_gen_1 =
+        build_doc_table_entries_with(vec![doc.clone()], "updated", false, 1, |_| "Today");
+    let browse_gen_2 = build_doc_table_entries_with(vec![doc], "updated", false, 2, |_| "Today");
+    assert_eq!(browse_gen_1[1].key(), browse_gen_2[1].key());
+    assert_eq!(
+        browse_gen_2[1].key(),
+        DocTableKey::Doc {
+            id: Uuid::from_u128(42),
+            version: 1,
+            archived: false,
+            is_search: false,
+            search_gen: 0,
+        }
+    );
+}
+
+#[test]
+fn append_unique_documents_skips_overlapping_offset_ids() {
+    let mut doc_a = sample_summary("owner", None);
+    doc_a.id = Uuid::from_u128(1);
+    let mut doc_b = sample_summary("owner", None);
+    doc_b.id = Uuid::from_u128(2);
+    let mut doc_c = sample_summary("owner", None);
+    doc_c.id = Uuid::from_u128(3);
+
+    let mut all = vec![doc_a, doc_b.clone()];
+    append_unique_documents(&mut all, vec![doc_b, doc_c.clone(), doc_c]);
+
+    let ids: Vec<Uuid> = all.iter().map(|d| d.id).collect();
+    assert_eq!(
+        ids,
+        vec![Uuid::from_u128(1), Uuid::from_u128(2), Uuid::from_u128(3)]
+    );
 }
