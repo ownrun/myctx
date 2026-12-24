@@ -45,7 +45,7 @@ Opening a hidden document and a missing one give the same `NOT_FOUND` answer.
 
 | Way in | What identifies the caller | Rules |
 | --- | --- | --- |
-| Download or upload link | The secret token in the link | [File links](#file-links) |
+| Download by a program, approved download or upload link | The secret token | [File links](#file-links) |
 | Mail and Paperless sources, sessions and sign-ins | A session or token. The server then filters the rows, without row rules | [Sources](#mail-and-paperless-sources), [tables without row rules](#tables-without-row-rules) |
 | Work in the background | Nobody: the server picks the person | [Work without a request](#work-without-a-request) |
 | Operator commands | A database login or an encryption key | [Operator commands](#operator-commands) |
@@ -136,7 +136,7 @@ An operator is someone with the [database owner login](#operator-commands). A ve
 
 ### 2.3 When access ends
 
-| Event | Browser sessions | Assistant tokens | File links already issued |
+| Event | Browser sessions | Assistant tokens | Download tokens and upload links |
 | --- | --- | --- | --- |
 | Sign out of one browser | That one ends | Keep working | Keep working |
 | Sign out everywhere | All end | All earlier ones end | End |
@@ -482,7 +482,7 @@ The [Agents](sharing.md#agent-access) page sets limits per assistant. An assista
 
 - Within its selection, a limited assistant can still edit, link, archive and restore documents with the person's role. That is the person's strongest role, also when it comes from a circle that is not selected.
 - Turning files off does not stop it reading mail and Paperless sources. A selection does.
-- Limits apply to file links it has already created.
+- Limits apply to download tokens and upload links it has already created. They do not apply to a [link for a person](#file-links), which uses that person's own access.
 - Leaving a circle removes the circle from the selection for good. A selected document stays selected and becomes visible again if the person regains access.
 
 ### 6.3 What each tool needs
@@ -529,19 +529,22 @@ Each write scope also needs its read scope, and `sharing:write` needs `context:r
 
 ### 7.1 File links
 
-A link lets its holder act for the person who created it, with only the scopes for that one job. It keeps the assistant's limits.
+The link that an assistant gives a person holds no token. It opens only for someone who is signed in to the console and has `read` on the document. It uses their own access and does not expire.
+
+Everything else uses a token: a download by a program, an approved download of a secret file and an upload link. A token lets its holder act for the person it was created for, with only the scopes for that one job. It keeps the assistant's limits.
 
 | Rule | Enforced by |
 | --- | --- |
 | It must be unexpired, its creator enabled, and created after their last **sign out everywhere**. | Function |
 | Access to the file or document is checked again on use. | Row rule. Function for a secret file |
-| An ordinary download must be confirmed in the browser first. A program sends the link's token in a header instead. Both can be repeated until the link expires. | Server |
-| A single link cannot be cancelled. Only the events above stop it, or losing access to the document. | - |
-| An ordinary link never opens a file that has become secret. | Row rule |
-| A secret file link works once, needs a valid approval and has no confirmation page. A failed transfer still uses it up. | Function |
+| A program sends the download token in a header, not in the address. The server refuses requests from a web page. The download can be repeated until the token expires. | Server |
+| A download token lasts at most one hour. | Server |
+| A single token cannot be cancelled. Only the events above stop it, or losing access to the document. | - |
+| An ordinary download token never opens a file that has become secret. | Row rule |
+| A secret file link works once and needs a valid approval. A failed transfer still uses it up. | Function |
 | An upload link stores one file on one document. | Function |
 | An upload link never stores a secret file. | Row rule |
-| The number of new links per person and minute is limited, and so is the number open on the whole server. | Function |
+| The number of new tokens and links per person and minute is limited, and so is the number open on the whole server. | Function |
 
 An upload in several parts belongs to one person. For each part, only the server checks the person or link, the expiry and the last sign-out. PostgreSQL checks the person again when the file is published.
 
@@ -635,6 +638,6 @@ If the server code gets one of these wrong, PostgreSQL does not stop it.
 | Sharing | Confirmation for documents with a secret. That the other account is enabled. Which usernames are listed |
 | Files and secrets | `server.allow_secrets`. `context:write` for archiving one file. That earlier file versions are for the console only. Recording a secret read in the console |
 | Background work | Leaving secret files and names out of semantic search unless `allow_secrets` is on and the provider is local. That a mail sync saves only to the owner's own space |
-| Links and uploads | The browser confirmation before a download, or the header instead. That a file record points to a file the person uploaded, except for uploads in several parts. Who may continue an upload in several parts, until it is published |
+| Links and uploads | How long a download token lasts, and that it comes in a header. That a file record points to a file the person uploaded, except for uploads in several parts. Who may continue an upload in several parts, until it is published |
 
 The [security review](research/security-review.md) tracks known weaknesses. [Decision 0012](decisions/0012-permission-changes.md) lists changes that are agreed but not built. [Decision 0011](decisions/0011-database-boundary.md) proposes which of these rules should move into PostgreSQL.
