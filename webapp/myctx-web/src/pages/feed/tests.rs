@@ -1,3 +1,10 @@
+use std::collections::{HashMap, HashSet};
+
+use myctx_wire::sources::{
+    EmailFeedHitView, EmailImportStatusWire, EmailThreadMemberView, GetEmailOutcomeView,
+    SourceKindWire,
+};
+
 use super::*;
 
 fn sample_hit(
@@ -298,5 +305,74 @@ fn default_attachment_selection_skips_inline_and_non_importable_attachments() {
     assert_eq!(
         feed_date_group_label_from_ms(start_of_today - 14.0 * 86_400_000.0, start_of_today),
         "EARLIER"
+    );
+}
+
+#[test]
+fn build_feed_list_entries_inserts_group_headers_and_keys_by_item_and_status() {
+    let src = Uuid::from_u128(1);
+    let mut first = sample_hit(
+        SourceKindWire::Imap,
+        "INBOX",
+        10,
+        EmailImportStatusWire::New,
+    );
+    first.date = Some("today".to_string());
+    let mut second = sample_hit(
+        SourceKindWire::Imap,
+        "INBOX",
+        11,
+        EmailImportStatusWire::Imported,
+    );
+    second.date = Some("today".to_string());
+    let mut third = sample_hit(
+        SourceKindWire::Imap,
+        "Receipts",
+        10,
+        EmailImportStatusWire::New,
+    );
+    third.date = Some("earlier".to_string());
+
+    let entries = build_feed_list_entries_with(vec![first, second, third], |date| match date {
+        Some("today") => "Today",
+        _ => "Earlier",
+    });
+    let keys: Vec<FeedListKey> = entries.iter().map(FeedListEntry::key).collect();
+    assert_eq!(
+        keys,
+        vec![
+            FeedListKey::Group("Today"),
+            FeedListKey::Hit {
+                key: FeedItemKey::Imap {
+                    source_id: src,
+                    folder: "INBOX".to_string(),
+                    uidvalidity: 7,
+                    uid: 10,
+                },
+                status: "new",
+                thread_count: 1,
+            },
+            FeedListKey::Hit {
+                key: FeedItemKey::Imap {
+                    source_id: src,
+                    folder: "INBOX".to_string(),
+                    uidvalidity: 7,
+                    uid: 11,
+                },
+                status: "imported",
+                thread_count: 1,
+            },
+            FeedListKey::Group("Earlier"),
+            FeedListKey::Hit {
+                key: FeedItemKey::Imap {
+                    source_id: src,
+                    folder: "Receipts".to_string(),
+                    uidvalidity: 7,
+                    uid: 10,
+                },
+                status: "new",
+                thread_count: 1,
+            },
+        ]
     );
 }

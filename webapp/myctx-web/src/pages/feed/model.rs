@@ -111,6 +111,57 @@ pub(super) fn feed_table_group_label(split_label: &'static str) -> &'static str 
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub(super) enum FeedListKey {
+    Group(&'static str),
+    Hit {
+        key: FeedItemKey,
+        status: &'static str,
+        thread_count: usize,
+    },
+}
+
+#[derive(Clone)]
+pub(super) enum FeedListEntry {
+    Group(&'static str),
+    Hit(Box<EmailFeedHitView>),
+}
+
+impl FeedListEntry {
+    pub(super) fn key(&self) -> FeedListKey {
+        match self {
+            Self::Group(lbl) => FeedListKey::Group(lbl),
+            Self::Hit(hit) => FeedListKey::Hit {
+                key: hit_key(hit),
+                status: match hit.import_status {
+                    EmailImportStatusWire::New => "new",
+                    EmailImportStatusWire::Imported => "imported",
+                    EmailImportStatusWire::Dismissed => "dismissed",
+                    EmailImportStatusWire::Archived => "archived",
+                },
+                thread_count: chain_count(hit),
+            },
+        }
+    }
+}
+
+pub(super) fn build_feed_list_entries_with(
+    rows: Vec<EmailFeedHitView>,
+    group_for_date: impl Fn(Option<&str>) -> &'static str,
+) -> Vec<FeedListEntry> {
+    let mut last_group: Option<&'static str> = None;
+    let mut out = Vec::with_capacity(rows.len() + 3);
+    rows.into_iter().for_each(|hit| {
+        let grp = group_for_date(hit.date.as_deref());
+        if last_group != Some(grp) {
+            last_group = Some(grp);
+            out.push(FeedListEntry::Group(grp));
+        }
+        out.push(FeedListEntry::Hit(Box::new(hit)));
+    });
+    out
+}
+
 /// Typed validation errors for Feed import customization options.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum FeedImportError {

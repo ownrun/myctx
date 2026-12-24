@@ -1,0 +1,846 @@
+use std::collections::{BTreeMap, BTreeSet};
+use std::sync::atomic::Ordering;
+
+use leptos::ev;
+use leptos::prelude::*;
+use leptos::task::spawn_local;
+use myctx_http_client::upload::clear_stored_sessions;
+use myctx_http_client::{ApiClientError, ConsoleApi};
+use myctx_ui::hooks::focus_inline_filter_input;
+use myctx_ui::{GenCounter, TimerSlot, has_blocking_dialog, is_typing_target, trap_dialog_tab};
+use myctx_wire::agents::ApprovalDecision;
+use myctx_wire::auth::{AuthProviderView, MeResponse, UploadCapabilitiesView};
+use myctx_wire::content::{
+    ContentDocumentSummary, ContentOverviewResponse, DocumentsQuery, SearchMatch, TagSummary,
+};
+use myctx_wire::sources::{SourceDefaultsView, SourceView};
+use uuid::Uuid;
+
+use super::browser::{
+    FlashState, classify_flash_kind, is_mobile_viewport, load_saved_theme,
+    push_browser_route_indexed, read_browser_route, read_history_idx, read_initial_draft_token,
+    read_initial_url_flash, replace_browser_route_indexed, set_document_title,
+    strip_flash_params_preserve_url,
+};
+use crate::pages::settings::sources::{BoundSourceDraft, bind_source_draft};
+use crate::routes::{
+    ConsoleRoute, FlashKind, SettingsRoute, SettingsTab, ThemeMode, is_auth_redirect_error,
+    is_safe_external_nav_url,
+};
+use crate::search_preview::{DocumentFocusTarget, PreviewHandoffSlot};
+
+/// Shared read-only signal for coordinating overlays across the app shell.
+#[derive(Clone, Copy)]
+pub struct AppOverlayState {
+    pub search_open: Signal<bool>,
+}
+
+/// Shared shell layout & navigation callbacks provided to pages so each view can
+/// render its contextual `.canvas-topbar`.
+#[derive(Clone, Copy)]
+pub struct ShellContext {
+    pub is_desktop_rail: Signal<bool>,
+    pub show_rail_expand: Signal<bool>,
+    pub on_expand_rail: Callback<()>,
+    pub on_open_mobile_menu: Callback<()>,
+    pub on_open_command_palette: Callback<()>,
+}
+
+#[derive(Clone, PartialEq, Eq)]
+pub(super) enum ActivePage {
+    Documents,
+    Document { id: Uuid },
+    Files,
+    Feed,
+    Circles,
+    Settings,
+}
+
+impl ActivePage {
+    pub(super) fn from_route(route: &ConsoleRoute) -> Self {
+        match route {
+            ConsoleRoute::Documents { .. } => Self::Documents,
+            ConsoleRoute::Document { id, .. } => Self::Document { id: *id },
+            ConsoleRoute::Files { .. } => Self::Files,
+            ConsoleRoute::Feed { .. } => Self::Feed,
+            ConsoleRoute::Circles { .. } => Self::Circles,
+            ConsoleRoute::Settings(_) => Self::Settings,
+        }
+    }
+}
+
+#[derive(Clone)]
+pub(super) struct SignedInSession {
+    pub user_id: String,
+    pub username: String,
+    pub raw_display_name: String,
+    pub account_label: String,
+    pub account_initial: String,
+    pub target_space: String,
+    pub csrf_token: String,
+    pub allow_secrets: bool,
+    pub sources_enabled: bool,
+    pub oidc_display_name: String,
+    pub uploads: UploadCapabilitiesView,
+    pub source_defaults: SourceDefaultsView,
+    pub api: ConsoleApi,
+}
+
+#[derive(Clone, Copy)]
+pub(super) struct AppState {
+    pub overview_gen: GenCounter,
+    pub nav_gen: GenCounter,
+    pub preview_handoff: PreviewHandoffSlot,
+    pub history_idx: StoredValue<i32>,
+    pub suppress_next_popstate: StoredValue<bool>,
+    pub settings_return_route: StoredValue<ConsoleRoute>,
+    flash_timer: TimerSlot,
+    pub me: ReadSignal<Option<Result<MeResponse, ApiClientError>>>,
+    pub set_me: WriteSignal<Option<Result<MeResponse, ApiClientError>>>,
+    pub auth_providers: ReadSignal<Vec<AuthProviderView>>,
+    pub set_auth_providers: WriteSignal<Vec<AuthProviderView>>,
+    pub route: ReadSignal<ConsoleRoute>,
+    pub set_route: WriteSignal<ConsoleRoute>,
+    pub theme: ReadSignal<ThemeMode>,
+    pub set_theme: WriteSignal<ThemeMode>,
+    pub overview: ReadSignal<Option<Result<ContentOverviewResponse, ApiClientError>>>,
+    pub set_overview: WriteSignal<Option<Result<ContentOverviewResponse, ApiClientError>>>,
+    pub expanded_spaces: ReadSignal<BTreeSet<String>>,
+    pub set_expanded_spaces: WriteSignal<BTreeSet<String>>,
+    pub space_tags: ReadSignal<BTreeMap<String, Vec<TagSummary>>>,
+    pub set_space_tags: WriteSignal<BTreeMap<String, Vec<TagSummary>>>,
+    pub loading_space_tags: ReadSignal<BTreeSet<String>>,
+    pub set_loading_space_tags: WriteSignal<BTreeSet<String>>,
+    pub secret_pending_count: ReadSignal<usize>,
+    pub set_secret_pending_count: WriteSignal<usize>,
+    pub signing_out: ReadSignal<bool>,
+    pub set_signing_out: WriteSignal<bool>,
+    pub palette_open: ReadSignal<bool>,
+    pub set_palette_open: WriteSignal<bool>,
+    pub shortcuts_open: ReadSignal<bool>,
+    pub set_shortcuts_open: WriteSignal<bool>,
+    pub sidebar_collapsed: ReadSignal<bool>,
+    pub set_sidebar_collapsed: WriteSignal<bool>,
+    pub is_mobile: ReadSignal<bool>,
+    pub set_is_mobile: WriteSignal<bool>,
+    pub mobile_drawer_open: ReadSignal<bool>,
+    pub set_mobile_drawer_open: WriteSignal<bool>,
+    pub mobile_settings_root: ReadSignal<bool>,
+    pub set_mobile_settings_root: WriteSignal<bool>,
+    pub feed_expanded: ReadSignal<bool>,
+    pub set_feed_expanded: WriteSignal<bool>,
+    pub recent_documents: ReadSignal<Vec<ContentDocumentSummary>>,
+    pub set_recent_documents: WriteSignal<Vec<ContentDocumentSummary>>,
+    pub recent_documents_fetched: ReadSignal<bool>,
+    pub set_recent_documents_fetched: WriteSignal<bool>,
+    pub pending_doc_focus: ReadSignal<Option<(Uuid, DocumentFocusTarget)>>,
+    pub set_pending_doc_focus: WriteSignal<Option<(Uuid, DocumentFocusTarget)>>,
+    pub doc_traversal_stack: ReadSignal<Vec<(Uuid, String)>>,
+    pub set_doc_traversal_stack: WriteSignal<Vec<(Uuid, String)>>,
+    pub flash: ReadSignal<Option<FlashState>>,
+    pub set_flash_state: WriteSignal<Option<FlashState>>,
+    pub editor_unsaved: ReadSignal<bool>,
+    pub set_editor_unsaved: WriteSignal<bool>,
+    pub sources: ReadSignal<Vec<SourceView>>,
+    pub set_sources: WriteSignal<Vec<SourceView>>,
+    pub pending_draft_token: ReadSignal<Option<String>>,
+    pub set_pending_draft_token: WriteSignal<Option<String>>,
+    pub pending_draft: ReadSignal<Option<BoundSourceDraft>>,
+    pub set_pending_draft: WriteSignal<Option<BoundSourceDraft>>,
+    pub sidebar_ref: NodeRef<leptos::html::Aside>,
+    pub drawer_close_ref: NodeRef<leptos::html::Button>,
+    pub mobile_menu_btn_ref: NodeRef<leptos::html::Button>,
+    pub drawer_was_open: StoredValue<bool>,
+    pub modal_open: Signal<bool>,
+    pub overlay_open: Signal<bool>,
+}
+
+impl AppState {
+    pub(super) fn new() -> Self {
+        let overview_gen = GenCounter::new();
+        let nav_gen = GenCounter::new();
+        let preview_handoff = PreviewHandoffSlot::new();
+        let initial_route = read_browser_route();
+        let initial_draft_token = read_initial_draft_token();
+        let initial_flash = read_initial_url_flash();
+        let initial_history_idx = read_history_idx().unwrap_or(0);
+        // Stamp the initial history entry with its index and strip only `?err=` / `?msg=`,
+        // preserving `?draft=` and any non-route params until `/api/me` resolves.
+        strip_flash_params_preserve_url(initial_history_idx);
+
+        let history_idx = StoredValue::new(initial_history_idx);
+        let suppress_next_popstate = StoredValue::new(false);
+        let settings_return_route = StoredValue::new(ConsoleRoute::documents_all());
+        let flash_timer = TimerSlot::new();
+
+        let (me, set_me) = signal(Option::<Result<MeResponse, ApiClientError>>::None);
+        let (auth_providers, set_auth_providers) = signal(Vec::<AuthProviderView>::new());
+        let (route, set_route) = signal(initial_route);
+        let (theme, set_theme) = signal(load_saved_theme());
+        let (overview, set_overview) =
+            signal(Option::<Result<ContentOverviewResponse, ApiClientError>>::None);
+        let (expanded_spaces, set_expanded_spaces) = signal(BTreeSet::<String>::new());
+        let (space_tags, set_space_tags) = signal(BTreeMap::<String, Vec<TagSummary>>::new());
+        let (loading_space_tags, set_loading_space_tags) = signal(BTreeSet::<String>::new());
+        let (secret_pending_count, set_secret_pending_count) = signal(0usize);
+        let (signing_out, set_signing_out) = signal(false);
+        let (palette_open, set_palette_open) = signal(false);
+        let (shortcuts_open, set_shortcuts_open) = signal(false);
+        let (sidebar_collapsed, set_sidebar_collapsed) = signal(false);
+        let (is_mobile, set_is_mobile) = signal(is_mobile_viewport());
+        let (mobile_drawer_open, set_mobile_drawer_open) = signal(false);
+        let (mobile_settings_root, set_mobile_settings_root) = signal(false);
+        let (feed_expanded, set_feed_expanded) = signal(false);
+        let (recent_documents, set_recent_documents) = signal(Vec::<ContentDocumentSummary>::new());
+        let (recent_documents_fetched, set_recent_documents_fetched) = signal(false);
+        let (pending_doc_focus, set_pending_doc_focus) =
+            signal(Option::<(Uuid, DocumentFocusTarget)>::None);
+        let (doc_traversal_stack, set_doc_traversal_stack) = signal(Vec::<(Uuid, String)>::new());
+        let (flash, set_flash_state) = signal(initial_flash);
+        let (editor_unsaved, set_editor_unsaved) = signal(false);
+        let (sources, set_sources) = signal(Vec::<SourceView>::new());
+        let (pending_draft_token, set_pending_draft_token) = signal(initial_draft_token);
+        let (pending_draft, set_pending_draft) = signal(Option::<BoundSourceDraft>::None);
+
+        let sidebar_ref = NodeRef::<leptos::html::Aside>::new();
+        let drawer_close_ref = NodeRef::<leptos::html::Button>::new();
+        let mobile_menu_btn_ref = NodeRef::<leptos::html::Button>::new();
+        let drawer_was_open = StoredValue::new(false);
+
+        let modal_open = Signal::derive(move || palette_open.get() || shortcuts_open.get());
+        let overlay_open = Signal::derive(move || {
+            palette_open.get() || shortcuts_open.get() || mobile_drawer_open.get()
+        });
+
+        Self {
+            overview_gen,
+            nav_gen,
+            preview_handoff,
+            history_idx,
+            suppress_next_popstate,
+            settings_return_route,
+            flash_timer,
+            me,
+            set_me,
+            auth_providers,
+            set_auth_providers,
+            route,
+            set_route,
+            theme,
+            set_theme,
+            overview,
+            set_overview,
+            expanded_spaces,
+            set_expanded_spaces,
+            space_tags,
+            set_space_tags,
+            loading_space_tags,
+            set_loading_space_tags,
+            secret_pending_count,
+            set_secret_pending_count,
+            signing_out,
+            set_signing_out,
+            palette_open,
+            set_palette_open,
+            shortcuts_open,
+            set_shortcuts_open,
+            sidebar_collapsed,
+            set_sidebar_collapsed,
+            is_mobile,
+            set_is_mobile,
+            mobile_drawer_open,
+            set_mobile_drawer_open,
+            mobile_settings_root,
+            set_mobile_settings_root,
+            feed_expanded,
+            set_feed_expanded,
+            recent_documents,
+            set_recent_documents,
+            recent_documents_fetched,
+            set_recent_documents_fetched,
+            pending_doc_focus,
+            set_pending_doc_focus,
+            doc_traversal_stack,
+            set_doc_traversal_stack,
+            flash,
+            set_flash_state,
+            editor_unsaved,
+            set_editor_unsaved,
+            sources,
+            set_sources,
+            pending_draft_token,
+            set_pending_draft_token,
+            pending_draft,
+            set_pending_draft,
+            sidebar_ref,
+            drawer_close_ref,
+            mobile_menu_btn_ref,
+            drawer_was_open,
+            modal_open,
+            overlay_open,
+        }
+    }
+
+    pub(super) fn dismiss_flash(self) {
+        self.flash_timer.clear();
+        let _ = self.set_flash_state.try_set(None);
+    }
+
+    pub(super) fn show_flash(self, kind: FlashKind, text: String) {
+        self.flash_timer.clear();
+        let _ = self
+            .set_flash_state
+            .try_set(Some(FlashState { kind, text }));
+        if kind == FlashKind::Ok {
+            self.flash_timer.schedule(8000, move || {
+                let _ = self.set_flash_state.try_set(None);
+            });
+        }
+    }
+
+    pub(super) fn set_flash(self, next: Option<String>) {
+        match next {
+            Some(text) => self.show_flash(classify_flash_kind(&text), text),
+            None => self.dismiss_flash(),
+        }
+    }
+
+    pub(super) fn load_overview(self, csrf_token: String) {
+        let Some((req_gen, gen_arc)) = self.overview_gen.next_token() else {
+            return;
+        };
+        self.set_space_tags.set(BTreeMap::new());
+        spawn_local(async move {
+            let client = ConsoleApi::new(csrf_token);
+            let res = client.overview(None).await;
+            if gen_arc.load(Ordering::Acquire) != req_gen {
+                return;
+            }
+            let _ = self.set_overview.try_set(Some(res));
+        });
+    }
+
+    pub(super) fn load_pending_approvals(self, csrf_token: String) {
+        spawn_local(async move {
+            let client = ConsoleApi::new(csrf_token);
+            match client.secret_approvals(None).await {
+                Ok(list) => {
+                    let now = js_sys::Date::now();
+                    let count = list
+                        .iter()
+                        .filter(|a| {
+                            a.decision == ApprovalDecision::Pending
+                                && a.expires_at
+                                    .as_deref()
+                                    .is_none_or(|iso| js_sys::Date::parse(iso) > now)
+                        })
+                        .count();
+                    let _ = self.set_secret_pending_count.try_set(count);
+                }
+                res => myctx_ui::report_browser_error(res, "load pending secret approvals"),
+            }
+        });
+    }
+
+    pub(super) fn load_session(self) {
+        let nav_start = self.nav_gen.current_token();
+        self.set_me.set(None);
+        spawn_local(async move {
+            let client = ConsoleApi::default();
+            let res = client.me().await;
+            let signed_in_info = match &res {
+                Ok(MeResponse::SignedIn {
+                    user,
+                    csrf_token,
+                    sources_enabled,
+                    allow_secrets,
+                    sources: initial_sources,
+                    ..
+                }) => {
+                    set_document_title(&format!("myctx - {user}"));
+                    Some((
+                        csrf_token.clone(),
+                        *sources_enabled,
+                        *allow_secrets,
+                        initial_sources.clone(),
+                    ))
+                }
+                Ok(MeResponse::SignedOut { .. }) => {
+                    set_document_title("myctx");
+                    spawn_local(async move {
+                        match ConsoleApi::default().auth_providers().await {
+                            Ok(resp) => {
+                                let _ = self.set_auth_providers.try_set(resp.providers);
+                            }
+                            res => myctx_ui::report_browser_error(res, "load sign-in providers"),
+                        }
+                    });
+                    None
+                }
+                Err(_) => {
+                    set_document_title("myctx");
+                    None
+                }
+            };
+            if let Some((_, _, _, initial_sources)) = &signed_in_info {
+                let _ = self.set_sources.try_set(initial_sources.clone());
+            }
+            let _ = self.set_me.try_set(Some(res));
+            if let Some((token, sources_enabled, allow_secrets, initial_sources)) = signed_in_info {
+                self.load_overview(token.clone());
+                let cur_route = self.route.get_untracked();
+                if allow_secrets {
+                    if !matches!(
+                        cur_route,
+                        ConsoleRoute::Settings(SettingsRoute {
+                            tab: SettingsTab::Agents | SettingsTab::Secrets,
+                            ..
+                        })
+                    ) {
+                        self.load_pending_approvals(token.clone());
+                    }
+                } else {
+                    let _ = self.set_secret_pending_count.try_set(0);
+                }
+                if let Some(draft_tok) = self.pending_draft_token.get_untracked() {
+                    let _ = self.set_pending_draft_token.try_set(None);
+                    let nav_unchanged = || {
+                        nav_start
+                            .as_ref()
+                            .is_some_and(|(seq, arc)| arc.load(Ordering::Acquire) == *seq)
+                    };
+                    if !sources_enabled {
+                        if nav_unchanged() {
+                            let fallback = ConsoleRoute::documents_all();
+                            replace_browser_route_indexed(&fallback, self.history_idx.get_value());
+                            let _ = self.set_route.try_set(fallback);
+                        }
+                        self.show_flash(
+                            FlashKind::Err,
+                            "Sources are not enabled on this server.".to_string(),
+                        );
+                    } else {
+                        let authed_client = ConsoleApi::new(token);
+                        match authed_client.consume_source_draft(&draft_tok).await {
+                            Ok(env) => {
+                                if !nav_unchanged() {
+                                    return;
+                                }
+                                match bind_source_draft(env.draft, &initial_sources) {
+                                    Ok(bound) => {
+                                        let target = bound.target;
+                                        let next = ConsoleRoute::Settings(SettingsRoute::sources(
+                                            Some(target),
+                                        ));
+                                        let _ = self.set_pending_draft.try_set(Some(bound));
+                                        replace_browser_route_indexed(
+                                            &next,
+                                            self.history_idx.get_value(),
+                                        );
+                                        let _ = self.set_route.try_set(next);
+                                    }
+                                    Err(err) => {
+                                        self.show_flash(FlashKind::Err, err.to_string());
+                                    }
+                                }
+                            }
+                            Err(err) => {
+                                if is_auth_redirect_error(&err) {
+                                    let _ = self.set_me.try_set(Some(Err(err)));
+                                    return;
+                                }
+                                self.show_flash(FlashKind::Err, err.message);
+                            }
+                        }
+                    }
+                }
+            }
+        });
+    }
+
+    pub(super) fn handle_auth_error(self, err: ApiClientError) {
+        if is_auth_redirect_error(&err) {
+            self.preview_handoff.clear();
+            self.set_editor_unsaved.set(false);
+            self.set_overview.set(None);
+            self.set_sources.set(Vec::new());
+            self.set_expanded_spaces.set(BTreeSet::new());
+            self.set_space_tags.set(BTreeMap::new());
+            self.set_recent_documents.set(Vec::new());
+            self.set_recent_documents_fetched.set(false);
+            self.set_secret_pending_count.set(0);
+            self.set_pending_draft.set(None);
+            self.set_doc_traversal_stack.set(Vec::new());
+            self.set_palette_open.set(false);
+            self.set_shortcuts_open.set(false);
+            self.set_mobile_drawer_open.set(false);
+            self.set_mobile_settings_root.set(false);
+            set_document_title("myctx");
+            self.set_me.set(Some(Err(err)));
+        }
+    }
+
+    pub(super) fn complete_sign_out(
+        self,
+        sources_enabled: bool,
+        allow_secrets: bool,
+        oidc_display_name: String,
+        logout_url: Option<String>,
+    ) {
+        clear_stored_sessions();
+        self.set_editor_unsaved.set(false);
+        self.set_overview.set(None);
+        self.set_sources.set(Vec::new());
+        self.set_expanded_spaces.set(BTreeSet::new());
+        self.set_space_tags.set(BTreeMap::new());
+        self.set_sidebar_collapsed.set(false);
+        self.set_mobile_drawer_open.set(false);
+        self.set_mobile_settings_root.set(false);
+        self.set_pending_draft.set(None);
+        self.set_recent_documents.set(Vec::new());
+        self.set_recent_documents_fetched.set(false);
+        self.set_secret_pending_count.set(0);
+        set_document_title("myctx");
+        self.set_me.set(Some(Ok(MeResponse::SignedOut {
+            authenticated: false,
+            sources_enabled,
+            allow_secrets,
+            oidc_display_name,
+        })));
+        // Provider navigation can fail or leave this document loaded.
+        if let Some(url) = logout_url {
+            if is_safe_external_nav_url(&url)
+                && web_sys::window().is_some_and(|w| w.location().assign(url.trim()).is_ok())
+            {
+                return;
+            }
+            self.show_flash(
+                FlashKind::Err,
+                "Signed out here. Could not open the provider sign-out page.".to_string(),
+            );
+        }
+        spawn_local(async move {
+            match ConsoleApi::default().auth_providers().await {
+                Ok(resp) => {
+                    let _ = self.set_auth_providers.try_set(resp.providers);
+                }
+                res => myctx_ui::report_browser_error(res, "load sign-in providers"),
+            }
+        });
+    }
+
+    pub(super) fn open_palette_checked(self) {
+        if self.editor_unsaved.get_untracked() {
+            self.show_flash(
+                FlashKind::Err,
+                "Finish or resolve unsaved edits before switching views.".to_string(),
+            );
+            return;
+        }
+        if self.mobile_drawer_open.get_untracked() {
+            self.set_mobile_drawer_open.set(false);
+            if let Some(btn) = self.mobile_menu_btn_ref.get_untracked() {
+                myctx_ui::hooks::try_focus(&btn);
+            }
+        }
+        if self.recent_documents.get_untracked().is_empty()
+            && !self.recent_documents_fetched.get_untracked()
+            && !matches!(self.route.get_untracked(), ConsoleRoute::Documents { .. })
+            && let Some(Ok(MeResponse::SignedIn { csrf_token, .. })) = self.me.get_untracked()
+        {
+            self.set_recent_documents_fetched.set(true);
+            spawn_local(async move {
+                let client = ConsoleApi::new(csrf_token);
+                if let Ok(resp) = client
+                    .documents(&DocumentsQuery {
+                        limit: Some("5".to_string()),
+                        ..DocumentsQuery::default()
+                    })
+                    .await
+                    && self.recent_documents.get_untracked().is_empty()
+                {
+                    let _ = self.set_recent_documents.try_set(resp.documents);
+                }
+            });
+        }
+        self.set_palette_open.set(true);
+    }
+
+    pub(super) fn open_shortcuts_checked(self) {
+        if self.mobile_drawer_open.get_untracked() {
+            self.set_mobile_drawer_open.set(false);
+            if let Some(btn) = self.mobile_menu_btn_ref.get_untracked() {
+                myctx_ui::hooks::try_focus(&btn);
+            }
+        }
+        self.set_shortcuts_open.set(true);
+    }
+
+    pub(super) fn navigate_checked(self, next: ConsoleRoute) -> bool {
+        if self.editor_unsaved.get_untracked() {
+            self.show_flash(
+                FlashKind::Err,
+                "Finish or resolve unsaved edits before leaving this document.".to_string(),
+            );
+            return false;
+        }
+        let prev = self.route.get_untracked();
+        if !prev.is_settings_rail_route() && next.is_settings_rail_route() {
+            self.settings_return_route.set_value(prev);
+        }
+        if !matches!(next, ConsoleRoute::Documents { query: Some(_), .. }) {
+            self.preview_handoff.clear();
+        }
+        let _ = self.nav_gen.next_token();
+        self.set_mobile_drawer_open.set(false);
+        self.set_mobile_settings_root.set(false);
+        let next_idx = self.history_idx.get_value().saturating_add(1);
+        self.history_idx.set_value(next_idx);
+        push_browser_route_indexed(&next, next_idx);
+        self.set_route.set(next);
+        true
+    }
+
+    pub(super) fn navigate(self, next: ConsoleRoute) {
+        let _ = self.navigate_checked(next);
+    }
+
+    pub(super) fn replace_route(self, next: ConsoleRoute) {
+        if self.editor_unsaved.get_untracked() {
+            return;
+        }
+        let _ = self.nav_gen.next_token();
+        self.set_mobile_drawer_open.set(false);
+        replace_browser_route_indexed(&next, self.history_idx.get_value());
+        self.set_route.set(next);
+    }
+
+    pub(super) fn open_document_with_match(self, (id, hit): (Uuid, Option<SearchMatch>)) {
+        if self.editor_unsaved.get_untracked() {
+            self.show_flash(
+                FlashKind::Err,
+                "Finish or resolve unsaved edits before leaving this document.".to_string(),
+            );
+            return;
+        }
+        let focus = hit.as_ref().map(DocumentFocusTarget::from_match);
+        self.set_pending_doc_focus
+            .set(focus.map(|target| (id, target)));
+        self.set_doc_traversal_stack.set(Vec::new());
+        let _ = self.navigate_checked(ConsoleRoute::document(id));
+    }
+
+    pub(super) fn sync_from_browser_location(self) {
+        if self.suppress_next_popstate.get_value() {
+            self.suppress_next_popstate.set_value(false);
+            return;
+        }
+        let next = read_browser_route();
+        let prev = self.route.get_untracked();
+        let observed_idx = read_history_idx();
+        let prev_idx = self.history_idx.get_value();
+        if self.editor_unsaved.get_untracked() && next != prev {
+            // Reverse the traversal with `history.go(delta)` so the Forward stack stays intact.
+            let delta = observed_idx.map_or(1, |target_idx| {
+                let d = prev_idx.saturating_sub(target_idx);
+                if d == 0 { 1 } else { d }
+            });
+            self.suppress_next_popstate.set_value(true);
+            if let Some(window) = web_sys::window()
+                && let Ok(history) = window.history()
+            {
+                myctx_ui::report_browser_error(
+                    history.go_with_delta(delta),
+                    "update browser history",
+                );
+            }
+            self.show_flash(
+                FlashKind::Err,
+                "Finish or resolve unsaved edits before leaving this document.".to_string(),
+            );
+            return;
+        }
+        if let Some(idx) = observed_idx {
+            self.history_idx.set_value(idx);
+        }
+        let _ = self.nav_gen.next_token();
+        self.preview_handoff.clear();
+        if ActivePage::from_route(&next) != ActivePage::from_route(&prev) {
+            self.set_editor_unsaved.set(false);
+        }
+        self.set_mobile_drawer_open.set(false);
+        self.set_route.set(next);
+    }
+
+    pub(super) fn install_listeners(self) {
+        let beforeunload_handle =
+            window_event_listener(ev::beforeunload, move |ev: web_sys::BeforeUnloadEvent| {
+                if self.editor_unsaved.get_untracked() {
+                    ev.prevent_default();
+                    ev.set_return_value("");
+                }
+            });
+        let resize_handle = window_event_listener(ev::resize, move |_| {
+            self.set_is_mobile.set(is_mobile_viewport());
+        });
+        let popstate_handle = window_event_listener(ev::popstate, move |_| {
+            self.sync_from_browser_location();
+        });
+        let hashchange_handle = window_event_listener(ev::hashchange, move |_| {
+            self.sync_from_browser_location();
+        });
+        let keydown_handle =
+            window_event_listener(ev::keydown, move |ev: web_sys::KeyboardEvent| {
+                let signed_in = matches!(
+                    self.me.get_untracked(),
+                    Some(Ok(MeResponse::SignedIn { .. }))
+                );
+                if !signed_in {
+                    return;
+                }
+
+                let key = ev.key();
+                if (ev.meta_key() || ev.ctrl_key())
+                    && !ev.alt_key()
+                    && key.eq_ignore_ascii_case("k")
+                {
+                    ev.prevent_default();
+                    if self.palette_open.get_untracked() {
+                        self.set_palette_open.set(false);
+                    } else if self.shortcuts_open.get_untracked() {
+                        self.set_shortcuts_open.set(false);
+                        self.open_palette_checked();
+                    } else if !has_blocking_dialog() {
+                        self.open_palette_checked();
+                    }
+                    return;
+                }
+
+                if self.mobile_drawer_open.get_untracked() {
+                    if key == "Tab"
+                        && let Some(aside) = self.sidebar_ref.get_untracked()
+                    {
+                        trap_dialog_tab(aside.as_ref(), &ev);
+                        return;
+                    }
+                    if key == "Escape"
+                        || (key == "[" && !ev.meta_key() && !ev.ctrl_key() && !ev.alt_key())
+                    {
+                        ev.prevent_default();
+                        ev.stop_propagation();
+                        self.set_mobile_drawer_open.set(false);
+                    }
+                    return;
+                }
+
+                if key == "Escape" {
+                    if ev.default_prevented()
+                        || self.palette_open.get_untracked()
+                        || self.shortcuts_open.get_untracked()
+                        || has_blocking_dialog()
+                    {
+                        return;
+                    }
+                    if is_typing_target(ev.target()) || self.editor_unsaved.get_untracked() {
+                        return;
+                    }
+                    match self.route.get_untracked() {
+                        ConsoleRoute::Document { .. } => {
+                            ev.prevent_default();
+                            let mut popped = None;
+                            self.set_doc_traversal_stack.update(|stack| {
+                                popped = stack.pop();
+                            });
+                            if let Some((prev_id, _)) = popped {
+                                self.navigate(ConsoleRoute::document(prev_id));
+                            } else {
+                                self.navigate(ConsoleRoute::documents_all());
+                            }
+                        }
+                        ConsoleRoute::Circles { circle: Some(_) } => {
+                            ev.prevent_default();
+                            self.navigate(ConsoleRoute::Circles { circle: None });
+                        }
+                        ConsoleRoute::Settings(SettingsRoute {
+                            tab: SettingsTab::Sources,
+                            source: Some(_),
+                            ..
+                        }) => {
+                            ev.prevent_default();
+                            self.navigate(ConsoleRoute::Settings(SettingsRoute::sources(None)));
+                        }
+                        r if r.is_settings_rail_route() => {
+                            ev.prevent_default();
+                            if self.is_mobile.get_untracked()
+                                && !self.mobile_settings_root.get_untracked()
+                            {
+                                self.set_mobile_settings_root.set(true);
+                            } else {
+                                self.set_mobile_settings_root.set(false);
+                                let back = self.settings_return_route.get_value();
+                                self.navigate(if back.is_settings_rail_route() {
+                                    ConsoleRoute::documents_all()
+                                } else {
+                                    back
+                                });
+                            }
+                        }
+                        _ => {}
+                    }
+                    return;
+                }
+
+                if ev.meta_key()
+                    || ev.ctrl_key()
+                    || ev.alt_key()
+                    || self.palette_open.get_untracked()
+                    || self.shortcuts_open.get_untracked()
+                    || has_blocking_dialog()
+                    || is_typing_target(ev.target())
+                {
+                    return;
+                }
+
+                if key == "?" {
+                    ev.prevent_default();
+                    self.open_shortcuts_checked();
+                    return;
+                }
+
+                if key == "[" {
+                    if self.route.get_untracked().is_settings_rail_route() {
+                        return;
+                    }
+                    ev.prevent_default();
+                    if self.is_mobile.get_untracked() {
+                        self.set_mobile_drawer_open.update(|open| *open = !*open);
+                    } else {
+                        self.set_sidebar_collapsed
+                            .update(|collapsed| *collapsed = !*collapsed);
+                    }
+                    return;
+                }
+
+                if key == "/" {
+                    ev.prevent_default();
+                    if !focus_inline_filter_input()
+                        && !matches!(
+                            self.route.get_untracked(),
+                            ConsoleRoute::Documents { .. } | ConsoleRoute::Feed { .. }
+                        )
+                    {
+                        self.open_palette_checked();
+                    }
+                }
+            });
+
+        on_cleanup(move || {
+            beforeunload_handle.remove();
+            resize_handle.remove();
+            popstate_handle.remove();
+            hashchange_handle.remove();
+            keydown_handle.remove();
+            self.preview_handoff.clear();
+        });
+    }
+}
