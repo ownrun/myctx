@@ -1,0 +1,316 @@
+//! Time authenticated searches over loopback HTTP. fixture.sql owns the data.
+//! This file only lists requests and the hits that prove each took its path.
+use std::collections::BTreeMap;
+use std::fs;
+use std::path::PathBuf;
+use std::time::Instant;
+
+use anyhow::{Context, Result, ensure};
+use axum::{Json, Router, routing::post};
+use clap::Parser;
+use http::StatusCode;
+use myctx::config::EmbeddingBackend;
+use myctx::store::embeddings::model_identity;
+use myctx::types::FILE_EXTRACTOR_VERSION;
+use myctx_api_tests::with_configured_server;
+use myctx_postgres_tests::{begin_role_tx, enroll_embeddings};
+use myctx_test_support::fixtures::{TestServer, WebClient, json_str};
+use serde_json::{Value, json};
+use sqlx::{Executor as _, PgPool};
+use tokio::net::TcpListener;
+use tracing::{info, warn};
+use uuid::Uuid;
+
+use self::Client::*;
+
+const SCOPES: &str = "context:read vault:read";
+
+#[derive(Clone, Copy, Debug)]
+enum Client {
+    Console,
+    Mcp,
+    /// The owner's MCP client, limited to 16 documents.
+    Selected,
+    /// Another user with circle and direct grants.
+    Shared,
+}
+
+/// Client, query, hits on the first page and the best hit's match type.
+type Case = (Client, &'static str, usize, &'static str);
+
+const MODES: &[(&str, &[Case])] = &[
+    (
+        "off",
+        &[
+            (Console, "repo review", 30, "fts"),
+            (Mcp, "repo review", 10, "fts"),
+            (Selected, "repo review", 6, "fts"),
+            (Console, "log", 5, "file"),
+            (Shared, "moonquartz", 1, "file"),
+            (Mcp, "xylophonicvoid", 0, ""),
+        ],
+    ),
+    (
+        "fallback",
+        &[
+            (Mcp, "nebula", 10, "semantic"),
+            (Mcp, "quasar", 1, "semantic"),
+        ],
+    ),
+    (
+        "hybrid",
+        &[
+            (Console, "repo review", 30, "fts"),
+            (Mcp, "repo review", 10, "fts"),
+        ],
+    ),
+];
+
+#[derive(Parser)]
+struct Args {
+    /// Number of synthetic documents. The first 400 hold the fixed targets.
+    #[arg(long, default_value_t = 2000, value_parser = clap::value_parser!(i32).range(400..))]
+    docs: i32,
+    /// Measured requests per case.
+    #[arg(long, default_value_t = 20, value_parser = clap::value_parser!(u32).range(1..))]
+    samples: u32,
+    /// Write the results as JSON.
+    #[arg(long)]
+    save: Option<PathBuf>,
+    /// Compare with results saved by another run.
+    #[arg(long)]
+    baseline: Option<PathBuf>,
+    #[arg(long, hide = true)]
+    bench: bool,
+}
+
+/// Median milliseconds, then mean shared blocks and temporary blocks per request.
+type Results = BTreeMap<String, [f64; 3]>;
+
+// Separate runs of the same code on one CI machine have differed by 18%.
+const fn slower(old: f64, new: f64) -> bool {
+    new - old > 5.0 && new > old * 1.25
+}
+const _: () = assert!(slower(100.0, 126.0) && !slower(100.0, 124.0) && !slower(10.0, 15.0));
+
+#[tokio::main(flavor = "current_thread")]
+async fn main() -> Result<()> {
+    // Cargo also runs this binary under test --all-targets.
+    if !std::env::args().any(|arg| arg == "--bench") {
+        return Ok(());
+    }
+    let args = Args::parse();
+    // Plain lines let GitHub read ::warning:: commands. Stdout is only for the
+    // report, and server logs stay off so they cannot affect the timings.
+    tracing_subscriber::fmt()
+        .with_env_filter("off,search=info")
+        .with_writer(std::io::stderr)
+        .without_time()
+        .with_level(false)
+        .with_target(false)
+        .with_ansi(false)
+        .init();
+    let baseline: Results = match &args.baseline {
+        Some(path) => serde_json::from_slice(&fs::read(path)?)?,
+        None => Results::new(),
+    };
+    let backend = encoder().await?;
+    let model = model_identity(&backend).0;
+    let mut results = Results::new();
+    for &(mode, cases) in MODES {
+        with_configured_server(
+            &format!("[embeddings]\nmode='{mode}'"),
+            [("default".into(), backend.clone())].into(),
+            async |env| {
+                load(env, &model, args.docs).await?;
+                for case in cases {
+                    let name = format!("{mode} / {:?} / {}", case.0, case.1);
+                    info!("Measuring {name}");
+                    let row = measure(env, mode, case, args.samples)
+                        .await
+                        .with_context(|| name.clone())?;
+                    results.insert(name, row);
+                }
+                Ok(())
+            },
+        )
+        .await?;
+    }
+    if let Some(path) = &args.save {
+        fs::write(path, serde_json::to_vec(&results)?)?;
+    }
+    report(&baseline, &results, &args);
+    Ok(())
+}
+
+fn report(baseline: &Results, results: &Results, args: &Args) {
+    println!(
+        "## Search performance\n\n{} documents, {} requests per case. Paired values are baseline / current.\n",
+        args.docs, args.samples
+    );
+    println!("| Case | Median ms | Blocks | Temp blocks |\n|---|---:|---:|---:|");
+    for (name, new) in results {
+        let Some(old) = baseline.get(name) else {
+            println!("| {name} | {:.1} | {:.0} | {:.0} |", new[0], new[1], new[2]);
+            continue;
+        };
+        println!(
+            "| {name} | {:.1} / {:.1} ({:+.1}%) | {:.0} / {:.0} | {:.0} / {:.0} |",
+            old[0],
+            new[0],
+            100.0 * (new[0] / old[0] - 1.0),
+            old[1],
+            new[1],
+            old[2],
+            new[2]
+        );
+        if slower(old[0], new[0]) {
+            warn!(
+                "::warning::Search {name} went from {:.1} to {:.1} ms",
+                old[0], new[0]
+            );
+        }
+    }
+}
+
+async fn load(env: &TestServer, model: &str, docs: i32) -> Result<()> {
+    let pool = &env.ephemeral_admin_pool;
+    enroll_embeddings(pool, env.alice_id.as_uuid()).await?;
+    let mut tx = begin_role_tx(pool, "myctx_vault", env.alice_id.as_uuid()).await?;
+    sqlx::query(
+        "SELECT set_config('bench.docs',$1,true),set_config('bench.reader',$2,true),
+                set_config('bench.other',$3,true),set_config('bench.model',$4,true),
+                set_config('bench.extractor',$5,true)",
+    )
+    .bind(docs.to_string())
+    .bind(env.bob_id.as_uuid().to_string())
+    .bind(env.kid_id.as_uuid().to_string())
+    .bind(model)
+    .bind(FILE_EXTRACTOR_VERSION.to_string())
+    .execute(&mut *tx)
+    .await?;
+    tx.execute("RESET ROLE").await?;
+    tx.execute(include_str!("fixture.sql")).await?;
+    tx.commit().await?;
+    pool.execute("CREATE EXTENSION pg_stat_statements").await?;
+    pool.execute("VACUUM (ANALYZE)").await?;
+    Ok(())
+}
+
+async fn measure(env: &TestServer, mode: &str, case: &Case, samples: u32) -> Result<[f64; 3]> {
+    let &(client, query, hits, kind) = case;
+    let web = env.alice_web().await?;
+    let token = match client {
+        Console => None,
+        Mcp => Some(env.mint_jwt_with_scopes("rauthy-sub-alice", SCOPES)?),
+        Selected => Some(selected_client(env, &web).await?),
+        Shared => Some(env.mint_jwt_with_scopes("rauthy-sub-bob", SCOPES)?),
+    };
+    let search = async || match &token {
+        Some(jwt) => {
+            env.tool_ok(jwt, "search_documents", json!({"query":query}))
+                .await
+        }
+        None => {
+            let query = query.replace(' ', "+");
+            web.get_json(&format!("/api/content/documents?q={query}"))
+                .await
+        }
+    };
+    for _ in 0..3 {
+        let page = search().await?;
+        let docs = page["documents"].as_array().context("documents")?;
+        let best = docs
+            .first()
+            .map_or("", |d| d["match_type"].as_str().unwrap_or_default());
+        ensure!(
+            docs.len() == hits && best == kind,
+            "expected {hits} hits led by {kind:?}, got {} led by {best:?}",
+            docs.len()
+        );
+        // Files never contain the hybrid query's terms. Without this, a failed
+        // semantic branch would fall back to keywords and look like a speedup.
+        ensure!(
+            mode != "hybrid" || docs.iter().any(|d| d["matches"][0].is_object()),
+            "no semantic file match"
+        );
+    }
+    let before = blocks(&env.ephemeral_admin_pool).await?;
+    let mut times = Vec::new();
+    for _ in 0..samples {
+        let start = Instant::now();
+        search().await?;
+        times.push(start.elapsed().as_secs_f64() * 1000.0);
+    }
+    let after = blocks(&env.ephemeral_admin_pool).await?;
+    times.sort_by(f64::total_cmp);
+    let count = f64::from(samples);
+    Ok([
+        times[times.len() / 2],
+        (after.0 - before.0) / count,
+        (after.1 - before.1) / count,
+    ])
+}
+
+// Top-level statements include function work. Skip this administrator's own.
+async fn blocks(pool: &PgPool) -> Result<(f64, f64)> {
+    Ok(sqlx::query_as(
+        "SELECT coalesce(sum(shared_blks_hit+shared_blks_read),0)::float8,
+                coalesce(sum(temp_blks_written),0)::float8
+         FROM pg_stat_statements WHERE toplevel AND userid<>current_user::regrole::oid
+         AND dbid=(SELECT oid FROM pg_database WHERE datname=current_database())",
+    )
+    .fetch_one(pool)
+    .await?)
+}
+
+// The first request registers the client. The Console then restricts it.
+async fn selected_client(env: &TestServer, web: &WebClient<'_>) -> Result<String> {
+    let jwt = env.rauthy.sign_client_token(
+        &env.url("/mcp"),
+        "rauthy-sub-alice",
+        SCOPES,
+        "bench-selected",
+    )?;
+    env.tool_ok(&jwt, "search_documents", json!({"query":"survey"}))
+        .await?;
+    let agents = web.get_json("/api/agents").await?;
+    let agent = agents
+        .as_array()
+        .and_then(|rows| rows.iter().find(|a| a["client"] == "bench-selected"))
+        .context("missing MCP client")?;
+    let documents: Vec<Uuid> = sqlx::query_scalar(
+        "SELECT id FROM context.documents WHERE title LIKE 'Field%' ORDER BY id LIMIT 16",
+    )
+    .fetch_all(&env.ephemeral_admin_pool)
+    .await?;
+    web.put_status(
+        &format!("/api/agents/{}", json_str(agent, "id")?),
+        json!({"revision":agent["revision"],"selected":true,"files":true,
+               "documents":documents,"circles":[]}),
+        StatusCode::OK,
+    )
+    .await?;
+    Ok(jwt)
+}
+
+async fn encoder() -> Result<EmbeddingBackend> {
+    let listener = TcpListener::bind("127.0.0.1:0").await?;
+    let backend = EmbeddingBackend::OpenAiCompatible {
+        endpoint: format!("http://{}/embeddings", listener.local_addr()?).parse()?,
+        trusted_local: true,
+        model: "fixture".into(),
+        dimensions: 1024,
+        token_file: None,
+    };
+    let app = Router::new().route(
+        "/embeddings",
+        post(async |Json(body): Json<Value>| {
+            let mut vector = vec![0.0_f32; 1024];
+            vector[usize::from(body["input"][0] == "quasar")] = 1.0;
+            Json(json!({"data":[{"index":0,"embedding":vector}]}))
+        }),
+    );
+    tokio::spawn(axum::serve(listener, app).into_future());
+    Ok(backend)
+}

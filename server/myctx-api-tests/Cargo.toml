@@ -16,6 +16,7 @@ myctx-test-support = { workspace = true }
 age = { workspace = true }
 base64 = { workspace = true }
 chrono = { workspace = true }
+clap = { workspace = true }
 futures-util = { workspace = true }
 http = { workspace = true }
 jsonwebtoken = { workspace = true }
@@ -28,8 +29,14 @@ serde_json = { workspace = true }
 sqlx = { workspace = true, features = ["chrono", "uuid", "json"] }
 tokio = { workspace = true, features = ["io-util", "net", "sync", "time"] }
 tower = { workspace = true }
+tracing = { workspace = true }
+tracing-subscriber = { workspace = true }
 url = { workspace = true }
 uuid = { workspace = true }
 
 [lints]
 workspace = true
+
+[[bench]]
+name = "search"
+harness = false
