@@ -1,5 +1,11 @@
 # Changelog
 
+## v0.1.6
+
+Checked file access once per query when searching files.
+
+Replaced explicit `for` and `while` loops across workspace crates and tests with iterator combinators and `StreamReader`, and enforced functional iteration with Dylint.
+
 ## v0.1.5
 
 Unified keyword ranking and document grant checks onto a single search path, indexed long attachment pages with trigrams and word matching, and disabled PostgreSQL JIT compilation inside user transactions to lower search latency.
