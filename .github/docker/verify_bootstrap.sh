@@ -6,8 +6,10 @@ engine=${CONTAINER_ENGINE:-docker}
 scratch=$(mktemp -d)
 cd "$scratch"
 db=
+managed=
 cleanup() {
     if [[ -n "$db" ]]; then "$engine" rm -fv "$db" >/dev/null; fi
+    if [[ -n "$managed" ]]; then "$engine" rm -fv "$managed" >/dev/null; fi
     rm -rf "$scratch"
 }
 trap cleanup EXIT
@@ -73,6 +75,34 @@ printf '%s\n' "$MYCTX_MCP_PASSWORD" >runtime
     MYCTX_MCP_PASSWORD_FILE=runtime PGHOST=postgres.example PGPORT=1 \
         "$binary" bootstrap --host 127.0.0.1 --port "${address##*:}" >result.log 2>&1
 ) || { cat result.log >&2; exit 1; }
+# Installations made by 0.1.6 and earlier keep the marker in a setting.
+sql 'COMMENT ON ROLE myctx_mcp IS NULL'
+expect_failure 'refusing to adopt'
+sql "ALTER ROLE postgres IN DATABASE context SET myctx.bootstrap = 'ready'"
+bootstrap || { cat result.log >&2; exit 1; }
 sql 'ALTER ROLE myctx_mcp NOLOGIN'
 expect_failure 'unexpected login state'
 test "$(sql "SELECT rolcanlogin FROM pg_roles WHERE rolname = 'myctx_mcp'")" = f
+
+# Managed services such as Amazon RDS provide an administrator without superuser.
+managed=$("$engine" run -d -p 127.0.0.1::5432 -e POSTGRES_PASSWORD -e POSTGRES_USER=provider -e POSTGRES_DB=provider postgres:18)
+address=$("$engine" port "$managed" 5432)
+PGPORT=${address##*:}
+managed_sql() {
+    "$engine" exec "$managed" psql -XAtq -v ON_ERROR_STOP=1 -U provider -d "$1" -c "$2"
+}
+for _ in {1..60}; do
+    if "$engine" exec "$managed" pg_isready -q -h 127.0.0.1 -U provider -d provider; then break; fi
+    sleep 1
+done
+managed_sql provider "CREATE ROLE postgres LOGIN CREATEDB CREATEROLE PASSWORD '$POSTGRES_PASSWORD'"
+managed_sql provider 'CREATE DATABASE context OWNER postgres'
+for _ in 1 2; do
+    bootstrap || { cat result.log >&2; exit 1; }
+done
+test "$(managed_sql context "SELECT rolcanlogin FROM pg_roles WHERE rolname = 'myctx_mcp'")" = t
+MYCTX_MCP_CONNECTION_LIMIT=60 bootstrap || { cat result.log >&2; exit 1; }
+bootstrap || { cat result.log >&2; exit 1; }
+test "$(managed_sql context "SELECT rolconnlimit FROM pg_roles WHERE rolname = 'myctx_mcp'")" = 60
+test "$(managed_sql context "SELECT pg_get_userbyid(datdba) FROM pg_database WHERE datname = 'context'")" = context
+test "$(managed_sql context "SELECT pg_has_role('postgres', 'context', 'SET') OR pg_has_role('postgres', 'context', 'USAGE')")" = f

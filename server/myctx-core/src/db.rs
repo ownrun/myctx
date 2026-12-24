@@ -285,9 +285,8 @@ impl DbPools {
                     Ok(true)
                 })
             })
-            .connect_with(connect_opts)
-            .await
-            .context("failed to connect legacy BYTEA PostgreSQL pool")?;
+            // The main pool has verified the login. Do not hold an idle connection per instance.
+            .connect_lazy_with(connect_opts);
 
         let quotas = &config.quotas;
         let quota_policy = if quotas == &Default::default() {

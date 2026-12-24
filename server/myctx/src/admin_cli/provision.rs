@@ -23,6 +23,9 @@ pub struct BootstrapArgs {
     /// Maximum time to wait for the initial administrator connection
     #[arg(long, default_value_t = 120, value_parser = clap::value_parser!(u32).range(1..=3600))]
     wait_for_db_secs: u32,
+    /// Connections allowed to the runtime login across all app instances. Unset keeps the current limit
+    #[arg(long, env = "MYCTX_MCP_CONNECTION_LIMIT", value_parser = clap::value_parser!(u32).range(2..=10_000))]
+    connection_limit: Option<u32>,
 }
 
 fn password(name: &str) -> Result<SecretString> {
@@ -69,8 +72,9 @@ async fn wait_for_postgres(options: &PgConnectOptions, seconds: u32) -> Result<P
     }
 }
 
-// Keep the marker on the administrator's database-specific settings. Neither
-// application role can forge it. Hold the session lock across owner migrations.
+// Keep the marker in a role comment. It needs CREATEROLE, so neither application
+// role can forge it. Releases up to 0.1.6 used a setting only a superuser can write.
+// Hold the session lock across owner migrations.
 async fn prepare(admin: &mut PgConnection, owner: &str, runtime: &str) -> Result<bool> {
     let locked: bool =
         sqlx::query_scalar("SELECT pg_try_advisory_lock(hashtextextended('myctx.bootstrap', 0))")
@@ -79,10 +83,12 @@ async fn prepare(admin: &mut PgConnection, owner: &str, runtime: &str) -> Result
     ensure!(locked, "another bootstrap is already running");
     let mut tx = admin.begin().await?;
     let (state, empty, owned, login): (Option<String>, bool, bool, Option<bool>) = sqlx::query_as(
-        "SELECT (SELECT split_part(setting, '=', 2)
-                 FROM pg_db_role_setting s, unnest(s.setconfig) setting
-                 WHERE s.setdatabase = d.oid AND s.setrole = current_user::regrole
-                   AND setting LIKE 'myctx.bootstrap=%'),
+        "SELECT split_part(coalesce(
+                  (SELECT shobj_description(oid, 'pg_authid') FROM pg_roles WHERE rolname = 'myctx_mcp'),
+                  (SELECT setting
+                   FROM pg_db_role_setting s, unnest(s.setconfig) setting
+                   WHERE s.setdatabase = d.oid AND s.setrole = current_user::regrole
+                     AND setting LIKE 'myctx.bootstrap=%')), 'myctx.bootstrap=', 2),
                 pg_get_userbyid(d.datdba) = 'postgres'
                 AND NOT EXISTS (SELECT FROM pg_roles WHERE rolname IN ('context', 'myctx_mcp', 'myctx_user', 'myctx_vault'))
                 AND NOT EXISTS (SELECT FROM pg_namespace WHERE nspname !~ '^pg_'
@@ -101,11 +107,15 @@ async fn prepare(admin: &mut PgConnection, owner: &str, runtime: &str) -> Result
             sqlx::raw_sql(
                 "CREATE EXTENSION pg_trgm;
                  CREATE EXTENSION unaccent;
+                 -- Managed services provide an administrator that is not a superuser.
+                 GRANT context TO CURRENT_USER WITH INHERIT FALSE, SET TRUE;
                  ALTER DATABASE context OWNER TO context;
+                 REVOKE context FROM CURRENT_USER;
                  ALTER ROLE context SET search_path = public;
                  ALTER ROLE myctx_mcp NOLOGIN;
-                 ALTER ROLE postgres IN DATABASE context SET myctx.bootstrap = 'pending';
-                 SET LOCAL log_parameter_max_length = 0;",
+                 COMMENT ON ROLE myctx_mcp IS 'myctx.bootstrap=pending';
+                 SELECT set_config('log_parameter_max_length', '0', true)
+                 WHERE has_parameter_privilege('log_parameter_max_length', 'SET');",
             )
             .execute(&mut *tx)
             .await?;
@@ -167,6 +177,13 @@ pub async fn cmd_bootstrap(args: BootstrapArgs) -> Result<()> {
     };
     let mut admin = wait_for_postgres(&options("postgres", root), args.wait_for_db_secs).await?;
     let pending = prepare(&mut admin, owner, runtime).await?;
+    if let Some(limit) = args.connection_limit {
+        sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
+            "ALTER ROLE myctx_mcp CONNECTION LIMIT {limit}"
+        )))
+        .execute(&mut admin)
+        .await?;
+    }
     let runtime_options = options("myctx_mcp", runtime);
     if !pending {
         PgConnection::connect_with(&runtime_options)
@@ -186,7 +203,7 @@ pub async fn cmd_bootstrap(args: BootstrapArgs) -> Result<()> {
         let mut tx = admin.begin().await?;
         sqlx::raw_sql(
             "ALTER ROLE myctx_mcp LOGIN;
-             ALTER ROLE postgres IN DATABASE context SET myctx.bootstrap = 'ready';",
+             COMMENT ON ROLE myctx_mcp IS 'myctx.bootstrap=ready';",
         )
         .execute(&mut *tx)
         .await?;
