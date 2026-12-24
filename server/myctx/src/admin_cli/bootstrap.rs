@@ -481,7 +481,7 @@ pub async fn cmd_check(pool: &PgPool) -> Result<()> {
                 }
             }
         }
-        let _ = probe_tx.rollback().await;
+        drop(probe_tx);
     } else {
         identity_issues.push("missing table context.users".to_string());
     }

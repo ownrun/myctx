@@ -1,4 +1,3 @@
-use std::fmt::Write as _;
 use std::sync::Arc;
 
 use axum::extract::{DefaultBodyLimit, Form, Path, Query, Request, State};
@@ -366,10 +365,9 @@ async fn invite_get(State(state): State<Arc<OAuthState>>, Path(token): Path<Stri
     for (id, name) in eligible_providers {
         let pid = escape_html(id);
         let pname = escape_html(name);
-        let _ = write!(
-            &mut buttons_html,
+        buttons_html.push_str(&format!(
             r#"<button type="submit" name="provider" value="{pid}" class="btn">Continue with {pname}</button>"#
-        );
+        ));
     }
     let html = format!(
         r#"<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Accept myctx invite</title><style>body{{font-family:system-ui,-apple-system,sans-serif;max-width:460px;margin:64px auto;padding:0 20px;color:#111}}h1{{font-size:1.35rem}}p{{color:#444;line-height:1.5}}.btn{{display:block;width:100%;margin-top:12px;padding:12px 16px;border:0;border-radius:8px;background:#111;color:#fff;font-size:1rem;cursor:pointer}}</style></head><body><h1>Accept myctx invite</h1><p>Sign in to link your account for <strong>{}</strong>. Expires {}.</p><form method="post" action="/invite/accept"><input type="hidden" name="token" value="{}"><input type="hidden" name="csrf" value="{}">{}</form></body></html>"#,
@@ -611,12 +609,11 @@ fn provider_chooser_html_response(
 ) -> Response {
     let mut links = String::new();
     for (name, href) in options {
-        let _ = write!(
-            &mut links,
+        links.push_str(&format!(
             r#"<a class="btn" href="{}">Continue with {}</a>"#,
             escape_html(href),
             escape_html(name)
-        );
+        ));
     }
     let html = format!(
         r#"<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>{}</title><style>body{{font-family:system-ui,-apple-system,sans-serif;max-width:460px;margin:64px auto;padding:0 20px;color:#111}}h1{{font-size:1.35rem}}p{{color:#444;line-height:1.5}}.btn{{display:block;text-align:center;text-decoration:none;margin-top:12px;padding:12px 16px;border-radius:8px;background:#111;color:#fff;font-size:1rem}}</style></head><body><h1>{}</h1><p>{}</p>{}</body></html>"#,

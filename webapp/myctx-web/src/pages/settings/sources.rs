@@ -1516,7 +1516,7 @@ fn PaperlessSourceEditor(
 
     Effect::new(move || {
         if focus_secret && let Some(el) = token_input_ref.get() {
-            let _ = el.focus();
+            myctx_ui::hooks::try_focus(&el);
         }
     });
 
@@ -2032,7 +2032,7 @@ fn ImapSourceEditor(
 
     Effect::new(move || {
         if focus_secret && let Some(el) = password_input_ref.get() {
-            let _ = el.focus();
+            myctx_ui::hooks::try_focus(&el);
         }
     });
 

@@ -28,7 +28,7 @@ pub fn ConfirmModal(
 
     Effect::new(move || {
         if let Some(btn) = cancel_ref.get() {
-            let _ = btn.focus();
+            crate::hooks::try_focus(&btn);
         }
     });
 
@@ -64,12 +64,12 @@ pub fn ConfirmModal(
             };
             if cancel_active {
                 if let Some(btn) = confirm.filter(|b| !b.disabled()) {
-                    let _ = btn.focus();
+                    crate::hooks::try_focus(&btn);
                 }
             } else if let Some(btn) = cancel.filter(|b| !b.disabled()) {
-                let _ = btn.focus();
+                crate::hooks::try_focus(&btn);
             } else if let Some(btn) = confirm.filter(|b| !b.disabled()) {
-                let _ = btn.focus();
+                crate::hooks::try_focus(&btn);
             }
         }
     });
@@ -78,10 +78,9 @@ pub fn ConfirmModal(
         let prev = previous_focus.try_get_value().flatten();
         request_animation_frame(move || {
             let restored = prev.is_some_and(|el| {
-                if !el.is_connected() || el.has_attribute("disabled") {
+                if el.has_attribute("disabled") || !crate::hooks::try_focus(&el) {
                     return false;
                 }
-                let _ = el.focus();
                 web_sys::window()
                     .and_then(|w| w.document())
                     .and_then(|d| d.active_element())
@@ -96,10 +95,12 @@ pub fn ConfirmModal(
                 && let Ok(Some(fallback)) = doc.query_selector("main h2, main h1, main")
                 && let Ok(html_el) = fallback.dyn_into::<web_sys::HtmlElement>()
             {
-                if !html_el.has_attribute("tabindex") {
-                    let _ = html_el.set_attribute("tabindex", "-1");
+                if !html_el.has_attribute("tabindex")
+                    && html_el.set_attribute("tabindex", "-1").is_err()
+                {
+                    return;
                 }
-                let _ = html_el.focus();
+                crate::hooks::try_focus(&html_el);
             }
         });
     });

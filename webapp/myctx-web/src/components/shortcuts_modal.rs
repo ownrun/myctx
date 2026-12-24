@@ -72,7 +72,7 @@ pub fn ShortcutsModal(on_close: Callback<()>) -> impl IntoView {
 
     Effect::new(move || {
         if let Some(btn) = close_btn_ref.get() {
-            let _ = btn.focus();
+            myctx_ui::hooks::try_focus(&btn);
         }
     });
 

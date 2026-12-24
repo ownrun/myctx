@@ -267,12 +267,16 @@ where
                 tracing::warn!("download stalled; blob reader and transfer permit released");
                 // Ends the body with an error if the client reads again, so a cut download is
                 // never taken for a complete file.
-                let _ = tx
+                if tx
                     .send(Err(std::io::Error::new(
                         std::io::ErrorKind::TimedOut,
                         "download stalled",
                     )))
-                    .await;
+                    .await
+                    .is_err()
+                {
+                    tracing::debug!("stream receiver closed before error delivery");
+                }
             }
         }
         .in_current_span(),

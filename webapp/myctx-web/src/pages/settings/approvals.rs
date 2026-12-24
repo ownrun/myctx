@@ -69,7 +69,10 @@ impl TimeoutHandle {
             && let Ok(clear_val) = js_sys::Reflect::get(&window, &JsValue::from_str("clearTimeout"))
             && let Ok(clear_fn) = clear_val.dyn_into::<js_sys::Function>()
         {
-            let _ = clear_fn.call1(&window, &handle);
+            myctx_ui::report_browser_error(
+                clear_fn.call1(&window, &handle),
+                "clear approval timer",
+            );
         }
         self._callback = None;
     }

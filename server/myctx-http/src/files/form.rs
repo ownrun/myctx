@@ -285,12 +285,16 @@ async fn spill_multipart_file_to_blob_store(
                             "File exceeds maximum allowed size of {}.",
                             format_bytes(max_bytes)
                         ));
-                        let _ = tx
+                        if tx
                             .send(Err(std::io::Error::new(
                                 std::io::ErrorKind::InvalidData,
                                 err.to_string(),
                             )))
-                            .await;
+                            .await
+                            .is_err()
+                        {
+                            tracing::debug!("stream receiver closed before error delivery");
+                        }
                         return Err(err);
                     };
                     streamed_bytes = total;
@@ -305,9 +309,13 @@ async fn spill_multipart_file_to_blob_store(
                         AppError::PayloadTooLarge(_) => std::io::ErrorKind::InvalidData,
                         _ => std::io::ErrorKind::BrokenPipe,
                     };
-                    let _ = tx
+                    if tx
                         .send(Err(std::io::Error::new(kind, err.to_string())))
-                        .await;
+                        .await
+                        .is_err()
+                    {
+                        tracing::debug!("stream receiver closed before error delivery");
+                    }
                     return Err(err);
                 }
             }
@@ -563,8 +571,9 @@ pub async fn parse_and_stage_multipart_upload(
                     },
                 ..
             }) = &file
+            && let Err(err) = opts.blobs.delete(blob_ref).await
         {
-            let _ = opts.blobs.delete(blob_ref).await;
+            tracing::warn!(error = %err, "failed to delete staged blob");
         }
         return Err(opts.budget.stream_error(opts.max_bytes, err));
     }

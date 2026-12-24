@@ -482,7 +482,11 @@ fn effective_op_deadline(op_timeout: Duration, session_deadline: TokioInstant) -
 async fn logout_best_effort<S: AsyncRead + AsyncWrite + Unpin + Send + fmt::Debug>(
     session: &mut async_imap::Session<S>,
 ) {
-    let _ = timeout(Duration::from_secs(5), session.logout()).await;
+    match timeout(Duration::from_secs(5), session.logout()).await {
+        Ok(Ok(_)) => {}
+        Ok(Err(_err)) => tracing::debug!("IMAP logout failed"),
+        Err(_elapsed) => tracing::debug!("IMAP logout timed out"),
+    }
 }
 
 async fn connect_and_login_app(
@@ -1721,7 +1725,9 @@ mod tests {
             {
                 return;
             }
-            let _ = write_half.flush().await;
+            if write_half.flush().await.is_err() {
+                return;
+            }
 
             let mut line = String::new();
             loop {
@@ -1801,8 +1807,12 @@ mod tests {
                     }
                 } else if upper.starts_with("LOGOUT") {
                     let resp = format!("* BYE\r\n{tag} OK LOGOUT completed\r\n");
-                    let _ = write_half.write_all(resp.as_bytes()).await;
-                    let _ = write_half.flush().await;
+                    if write_half.write_all(resp.as_bytes()).await.is_err() {
+                        return;
+                    }
+                    if write_half.flush().await.is_err() {
+                        return;
+                    }
                     break;
                 } else {
                     let resp = format!("{tag} BAD unsupported command\r\n");
@@ -1810,7 +1820,9 @@ mod tests {
                         break;
                     }
                 }
-                let _ = write_half.flush().await;
+                if write_half.flush().await.is_err() {
+                    return;
+                }
             }
         });
 

@@ -78,17 +78,18 @@ fn load_local_draft(id: Uuid) -> Option<LocalDraftBackup> {
     LocalDraftBackup::from_json_str(&raw)
 }
 
-fn save_local_draft(id: Uuid, backup: &LocalDraftBackup) {
-    if let Some(storage) = web_sys::window().and_then(|w| w.session_storage().ok().flatten())
-        && let Some(raw) = backup.to_json_string()
-    {
-        let _ = storage.set_item(&draft_storage_key(id), &raw);
-    }
+fn save_local_draft(id: Uuid, backup: &LocalDraftBackup) -> bool {
+    let Some(storage) = web_sys::window().and_then(|w| w.session_storage().ok().flatten()) else {
+        return false;
+    };
+    backup
+        .to_json_string()
+        .is_some_and(|raw| storage.set_item(&draft_storage_key(id), &raw).is_ok())
 }
 
 fn clear_local_draft(id: Uuid) {
     if let Some(storage) = web_sys::window().and_then(|w| w.session_storage().ok().flatten()) {
-        let _ = storage.remove_item(&draft_storage_key(id));
+        myctx_ui::report_browser_error(storage.remove_item(&draft_storage_key(id)), "remove draft");
     }
 }
 
@@ -338,12 +339,22 @@ pub fn DocumentReaderView(
         load_document_with_focus(initial_focus_file);
     });
 
+    // Autosave runs on every edit. Warn once until local backups work again.
+    let backup_failed = StoredValue::new(false);
+    let back_up_draft = move |backup: &LocalDraftBackup| {
+        let failed = !save_local_draft(id, backup);
+        if failed && !backup_failed.get_value() {
+            on_flash("Could not back up the draft in this tab. Check that your edits save before leaving.".to_string());
+        }
+        backup_failed.set_value(failed);
+    };
+
     let persist_draft_snapshot = move || {
         if let Some(ed) = editor.get_untracked()
             && ed.editing
             && ed.is_dirty()
         {
-            save_local_draft(id, &ed.to_backup(js_sys::Date::now()));
+            back_up_draft(&ed.to_backup(js_sys::Date::now()));
         }
     };
 
@@ -389,7 +400,7 @@ pub fn DocumentReaderView(
                         let _ = set_editor.try_update(|slot| {
                             if let Some(ed) = slot.as_mut() {
                                 ed.on_save_err(is_conflict, msg, ambiguous);
-                                save_local_draft(id, &ed.to_backup(js_sys::Date::now()));
+                                back_up_draft(&ed.to_backup(js_sys::Date::now()));
                             }
                         });
                         break;
@@ -1637,20 +1648,26 @@ pub fn DocumentReaderView(
                                                                                 class="btn btn-sm"
                                                                                 on:click=move |_| {
                                                                                     if let Some(window) = web_sys::window() {
-                                                                                        let _ = window.navigator().clipboard().write_text(&v_copy);
-                                                                                        set_copied_secret_key.set(Some(k_copied.clone()));
-                                                                                        copy_badge_timer.update_value(|slot| {
-                                                                                            if let Some(h) = slot.take() {
-                                                                                                h.clear();
+                                                                                        let key = k_copied.clone();
+                                                                                        myctx_ui::copy_to_clipboard(window.navigator().clipboard().write_text(&v_copy), move |copied| {
+                                                                                            if !copied {
+                                                                                                on_flash("Could not copy the secret to the clipboard.".to_string());
+                                                                                                return;
                                                                                             }
-                                                                                            if let Ok(h) = set_timeout_with_handle(
-                                                                                                move || {
-                                                                                                    let _ = set_copied_secret_key.try_set(None);
-                                                                                                },
-                                                                                                Duration::from_millis(1600),
-                                                                                            ) {
-                                                                                                *slot = Some(h);
-                                                                                            }
+                                                                                            let _ = set_copied_secret_key.try_set(Some(key));
+                                                                                            let _ = copy_badge_timer.try_update_value(|slot| {
+                                                                                                if let Some(h) = slot.take() {
+                                                                                                    h.clear();
+                                                                                                }
+                                                                                                if let Ok(h) = set_timeout_with_handle(
+                                                                                                    move || {
+                                                                                                        let _ = set_copied_secret_key.try_set(None);
+                                                                                                    },
+                                                                                                    Duration::from_millis(1600),
+                                                                                                ) {
+                                                                                                    *slot = Some(h);
+                                                                                                }
+                                                                                            });
                                                                                         });
                                                                                     }
                                                                                 }

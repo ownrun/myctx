@@ -199,7 +199,9 @@ recipients = ["{pub1}", "{pub_recovery}"]
     })?;
 
     let task = tokio::spawn(async move {
-        let _ = axum::serve(listener, app).await;
+        if let Err(err) = axum::serve(listener, app).await {
+            eprintln!("mock server failed: {err}");
+        }
     });
 
     Ok(LiveS3Server {
@@ -2505,18 +2507,18 @@ async fn lease_recovery(env: &TestServer, fixture: UploadFixture) -> Result<()> 
     };
     let drop_body = payload_r1.clone();
     let drop_task = tokio::spawn(async move {
-        let _ = mp_clone
+        mp_clone
             .upload_part_stream(
                 &alice_caller,
                 up_r2,
                 1,
                 futures_util::stream::iter([Ok(drop_body.into())]),
             )
-            .await;
+            .await
     });
     wait_for_in_flight_part(&env.ephemeral_admin_pool, up_r2, 1).await?;
     drop_task.abort();
-    let _ = drop_task.await;
+    assert!(matches!(drop_task.await, Err(err) if err.is_cancelled()));
 
     let mut lease_released = false;
     for _ in 0..80 {

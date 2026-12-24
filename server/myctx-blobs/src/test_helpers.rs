@@ -96,8 +96,11 @@ impl AsRef<Path> for TestTempDir {
 
 impl Drop for TestTempDir {
     fn drop(&mut self) {
-        if self.cleanup_fallback {
-            let _ = std::fs::remove_dir_all(&self.path);
+        if self.cleanup_fallback
+            && let Err(err) = std::fs::remove_dir_all(&self.path)
+            && err.kind() != std::io::ErrorKind::NotFound
+        {
+            tracing::warn!(error = %err, "failed to clean up temporary path");
         }
     }
 }

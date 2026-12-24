@@ -1043,7 +1043,7 @@ impl FileTransfers {
                             reason = %reason,
                             "CRITICAL: quarantined completing upload after authenticated EOF footer mismatch; leaving S3 object intact for forensic inspection"
                         );
-                        let _ = sqlx::query(
+                        if let Err(err) = sqlx::query(
                             "UPDATE mcp.blob_uploads
                              SET status = 'aborted',
                                  encrypted_dek = NULL,
@@ -1052,7 +1052,10 @@ impl FileTransfers {
                         )
                         .bind(session.id)
                         .execute(self.pools.main_pool())
-                        .await;
+                        .await
+                        {
+                            tracing::warn!(upload_id = %session.id, error = %err, "failed to record upload state; sweeper will reconcile");
+                        }
                         Err(AppError::Internal(anyhow::anyhow!(
                             "authenticated LCB2 EOF footer verification failed during completion reconciliation"
                         )))
@@ -1078,7 +1081,7 @@ impl FileTransfers {
                     error = %s3_err,
                     "definite S3 4xx error on CompleteMultipartUpload; transitioning to abort_requested"
                 );
-                let _ = sqlx::query(
+                if let Err(err) = sqlx::query(
                     "UPDATE mcp.blob_uploads
                      SET status = 'abort_requested',
                          updated_at = now()
@@ -1086,7 +1089,10 @@ impl FileTransfers {
                 )
                 .bind(session.id)
                 .execute(self.pools.main_pool())
-                .await;
+                .await
+                {
+                    tracing::warn!(upload_id = %session.id, error = %err, "failed to record upload state; sweeper will reconcile");
+                }
                 Err(AppError::upload(
                     UploadErrorCode::UploadConflict,
                     "Object storage rejected multipart completion.",
@@ -1404,39 +1410,38 @@ impl FileTransfers {
                                 .fetch_one(&mut *tx)
                                 .await
                     {
-                        if is_pub {
-                            let _ = sqlx::query(
-                                "UPDATE mcp.blob_uploads
-                                 SET status = 'published',
-                                     encrypted_dek = NULL,
-                                     updated_at = now()
-                                 WHERE id = $1 AND status = 'object_committed'",
-                            )
-                            .bind(session.id)
-                            .execute(&mut *tx)
-                            .await;
-                            let _ = tx.commit().await;
-                            if let Ok(res) = self
+                        let update = if is_pub {
+                            "UPDATE mcp.blob_uploads
+                             SET status = 'published', encrypted_dek = NULL, updated_at = now()
+                             WHERE id = $1 AND status = 'object_committed'"
+                        } else {
+                            "UPDATE mcp.blob_uploads
+                             SET status = 'abort_requested', updated_at = now()
+                             WHERE id = $1 AND status = 'object_committed'"
+                        };
+                        // Preserve the publish outcome even if recording it requires a later retry.
+                        let recorded = async {
+                            sqlx::query(update)
+                                .bind(session.id)
+                                .execute(&mut *tx)
+                                .await?;
+                            tx.commit().await
+                        }
+                        .await;
+                        if let Err(err) = recorded {
+                            tracing::warn!(upload_id = %session.id, error = %err,
+                                "failed to record multipart outcome; sweeper will reconcile");
+                        }
+                        if is_pub
+                            && let Ok(res) = self
                                 .fetch_published_file_result(
                                     caller,
                                     session.file_id,
                                     session.replace_file_id,
                                 )
                                 .await
-                            {
-                                return Ok((UploadCompletion::Created, res));
-                            }
-                        } else {
-                            let _ = sqlx::query(
-                                "UPDATE mcp.blob_uploads
-                                 SET status = 'abort_requested',
-                                     updated_at = now()
-                                 WHERE id = $1 AND status = 'object_committed'",
-                            )
-                            .bind(session.id)
-                            .execute(&mut *tx)
-                            .await;
-                            let _ = tx.commit().await;
+                        {
+                            return Ok((UploadCompletion::Created, res));
                         }
                     }
                 }
@@ -1629,8 +1634,8 @@ impl FileTransfers {
                     }
                 }
             };
-            if s3_cleaned {
-                let _ = sqlx::query(
+            if s3_cleaned
+                && let Err(err) = sqlx::query(
                     "UPDATE mcp.blob_uploads
                      SET status = 'aborted',
                          encrypted_dek = NULL,
@@ -1639,7 +1644,9 @@ impl FileTransfers {
                 )
                 .bind(upload_id)
                 .execute(self.pools.main_pool())
-                .await;
+                .await
+            {
+                tracing::warn!(upload_id = %upload_id, error = %err, "failed to record upload state; sweeper will reconcile");
             }
         }
 

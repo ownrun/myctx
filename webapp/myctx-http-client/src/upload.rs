@@ -422,10 +422,14 @@ fn write_stored_sessions(sessions: &[StoredMultipartSession]) {
     };
     match serialize_stored_sessions(sessions) {
         Some(json) => {
-            let _ = storage.set_item(MULTIPART_STORAGE_KEY, &json);
+            if storage.set_item(MULTIPART_STORAGE_KEY, &json).is_err() {
+                web_sys::console::warn_1(&"Failed to save resumable uploads.".into());
+            }
         }
         None => {
-            let _ = storage.remove_item(MULTIPART_STORAGE_KEY);
+            if storage.remove_item(MULTIPART_STORAGE_KEY).is_err() {
+                web_sys::console::warn_1(&"Failed to clear resumable uploads.".into());
+            }
         }
     }
 }
@@ -442,8 +446,10 @@ pub fn remove_stored_session(upload_id: Uuid) {
 }
 
 pub fn clear_stored_sessions() {
-    if let Some(storage) = browser_session_storage() {
-        let _ = storage.remove_item(MULTIPART_STORAGE_KEY);
+    if let Some(storage) = browser_session_storage()
+        && storage.remove_item(MULTIPART_STORAGE_KEY).is_err()
+    {
+        web_sys::console::warn_1(&"Failed to clear resumable uploads.".into());
     }
 }
 

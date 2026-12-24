@@ -174,7 +174,9 @@ async fn cancelled_fixture_releases_databases_and_roles() -> Result<()> {
     let cancelled = exclusive(async |db| {
         db.prepare().await?;
         db.with_sibling(async |other| {
-            let _ = ready.send(vec![db.name.clone(), other.name.clone()]);
+            ready
+                .send(vec![db.name.clone(), other.name.clone()])
+                .map_err(|_| anyhow::anyhow!("fixture receiver closed"))?;
             std::future::pending().await
         })
         .await

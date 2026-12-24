@@ -207,7 +207,7 @@ pub fn DropdownMenu(
                 ev.stop_propagation();
                 toggle_open(false);
                 if let Some(btn) = trigger_ref.get_untracked() {
-                    let _ = btn.focus();
+                    crate::hooks::try_focus(&btn);
                 }
             }
             "ArrowDown" | "ArrowUp" | "Home" | "End" => {
@@ -252,7 +252,7 @@ pub fn DropdownMenu(
                         toggle_open(false);
                         let _ = on_select.try_run(val);
                         if let Some(btn) = trigger_ref.get_untracked() {
-                            let _ = btn.focus();
+                            crate::hooks::try_focus(&btn);
                         }
                     }
                 }
@@ -332,7 +332,7 @@ pub fn DropdownMenu(
                             toggle_open(false);
                             let _ = on_select.try_run(opt_value.clone());
                             if let Some(btn) = trigger_ref.get_untracked() {
-                                let _ = btn.focus();
+                                crate::hooks::try_focus(&btn);
                             }
                         }
                         on:mouseenter=move |_| {

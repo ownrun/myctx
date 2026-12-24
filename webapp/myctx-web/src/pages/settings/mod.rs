@@ -33,7 +33,7 @@ pub fn SettingsView(
     on_open_doc: Callback<Uuid>,
     on_open_feed_source: Callback<Option<Uuid>>,
     on_sources_synced: Callback<()>,
-    on_signed_out: Callback<()>,
+    on_signed_out: Callback<Option<String>>,
     on_pending_count: Callback<usize>,
     theme: ReadSignal<ThemeMode>,
     set_theme: WriteSignal<ThemeMode>,

@@ -495,8 +495,14 @@ struct SyncSourcesArgs {
 
 #[tokio::main]
 async fn main() -> Result<()> {
-    let _ = dotenvy::dotenv();
+    // Clap reads environment defaults, but help must work even with a broken .env.
+    let dotenv = dotenvy::dotenv();
     let cli = Cli::parse();
+    if let Err(err) = dotenv
+        && !err.not_found()
+    {
+        anyhow::bail!("could not load .env file");
+    }
     match cli.command {
         Command::Serve(startup) => cmd_serve(startup).await,
         Command::Db(command) | Command::LegacyDb(command) => command.run().await,
@@ -699,15 +705,19 @@ async fn cmd_serve(startup: StartupArgs) -> Result<()> {
         .await
         .context("HTTP server exited with error")?;
 
-    let _ = shutdown_tx.send(true);
-    if let Some(handle) = pdf_handle {
-        let _ = handle.await;
-    }
-    let _ = embeddings_handle.await;
-    let _ = auth_prune_handle.await;
-    let _ = sweeper_handle.await;
-    if let Some(handle) = sync_handle {
-        let _ = handle.await;
+    shutdown_tx.send_replace(true);
+    for (name, task) in [
+        ("PDF extractor", pdf_handle),
+        ("embeddings", Some(embeddings_handle)),
+        ("auth pruning", Some(auth_prune_handle)),
+        ("sweeper", Some(sweeper_handle)),
+        ("source sync", sync_handle),
+    ] {
+        if let Some(handle) = task
+            && let Err(err) = handle.await
+        {
+            tracing::error!(name, error = %err, "background task failed during shutdown");
+        }
     }
 
     tracing::info!("draining database pools");
@@ -1644,7 +1654,9 @@ async fn cmd_upsert_source(args: UpsertSourceArgs) -> Result<()> {
 
 async fn shutdown_signal() {
     let ctrl_c = async {
-        let _ = tokio::signal::ctrl_c().await;
+        if let Err(err) = tokio::signal::ctrl_c().await {
+            tracing::error!(error = %err, "cannot listen for Ctrl-C");
+        }
     };
 
     #[cfg(unix)]

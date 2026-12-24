@@ -4,7 +4,6 @@ use std::time::Duration;
 
 use leptos::prelude::*;
 use leptos::task::spawn_local;
-use myctx_http_client::upload::clear_stored_sessions;
 use myctx_http_client::{ApiClientError, ConsoleApi};
 use myctx_types::OidcProviderId;
 use myctx_ui::{
@@ -168,7 +167,7 @@ pub fn AccountSettingsView(
     on_select_route: Callback<SettingsRoute>,
     theme: ReadSignal<ThemeMode>,
     set_theme: WriteSignal<ThemeMode>,
-    on_signed_out: Callback<()>,
+    on_signed_out: Callback<Option<String>>,
     on_flash: impl Fn(String) + Copy + Send + Sync + 'static,
     on_auth_err: impl Fn(ApiClientError) + Copy + Send + Sync + 'static,
 ) -> impl IntoView {
@@ -278,16 +277,10 @@ pub fn AccountSettingsView(
         spawn_local(async move {
             match call.await {
                 Ok(resp) => {
-                    clear_stored_sessions();
-                    if let Some(url) = resp.logout_url.as_deref()
-                        && is_safe_external_nav_url(url)
-                        && let Some(window) = web_sys::window()
-                    {
-                        let _ = window.location().assign(url.trim());
-                        return;
+                    if resp.logout_url.is_none() {
+                        on_flash("Signed out.".to_string());
                     }
-                    let _ = on_signed_out.try_run(());
-                    on_flash("Signed out.".to_string());
+                    let _ = on_signed_out.try_run(resp.logout_url);
                 }
                 Err(err) => {
                     if is_auth_redirect_error(&err) {
@@ -328,8 +321,7 @@ pub fn AccountSettingsView(
             match res {
                 Ok(_) => {
                     if is_current {
-                        clear_stored_sessions();
-                        let _ = on_signed_out.try_run(());
+                        let _ = on_signed_out.try_run(None);
                         on_flash("Signed out.".to_string());
                     } else {
                         if alive_tok.load(Ordering::Acquire) {
@@ -379,8 +371,7 @@ pub fn AccountSettingsView(
             }
             match res {
                 Ok(resp) => {
-                    clear_stored_sessions();
-                    let _ = on_signed_out.try_run(());
+                    let _ = on_signed_out.try_run(None);
                     on_flash(format!(
                         "Signed out all browser sessions ({} revoked).",
                         resp.revoked_count
@@ -434,7 +425,9 @@ pub fn AccountSettingsView(
                     if is_safe_external_nav_url(&resp.authorize_url)
                         && let Some(window) = web_sys::window()
                     {
-                        let _ = window.location().assign(resp.authorize_url.trim());
+                        if window.location().assign(resp.authorize_url.trim()).is_err() {
+                            on_flash("Could not open the provider sign-in page.".to_string());
+                        }
                     } else {
                         on_flash("Server returned an invalid provider redirect URL.".to_string());
                     }

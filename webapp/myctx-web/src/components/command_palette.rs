@@ -445,7 +445,7 @@ pub fn CommandPalette(
 
     Effect::new(move || {
         if let Some(input) = input_ref.get() {
-            let _ = input.focus();
+            myctx_ui::hooks::try_focus(&input);
         }
     });
 
@@ -610,17 +610,7 @@ pub fn CommandPalette(
         let Some(opt_id) = active_descendant.get() else {
             return;
         };
-        let _ = set_timeout_with_handle(
-            move || {
-                if let Some(el) = web_sys::window()
-                    .and_then(|w| w.document())
-                    .and_then(|d| d.get_element_by_id(&opt_id))
-                {
-                    el.scroll_into_view();
-                }
-            },
-            Duration::ZERO,
-        );
+        myctx_ui::hooks::scroll_into_view_deferred(opt_id);
     });
 
     let trigger_search_all = move |trimmed: String| {
@@ -782,7 +772,7 @@ pub fn CommandPalette(
                             on:click=move |_| {
                                 clear_search_state();
                                 if let Some(input) = input_ref.get_untracked() {
-                                    let _ = input.focus();
+                                    myctx_ui::hooks::try_focus(&input);
                                 }
                             }
                         >

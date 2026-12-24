@@ -1619,7 +1619,7 @@ impl DbPools {
                 .await
                 .context("boot self-check empty-GUC probe failed calling context.acting_user()")?;
             if acting_id.is_some() || acting.is_some() {
-                let _ = tx.rollback().await;
+                roll_back(tx).await;
                 bail!(
                     "boot self-check failed: context.acting_user_id()/acting_user() must return NULL when GUC is unset (got id={acting_id:?}, user={acting:?})"
                 );
@@ -1640,7 +1640,7 @@ impl DbPools {
                 || !whoami_spaces.is_empty()
                 || !whoami_scopes.is_empty()
             {
-                let _ = tx.rollback().await;
+                roll_back(tx).await;
                 bail!(
                     "boot self-check failed: context.whoami() must return (NULL, NULL, {{}}, {{}}) with unset GUC (got id={whoami_id:?}, user={whoami_user:?}, spaces={whoami_spaces:?}, scopes={whoami_scopes:?})"
                 );
@@ -1661,7 +1661,7 @@ impl DbPools {
             let circles_cnt: i64 = counts.get("circles_cnt");
             let audit_cnt: i64 = counts.get("audit_cnt");
             if dir_cnt != 0 || documents_cnt != 0 || circles_cnt != 0 || audit_cnt != 0 {
-                let _ = tx.rollback().await;
+                roll_back(tx).await;
                 bail!(
                     "boot self-check failed: empty-GUC SELECT as myctx_user leaked rows (user_directory={dir_cnt}, documents={documents_cnt}, circles={circles_cnt}, audit_log={audit_cnt})"
                 );
@@ -1702,7 +1702,7 @@ impl DbPools {
                 || cleared_dir != 0
                 || cleared_documents != 0
             {
-                let _ = tx.rollback().await;
+                roll_back(tx).await;
                 bail!(
                     "boot self-check failed: cleared GUC must fail closed (uid={cleared_uid:?}, uname={cleared_uname:?}, has_read={cleared_has_read}, user_directory={cleared_dir}, documents={cleared_documents})"
                 );
@@ -1728,7 +1728,7 @@ impl DbPools {
             let invalid_uname: Option<String> = invalid.get("uname");
             let invalid_dir: i64 = invalid.get("dir_cnt");
             let invalid_documents: i64 = invalid.get("documents_cnt");
-            let _ = tx.rollback().await;
+            roll_back(tx).await;
             if invalid_uid.is_some()
                 || invalid_uname.is_some()
                 || invalid_dir != 0
@@ -1770,7 +1770,7 @@ impl DbPools {
                     "boot self-check probe failed calling context.has_scope('context:read')",
                 )?;
             if has_ctx_read {
-                let _ = tx.rollback().await;
+                roll_back(tx).await;
                 bail!(
                     "boot self-check failed: context.has_scope('context:read') must return false for scopes={scopes_val:?}"
                 );
@@ -1792,7 +1792,7 @@ impl DbPools {
             let secrets_cnt: i64 = counts.get("secrets_cnt");
             let files_cnt: i64 = counts.get("files_cnt");
             let sv_cnt: i64 = counts.get("secret_versions_cnt");
-            let _ = tx.rollback().await;
+            roll_back(tx).await;
             if dir_cnt != 0
                 || documents_cnt != 0
                 || secrets_cnt != 0
@@ -1830,7 +1830,7 @@ impl DbPools {
             )
             .execute(&mut *tx)
             .await;
-            let _ = tx.rollback().await;
+            roll_back(tx).await;
 
             match insert_res {
                 Ok(_) => bail!(
@@ -1868,7 +1868,7 @@ impl DbPools {
                 sqlx::query("INSERT INTO context.circles (name) VALUES ('__lc_probe_empty_guc')")
                     .execute(&mut *tx)
                     .await;
-            let _ = tx.rollback().await;
+            roll_back(tx).await;
 
             match insert_res {
                 Ok(_) => bail!(
@@ -2137,6 +2137,13 @@ fn parse_auth_transaction_row(row: PgRow) -> Result<AuthTransactionRecord, AppEr
     })
 }
 
+/// A failed rollback must not replace the caller's result. Dropping the connection also rolls back.
+async fn roll_back(tx: Transaction<'_, Postgres>) {
+    if let Err(err) = tx.rollback().await {
+        tracing::warn!(error = %err, "transaction rollback failed");
+    }
+}
+
 async fn run_user_tx<T, F>(
     pool: &PgPool,
     ctx: &TxContext,
@@ -2206,13 +2213,13 @@ where
     {
         Ok(Some(_)) => {}
         Ok(None) => {
-            let _ = tx.rollback().await;
+            roll_back(tx).await;
             return Err(AppError::Forbidden(
                 "User account is disabled or does not exist.".to_string(),
             ));
         }
         Err(err) => {
-            let _ = tx.rollback().await;
+            roll_back(tx).await;
             return Err(AppError::from_sqlx(err));
         }
     }
@@ -2224,7 +2231,7 @@ where
             Ok(val)
         }
         Err(err) => {
-            let _ = tx.rollback().await;
+            roll_back(tx).await;
             Err(err)
         }
     }

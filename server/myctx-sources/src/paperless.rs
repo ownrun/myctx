@@ -1129,8 +1129,12 @@ mod tests {
                         "HTTP/1.1 {status} {reason}\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\n{extra}Connection: close\r\n\r\n",
                         body.len()
                     );
-                    let _ = stream.write_all(header.as_bytes()).await;
-                    let _ = stream.write_all(&body).await;
+                    if stream.write_all(header.as_bytes()).await.is_err() {
+                        return;
+                    }
+                    if let Err(err) = stream.write_all(&body).await {
+                        tracing::debug!(error = %err, "mock response failed");
+                    }
                 });
             }
         });

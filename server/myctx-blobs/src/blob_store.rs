@@ -264,12 +264,26 @@ impl TempPartGuard {
     fn disarm(&mut self) {
         self.path = None;
     }
+
+    async fn cleanup(&mut self) {
+        // Keep the path armed until the asynchronous unlink finishes in case of cancellation.
+        if let Some(path) = &self.path
+            && let Err(err) = tokio::fs::remove_file(path).await
+            && err.kind() != std::io::ErrorKind::NotFound
+        {
+            tracing::warn!(error = %err, "failed to remove temporary blob");
+        }
+        self.disarm();
+    }
 }
 
 impl Drop for TempPartGuard {
     fn drop(&mut self) {
-        if let Some(path) = self.path.take() {
-            let _ = std::fs::remove_file(path);
+        if let Some(path) = self.path.take()
+            && let Err(err) = std::fs::remove_file(path)
+            && err.kind() != std::io::ErrorKind::NotFound
+        {
+            tracing::warn!(error = %err, "failed to clean up temporary path");
         }
     }
 }
@@ -327,8 +341,7 @@ impl BlobStore for LocalFsBlobStore {
 
             drop(tmp_file);
             if let Err(err) = write_res {
-                let _ = tokio::fs::remove_file(&tmp_path).await;
-                tmp_guard.disarm();
+                tmp_guard.cleanup().await;
                 return Err(err);
             }
 
@@ -343,8 +356,7 @@ impl BlobStore for LocalFsBlobStore {
             let level1 = self.sha256_dir().join(&sha256_hex[0..2]);
             let level2 = level1.join(&sha256_hex[2..4]);
             if let Err(err) = ensure_shard_dirs_async(&level1, &level2).await {
-                let _ = tokio::fs::remove_file(&tmp_path).await;
-                tmp_guard.disarm();
+                tmp_guard.cleanup().await;
                 return Err(err);
             }
 
@@ -377,8 +389,7 @@ impl BlobStore for LocalFsBlobStore {
                 Err(e) => Err(BlobError::Io(e)),
             };
 
-            let _ = tokio::fs::remove_file(&tmp_path).await;
-            tmp_guard.disarm();
+            tmp_guard.cleanup().await;
             publish_res?;
 
             Ok(BlobPutResult {
@@ -755,8 +766,11 @@ fn sweep_stale_tmp_parts(tmp_dir: &Path, max_age: Duration) -> Result<()> {
             .ok()
             .and_then(|m| now.duration_since(m).ok())
             .unwrap_or_default();
-        if age >= max_age {
-            let _ = fs::remove_file(&path);
+        if age >= max_age
+            && let Err(err) = fs::remove_file(&path)
+            && err.kind() != std::io::ErrorKind::NotFound
+        {
+            tracing::warn!(error = %err, "failed to clean up temporary path");
         }
     }
     Ok(())

@@ -1,5 +1,4 @@
 use std::collections::HashSet;
-use std::fmt::Write as _;
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -49,11 +48,10 @@ impl DoctorReport {
         let mut out = String::new();
         for check in &self.checks {
             let badge = if check.passed { "[PASS]" } else { "[FAIL]" };
-            let _ = writeln!(
-                out,
-                "{} [{}] {}: {}",
+            out.push_str(&format!(
+                "{} [{}] {}: {}\n",
                 badge, check.index, check.name, check.detail
-            );
+            ));
         }
         out
     }
