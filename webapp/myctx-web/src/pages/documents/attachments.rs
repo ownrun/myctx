@@ -602,7 +602,7 @@ pub fn AttachmentsPanel(
                     if err.aborted {
                         return;
                     }
-                    if err.is_unauthorized() || err.reauth_url.is_some() {
+                    if err.requires_auth_redirect() {
                         let _ = on_auth_err.try_run(err);
                         return;
                     }
@@ -765,7 +765,7 @@ pub fn AttachmentsPanel(
                                 run.finish();
                                 return;
                             }
-                            if err.is_unauthorized() || err.reauth_url.is_some() {
+                            if err.requires_auth_redirect() {
                                 run.finish();
                                 let _ = on_auth_err.try_run(err);
                                 return;
@@ -991,7 +991,7 @@ pub fn AttachmentsPanel(
                                     run.finish();
                                     return;
                                 }
-                                if err.is_unauthorized() || err.reauth_url.is_some() {
+                                if err.requires_auth_redirect() {
                                     run.finish();
                                     let _ = on_auth_err.try_run(err);
                                     return;
@@ -1093,7 +1093,7 @@ pub fn AttachmentsPanel(
                                     run.finish();
                                     return;
                                 }
-                                if err.is_unauthorized() || err.reauth_url.is_some() {
+                                if err.requires_auth_redirect() {
                                     run.finish();
                                     let _ = on_auth_err.try_run(err);
                                     return;
@@ -1293,7 +1293,7 @@ pub fn AttachmentsPanel(
                                 run.finish();
                                 return;
                             }
-                            if err.is_unauthorized() || err.reauth_url.is_some() {
+                            if err.requires_auth_redirect() {
                                 run.finish();
                                 let _ = on_auth_err.try_run(err);
                                 return;
@@ -1486,7 +1486,7 @@ pub fn AttachmentsPanel(
                             let _ = set_upload_state.try_set(UploadUiState::idle(saved));
                         }
                         Err(err) => {
-                            if err.is_unauthorized() || err.reauth_url.is_some() {
+                            if err.requires_auth_redirect() {
                                 let _ = on_auth_err.try_run(err);
                                 return;
                             }
@@ -1571,7 +1571,7 @@ pub fn AttachmentsPanel(
                     }
                 }
                 Err(err) => {
-                    if err.is_unauthorized() || err.reauth_url.is_some() {
+                    if err.requires_auth_redirect() {
                         let _ = on_auth_err.try_run(err);
                     } else if append {
                         let _ = on_flash.try_run(err.message);
@@ -1691,7 +1691,7 @@ pub fn AttachmentsPanel(
                     let _ = on_reload_doc.try_run(());
                 }
                 Err(err) => {
-                    if err.is_unauthorized() || err.reauth_url.is_some() {
+                    if err.requires_auth_redirect() {
                         let _ = on_auth_err.try_run(err);
                     } else {
                         let _ = on_flash.try_run(err.message);
@@ -1727,7 +1727,7 @@ pub fn AttachmentsPanel(
                     let _ = on_reload_doc.try_run(());
                 }
                 Err(err) => {
-                    if err.is_unauthorized() || err.reauth_url.is_some() {
+                    if err.requires_auth_redirect() {
                         let _ = on_auth_err.try_run(err);
                     } else {
                         let _ = on_flash.try_run(err.message);

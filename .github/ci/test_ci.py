@@ -259,6 +259,75 @@ class RepositoryChecks(unittest.TestCase):
         check.check_characters("example.md", "example\u2014text", errors)
         self.assertTrue(errors)
 
+    def test_web_css_catches_dead_class_and_unused_var(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / "webapp/myctx-web/src").mkdir(parents=True)
+            (root / "webapp/myctx-web/style.css").write_text(
+                ":root { --used: #111; --used-alt: #333; --prefix-only: #444; --prefix-only-soft: #555; }\n"
+                '.live-btn::before { content: "{ .not-a-class }"; color: var( --used ); background: var(--prefix-only-soft, #000); }\n'
+                'a[href$=".pdf"].live-btn { border-color: var(--used-alt); }\n'
+                ".toc-level-3 { padding-left: 12px; }\n"
+                ".dead-class { display: none; }\n",
+                encoding="utf-8",
+            )
+            (root / "webapp/myctx-web/src/main.rs").write_text(
+                'fn render() { let _ = "live-btn"; }\n',
+                encoding="utf-8",
+            )
+            errors = check.check_web_css(root)
+            self.assertEqual(
+                errors,
+                [
+                    "webapp/myctx-web/style.css: unused CSS custom property --prefix-only",
+                    "webapp/myctx-web/style.css: dead CSS class selector .dead-class",
+                ],
+            )
+
+    def test_webapp_dead_exports_catches_reexport_fn_and_variant(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / "webapp/myctx-ui/src").mkdir(parents=True)
+            (root / "webapp/myctx-web/src").mkdir(parents=True)
+            (root / "webapp/myctx-ui/src/lib.rs").write_text(
+                "#[cfg(test)]\n"
+                "mod tests;\n"
+                "pub mod icon;\n"
+                "pub use crate::{\n"
+                "    // keep comments out of parsed symbols\n"
+                "    icon::{IconName, live_helper, unused_reexport},\n"
+                "};\n",
+                encoding="utf-8",
+            )
+            (root / "webapp/myctx-ui/src/icon.rs").write_text(
+                "pub enum IconName {\n"
+                "    Live(String, Payload),\n"
+                "    Structured { label: String },\n"
+                "    Dead,\n"
+                "}\n"
+                "pub fn live_helper() {}\n"
+                "pub fn unused_reexport() { live_helper(); }\n"
+                "pub fn dead_fn() {}\n"
+                "#[cfg(test)]\n"
+                "mod tests {\n"
+                "    fn use_dead() { super::dead_fn(); }\n"
+                "}\n",
+                encoding="utf-8",
+            )
+            (root / "webapp/myctx-web/src/main.rs").write_text(
+                "fn main() { let _ = (IconName::Live, IconName::Structured { label: String::new() }); live_helper(); }\n",
+                encoding="utf-8",
+            )
+            errors = check.check_webapp_dead_exports(root)
+            self.assertEqual(
+                errors,
+                [
+                    "webapp/myctx-ui/src/lib.rs: unused pub re-export `unused_reexport`",
+                    "webapp/myctx-ui/src/icon.rs: dead pub fn `dead_fn` (unused in production code)",
+                    "webapp/myctx-ui/src/icon.rs: dead pub enum variant `IconName::Dead`",
+                ],
+            )
+
 
 class Packaging(unittest.TestCase):
     def test_one_build_per_platform(self):

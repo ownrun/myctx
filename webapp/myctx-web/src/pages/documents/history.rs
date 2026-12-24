@@ -7,7 +7,8 @@ use myctx_http_client::{ApiClientError, ConsoleApi};
 use myctx_text::diff::{VersionMetaSnapshot, compute_line_diff, compute_metadata_changes};
 use myctx_ui::{
     AliveGuard, DiffView, DropdownAlign, DropdownMenu, DropdownOption, DropdownSize,
-    DropdownVariant, GenCounter, Icon, IconName, IconSize, MarkdownBodyView, format_relative_past,
+    DropdownVariant, FlashError, GenCounter, Icon, IconName, IconSize, LoadingBox,
+    MarkdownBodyView, format_relative_past,
 };
 use myctx_wire::content::{ContentDocumentVersionsResponse, ContentVersionDetailResponse};
 use uuid::Uuid;
@@ -115,7 +116,7 @@ pub fn HistoryPanel(
                     }
                 }
                 Err(err) => {
-                    if err.is_unauthorized() || err.reauth_url.is_some() {
+                    if err.requires_auth_redirect() {
                         let _ = on_auth_err.try_run(err);
                     } else {
                         let _ = set_versions_res.try_set(Some(Err(err)));
@@ -225,7 +226,7 @@ pub fn HistoryPanel(
                                     BaseVersionState::Loaded(Box::new(prev_doc))
                                 }
                                 Err(err) => {
-                                    if err.is_unauthorized() || err.reauth_url.is_some() {
+                                    if err.requires_auth_redirect() {
                                         let _ = on_auth_err.try_run(err);
                                         return;
                                     }
@@ -248,7 +249,7 @@ pub fn HistoryPanel(
                     let _ = set_selected_detail.try_set(Some(Ok(detail)));
                 }
                 Err(err) => {
-                    if err.is_unauthorized() || err.reauth_url.is_some() {
+                    if err.requires_auth_redirect() {
                         let _ = on_auth_err.try_run(err);
                     } else {
                         let _ = set_selected_detail.try_set(Some(Err(err)));
@@ -411,16 +412,11 @@ pub fn HistoryPanel(
                     <div class="reader-doc-sheet">
                         {move || match versions_res.get() {
                             None => view! {
-                                <div class="loading-box" role="status">"Loading version history..."</div>
+                                <LoadingBox message="Loading version history..." />
                             }.into_any(),
                             Some(Err(err)) => view! {
                                 <div class="flush-error-block">
-                                    <div class="flash flash-err" role="alert">
-                                        <span class="flash-content">
-                                            <span class="flash-icon"><Icon name=IconName::Alert size=IconSize::Sm /></span>
-                                            <span>{err.message}</span>
-                                        </span>
-                                    </div>
+                                    <FlashError message=err.message />
                                     <button type="button" class="btn btn-sm" on:click=move |_| load_versions_list()>
                                         <Icon name=IconName::Refresh size=IconSize::Sm />
                                         <span>"Retry"</span>
@@ -448,18 +444,13 @@ pub fn HistoryPanel(
                                             view! {
                         <Show
                             when=move || !loading_ver.get()
-                            fallback=|| view! { <div class="loading-box" role="status">"Loading revision..."</div> }
+                            fallback=|| view! { <LoadingBox message="Loading revision..." /> }
                         >
                             {move || match selected_detail.get() {
                                 None => view! { <p class="hint">"Select a revision from the panel on the right."</p> }.into_any(),
                                 Some(Err(err)) => view! {
                                     <div class="flush-error-block">
-                                        <div class="flash flash-err" role="alert">
-                                            <span class="flash-content">
-                                                <span class="flash-icon"><Icon name=IconName::Alert size=IconSize::Sm /></span>
-                                                <span>{err.message}</span>
-                                            </span>
-                                        </div>
+                                        <FlashError message=err.message />
                                         <button
                                             type="button"
                                             class="btn btn-sm"
@@ -531,12 +522,7 @@ pub fn HistoryPanel(
                                         match base {
                                             BaseVersionState::Failed { version: pv, message } => view! {
                                                 <div class="flush-error-block">
-                                                    <div class="flash flash-err" role="alert">
-                                                        <span class="flash-content">
-                                                            <span class="flash-icon"><Icon name=IconName::Alert size=IconSize::Sm /></span>
-                                                            <span>{format!("Could not load base revision v{pv} for diff: {message}. Switch to Version view to inspect v{}.", detail.version)}</span>
-                                                        </span>
-                                                    </div>
+                                                    <FlashError message=format!("Could not load base revision v{pv} for diff: {message}. Switch to Version view to inspect v{}.", detail.version) />
                                                     <button
                                                         type="button"
                                                         class="btn btn-sm"

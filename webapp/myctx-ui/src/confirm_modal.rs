@@ -2,6 +2,8 @@ use leptos::ev;
 use leptos::prelude::*;
 use wasm_bindgen::JsCast;
 
+use crate::modal::ModalShell;
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ConfirmDialogSpec {
     pub title: String,
@@ -126,54 +128,40 @@ pub fn ConfirmModal(
     };
 
     view! {
-        <div class="modal-layer">
-            <button
-                type="button"
-                class="scrim"
-                tabindex="-1"
-                aria-label="Close confirmation dialog"
-                disabled=move || busy.get()
-                on:click=move |_| {
-                    if !busy.get_untracked() {
+        <ModalShell
+            dialog_class="modal-dialog"
+            scrim_label="Close confirmation dialog"
+            aria_labelledby="confirm-modal-title"
+            aria_describedby="confirm-modal-body"
+            close_disabled=busy
+            on_close=on_cancel
+        >
+            <h2 id="confirm-modal-title" class="modal-title">{spec.title}</h2>
+            <p id="confirm-modal-body" class="modal-body">{spec.body}</p>
+            <div class="modal-actions">
+                <button
+                    node_ref=cancel_ref
+                    type="button"
+                    class="btn"
+                    disabled=move || busy.get()
+                    on:click=move |_| {
                         let _ = on_cancel.try_run(());
                     }
-                }
-            ></button>
-            <div
-                class="modal-dialog"
-                role="dialog"
-                aria-modal="true"
-                aria-labelledby="confirm-modal-title"
-                aria-describedby="confirm-modal-body"
-                on:click=|ev| ev.stop_propagation()
-            >
-                <h2 id="confirm-modal-title" class="modal-title">{spec.title}</h2>
-                <p id="confirm-modal-body" class="modal-body">{spec.body}</p>
-                <div class="modal-actions">
-                    <button
-                        node_ref=cancel_ref
-                        type="button"
-                        class="btn"
-                        disabled=move || busy.get()
-                        on:click=move |_| {
-                            let _ = on_cancel.try_run(());
-                        }
-                    >
-                        "Cancel"
-                    </button>
-                    <button
-                        node_ref=confirm_ref
-                        type="button"
-                        class=confirm_class
-                        disabled=move || busy.get()
-                        on:click=move |_| {
-                            let _ = on_confirm.try_run(());
-                        }
-                    >
-                        {move || if busy.get() { busy_label.clone() } else { confirm_label.clone() }}
-                    </button>
-                </div>
+                >
+                    "Cancel"
+                </button>
+                <button
+                    node_ref=confirm_ref
+                    type="button"
+                    class=confirm_class
+                    disabled=move || busy.get()
+                    on:click=move |_| {
+                        let _ = on_confirm.try_run(());
+                    }
+                >
+                    {move || if busy.get() { busy_label.clone() } else { confirm_label.clone() }}
+                </button>
             </div>
-        </div>
+        </ModalShell>
     }
 }

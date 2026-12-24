@@ -8,9 +8,8 @@ use myctx_http_client::{ApiClientError, ConsoleApi};
 use myctx_types::{SourcePrefix, SpaceName};
 use myctx_ui::{
     ActiveFilterChip, AliveGuard, DropdownAlign, DropdownMenu, DropdownOption, DropdownVariant,
-    EmptyState, FlashError, GenCounter, Icon, IconName, IconSize, JsTimeoutHandle, LoadingBox,
-    MascotScene, clean_browse_snippet, format_relative_past, has_blocking_dialog, is_typing_target,
-    set_js_timeout,
+    EmptyState, FlashError, GenCounter, Icon, IconName, IconSize, LoadingBox, MascotScene,
+    TimerSlot, clean_browse_snippet, format_relative_past, has_blocking_dialog, is_typing_target,
 };
 use myctx_wire::content::{
     ContentBulkArchiveRequest, ContentDocumentSummary, ContentOverviewResponse, DocumentsQuery,
@@ -90,7 +89,7 @@ pub fn DocumentsView(
     let inflight_abort = StoredValue::new_local(Option::<web_sys::AbortController>::None);
     let append_abort = StoredValue::new_local(Option::<web_sys::AbortController>::None);
     let active_handoff = StoredValue::new_local(Option::<SearchPreviewHandle>::None);
-    let inline_debounce = StoredValue::new_local(Option::<JsTimeoutHandle>::None);
+    let inline_debounce = TimerSlot::new();
     let last_committed_trimmed = StoredValue::new(
         query
             .get_untracked()
@@ -146,11 +145,7 @@ pub fn DocumentsView(
     });
 
     let cancel_debounce = move || {
-        inline_debounce.update_value(|slot| {
-            if let Some(handle) = slot.take() {
-                handle.clear();
-            }
-        });
+        inline_debounce.clear();
     };
 
     let emit_route = move |next: ConsoleRoute, replace: bool| {
@@ -233,7 +228,6 @@ pub fn DocumentsView(
     };
 
     on_cleanup(move || {
-        cancel_debounce();
         abort_inflight();
     });
 
@@ -330,7 +324,7 @@ pub fn DocumentsView(
                         return;
                     }
                     last_failed.set_value(true);
-                    if err.is_unauthorized() || err.reauth_url.is_some() {
+                    if err.requires_auth_redirect() {
                         on_auth_err(err);
                     } else {
                         let _ = set_error.try_set(Some(err.message));
@@ -371,7 +365,7 @@ pub fn DocumentsView(
                 last_failed.set_value(true);
                 active_handoff.set_value(None);
                 set_loading.set(false);
-                if err.is_unauthorized() || err.reauth_url.is_some() {
+                if err.requires_auth_redirect() {
                     on_auth_err(err);
                 } else {
                     set_error.set(Some(err.message));
@@ -483,55 +477,49 @@ pub fn DocumentsView(
             return;
         }
         let alive_tok = alive.token();
-        if let Some(handle) = set_js_timeout(
-            move || {
-                if alive_tok
-                    .as_ref()
-                    .is_some_and(|t| !t.load(Ordering::Acquire))
-                {
-                    return;
+        inline_debounce.schedule(INLINE_DEBOUNCE_MS as u32, move || {
+            if alive_tok
+                .as_ref()
+                .is_some_and(|t| !t.load(Ordering::Acquire))
+            {
+                return;
+            }
+            let Some(cur_input) = filter_input.try_get_untracked() else {
+                return;
+            };
+            if cur_input.trim() != trimmed {
+                return;
+            }
+            let Some(prev_now) = last_committed_trimmed.try_get_value() else {
+                return;
+            };
+            if trimmed == prev_now {
+                if last_failed.try_get_value().unwrap_or(false) {
+                    let _ = set_retry_nonce.try_update(|n| *n = n.saturating_add(1));
                 }
-                let _ = inline_debounce.try_set_value(None);
-                let Some(cur_input) = filter_input.try_get_untracked() else {
-                    return;
-                };
-                if cur_input.trim() != trimmed {
-                    return;
-                }
-                let Some(prev_now) = last_committed_trimmed.try_get_value() else {
-                    return;
-                };
-                if trimmed == prev_now {
-                    if last_failed.try_get_value().unwrap_or(false) {
-                        let _ = set_retry_nonce.try_update(|n| *n = n.saturating_add(1));
-                    }
-                    return;
-                }
-                let _ = last_committed_trimmed.try_set_value(trimmed.clone());
-                let _ = internal_commit.try_set_value(true);
-                let has_query = !trimmed.is_empty();
-                emit_route(
-                    build_current_route(
-                        space.get_untracked(),
-                        has_query.then_some(trimmed),
-                        tags.get_untracked(),
-                        origin.get_untracked(),
-                        source_prefix.get_untracked(),
-                        None,
-                        if has_query {
-                            false
-                        } else {
-                            expiring.get_untracked()
-                        },
-                        archived.get_untracked(),
-                    ),
-                    true,
-                );
-            },
-            INLINE_DEBOUNCE_MS as u32,
-        ) {
-            inline_debounce.set_value(Some(handle));
-        }
+                return;
+            }
+            let _ = last_committed_trimmed.try_set_value(trimmed.clone());
+            let _ = internal_commit.try_set_value(true);
+            let has_query = !trimmed.is_empty();
+            emit_route(
+                build_current_route(
+                    space.get_untracked(),
+                    has_query.then_some(trimmed),
+                    tags.get_untracked(),
+                    origin.get_untracked(),
+                    source_prefix.get_untracked(),
+                    None,
+                    if has_query {
+                        false
+                    } else {
+                        expiring.get_untracked()
+                    },
+                    archived.get_untracked(),
+                ),
+                true,
+            );
+        });
     };
 
     let clear_inline_filter = move || {
@@ -612,7 +600,7 @@ pub fn DocumentsView(
                     fetch_page(None, false);
                 }
                 Err(err) => {
-                    if err.is_unauthorized() || err.reauth_url.is_some() {
+                    if err.requires_auth_redirect() {
                         on_auth_err(err);
                     } else {
                         let _ = set_bulk_error.try_set(Some(err.message));
@@ -1384,12 +1372,7 @@ pub fn DocumentsView(
                             </div>
                         </Show>
                         {move || bulk_error.get().map(|err| view! {
-                            <div class="flash flash-err bulk-error-flash" role="alert">
-                                <span class="flash-content">
-                                    <span class="flash-icon"><Icon name=IconName::Alert size=IconSize::Sm /></span>
-                                    <span>{err}</span>
-                                </span>
-                            </div>
+                            <FlashError message=err extra_class="bulk-error-flash" />
                         })}
                     </div>
                 </Show>

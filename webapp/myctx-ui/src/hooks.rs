@@ -1,3 +1,5 @@
+use std::cell::Cell;
+use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
@@ -96,11 +98,6 @@ pub fn try_focus(el: &web_sys::HtmlElement) -> bool {
     focused
 }
 
-/// Best-effort blur helper that logs errors consistently.
-pub fn try_blur(el: &web_sys::HtmlElement) {
-    crate::report_browser_error(el.blur(), "blur element");
-}
-
 /// Capture the currently focused `HtmlElement` (for restoring focus when a modal closes).
 pub fn capture_active_element() -> Option<web_sys::HtmlElement> {
     web_sys::window()
@@ -110,7 +107,7 @@ pub fn capture_active_element() -> Option<web_sys::HtmlElement> {
 }
 
 /// Returns `true` for an unmodified primary mouse click (left button, no Cmd/Ctrl/Shift/Alt).
-pub fn is_plain_primary_click(ev: &web_sys::MouseEvent) -> bool {
+pub(crate) fn is_plain_primary_click(ev: &web_sys::MouseEvent) -> bool {
     ev.button() == 0 && !ev.meta_key() && !ev.ctrl_key() && !ev.shift_key() && !ev.alt_key()
 }
 
@@ -143,7 +140,7 @@ pub fn focus_inline_filter_input() -> bool {
 }
 
 /// Returns `true` when a drag event carries filesystem `Files`.
-pub fn drag_has_files(ev: &web_sys::DragEvent) -> bool {
+pub(crate) fn drag_has_files(ev: &web_sys::DragEvent) -> bool {
     ev.data_transfer().is_some_and(|dt| {
         dt.types()
             .iter()
@@ -168,10 +165,6 @@ impl FileDropTracker {
             active,
             set_active,
         }
-    }
-
-    pub fn is_dragging(self) -> bool {
-        self.active.get()
     }
 
     pub fn signal(self) -> ReadSignal<bool> {
@@ -332,19 +325,21 @@ impl Default for GenCounter {
 
 /// Browser `setTimeout` handle that stores the raw `JsValue` timer ID instead of truncating it
 /// to `i32` (preventing missed cancellations when synthetic clocks allocate IDs above `i32::MAX`).
-pub struct JsTimeoutHandle {
+pub(crate) struct JsTimeoutHandle {
     id: JsValue,
     _cb: Closure<dyn FnMut()>,
+    fired: Rc<Cell<bool>>,
     cleared: bool,
 }
 
 impl JsTimeoutHandle {
-    pub fn clear(mut self) {
+    pub(crate) fn clear(mut self) {
         self.clear_inner();
     }
 
     fn clear_inner(&mut self) {
-        if self.cleared {
+        if self.cleared || self.fired.get() {
+            self.cleared = true;
             return;
         }
         self.cleared = true;
@@ -365,15 +360,18 @@ impl Drop for JsTimeoutHandle {
 
 /// Schedule a one-shot browser timeout returning a `JsTimeoutHandle` that preserves full JS
 /// timer IDs and cancels automatically on `.clear()` or drop.
-pub fn set_js_timeout<F>(cb: F, delay_ms: u32) -> Option<JsTimeoutHandle>
+pub(crate) fn set_js_timeout<F>(cb: F, delay_ms: u32) -> Option<JsTimeoutHandle>
 where
     F: FnOnce() + 'static,
 {
     let window = web_sys::window()?;
     let set_val = js_sys::Reflect::get(&window, &JsValue::from_str("setTimeout")).ok()?;
     let set_fn = set_val.dyn_into::<js_sys::Function>().ok()?;
+    let fired = Rc::new(Cell::new(false));
+    let fired_cb = Rc::clone(&fired);
     let mut cb_opt = Some(cb);
     let closure = Closure::wrap(Box::new(move || {
+        fired_cb.set(true);
         if let Some(f) = cb_opt.take() {
             f();
         }
@@ -388,20 +386,23 @@ where
     Some(JsTimeoutHandle {
         id,
         _cb: closure,
+        fired,
         cleared: false,
     })
 }
 
 /// `Copy` owner-scoped replaceable one-shot timer backed by [`JsTimeoutHandle`].
-/// Automatically cancels any pending timer when replaced or when the owner cleans up.
+/// Automatically cancels any pending timer when replaced or when the owner cleans up,
+/// and releases the closure handle as soon as the timer fires.
 #[derive(Clone, Copy)]
-pub struct TimerSlot(StoredValue<Option<JsTimeoutHandle>, LocalStorage>);
+pub struct TimerSlot(StoredValue<(u64, Option<JsTimeoutHandle>), LocalStorage>);
 
 impl TimerSlot {
     pub fn new() -> Self {
-        let slot = StoredValue::new_local(Option::<JsTimeoutHandle>::None);
+        let slot = StoredValue::new_local((0u64, Option::<JsTimeoutHandle>::None));
         on_cleanup(move || {
-            let _ = slot.try_update_value(|h| {
+            let _ = slot.try_update_value(|(gen_id, h)| {
+                *gen_id = gen_id.wrapping_add(1);
                 if let Some(handle) = h.take() {
                     handle.clear();
                 }
@@ -411,7 +412,8 @@ impl TimerSlot {
     }
 
     pub fn clear(self) {
-        let _ = self.0.try_update_value(|h| {
+        let _ = self.0.try_update_value(|(gen_id, h)| {
+            *gen_id = gen_id.wrapping_add(1);
             if let Some(handle) = h.take() {
                 handle.clear();
             }
@@ -422,11 +424,24 @@ impl TimerSlot {
     where
         F: FnOnce() + 'static,
     {
-        let _ = self.0.try_update_value(|h| {
+        let slot = self.0;
+        let _ = slot.try_update_value(|(gen_id, h)| {
             if let Some(handle) = h.take() {
                 handle.clear();
             }
-            *h = set_js_timeout(cb, delay_ms);
+            *gen_id = gen_id.wrapping_add(1);
+            let my_gen = *gen_id;
+            *h = set_js_timeout(
+                move || {
+                    let _ = slot.try_update_value(|(cur_gen, cur_h)| {
+                        if *cur_gen == my_gen {
+                            *cur_h = None;
+                        }
+                    });
+                    cb();
+                },
+                delay_ms,
+            );
         });
     }
 }

@@ -14,9 +14,10 @@ use myctx_text::email::extract_email_envelope;
 use myctx_text::markdown::{HeadingEntry, parse_markdown_with};
 use myctx_types::{DocumentTitle, SpaceName, Tag};
 use myctx_ui::{
-    AliveGuard, ConfirmDialogSpec, ConfirmModal, FilePreviewModal, GenCounter, Icon, IconName,
-    IconSize, MarkdownBodyView, PreviewTarget, format_bytes, format_email_date,
-    format_relative_past, format_short_date_with_year, has_blocking_dialog, is_typing_target,
+    AliveGuard, ConfirmDialogSpec, ConfirmModal, CopyButton, CopyFeedback, FilePreviewModal,
+    FlashError, GenCounter, Icon, IconName, IconSize, KeyedCopyFeedback, MarkdownBodyView,
+    PreviewTarget, TimerSlot, format_bytes, format_email_date, format_relative_past,
+    format_short_date_with_year, has_blocking_dialog, is_typing_target,
 };
 use myctx_wire::agents::ApprovalDecision;
 use myctx_wire::auth::UploadCapabilitiesView;
@@ -27,7 +28,6 @@ use myctx_wire::content::{
 use uuid::Uuid;
 use wasm_bindgen::JsCast;
 use wasm_bindgen::closure::Closure;
-use wasm_bindgen_futures::JsFuture;
 
 pub use self::model::*;
 use super::access::AccessPanel;
@@ -127,19 +127,16 @@ pub fn DocumentReaderView(
     let (inline_secret_error, set_inline_secret_error) = signal(Option::<String>::None);
     let (inline_secret_secs, set_inline_secret_secs) = signal(0u32);
     let (unmasked_keys, set_unmasked_keys) = signal(BTreeSet::<String>::new());
-    let (copied_secret_key, set_copied_secret_key) = signal(Option::<String>::None);
-    let (copied_link, set_copied_link) = signal(false);
-    let (copied_body, set_copied_body) = signal(false);
+    let secret_copy = KeyedCopyFeedback::new();
+    let link_copy = CopyFeedback::new();
+    let body_copy = CopyFeedback::new();
 
     let api_store = StoredValue::new(api);
     let user_id_store = StoredValue::new(user_id);
     let username_store = StoredValue::new(current_username);
     let uploads_store = StoredValue::new(uploads);
-    let debounce_timer = StoredValue::new_local(Option::<TimeoutHandle>::None);
+    let debounce_timer = TimerSlot::new();
     let secret_tick_timer = StoredValue::new_local(Option::<IntervalHandle>::None);
-    let copy_badge_timer = StoredValue::new_local(Option::<TimeoutHandle>::None);
-    let copy_link_timer = StoredValue::new_local(Option::<TimeoutHandle>::None);
-    let copy_body_timer = StoredValue::new_local(Option::<TimeoutHandle>::None);
 
     let on_navigate_href = Callback::new(move |href: String| {
         let search = href.strip_prefix('/').unwrap_or(&href);
@@ -184,11 +181,7 @@ pub fn DocumentReaderView(
         };
 
     let cancel_timer = move || {
-        debounce_timer.update_value(|slot| {
-            if let Some(handle) = slot.take() {
-                handle.clear();
-            }
-        });
+        debounce_timer.clear();
     };
 
     let clear_inline_secret = move || {
@@ -201,26 +194,11 @@ pub fn DocumentReaderView(
         let _ = set_inline_secret_secs.try_set(0);
         let _ = set_show_all_secret_fields.try_set(false);
         let _ = set_unmasked_keys.try_set(BTreeSet::new());
+        secret_copy.reset();
     };
 
     on_cleanup(move || {
-        cancel_timer();
         clear_inline_secret();
-        copy_badge_timer.update_value(|slot| {
-            if let Some(h) = slot.take() {
-                h.clear();
-            }
-        });
-        copy_link_timer.update_value(|slot| {
-            if let Some(h) = slot.take() {
-                h.clear();
-            }
-        });
-        copy_body_timer.update_value(|slot| {
-            if let Some(h) = slot.take() {
-                h.clear();
-            }
-        });
         on_unsaved(false);
     });
 
@@ -271,7 +249,7 @@ pub fn DocumentReaderView(
                     }
                 }
                 Err(err) => {
-                    if err.is_unauthorized() || err.reauth_url.is_some() {
+                    if err.requires_auth_redirect() {
                         on_auth_err(err);
                     } else {
                         let _ = set_doc_state.try_set(Some(Err(err)));
@@ -347,7 +325,7 @@ pub fn DocumentReaderView(
                         next = follow_up;
                     }
                     Err(err) => {
-                        if err.is_unauthorized() || err.reauth_url.is_some() {
+                        if err.requires_auth_redirect() {
                             on_auth_err(err);
                             break;
                         }
@@ -386,23 +364,17 @@ pub fn DocumentReaderView(
 
     let schedule_autosave = move || {
         persist_draft_snapshot();
-        cancel_timer();
-        if let Ok(handle) = set_timeout_with_handle(
-            move || {
-                let mut to_send = None;
-                let _ = set_editor.try_update(|slot| {
-                    if let Some(ed) = slot.as_mut() {
-                        to_send = ed.begin_save();
-                    }
-                });
-                if let Some((rev, req)) = to_send {
-                    dispatch_patch(rev, req);
+        debounce_timer.schedule(800, move || {
+            let mut to_send = None;
+            let _ = set_editor.try_update(|slot| {
+                if let Some(ed) = slot.as_mut() {
+                    to_send = ed.begin_save();
                 }
-            },
-            Duration::from_millis(800),
-        ) {
-            debounce_timer.set_value(Some(handle));
-        }
+            });
+            if let Some((rev, req)) = to_send {
+                dispatch_patch(rev, req);
+            }
+        });
     };
 
     let commit_pending_tag = move || -> bool {
@@ -509,7 +481,7 @@ pub fn DocumentReaderView(
                     }
                 }
                 Err(err) => {
-                    if err.is_unauthorized() || err.reauth_url.is_some() {
+                    if err.requires_auth_redirect() {
                         on_auth_err(err);
                     } else {
                         on_flash(format!(
@@ -585,7 +557,7 @@ pub fn DocumentReaderView(
                     on_flash("Reloaded latest version from server.".to_string());
                 }
                 Err(err) => {
-                    if err.is_unauthorized() || err.reauth_url.is_some() {
+                    if err.requires_auth_redirect() {
                         on_auth_err(err);
                     } else {
                         on_flash(err.message);
@@ -635,78 +607,30 @@ pub fn DocumentReaderView(
             },
         };
         let url = format!("{origin}{}", cur_route.to_href());
-        let Some(alive_tok) = alive.token() else {
-            return;
-        };
-        let promise = window.navigator().clipboard().write_text(&url);
-        spawn_local(async move {
-            let res = JsFuture::from(promise).await;
-            if !alive_tok.load(Ordering::Acquire) {
-                return;
-            }
-            match res {
-                Ok(_) => {
-                    let _ = set_copied_link.try_set(true);
-                    copy_link_timer.update_value(|slot| {
-                        if let Some(h) = slot.take() {
-                            h.clear();
-                        }
-                        if let Ok(h) = set_timeout_with_handle(
-                            move || {
-                                let _ = set_copied_link.try_set(false);
-                            },
-                            Duration::from_millis(1500),
-                        ) {
-                            *slot = Some(h);
-                        }
-                    });
-                }
-                Err(_) => on_flash("Unable to copy link to clipboard.".to_string()),
-            }
-        });
-    };
-
-    let mark_body_copied = move || {
-        let _ = set_copied_body.try_set(true);
-        copy_body_timer.update_value(|slot| {
-            if let Some(h) = slot.take() {
-                h.clear();
-            }
-            if let Ok(h) = set_timeout_with_handle(
-                move || {
-                    let _ = set_copied_body.try_set(false);
-                },
-                Duration::from_millis(1500),
-            ) {
-                *slot = Some(h);
-            }
+        link_copy.copy(&url, move || {
+            on_flash("Unable to copy link to clipboard.".to_string());
         });
     };
 
     let copy_body = move |_| {
-        let Some(alive_tok) = alive.token() else {
-            return;
-        };
         if let Some(ed) = editor.get_untracked()
             && ed.editing
         {
-            let text = ed.draft_body;
-            if let Some(window) = web_sys::window() {
-                let promise = window.navigator().clipboard().write_text(&text);
-                spawn_local(async move {
-                    let res = JsFuture::from(promise).await;
-                    if !alive_tok.load(Ordering::Acquire) {
-                        return;
-                    }
-                    match res {
-                        Ok(_) => mark_body_copied(),
-                        Err(_) => on_flash("Unable to copy to clipboard.".to_string()),
-                    }
-                });
-            }
+            body_copy.copy(&ed.draft_body, move || {
+                on_flash("Unable to copy to clipboard.".to_string());
+            });
             return;
         }
         let Some(Ok(doc)) = doc_state.get_untracked() else {
+            return;
+        };
+        if !doc.body_truncated {
+            body_copy.copy(&doc.body, move || {
+                on_flash("Unable to copy to clipboard.".to_string());
+            });
+            return;
+        }
+        let Some(alive_tok) = alive.token() else {
             return;
         };
         let Some(client) = api_store.try_get_value() else {
@@ -714,38 +638,24 @@ pub fn DocumentReaderView(
         };
         let include_arch = doc.archived_at.is_some();
         spawn_local(async move {
-            let full_body = if doc.body_truncated {
-                let res = client.document_full(id, Some(doc), include_arch).await;
-                if !alive_tok.load(Ordering::Acquire) {
-                    return;
+            let res = client.document_full(id, Some(doc), include_arch).await;
+            if !alive_tok.load(Ordering::Acquire) {
+                return;
+            }
+            match res {
+                Ok(full) => {
+                    let body = full.body.clone();
+                    let _ = set_doc_state.try_set(Some(Ok(full)));
+                    body_copy.copy(&body, move || {
+                        on_flash("Unable to copy to clipboard.".to_string());
+                    });
                 }
-                match res {
-                    Ok(full) => {
-                        let body = full.body.clone();
-                        let _ = set_doc_state.try_set(Some(Ok(full)));
-                        body
+                Err(err) => {
+                    if err.requires_auth_redirect() {
+                        on_auth_err(err);
+                    } else {
+                        on_flash(format!("Failed loading full body to copy: {}", err.message));
                     }
-                    Err(err) => {
-                        if err.is_unauthorized() || err.reauth_url.is_some() {
-                            on_auth_err(err);
-                        } else {
-                            on_flash(format!("Failed loading full body to copy: {}", err.message));
-                        }
-                        return;
-                    }
-                }
-            } else {
-                doc.body
-            };
-            if let Some(window) = web_sys::window() {
-                let promise = window.navigator().clipboard().write_text(&full_body);
-                let res = JsFuture::from(promise).await;
-                if !alive_tok.load(Ordering::Acquire) {
-                    return;
-                }
-                match res {
-                    Ok(_) => mark_body_copied(),
-                    Err(_) => on_flash("Unable to copy to clipboard.".to_string()),
                 }
             }
         });
@@ -813,7 +723,7 @@ pub fn DocumentReaderView(
                     apply_shared_secret(resp);
                 }
                 Err(err) => {
-                    if err.is_unauthorized() || err.reauth_url.is_some() {
+                    if err.requires_auth_redirect() {
                         on_auth_err(err);
                     } else {
                         let _ = set_inline_secret_error.try_set(Some(err.message));
@@ -883,7 +793,7 @@ pub fn DocumentReaderView(
                     load_document();
                 }
                 Err(err) => {
-                    if err.is_unauthorized() || err.reauth_url.is_some() {
+                    if err.requires_auth_redirect() {
                         on_auth_err(err);
                     } else {
                         on_flash(err.message);
@@ -1152,8 +1062,7 @@ pub fn DocumentReaderView(
     let on_open_mobile_menu = shell.on_open_mobile_menu;
     let on_open_palette = shell.on_open_palette;
 
-    // Background fetch for inspector links and shared agent chips so the right-hand
-    // Details Inspector matches Svelte on initial load.
+    // Background fetch for inspector links and shared agent chips on initial load.
     let (inspector_links, set_inspector_links) = signal(Vec::<(Uuid, String, String)>::new());
     let (links_reload_nonce, set_links_reload_nonce) = signal(0u64);
     let (inspector_shared_agents, set_inspector_shared_agents) =
@@ -1433,12 +1342,12 @@ pub fn DocumentReaderView(
                             <button
                                 type="button"
                                 class="rail-icon-btn"
-                                class:rail-icon-btn-active=move || copied_link.get()
-                                aria-label=move || if copied_link.get() { "Link copied" } else { "Copy link" }
-                                title=move || if copied_link.get() { "Link copied" } else { "Copy link" }
+                                class:rail-icon-btn-active=move || link_copy.is_copied()
+                                aria-label=move || if link_copy.is_copied() { "Link copied" } else { "Copy link" }
+                                title=move || if link_copy.is_copied() { "Link copied" } else { "Copy link" }
                                 on:click=copy_permalink
                             >
-                                {move || if copied_link.get() {
+                                {move || if link_copy.is_copied() {
                                     view! { <Icon name=IconName::Check size=IconSize::Sm /> }.into_any()
                                 } else {
                                     view! { <Icon name=IconName::Share size=IconSize::Sm /> }.into_any()
@@ -1740,12 +1649,7 @@ pub fn DocumentReaderView(
                         <div class="reader-canvas">
                             <div class="reader-measure">
                                 <div class="reader-doc-sheet">
-                                    <div class="flash flash-err reader-inline-flash" role="alert">
-                                        <span class="flash-content">
-                                            <span class="flash-icon"><Icon name=IconName::Alert size=IconSize::Sm /></span>
-                                            <span>{message}</span>
-                                        </span>
-                                    </div>
+                                    <FlashError message=message extra_class="reader-inline-flash" />
                                     <button type="button" class="btn btn-primary" on:click=move |_| load_document()>
                                         <Icon name=IconName::Refresh size=IconSize::Sm />
                                         <span>"Retry"</span>
@@ -1922,17 +1826,17 @@ pub fn DocumentReaderView(
                                                         <button
                                                             type="button"
                                                             class="reader-copy-body-btn"
-                                                            class:reader-copy-body-btn-done=move || copied_body.get()
-                                                            aria-label=move || if copied_body.get() { "Body copied" } else { "Copy document body" }
-                                                            title=move || if copied_body.get() { "Copied" } else { "Copy body" }
+                                                            class:reader-copy-body-btn-done=move || body_copy.is_copied()
+                                                            aria-label=move || if body_copy.is_copied() { "Body copied" } else { "Copy document body" }
+                                                            title=move || if body_copy.is_copied() { "Copied" } else { "Copy body" }
                                                             on:click=copy_body
                                                         >
-                                                            {move || if copied_body.get() {
+                                                            {move || if body_copy.is_copied() {
                                                                 view! { <Icon name=IconName::Check size=IconSize::Sm /> }.into_any()
                                                             } else {
                                                                 view! { <Icon name=IconName::Copy size=IconSize::Sm /> }.into_any()
                                                             }}
-                                                            <span>{move || if copied_body.get() { "Copied" } else { "Copy" }}</span>
+                                                            <span>{move || if body_copy.is_copied() { "Copied" } else { "Copy" }}</span>
                                                         </button>
                                                     </Show>
                                                     <Show when=move || {
@@ -2157,20 +2061,12 @@ pub fn DocumentReaderView(
                                                         </header>
 
                                                         {move || inline_secret_error.get().map(|err| view! {
-                                                            <div class="flash flash-err secret-reveal-error" role="alert">
-                                                                <span class="flash-content">
-                                                                    <span class="flash-icon"><Icon name=IconName::Alert size=IconSize::Sm /></span>
-                                                                    <span>{err}</span>
-                                                                </span>
-                                                                <button
-                                                                    type="button"
-                                                                    class="icon-btn"
-                                                                    aria-label="Dismiss secret error"
-                                                                    on:click=move |_| set_inline_secret_error.set(None)
-                                                                >
-                                                                    <Icon name=IconName::Close size=IconSize::Sm />
-                                                                </button>
-                                                            </div>
+                                                            <FlashError
+                                                                message=err
+                                                                extra_class="secret-reveal-error"
+                                                                dismiss_label="Dismiss secret error"
+                                                                on_dismiss=Callback::new(move |()| set_inline_secret_error.set(None))
+                                                            />
                                                         })}
 
                                                         <Show when=move || {
@@ -2241,9 +2137,7 @@ pub fn DocumentReaderView(
                                                                                             let k_icon = k.clone();
                                                                                             let k_code_title = k.clone();
                                                                                             let k_copy = k.clone();
-                                                                                            let k_copied_cls = k.clone();
-                                                                                            let k_copied_icon = k.clone();
-                                                                                            let k_copied_lbl = k.clone();
+                                                                                            let k_copied = k.clone();
                                                                                             let v_copy = v.clone();
                                                                                             let is_multiline = v.contains('\n');
                                                                                             let v_show = v;
@@ -2271,15 +2165,9 @@ pub fn DocumentReaderView(
                                                                                                                         class="shared"
                                                                                                                         href=href
                                                                                                                         on:click=move |ev: ev::MouseEvent| {
-                                                                                                                            if ev.button() != 0
-                                                                                                                                || ev.meta_key()
-                                                                                                                                || ev.ctrl_key()
-                                                                                                                                || ev.shift_key()
-                                                                                                                                || ev.alt_key()
-                                                                                                                            {
+                                                                                                                            if !myctx_ui::consume_spa_click(&ev) {
                                                                                                                                 return;
                                                                                                                             }
-                                                                                                                            ev.prevent_default();
                                                                                                                             let _ = on_navigate.try_run(
                                                                                                                                 ConsoleRoute::Settings(
                                                                                                                                     crate::routes::SettingsRoute::secrets(Some(first_fid.clone()), None),
@@ -2337,58 +2225,15 @@ pub fn DocumentReaderView(
                                                                                                                 view! { <Icon name=IconName::Eye size=IconSize::Sm /> }.into_any()
                                                                                                             }}
                                                                                                         </button>
-                                                                                                        <button
-                                                                                                            type="button"
+                                                                                                        <CopyButton
+                                                                                                            copied=Signal::derive(move || secret_copy.is_copied(&k_copied))
                                                                                                             class="btn btn-sm secret-copy-btn"
-                                                                                                            class:btn-active-subtle=move || copied_secret_key.get().as_deref() == Some(k_copied_cls.as_str())
-                                                                                                            on:click=move |_| {
-                                                                                                                if let Some(window) = web_sys::window() {
-                                                                                                                    let k_mark = k_copy.clone();
-                                                                                                                    let alive_tok = alive.token();
-                                                                                                                    myctx_ui::copy_to_clipboard(
-                                                                                                                        window.navigator().clipboard().write_text(&v_copy),
-                                                                                                                        move |copied| {
-                                                                                                                            if alive_tok.as_ref().is_some_and(|t| !t.load(Ordering::Acquire)) {
-                                                                                                                                return;
-                                                                                                                            }
-                                                                                                                            if !copied {
-                                                                                                                                on_flash("Could not copy the secret to the clipboard.".to_string());
-                                                                                                                                return;
-                                                                                                                            }
-                                                                                                                            let _ = set_copied_secret_key.try_set(Some(k_mark));
-                                                                                                                            let _ = copy_badge_timer.try_update_value(|slot| {
-                                                                                                                                if let Some(h) = slot.take() {
-                                                                                                                                    h.clear();
-                                                                                                                                }
-                                                                                                                                if let Ok(h) = set_timeout_with_handle(
-                                                                                                                                    move || {
-                                                                                                                                        let _ = set_copied_secret_key.try_set(None);
-                                                                                                                                    },
-                                                                                                                                    Duration::from_millis(1500),
-                                                                                                                                ) {
-                                                                                                                                    *slot = Some(h);
-                                                                                                                                }
-                                                                                                                            });
-                                                                                                                        },
-                                                                                                                    );
-                                                                                                                }
-                                                                                                            }
-                                                                                                        >
-                                                                                                            {move || {
-                                                                                                                if copied_secret_key.get().as_deref() == Some(k_copied_icon.as_str()) {
-                                                                                                                    view! { <Icon name=IconName::Check size=IconSize::Sm /> }.into_any()
-                                                                                                                } else {
-                                                                                                                    view! { <Icon name=IconName::Copy size=IconSize::Sm /> }.into_any()
-                                                                                                                }
-                                                                                                            }}
-                                                                                                            <span>
-                                                                                                                {move || if copied_secret_key.get().as_deref() == Some(k_copied_lbl.as_str()) {
-                                                                                                                    "Copied"
-                                                                                                                } else {
-                                                                                                                    "Copy"
-                                                                                                                }}
-                                                                                                            </span>
-                                                                                                        </button>
+                                                                                                            on_click=Callback::new(move |()| {
+                                                                                                                secret_copy.copy(k_copy.clone(), &v_copy, move || {
+                                                                                                                    on_flash("Could not copy the secret to the clipboard.".to_string());
+                                                                                                                });
+                                                                                                            })
+                                                                                                        />
                                                                                                     </div>
                                                                                                 </div>
                                                                                             }
@@ -2507,7 +2352,7 @@ pub fn DocumentReaderView(
                                                                                         let _ = set_doc_state.try_set(Some(Ok(full)));
                                                                                     }
                                                                                     Err(err) => {
-                                                                                        if err.is_unauthorized() || err.reauth_url.is_some() {
+                                                                                        if err.requires_auth_redirect() {
                                                                                             on_auth_err(err);
                                                                                         } else {
                                                                                             on_flash(err.message);
@@ -3199,15 +3044,9 @@ pub fn DocumentReaderView(
                                                                                 class="shared"
                                                                                 href=href
                                                                                 on:click=move |ev: ev::MouseEvent| {
-                                                                                    if ev.button() != 0
-                                                                                        || ev.meta_key()
-                                                                                        || ev.ctrl_key()
-                                                                                        || ev.shift_key()
-                                                                                        || ev.alt_key()
-                                                                                    {
+                                                                                    if !myctx_ui::consume_spa_click(&ev) {
                                                                                         return;
                                                                                     }
-                                                                                    ev.prevent_default();
                                                                                     let _ = on_navigate.try_run(
                                                                                         ConsoleRoute::Settings(
                                                                                             crate::routes::SettingsRoute::secrets(Some(fid.clone()), None),

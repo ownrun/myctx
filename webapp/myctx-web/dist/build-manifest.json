@@ -1,10 +1,10 @@
 {
-  "inputs_sha256": "4c5e9e473e5f894298fbe12edde70307145b66ba8e9a80a22595fd7794d1134a",
+  "inputs_sha256": "e17a1541d65f19c8fe6b704181bb5706d79d13181dfe51d4c336677326ce19a8",
   "outputs": {
-    "index.html": "3b0a1491bbfb51bfc6eaf92247e27fb8b39ce687776808c3aff4ff519178c1e3",
-    "myctx-web.js": "345fab84bd85bcc302d9abceb49a1da7a5a075ffbc7ff9198e14ced7ce8c80c4",
-    "myctx-web_bg.wasm": "01a20efec8ad9bcff57324387e96bf814ae9a21ee339066af9a7a4bde747598b",
-    "style.css": "fc928b9fdf8c192cdc417361467f30689f5dffef52e1c4fadcee834af4ded994"
+    "index.html": "ab3f6c8f09c293ad472f8d855a6662b4869e57854401fb614686967c6a4f477a",
+    "myctx-web.js": "152ce56ad381ac9882bf38fc63c784f84d8d8b6ca66330355693616b344f9738",
+    "myctx-web_bg.wasm": "a3da5f9c23ce60ac20aec269de9fb779d4647449613837647ba3e62b96aaca91",
+    "style.css": "31221ce649cffbf7cf1b11de4e2e3f0c5c69c1dd66d15bcb2838b9a09bbdb5bb"
   },
   "schema_version": 1
 }

@@ -1,6 +1,5 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::atomic::Ordering;
-use std::time::Duration;
 
 use leptos::ev;
 use leptos::prelude::*;
@@ -9,8 +8,8 @@ use myctx_http_client::upload::clear_stored_sessions;
 use myctx_http_client::{ApiClientError, ConsoleApi};
 use myctx_types::SpaceName;
 use myctx_ui::{
-    GenCounter, Icon, IconName, IconSize, has_blocking_dialog, is_typing_target,
-    restore_focus_deferred, trap_dialog_tab,
+    EmptyState, FlashError, GenCounter, Icon, IconName, IconSize, LoadingBox, TimerSlot,
+    has_blocking_dialog, is_typing_target, restore_focus_deferred, trap_dialog_tab,
 };
 use myctx_wire::agents::ApprovalDecision;
 use myctx_wire::auth::{AuthProviderView, MeResponse};
@@ -88,7 +87,7 @@ pub struct AppOverlayState {
 }
 
 /// Shared shell layout & navigation callbacks provided to pages so each view can
-/// render its contextual Svelte-faithful `.canvas-topbar`.
+/// render its contextual `.canvas-topbar`.
 #[derive(Clone, Copy)]
 pub struct ShellContext {
     pub is_desktop_rail: Signal<bool>,
@@ -294,7 +293,7 @@ pub fn App() -> impl IntoView {
     let history_idx = StoredValue::new(initial_history_idx);
     let suppress_next_popstate = StoredValue::new(false);
     let settings_return_route = StoredValue::new(ConsoleRoute::documents_all());
-    let flash_timer = StoredValue::new_local(Option::<TimeoutHandle>::None);
+    let flash_timer = TimerSlot::new();
 
     let (me, set_me) = signal(Option::<Result<MeResponse, ApiClientError>>::None);
     let (auth_providers, set_auth_providers) = signal(Vec::<AuthProviderView>::new());
@@ -325,31 +324,18 @@ pub fn App() -> impl IntoView {
     let (pending_draft_token, set_pending_draft_token) = signal(initial_draft_token);
     let (pending_draft, set_pending_draft) = signal(Option::<BoundSourceDraft>::None);
 
-    let clear_flash_timer = move || {
-        flash_timer.update_value(|slot| {
-            if let Some(handle) = slot.take() {
-                handle.clear();
-            }
-        });
-    };
-
     let dismiss_flash = move || {
-        clear_flash_timer();
+        flash_timer.clear();
         let _ = set_flash_state.try_set(None);
     };
 
     let show_flash = move |kind: FlashKind, text: String| {
-        clear_flash_timer();
+        flash_timer.clear();
         let _ = set_flash_state.try_set(Some(FlashState { kind, text }));
-        if kind == FlashKind::Ok
-            && let Ok(handle) = set_timeout_with_handle(
-                move || {
-                    let _ = set_flash_state.try_set(None);
-                },
-                Duration::from_secs(8),
-            )
-        {
-            flash_timer.set_value(Some(handle));
+        if kind == FlashKind::Ok {
+            flash_timer.schedule(8000, move || {
+                let _ = set_flash_state.try_set(None);
+            });
         }
     };
 
@@ -885,7 +871,6 @@ pub fn App() -> impl IntoView {
         }
     });
     on_cleanup(move || {
-        clear_flash_timer();
         beforeunload_handle.remove();
         resize_handle.remove();
         popstate_handle.remove();
@@ -948,7 +933,7 @@ pub fn App() -> impl IntoView {
         {move || match me.get() {
             None => view! {
                 <div class="auth-shell">
-                    <div class="loading-box" role="status">"Loading myctx..."</div>
+                    <LoadingBox message="Loading myctx..." />
                 </div>
             }.into_any(),
             Some(Err(err)) => {
@@ -979,12 +964,7 @@ pub fn App() -> impl IntoView {
                             <section class="auth-card">
                                 <h1>{heading}</h1>
                                 {render_flash_banner}
-                                <div class="flash flash-err" role="alert">
-                                    <span class="flash-content">
-                                        <span class="flash-icon"><Icon name=IconName::Alert size=IconSize::Sm /></span>
-                                        <span>{err.message}</span>
-                                    </span>
-                                </div>
+                                <FlashError message=err.message />
                                 {if is_auth_err {
                                     view! {
                                         <a class="btn btn-primary btn-block" href=login_href>
@@ -1788,10 +1768,9 @@ pub fn App() -> impl IntoView {
                                             ).then_some("page")
                                             title="Connected AI assistants and their document and file limits"
                                             on:click=move |ev: web_sys::MouseEvent| {
-                                                if ev.button() != 0 || ev.meta_key() || ev.ctrl_key() || ev.shift_key() || ev.alt_key() {
+                                                if !myctx_ui::consume_spa_click(&ev) {
                                                     return;
                                                 }
-                                                ev.prevent_default();
                                                 navigate(ConsoleRoute::Settings(SettingsRoute::agents(None)));
                                             }
                                         >
@@ -1814,10 +1793,9 @@ pub fn App() -> impl IntoView {
                                                 ).then_some("page")
                                                 title="Pending requests and approved agent access to secret fields and secret files"
                                                 on:click=move |ev: web_sys::MouseEvent| {
-                                                    if ev.button() != 0 || ev.meta_key() || ev.ctrl_key() || ev.shift_key() || ev.alt_key() {
+                                                    if !myctx_ui::consume_spa_click(&ev) {
                                                         return;
                                                     }
-                                                    ev.prevent_default();
                                                     navigate(ConsoleRoute::Settings(SettingsRoute::secrets(None, None)));
                                                 }
                                             >
@@ -2410,9 +2388,10 @@ pub fn App() -> impl IntoView {
                                                 if !sources_enabled {
                                                     return view! {
                                                         <div class="collection-canvas">
-                                                            <section class="surface-box empty-state">
-                                                                <h2>"Sources are disabled"</h2>
-                                                                <p>"External sources are not enabled on this server."</p>
+                                                            <EmptyState
+                                                                title="Sources are disabled"
+                                                                description="External sources are not enabled on this server."
+                                                            >
                                                                 <button
                                                                     type="button"
                                                                     class="btn btn-sm"
@@ -2420,7 +2399,7 @@ pub fn App() -> impl IntoView {
                                                                 >
                                                                     "Back to Documents"
                                                                 </button>
-                                                            </section>
+                                                            </EmptyState>
                                                         </div>
                                                     }.into_any();
                                                 }

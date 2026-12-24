@@ -7,8 +7,8 @@ use leptos::prelude::*;
 use leptos::task::spawn_local;
 use myctx_http_client::{ApiClientError, ConsoleApi};
 use myctx_ui::{
-    AliveGuard, ConfirmDialogSpec, ConfirmModal, CopyButton, GenCounter, Icon, IconName, IconSize,
-    KeyedCopyFeedback, format_relative_past,
+    AliveGuard, ConfirmDialogSpec, ConfirmModal, CopyButton, FlashError, GenCounter, Icon,
+    IconName, IconSize, KeyedCopyFeedback, LoadingBox, SectionHead, format_relative_past,
 };
 use myctx_wire::agents::{ApprovalDecision, SecretApprovalView};
 use myctx_wire::content::{
@@ -277,7 +277,7 @@ pub fn SecretPanel(
                     let _ = set_versions.try_set(Some(Ok(resp)));
                 }
                 Err(err) => {
-                    if err.is_unauthorized() || err.reauth_url.is_some() {
+                    if err.requires_auth_redirect() {
                         let _ = on_auth_err.try_run(err);
                     } else {
                         let _ = set_versions.try_set(Some(Err(err)));
@@ -366,7 +366,7 @@ pub fn SecretPanel(
                     apply_revealed_secret(resp);
                 }
                 Err(err) => {
-                    if err.is_unauthorized() || err.reauth_url.is_some() {
+                    if err.requires_auth_redirect() {
                         let _ = on_auth_err.try_run(err);
                     } else {
                         let _ = set_reveal_error.try_set(Some(err.message));
@@ -465,7 +465,7 @@ pub fn SecretPanel(
                     load_versions();
                 }
                 Err(err) => {
-                    if err.is_unauthorized() || err.reauth_url.is_some() {
+                    if err.requires_auth_redirect() {
                         let _ = on_auth_err.try_run(err);
                     } else {
                         if err.is_version_conflict() {
@@ -521,7 +521,7 @@ pub fn SecretPanel(
                 Err(err) => {
                     let _ = set_busy.try_set(false);
                     let _ = set_confirm_restore_ver.try_set(None);
-                    if err.is_unauthorized() || err.reauth_url.is_some() {
+                    if err.requires_auth_redirect() {
                         let _ = on_auth_err.try_run(err);
                     } else {
                         let _ = on_flash.try_run(err.message);
@@ -553,7 +553,7 @@ pub fn SecretPanel(
                     load_versions();
                 }
                 Err(err) => {
-                    if err.is_unauthorized() || err.reauth_url.is_some() {
+                    if err.requires_auth_redirect() {
                         let _ = on_auth_err.try_run(err);
                     } else {
                         let _ = on_flash.try_run(err.message);
@@ -589,12 +589,7 @@ pub fn SecretPanel(
             })}
 
             {move || reveal_error.get().map(|err| view! {
-                <div class="flash flash-err" role="alert">
-                    <span class="flash-content">
-                        <span class="flash-icon"><Icon name=IconName::Alert size=IconSize::Sm /></span>
-                        <span>{err}</span>
-                    </span>
-                </div>
+                <FlashError message=err />
             })}
 
             {move || if editing.get() && doc.get().can_manage_secret {
@@ -619,12 +614,7 @@ pub fn SecretPanel(
 
                         <form on:submit=save_secret class="vault-edit-body">
                             {move || save_error.get().map(|err| view! {
-                                <div class="flash flash-err" role="alert">
-                                    <span class="flash-content">
-                                        <span class="flash-icon"><Icon name=IconName::Alert size=IconSize::Sm /></span>
-                                        <span>{err}</span>
-                                    </span>
-                                </div>
+                                <FlashError message=err />
                             })}
 
                             <For
@@ -989,23 +979,16 @@ pub fn SecretPanel(
                 let can_reveal = d.can_reveal_secret;
                 view! {
                     <section class="section-block" aria-label="Secret versions">
-                        <div class="section-head">
-                            <h2>"Secret versions"</h2>
-                        </div>
+                        <SectionHead title="Secret versions" />
                         {match versions.get() {
                             None if can_reveal => view! {
-                                <div class="loading-box" role="status">"Loading secret history..."</div>
+                                <LoadingBox message="Loading secret history..." />
                             }.into_any(),
                             Some(Err(err)) => view! {
-                                <div class="flash flash-err" role="alert">
-                                    <span class="flash-content">
-                                        <span class="flash-icon"><Icon name=IconName::Alert size=IconSize::Sm /></span>
-                                        <span>{err.message}</span>
-                                    </span>
-                                    <button type="button" class="btn btn-sm" on:click=move |_| load_versions()>
-                                        "Retry"
-                                    </button>
-                                </div>
+                                <FlashError
+                                    message=err.message
+                                    on_retry=Callback::new(move |()| load_versions())
+                                />
                             }.into_any(),
                             Some(Ok(vresp)) if !vresp.versions.is_empty() => {
                                 let current_v = vresp.latest_version;

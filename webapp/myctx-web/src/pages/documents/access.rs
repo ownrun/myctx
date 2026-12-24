@@ -8,7 +8,7 @@ use myctx_http_client::{ApiClientError, ConsoleApi};
 use myctx_types::{CircleName, SpaceName, Username};
 use myctx_ui::{
     AliveGuard, ConfirmDialogSpec, ConfirmModal, DropdownAlign, DropdownMenu, DropdownOption,
-    DropdownSize, DropdownVariant, Icon, IconName, IconSize,
+    DropdownSize, DropdownVariant, FlashError, Icon, IconName, IconSize, SectionHead,
 };
 use myctx_wire::circles::{
     AclRole, AddDocumentMemberRequest, CircleAccess, CircleView, LinkDocumentCircleRequest,
@@ -264,7 +264,7 @@ pub fn AccessPanel(
                     let _ = on_reload_doc.try_run(());
                 }
                 Err(err) => {
-                    if err.is_unauthorized() || err.reauth_url.is_some() {
+                    if err.requires_auth_redirect() {
                         let _ = on_auth_err.try_run(err);
                     } else if err.requires_secret_share_confirm() && !confirm_share_secret {
                         let _ = set_pending_action.try_set(Some(
@@ -338,7 +338,7 @@ pub fn AccessPanel(
                     let _ = on_reload_doc.try_run(());
                 }
                 Err(err) => {
-                    if err.is_unauthorized() || err.reauth_url.is_some() {
+                    if err.requires_auth_redirect() {
                         let _ = on_auth_err.try_run(err);
                     } else if err.requires_secret_share_confirm() && !confirm_share_secret {
                         let _ = set_pending_action.try_set(Some(
@@ -417,7 +417,7 @@ pub fn AccessPanel(
                         let _ = on_reload_doc.try_run(());
                     }
                     Err(err) => {
-                        if err.is_unauthorized() || err.reauth_url.is_some() {
+                        if err.requires_auth_redirect() {
                             let _ = on_auth_err.try_run(err);
                         } else if err.requires_secret_share_confirm() && !confirm_share_secret {
                             let _ = set_pending_action.try_set(Some(
@@ -495,7 +495,7 @@ pub fn AccessPanel(
                     let _ = on_reload_doc.try_run(());
                 }
                 Err(err) => {
-                    if err.is_unauthorized() || err.reauth_url.is_some() {
+                    if err.requires_auth_redirect() {
                         let _ = on_auth_err.try_run(err);
                     } else {
                         let _ = on_flash.try_run(err.message);
@@ -563,7 +563,7 @@ pub fn AccessPanel(
                             let _ = on_reload_doc.try_run(());
                         }
                         Err(err) => {
-                            if err.is_unauthorized() || err.reauth_url.is_some() {
+                            if err.requires_auth_redirect() {
                                 let _ = on_auth_err.try_run(err);
                             } else {
                                 let _ = on_flash.try_run(err.message);
@@ -600,7 +600,7 @@ pub fn AccessPanel(
                             let _ = on_reload_doc.try_run(());
                         }
                         Err(err) => {
-                            if err.is_unauthorized() || err.reauth_url.is_some() {
+                            if err.requires_auth_redirect() {
                                 let _ = on_auth_err.try_run(err);
                             } else {
                                 let _ = on_flash.try_run(err.message);
@@ -838,12 +838,7 @@ pub fn AccessPanel(
     view! {
         <div class="access-panel">
             {move || panel_error.get().map(|err| view! {
-                <div class="flash flash-err" role="alert">
-                    <span class="flash-content">
-                        <span class="flash-icon"><Icon name=IconName::Alert size=IconSize::Sm /></span>
-                        <span>{err}</span>
-                    </span>
-                </div>
+                <FlashError message=err />
             })}
 
             <Show when=move || is_archived.get()>
@@ -853,9 +848,7 @@ pub fn AccessPanel(
             </Show>
 
             <section class="section-block" aria-label="Space">
-                <div class="section-head">
-                    <h2>"Space"</h2>
-                </div>
+                <SectionHead title="Space" />
                 <div class="flush-list">
                     <div class="flush-row access-space-row">
                         <div class="row-main">
@@ -911,8 +904,7 @@ pub fn AccessPanel(
             </section>
 
             <section class="section-block" aria-label="People with access">
-                <div class="section-head">
-                    <h2>"People with access"</h2>
+                <SectionHead title="People with access">
                     <span class="section-head-state">
                         {move || {
                             if merged_people.get().len() <= 1 && doc.get().circles.is_empty() {
@@ -922,7 +914,7 @@ pub fn AccessPanel(
                             }
                         }}
                     </span>
-                </div>
+                </SectionHead>
 
                 <div class="flush-list">
                     {move || {
@@ -1107,9 +1099,7 @@ pub fn AccessPanel(
             </section>
 
             <section class="section-block" aria-label="Shared circles">
-                <div class="section-head">
-                    <h2>"Shared circles"</h2>
-                </div>
+                <SectionHead title="Shared circles" />
 
                 {move || {
                     let d = doc.get();
@@ -1199,7 +1189,7 @@ pub fn AccessPanel(
                                                                             let _ = on_reload_doc.try_run(());
                                                                         }
                                                                         Err(err) => {
-                                                                            if err.is_unauthorized() || err.reauth_url.is_some() {
+                                                                            if err.requires_auth_redirect() {
                                                                                 let _ = on_auth_err.try_run(err);
                                                                             } else {
                                                                                 let _ = on_flash.try_run(err.message);

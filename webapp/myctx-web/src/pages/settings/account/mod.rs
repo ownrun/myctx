@@ -10,8 +10,9 @@ use leptos::task::spawn_local;
 use myctx_http_client::{ApiClientError, ConsoleApi};
 use myctx_types::OidcProviderId;
 use myctx_ui::{
-    AliveGuard, ConfirmDialogSpec, ConfirmModal, CopyButton, CopyFeedback, GenCounter, Icon,
-    IconName, IconSize, format_relative_future, format_relative_past,
+    AliveGuard, ConfirmDialogSpec, ConfirmModal, CopyButton, CopyFeedback, FlashError, GenCounter,
+    Icon, IconName, IconSize, LoadingBox, SectionHead, format_relative_future,
+    format_relative_past,
 };
 use myctx_wire::auth::{AuthAuditEntryView, AuthInfoResponse, AuthProviderView, WebSessionView};
 use strum::VariantArray;
@@ -450,9 +451,7 @@ pub fn AccountSettingsView(
             }}
 
             <section class="section-block" aria-label="Appearance">
-                <div class="section-head">
-                    <h2>"Appearance"</h2>
-                </div>
+                <SectionHead title="Appearance" />
                 <div class="surface-box">
                     <div class="list-row theme-setting-row">
                         <div class="row-main">
@@ -490,12 +489,7 @@ pub fn AccountSettingsView(
                     if let Some(err) = load_error.get() {
                         view! {
                             <div class="surface-box surface-pad">
-                                <div class="flash flash-err" role="alert">
-                                    <span class="flash-content">
-                                        <span class="flash-icon"><Icon name=IconName::Alert size=IconSize::Sm /></span>
-                                        <span>{err.message}</span>
-                                    </span>
-                                </div>
+                                <FlashError message=err.message />
                                 <button type="button" class="btn btn-primary" on:click=move |_| load_auth()>
                                     <Icon name=IconName::Refresh size=IconSize::Sm />
                                     <span>"Retry"</span>
@@ -503,7 +497,7 @@ pub fn AccountSettingsView(
                             </div>
                         }.into_any()
                     } else {
-                        view! { <div class="loading-box" role="status">"Loading account details..."</div> }.into_any()
+                        view! { <LoadingBox message="Loading account details..." /> }.into_any()
                     }
                 }
                 Some(info) => {
@@ -520,12 +514,7 @@ pub fn AccountSettingsView(
                     view! {
                         <>
                             {move || load_error.get().map(|err| view! {
-                                <div class="flash flash-err" role="alert">
-                                    <span class="flash-content">
-                                        <span class="flash-icon"><Icon name=IconName::Alert size=IconSize::Sm /></span>
-                                        <span>{err.message}</span>
-                                    </span>
-                                </div>
+                                <FlashError message=err.message />
                             })}
 
                             <section class="section-block" aria-label="Sign-in">
@@ -587,12 +576,7 @@ pub fn AccountSettingsView(
                                 </div>
 
                                 {prov_err.map(|msg| view! {
-                                    <div class="flash flash-err" role="alert">
-                                        <span class="flash-content">
-                                            <span class="flash-icon"><Icon name=IconName::Alert size=IconSize::Sm /></span>
-                                            <span>{format!("Could not load sign-in providers: {msg}")}</span>
-                                        </span>
-                                    </div>
+                                    <FlashError message=format!("Could not load sign-in providers: {msg}") />
                                 })}
 
                                 <div class="surface-box">

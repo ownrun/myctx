@@ -1,3 +1,5 @@
+#![warn(unreachable_pub)]
+
 pub mod error;
 pub mod request;
 mod transport;
@@ -6,6 +8,7 @@ pub mod upload;
 use std::future::{Future, IntoFuture};
 use std::pin::Pin;
 use std::sync::Arc;
+#[cfg(test)]
 use std::time::Duration;
 
 use myctx_types::{AgentId, AgentName, CircleName, OidcProviderId, Username};
@@ -14,9 +17,8 @@ use myctx_wire::agents::{
     SecretApprovalView,
 };
 use myctx_wire::auth::{
-    AuthActivityResponse, AuthIdentitiesResponse, AuthInfoResponse, AuthProvidersResponse,
-    AuthSessionsResponse, LinkIdentityPayload, LinkIdentityResponse, LogoutAllResponse,
-    LogoutResponse, MeResponse,
+    AuthInfoResponse, AuthProvidersResponse, LinkIdentityPayload, LinkIdentityResponse,
+    LogoutAllResponse, LogoutResponse, MeResponse,
 };
 use myctx_wire::circles::{
     AddDocumentMemberRequest, CircleEnvelope, CirclesListResponse, CreateCircleRequest,
@@ -49,11 +51,11 @@ use url::form_urlencoded;
 use uuid::Uuid;
 use web_sys::{AbortSignal, Blob};
 
-pub use crate::error::{
-    ApiClientError, Effect, parse_and_validate_uploaded_file, parse_api_error,
-    parse_api_error_for_effect, parse_api_error_with_retry_after,
-};
-pub use crate::request::{ApiRequest, HttpMethod, RouteGroup, Timeout, TimeoutPolicy};
+pub use crate::error::{ApiClientError, Effect};
+#[cfg(test)]
+use crate::request::HttpMethod;
+pub use crate::request::Timeout;
+use crate::request::{ApiRequest, RouteGroup, TimeoutPolicy};
 
 const MAX_BODY_CHUNKS: usize = 32;
 const MAX_VERSION_RESTARTS: usize = 3;
@@ -99,7 +101,8 @@ impl<T> ApiCall<T> {
     }
 
     /// Resolve the effective client timeout that will be enforced for this call.
-    pub fn effective_timeout(&self) -> Option<Duration> {
+    #[cfg(test)]
+    pub(crate) fn effective_timeout(&self) -> Option<Duration> {
         self.client.timeouts.resolve(
             self.request.group(),
             self.request.effect_kind(),
@@ -266,7 +269,8 @@ impl ConsoleApi {
         }
     }
 
-    pub fn with_timeouts(mut self, timeouts: TimeoutPolicy) -> Self {
+    #[cfg(test)]
+    pub(crate) fn with_timeouts(mut self, timeouts: TimeoutPolicy) -> Self {
         self.timeouts = timeouts;
         self
     }
@@ -862,10 +866,6 @@ impl ConsoleApi {
         self.call(ApiRequest::get("/api/auth/providers"))
     }
 
-    pub fn auth_sessions(&self) -> ApiCall<AuthSessionsResponse> {
-        self.call(ApiRequest::get("/api/auth/sessions"))
-    }
-
     pub fn revoke_auth_session(&self, session_id: Uuid) -> ApiCall<OkResponse> {
         self.call(ApiRequest::delete(format!(
             "/api/auth/sessions/{session_id}"
@@ -874,10 +874,6 @@ impl ConsoleApi {
 
     pub fn logout_all_sessions(&self) -> ApiCall<LogoutAllResponse> {
         self.call(ApiRequest::post("/api/auth/logout-all"))
-    }
-
-    pub fn auth_identities(&self) -> ApiCall<AuthIdentitiesResponse> {
-        self.call(ApiRequest::get("/api/auth/identities"))
     }
 
     pub fn link_auth_identity(
@@ -896,10 +892,6 @@ impl ConsoleApi {
         self.call(ApiRequest::delete(format!(
             "/api/auth/identities/{encoded}"
         )))
-    }
-
-    pub fn auth_activity(&self) -> ApiCall<AuthActivityResponse> {
-        self.call(ApiRequest::get("/api/auth/activity"))
     }
 
     pub fn logout(&self) -> ApiCall<LogoutResponse> {
