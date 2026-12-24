@@ -33,6 +33,6 @@ BEGIN
             pos := greatest(0,pos-length(public.unaccent(left(part,pos)))+hit);
         END LOOP;
     END IF;
-    RETURN btrim(regexp_replace(substr(part,greatest(1,pos-60),200),'\s+',' ','g'));
+    RETURN btrim(regexp_replace(substr(body,greatest(1,pos-60),200),'\s+',' ','g'));
 END;
 $$;

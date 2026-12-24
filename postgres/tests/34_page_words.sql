@@ -58,6 +58,7 @@ BEGIN
   IF context.page_excerpt('repo here '||repeat('filler ',5000)||'repo review','repo review') NOT LIKE 'repo here%'
      OR context.page_excerpt(repeat('filler ',5000)||'repo review','repo review') NOT LIKE '%repo review'
      OR context.page_excerpt('report '||repeat('filler ',100)||'the repo','repo') NOT LIKE '%the repo'
+     OR context.page_excerpt(repeat('x',19990)||' the repo goes on','repo') NOT LIKE '%the repo goes on'
      OR context.page_excerpt(NULL,'repo') IS NOT NULL THEN
     RAISE EXCEPTION 'excerpt chose the wrong place in a long page';
   END IF;
