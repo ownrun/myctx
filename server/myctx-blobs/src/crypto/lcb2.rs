@@ -602,7 +602,7 @@ pub fn encrypt_lcb2_bytes(
         let rec = encrypt_lcb2_record(&stream_key, &aad, &[])?;
         out.extend_from_slice(&rec);
     } else {
-        for chunk_idx in 0..num_chunks {
+        (0..num_chunks).try_for_each(|chunk_idx| {
             let chunk_idx_u32 = u32::try_from(chunk_idx).context("chunk_idx exceeds u32::MAX")?;
             let is_final = chunk_idx + 1 == num_chunks;
             let lo = (chunk_idx * LCB2_CHUNK_BYTES) as usize;
@@ -610,7 +610,8 @@ pub fn encrypt_lcb2_bytes(
             let aad = build_record_aad(store_id, gen_id, blob_id, chunk_idx_u32, is_final);
             let rec = encrypt_lcb2_record(&stream_key, &aad, &plaintext[lo..hi])?;
             out.extend_from_slice(&rec);
-        }
+            anyhow::Ok(())
+        })?;
     }
 
     let footer = seal_lcb2_footer(
@@ -670,7 +671,7 @@ pub fn decrypt_lcb2_bytes(
     let mut hasher = Sha256::new();
     let mut offset = 0usize;
 
-    for chunk_idx in 0..num_chunks {
+    (0..num_chunks).try_for_each(|chunk_idx| {
         let chunk_idx_u32 = u32::try_from(chunk_idx).context("chunk_idx exceeds u32::MAX")?;
         let is_final = chunk_idx + 1 == num_chunks;
         let rec_len = if is_final {
@@ -693,7 +694,8 @@ pub fn decrypt_lcb2_bytes(
         hasher.update(&pt_chunk);
         plaintext.extend_from_slice(&pt_chunk);
         offset = end;
-    }
+        anyhow::Ok(())
+    })?;
 
     if offset != footer_offset {
         bail!("LCB2 payload trailing bytes before footer");
@@ -786,7 +788,8 @@ where
     let mut hasher = Sha256::new();
     let mut written_bytes = 0u64;
 
-    for chunk_idx in 0..num_chunks {
+    (0..num_chunks).find_map(|chunk_idx| {
+        let mut recover_record = || -> Result<Option<RecoveredBlobInfo>> {
         let chunk_idx_u32 = u32::try_from(chunk_idx).context("chunk_idx exceeds u32::MAX")?;
         let is_final = chunk_idx + 1 == num_chunks;
         let rec_len = if is_final {
@@ -817,7 +820,7 @@ where
                     "LCB2 decrypted byte count {written_bytes} != footer plaintext_len {plaintext_len}"
                 );
             }
-            let computed_sha: [u8; 32] = hasher.finalize().into();
+            let computed_sha: [u8; 32] = std::mem::take(&mut hasher).finalize().into();
             if !bool::from(computed_sha.ct_eq(&footer.plaintext_sha256)) {
                 bail!("LCB2 whole-object SHA-256 mismatch against authenticated EOF footer");
             }
@@ -829,19 +832,21 @@ where
             writer
                 .flush()
                 .context("failed flushing recovered plaintext output")?;
-            return Ok(RecoveredBlobInfo {
+            return Ok(Some(RecoveredBlobInfo {
                 store_id: footer.header.store_id,
                 gen_id: footer.header.gen_id,
                 blob_id: footer.header.blob_id,
                 plaintext_len,
                 plaintext_sha256_hex: encode_hex_lower(&computed_sha),
-            });
+            }));
         }
 
         writer
             .write_all(&pt_chunk)
             .with_context(|| format!("failed writing recovered chunk {chunk_idx}"))?;
-    }
-
-    bail!("LCB2 stream ended without final record")
+        Ok(None)
+        };
+        recover_record().transpose()
+    })
+    .context("LCB2 stream ended without final record")?
 }

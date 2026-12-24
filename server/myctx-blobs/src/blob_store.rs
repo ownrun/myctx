@@ -576,9 +576,9 @@ impl BlobStoreAdmin for LocalFsBlobStore {
             let page_items = filtered.into_iter().take(limit);
             let mut entries = Vec::new();
             let mut last_hex = None;
-            for item in page_items {
+            page_items.into_iter().for_each(|item| {
                 let Ok(sha) = Sha256Hex::try_new(&item.sha256_hex) else {
-                    continue;
+                    return;
                 };
                 let key = format!(
                     "sha256/{}/{}/{}",
@@ -593,7 +593,7 @@ impl BlobStoreAdmin for LocalFsBlobStore {
                     size_bytes: item.size_bytes,
                     modified_at: item.modified_at,
                 });
-            }
+            });
 
             Ok(BlobListPage {
                 entries,
@@ -640,7 +640,7 @@ async fn ensure_shard_dirs_async(level1: &Path, level2: &Path) -> Result<(), Blo
     let l1 = level1.to_path_buf();
     let l2 = level2.to_path_buf();
     tokio::task::spawn_blocking(move || -> std::io::Result<()> {
-        for dir in [&l1, &l2] {
+        [&l1, &l2].into_iter().try_for_each(|dir| {
             if !dir.exists() {
                 fs::create_dir_all(dir)?;
             }
@@ -658,8 +658,8 @@ async fn ensure_shard_dirs_async(level1: &Path, level2: &Path) -> Result<(), Blo
                     fs::set_permissions(dir, fs::Permissions::from_mode(0o700))?;
                 }
             }
-        }
-        Ok(())
+            Ok(())
+        })
     })
     .await
     .map_err(|e| BlobError::Internal(anyhow::anyhow!("shard dir task failed: {e}")))?
@@ -747,19 +747,19 @@ fn sweep_stale_tmp_parts(tmp_dir: &Path, max_age: Duration) -> Result<()> {
     let now = SystemTime::now();
     let entries = fs::read_dir(tmp_dir)
         .with_context(|| format!("failed to read tmp dir {}", tmp_dir.display()))?;
-    for entry in entries {
+    entries.into_iter().for_each(|entry| {
         let Ok(entry) = entry else {
-            continue;
+            return;
         };
         let path = entry.path();
         if path.extension().and_then(|s| s.to_str()) != Some("part") {
-            continue;
+            return;
         }
         let Ok(meta) = fs::symlink_metadata(&path) else {
-            continue;
+            return;
         };
         if !meta.file_type().is_file() {
-            continue;
+            return;
         }
         let age = meta
             .modified()
@@ -772,7 +772,7 @@ fn sweep_stale_tmp_parts(tmp_dir: &Path, max_age: Duration) -> Result<()> {
         {
             tracing::warn!(error = %err, "failed to clean up temporary path");
         }
-    }
+    });
     Ok(())
 }
 
@@ -783,52 +783,60 @@ fn scan_blobs_sync(sha_root: &Path) -> Result<Vec<BlobEntry>, BlobError> {
         Err(e) if e.kind() == ErrorKind::NotFound => return Ok(out),
         Err(e) => return Err(BlobError::Io(e)),
     };
-    for l1 in l1_entries {
+    l1_entries.into_iter().try_for_each(|l1| {
         let l1 = l1.map_err(BlobError::Io)?;
         let l1_meta = fs::symlink_metadata(l1.path()).map_err(BlobError::Io)?;
         if !l1_meta.file_type().is_dir() {
-            continue;
+            return Ok::<_, BlobError>(());
         }
         let Some(hh) = l1.file_name().to_str().map(str::to_string) else {
-            continue;
+            return Ok::<_, BlobError>(());
         };
         if hh.len() != 2 || !hh.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')) {
-            continue;
+            return Ok::<_, BlobError>(());
         }
-        for l2 in fs::read_dir(l1.path()).map_err(BlobError::Io)? {
-            let l2 = l2.map_err(BlobError::Io)?;
-            let l2_meta = fs::symlink_metadata(l2.path()).map_err(BlobError::Io)?;
-            if !l2_meta.file_type().is_dir() {
-                continue;
-            }
-            let Some(jj) = l2.file_name().to_str().map(str::to_string) else {
-                continue;
-            };
-            if jj.len() != 2 || !jj.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')) {
-                continue;
-            }
-            for item in fs::read_dir(l2.path()).map_err(BlobError::Io)? {
-                let item = item.map_err(BlobError::Io)?;
-                let meta = fs::symlink_metadata(item.path()).map_err(BlobError::Io)?;
-                if meta.file_type().is_symlink() || !meta.file_type().is_file() {
-                    continue;
+        fs::read_dir(l1.path())
+            .map_err(BlobError::Io)?
+            .try_for_each(|l2| {
+                let l2 = l2.map_err(BlobError::Io)?;
+                let l2_meta = fs::symlink_metadata(l2.path()).map_err(BlobError::Io)?;
+                if !l2_meta.file_type().is_dir() {
+                    return Ok::<_, BlobError>(());
                 }
-                let Some(hex) = item.file_name().to_str().map(str::to_string) else {
-                    continue;
+                let Some(jj) = l2.file_name().to_str().map(str::to_string) else {
+                    return Ok::<_, BlobError>(());
                 };
-                if !is_valid_sha256_hex(&hex) || !hex.starts_with(&format!("{hh}{jj}")) {
-                    continue;
+                if jj.len() != 2 || !jj.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')) {
+                    return Ok::<_, BlobError>(());
                 }
-                let modified_at = checked_metadata_effective_timestamp(&meta)
-                    .unwrap_or_else(invalid_timestamp_sentinel);
-                out.push(BlobEntry {
-                    sha256_hex: hex,
-                    size_bytes: meta.len(),
-                    modified_at,
-                });
-            }
-        }
-    }
+                fs::read_dir(l2.path())
+                    .map_err(BlobError::Io)?
+                    .into_iter()
+                    .try_for_each(|item| {
+                        let item = item.map_err(BlobError::Io)?;
+                        let meta = fs::symlink_metadata(item.path()).map_err(BlobError::Io)?;
+                        if meta.file_type().is_symlink() || !meta.file_type().is_file() {
+                            return Ok::<_, BlobError>(());
+                        }
+                        let Some(hex) = item.file_name().to_str().map(str::to_string) else {
+                            return Ok::<_, BlobError>(());
+                        };
+                        if !is_valid_sha256_hex(&hex) || !hex.starts_with(&format!("{hh}{jj}")) {
+                            return Ok::<_, BlobError>(());
+                        }
+                        let modified_at = checked_metadata_effective_timestamp(&meta)
+                            .unwrap_or_else(invalid_timestamp_sentinel);
+                        out.push(BlobEntry {
+                            sha256_hex: hex,
+                            size_bytes: meta.len(),
+                            modified_at,
+                        });
+                        Ok::<_, BlobError>(())
+                    })?;
+                Ok::<_, BlobError>(())
+            })?;
+        Ok::<_, BlobError>(())
+    })?;
     Ok(out)
 }
 

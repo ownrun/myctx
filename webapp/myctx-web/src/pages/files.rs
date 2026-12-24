@@ -553,7 +553,7 @@ pub fn FilesView(
                 .icon(IconName::Layers)
                 .checked(cur.is_empty()),
         ];
-        for sp in allowed_spaces.get() {
+        allowed_spaces.get().into_iter().for_each(|sp| {
             let checked = cur == sp;
             let is_personal = sp == personal;
             opts.push(
@@ -566,7 +566,7 @@ pub fn FilesView(
                     })
                     .checked(checked),
             );
-        }
+        });
         opts
     });
     let on_select_space = Callback::new(move |val: String| {

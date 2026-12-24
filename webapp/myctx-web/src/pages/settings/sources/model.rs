@@ -276,10 +276,10 @@ pub struct RuleRow {
 pub fn parse_csv_list(raw: &str, lowercase: bool) -> Vec<String> {
     let mut seen = HashSet::new();
     let mut out = Vec::new();
-    for part in raw.split(',') {
+    raw.split(',').for_each(|part| {
         let trimmed = part.trim();
         if trimmed.is_empty() {
-            continue;
+            return;
         }
         let val = if lowercase {
             trimmed.to_ascii_lowercase()
@@ -290,7 +290,7 @@ pub fn parse_csv_list(raw: &str, lowercase: bool) -> Vec<String> {
         if seen.insert(dedup_key) {
             out.push(val);
         }
-    }
+    });
     out
 }
 
@@ -329,9 +329,9 @@ pub fn suggest_name_from_email(email: &str, preset: ImapPreset) -> String {
                     && let Some(first_char) = first_label.chars().next()
                 {
                     let mut out = String::new();
-                    for ch in first_char.to_uppercase() {
+                    first_char.to_uppercase().for_each(|ch| {
                         out.push(ch);
-                    }
+                    });
                     out.push_str(&first_label[first_char.len_utf8()..]);
                     out.push_str(" Mail");
                     return out;
@@ -348,10 +348,10 @@ pub fn suggest_name_from_email(email: &str, preset: ImapPreset) -> String {
 pub fn parse_rules_text_to_rows(text: &str) -> Vec<RuleRow> {
     let mut rows = Vec::new();
     let mut next_id = 1u32;
-    for raw in text.lines() {
+    text.lines().for_each(|raw| {
         let line = raw.trim();
         if line.is_empty() || line.starts_with('#') {
-            continue;
+            return;
         }
         let (matcher, tags) = match line.split_once('=') {
             Some((m, t)) => (m.trim(), t.trim()),
@@ -362,7 +362,7 @@ pub fn parse_rules_text_to_rows(text: &str) -> Vec<RuleRow> {
             None => (matcher.trim().to_string(), String::new()),
         };
         if from.is_empty() && subject.is_empty() && tags.is_empty() {
-            continue;
+            return;
         }
         rows.push(RuleRow {
             id: next_id,
@@ -371,7 +371,7 @@ pub fn parse_rules_text_to_rows(text: &str) -> Vec<RuleRow> {
             tags: tags.to_string(),
         });
         next_id = next_id.saturating_add(1);
-    }
+    });
     rows
 }
 
@@ -379,12 +379,12 @@ pub fn parse_rules_text_to_rows(text: &str) -> Vec<RuleRow> {
 /// matcher-only rules emit without `=`, subject-only rules emit `|subject`.
 pub fn serialize_rule_rows(rows: &[RuleRow]) -> String {
     let mut lines = Vec::new();
-    for row in rows {
+    rows.iter().for_each(|row| {
         let from = row.from.trim();
         let subject = row.subject.trim();
         let tags = parse_csv_list(&row.tags, true).join(",");
         if from.is_empty() && subject.is_empty() && tags.is_empty() {
-            continue;
+            return;
         }
         let matcher = match (from.is_empty(), subject.is_empty()) {
             (false, false) => format!("{from}|{subject}"),
@@ -397,7 +397,7 @@ pub fn serialize_rule_rows(rows: &[RuleRow]) -> String {
         } else {
             lines.push(format!("{matcher}={tags}"));
         }
-    }
+    });
     lines.join("\n")
 }
 
@@ -530,7 +530,7 @@ pub fn build_imap_payload(input: &ImapFormInput) -> Result<SourcePayload, Source
         .filter(|&v| (60..=86400).contains(&v))
         .ok_or(SourceFormError::InvalidPollInterval)?;
 
-    for row in &input.rules {
+    input.rules.iter().try_for_each(|row| {
         let has_matcher = !row.from.trim().is_empty() || !row.subject.trim().is_empty();
         let has_tags = !parse_csv_list(&row.tags, true).is_empty();
         // Matcher-only rules (without tags) are valid filtering rules on the server; only
@@ -538,7 +538,8 @@ pub fn build_imap_payload(input: &ImapFormInput) -> Result<SourcePayload, Source
         if !has_matcher && has_tags {
             return Err(SourceFormError::RuleMissingMatcher);
         }
-    }
+        Ok(())
+    })?;
 
     let mut folders = parse_csv_list(&input.folders_csv, false);
     if folders.is_empty() {

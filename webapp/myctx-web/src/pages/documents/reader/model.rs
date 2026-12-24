@@ -159,7 +159,7 @@ pub fn format_save_conflict_message(err: &ApiClientError) -> String {
 pub fn build_heading_ancestors(headings: &[HeadingEntry]) -> BTreeMap<String, Vec<String>> {
     let mut map = BTreeMap::new();
     let mut current_h2: Option<String> = None;
-    for h in headings {
+    headings.iter().for_each(|h| {
         if h.level == 2 {
             current_h2 = Some(h.id.clone());
             map.insert(h.id.clone(), vec![h.id.clone()]);
@@ -176,7 +176,7 @@ pub fn build_heading_ancestors(headings: &[HeadingEntry]) -> BTreeMap<String, Ve
             }
             map.insert(h.id.clone(), vec![h.id.clone()]);
         }
-    }
+    });
     map
 }
 

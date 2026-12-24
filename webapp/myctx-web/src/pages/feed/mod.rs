@@ -309,11 +309,11 @@ pub fn FeedView(
                     if append {
                         let _ = set_all_messages.try_update(|existing| {
                             let seen: HashSet<FeedItemKey> = existing.iter().map(hit_key).collect();
-                            for msg in data.messages {
+                            data.messages.into_iter().for_each(|msg| {
                                 if !seen.contains(&hit_key(&msg)) {
                                     existing.push(msg);
                                 }
-                            }
+                            });
                         });
                     } else {
                         let still_selected = selected_key
@@ -506,13 +506,13 @@ pub fn FeedView(
             } else {
                 hit.thread_messages.last().cloned().into_iter().collect()
             };
-            for member in to_expand {
+            to_expand.into_iter().for_each(|member| {
                 let m_key = member_preview_key(hit.source_id, &member);
                 set_expanded_members.update(|s| {
                     s.insert(m_key);
                 });
                 load_thread_member_preview(hit.source_id, member);
-            }
+            });
             return;
         }
 
@@ -570,7 +570,7 @@ pub fn FeedView(
                                   existing_space: Option<String>| {
         let key_owned = key.clone();
         let _ = set_all_messages.try_update(|list| {
-            for msg in list.iter_mut() {
+            list.iter_mut().for_each(|msg| {
                 if hit_key(msg) == key_owned {
                     msg.import_status = next_status;
                     if let Some(doc_id) = existing_doc {
@@ -580,7 +580,7 @@ pub fn FeedView(
                         msg.existing_space = Some(sp);
                     }
                 }
-            }
+            });
         });
     };
 
@@ -591,11 +591,11 @@ pub fn FeedView(
                                      space: &str| {
         let key_owned = key.clone();
         let _ = set_all_messages.try_update(|list| {
-            for msg in list.iter_mut() {
+            list.iter_mut().for_each(|msg| {
                 if hit_key(msg) == key_owned {
                     apply_thread_import_result(msg, covered, next_status, doc_id, space);
                 }
-            }
+            });
         });
     };
 
@@ -608,10 +608,10 @@ pub fn FeedView(
             let parent_owned = parent_key.clone();
             let member_owned = m_key.clone();
             let _ = set_all_messages.try_update(|list| {
-                for msg in list.iter_mut() {
+                list.iter_mut().for_each(|msg| {
                     if hit_key(msg) == parent_owned {
                         let src_id = msg.source_id;
-                        for m in &mut msg.thread_messages {
+                        msg.thread_messages.iter_mut().for_each(|m| {
                             if member_preview_key(src_id, m) == member_owned {
                                 m.import_status = next_status;
                                 if let Some(doc_id) = existing_doc {
@@ -621,10 +621,10 @@ pub fn FeedView(
                                     m.existing_space = Some(sp);
                                 }
                             }
-                        }
+                        });
                         recompute_thread_aggregate(msg);
                     }
-                }
+                });
             });
         };
 
@@ -966,20 +966,20 @@ pub fn FeedView(
             let _ = set_mutating.try_set(false);
             let _ = set_row_busy_key.try_set(None);
 
-            for (k, prev) in out.fetched_previews {
+            out.fetched_previews.into_iter().for_each(|(k, prev)| {
                 let _ = set_email_cache.try_update(|c| {
                     c.insert(k, prev);
                 });
-            }
+            });
             let mut mutated = false;
             if let Some(st) = out.whole_hit_status {
                 update_hit_status(&key, st, None, None);
                 mutated = true;
             }
-            for (mk, st) in out.member_updates {
+            out.member_updates.into_iter().for_each(|(mk, st)| {
                 update_member_status(&key, &mk, st, None, None);
                 mutated = true;
-            }
+            });
             if mutated {
                 mark_mutation_completed();
             }
@@ -1493,20 +1493,20 @@ pub fn FeedView(
                     if !alive_tok.load(Ordering::Acquire) {
                         return;
                     }
-                    for (k, prev) in out.fetched_previews {
+                    out.fetched_previews.into_iter().for_each(|(k, prev)| {
                         let _ = set_email_cache.try_update(|c| {
                             c.insert(k, prev);
                         });
-                    }
+                    });
                     let mut hit_mutated = false;
                     if let Some(st) = out.whole_hit_status {
                         update_hit_status(&key, st, None, None);
                         hit_mutated = true;
                     }
-                    for (mk, st) in out.member_updates {
+                    out.member_updates.into_iter().for_each(|(mk, st)| {
                         update_member_status(&key, &mk, st, None, None);
                         hit_mutated = true;
-                    }
+                    });
                     all_undo.extend(out.undo_entries);
                     if let Some(err) = out.error {
                         if is_auth_redirect_error(&err) {
@@ -1898,7 +1898,7 @@ pub fn FeedView(
                     .checked(cur.is_none() && cur_kind == Some(SourceKindWire::Paperless)),
             );
         }
-        for s in srcs {
+        srcs.into_iter().for_each(|s| {
             let is_pl = s.is_paperless();
             let mut opt = DropdownOption::new(s.id.to_string(), s.name)
                 .group("Connectors")
@@ -1914,7 +1914,7 @@ pub fn FeedView(
                 opt = opt.detail("Auto-import");
             }
             opts.push(opt);
-        }
+        });
         opts
     });
 
@@ -1992,14 +1992,14 @@ pub fn FeedView(
             let cur_f = selected_folder.get();
             let def_f = default_folder.get();
             let effective_f = if cur_f.is_empty() { &def_f } else { &cur_f };
-            for f in selected_source_folders.get() {
+            selected_source_folders.get().into_iter().for_each(|f| {
                 let checked = effective_f == &f;
                 opts.push(
                     DropdownOption::new(format!("folder:{f}"), f)
                         .group("Folder")
                         .checked(checked),
                 );
-            }
+            });
         }
         opts.push(
             DropdownOption::new("att:toggle", "Has attachments")

@@ -27,20 +27,20 @@ pub(super) fn format_audit_details(details: &serde_json::Value) -> String {
     let mut parts: Vec<String> = Vec::new();
     let mut keys: Vec<&String> = map.keys().collect();
     keys.sort();
-    for key in keys {
+    keys.into_iter().for_each(|key| {
         let Some(val) = map.get(key) else {
-            continue;
+            return;
         };
         let rendered = match val {
-            serde_json::Value::Null => continue,
-            serde_json::Value::String(s) if s.trim().is_empty() => continue,
+            serde_json::Value::Null => return,
+            serde_json::Value::String(s) if s.trim().is_empty() => return,
             serde_json::Value::String(s) => s.clone(),
             serde_json::Value::Bool(b) => b.to_string(),
             serde_json::Value::Number(n) => n.to_string(),
             other => other.to_string(),
         };
         parts.push(format!("{key}={rendered}"));
-    }
+    });
     parts.join(", ")
 }
 

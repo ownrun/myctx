@@ -210,13 +210,13 @@ fn strip_flash_params_preserve_url(idx: i32) {
     let raw = search.strip_prefix('?').unwrap_or(&search);
     let mut ser = url::form_urlencoded::Serializer::new(String::new());
     let mut had_flash = false;
-    for (k, v) in url::form_urlencoded::parse(raw.as_bytes()) {
+    url::form_urlencoded::parse(raw.as_bytes()).for_each(|(k, v)| {
         if k == "err" || k == "msg" {
             had_flash = true;
-            continue;
+            return;
         }
         ser.append_pair(&k, &v);
-    }
+    });
     let next_url = if had_flash {
         let qs = ser.finish();
         if qs.is_empty() {

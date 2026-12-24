@@ -223,11 +223,11 @@ impl KeyEnvelopeBackend for S3KeyEnvelopeBackend {
                             self.store_config.bucket
                         )
                     })?;
-                for obj in page.objects {
+                page.objects.into_iter().for_each(|obj| {
                     if let Some(rel) = obj.key.strip_prefix(&prefix) {
                         classify_gen_envelope_filename(rel, &mut canonical, &mut non_canonical);
                     }
-                }
+                });
                 if page.is_truncated {
                     let Some(next) = page.next_continuation_token else {
                         bail!(

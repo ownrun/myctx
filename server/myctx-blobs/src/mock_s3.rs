@@ -1,5 +1,6 @@
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::net::SocketAddr;
+use std::ops::ControlFlow;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime};
@@ -325,9 +326,12 @@ impl MockS3Server {
         let mut guard = self.state.inner.lock().ok()?;
         let upload = guard.uploads.remove(s3_upload_id)?;
         let mut assembled = Vec::new();
-        for (_part_num, (bytes, _etag)) in upload.parts {
-            assembled.extend_from_slice(&bytes);
-        }
+        upload
+            .parts
+            .into_iter()
+            .for_each(|(_part_num, (bytes, _etag))| {
+                assembled.extend_from_slice(&bytes);
+            });
         let etag = guard.next_etag(&assembled);
         let key = upload.key;
         guard.objects.insert(
@@ -796,55 +800,59 @@ fn handle_complete_multipart(
     let mut assembled = Vec::new();
     let total_parts = requested_parts.len();
 
-    for (idx, (part_num, req_etag)) in requested_parts.iter().enumerate() {
+    let checked = requested_parts.iter().enumerate().try_for_each(|(idx, (part_num, req_etag))| {
         if *part_num <= prev_part_num {
-            return xml_error_response(
+            return ControlFlow::Break(xml_error_response(
                 StatusCode::BAD_REQUEST,
                 "InvalidPartOrder",
                 "Parts must be listed in ascending order",
-            );
+            ));
         }
         prev_part_num = *part_num;
 
         let Some((part_bytes, stored_etag)) = upload.parts.get(part_num) else {
-            return xml_error_response(
+            return ControlFlow::Break(xml_error_response(
                 StatusCode::BAD_REQUEST,
                 "InvalidPart",
                 "One or more specified parts could not be found",
-            );
+            ));
         };
         let norm_req = normalize_etag(req_etag).unwrap_or_default();
         if norm_req != *stored_etag {
-            return xml_error_response(
+            return ControlFlow::Break(xml_error_response(
                 StatusCode::BAD_REQUEST,
                 "InvalidPart",
                 "Part ETag mismatch",
-            );
+            ));
         }
 
         let is_final = idx + 1 == total_parts;
         if !is_final {
             if part_bytes.len() < state.min_part_bytes {
-                return xml_error_response(
+                return ControlFlow::Break(xml_error_response(
                     StatusCode::BAD_REQUEST,
                     "EntityTooSmall",
                     "Non-final part is smaller than minimum allowed size",
-                );
+                ));
             }
             if let Some(expected_len) = non_final_size {
                 if part_bytes.len() != expected_len {
                     // Strict Cloudflare R2 invariant: all non-final parts must have exact equal size!
-                    return xml_error_response(
+                    return ControlFlow::Break(xml_error_response(
                         StatusCode::BAD_REQUEST,
                         "InvalidPart",
                         "R2 requires all non-final multipart parts to have identical byte length",
-                    );
+                    ));
                 }
             } else {
                 non_final_size = Some(part_bytes.len());
             }
         }
         assembled.extend_from_slice(part_bytes);
+        ControlFlow::Continue(())
+    });
+    if let ControlFlow::Break(response) = checked {
+        return response;
     }
 
     guard.uploads.remove(upload_id);
@@ -977,7 +985,7 @@ fn handle_delete_objects(state: &MockS3State, headers: &HeaderMap, body: &Bytes)
 
     let mut deleted = Vec::new();
     let mut errors = Vec::new();
-    for key in keys {
+    keys.into_iter().for_each(|key| {
         if guard.delete_error_keys.contains(&key) {
             errors.push(MockDeleteErrorXml {
                 key,
@@ -988,7 +996,7 @@ fn handle_delete_objects(state: &MockS3State, headers: &HeaderMap, body: &Bytes)
             guard.objects.remove(&key);
             deleted.push(MockDeletedKeyXml { key });
         }
-    }
+    });
     let payload = MockDeleteResultXml { deleted, errors };
     let xml = quick_xml::se::to_string(&payload).unwrap_or_default();
     (StatusCode::OK, xml).into_response()

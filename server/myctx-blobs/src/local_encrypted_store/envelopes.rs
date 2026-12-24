@@ -102,20 +102,21 @@ impl KeyEnvelopeBackend for LocalKeyEnvelopeBackend {
                 })?;
                 let mut canonical = Vec::new();
                 let mut non_canonical = Vec::new();
-                for name in names {
+                names.into_iter().try_for_each(|name| {
                     if let Some(gen_id) = parse_gen_envelope_filename(&name) {
                         let Some(st) = keys_dir.lstat_child(&name)? else {
-                            continue;
+                            return anyhow::Ok(());
                         };
                         if FileType::from_raw_mode(st.st_mode) != FileType::RegularFile {
                             non_canonical.push(format!("{name} (non-regular)"));
-                            continue;
+                            return anyhow::Ok(());
                         }
                         canonical.push(gen_id);
                     } else {
                         classify_gen_envelope_filename(&name, &mut canonical, &mut non_canonical);
                     }
-                }
+                    anyhow::Ok(())
+                })?;
                 canonical.sort_unstable();
                 canonical.dedup();
                 non_canonical.sort();

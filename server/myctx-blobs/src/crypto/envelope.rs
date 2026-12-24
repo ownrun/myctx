@@ -186,16 +186,16 @@ impl ParsedIdentities {
         let mut classical = Vec::new();
         let mut seen: HashSet<[u8; 32]> = HashSet::new();
 
-        for (idx, raw_line) in contents.lines().enumerate() {
+        contents.lines().enumerate().try_for_each(|(idx, raw_line)| {
             let line = raw_line.trim();
             if line.is_empty() || line.starts_with('#') {
-                continue;
+                return anyhow::Ok(());
             }
             let normalized = Zeroizing::new(line.to_ascii_uppercase());
             let dedup_digest: [u8; 32] = Sha256::digest(normalized.as_bytes()).into();
             drop(normalized);
             if !seen.insert(dedup_digest) {
-                continue;
+                return anyhow::Ok(());
             }
 
             if line.starts_with("AGE-SECRET-KEY-PQ-1") {
@@ -222,7 +222,8 @@ impl ParsedIdentities {
                     idx + 1
                 );
             }
-        }
+            anyhow::Ok(())
+        })?;
 
         if pq.is_empty() && classical.is_empty() {
             bail!("no age private identities found (expected at least one AGE-SECRET-KEY-PQ-1...)");
@@ -295,14 +296,11 @@ impl ParsedIdentities {
     }
 
     fn as_dyn_identities(&self) -> Vec<&dyn age::Identity> {
-        let mut out: Vec<&dyn age::Identity> = Vec::with_capacity(self.len());
-        for id in &self.pq {
-            out.push(id as &dyn age::Identity);
-        }
-        for id in &self.classical {
-            out.push(id as &dyn age::Identity);
-        }
-        out
+        self.pq
+            .iter()
+            .map(|id| id as &dyn age::Identity)
+            .chain(self.classical.iter().map(|id| id as &dyn age::Identity))
+            .collect()
     }
 }
 
@@ -330,8 +328,7 @@ pub fn encrypt_gen_kek_envelope(
     // Validate envelope fields before encryption
     let _kek = envelope.decode_kek()?;
 
-    let mut pq_recipients = Vec::with_capacity(recipients.len());
-    for recipient in recipients {
+    let pq_recipients = recipients.iter().map(|recipient| {
         if !recipient.is_post_quantum() {
             bail!(
                 "classical age recipient is forbidden under recipient_policy = \"pq-required\" (mixing PQ and classical recipients is prohibited)"
@@ -340,8 +337,8 @@ pub fn encrypt_gen_kek_envelope(
         let parsed = age::pq::Recipient::from_str(recipient.as_str()).map_err(|e| {
             anyhow::anyhow!("invalid post-quantum age recipient {recipient:?}: {e}")
         })?;
-        pq_recipients.push(parsed);
-    }
+        Ok(parsed)
+    }).collect::<Result<Vec<_>>>()?;
 
     let plaintext = Zeroizing::new(
         serde_json::to_vec(envelope).context("failed to serialize generation KEK envelope")?,

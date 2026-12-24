@@ -224,16 +224,17 @@ impl EditorState {
         let tags_change = if self.tags_modified && !same_tag_set(&self.draft_tags, &self.acked_tags)
         {
             let mut normalized = Vec::with_capacity(self.draft_tags.len());
-            for raw in &self.draft_tags {
+            self.draft_tags.iter().try_for_each(|raw| {
                 let cleaned = normalize_tag_input(raw);
                 if cleaned.is_empty() {
-                    continue;
+                    return Ok::<_, ValidationError>(());
                 }
                 let valid = Tag::try_new(&cleaned)?.into_inner();
                 if !normalized.contains(&valid) {
                     normalized.push(valid);
                 }
-            }
+                Ok(())
+            })?;
             Some(normalized)
         } else {
             None
@@ -407,17 +408,17 @@ fn summarize_body_change(old_body: &str, new_body: &str) -> String {
     };
     let new_lines: Vec<&str> = new_norm.split('\n').collect();
 
-    let min_len = old_lines.len().min(new_lines.len());
-    let mut prefix = 0usize;
-    while prefix < min_len && old_lines[prefix] == new_lines[prefix] {
-        prefix += 1;
-    }
-    let mut suffix = 0usize;
-    while suffix < min_len - prefix
-        && old_lines[old_lines.len() - 1 - suffix] == new_lines[new_lines.len() - 1 - suffix]
-    {
-        suffix += 1;
-    }
+    let prefix = old_lines
+        .iter()
+        .zip(&new_lines)
+        .take_while(|(old, new)| old == new)
+        .count();
+    let suffix = old_lines[prefix..]
+        .iter()
+        .rev()
+        .zip(new_lines[prefix..].iter().rev())
+        .take_while(|(old, new)| old == new)
+        .count();
 
     let removed_count = old_lines.len() - prefix - suffix;
     let added_slice = &new_lines[prefix..new_lines.len() - suffix];
@@ -439,20 +440,19 @@ fn summarize_body_change(old_body: &str, new_body: &str) -> String {
         .iter()
         .filter_map(|l| extract_heading(l))
         .collect();
-    let mut new_heading = String::new();
-    for line in added_slice {
-        if let Some(h) = extract_heading(line)
-            && !old_headings.contains(&h)
-        {
-            new_heading = if h.chars().count() > 48 {
-                let clipped: String = h.chars().take(45).collect();
+    let new_heading = added_slice
+        .iter()
+        .filter_map(|line| extract_heading(line))
+        .find(|heading| !old_headings.contains(heading))
+        .map(|heading| {
+            if heading.chars().count() > 48 {
+                let clipped: String = heading.chars().take(45).collect();
                 format!("{}...", clipped.trim_end())
             } else {
-                h
-            };
-            break;
-        }
-    }
+                heading
+            }
+        })
+        .unwrap_or_default();
 
     let delta = if added_count > 0 && removed_count > 0 {
         format!("+{added_count}, -{removed_count} lines")
@@ -530,16 +530,16 @@ fn build_auto_edit_reason(
             .collect();
         let next_set: std::collections::BTreeSet<String> = next_tags.iter().cloned().collect();
         let mut changes = Vec::new();
-        for t in next_tags {
+        next_tags.iter().for_each(|t| {
             if !orig_set.contains(t) {
                 changes.push(format!("+{t}"));
             }
-        }
-        for t in &orig_set {
+        });
+        orig_set.iter().for_each(|t| {
             if !next_set.contains(t) {
                 changes.push(format!("-{t}"));
             }
-        }
+        });
         if !changes.is_empty() && changes.len() <= 4 {
             let detail = format!("Updated tags ({})", changes.join(", "));
             if detail.chars().count() <= MAX_REASON_CHARS {
