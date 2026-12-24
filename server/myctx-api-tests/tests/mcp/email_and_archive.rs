@@ -284,6 +284,39 @@ pub async fn on_demand_email(
         )
         .await?;
     assert_eq!(owner_keyed["outcome"], "created");
+    // Import keys stay on the document, so an archived one cannot come back beside its replacement.
+    let archived = env
+        .tool_ok(
+            alice_jwt,
+            "manage_document",
+            json!({ "action": "archive", "id": owner_keyed["id"], "expected_version": 1, "reason": "replace" }),
+        )
+        .await?;
+    let mut again = json!({
+        "title": "Flow 13 Replacement",
+        "external_key": fresh_thread_key,
+        "reason": "same importer key"
+    });
+    let replacement = env
+        .tool_ok(alice_jwt, "save_document", again.clone())
+        .await?;
+    assert_eq!(replacement["outcome"], "created");
+    env.tool_err(
+        alice_jwt,
+        "manage_document",
+        json!({
+            "action": "restore",
+            "id": owner_keyed["id"],
+            "expected_version": archived["version"],
+            "reason": "importer key is taken"
+        }),
+        "EXTERNAL_KEY_CONFLICT",
+    )
+    .await?;
+    again["body"] = json!("upserted");
+    let upserted = env.tool_ok(alice_jwt, "save_document", again).await?;
+    assert_eq!(upserted["id"], replacement["id"]);
+    assert_eq!(upserted["outcome"], "updated");
 
     // 13.4 Idempotent re-import
     let searched2 = env
@@ -1176,6 +1209,42 @@ pub async fn on_demand_email(
     assert!(json_str(&partial["error"], "message")?.contains("one at a time"));
     assert_eq!(thread_body(alice_jwt).await?, before);
 
+    // An import that waits for someone's edit must not overwrite it.
+    let mut edit = env.ephemeral_admin_pool.begin().await?;
+    sqlx::query("UPDATE context.documents SET body = body || ' EDITED' WHERE id = $1::uuid")
+        .bind(&thread_id)
+        .execute(&mut *edit)
+        .await?;
+    let commit_once_blocked = async {
+        while !sqlx::query_scalar::<_, bool>(
+            "SELECT EXISTS (SELECT FROM pg_stat_activity
+             WHERE datname = current_database() AND cardinality(pg_blocking_pids(pid)) > 0)",
+        )
+        .fetch_one(&env.ephemeral_admin_pool)
+        .await?
+        {}
+        edit.commit().await
+    };
+    let (committed, raced) = tokio::time::timeout(std::time::Duration::from_secs(10), async {
+        tokio::join!(
+            commit_once_blocked,
+            env.tool_err(
+                alice_jwt,
+                "import_source_document",
+                json!({
+                    "source_id": manual_source_id,
+                    "thread_messages": thread_msgs(&[202, 203, 204, 205]),
+                    "reason": "add a reply while the record is edited"
+                }),
+                "EXTERNAL_KEY_CONFLICT",
+            )
+        )
+    })
+    .await?;
+    committed?;
+    raced?;
+    assert!(thread_body(alice_jwt).await?.0.ends_with(" EDITED"));
+
     env.tool_ok(
         alice_jwt,
         "manage_document_access",
@@ -1444,29 +1513,14 @@ pub async fn archive_restore(
             "save_document",
             json!({
                 "title": "Active Duplicate Key Document",
-                "body": "Occupies f14-web-key while web_document is archived.",
+                "body": "Takes f14-web-key over while web_document is archived.",
                 "tags": ["flow14"],
                 "external_key": "f14-web-key",
-                "reason": "occupy external_key for restore conflict check"
+                "reason": "a newer document takes the key"
             }),
         )
         .await?;
     let dup_web_id = json_str(&dup_web, "id")?.to_string();
-
-    alice
-        .post_status(
-            &restore_path,
-            json!({ "expected_version": web_archived_ver }),
-            StatusCode::CONFLICT,
-        )
-        .await?;
-
-    env.tool_ok(
-        alice_jwt,
-        "manage_document",
-        json!({ "action": "archive", "id": dup_web_id, "expected_version": 1, "reason": "clear duplicate key" }),
-    )
-    .await?;
 
     let res_json = alice
         .post_json(
@@ -1478,6 +1532,21 @@ pub async fn archive_restore(
     assert_eq!(res_json["id"], web_document_id);
     assert_eq!(res_json["changed"], true);
     assert!(res_json["archived_at"].is_null());
+    // The key stays with the newer document.
+    let keyed = env
+        .tool_ok(
+            alice_jwt,
+            "get_document",
+            json!({ "space": env.alice_space, "external_key": "f14-web-key" }),
+        )
+        .await?;
+    assert_eq!(keyed["id"], dup_web_id);
+    env.tool_ok(
+        alice_jwt,
+        "manage_document",
+        json!({ "action": "archive", "id": dup_web_id, "expected_version": 1, "reason": "seed bulk archive" }),
+    )
+    .await?;
 
     assert_eq!(
         alice
@@ -1747,43 +1816,6 @@ pub async fn archive_restore(
             "reason": "stale version"
         }),
         "VERSION_CONFLICT",
-    )
-    .await?;
-
-    let mcp_dup_id = json_str(
-        &env.tool_ok(
-            alice_jwt,
-            "save_document",
-            json!({
-                "title": "MCP Duplicate Key",
-                "body": "Occupies f14-mcp-key.",
-                "tags": ["flow14"],
-                "external_key": "f14-mcp-key",
-                "reason": "occupy f14-mcp-key"
-            }),
-        )
-        .await?,
-        "id",
-    )?
-    .to_string();
-
-    env.tool_err(
-        alice_jwt,
-        "manage_document",
-        json!({
-            "action": "restore",
-            "id": mcp_res_id,
-            "expected_version": mcp_arch_ver,
-            "reason": "should conflict on external_key"
-        }),
-        "EXTERNAL_KEY_CONFLICT",
-    )
-    .await?;
-
-    env.tool_ok(
-        alice_jwt,
-        "manage_document",
-        json!({ "action": "archive", "id": mcp_dup_id, "expected_version": 1, "reason": "clear duplicate" }),
     )
     .await?;
 

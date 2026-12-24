@@ -648,7 +648,7 @@ pub async fn query_expiring_documents(
                    e.id, e.space, e.title, ",
                 $snippet,
                 " AS snippet,
-                   e.tags, i.external_key, e.starts_on, e.ends_on, e.days_left,
+                   e.tags, context.document_key(i.id, i.space, i.external_key) AS external_key, e.starts_on, e.ends_on, e.days_left,
                    i.version, e.updated_at, i.updated_by, i.archived_at,
                    context.my_document_access(i.id) AS my_access_level
                  FROM context.expiring_soon e
@@ -732,7 +732,7 @@ pub async fn query_browse_documents(
                 "SELECT
                    i.id, i.space, i.title,
                    left(regexp_replace(i.body, E'[\\r\\n\\t ]+', ' ', 'g'), 240) AS snippet,
-                   i.tags, i.external_key, i.starts_on, i.ends_on,
+                   i.tags, context.document_key(i.id, i.space, i.external_key) AS external_key, i.starts_on, i.ends_on,
                    CASE WHEN i.ends_on IS NOT NULL
                      THEN FLOOR(EXTRACT(EPOCH FROM (i.ends_on - now())) / 86400)::integer
                      ELSE NULL
@@ -862,7 +862,9 @@ pub async fn load_document_links_by_dir(
         ($join_col:literal, $where_col:literal, $order:literal) => {
             concat!(
                 "SELECT l.relation, l.note, l.created_by, l.created_at,
-                        i.id AS document_id, i.space, i.title, i.external_key, i.version, i.updated_at, i.archived_at
+                        i.id AS document_id, i.space, i.title,
+                        context.document_key(i.id, i.space, i.external_key) AS external_key,
+                        i.version, i.updated_at, i.archived_at
                  FROM context.document_links l
                  JOIN context.documents i ON i.id = l.",
                 $join_col,
@@ -1003,7 +1005,8 @@ pub async fn get_document_detail_in_tx(
                 $len_param,
                 "::integer) AS body,
                    char_length(body)::integer AS body_total_chars,
-                   tags, external_key, starts_on, ends_on,
+                   tags, context.document_key(id, space, external_key) AS external_key,
+                   starts_on, ends_on,
                    CASE WHEN ends_on IS NOT NULL
                      THEN FLOOR(EXTRACT(EPOCH FROM (ends_on - now())) / 86400)::integer
                      ELSE NULL
@@ -1046,7 +1049,8 @@ pub async fn get_document_detail_in_tx(
             "3",
             "4",
             "NULL::timestamptz",
-            "context.active_documents WHERE space = $1 AND external_key = $2"
+            "context.active_documents
+             WHERE id = (SELECT f.document_id FROM context.find_document_by_key($1, $2) f)"
         ))
         .bind(space)
         .bind(external_key)

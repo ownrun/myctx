@@ -7,6 +7,8 @@ These records explain why we chose a design. For current behavior see
 
 **Proposed** &nbsp; [Unified, permission-aware search](0006-search-execution.md)
 
+**Proposed** &nbsp; [Give each person their own document keys](0008-document-keys.md)
+
 <a name="accepted-decisions"></a>
 
 ## 1. Accepted decisions

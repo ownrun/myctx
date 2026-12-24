@@ -18,8 +18,8 @@ use myctx_store::documents::{
     ExpiringSearchFilter, GetDocumentParams, MAX_EXPIRING_FILTER_DAYS, SearchDocumentsQuery,
 };
 use myctx_store::{
-    MemberOrder, access_level_str, classify_file_storage, load_my_circles, load_whoami,
-    lock_active_document_for_share, require_vault_usage,
+    MemberOrder, access_level_str, classify_file_storage, load_document_acl_rows, load_my_circles,
+    load_whoami, lock_active_document_for_share, require_vault_usage,
 };
 use rmcp::model::CallToolResult;
 use serde_json::json;
@@ -141,7 +141,9 @@ pub async fn orient(
 
                 let recent_documents = if recent_limit > 0 {
                     sqlx::query(
-                        "SELECT id, space, title, tags, external_key, ends_on, version, updated_at
+                        "SELECT id, space, title, tags,
+                                context.document_key(id, space, external_key) AS external_key,
+                                ends_on, version, updated_at
                          FROM context.active_documents
                          WHERE (
                            $1::text IS NULL
@@ -590,7 +592,7 @@ struct ValidatedSaveFields {
     title: Option<DocumentTitle>,
     starts_on: Option<DateTime<Utc>>,
     ends_on: Option<DateTime<Utc>>,
-    external_key: Option<String>,
+    external_key: Option<ExternalKey>,
     tags: Option<Vec<String>>,
     aliases: Option<Vec<String>>,
 }
@@ -638,10 +640,11 @@ pub async fn save_document(
         title: input.title.take().map(DocumentTitle::try_new).transpose()?,
         starts_on: parse_opt_timestamp(input.starts_on.as_deref(), "starts_on")?,
         ends_on: parse_opt_timestamp(input.ends_on.as_deref(), "ends_on")?,
-        external_key: match input.external_key.as_deref() {
-            None => None,
-            Some(raw) => Some(ExternalKey::try_new(raw)?.into_inner()),
-        },
+        external_key: input
+            .external_key
+            .take()
+            .map(ExternalKey::try_new)
+            .transpose()?,
         tags: match input.tags.as_deref() {
             None => None,
             Some(raw) => Some(Tag::normalize_document_tags(raw)?),
@@ -663,12 +666,14 @@ pub async fn save_document(
 }
 
 // Match the embedding invalidation triggers using the rows actually written,
-// including the conflict branch of an external-key upsert.
+// including the conflict branch of an import-key upsert.
 macro_rules! returning_saved_document {
     ($statement:literal) => {
         concat!(
             $statement,
-            " RETURNING id, space, title, tags, external_key, starts_on, ends_on,
+            " RETURNING id, space, title, tags,
+                        context.document_key(id, space, external_key) AS external_key,
+                        starts_on, ends_on,
                         version, created_at, updated_at, updated_by,
                         old.id IS NULL AS created,
                         old.version IS DISTINCT FROM new.version AS modified,
@@ -678,10 +683,28 @@ macro_rules! returning_saved_document {
     };
 }
 
-fn saved_document(
-    deps: &ToolDeps,
-    (row, aliases_changed): (PgRow, bool),
-) -> Result<CallToolResult, AppError> {
+struct SavedRow {
+    row: PgRow,
+    external_key: Option<String>,
+    /// Search aliases and the caller's key change without a new document version.
+    changed: bool,
+}
+
+async fn set_document_key(
+    tx: &mut sqlx::PgConnection,
+    id: Uuid,
+    key: Option<&str>,
+) -> Result<bool, AppError> {
+    sqlx::query_scalar("SELECT context.set_document_key($1, $2)")
+        .bind(id)
+        .bind(key)
+        .fetch_one(tx)
+        .await
+        .map_err(AppError::from_sqlx)
+}
+
+fn saved_document(deps: &ToolDeps, saved: SavedRow) -> Result<CallToolResult, AppError> {
+    let row = saved.row;
     let tags: Vec<String> = row.get("tags");
     if !tags.iter().any(|tag| tag == "no-embed") {
         if row.get("was_excluded") {
@@ -690,13 +713,13 @@ fn saved_document(
             deps.pools.wake_embeddings();
         }
     }
-    let changed = row.get::<bool, _>("modified") || aliases_changed;
+    let changed = row.get::<bool, _>("modified") || saved.changed;
     json_success(&SaveDocumentOutput {
         id: row.get("id"),
         space: row.get("space"),
         title: row.get("title"),
         tags,
-        external_key: row.get("external_key"),
+        external_key: saved.external_key,
         starts_on: row.get("starts_on"),
         ends_on: row.get("ends_on"),
         version: row.get("version"),
@@ -810,7 +833,7 @@ async fn update_existing_document(
                 .bind(tags.as_deref())
                 .bind(starts_on)
                 .bind(ends_on)
-                .bind(external_key.as_deref())
+                .bind(external_key.as_ref().filter(|key| key.is_import()).map(ExternalKey::as_str))
                 .bind(clear_starts_on)
                 .bind(clear_ends_on)
                 .bind(clear_external_key)
@@ -819,8 +842,17 @@ async fn update_existing_document(
                 .map_err(AppError::from_sqlx)?;
 
                 if let Some(row) = updated {
-                    let aliases_changed = save_search_aliases(tx, id, aliases.as_deref()).await?;
-                    return Ok((row, aliases_changed));
+                    let mut changed = save_search_aliases(tx, id, aliases.as_deref()).await?;
+                    let own_key = external_key.as_ref().filter(|key| !key.is_import());
+                    if clear_external_key || own_key.is_some() {
+                        changed |= set_document_key(tx, id, own_key.map(ExternalKey::as_str)).await?;
+                    }
+                    let external_key = if clear_external_key {
+                        None
+                    } else {
+                        external_key.map(ExternalKey::into_inner).or_else(|| row.get("external_key"))
+                    };
+                    return Ok(SavedRow { row, external_key, changed });
                 }
 
                 // Diagnostic lookup inside the same transaction
@@ -976,6 +1008,62 @@ async fn apply_create_only_acls(
     Ok(())
 }
 
+/// The document that the caller's own key names in this space, if there is one to update.
+async fn document_to_update(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    space: &str,
+    key: &ExternalKey,
+) -> Result<Option<Uuid>, AppError> {
+    // Two first saves under one key must not create two documents, also from two members of a circle.
+    sqlx::query(
+        "SELECT pg_advisory_xact_lock(
+           hashtextextended(concat_ws('/', $1, $2), 7105))",
+    )
+    .bind(space)
+    .bind(key.as_str())
+    .execute(&mut **tx)
+    .await
+    .map_err(AppError::from_sqlx)?;
+    let found = sqlx::query(
+        "SELECT f.document_id, f.usable, d.title, d.version
+         FROM context.find_document_by_key($1, $2) f
+         JOIN context.documents d ON d.id = f.document_id
+         -- The caller's own key on a document they can no longer edit goes to a new document.
+         WHERE f.usable OR NOT EXISTS (
+           SELECT FROM context.document_keys k
+           WHERE k.document_id = f.document_id AND k.space = $1 AND k.key = $2 AND k.current)",
+    )
+    .bind(space)
+    .bind(key.as_str())
+    .fetch_optional(&mut **tx)
+    .await
+    .map_err(AppError::from_sqlx)?;
+    let Some(found) = found else {
+        return Ok(None);
+    };
+    let id: Uuid = found.get("document_id");
+    if found.get("usable") {
+        return Ok(Some(id));
+    }
+    let title: String = found.get("title");
+    let version: i32 = found.get("version");
+    let (members, circles) = load_document_acl_rows(tx, id, MemberOrder::UsernameAsc).await?;
+    let members: Vec<String> = members.into_iter().map(|m| m.member).collect();
+    let circles: Vec<String> = circles.into_iter().map(|c| c.circle).collect();
+    Err(AppError::tool_with_details(
+        McpErrorCode::ExternalKeyConflict,
+        format!(
+            "Nothing was saved. In `{space}`, this external_key already names document {id}, which others can read. If you can edit it and want to write there, update it by `id` and pass `external_key` to use the key yourself. Otherwise choose another key."
+        ),
+        json!({
+            "document_id": id,
+            "title": title,
+            "version": version,
+            "readable_by": { "members": members, "circles": circles },
+        }),
+    ))
+}
+
 async fn create_or_upsert_document(
     deps: &ToolDeps,
     auth: &AuthUser,
@@ -1036,6 +1124,42 @@ async fn create_or_upsert_document(
         .pools
         .with_user_tx(ctx, move |tx| {
             Box::pin(async move {
+                let own_key = external_key.as_ref().filter(|key| !key.is_import());
+                if let Some(key) = own_key
+                    && let Some(id) = document_to_update(tx, &space, key).await?
+                {
+                    // A document that has just left the space must not receive this save.
+                    let row = sqlx::query(returning_saved_document!(
+                        "UPDATE context.documents
+                         SET
+                           title     = $3,
+                           body      = COALESCE($4, body),
+                           tags      = COALESCE($5, tags),
+                           starts_on = COALESCE($6, starts_on),
+                           ends_on   = COALESCE($7, ends_on)
+                         WHERE id = $1 AND space = $2 AND archived_at IS NULL"
+                    ))
+                    .bind(id)
+                    .bind(&space)
+                    .bind(title.as_str())
+                    .bind(&body)
+                    .bind(&tags)
+                    .bind(starts_on)
+                    .bind(ends_on)
+                    .fetch_optional(&mut **tx)
+                    .await
+                    .map_err(AppError::from_sqlx)?
+                    .ok_or_else(|| {
+                        AppError::tool(
+                            McpErrorCode::ExternalKeyConflict,
+                            "The document under this external_key was moved or archived during the save. Retry.",
+                        )
+                    })?;
+                    let changed = save_search_aliases(tx, id, aliases.as_deref()).await?;
+                    let external_key = external_key.map(ExternalKey::into_inner);
+                    return Ok(SavedRow { row, external_key, changed });
+                }
+
                 // NULL external keys never conflict with the partial unique index.
                 // An upsert keeps the fields the caller left out.
                 let row = sqlx::query(returning_saved_document!(
@@ -1056,17 +1180,21 @@ async fn create_or_upsert_document(
                 .bind(&tags)
                 .bind(starts_on)
                 .bind(ends_on)
-                .bind(&external_key)
+                .bind(external_key.as_ref().filter(|key| key.is_import()).map(ExternalKey::as_str))
                 .fetch_one(&mut **tx)
                 .await
                 .map_err(AppError::from_sqlx)?;
 
                 let document_id: Uuid = row.get("id");
-                let aliases_changed = save_search_aliases(tx, document_id, aliases.as_deref()).await?;
+                let changed = save_search_aliases(tx, document_id, aliases.as_deref()).await?;
+                if let Some(key) = own_key {
+                    set_document_key(tx, document_id, Some(key.as_str())).await?;
+                }
                 if row.get("created") {
                     apply_create_only_acls(tx, document_id, &create_co_owners, &create_circles).await?;
                 }
-                Ok((row, aliases_changed))
+                let external_key = external_key.map(ExternalKey::into_inner);
+                Ok(SavedRow { row, external_key, changed })
             })
         })
         .await?;

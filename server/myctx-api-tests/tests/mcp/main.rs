@@ -102,6 +102,14 @@ async fn direct_and_raw_uploads() -> Result<()> {
 }
 
 #[tokio::test]
+async fn keys_in_a_circle() -> Result<()> {
+    with_server(async |env| {
+        circles_and_links::keys_in_a_circle(env, &env.alice_jwt()?, &env.bob_jwt()?).await
+    })
+    .await
+}
+
+#[tokio::test]
 async fn document_links() -> Result<()> {
     with_server(async |env| {
         circles_and_links::document_links(env, &env.alice_jwt()?, &env.bob_jwt()?).await

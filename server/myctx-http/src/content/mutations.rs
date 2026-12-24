@@ -13,8 +13,7 @@ use myctx_oauth::WebSessionUser;
 use myctx_store::agents;
 use myctx_store::documents as documents_domain;
 use myctx_store::secrets::{
-    self as secrets_domain, MAX_SECRET_DATA_BYTES, MAX_SECRET_KEYS, RevokeScope, SecretLookup,
-    UpsertSecretParams,
+    self as secrets_domain, MAX_SECRET_DATA_BYTES, MAX_SECRET_KEYS, RevokeScope, UpsertSecretParams,
 };
 use myctx_store::{format_opt_ts, format_ts};
 use myctx_wire::OkResponse;
@@ -257,14 +256,9 @@ async fn post_api_content_document_secret_reveal(
     let (requested_version, reason) = parse_secret_reveal_body(&body).map_err(bad_request)?;
     let tx_ctx = state.write_tx(session.user_id, reason);
 
-    let revealed = secrets_domain::reveal_secret(
-        &state.pools,
-        &tx_ctx,
-        SecretLookup::ById(document_id),
-        requested_version,
-        false,
-    )
-    .await?;
+    let revealed =
+        secrets_domain::reveal_secret(&state.pools, &tx_ctx, document_id, requested_version, false)
+            .await?;
     Ok(no_cache_json(&SecretRevealResponse {
         document_id: revealed.document_id,
         space: revealed.space,

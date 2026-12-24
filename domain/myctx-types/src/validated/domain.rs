@@ -244,6 +244,17 @@ impl ExternalKey {
     pub fn as_str(&self) -> &str {
         self.as_ref()
     }
+
+    /// `email|thread|paperless:<source id>:...` names a source record. Any other key is a
+    /// person's own. Keep in step with `documents_external_key_check`.
+    pub fn is_import(&self) -> bool {
+        let mut parts = self.as_str().splitn(3, ':');
+        matches!(parts.next(), Some("email" | "thread" | "paperless"))
+            && parts.next().is_some_and(|id| {
+                id.len() == 32 && id.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+            })
+            && parts.next().is_some()
+    }
 }
 
 // ============================================================================

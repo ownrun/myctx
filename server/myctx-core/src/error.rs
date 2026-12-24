@@ -293,11 +293,6 @@ impl AppError {
                                 McpErrorCode::OwnerAccessRequired,
                                 "This action requires owner access on the document or circle.",
                             )
-                        } else if detail == "personal_space_key" {
-                            Self::tool(
-                                McpErrorCode::InvalidInput,
-                                "Only the owner of a personal space can set `external_key` there. Retry without `external_key`.",
-                            )
                         } else if detail == "source_key_reserved" {
                             Self::tool(
                                 McpErrorCode::InvalidInput,
@@ -360,6 +355,13 @@ impl AppError {
                             Self::tool(
                                 McpErrorCode::ExternalKeyConflict,
                                 "An active document with this external_key already exists in the target space.",
+                            )
+                        } else if detail == "document_key_in_use"
+                            || constraint == "idx_document_keys_current"
+                        {
+                            Self::tool(
+                                McpErrorCode::ExternalKeyConflict,
+                                "You already use this external_key for another active document in this space. Update that document or choose another key.",
                             )
                         } else if constraint == "circles_pkey" {
                             Self::tool(

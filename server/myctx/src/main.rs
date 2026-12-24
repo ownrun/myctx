@@ -542,8 +542,10 @@ async fn main() -> Result<()> {
 
 /// One-shot commands print results on stdout, so their warnings go to stderr.
 fn init_command_tracing() {
-    let env_filter =
-        EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("warn,sqlx=error"));
+    let env_filter = EnvFilter::try_from_default_env().unwrap_or_else(|_| {
+        // Migrations report what they could not keep as PostgreSQL warnings.
+        EnvFilter::new("warn,sqlx=error,sqlx::postgres::notice=warn")
+    });
     tracing_subscriber::fmt()
         .with_env_filter(env_filter)
         .with_writer(std::io::stderr)

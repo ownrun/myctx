@@ -138,27 +138,22 @@ BEGIN
   SELECT count(*) INTO v_cnt FROM context.expiring_soon WHERE space = 's_family' AND title = 'Expired Car Insurance' AND days_left < 0;
   IF v_cnt <> 1 THEN RAISE EXCEPTION 'FAIL: overdue insurance missing negative days_left'; END IF;
 
-  -- 8. Reordering tags during an ON CONFLICT upsert is a no-op
-  INSERT INTO context.documents (space, tags, title, body, external_key)
-  VALUES ('s_family', ARRAY['google_doc', 'travel'], 'Doc A', 'Body 1', 'google_doc:doc-a')
+  -- 8. Reordering tags is a no-op
+  INSERT INTO context.documents (space, tags, title, body)
+  VALUES ('s_family', ARRAY['google_doc', 'travel'], 'Doc A', 'Body 1')
   RETURNING id INTO v_doc_id;
 
   SELECT count(*) INTO v_audit_before FROM context.audit_log WHERE document_id = v_doc_id;
-  INSERT INTO context.documents (space, tags, title, body, external_key)
-  VALUES ('s_family', ARRAY['travel', 'google_doc'], 'Doc A', 'Body 1', 'google_doc:doc-a')
-  ON CONFLICT (space, external_key) WHERE external_key IS NOT NULL AND archived_at IS NULL
-  DO UPDATE SET tags = EXCLUDED.tags, title = EXCLUDED.title, body = EXCLUDED.body;
+  UPDATE context.documents SET tags = ARRAY['travel', 'google_doc'], title = 'Doc A', body = 'Body 1'
+  WHERE id = v_doc_id;
   SELECT count(*) INTO v_audit_after FROM context.audit_log WHERE document_id = v_doc_id;
   IF v_audit_after <> v_audit_before THEN
-    RAISE EXCEPTION 'FAIL: reordering tags during upsert wrote spurious audit row';
+    RAISE EXCEPTION 'FAIL: reordering tags wrote spurious audit row';
   END IF;
 
-  INSERT INTO context.documents (space, tags, title, body, external_key)
-  VALUES ('s_family', ARRAY['google_doc', 'travel'], 'Doc A', 'Body 2', 'google_doc:doc-a')
-  ON CONFLICT (space, external_key) WHERE external_key IS NOT NULL AND archived_at IS NULL
-  DO UPDATE SET tags = EXCLUDED.tags, title = EXCLUDED.title, body = EXCLUDED.body;
+  UPDATE context.documents SET body = 'Body 2' WHERE id = v_doc_id;
   SELECT count(*) INTO v_cnt FROM context.documents WHERE id = v_doc_id AND version = 2 AND body = 'Body 2';
-  IF v_cnt <> 1 THEN RAISE EXCEPTION 'FAIL: modified ON CONFLICT upsert did not bump to v2'; END IF;
+  IF v_cnt <> 1 THEN RAISE EXCEPTION 'FAIL: a changed body did not bump to v2'; END IF;
 
   RAISE NOTICE 'PASS: 03_search_and_views.sql';
 END $$;

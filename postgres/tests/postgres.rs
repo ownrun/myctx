@@ -126,6 +126,20 @@ async fn transactional_sql() -> Result<()> {
     .await
 }
 
+async fn commit_once_blocked(
+    admin: &sqlx::PgPool,
+    tx: sqlx::Transaction<'_, sqlx::Postgres>,
+) -> sqlx::Result<()> {
+    while !sqlx::query_scalar::<_, bool>(
+        "SELECT EXISTS (SELECT FROM pg_stat_activity
+         WHERE datname = current_database() AND cardinality(pg_blocking_pids(pid)) > 0)",
+    )
+    .fetch_one(admin)
+    .await?
+    {}
+    tx.commit().await
+}
+
 // The RLS check of an insert that waits for the document lock still sees the old owner.
 #[tokio::test]
 async fn former_owner_cannot_regain_a_moved_document() -> Result<()> {
@@ -146,8 +160,8 @@ async fn former_owner_cannot_regain_a_moved_document() -> Result<()> {
         ] {
             let mut tx = begin_role_tx(&db.admin, "myctx_vault", ben).await?;
             let doc: Uuid = sqlx::query_scalar(
-                "INSERT INTO context.documents (space, title, external_key)
-                 VALUES ('trip', 'Planted', 'journal') RETURNING id",
+                "INSERT INTO context.documents (space, title)
+                 VALUES ('trip', 'Planted') RETURNING id",
             )
             .fetch_one(&mut *tx)
             .await?;
@@ -171,19 +185,9 @@ async fn former_owner_cannot_regain_a_moved_document() -> Result<()> {
             }
 
             let mut back = begin_role_tx(&db.admin, "myctx_vault", ben).await?;
-            let commit_once_blocked = async {
-                while !sqlx::query_scalar::<_, bool>(
-                    "SELECT EXISTS (SELECT FROM pg_stat_activity
-                     WHERE datname = current_database() AND cardinality(pg_blocking_pids(pid)) > 0)",
-                )
-                .fetch_one(&db.admin)
-                .await?
-                {}
-                leave.commit().await
-            };
             let (committed, regained) = tokio::time::timeout(Duration::from_secs(10), async {
                 tokio::join!(
-                    commit_once_blocked,
+                    commit_once_blocked(&db.admin, leave),
                     sqlx::query(regain).bind(doc).execute(&mut *back)
                 )
             })
@@ -197,15 +201,110 @@ async fn former_owner_cannot_regain_a_moved_document() -> Result<()> {
             );
             back.rollback().await?;
 
-            let key: Option<String> = sqlx::query_scalar(
-                "UPDATE context.documents SET archived_at = now() WHERE id = $1 AND space = 'ana'
-                 RETURNING external_key",
-            )
-            .bind(doc)
-            .fetch_one(&db.admin)
-            .await?;
-            assert_eq!(key.as_deref(), Some("journal"), "nobody else can read it now");
+            let space: String =
+                sqlx::query_scalar("SELECT space FROM context.documents WHERE id = $1")
+                    .bind(doc)
+                    .fetch_one(&db.admin)
+                    .await?;
+            assert_eq!(space, "ana");
         }
+        Ok(())
+    })
+    .await
+}
+
+// A rename must carry over a key that someone else is setting on one of the user's documents.
+#[tokio::test]
+async fn a_rename_waits_for_an_open_key() -> Result<()> {
+    isolated(async |db| {
+        db.prepare().await?;
+        let ana = db.create_user("ana").await?;
+        let ben = db.create_user("ben").await?;
+        let mut tx = begin_role_tx(&db.admin, "myctx_vault", ana).await?;
+        let doc: Uuid = sqlx::query_scalar(
+            "INSERT INTO context.documents (space, title) VALUES ('ana', 'Plan') RETURNING id",
+        )
+        .fetch_one(&mut *tx)
+        .await?;
+        sqlx::query(
+            "INSERT INTO context.document_members (document_id, user_id, role)
+             VALUES ($1, $2, 'write')",
+        )
+        .bind(doc)
+        .bind(ben)
+        .execute(&mut *tx)
+        .await?;
+        tx.commit().await?;
+
+        let mut key = begin_role_tx(&db.admin, "myctx_vault", ben).await?;
+        sqlx::query("SELECT context.set_document_key($1, 'plan')")
+            .bind(doc)
+            .execute(&mut *key)
+            .await?;
+        let (set, renamed) = tokio::time::timeout(Duration::from_secs(10), async {
+            tokio::join!(
+                commit_once_blocked(&db.admin, key),
+                db.admin
+                    .execute("UPDATE context.users SET username = 'anna' WHERE username = 'ana'")
+            )
+        })
+        .await
+        .context("the rename never waited for the key")?;
+        set?;
+        renamed?;
+        let kept: (String, bool) = sqlx::query_as(
+            "SELECT space, current FROM context.document_keys WHERE document_id = $1",
+        )
+        .bind(doc)
+        .fetch_one(&db.admin)
+        .await?;
+        assert_eq!(kept, ("anna".to_string(), true));
+        Ok(())
+    })
+    .await
+}
+
+// A move ends the keys it can see. A key set meanwhile must not stay on the old space.
+#[tokio::test]
+async fn a_key_waits_for_an_open_move() -> Result<()> {
+    isolated(async |db| {
+        db.prepare().await?;
+        let ana = db.create_user("ana").await?;
+        let mut tx = begin_role_tx(&db.admin, "myctx_vault", ana).await?;
+        tx.execute("INSERT INTO context.circles (name) VALUES ('trip')")
+            .await?;
+        let doc: Uuid = sqlx::query_scalar(
+            "INSERT INTO context.documents (space, title) VALUES ('ana', 'Plan') RETURNING id",
+        )
+        .fetch_one(&mut *tx)
+        .await?;
+        tx.commit().await?;
+
+        let mut leave = begin_role_tx(&db.admin, "myctx_vault", ana).await?;
+        sqlx::query("UPDATE context.documents SET space = 'trip' WHERE id = $1")
+            .bind(doc)
+            .execute(&mut *leave)
+            .await?;
+        let mut key = begin_role_tx(&db.admin, "myctx_vault", ana).await?;
+        let (moved, set) = tokio::time::timeout(Duration::from_secs(10), async {
+            tokio::join!(
+                commit_once_blocked(&db.admin, leave),
+                sqlx::query("SELECT context.set_document_key($1, 'plan')")
+                    .bind(doc)
+                    .execute(&mut *key)
+            )
+        })
+        .await
+        .context("the key never waited for the move")?;
+        moved?;
+        set?;
+        key.commit().await?;
+        let space: String =
+            sqlx::query_scalar("SELECT space FROM context.document_keys WHERE document_id = $1")
+                .bind(doc)
+                .fetch_one(&db.admin)
+                .await?;
+        assert_eq!(space, "trip");
         Ok(())
     })
     .await
