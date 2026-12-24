@@ -2744,10 +2744,19 @@ async fn verify_preview_facets_versions_and_relations(
         supersedes_link["document"]["title"],
         "Old Roadmap Predecessor"
     );
-    assert_eq!(
-        supersedes_link["document"]["external_key"],
-        "shared-roadmap-key"
-    );
+    // Alice's key relates the two documents for her. Bob does not see it.
+    assert!(!rel_txt.contains("shared-roadmap-key"), "{rel_txt}");
+    let alice_rel = alice
+        .get_json(&format!(
+            "/api/content/documents/{ver_document_id}/relations"
+        ))
+        .await?;
+    let predecessor = json_arr(&alice_rel, "related")?
+        .iter()
+        .find(|r| r["id"] == pred_document_id.to_string())
+        .context("expected the document under the same key")?;
+    assert_eq!(predecessor["relation_kind"], "predecessor");
+    assert_eq!(predecessor["external_key"], "shared-roadmap-key");
     assert!(
         supersedes_link["document"]["version"]
             .as_i64()
@@ -2868,10 +2877,8 @@ async fn verify_preview_facets_versions_and_relations(
 
     let related = json_arr(&rel, "related")?;
     assert!(
-        related
-            .iter()
-            .any(|r| r["id"] == pred_document_id.to_string() && r["relation_kind"] == "predecessor"),
-        "expected archived predecessor in related: {related:?}"
+        !related.iter().any(|r| r["relation_kind"] == "predecessor"),
+        "Alice's key must not relate documents for Bob: {related:?}"
     );
     assert!(
         related.iter().any(|r| {

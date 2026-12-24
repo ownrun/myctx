@@ -16,13 +16,6 @@ use crate::{
 pub const MAX_SECRET_KEYS: usize = 64;
 pub const MAX_SECRET_DATA_BYTES: usize = 65_536;
 
-/// Lookup key for revealing a vault secret in the Console.
-#[derive(Debug, Clone)]
-pub enum SecretLookup {
-    ById(Uuid),
-    ByExternalKey { space: String, external_key: String },
-}
-
 /// Audited secret reveal result (custom `Debug` redacts `data`).
 pub struct RevealedSecret {
     pub document_id: Uuid,
@@ -110,7 +103,7 @@ pub struct UpsertSecretResult {
 pub async fn reveal_secret(
     pools: &DbPools,
     ctx: &TxContext,
-    lookup: SecretLookup,
+    document_id: Uuid,
     requested_version: Option<i32>,
     include_versions_available: bool,
 ) -> Result<RevealedSecret, AppError> {
@@ -142,120 +135,66 @@ pub async fn reveal_secret(
                     updated_by: Option<String>,
                 }
 
-                let loaded = match lookup {
-                    SecretLookup::ById(id) => {
-                        let sql = if requested_version.is_some() {
-                            "SELECT m.id, m.space, s.version
-                             FROM vault.secrets s
-                             CROSS JOIN LATERAL context.vault_parent_document_meta(s.document_id, false) m
-                             WHERE s.document_id = $1::uuid"
-                        } else {
-                            "SELECT m.id, m.space, s.version, s.data, s.updated_at, s.updated_by
-                             FROM vault.secrets s
-                             CROSS JOIN LATERAL context.vault_parent_document_meta(s.document_id, false) m
-                             WHERE s.document_id = $1::uuid"
-                        };
-                        let row = sqlx::query(sql)
-                            .bind(id)
-                            .fetch_optional(&mut **tx)
-                            .await
-                            .map_err(AppError::from_sqlx)?
-                            .ok_or_else(|| {
-                                AppError::tool(
-                                    McpErrorCode::NotFound,
-                                    "Secret not found for this document.",
-                                )
-                            })?;
+                let sql = if requested_version.is_some() {
+                    "SELECT m.id, m.space, s.version
+                     FROM vault.secrets s
+                     CROSS JOIN LATERAL context.vault_parent_document_meta(s.document_id, false) m
+                     WHERE s.document_id = $1::uuid"
+                } else {
+                    "SELECT m.id, m.space, s.version, s.data, s.updated_at, s.updated_by
+                     FROM vault.secrets s
+                     CROSS JOIN LATERAL context.vault_parent_document_meta(s.document_id, false) m
+                     WHERE s.document_id = $1::uuid"
+                };
+                let row = sqlx::query(sql)
+                    .bind(document_id)
+                    .fetch_optional(&mut **tx)
+                    .await
+                    .map_err(AppError::from_sqlx)?
+                    .ok_or_else(|| {
+                        AppError::tool(
+                            McpErrorCode::NotFound,
+                            "Secret not found for this document.",
+                        )
+                    })?;
 
-                        let (title, ends_on) = if has_context_read {
-                            let ctx_row = sqlx::query(
-                                "SELECT title, ends_on FROM context.documents WHERE id = $1::uuid",
-                            )
-                            .bind(id)
-                            .fetch_optional(&mut **tx)
-                            .await
-                            .map_err(AppError::from_sqlx)?;
-                            match ctx_row {
-                                Some(cr) => (Some(cr.get("title")), cr.get("ends_on")),
-                                None => (None, None),
-                            }
-                        } else {
-                            (None, None)
-                        };
+                let (title, ends_on) = if has_context_read {
+                    let ctx_row = sqlx::query(
+                        "SELECT title, ends_on FROM context.documents WHERE id = $1::uuid",
+                    )
+                    .bind(document_id)
+                    .fetch_optional(&mut **tx)
+                    .await
+                    .map_err(AppError::from_sqlx)?;
+                    match ctx_row {
+                        Some(cr) => (Some(cr.get("title")), cr.get("ends_on")),
+                        None => (None, None),
+                    }
+                } else {
+                    (None, None)
+                };
 
-                        LoadedSecretRow {
-                            document_id: row.get("id"),
-                            space: row.get("space"),
-                            title,
-                            ends_on,
-                            latest_version: row.get("version"),
-                            data: if requested_version.is_none() {
-                                Some(row.try_get("data").map_err(AppError::from_sqlx)?)
-                            } else {
-                                None
-                            },
-                            updated_at: if requested_version.is_none() {
-                                Some(row.get("updated_at"))
-                            } else {
-                                None
-                            },
-                            updated_by: if requested_version.is_none() {
-                                Some(row.get("updated_by"))
-                            } else {
-                                None
-                            },
-                        }
-                    }
-                    SecretLookup::ByExternalKey {
-                        space,
-                        external_key,
-                    } => {
-                        let sql = if requested_version.is_some() {
-                            "SELECT i.id, i.space, i.title, i.ends_on, s.version
-                             FROM context.documents i
-                             JOIN vault.secrets s ON s.document_id = i.id
-                             WHERE i.space = $1 AND i.external_key = $2 AND i.archived_at IS NULL"
-                        } else {
-                            "SELECT i.id, i.space, i.title, i.ends_on, s.version, s.data, s.updated_at, s.updated_by
-                             FROM context.documents i
-                             JOIN vault.secrets s ON s.document_id = i.id
-                             WHERE i.space = $1 AND i.external_key = $2 AND i.archived_at IS NULL"
-                        };
-                        let row = sqlx::query(sql)
-                            .bind(space)
-                            .bind(external_key)
-                            .fetch_optional(&mut **tx)
-                            .await
-                            .map_err(AppError::from_sqlx)?
-                            .ok_or_else(|| {
-                                AppError::tool(
-                                    McpErrorCode::NotFound,
-                                    "Secret not found for this document.",
-                                )
-                            })?;
-                        LoadedSecretRow {
-                            document_id: row.get("id"),
-                            space: row.get("space"),
-                            title: Some(row.get("title")),
-                            ends_on: row.get("ends_on"),
-                            latest_version: row.get("version"),
-                            data: if requested_version.is_none() {
-                                Some(row.try_get("data").map_err(AppError::from_sqlx)?)
-                            } else {
-                                None
-                            },
-                            updated_at: if requested_version.is_none() {
-                                Some(row.get("updated_at"))
-                            } else {
-                                None
-                            },
-                            updated_by: if requested_version.is_none() {
-                                Some(row.get("updated_by"))
-                            } else {
-                                None
-                            },
-                        }
-                    }
+                let loaded = LoadedSecretRow {
+                    document_id: row.get("id"),
+                    space: row.get("space"),
+                    title,
+                    ends_on,
+                    latest_version: row.get("version"),
+                    data: if requested_version.is_none() {
+                        Some(row.try_get("data").map_err(AppError::from_sqlx)?)
+                    } else {
+                        None
+                    },
+                    updated_at: if requested_version.is_none() {
+                        Some(row.get("updated_at"))
+                    } else {
+                        None
+                    },
+                    updated_by: if requested_version.is_none() {
+                        Some(row.get("updated_by"))
+                    } else {
+                        None
+                    },
                 };
 
                 let document_id = loaded.document_id;

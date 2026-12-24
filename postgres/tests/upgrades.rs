@@ -107,6 +107,7 @@ async fn migrator_and_revert() -> Result<()> {
         verify_document_rename(&ctx_pool, eph_admin).await?;
         verify_native_embeddings(&ctx_pool, eph_admin).await?;
         verify_page_words(&ctx_pool).await?;
+        verify_document_keys(&ctx_pool).await?;
         ctx_pool.close().await;
         Ok(())
     })
@@ -402,6 +403,124 @@ async fn verify_page_words(pool: &sqlx::PgPool) -> Result<()> {
     .fetch_one(pool)
     .await?;
     assert!(preserved, "upgrade lost page words, sections or embeddings");
+    Ok(())
+}
+
+// Each key goes to the user who set it. The documents keep their versions and history.
+async fn verify_document_keys(pool: &sqlx::PgPool) -> Result<()> {
+    let before_keys = RevertArgs {
+        database_url: None,
+        steps: None,
+        to: Some(20261224000003),
+        dry_run: false,
+        yes: true,
+    };
+    cmd_revert(pool, &before_keys).await?;
+    pool.execute("INSERT INTO context.users(username) VALUES ('keys_mom'),('keys_dad')")
+        .await?;
+    // The owner role skips the guard, as if dad had planted the key before the guard existed.
+    pool.execute(
+        r#"DO $$
+        DECLARE
+          mom uuid := context.resolve_user_id('keys_mom');
+          source text := repeat('0123456789abcdef', 2);
+          doc uuid;
+        BEGIN
+          PERFORM set_config('myctx.scopes', 'console:full', true);
+          PERFORM set_config('myctx.user_id', mom::text, true);
+          INSERT INTO context.documents(space,title,external_key) VALUES ('keys_mom','Planted','own') RETURNING id INTO doc;
+          PERFORM set_config('myctx.user_id', context.resolve_user_id('keys_dad')::text, true);
+          UPDATE context.documents SET external_key = 'journal' WHERE id = doc;
+          PERFORM set_config('myctx.user_id', mom::text, true);
+          UPDATE context.documents SET title = 'Planted and edited' WHERE id = doc;
+          INSERT INTO context.documents(space,title,external_key,archived_at) VALUES ('keys_mom','Old taxes','taxes',now());
+          INSERT INTO context.documents(space,title,external_key) VALUES
+            ('keys_mom','Taxes','taxes'),
+            ('keys_mom','Detached','trip:detached:01234567'),
+            ('keys_mom','Mail','email:' || source || ':1');
+          PERFORM set_config('myctx.user_id', '', true);
+          INSERT INTO context.documents(space,title,external_key,created_by) VALUES ('keys_mom','By operator','ops','context');
+        END $$"#,
+    )
+    .await?;
+    // The record of a merge into mom is newer than her own, and lee went through two merges.
+    pool.execute(
+        r#"INSERT INTO context.audit_log(table_name,action,space,changed_by,changed_fields,new_data)
+           VALUES ('context.users','UPDATE','keys_mom','context','{merged_into_user_id}','{"into_user_id":"x"}');
+           INSERT INTO context.users(username) VALUES ('keys_lee'),('keys_lee2'),('keys_lee3');
+           DO $$ BEGIN
+             PERFORM set_config('myctx.scopes', 'console:full', true);
+             PERFORM set_config('myctx.user_id', context.resolve_user_id('keys_mom')::text, true);
+             INSERT INTO context.documents(space,title,external_key) VALUES ('keys_mom','After merge','later');
+             PERFORM set_config('myctx.user_id', context.resolve_user_id('keys_lee')::text, true);
+             INSERT INTO context.documents(space,title,external_key) VALUES ('keys_lee','Twice merged','chain');
+             PERFORM set_config('myctx.user_id', '', true);
+           END $$;
+           UPDATE context.users SET enabled = false, merged_into_user_id = context.resolve_user_id('keys_lee2')
+           WHERE username = 'keys_lee';
+           UPDATE context.users SET enabled = false, merged_into_user_id = context.resolve_user_id('keys_lee3')
+           WHERE username = 'keys_lee2'"#,
+    )
+    .await?;
+    // Someone else takes the old username before the upgrade.
+    pool.execute("UPDATE context.users SET username = 'keys_mum' WHERE username = 'keys_mom'")
+        .await?;
+    pool.execute("INSERT INTO context.users(username) VALUES ('keys_mom')")
+        .await?;
+
+    let versions = "SELECT array_agg((id, version, updated_at)::text ORDER BY id)
+         FROM context.documents WHERE space = 'keys_mum'";
+    let before: Vec<String> = sqlx::query_scalar(versions).fetch_one(pool).await?;
+    let keys = "SELECT concat_ws(' ', u.username, k.space, k.key, d.title, k.current)
+         FROM context.document_keys k
+         JOIN context.users u ON u.id = k.user_id
+         JOIN context.documents d ON d.id = k.document_id
+         WHERE k.space LIKE 'keys\\_%' ORDER BY 1";
+    let imports = "SELECT title || ' ' || split_part(external_key, ':', 1)
+         FROM context.documents WHERE space = 'keys_mum' AND external_key IS NOT NULL ORDER BY 1";
+    let expected = [
+        "keys_dad keys_mum journal Planted and edited t",
+        "keys_lee3 keys_lee chain Twice merged t",
+        "keys_mum keys_mum later After merge t",
+        "keys_mum keys_mum taxes Old taxes f",
+        "keys_mum keys_mum taxes Taxes t",
+    ];
+    cmd_migrate(pool).await?;
+    let moved: Vec<String> = sqlx::query_scalar(keys).fetch_all(pool).await?;
+    assert_eq!(moved, expected);
+    let kept: Vec<String> = sqlx::query_scalar(imports).fetch_all(pool).await?;
+    assert_eq!(kept, ["Mail email"]);
+
+    // Going back must not plant dad's key in mom's space again, nor revive a key that ended.
+    pool.execute(
+        "WITH d AS (INSERT INTO context.documents(space,title,archived_at)
+                    VALUES ('keys_dad','Returned',now()) RETURNING id)
+         INSERT INTO context.document_keys(document_id,user_id,space,key,current)
+         SELECT id, context.resolve_user_id('keys_dad'), 'keys_dad', 'ended', false FROM d",
+    )
+    .await?;
+    cmd_revert(pool, &before_keys).await?;
+    let revived: bool = sqlx::query_scalar(
+        "SELECT EXISTS (SELECT FROM context.documents WHERE external_key = 'ended')",
+    )
+    .fetch_one(pool)
+    .await?;
+    assert!(!revived, "the downgrade revived a key that had ended");
+    let restored: Vec<String> = sqlx::query_scalar(imports).fetch_all(pool).await?;
+    assert_eq!(
+        restored,
+        [
+            "After merge later",
+            "Mail email",
+            "Old taxes taxes",
+            "Taxes taxes"
+        ]
+    );
+    cmd_migrate(pool).await?;
+    let moved: Vec<String> = sqlx::query_scalar(keys).fetch_all(pool).await?;
+    assert_eq!(moved, expected[2..]);
+    let after: Vec<String> = sqlx::query_scalar(versions).fetch_one(pool).await?;
+    assert_eq!(before, after, "the migration changed document versions");
     Ok(())
 }
 

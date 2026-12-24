@@ -1,7 +1,8 @@
 -- Authorization and ranking share one statement snapshot. The function
 -- returns candidates only. Keep ordinary file hints private until the
 -- selected page is read under the invoker's live file and page policies.
-SELECT i.id,i.space,i.title,w.query_terms AS terms,i.tags,i.external_key,i.starts_on,i.ends_on,
+SELECT i.id,i.space,i.title,w.query_terms AS terms,i.tags,
+       context.document_key(i.id,i.space,i.external_key) AS external_key,i.starts_on,i.ends_on,
        floor(extract(epoch FROM (i.ends_on-now()))/86400)::integer AS days_left,
        i.version,i.updated_at,i.updated_by,i.created_at,i.archived_at,
        w.relevance AS score,w.match_kind AS match_type,w.exact AS exact_title,

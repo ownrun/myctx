@@ -100,7 +100,7 @@ pub struct SaveDocumentInput {
     pub starts_on: Option<String>,
     /// `YYYY-MM-DD` or RFC 3339.
     pub ends_on: Option<String>,
-    /// Upsert slug in `space`. Omitted fields keep their values.
+    /// Your own upsert slug in `space`. Omitted fields keep their values.
     pub external_key: Option<String>,
     /// Create-only circle links.
     pub circles: Option<Vec<SaveDocumentCircleLink>>,

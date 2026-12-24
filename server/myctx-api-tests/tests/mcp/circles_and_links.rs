@@ -659,24 +659,50 @@ pub async fn circles_and_acls(
         }),
     )
     .await?;
-    // A writer can edit the document but not choose the key its owner's saves land on.
+    // A writer's key on this document is the writer's own. The owner's save under the same key
+    // stays private.
     let shared = env
         .tool_ok(bob_jwt, "get_document", json!({ "id": acl_document_id }))
         .await?;
-    let refused = env
-        .tool_err(
+    let keyed = env
+        .tool_ok(
             bob_jwt,
             "save_document",
             json!({
                 "id": acl_document_id,
                 "expected_version": shared["version"],
                 "external_key": "journal",
-                "reason": "set a key in another personal space"
+                "reason": "set my own key"
             }),
-            "INVALID_INPUT",
         )
         .await?;
-    assert!(json_str(&refused["error"], "message")?.contains("owner of a personal space"));
+    assert_eq!(keyed["outcome"], "updated");
+    assert_eq!(keyed["external_key"], "journal");
+    assert_eq!(keyed["version"], shared["version"]);
+    let seen = env
+        .tool_ok(alice_jwt, "get_document", json!({ "id": acl_document_id }))
+        .await?;
+    assert!(seen.get("external_key").is_none(), "{seen}");
+    let private = env
+        .tool_ok(
+            alice_jwt,
+            "save_document",
+            json!({
+                "title": "Journal",
+                "body": "for my eyes only",
+                "external_key": "journal",
+                "reason": "private save"
+            }),
+        )
+        .await?;
+    assert_eq!(private["outcome"], "created");
+    env.tool_err(
+        bob_jwt,
+        "get_document",
+        json!({ "id": private["id"] }),
+        "NOT_FOUND",
+    )
+    .await?;
     let bob_minted_ul = env
         .tool_ok(
             bob_jwt,
@@ -1393,6 +1419,146 @@ pub async fn family_documents(env: &TestServer, alice_jwt: &str) -> Result<(Stri
     let exhibit_id = json_str(&exhibit_res, "id")?.to_string();
 
     Ok((dossier_id, exhibit_id))
+}
+
+/// Members of a circle keep their own keys. A save under a key that another member uses there is
+/// refused, names the document and leaves it alone.
+pub async fn keys_in_a_circle(env: &TestServer, alice_jwt: &str, bob_jwt: &str) -> Result<()> {
+    let (dossier_id, _) = family_documents(env, alice_jwt).await?;
+    let mut save = json!({
+        "space": "family",
+        "title": "Bob's Dossier",
+        "body": "from bob",
+        "external_key": "e2e-dossier-i485",
+        "reason": "same key, other member"
+    });
+    let refused = env
+        .tool_err(
+            bob_jwt,
+            "save_document",
+            save.clone(),
+            "EXTERNAL_KEY_CONFLICT",
+        )
+        .await?;
+    let details = &refused["error"]["details"];
+    assert_eq!(details["document_id"], dossier_id);
+    assert_eq!(details["version"], 1);
+    assert_eq!(details["readable_by"]["circles"], json!(["family"]));
+    assert!(json_str(&refused["error"], "message")?.contains(&dossier_id));
+
+    // Reading by the key still works for every member.
+    let read = env
+        .tool_ok(
+            bob_jwt,
+            "get_document",
+            json!({ "space": "family", "external_key": "e2e-dossier-i485" }),
+        )
+        .await?;
+    assert_eq!(read["id"], dossier_id);
+    assert_eq!(read["title"], "I-485 Dossier");
+
+    // Bob takes the key for himself, and then his saves update the document.
+    env.tool_ok(
+        bob_jwt,
+        "save_document",
+        json!({
+            "id": dossier_id,
+            "expected_version": 1,
+            "external_key": "e2e-dossier-i485",
+            "reason": "use the same document"
+        }),
+    )
+    .await?;
+    let updated = env.tool_ok(bob_jwt, "save_document", save.clone()).await?;
+    assert_eq!(updated["id"], dossier_id);
+    assert_eq!(updated["outcome"], "updated");
+
+    // Clearing the key is his own business too.
+    let cleared = env
+        .tool_ok(
+            bob_jwt,
+            "save_document",
+            json!({
+                "id": dossier_id,
+                "expected_version": updated["version"],
+                "clear_fields": ["external_key"],
+                "reason": "stop using the key"
+            }),
+        )
+        .await?;
+    assert!(cleared.get("external_key").is_none(), "{cleared}");
+    env.tool_err(
+        bob_jwt,
+        "save_document",
+        save.clone(),
+        "EXTERNAL_KEY_CONFLICT",
+    )
+    .await?;
+
+    // Two first saves under one key end up in one document.
+    save["external_key"] = json!("bob-first-save");
+    save["space"] = json!(env.bob_role);
+    let (one, two) = tokio::join!(
+        env.tool_ok(bob_jwt, "save_document", save.clone()),
+        env.tool_ok(bob_jwt, "save_document", save.clone())
+    );
+    let (one, two) = (one?, two?);
+    assert_eq!(one["id"], two["id"]);
+    let mut outcomes = [json_str(&one, "outcome")?, json_str(&two, "outcome")?];
+    outcomes.sort_unstable();
+    assert_eq!(outcomes, ["created", "unchanged"]);
+
+    // From two members of a circle, one creates the document and the other is told about it.
+    save["external_key"] = json!("both-first-save");
+    save["space"] = json!("family");
+    let (one, two) = tokio::join!(
+        env.call_tool(alice_jwt, "save_document", save.clone()),
+        env.call_tool(bob_jwt, "save_document", save.clone())
+    );
+    let ((one_failed, one, _), (two_failed, two, _)) = (one?, two?);
+    assert_ne!(one_failed, two_failed, "{one} {two}");
+    let (created, refused) = if one_failed { (two, one) } else { (one, two) };
+    assert_eq!(refused["error"]["details"]["document_id"], created["id"]);
+
+    // Bob keyed Alice's document while he could edit it. Once he can only read it, his next save
+    // makes a new document and takes the key along.
+    let shared = env
+        .tool_ok(
+            alice_jwt,
+            "save_document",
+            json!({ "space": "family", "title": "Trip", "body": "Alice's", "reason": "plan a trip" }),
+        )
+        .await?;
+    env.tool_ok(
+        bob_jwt,
+        "save_document",
+        json!({
+            "id": shared["id"],
+            "expected_version": 1,
+            "external_key": "trip",
+            "reason": "use my own key"
+        }),
+    )
+    .await?;
+    env.tool_ok(
+        alice_jwt,
+        "manage_document_access",
+        json!({
+            "id": shared["id"],
+            "action": "set_circle_access",
+            "circle": "family",
+            "access": "read",
+            "reason": "final version"
+        }),
+    )
+    .await?;
+    save["external_key"] = json!("trip");
+    let own = env.tool_ok(bob_jwt, "save_document", save.clone()).await?;
+    assert_eq!(own["outcome"], "created");
+    assert_ne!(own["id"], shared["id"]);
+    let again = env.tool_ok(bob_jwt, "save_document", save).await?;
+    assert_eq!(again["id"], own["id"]);
+    Ok(())
 }
 
 pub async fn document_links(env: &TestServer, alice_jwt: &str, bob_jwt: &str) -> Result<()> {

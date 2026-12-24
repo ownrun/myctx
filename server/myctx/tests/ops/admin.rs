@@ -5,6 +5,7 @@ use myctx::sources::{
     EndpointBinding, ImapCredentials, ImapSourceConfig, ImapTlsMode, SourceAuditActor,
     SourceAuditMeta, SourceCipher, SourceConfig, SyncMode,
 };
+use myctx::validated::UserId;
 use myctx::{
     MergePersonalDocumentsPolicy, OwnershipTransferCircleArgs, OwnershipTransferDocumentArgs,
     UsersAddArgs, UsersInviteArgs, UsersLinkArgs, UsersMergeArgs, UsersUnlinkArgs, UsersUpdateArgs,
@@ -126,7 +127,7 @@ pub async fn users_and_ownership(env: &TestServer) -> Result<()> {
 
     let src_document_id: Uuid = sqlx::query_scalar(
         "INSERT INTO context.documents (space, title, body, external_key, created_by, updated_by)
-         VALUES ('dave_old', 'Src Note', 'body', 'ext:dup', 'dave_old', 'dave_old')
+         VALUES ('dave_old', 'Src Note', 'body', 'email:' || repeat('0123456789abcdef', 2) || ':1', 'dave_old', 'dave_old')
          RETURNING id",
     )
     .fetch_one(&mut *tx)
@@ -149,11 +150,75 @@ pub async fn users_and_ownership(env: &TestServer) -> Result<()> {
 
     let dst_dup_id: Uuid = sqlx::query_scalar(
         "INSERT INTO context.documents (space, title, body, external_key, created_by, updated_by)
-         VALUES ('dave', 'Dst Dup', 'body', 'ext:dup', 'dave', 'dave')
+         VALUES ('dave', 'Dst Dup', 'body', 'email:' || repeat('0123456789abcdef', 2) || ':1', 'dave', 'dave')
          RETURNING id",
     )
     .fetch_one(&mut *tx)
     .await?;
+    // Both use the key `plan` in their own space, and only `dave_old` uses `taxes`.
+    let seed_keys = |document: Uuid, user: UserId, space: &'static str, key: &'static str| {
+        sqlx::query(
+            "INSERT INTO context.document_keys (document_id, user_id, space, key)
+             VALUES ($1, $2, $3, $4)",
+        )
+        .bind(document)
+        .bind(user.as_uuid())
+        .bind(space)
+        .bind(key)
+    };
+    let mut src_keyed = Vec::new();
+    for key in ["plan", "taxes"] {
+        let id: Uuid = sqlx::query_scalar(
+            "INSERT INTO context.documents (space, title, created_by, updated_by)
+             VALUES ('dave_old', $1, 'dave_old', 'dave_old') RETURNING id",
+        )
+        .bind(key)
+        .fetch_one(&mut *tx)
+        .await?;
+        seed_keys(id, src_uid, "dave_old", key)
+            .execute(&mut *tx)
+            .await?;
+        src_keyed.push(id);
+    }
+    // An archived document of `dave` must not cost `dave_old` the active one.
+    let mut dst_keyed = Vec::new();
+    for (key, archived) in [("plan", false), ("taxes", true)] {
+        let id: Uuid = sqlx::query_scalar(
+            "INSERT INTO context.documents (space, title, archived_at, created_by, updated_by)
+             VALUES ('dave', $1, CASE WHEN $2 THEN now() END, 'dave', 'dave') RETURNING id",
+        )
+        .bind(key)
+        .bind(archived)
+        .fetch_one(&mut *tx)
+        .await?;
+        seed_keys(id, dst_uid, "dave", key)
+            .execute(&mut *tx)
+            .await?;
+        dst_keyed.push(id);
+    }
+    // `dave_old` also used `trip` on a document of `dave` that is now archived, and both keyed one
+    // document of `dave_old`.
+    let mut also_keyed = Vec::new();
+    for (space, key, archived) in [
+        ("dave", "trip", true),
+        ("dave_old", "trip", false),
+        ("dave_old", "both", false),
+    ] {
+        let id: Uuid = sqlx::query_scalar(
+            "INSERT INTO context.documents (space, title, archived_at, created_by, updated_by)
+             VALUES ($1, $2, CASE WHEN $3 THEN now() END, $1, $1) RETURNING id",
+        )
+        .bind(space)
+        .bind(key)
+        .bind(archived)
+        .fetch_one(&mut *tx)
+        .await?;
+        seed_keys(id, src_uid, space, key).execute(&mut *tx).await?;
+        also_keyed.push(id);
+    }
+    seed_keys(also_keyed[2], dst_uid, "dave_old", "both")
+        .execute(&mut *tx)
+        .await?;
     tx.commit().await?;
 
     let raw_key = [7u8; 32];
@@ -483,6 +548,22 @@ pub async fn users_and_ownership(env: &TestServer) -> Result<()> {
             .fetch_one(&ctx_pool)
             .await?;
     assert_eq!(moved_space, "dave");
+    let keys: Vec<(String, Uuid, Uuid)> = sqlx::query_as(
+        "SELECT space || ' ' || key, document_id, user_id FROM context.document_keys
+         WHERE current ORDER BY 1",
+    )
+    .fetch_all(&ctx_pool)
+    .await?;
+    assert_eq!(
+        keys,
+        [
+            ("dave both".to_string(), also_keyed[2], dst_uid.as_uuid()),
+            ("dave plan".to_string(), dst_keyed[0], dst_uid.as_uuid()),
+            ("dave taxes".to_string(), src_keyed[1], dst_uid.as_uuid()),
+            ("dave trip".to_string(), also_keyed[1], dst_uid.as_uuid()),
+        ],
+        "`dave` keeps `plan` and gets the keys of `dave_old` on active documents"
+    );
 
     let circle_still_linked: bool = sqlx::query_scalar(
         "SELECT EXISTS (SELECT 1 FROM context.document_circles WHERE document_id = $1 AND circle = 'shared_circle')",

@@ -71,7 +71,10 @@ pub async fn load(
     document_id: Uuid,
 ) -> Result<Option<DocumentRelations>, AppError> {
     let target = sqlx::query(
-        "SELECT id, space, body, tags, external_key
+        "SELECT id, space, body, tags,
+                COALESCE(external_key, (
+                  SELECT key FROM context.document_keys WHERE document_id = $1::uuid
+                )) AS external_key
          FROM context.documents
          WHERE id = $1::uuid",
     )
@@ -156,10 +159,15 @@ pub async fn load(
         && !ext_key.is_empty()
     {
         let pred_rows = sqlx::query(
-            "SELECT id, space, title, tags, external_key, version, updated_at, archived_at
+            "SELECT id, space, title, tags, context.document_key(id, space, external_key) AS external_key,
+                    version, updated_at, archived_at
              FROM context.documents
              WHERE id <> $1::uuid
-               AND external_key = $2::text
+               AND id = ANY(ARRAY(
+                 SELECT document_id FROM context.document_keys WHERE key = $2::text
+                 UNION ALL
+                 SELECT id FROM context.documents WHERE external_key = $2::text
+               ))
              ORDER BY archived_at NULLS FIRST, updated_at DESC, id DESC
              LIMIT $3",
         )
@@ -185,7 +193,8 @@ pub async fn load(
             extract_body_uuids(&target_body, document_id, MAX_REFERENCE_LIMIT as usize);
         if !outgoing_uuids.is_empty() {
             let out_rows = sqlx::query(
-                "SELECT id, space, title, tags, external_key, version, updated_at, archived_at
+                "SELECT id, space, title, tags, context.document_key(id, space, external_key) AS external_key,
+                    version, updated_at, archived_at
                  FROM context.documents
                  WHERE id = ANY($1::uuid[])
                    AND id <> $2::uuid
@@ -213,7 +222,8 @@ pub async fn load(
     if related.len() < MAX_RELATED_DOCUMENTS {
         let document_id_str = document_id.to_string();
         let in_rows = sqlx::query(
-            "SELECT id, space, title, tags, external_key, version, updated_at, archived_at
+            "SELECT id, space, title, tags, context.document_key(id, space, external_key) AS external_key,
+                    version, updated_at, archived_at
              FROM context.documents
              WHERE id <> $1::uuid
                AND archived_at IS NULL
@@ -246,7 +256,8 @@ pub async fn load(
         if !meaningful_tags.is_empty() {
             let tag_rows = sqlx::query(
                 "SELECT
-                   i.id, i.space, i.title, i.tags, i.external_key,
+                   i.id, i.space, i.title, i.tags,
+                   context.document_key(i.id, i.space, i.external_key) AS external_key,
                    i.version, i.updated_at, i.archived_at,
                    ARRAY(
                      SELECT t FROM unnest(i.tags) AS t

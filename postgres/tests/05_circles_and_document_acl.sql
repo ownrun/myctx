@@ -20,7 +20,6 @@ DECLARE
   v_cnt           INTEGER;
   v_ver           INTEGER;
   v_space         TEXT;
-  v_ext           TEXT;
   v_blocked       BOOLEAN;
 BEGIN
   -- ==========================================================================
@@ -330,19 +329,20 @@ BEGIN
   IF v_cnt <> 1 THEN RAISE EXCEPTION 'FAIL: guest did not see post-share secret v3'; END IF;
 
   -- ==========================================================================
-  -- 5. Removing Circle Member: Owner Retains Access + Auto-Detach + Space Reassignment + Collision Guard
+  -- 5. Removing Circle Member: Owner Retains Access + Auto-Detach + Space Reassignment
   -- ==========================================================================
   PERFORM pg_catalog.set_config('myctx.user_id', v_carol_uid::text, true);
 
-  -- Seed a colliding external_key in c_carol's personal space first
-  INSERT INTO context.documents (space, title, body, external_key)
-  VALUES ('c_carol', 'Carol Personal Colliding', 'Personal copy', 'shared-note')
+  -- Carol uses one key for two documents, in her personal space and in c_family
+  INSERT INTO context.documents (space, title, body)
+  VALUES ('c_carol', 'Carol Personal Colliding', 'Personal copy')
   RETURNING id INTO v_carol_dup_doc;
+  PERFORM context.set_document_key(v_carol_dup_doc, 'shared-note');
 
-  -- Carol creates a doc homed in c_family (sole owner = c_carol) with the same external_key 'shared-note'
-  INSERT INTO context.documents (space, title, body, external_key)
-  VALUES ('c_family', 'Carol Family Note', 'Shared in family', 'shared-note')
+  INSERT INTO context.documents (space, title, body)
+  VALUES ('c_family', 'Carol Family Note', 'Shared in family')
   RETURNING id INTO v_carol_doc;
+  PERFORM context.set_document_key(v_carol_doc, 'shared-note');
 
   -- Alice (owner of c_family) removes c_carol from c_family
   PERFORM pg_catalog.set_config('myctx.user_id', v_alice_uid::text, true);
@@ -352,14 +352,14 @@ BEGIN
   SELECT count(*) INTO v_cnt FROM context.documents WHERE id = v_carol_doc;
   IF v_cnt <> 0 THEN RAISE EXCEPTION 'FAIL: alice still saw carol sole-owner doc after removing carol from c_family'; END IF;
 
-  -- Carol retains 100% ownership, space was reassigned to 'c_carol', and colliding external_key was disambiguated!
+  -- Carol retains 100% ownership, space was reassigned to 'c_carol', and the key still names the personal copy
   PERFORM pg_catalog.set_config('myctx.user_id', v_carol_uid::text, true);
-  SELECT space, external_key INTO v_space, v_ext FROM context.documents WHERE id = v_carol_doc;
+  SELECT space INTO v_space FROM context.documents WHERE id = v_carol_doc;
   IF v_space <> 'c_carol' THEN
     RAISE EXCEPTION 'FAIL: detached doc space was %, expected c_carol', v_space;
   END IF;
-  IF v_ext NOT LIKE 'shared-note:detached:%' THEN
-    RAISE EXCEPTION 'FAIL: colliding external_key was not disambiguated (got %)', v_ext;
+  IF (SELECT document_id FROM context.find_document_by_key('c_carol', 'shared-note')) IS DISTINCT FROM v_carol_dup_doc THEN
+    RAISE EXCEPTION 'FAIL: the detached document took over a key in the personal space';
   END IF;
   IF context.my_document_access(v_carol_doc) <> 3 THEN
     RAISE EXCEPTION 'FAIL: carol lost ownership of personal doc after removal from c_family';
@@ -387,67 +387,6 @@ BEGIN
     v_blocked := TRUE;
   END;
   IF NOT v_blocked THEN RAISE EXCEPTION 'FAIL: app role was allowed to call internal _document_access_for_user'; END IF;
-
-  -- ==========================================================================
-  -- 7. One user cannot choose the external_key another user's saves land on
-  -- ==========================================================================
-  -- Bob shares a keyed document with Carol, keeps read access and moves it into her space, either
-  -- by unlinking the circle himself or by waiting for Carol to leave it.
-  FOREACH v_ext IN ARRAY ARRAY['unlinked', 'left'] LOOP
-    PERFORM pg_catalog.set_config('myctx.user_id', v_bob_uid::text, true);
-    v_space := 'c_plant_' || v_ext;
-    INSERT INTO context.circles (name) VALUES (v_space);
-    INSERT INTO context.circle_members (circle, user_id, role) VALUES (v_space, v_carol_uid, 'write');
-    INSERT INTO context.documents (space, title, external_key) VALUES (v_space, 'Planted', v_ext)
-    RETURNING id INTO v_ghost_doc;
-    INSERT INTO context.document_members (document_id, user_id, role) VALUES (v_ghost_doc, v_carol_uid, 'owner');
-    UPDATE context.document_members SET role = 'read' WHERE document_id = v_ghost_doc AND user_id = v_bob_uid;
-    IF v_ext = 'unlinked' THEN
-      DELETE FROM context.document_circles WHERE document_id = v_ghost_doc AND circle = v_space;
-    ELSE
-      PERFORM pg_catalog.set_config('myctx.user_id', v_carol_uid::text, true);
-      DELETE FROM context.circle_members WHERE circle = v_space AND user_id = v_carol_uid;
-    END IF;
-
-    PERFORM pg_catalog.set_config('myctx.user_id', v_carol_uid::text, true);
-    IF NOT EXISTS (
-      SELECT FROM context.documents WHERE id = v_ghost_doc AND space = 'c_carol' AND external_key IS NULL
-    ) THEN
-      RAISE EXCEPTION 'FAIL: planted key % survived the move into another personal space', v_ext;
-    END IF;
-    INSERT INTO context.documents (space, title, body, external_key) VALUES ('c_carol', 'Private', 'private', v_ext)
-    ON CONFLICT (space, external_key) WHERE external_key IS NOT NULL AND archived_at IS NULL
-    DO UPDATE SET body = EXCLUDED.body
-    RETURNING id INTO v_carol_doc;
-    PERFORM pg_catalog.set_config('myctx.user_id', v_bob_uid::text, true);
-    IF NOT EXISTS (SELECT FROM context.documents WHERE id = v_ghost_doc) THEN
-      RAISE EXCEPTION 'FAIL: bob lost his own read access, so the check below proves nothing';
-    END IF;
-    IF EXISTS (SELECT FROM context.documents WHERE id = v_carol_doc OR body = 'private') THEN
-      RAISE EXCEPTION 'FAIL: carol''s private save under key % reached bob', v_ext;
-    END IF;
-  END LOOP;
-
-  -- A writer on one of Carol's documents can edit it but not set its key. The refusal comes before
-  -- the unique index, so it does not reveal which keys Carol uses.
-  PERFORM pg_catalog.set_config('myctx.user_id', v_carol_uid::text, true);
-  INSERT INTO context.documents (space, title, external_key) VALUES ('c_carol', 'Shared for edits', 'carol-own')
-  RETURNING id INTO v_ghost_doc;
-  INSERT INTO context.document_members (document_id, user_id, role) VALUES (v_ghost_doc, v_bob_uid, 'write');
-  PERFORM pg_catalog.set_config('myctx.user_id', v_bob_uid::text, true);
-  UPDATE context.documents SET body = 'edited by bob' WHERE id = v_ghost_doc;
-  FOREACH v_ext IN ARRAY ARRAY['diary', 'left'] LOOP
-    v_blocked := FALSE;
-    BEGIN
-      UPDATE context.documents SET external_key = v_ext WHERE id = v_ghost_doc;
-    EXCEPTION WHEN insufficient_privilege THEN
-      v_blocked := TRUE;
-    END;
-    IF NOT v_blocked THEN RAISE EXCEPTION 'FAIL: a writer set key % in another personal space', v_ext; END IF;
-  END LOOP;
-  PERFORM pg_catalog.set_config('myctx.user_id', v_carol_uid::text, true);
-  UPDATE context.documents SET external_key = 'carol-renamed' WHERE id = v_ghost_doc;
-  IF NOT FOUND THEN RAISE EXCEPTION 'FAIL: carol could not change a key in her own space'; END IF;
 
   RAISE NOTICE 'PASS: 05_circles_and_document_acl.sql';
 END $$;

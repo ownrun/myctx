@@ -851,18 +851,27 @@ pub async fn filtered_search(env: &TestServer) -> Result<()> {
     // sorting must use updated_at before cutting the candidate window.
     let mut tx = env.begin_vault_tx(env.alice_id).await?;
     let id: Uuid = sqlx::query_scalar(
-        "INSERT INTO context.documents(id,space,title,body,external_key,ends_on)
+        "INSERT INTO context.documents(id,space,title,body,ends_on)
         VALUES($1,context.acting_user(),'Archive','repo review '||repeat('garden ',300),
-            'email:abcdef12:1',now()+interval '1 day') RETURNING id",
+            now()+interval '1 day') RETURNING id",
     )
     .bind(Uuid::from_u128(1))
     .fetch_one(&mut *tx)
     .await?;
     tx.commit().await?;
+    // The test has no such source, so set the key past the guard, without a new version.
+    env.ephemeral_admin_pool
+        .execute(
+            "ALTER TABLE context.documents DISABLE TRIGGER USER;
+             UPDATE context.documents SET external_key='email:'||repeat('abcdef12',4)||':1'
+             WHERE title='Archive';
+             ALTER TABLE context.documents ENABLE TRIGGER USER",
+        )
+        .await?;
     let web = env.alice_web().await?;
     for filter in [
         "origin=email",
-        "source_prefix=abcdef12",
+        "source_prefix=abcdef12abcdef12abcdef12abcdef12",
         "expiring_days=3",
         "sort=title",
         "sort=version",

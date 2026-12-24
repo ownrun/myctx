@@ -834,7 +834,7 @@ async fn preflight_merge_collisions(
     personal_documents_policy: MergePersonalDocumentsPolicy,
     cipher: Option<&SourceCipher>,
 ) -> Result<(Vec<Uuid>, usize)> {
-    // 1. Preflight external_key collisions when moving personal documents.
+    // 1. Preflight import key collisions when moving personal documents.
     if personal_documents_policy == MergePersonalDocumentsPolicy::Move {
         let collisions: Vec<String> = sqlx::query_scalar(
             "SELECT s.external_key
@@ -1210,6 +1210,70 @@ async fn reconcile_merge_memberships(
     Ok(())
 }
 
+/// Give `dst` the keys of `src`. Where both use a key for an active document, `dst` keeps its own.
+/// Runs before the documents move, because a document that changes its space ends its keys.
+async fn hand_over_document_keys(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    src: &ResolvedUser,
+    dst: &ResolvedUser,
+    personal_documents_policy: MergePersonalDocumentsPolicy,
+) -> Result<()> {
+    let personal_space = match personal_documents_policy {
+        MergePersonalDocumentsPolicy::Move => &dst.username,
+        MergePersonalDocumentsPolicy::Archive => &src.username,
+    };
+    // One person has one key per document. Drop a key of `dst` that has ended, or that ends when the
+    // document moves, if `src` has a working one.
+    sqlx::query(
+        "DELETE FROM context.document_keys k USING context.document_keys s
+         WHERE k.user_id = $2 AND s.user_id = $1 AND s.document_id = k.document_id AND s.current
+           AND (NOT k.current OR (k.space = $3 AND k.space <> $4))",
+    )
+    .bind(src.id.as_uuid())
+    .bind(dst.id.as_uuid())
+    .bind(&src.username)
+    .bind(personal_space)
+    .execute(&mut **tx)
+    .await?;
+    // An archived document of `dst` gives the key up, as it would on the next save.
+    sqlx::query(
+        "UPDATE context.document_keys k SET current = false
+         FROM context.documents d
+         WHERE d.id = k.document_id AND d.archived_at IS NOT NULL AND k.user_id = $2 AND k.current
+           AND EXISTS (
+             SELECT FROM context.document_keys s
+             JOIN context.documents sd ON sd.id = s.document_id AND sd.archived_at IS NULL
+             WHERE s.user_id = $1 AND s.current AND s.key = k.key
+               AND CASE WHEN s.space = $3 THEN $4 ELSE s.space END = k.space)",
+    )
+    .bind(src.id.as_uuid())
+    .bind(dst.id.as_uuid())
+    .bind(&src.username)
+    .bind(personal_space)
+    .execute(&mut **tx)
+    .await?;
+    sqlx::query(
+        "INSERT INTO context.document_keys (document_id, user_id, space, key, current)
+         SELECT k.document_id, $2, CASE WHEN k.space = $3 THEN $4 ELSE k.space END, k.key, k.current
+         FROM context.document_keys k JOIN context.documents d ON d.id = k.document_id
+         WHERE k.user_id = $1
+         -- The first row wins if `src` used a key in both personal spaces.
+         ORDER BY d.archived_at IS NOT NULL
+         ON CONFLICT DO NOTHING",
+    )
+    .bind(src.id.as_uuid())
+    .bind(dst.id.as_uuid())
+    .bind(&src.username)
+    .bind(personal_space)
+    .execute(&mut **tx)
+    .await?;
+    sqlx::query("DELETE FROM context.document_keys WHERE user_id = $1")
+        .bind(src.id.as_uuid())
+        .execute(&mut **tx)
+        .await?;
+    Ok(())
+}
+
 async fn apply_merge_documents_sources_and_identities(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     src: &ResolvedUser,
@@ -1218,6 +1282,8 @@ async fn apply_merge_documents_sources_and_identities(
     src_source_ids: &[Uuid],
     cipher: Option<&SourceCipher>,
 ) -> Result<()> {
+    hand_over_document_keys(tx, src, dst, personal_documents_policy).await?;
+
     // Move or archive `src`'s personal-space documents.
     match personal_documents_policy {
         MergePersonalDocumentsPolicy::Move => {

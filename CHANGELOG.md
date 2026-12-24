@@ -21,6 +21,10 @@ WHERE d.external_key IS NOT NULL
 
 If the owner of the space does not recognize a key, clear `external_key` on that document and check its body and history for text saved there by mistake. Documents of a renamed user can appear even when that user chose the key.
 
+Each person now has their own document keys, which replaces the key rules above. Nobody else can see your `external_key`, change it or decide where your next save goes. In a circle, a save under a key that another member uses there is refused with the ID of that document. Update it by ID with the same `external_key` to use the key too. A key ends when its document leaves the space, and restoring an archived document no longer fails when a newer one has its key. See [the design](docs/decisions/0008-document-keys.md).
+
+The migration gives each existing key to the user who last set it. It drops a key and logs a warning when it cannot identify that user. Email and Paperless keys stay as they are. Run the query above before you upgrade, because keys leave the documents. Stop servers on older versions first, as they cannot save under a key afterwards.
+
 **Security:** The runtime database login could become the database owner through a temporary type. Runtime roles can no longer create temporary objects. The migration applies this when `context` owns the database, as in every documented setup. Otherwise, run `REVOKE TEMPORARY ON DATABASE <name> FROM PUBLIC` as the database owner.
 
 Startup no longer reads the whole audit log, which could stop a server with a long history from restarting.

@@ -1,0 +1,76 @@
+# Give each person their own document keys
+
+**Proposed**
+
+## 1. Context
+
+An agent can save a document under an `external_key` such as `journal`.
+Its next save with that key and space updates the same document instead of
+creating another.
+
+The key used to be a column on the document. Others can change a document
+or move it, so they could also decide where someone's next save went. Dad
+could key a shared document `journal`, keep read access and get it into
+Mom's personal space. Mom's next private save as `journal` then went into
+the document Dad could read.
+
+Clearing keys on some moves and refusing some writes closes the known
+routes. Every new way to move or share a document would need the same care.
+
+## 2. Decision
+
+A key belongs to the person who set it. It is stored with that person, the
+document and the space the document was in.
+
+- **Save.** Look up only the caller's own key. Update that document if it
+  is active, still in that space and the caller can edit it. Otherwise
+  create a document and point the key at it.
+- **Set.** Anyone who can edit a document can give it a key of their own.
+  Nobody can see, set or change another person's key.
+- **Move.** A key ends when its document leaves the space, because the
+  document may come back shared with others. It also ends when a newer
+  document takes it over. Set it again by document ID if you still want it.
+- **Imports.** Email and Paperless keys stay on the document. They say
+  where it came from, and only the owner of the source can set them.
+
+PostgreSQL enforces these rules. The [migration](../../postgres/migrations/20261224000004_document_keys.up.sql)
+defines the table, its policy and the functions that read and set keys.
+
+### 2.1 What happens in a circle?
+
+Two members may use one key for the same shared document. If Mom saves as
+`dossier` and only Dad uses that key there, a new document would be a
+silent duplicate, and an update would let Dad choose where her text goes.
+
+The save is refused instead. The error names the document and who can read
+it. Mom can update it by ID and take the key for herself, or choose another
+key. She only learns about documents she can already read. In a personal
+space other people's keys are never considered.
+
+### 2.2 What happens to existing keys?
+
+Each key goes to the person who last set it, according to the audit log. A
+planted key goes back to whoever planted it. If that person cannot be
+identified, the key is dropped with a warning and the document stays.
+Keys set after the upgrade are not in the audit log. If you revert the
+migration and upgrade again, each goes to the user who last set a key on that
+document before the first upgrade, or else to its creator.
+
+## 3. Alternatives considered
+
+- **Keep the column and add guards.** Smaller, but safe only while every
+  way to move or share a document is covered.
+- **Warn after saving into a shared document.** The text is already shared.
+- **Remove keys.** A retried save would create a duplicate.
+
+## 4. Consequences
+
+- Nobody else can redirect a save. Someone who co-owns a document can
+  still share it further.
+- Members of a circle no longer share a key automatically. Each member
+  other than the one who set it is refused once and then takes the key.
+- Setting or clearing a key does not create a document version or an audit
+  record. The audit log is readable by others who can read the document.
+- A document can show a key to one person and none to another.
+- Servers from before this change cannot save under a key after the
+  migration.
