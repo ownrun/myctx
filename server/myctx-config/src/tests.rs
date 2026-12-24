@@ -45,6 +45,7 @@ allowed_groups = ["myctx"]
     let cfg = Config::from_toml_and_secrets(toml, minimal_secrets())?;
     assert_eq!(cfg.server.public_base_url, "https://ctx.example.com");
     assert!(!cfg.server.allow_secrets);
+    assert!(!cfg.server.public_tool_list);
     assert_eq!(
         cfg.server.canonical_allowed_origins().len(),
         DEFAULT_ALLOWED_ORIGINS.len()

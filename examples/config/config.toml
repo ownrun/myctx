@@ -12,6 +12,7 @@
 bind_addr = "127.0.0.1:8090"         # use "0.0.0.0:8090" inside Docker / Podman
 public_base_url = "https://ctx.example.com"
 allow_secrets = false                # enable Console secrets and approved MCP reads
+public_tool_list = false             # list tools without sign-in (public demos and directories)
 
 [server.origins]
 base = "bundled"                     # "bundled" | "none"

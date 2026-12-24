@@ -54,6 +54,8 @@ pub struct RawServerConfig {
     #[serde(default)]
     allow_secrets: bool,
     #[serde(default)]
+    public_tool_list: bool,
+    #[serde(default)]
     origins: ServerOriginsConfig,
     #[serde(default = "default_db_max_connections")]
     db_max_connections: u32,
@@ -79,6 +81,8 @@ pub struct ServerConfig {
     pub public_base_url: String,
     /// Enable Console secrets and approval-gated MCP reads.
     pub allow_secrets: bool,
+    /// Answer MCP `initialize` and `tools/list` without a token. Tool calls still require one.
+    pub public_tool_list: bool,
     pub origins: ServerOriginsConfig,
     /// Normalized canonical browser origins (`base` + `additional`, deduplicated without `:443`).
     pub allowed_origins: Vec<String>,
@@ -169,6 +173,7 @@ pub fn resolve_raw_server(raw: RawServerConfig) -> Result<ServerConfig> {
         bind_addr: raw.bind_addr,
         public_base_url,
         allow_secrets: raw.allow_secrets,
+        public_tool_list: raw.public_tool_list,
         origins: raw.origins,
         allowed_origins,
         db_max_connections: raw.db_max_connections,
