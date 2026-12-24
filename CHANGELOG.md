@@ -1,5 +1,13 @@
 # Changelog
 
+## v0.1.5
+
+Unified keyword ranking and document grant checks onto a single search path, indexed long attachment pages with trigrams and word matching, and disabled PostgreSQL JIT compilation inside user transactions to lower search latency.
+
+Added opt-in unauthenticated MCP tool listing, made backchannel logout retryable, preserved typed Rust errors (enforced with Dylint), and refreshed Rust dependencies.
+
+Completed Leptos WebAssembly frontend feature, visual, responsive, and interaction parity across documents, files, circles, sources, approvals, and settings.
+
 ## v0.1.4
 
 Batched semantic search access checks in PostgreSQL and deferred attachment resolution until after hybrid rank fusion.
