@@ -1,5 +1,6 @@
 -- A filename, a field name and an extracted passage have independent visibility.
 BEGIN;
+\ir helpers/search_targets.sql
 INSERT INTO context.users(username) VALUES ('target_owner');
 INSERT INTO context.embedding_users VALUES (context.resolve_user_id('target_owner'),true);
 DO $$
@@ -59,8 +60,8 @@ BEGIN
   PERFORM set_config('myctx.agent_id','',true);
   PERFORM set_config('myctx.scopes','console:full',true);
   UPDATE vault.files SET is_secret=true WHERE id=attachment;
-  IF NOT EXISTS (SELECT FROM context.search_targets('boarding',true,1) WHERE page=1 AND excerpt IS NULL)
-     OR EXISTS (SELECT FROM context.search_targets('boarding',false,1)) THEN
+  IF NOT EXISTS (SELECT FROM pg_temp.search_targets('boarding',true,1) WHERE page=1 AND excerpt IS NULL)
+     OR EXISTS (SELECT FROM pg_temp.search_targets('boarding',false,1)) THEN
     RAISE EXCEPTION 'incorrect protected console result';
   END IF;
   PERFORM set_config('myctx.scopes','context:read',true);
@@ -78,12 +79,12 @@ BEGIN
   PERFORM set_config('myctx.scopes','context:read',true);
   PERFORM set_config('myctx.agent_id',agent,true);
   IF (SELECT count(*) FROM context.target_embeddings) <> 3 OR
-     NOT EXISTS (SELECT FROM context.search_targets('boarding',true,1) WHERE page=1 AND excerpt IS NULL) THEN
+     NOT EXISTS (SELECT FROM pg_temp.search_targets('boarding',true,1) WHERE page=1 AND excerpt IS NULL) THEN
     RAISE EXCEPTION 'missing approved search';
   END IF;
   PERFORM set_config('myctx.agent_id',other_agent,true);
   IF EXISTS (SELECT FROM context.target_embeddings WHERE page_no>0) OR
-     EXISTS (SELECT FROM context.search_targets('boarding',true,1)) THEN
+     EXISTS (SELECT FROM pg_temp.search_targets('boarding',true,1)) THEN
     RAISE EXCEPTION 'another agent used the approval';
   END IF;
   SET LOCAL ROLE myctx_vault;
@@ -93,7 +94,7 @@ BEGIN
   PERFORM set_config('myctx.agent_id',agent,true);
   PERFORM set_config('myctx.scopes','context:read',true);
   IF EXISTS (SELECT FROM context.target_embeddings WHERE page_no>0) OR
-     EXISTS (SELECT FROM context.search_targets('boarding',true,1)) THEN
+     EXISTS (SELECT FROM pg_temp.search_targets('boarding',true,1)) THEN
     RAISE EXCEPTION 'revoked access still used';
   END IF;
   PERFORM set_config('myctx.agent_id','',true);

@@ -1,6 +1,7 @@
 -- Check work in the real search function on a reusable plan. The index
 -- should avoid reading unrelated pages for rare and absent substrings.
 BEGIN;
+\ir helpers/search_targets.sql
 SET LOCAL plan_cache_mode = force_generic_plan;
 INSERT INTO context.users(username) VALUES ('page_owner'), ('page_other');
 DO $$
@@ -35,36 +36,14 @@ BEGIN
   -- Simulate a settled index after ingestion, independent of autovacuum.
   PERFORM gin_clean_pending_list('vault.file_pages_body_trgm'::regclass);
   ANALYZE vault.file_pages, vault.files, context.documents;
-  SET LOCAL myctx.keyword_search = 'on';
   PERFORM set_config('myctx.scopes','context:read,vault:read',true);
   SELECT pg_stat_get_xact_numscans('vault.file_pages_body_trgm'::regclass) INTO scans;
   SELECT pg_stat_get_xact_tuples_fetched('vault.file_pages_pkey'::regclass)
        + pg_stat_get_xact_tuples_fetched('vault.file_pages'::regclass)
        + pg_stat_get_xact_tuples_returned('vault.file_pages'::regclass) INTO fetched;
   SET LOCAL ROLE myctx_vault;
-  SELECT * INTO STRICT hit FROM context.search_targets('NEEDLE',true,1,NULL);
-  IF hit.file_id IS DISTINCT FROM pdf OR hit.page IS DISTINCT FROM 7
-     OR hit.excerpt IS DISTINCT FROM 'ExtraNeedle 7'
-     OR EXISTS (SELECT FROM context.search_targets('unmatched',true,1,NULL)) THEN
-    RAISE EXCEPTION 'wrong indexed page match: %',hit;
-  END IF;
-  RESET ROLE;
-  SELECT pg_stat_get_xact_numscans('vault.file_pages_body_trgm'::regclass)-scans INTO scans;
-  SELECT pg_stat_get_xact_tuples_fetched('vault.file_pages_pkey'::regclass)
-       + pg_stat_get_xact_tuples_fetched('vault.file_pages'::regclass)
-       + pg_stat_get_xact_tuples_returned('vault.file_pages'::regclass)-fetched INTO fetched;
-  IF scans<2 OR fetched>32 THEN
-    RAISE EXCEPTION 'rare and absent terms used % trigram scans and read % pages',scans,fetched;
-  END IF;
-  -- Check the store's keyword window independently of the legacy helper.
-  RESET myctx.keyword_search;
-  SELECT pg_stat_get_xact_numscans('vault.file_pages_body_trgm'::regclass) INTO scans;
-  SELECT pg_stat_get_xact_tuples_fetched('vault.file_pages_pkey'::regclass)
-       + pg_stat_get_xact_tuples_fetched('vault.file_pages'::regclass)
-       + pg_stat_get_xact_tuples_returned('vault.file_pages'::regclass) INTO fetched;
-  SET LOCAL ROLE myctx_vault;
-  SELECT w.doc_id,context.keyword_evidence(w.doc_id,w.evidence,'needle',1) AS matches INTO STRICT hit
-    FROM context.keyword_window('needle',NULL,NULL,false,10,NULL,true,false,NULL,NULL,true,1,true,'relevance') w;
+  SELECT w.doc_id,context.keyword_evidence(w.doc_id,w.evidence,'NEEDLE',1) AS matches INTO STRICT hit
+    FROM context.keyword_window('NEEDLE',NULL,NULL,false,10,NULL,true,false,NULL,NULL,true,1,true,'relevance') w;
   IF hit.doc_id IS DISTINCT FROM doc OR hit.matches->0->>'excerpt' IS DISTINCT FROM 'ExtraNeedle 7'
      OR EXISTS (SELECT FROM context.keyword_window('unmatched',NULL,NULL,false,10,NULL,true,false,
                                                    NULL,NULL,true,1,true,'relevance')) THEN
@@ -84,13 +63,11 @@ BEGIN
       WHERE evidence->0->>'page'='1')<>10 THEN
     RAISE EXCEPTION 'broad probe lost first-page matches';
   END IF;
-  SET LOCAL myctx.keyword_search = 'on';
-  SELECT count(*) INTO hits FROM context.search_targets('ordinary',true,1,NULL) WHERE page=1;
-  IF hits<>256 OR vault.keyword_page_candidates('ordinary',1) IS NOT NULL
-     OR (SELECT count(*) FROM context.search_targets('ex',true,1,NULL))<>1
-     OR (SELECT count(*) FROM context.search_targets('notes',true,1,NULL))<>256
-     OR EXISTS (SELECT FROM context.search_targets('needle',true,1,ARRAY[other_doc])) THEN
-    RAISE EXCEPTION 'common, short, filename-only or filtered search lost coverage';
+  SELECT count(*) INTO hits FROM pg_temp.search_targets('ordinary',true,1) WHERE page=1;
+  IF hits<>100
+     OR (SELECT count(*) FROM pg_temp.search_targets('ex',true,1))<>1
+     OR (SELECT count(*) FROM pg_temp.search_targets('notes',true,1))<>100 THEN
+    RAISE EXCEPTION 'common, short or filename-only search lost coverage';
   END IF;
 
   -- Imported OCR has no physical page number. The probe must treat
@@ -99,24 +76,23 @@ BEGIN
   INSERT INTO vault.file_pages(file_id,checksum,extractor,page_no,body)
     SELECT id,checksum,2,1,CASE WHEN id=pdf THEN 'Tax 50%_!\due' ELSE 'Tax 5000!\due' END
     FROM vault.files WHERE document_id IN (doc,other_doc);
-  IF vault.keyword_page_candidates('tax 50%_!\due',1) IS DISTINCT FROM ARRAY[pdf]
-     OR NOT EXISTS (SELECT FROM context.search_targets('"Tax 50%_!\due"',true,1,NULL)
-       WHERE file_id=pdf AND page IS NULL AND excerpt='Tax 50%_!\due') THEN
+  IF ARRAY(SELECT file_id FROM pg_temp.search_targets('"Tax 50%_!\due"',true,1)
+       WHERE page IS NULL AND excerpt='Tax 50%_!\due') IS DISTINCT FROM ARRAY[pdf] THEN
     RAISE EXCEPTION 'literal OCR matching changed';
   END IF;
 
-  -- Test the owner helper directly as well as the invoker query. Only
-  -- authorized, current ordinary files may contribute IDs or a fallback.
+  -- The probe runs with owner privileges. Only authorized, current
+  -- ordinary files may contribute a match.
   FOREACH scope IN ARRAY ARRAY['context:read','vault:read'] LOOP
     PERFORM set_config('myctx.scopes',scope,true);
-    IF vault.keyword_page_candidates('needle',1) IS DISTINCT FROM '{}'::uuid[] THEN
-      RAISE EXCEPTION 'candidate exposed to %',scope;
+    IF EXISTS (SELECT FROM pg_temp.search_targets('needle',true,1)) THEN
+      RAISE EXCEPTION 'page match exposed to %',scope;
     END IF;
   END LOOP;
   PERFORM set_config('myctx.scopes','console:full',true);
   PERFORM set_config('myctx.user_id',other_uid::text,true);
-  IF vault.keyword_page_candidates('ordinary',1) IS DISTINCT FROM '{}'::uuid[] THEN
-    RAISE EXCEPTION 'other account influenced candidate mode';
+  IF EXISTS (SELECT FROM pg_temp.search_targets('ordinary',true,1)) THEN
+    RAISE EXCEPTION 'page match exposed to another account';
   END IF;
   PERFORM set_config('myctx.user_id',uid::text,true);
   PERFORM set_config('myctx.scopes','context:read',true);
@@ -129,21 +105,19 @@ BEGIN
   END IF;
   PERFORM set_config('myctx.agent_id',agent,true);
   PERFORM set_config('myctx.scopes','context:read,vault:read',true);
-  IF vault.keyword_page_candidates('needle',1) IS DISTINCT FROM '{}'::uuid[]
-     OR EXISTS (SELECT FROM context.search_targets('needle',true,1,NULL))
-     OR (SELECT count(*) FROM context.search_targets('ordinary',true,1,NULL) t WHERE t.doc=other_doc)<>1 THEN
+  IF EXISTS (SELECT FROM pg_temp.search_targets('needle',true,1))
+     OR (SELECT count(*) FROM pg_temp.search_targets('ordinary',true,1) t WHERE t.doc=other_doc)<>1 THEN
     RAISE EXCEPTION 'selected agent saw the wrong pages';
   END IF;
   PERFORM set_config('myctx.agent_id','',true);
   PERFORM set_config('myctx.scopes','console:full',true);
   UPDATE vault.files SET is_secret=true WHERE id=pdf;
-  IF vault.keyword_page_candidates('needle',1) IS DISTINCT FROM '{}'::uuid[]
-     OR NOT EXISTS (SELECT FROM context.search_targets('needle',true,1,NULL)
+  IF NOT EXISTS (SELECT FROM pg_temp.search_targets('needle',true,1)
        WHERE file_id=pdf AND kind='secret_file' AND page=7 AND excerpt IS NULL) THEN
     RAISE EXCEPTION 'protected page used the ordinary index path';
   END IF;
   PERFORM set_config('myctx.scopes','context:read,vault:read',true);
-  IF EXISTS (SELECT FROM context.search_targets('needle',true,1,NULL)) THEN
+  IF EXISTS (SELECT FROM pg_temp.search_targets('needle',true,1)) THEN
     RAISE EXCEPTION 'protected text matched without approval';
   END IF;
 END;

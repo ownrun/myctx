@@ -1,5 +1,6 @@
 -- Search is discovery only, including for agents with document-only access.
 BEGIN;
+\ir helpers/search_targets.sql
 INSERT INTO context.users(username) VALUES ('search_author'), ('search_other');
 DO $$
 DECLARE
@@ -27,24 +28,24 @@ BEGIN
     (restricted,'wifi.pdf','application/pdf','protected',true);
   INSERT INTO vault.file_pages(file_id,checksum,extractor,page_no,body)
     SELECT id,checksum,1,2,'indexword' FROM vault.files WHERE id=pdf;
-  IF (SELECT count(*) FROM context.search_targets('wifi',true,1)) <> 5
-     OR (SELECT count(*) FROM context.search_targets('wifi',false,1)) <> 1
-     OR EXISTS (SELECT FROM context.search_targets('hiddenvalue',true,1))
-     OR EXISTS (SELECT FROM context.search_targets('privatekey',true,1))
-     OR EXISTS (SELECT FROM context.search_targets('indexword',true,2))
-     OR NOT EXISTS (SELECT FROM context.search_targets('indexword',true,1) WHERE page=2) THEN
+  IF (SELECT count(*) FROM pg_temp.search_targets('wifi',true,1)) <> 5
+     OR (SELECT count(*) FROM pg_temp.search_targets('wifi',false,1)) <> 1
+     OR EXISTS (SELECT FROM pg_temp.search_targets('hiddenvalue',true,1))
+     OR EXISTS (SELECT FROM pg_temp.search_targets('privatekey',true,1))
+     OR EXISTS (SELECT FROM pg_temp.search_targets('indexword',true,2))
+     OR NOT EXISTS (SELECT FROM pg_temp.search_targets('indexword',true,1) WHERE page=2) THEN
     RAISE EXCEPTION 'wrong search coverage';
   END IF;
   UPDATE vault.files SET is_secret=true WHERE id=pdf;
   PERFORM set_config('myctx.scopes','context:read,vault:read',true);
-  IF EXISTS (SELECT FROM context.search_targets('indexword',true,1)) THEN
+  IF EXISTS (SELECT FROM pg_temp.search_targets('indexword',true,1)) THEN
     RAISE EXCEPTION 'protected page still searchable';
   END IF;
   PERFORM set_config('myctx.scopes','console:full',true);
   INSERT INTO vault.files(document_id,filename,mime_type,data)
     VALUES (doc,'plain.txt','text/plain','ordinary');
   PERFORM set_config('myctx.user_id',other_uid::text,true);
-  IF EXISTS (SELECT FROM context.search_targets('wifi',true,1)) THEN
+  IF EXISTS (SELECT FROM pg_temp.search_targets('wifi',true,1)) THEN
     RAISE EXCEPTION 'search crossed account boundary';
   END IF;
 
@@ -59,16 +60,16 @@ BEGIN
   END IF;
   PERFORM set_config('myctx.scopes','context:read,vault:read',true);
   PERFORM set_config('myctx.agent_id',agent,true);
-  IF EXISTS (SELECT FROM context.search_targets('plain',true,1)) THEN
+  IF EXISTS (SELECT FROM pg_temp.search_targets('plain',true,1)) THEN
     RAISE EXCEPTION 'agent file limit ignored';
   END IF;
   SET LOCAL ROLE myctx_user;
   PERFORM set_config('myctx.scopes','context:read',true);
-  IF EXISTS (SELECT FROM context.search_targets('wifi',true,1) t WHERE t.doc=restricted)
-     OR (SELECT count(*) FROM context.search_targets('wifi password',true,1)
+  IF EXISTS (SELECT FROM pg_temp.search_targets('wifi',true,1) t WHERE t.doc=restricted)
+     OR (SELECT count(*) FROM pg_temp.search_targets('wifi password',true,1)
          WHERE kind='secret_field' AND label='wifi_password' AND excerpt IS NULL) <> 1
-     OR (SELECT count(*) FROM context.search_targets('wifi.pdf',true,1) WHERE kind='secret_file') <> 2
-     OR EXISTS (SELECT FROM context.search_targets('wifi',false,1)) THEN
+     OR (SELECT count(*) FROM pg_temp.search_targets('wifi.pdf',true,1) WHERE kind='secret_file') <> 2
+     OR EXISTS (SELECT FROM pg_temp.search_targets('wifi',false,1)) THEN
     RAISE EXCEPTION 'incorrect agent or field scope';
   END IF;
 END;

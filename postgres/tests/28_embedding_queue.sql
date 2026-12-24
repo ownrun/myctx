@@ -120,7 +120,7 @@ BEGIN
     IF EXISTS (SELECT FROM context.embedding_work WHERE profile='green') THEN RAISE EXCEPTION 'Retired job'; END IF;
     PERFORM pg_temp.take_jobs(ARRAY[personal]);
 
-    -- Eligible IDs and precomputed names cannot expand the requesting agent's selection.
+    -- Precomputed names cannot expand the requesting agent's selection.
     SET LOCAL ROLE myctx_vault;
     SET LOCAL myctx.scopes='context:read';
     SELECT id INTO STRICT aid FROM context.observe_agent(
@@ -131,7 +131,7 @@ BEGIN
     PERFORM set_config('myctx.agent_id',aid,true);
     SET LOCAL myctx.scopes='context:read,vault:read';
     SET LOCAL myctx.keyword_search='on';
-    IF ARRAY(SELECT id FROM context.rank_search('repo review',NULL,NULL,false,1,ARRAY[personal,shared]))
+    IF ARRAY(SELECT id FROM context.search('repo review'))
         IS DISTINCT FROM ARRAY[shared] OR EXISTS (SELECT FROM context.title_terms WHERE document_id=personal)
         OR EXISTS (SELECT FROM vault.file_terms WHERE file_id=attachment) THEN
         RAISE EXCEPTION 'Agent selection lost during filtered search';

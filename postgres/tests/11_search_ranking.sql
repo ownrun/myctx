@@ -42,9 +42,9 @@ BEGIN
   SELECT count(*) INTO v_cnt FROM context.search('northside', p_space => 'r_family');
   IF v_cnt <> 1 THEN RAISE EXCEPTION 'FAIL: word inside URL/email expected 1 hit, got %', v_cnt; END IF;
 
-  -- 2. A prefix of an unknown word expands to the vocabulary word, flagged as a non-exact match.
+  -- 2. A prefix finds a title word and counts as a title match.
   SELECT s.title, s.match_type INTO v_title, v_type FROM context.search('immig', p_space => 'r_family') s LIMIT 1;
-  IF v_title IS DISTINCT FROM 'Immigration timeline' OR v_type <> 'fuzzy' THEN
+  IF v_title IS DISTINCT FROM 'Immigration timeline' OR v_type <> 'title+fts' THEN
     RAISE EXCEPTION 'FAIL: prefix query got % (%)', v_title, v_type;
   END IF;
 
@@ -129,32 +129,28 @@ BEGIN
   SELECT count(*) INTO v_cnt
   FROM unnest(ARRAY[
     'context.search_norm(text)', 'context.search_vector(text, text[], text)',
-    'context.my_search_expansions(text)', 'context.trg_documents_search_vocab()',
+    'context.trg_documents_search_vocab()',
     'context.search_set_languages(regconfig[])'
   ]) AS f(sig)
   CROSS JOIN unnest(ARRAY['public', 'myctx_mcp']) AS r(rolname)
   WHERE pg_catalog.has_function_privilege(r.rolname, f.sig, 'EXECUTE');
   IF v_cnt <> 0 THEN RAISE EXCEPTION 'FAIL: % new function grant(s) to PUBLIC or myctx_mcp', v_cnt; END IF;
 
-  -- 10. Words of documents a user cannot read never reach that user's expansions or results.
+  -- 10. Words of documents a user cannot read never reach that user's results.
   PERFORM pg_catalog.set_config('myctx.user_id', v_bob_uid::text, true);
   INSERT INTO context.documents (space, title, body)
   VALUES ('r_bob', 'Bob private note', 'Codename zyxwvutsrq for the surprise party.');
 
-  SELECT count(*) INTO v_cnt FROM context.my_search_expansions('zyxwvutsr');
-  IF v_cnt <> 1 THEN RAISE EXCEPTION 'FAIL: owner expected 1 expansion for own word, got %', v_cnt; END IF;
   SELECT count(*) INTO v_cnt FROM context.search('zyxwvutsr');
   IF v_cnt <> 1 THEN RAISE EXCEPTION 'FAIL: owner typo search expected 1 hit, got %', v_cnt; END IF;
 
-  -- Without the context:read scope even the owner gets no expansions.
+  -- Without the context:read scope even the owner gets no results.
   PERFORM pg_catalog.set_config('myctx.scopes', 'sources:read', true);
-  SELECT count(*) INTO v_cnt FROM context.my_search_expansions('zyxwvutsr');
-  IF v_cnt <> 0 THEN RAISE EXCEPTION 'FAIL: expansions returned % word(s) without context:read', v_cnt; END IF;
+  SELECT count(*) INTO v_cnt FROM context.search('zyxwvutsr');
+  IF v_cnt <> 0 THEN RAISE EXCEPTION 'FAIL: typo search returned % hit(s) without context:read', v_cnt; END IF;
   PERFORM pg_catalog.set_config('myctx.scopes', 'context:read,context:write', true);
 
   PERFORM pg_catalog.set_config('myctx.user_id', v_alice_uid::text, true);
-  SELECT count(*) INTO v_cnt FROM context.my_search_expansions('zyxwvutsr');
-  IF v_cnt <> 0 THEN RAISE EXCEPTION 'FAIL: expansion leaked % word(s) of an unreadable document', v_cnt; END IF;
   SELECT count(*) INTO v_cnt FROM context.search('zyxwvutsr');
   IF v_cnt <> 0 THEN RAISE EXCEPTION 'FAIL: search leaked an unreadable document through a typo'; END IF;
   SELECT count(*) INTO v_cnt FROM context.search('zyxwvutsrq');
@@ -181,11 +177,11 @@ BEGIN
       RETURN TRUE;
     END $f$;
     CREATE DOMAIN pg_temp.tsquery AS pg_catalog.tsquery CHECK (pg_temp.r_probe(VALUE));
-    PERFORM * FROM context.my_search_expansions('wheelbarow');
-    PERFORM * FROM context.my_search_expansions('policy');
+    PERFORM * FROM context.search('wheelbarow');
+    PERFORM * FROM context.search('policy');
     SELECT count(*) INTO v_cnt FROM r_loot;
     IF v_cnt <> 0 THEN
-      RAISE EXCEPTION 'FAIL: a temporary type was resolved inside context.my_search_expansions';
+      RAISE EXCEPTION 'FAIL: a temporary type was resolved inside search';
     END IF;
     DROP DOMAIN pg_temp.tsquery;
   EXCEPTION WHEN insufficient_privilege THEN

@@ -1,5 +1,5 @@
--- Compare the application window with the independent RLS-invoker SQL
--- ranking path. No title or attachment in this fixture matches the query.
+-- Pin the order and match types of the keyword ranking. No title or
+-- attachment in this fixture matches the query.
 BEGIN;
 SET LOCAL plan_cache_mode=force_generic_plan;
 SET LOCAL track_functions='all';
@@ -18,8 +18,8 @@ DO $$
 DECLARE
     q text;
     n integer;
-    expected jsonb;
-    actual jsonb;
+    expected text[];
+    actual text[];
     aid text;
     selected uuid;
     before_checks bigint;
@@ -31,19 +31,23 @@ BEGIN
        OR has_function_privilege('context._rank_keywords(text,integer,uuid[],uuid[])','EXECUTE')
        THEN RAISE EXCEPTION 'Untrusted callers can provide a readable set'; END IF;
 
-    FOREACH q IN ARRAY ARRAY['repo review','"repo review"','repo -draft',
-            'review OR repo','"repo review" -draft','revieww','noresults'] LOOP
+    FOR q,expected IN VALUES
+        ('repo review',ARRAY['1 fts','6 fts','2 fts','3 fts','5 partial','4 partial']),
+        -- The rarer word wins between two documents of the same length.
+        ('review zircon',ARRAY['8 partial','5 partial','1 partial','6 partial','2 partial','3 partial']),
+        ('review OR repo',ARRAY['1 fts','6 fts','2 fts','3 fts','5 partial','4 partial']),
+        ('"repo review"',ARRAY['1 fts','6 fts','3 fts']),
+        ('repo -draft',ARRAY['4 fts','1 fts','6 fts','2 fts']),
+        ('"repo review" -draft',ARRAY['1 fts','6 fts']),
+        ('revieww',ARRAY['5 fuzzy','1 fuzzy','6 fuzzy','2 fuzzy','3 fuzzy']),
+        ('noresults',NULL)
+    LOOP
         FOREACH n IN ARRAY ARRAY[1,10] LOOP
-            SELECT jsonb_agg(jsonb_build_array(id,terms::text,score,match_type) ORDER BY ordinality)
-            INTO expected FROM context.rank_search(q,NULL,ARRAY['selected'],false,n,NULL) WITH ORDINALITY;
-            SELECT jsonb_agg(jsonb_build_array(doc_id,query_terms,relevance,match_kind) ORDER BY ordinality)
-            INTO actual FROM context.keyword_window(q,NULL,ARRAY['selected'],false,n,NULL,false,false,
-                NULL,NULL,true,1,false,'relevance') WITH ORDINALITY;
-            IF (expected IS NULL) IS DISTINCT FROM (q='noresults')
-               OR (q='revieww' AND expected->0->>3 IS DISTINCT FROM 'fuzzy') THEN
-                RAISE EXCEPTION 'Missing reference hit or wrong match type for %: %',q,expected;
-            END IF;
-            IF actual IS DISTINCT FROM expected THEN
+            SELECT array_agg(substr(title,6)||' '||match_kind ORDER BY ordinality) INTO actual
+            FROM context.keyword_window(q,NULL,ARRAY['selected'],false,n,NULL,false,false,
+                NULL,NULL,true,1,false,'relevance') WITH ORDINALITY
+            JOIN context.documents ON id=doc_id;
+            IF actual IS DISTINCT FROM expected[:n] THEN
                 RAISE EXCEPTION 'Rank mismatch for % at %: % vs %',q,n,actual,expected;
             END IF;
         END LOOP;
@@ -74,24 +78,10 @@ BEGIN
     IF coalesce(pg_stat_get_xact_function_calls(scalar_check),0) <> before_checks
        OR coalesce(pg_stat_get_xact_function_calls(batch_check),0) <> before_batches+1
        THEN RAISE EXCEPTION 'Expansion repeated access checks'; END IF;
-    IF EXISTS (SELECT FROM context.my_search_expansions('recordin') WHERE word='recording')
-       THEN RAISE EXCEPTION 'Direct expansion exposed an unselected word'; END IF;
-
-    -- Direct SQL retains invoker RLS. Count just the grant set for spelling.
-    before_batches := coalesce(pg_stat_get_xact_function_calls(batch_check),0);
-    IF ARRAY(SELECT id FROM context.rank_search('zirconn recording',NULL,NULL,false,10,NULL)
-             WHERE match_type='fuzzy') IS DISTINCT FROM ARRAY[selected]
-       THEN RAISE EXCEPTION 'Direct ranking lost the selected typo match'; END IF;
-    IF coalesce(pg_stat_get_xact_function_calls(batch_check),0)<>before_batches+1
-       THEN RAISE EXCEPTION 'Direct spelling checks repeated grants per word'; END IF;
-    before_batches := coalesce(pg_stat_get_xact_function_calls(batch_check),0);
-    PERFORM * FROM context.my_search_expansions('zx');
-    PERFORM * FROM context.search_spelling(ARRAY['a','?','to']);
+    -- A correction must not come from an unselected document.
+    IF EXISTS (SELECT FROM context.search('recordin')) THEN RAISE EXCEPTION 'Typo exposed an unselected word'; END IF;
     SET LOCAL myctx.scopes='sources:read';
-    IF EXISTS (SELECT FROM context.search_spelling(ARRAY['zirconn','recording']))
-       THEN RAISE EXCEPTION 'Spelling without read scope'; END IF;
-    IF coalesce(pg_stat_get_xact_function_calls(batch_check),0)<>before_batches
-       THEN RAISE EXCEPTION 'Unnecessary grant lookup for ineligible spelling inputs'; END IF;
+    IF EXISTS (SELECT FROM context.search('zirconn recording')) THEN RAISE EXCEPTION 'Search without read scope'; END IF;
 END;
 $$;
 -- Force an indexable plan on this tiny fixture. Two letters skip the
