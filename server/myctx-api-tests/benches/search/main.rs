@@ -67,8 +67,8 @@ const MODES: &[(&str, &[Case])] = &[
 
 #[derive(Parser)]
 struct Args {
-    /// Number of synthetic documents.
-    #[arg(long, default_value_t = 2000)]
+    /// Number of synthetic documents. The first 400 hold the fixed targets.
+    #[arg(long, default_value_t = 2000, value_parser = clap::value_parser!(i32).range(400..))]
     docs: i32,
     /// Measured requests per case.
     #[arg(long, default_value_t = 20, value_parser = clap::value_parser!(u32).range(1..))]
@@ -115,7 +115,7 @@ async fn main() -> Result<()> {
                 for case in cases {
                     let name = format!("{mode} / {:?} / {}", case.0, case.1);
                     eprintln!("Measuring {name}");
-                    let row = measure(env, case, args.samples)
+                    let row = measure(env, mode, case, args.samples)
                         .await
                         .with_context(|| name.clone())?;
                     results.insert(name, row);
@@ -186,7 +186,7 @@ async fn load(env: &TestServer, model: &str, docs: i32) -> Result<()> {
     Ok(())
 }
 
-async fn measure(env: &TestServer, case: &Case, samples: u32) -> Result<[f64; 3]> {
+async fn measure(env: &TestServer, mode: &str, case: &Case, samples: u32) -> Result<[f64; 3]> {
     let &(client, query, hits, kind) = case;
     let web = env.alice_web().await?;
     let token = match client {
@@ -216,6 +216,12 @@ async fn measure(env: &TestServer, case: &Case, samples: u32) -> Result<[f64; 3]
             docs.len() == hits && best == kind,
             "expected {hits} hits led by {kind:?}, got {} led by {best:?}",
             docs.len()
+        );
+        // Files never contain the hybrid query's terms. Without this, a failed
+        // semantic branch would fall back to keywords and look like a speedup.
+        ensure!(
+            mode != "hybrid" || docs.iter().any(|d| d["matches"][0].is_object()),
+            "no semantic file match"
         );
     }
     let before = blocks(&env.ephemeral_admin_pool).await?;

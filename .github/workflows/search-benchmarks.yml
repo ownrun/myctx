@@ -40,7 +40,6 @@ jobs:
     timeout-minutes: 30
     env:
       CARGO_INCREMENTAL: 0
-      CARGO_TARGET_DIR: ${{ github.workspace }}/target
       MYCTX_TEST_ADMIN_URL: postgresql://postgres:postgres@127.0.0.1:5432/postgres
     steps:
       - uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1.8.3
@@ -72,6 +71,8 @@ jobs:
           [[ "$GITHUB_EVENT_NAME" == pull_request ]] || rev=$(git merge-base origin/main HEAD)
           base="$RUNNER_TEMP/base"
           git worktree add --detach "$base" "$rev"
+          # Keep separate target directories. Cargo hashes workspace crates by
+          # relative path and would reuse the base binary for this revision.
           # Send the same requests to the same data on both sides.
           package=server/myctx-api-tests
           rm -rf "$base/$package/benches"
