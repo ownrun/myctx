@@ -1,190 +1,298 @@
-mod report;
-mod runtime;
-mod scenarios;
+//! Time authenticated searches over loopback HTTP. fixture.sql owns the data.
+//! This file only lists requests and the hits that prove each took its path.
+use std::collections::BTreeMap;
+use std::fs;
+use std::path::PathBuf;
+use std::time::Instant;
 
-use std::env;
-use std::path::{Path, PathBuf};
-use std::process::Command;
-
-use anyhow::{Context, Result};
-use base64::{Engine as _, engine::general_purpose::STANDARD};
+use anyhow::{Context, Result, ensure};
+use axum::{Json, Router, routing::post};
 use clap::Parser;
-use sha2::{Digest, Sha256};
+use http::StatusCode;
+use myctx::config::EmbeddingBackend;
+use myctx::store::embeddings::model_identity;
+use myctx::types::FILE_EXTRACTOR_VERSION;
+use myctx_api_tests::with_configured_server;
+use myctx_postgres_tests::{begin_role_tx, enroll_embeddings};
+use myctx_test_support::fixtures::{TestServer, WebClient, json_str};
+use serde_json::{Value, json};
+use sqlx::{Executor as _, PgPool};
+use tokio::net::TcpListener;
+use uuid::Uuid;
 
-use crate::report::Samples;
-use crate::runtime::{Cluster, WORKLOAD, output};
-use crate::scenarios::{cases::MODES, corpus::BLOCK};
+use self::Client::*;
+
+const SCOPES: &str = "context:read vault:read";
+
+#[derive(Clone, Copy, Debug)]
+enum Client {
+    Console,
+    Mcp,
+    /// The owner's MCP client, limited to 16 documents.
+    Selected,
+    /// Another user with circle and direct grants.
+    Shared,
+}
+
+/// Client, query, hits on the first page and the best hit's match type.
+type Case = (Client, &'static str, usize, &'static str);
+
+const MODES: &[(&str, &[Case])] = &[
+    (
+        "off",
+        &[
+            (Console, "repo review", 30, "fts"),
+            (Mcp, "repo review", 10, "fts"),
+            (Selected, "repo review", 6, "fts"),
+            (Console, "log", 5, "file"),
+            (Shared, "moonquartz", 1, "file"),
+            (Mcp, "xylophonicvoid", 0, ""),
+        ],
+    ),
+    (
+        "fallback",
+        &[
+            (Mcp, "nebula", 10, "semantic"),
+            (Mcp, "quasar", 1, "semantic"),
+        ],
+    ),
+    (
+        "hybrid",
+        &[
+            (Console, "repo review", 30, "fts"),
+            (Mcp, "repo review", 10, "fts"),
+        ],
+    ),
+];
 
 #[derive(Parser)]
-struct Options {
-    /// Git revision to run alongside this checkout.
-    #[arg(long, conflicts_with = "history")]
-    base: Option<String>,
-    /// Previous scheduled run's history.json.
+struct Args {
+    /// Number of synthetic documents.
+    #[arg(long, default_value_t = 2000)]
+    docs: i32,
+    /// Measured requests per case.
+    #[arg(long, default_value_t = 20, value_parser = clap::value_parser!(u32).range(1..))]
+    samples: u32,
+    /// Write the results as JSON.
     #[arg(long)]
-    history: Option<PathBuf>,
-    /// Size of the generated corpus.
-    #[arg(long, default_value = "representative", value_parser = ["representative", "growth", "stress"])]
-    workload: String,
-    /// Smoke test with two measured samples.
+    save: Option<PathBuf>,
+    /// Compare with results saved by another run.
     #[arg(long)]
-    quick: bool,
-    #[arg(long, value_parser = ["docker", "podman"])]
-    engine: Option<String>,
+    baseline: Option<PathBuf>,
     #[arg(long, hide = true)]
     bench: bool,
 }
 
-fn main() -> Result<()> {
-    if env::args().nth(1).as_deref() == Some("--worker") {
-        return scenarios::main();
-    }
-    // Cargo also executes harness-free binaries under test --all-targets.
-    if !env::args().any(|a| a == "--bench") {
+/// Median milliseconds, then mean shared blocks and temporary blocks per request.
+type Results = BTreeMap<String, [f64; 3]>;
+
+const fn slower(old: f64, new: f64) -> bool {
+    new - old > 5.0 && new > old * 1.15
+}
+const _: () = assert!(slower(100.0, 116.0) && !slower(100.0, 114.0) && !slower(10.0, 15.0));
+
+#[tokio::main(flavor = "current_thread")]
+async fn main() -> Result<()> {
+    // Cargo also runs this binary under test --all-targets.
+    if !std::env::args().any(|arg| arg == "--bench") {
         return Ok(());
     }
-    let options = Options::parse();
-    env::set_current_dir(Path::new(env!("CARGO_MANIFEST_DIR")).join("../.."))?;
-    let head = revision("HEAD")?;
-    let base = options.base.as_deref().map(revision).transpose()?;
-    let exe = env::current_exe()?;
-    let profile = match exe
-        .ancestors()
-        .find(|p| p.ends_with("deps") || p.ends_with("build"))
-        .and_then(Path::parent)
-        .and_then(Path::file_name)
-        .and_then(|p| p.to_str())
-    {
-        Some("release") => "bench",
-        Some("debug") => "dev",
-        _ => anyhow::bail!("use the standard bench or dev profile"),
+    let args = Args::parse();
+    let baseline: Results = match &args.baseline {
+        Some(path) => serde_json::from_slice(&fs::read(path)?)?,
+        None => Results::new(),
     };
-    let export = tempfile::tempdir()?;
-    let engine = options.engine.unwrap_or_else(|| {
-        if Command::new("docker").arg("--version").output().is_ok() {
-            "docker".into()
-        } else {
-            "podman".into()
-        }
-    });
-    let image = include_str!("../../../../examples/compose.postgres.yaml")
-        .lines()
-        .find_map(|line| line.trim().strip_prefix("image: "))
-        .context("missing PostgreSQL image")?;
-    let image = format!("docker.io/{image}");
-    let size = BLOCK
-        * match options.workload.as_str() {
-            "growth" => 10,
-            "stress" => 50,
-            _ => 1,
-        };
-    let key = fingerprint(profile, &image, options.quick, size)?;
-    let mut samples = vec![Samples::new(); 1 + usize::from(base.is_some())];
-    let mut revisions = Vec::new();
-    report::each(&mut samples, 0, |side, _| {
-        let bin = if side == 0 {
-            exe.clone()
-        } else {
-            let rev = base.as_deref().context("missing base")?;
-            runtime::build_base(export.path(), rev, profile).context("building comparison")?
-        };
-        revisions.push((
-            Cluster::start(&engine, &image).context("starting database")?,
-            bin,
-        ));
-        Ok(())
-    })?;
-    let stats = measure(&mut samples, &revisions, options.quick, size)?;
-    let alerts = report::write(
-        Path::new("target/search-results"),
-        options.history.as_deref(),
-        report::Metadata {
-            fingerprint: &key,
-            workload: &options.workload,
-            stats,
-            head: &head,
-            base: base.as_deref(),
-            profile,
-            image: &image,
-        },
-        samples,
-    )?;
-    for message in alerts {
-        println!("::warning::{message}");
+    let backend = encoder().await?;
+    let model = model_identity(&backend).0;
+    let mut results = Results::new();
+    for &(mode, cases) in MODES {
+        with_configured_server(
+            &format!("[embeddings]\nmode='{mode}'"),
+            [("default".into(), backend.clone())].into(),
+            async |env| {
+                load(env, &model, args.docs).await?;
+                for case in cases {
+                    let name = format!("{mode} / {:?} / {}", case.0, case.1);
+                    eprintln!("Measuring {name}");
+                    let row = measure(env, case, args.samples)
+                        .await
+                        .with_context(|| name.clone())?;
+                    results.insert(name, row);
+                }
+                Ok(())
+            },
+        )
+        .await?;
     }
+    if let Some(path) = &args.save {
+        fs::write(path, serde_json::to_vec(&results)?)?;
+    }
+    report(&baseline, &results, &args);
     Ok(())
 }
 
-fn revision(rev: &str) -> Result<String> {
-    let mut git = Command::new("git");
-    git.args(["rev-parse", "--verify", "--end-of-options"]);
-    output(git.arg(format!("{rev}^{{commit}}")))
-}
-
-fn measure(
-    results: &mut Vec<Samples>,
-    revisions: &[(Cluster, PathBuf)],
-    quick: bool,
-    size: i32,
-) -> Result<serde_json::Value> {
-    let mut stats = serde_json::json!({});
-    let (warmups, count) = if quick { (1, 2) } else { (3, 20) };
-    for &(mode, cases) in MODES {
-        let mut workers = Vec::new();
-        report::each(results, 0, |side, _| {
-            let (db, exe) = &revisions[side];
-            let mut worker = db.worker(exe, mode, size).context("starting worker")?;
-            let counts = worker
-                .read::<serde_json::Value>()
-                .with_context(|| format!("seeding {mode}"))?;
-            if side == 0 {
-                stats[mode] = counts;
-            }
-            workers.push(worker);
-            Ok(())
-        })?;
-        for (index, command) in cases.iter().enumerate() {
-            let client = format!("{:?}", command.0).to_ascii_lowercase();
-            let case = format!("{size} / {client} {} / {mode}", command.1);
-            println!("Measuring {case}");
-            report::sample(results, &case, warmups, count, |side| {
-                workers[side].request(index)
-            })?;
+fn report(baseline: &Results, results: &Results, args: &Args) {
+    println!(
+        "## Search performance\n\n{} documents, {} requests per case. Paired values are baseline / current.\n",
+        args.docs, args.samples
+    );
+    println!("| Case | Median ms | Blocks | Temp blocks |\n|---|---:|---:|---:|");
+    for (name, new) in results {
+        let Some(old) = baseline.get(name) else {
+            println!("| {name} | {:.1} | {:.0} | {:.0} |", new[0], new[1], new[2]);
+            continue;
+        };
+        println!(
+            "| {name} | {:.1} / {:.1} ({:+.1}%) | {:.0} / {:.0} | {:.0} / {:.0} |",
+            old[0],
+            new[0],
+            100.0 * (new[0] / old[0] - 1.0),
+            old[1],
+            new[1],
+            old[2],
+            new[2]
+        );
+        if slower(old[0], new[0]) {
+            eprintln!(
+                "::warning::Search {name} went from {:.1} to {:.1} ms",
+                old[0], new[0]
+            );
         }
-        let mut workers = workers.into_iter();
-        report::each(results, 0, |_, _| {
-            workers.next().context("missing worker")?.finish()
-        })?;
     }
-    Ok(stats)
 }
 
-fn fingerprint(profile: &str, image: &str, quick: bool, size: i32) -> Result<String> {
-    let mut key = Sha256::new();
-    for (_, source) in WORKLOAD {
-        key.update(source);
+async fn load(env: &TestServer, model: &str, docs: i32) -> Result<()> {
+    let pool = &env.ephemeral_admin_pool;
+    enroll_embeddings(pool, env.alice_id.as_uuid()).await?;
+    let mut tx = begin_role_tx(pool, "myctx_vault", env.alice_id.as_uuid()).await?;
+    sqlx::query(
+        "SELECT set_config('bench.docs',$1,true),set_config('bench.reader',$2,true),
+                set_config('bench.other',$3,true),set_config('bench.model',$4,true),
+                set_config('bench.extractor',$5,true)",
+    )
+    .bind(docs.to_string())
+    .bind(env.bob_id.as_uuid().to_string())
+    .bind(env.kid_id.as_uuid().to_string())
+    .bind(model)
+    .bind(FILE_EXTRACTOR_VERSION.to_string())
+    .execute(&mut *tx)
+    .await?;
+    tx.execute("RESET ROLE").await?;
+    tx.execute(include_str!("fixture.sql")).await?;
+    tx.commit().await?;
+    pool.execute("CREATE EXTENSION pg_stat_statements").await?;
+    pool.execute("VACUUM (ANALYZE)").await?;
+    Ok(())
+}
+
+async fn measure(env: &TestServer, case: &Case, samples: u32) -> Result<[f64; 3]> {
+    let &(client, query, hits, kind) = case;
+    let web = env.alice_web().await?;
+    let token = match client {
+        Console => None,
+        Mcp => Some(env.mint_jwt_with_scopes("rauthy-sub-alice", SCOPES)?),
+        Selected => Some(selected_client(env, &web).await?),
+        Shared => Some(env.mint_jwt_with_scopes("rauthy-sub-bob", SCOPES)?),
+    };
+    let search = async || match &token {
+        Some(jwt) => {
+            env.tool_ok(jwt, "search_documents", json!({"query":query}))
+                .await
+        }
+        None => {
+            let query = query.replace(' ', "+");
+            web.get_json(&format!("/api/content/documents?q={query}"))
+                .await
+        }
+    };
+    for _ in 0..3 {
+        let page = search().await?;
+        let docs = page["documents"].as_array().context("documents")?;
+        let best = docs
+            .first()
+            .map_or("", |d| d["match_type"].as_str().unwrap_or_default());
+        ensure!(
+            docs.len() == hits && best == kind,
+            "expected {hits} hits led by {kind:?}, got {} led by {best:?}",
+            docs.len()
+        );
     }
-    for source in [
-        include_str!("main.rs"),
-        include_str!("runtime.rs"),
-        include_str!("report.rs"),
-        include_str!("../../../../.github/workflows/search-benchmarks.yml"),
-        profile,
-        image,
-    ] {
-        key.update(source);
+    let before = blocks(&env.ephemeral_admin_pool).await?;
+    let mut times = Vec::new();
+    for _ in 0..samples {
+        let start = Instant::now();
+        search().await?;
+        times.push(start.elapsed().as_secs_f64() * 1000.0);
     }
-    key.update([u8::from(quick)]);
-    key.update(size.to_le_bytes());
-    key.update(output(Command::new("rustc").arg("-Vv"))?);
-    let helpers = output(Command::new("git").args([
-        "ls-files",
-        "postgres/src",
-        "server/myctx-test-support/src",
-        "server/myctx-api-tests/src",
-    ]))?;
-    for path in helpers.lines() {
-        key.update(std::fs::read(path)?);
-    }
-    Ok(STANDARD.encode(key.finalize()))
+    let after = blocks(&env.ephemeral_admin_pool).await?;
+    times.sort_by(f64::total_cmp);
+    let count = f64::from(samples);
+    Ok([
+        times[times.len() / 2],
+        (after.0 - before.0) / count,
+        (after.1 - before.1) / count,
+    ])
+}
+
+// Top-level statements include function work. Skip this administrator's own.
+async fn blocks(pool: &PgPool) -> Result<(f64, f64)> {
+    Ok(sqlx::query_as(
+        "SELECT coalesce(sum(shared_blks_hit+shared_blks_read),0)::float8,
+                coalesce(sum(temp_blks_written),0)::float8
+         FROM pg_stat_statements WHERE toplevel AND userid<>current_user::regrole::oid
+         AND dbid=(SELECT oid FROM pg_database WHERE datname=current_database())",
+    )
+    .fetch_one(pool)
+    .await?)
+}
+
+// The first request registers the client. The Console then restricts it.
+async fn selected_client(env: &TestServer, web: &WebClient<'_>) -> Result<String> {
+    let jwt = env.rauthy.sign_client_token(
+        &env.url("/mcp"),
+        "rauthy-sub-alice",
+        SCOPES,
+        "bench-selected",
+    )?;
+    env.tool_ok(&jwt, "search_documents", json!({"query":"survey"}))
+        .await?;
+    let agents = web.get_json("/api/agents").await?;
+    let agent = agents
+        .as_array()
+        .and_then(|rows| rows.iter().find(|a| a["client"] == "bench-selected"))
+        .context("missing MCP client")?;
+    let documents: Vec<Uuid> = sqlx::query_scalar(
+        "SELECT id FROM context.documents WHERE title LIKE 'Field%' ORDER BY id LIMIT 16",
+    )
+    .fetch_all(&env.ephemeral_admin_pool)
+    .await?;
+    web.put_status(
+        &format!("/api/agents/{}", json_str(agent, "id")?),
+        json!({"revision":agent["revision"],"selected":true,"files":true,
+               "documents":documents,"circles":[]}),
+        StatusCode::OK,
+    )
+    .await?;
+    Ok(jwt)
+}
+
+async fn encoder() -> Result<EmbeddingBackend> {
+    let listener = TcpListener::bind("127.0.0.1:0").await?;
+    let backend = EmbeddingBackend::OpenAiCompatible {
+        endpoint: format!("http://{}/embeddings", listener.local_addr()?).parse()?,
+        trusted_local: true,
+        model: "fixture".into(),
+        dimensions: 1024,
+        token_file: None,
+    };
+    let app = Router::new().route(
+        "/embeddings",
+        post(async |Json(body): Json<Value>| {
+            let mut vector = vec![0.0_f32; 1024];
+            vector[usize::from(body["input"][0] == "quasar")] = 1.0;
+            Json(json!({"data":[{"index":0,"embedding":vector}]}))
+        }),
+    );
+    tokio::spawn(axum::serve(listener, app).into_future());
+    Ok(backend)
 }

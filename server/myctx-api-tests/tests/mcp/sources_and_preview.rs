@@ -936,6 +936,19 @@ async fn verify_content_preview_api(
             assert!(!result.to_string().contains(fx.secret_value));
         }
     }
+    // Both files match. The parent and its tags still count once.
+    let both = alice
+        .get_json("/api/content/documents?q=pdf&tag=preview-test")
+        .await?;
+    let documents = json_arr(&both, "documents")?;
+    assert_eq!(documents.len(), 1);
+    assert_eq!(documents[0]["file_count"], 2);
+    assert_eq!(json_arr(&documents[0], "matches")?.len(), 2);
+    assert!(
+        json_arr(&both, "related_tags")?
+            .iter()
+            .any(|t| t["tag"] == "passport-renewal" && t["document_count"] == 1)
+    );
 
     // A vault-only grant can discover the file but not the title, even as a search oracle.
     let mut tx = env.begin_vault_tx(env.alice_id).await?;

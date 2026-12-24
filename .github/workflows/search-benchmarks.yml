@@ -20,22 +20,15 @@ on:
       - 'server/myctx/sql/roles.sql'
       - 'examples/compose.postgres.yaml'
       - 'Cargo.lock'
-  schedule:
-    - cron: '20 5 * * *'
   workflow_dispatch:
     inputs:
-      workload:
-        description: Synthetic search workload
-        type: choice
-        default: representative
-        options:
-          - representative
-          - growth
-          - stress
+      docs:
+        description: Number of synthetic documents
+        type: number
+        default: 2000
 
 permissions:
   contents: read
-  actions: read
 
 concurrency:
   group: search-benchmarks-${{ github.event_name }}-${{ github.ref }}
@@ -44,14 +37,15 @@ concurrency:
 jobs:
   search:
     runs-on: blacksmith-8vcpu-ubuntu-2604
-    timeout-minutes: ${{ inputs.workload == 'stress' && 90 || 30 }}
+    timeout-minutes: 30
     env:
       CARGO_INCREMENTAL: 0
+      CARGO_TARGET_DIR: ${{ github.workspace }}/target
+      MYCTX_TEST_ADMIN_URL: postgresql://postgres:postgres@127.0.0.1:5432/postgres
     steps:
       - uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1.8.3
         with:
-          # PRs compare the merge commit with its first parent. Other runs use HEAD only.
-          fetch-depth: ${{ github.event_name == 'pull_request' && 2 || 1 }}
+          fetch-depth: 0
           persist-credentials: false
       - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
         with:
@@ -59,36 +53,33 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           shared-key: search-benchmarks
-      - name: Load history only from successful scheduled runs
-        if: github.event_name == 'schedule'
-        env:
-          GH_TOKEN: ${{ github.token }}
+      # Service containers cannot preload pg_stat_statements.
+      - name: Start PostgreSQL
         run: |
           set -euo pipefail
-          last=$(gh run list --workflow search-benchmarks.yml --event schedule --status success \
-            --limit 1 --json databaseId --jq '.[0].databaseId // empty')
-          if [[ -n "$last" ]]; then
-            gh run download "$last" -n search-results -D "$RUNNER_TEMP/previous" ||
-              echo "::warning::Nightly history unavailable. Starting a new series."
-          fi
-      - name: Measure search latency and database work
+          image=$(awk '/image:/ {print $2}' examples/compose.postgres.yaml)
+          docker run -d --name search-db -p 127.0.0.1:5432:5432 -e POSTGRES_PASSWORD=postgres \
+            "docker.io/$image" -c shared_preload_libraries=pg_stat_statements
+          timeout 60 bash -c 'until docker exec search-db pg_isready -q -h 127.0.0.1 -U postgres; do sleep 1; done'
+      - name: Compare with the base revision
         env:
-          WORKLOAD: ${{ inputs.workload }}
+          DOCS: ${{ inputs.docs || 2000 }}
         run: |
           set -euo pipefail
+          bench() { (cd "$1" && cargo bench -p myctx-api-tests --bench search -- --docs "$DOCS" "${@:2}"); }
+          # A PR merge commit's first parent is the base it was merged into.
+          rev=HEAD^1
+          [[ "$GITHUB_EVENT_NAME" == pull_request ]] || rev=$(git merge-base origin/main HEAD)
+          base="$RUNNER_TEMP/base"
+          git worktree add --detach "$base" "$rev"
+          # Send the same requests to the same data on both sides.
+          package=server/myctx-api-tests
+          rm -rf "$base/$package/benches"
+          cp -R "$package/benches" "$package/Cargo.toml" "$base/$package/"
           args=()
-          if [[ "$GITHUB_EVENT_NAME" == pull_request ]]; then
-            args=(--base HEAD^1)
-          elif [[ "$GITHUB_EVENT_NAME" == schedule ]]; then
-            args=(--workload growth --history "$RUNNER_TEMP/previous/history.json")
-          elif [[ "$GITHUB_EVENT_NAME" == workflow_dispatch ]]; then
-            args=(--workload "$WORKLOAD")
+          if bench "$base" --save "$RUNNER_TEMP/base.json"; then
+            args=(--baseline "$RUNNER_TEMP/base.json")
+          else
+            echo "::warning::The base revision failed. Results cover this revision only."
           fi
-          cargo bench --locked -p myctx-api-tests --bench search -- "${args[@]}"
-          cat target/search-results/summary.md >> "$GITHUB_STEP_SUMMARY"
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: search-results
-          path: target/search-results/
-          if-no-files-found: error
-          retention-days: 30
+          bench . "${args[@]}" | tee -a "$GITHUB_STEP_SUMMARY"
