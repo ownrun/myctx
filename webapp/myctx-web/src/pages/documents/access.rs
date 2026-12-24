@@ -6,13 +6,15 @@ use leptos::prelude::*;
 use leptos::task::spawn_local;
 use myctx_http_client::{ApiClientError, ConsoleApi};
 use myctx_types::{CircleName, SpaceName, Username};
-use myctx_ui::{AliveGuard, ConfirmDialogSpec, ConfirmModal, Icon, IconName, IconSize};
+use myctx_ui::{
+    AliveGuard, ConfirmDialogSpec, ConfirmModal, DropdownAlign, DropdownMenu, DropdownOption,
+    DropdownSize, DropdownVariant, Icon, IconName, IconSize,
+};
 use myctx_wire::circles::{
     AclRole, AddDocumentMemberRequest, CircleAccess, CircleView, LinkDocumentCircleRequest,
     MoveDocumentSpaceRequest, OptionalReasonRequest, SetCircleAccessRequest, SetRoleRequest,
 };
 use myctx_wire::content::ContentDocumentDetailResponse;
-use wasm_bindgen::JsCast;
 
 fn role_rank(role: &str) -> u8 {
     match role {
@@ -35,6 +37,7 @@ struct EffectivePerson {
 fn merge_effective_people(
     doc: &ContentDocumentDetailResponse,
     all_circles: &[CircleView],
+    current_username: &str,
 ) -> Vec<EffectivePerson> {
     let mut map: BTreeMap<String, EffectivePerson> = BTreeMap::new();
     for m in &doc.members {
@@ -87,6 +90,11 @@ fn merge_effective_people(
     out.sort_by(|a, b| {
         role_rank(&b.effective_role)
             .cmp(&role_rank(&a.effective_role))
+            .then_with(|| {
+                let a_self = a.username.eq_ignore_ascii_case(current_username);
+                let b_self = b.username.eq_ignore_ascii_case(current_username);
+                b_self.cmp(&a_self)
+            })
             .then_with(|| a.username.cmp(&b.username))
     });
     out
@@ -94,6 +102,18 @@ fn merge_effective_people(
 
 #[derive(Debug, Clone)]
 enum PendingAccessAction {
+    ConfirmMoveSpace {
+        space: SpaceName,
+    },
+    ConfirmAddMember {
+        member: Username,
+        role: AclRole,
+        has_secret: bool,
+    },
+    ConfirmLinkCircle {
+        circle: CircleName,
+        access: CircleAccess,
+    },
     PromoteOrDemoteMember {
         member: String,
         new_role: AclRole,
@@ -125,12 +145,13 @@ pub fn AccessPanel(
     let (known_users, set_known_users) = signal(Vec::<String>::new());
     let (all_circles, set_all_circles) = signal(Vec::<CircleView>::new());
     let (target_space, set_target_space) = signal(String::new());
+    let (moving_space, set_moving_space) = signal(false);
+    let (panel_error, set_panel_error) = signal(Option::<String>::None);
+    let last_space_doc_key = StoredValue::new_local(Option::<(uuid::Uuid, String)>::None);
     let (member_name, set_member_name) = signal(String::new());
-    let (member_custom_mode, set_member_custom_mode) = signal(false);
     let (member_role, set_member_role) = signal("read".to_string());
     let (circle_name, set_circle_name) = signal(String::new());
-    let (circle_access, set_circle_access) = signal("read".to_string());
-    let (confirm_secret, set_confirm_secret) = signal(false);
+    let (circle_access, set_circle_access) = signal("write".to_string());
     let (busy, set_busy) = signal(false);
     let (busy_row, set_busy_row) = signal(Option::<String>::None);
     let (pending_action, set_pending_action) = signal(Option::<PendingAccessAction>::None);
@@ -160,17 +181,17 @@ pub fn AccessPanel(
         });
     });
 
-    // Keep target_space pre-selected to the first alternative allowed space when available.
+    // Initialize target_space and clear inline error only when (doc.id, doc.space) changes.
     Effect::new(move || {
-        let cur_sp = doc.get().space;
-        let spaces = allowed_spaces.get();
-        let cur_sel = target_space.get_untracked();
-        if cur_sel.is_empty() || cur_sel == cur_sp {
-            if let Some(first_other) = spaces.into_iter().find(|s| s != &cur_sp) {
-                set_target_space.set(first_other);
-            } else {
-                set_target_space.set(String::new());
-            }
+        let d = doc.get();
+        let next_key = (d.id, d.space.clone());
+        let changed = last_space_doc_key
+            .try_with_value(|prev| prev.as_ref() != Some(&next_key))
+            .unwrap_or(true);
+        if changed {
+            last_space_doc_key.set_value(Some(next_key));
+            set_target_space.set(d.space);
+            set_panel_error.set(None);
         }
     });
 
@@ -186,7 +207,13 @@ pub fn AccessPanel(
             .count()
     });
 
-    let merged_people = Memo::new(move |_| merge_effective_people(&doc.get(), &all_circles.get()));
+    let merged_people = Memo::new(move |_| {
+        merge_effective_people(
+            &doc.get(),
+            &all_circles.get(),
+            &current_user_store.get_value(),
+        )
+    });
 
     let available_users = Memo::new(move |_| {
         let direct: Vec<String> = doc.get().members.into_iter().map(|m| m.member).collect();
@@ -203,9 +230,53 @@ pub fn AccessPanel(
             .get()
             .into_iter()
             .filter(|c| c.archived_at.is_none() && !linked.iter().any(|l| l == &c.name))
-            .map(|c| c.name)
             .collect::<Vec<_>>()
     });
+
+    let execute_move_space = move |sp: SpaceName, confirm_share_secret: bool| {
+        let Some(client) = api_store.try_get_value() else {
+            return;
+        };
+        let Some(alive_tok) = alive.token() else {
+            return;
+        };
+        let doc_now = doc.get_untracked();
+        let sp_retry = sp.clone();
+        let req = MoveDocumentSpaceRequest {
+            space: sp,
+            confirm_share_secret: confirm_share_secret.then_some(true),
+            reason: None,
+        };
+        set_busy.set(true);
+        set_moving_space.set(true);
+        set_panel_error.set(None);
+        spawn_local(async move {
+            let res = client.move_document_space(doc_now.id, &req).await;
+            if !alive_tok.load(Ordering::Acquire) {
+                return;
+            }
+            let _ = set_busy.try_set(false);
+            let _ = set_moving_space.try_set(false);
+            let _ = set_pending_action.try_set(None);
+            match res {
+                Ok(_) => {
+                    let _ = on_flash.try_run("Moved document to new space.".to_string());
+                    let _ = on_reload_doc.try_run(());
+                }
+                Err(err) => {
+                    if err.is_unauthorized() || err.reauth_url.is_some() {
+                        let _ = on_auth_err.try_run(err);
+                    } else if err.requires_secret_share_confirm() && !confirm_share_secret {
+                        let _ = set_pending_action.try_set(Some(
+                            PendingAccessAction::ConfirmMoveSpace { space: sp_retry },
+                        ));
+                    } else {
+                        let _ = set_panel_error.try_set(Some(err.message));
+                    }
+                }
+            }
+        });
+    };
 
     let move_space = move |ev: ev::SubmitEvent| {
         ev.prevent_default();
@@ -215,10 +286,27 @@ pub fn AccessPanel(
         let sp = match SpaceName::try_new(target_space.get()) {
             Ok(sp) => sp,
             Err(err) => {
-                let _ = on_flash.try_run(err.to_string());
+                set_panel_error.set(Some(err.to_string()));
                 return;
             }
         };
+        let doc_now = doc.get_untracked();
+        if sp.as_str() == doc_now.space {
+            set_panel_error.set(Some("Document is already in that space.".to_string()));
+            return;
+        }
+        if doc_now.has_secret
+            && !sp
+                .as_str()
+                .eq_ignore_ascii_case(&current_user_store.get_value())
+        {
+            set_pending_action.set(Some(PendingAccessAction::ConfirmMoveSpace { space: sp }));
+        } else {
+            execute_move_space(sp, false);
+        }
+    };
+
+    let execute_add_member = move |member: Username, role: AclRole, confirm_share_secret: bool| {
         let Some(client) = api_store.try_get_value() else {
             return;
         };
@@ -226,42 +314,45 @@ pub fn AccessPanel(
             return;
         };
         let doc_now = doc.get_untracked();
-        if sp.as_str() == doc_now.space {
-            let _ = on_flash.try_run("Document is already in that space.".to_string());
-            return;
-        }
-        let req = MoveDocumentSpaceRequest {
-            space: sp,
-            confirm_share_secret: confirm_secret.get_untracked().then_some(true),
+        let member_retry = member.clone();
+        let req = AddDocumentMemberRequest {
+            member,
+            role,
+            confirm_share_secret: confirm_share_secret.then_some(true),
             reason: None,
         };
         set_busy.set(true);
         spawn_local(async move {
-            let res = client.move_document_space(doc_now.id, &req).await;
+            let res = client.add_document_member(doc_now.id, &req).await;
             if !alive_tok.load(Ordering::Acquire) {
                 myctx_ui::report_browser_error(res, "change document access");
                 return;
             }
+            let _ = set_busy.try_set(false);
+            let _ = set_pending_action.try_set(None);
             match res {
                 Ok(_) => {
-                    let _ = set_confirm_secret.try_set(false);
-                    let _ = on_flash.try_run("Moved document to new space.".to_string());
+                    let _ = set_member_name.try_set(String::new());
+                    let _ = set_member_role.try_set("read".to_string());
+                    let _ = on_flash.try_run("Member added.".to_string());
                     let _ = on_reload_doc.try_run(());
                 }
                 Err(err) => {
                     if err.is_unauthorized() || err.reauth_url.is_some() {
                         let _ = on_auth_err.try_run(err);
-                    } else if err.requires_secret_share_confirm() {
-                        let _ = on_flash.try_run(
-                            "Document contains a secret: check 'Confirm sharing secret' and retry."
-                                .to_string(),
-                        );
+                    } else if err.requires_secret_share_confirm() && !confirm_share_secret {
+                        let _ = set_pending_action.try_set(Some(
+                            PendingAccessAction::ConfirmAddMember {
+                                member: member_retry,
+                                role,
+                                has_secret: true,
+                            },
+                        ));
                     } else {
                         let _ = on_flash.try_run(err.message);
                     }
                 }
             }
-            let _ = set_busy.try_set(false);
         });
     };
 
@@ -281,49 +372,67 @@ pub fn AccessPanel(
             let _ = on_flash.try_run("Invalid member role.".to_string());
             return;
         };
-        let Some(client) = api_store.try_get_value() else {
-            return;
-        };
-        let Some(alive_tok) = alive.token() else {
-            return;
-        };
         let doc_now = doc.get_untracked();
-        let req = AddDocumentMemberRequest {
-            member,
-            role,
-            confirm_share_secret: confirm_secret.get_untracked().then_some(true),
-            reason: None,
-        };
-        set_busy.set(true);
-        spawn_local(async move {
-            let res = client.add_document_member(doc_now.id, &req).await;
-            if !alive_tok.load(Ordering::Acquire) {
-                myctx_ui::report_browser_error(res, "change document access");
+        if doc_now.has_secret || role == AclRole::Owner {
+            set_pending_action.set(Some(PendingAccessAction::ConfirmAddMember {
+                member,
+                role,
+                has_secret: doc_now.has_secret,
+            }));
+        } else {
+            execute_add_member(member, role, false);
+        }
+    };
+
+    let execute_link_circle =
+        move |circle: CircleName, access: CircleAccess, confirm_share_secret: bool| {
+            let Some(client) = api_store.try_get_value() else {
                 return;
-            }
-            match res {
-                Ok(_) => {
-                    let _ = set_member_name.try_set(String::new());
-                    let _ = set_confirm_secret.try_set(false);
-                    let _ = on_flash.try_run("Member added.".to_string());
-                    let _ = on_reload_doc.try_run(());
+            };
+            let Some(alive_tok) = alive.token() else {
+                return;
+            };
+            let doc_now = doc.get_untracked();
+            let circle_retry = circle.clone();
+            let req = LinkDocumentCircleRequest {
+                circle,
+                access: Some(access),
+                confirm_share_secret: confirm_share_secret.then_some(true),
+                reason: None,
+            };
+            set_busy.set(true);
+            spawn_local(async move {
+                let res = client.link_document_circle(doc_now.id, &req).await;
+                if !alive_tok.load(Ordering::Acquire) {
+                    myctx_ui::report_browser_error(res, "change document access");
+                    return;
                 }
-                Err(err) => {
-                    if err.is_unauthorized() || err.reauth_url.is_some() {
-                        let _ = on_auth_err.try_run(err);
-                    } else if err.requires_secret_share_confirm() {
-                        let _ = on_flash.try_run(
-                            "Document contains a secret: check 'Confirm sharing secret' and retry."
-                                .to_string(),
-                        );
-                    } else {
-                        let _ = on_flash.try_run(err.message);
+                let _ = set_busy.try_set(false);
+                let _ = set_pending_action.try_set(None);
+                match res {
+                    Ok(_) => {
+                        let _ = set_circle_name.try_set(String::new());
+                        let _ = set_circle_access.try_set("write".to_string());
+                        let _ = on_flash.try_run("Circle linked.".to_string());
+                        let _ = on_reload_doc.try_run(());
+                    }
+                    Err(err) => {
+                        if err.is_unauthorized() || err.reauth_url.is_some() {
+                            let _ = on_auth_err.try_run(err);
+                        } else if err.requires_secret_share_confirm() && !confirm_share_secret {
+                            let _ = set_pending_action.try_set(Some(
+                                PendingAccessAction::ConfirmLinkCircle {
+                                    circle: circle_retry,
+                                    access,
+                                },
+                            ));
+                        } else {
+                            let _ = on_flash.try_run(err.message);
+                        }
                     }
                 }
-            }
-            let _ = set_busy.try_set(false);
-        });
-    };
+            });
+        };
 
     let link_circle = move |ev: ev::SubmitEvent| {
         ev.prevent_default();
@@ -337,52 +446,18 @@ pub fn AccessPanel(
                 return;
             }
         };
-        let Some(client) = api_store.try_get_value() else {
-            return;
-        };
-        let Some(alive_tok) = alive.token() else {
-            return;
-        };
         let Some(access) = CircleAccess::parse_case_insensitive(&circle_access.get()) else {
             let _ = on_flash.try_run("Invalid circle access level selected.".to_string());
             return;
         };
-        let doc_now = doc.get_untracked();
-        let req = LinkDocumentCircleRequest {
-            circle,
-            access: Some(access),
-            confirm_share_secret: confirm_secret.get_untracked().then_some(true),
-            reason: None,
-        };
-        set_busy.set(true);
-        spawn_local(async move {
-            let res = client.link_document_circle(doc_now.id, &req).await;
-            if !alive_tok.load(Ordering::Acquire) {
-                myctx_ui::report_browser_error(res, "change document access");
-                return;
-            }
-            match res {
-                Ok(_) => {
-                    let _ = set_circle_name.try_set(String::new());
-                    let _ = set_confirm_secret.try_set(false);
-                    let _ = on_flash.try_run("Circle linked.".to_string());
-                    let _ = on_reload_doc.try_run(());
-                }
-                Err(err) => {
-                    if err.is_unauthorized() || err.reauth_url.is_some() {
-                        let _ = on_auth_err.try_run(err);
-                    } else if err.requires_secret_share_confirm() {
-                        let _ = on_flash.try_run(
-                            "Document contains a secret: check 'Confirm sharing secret' and retry."
-                                .to_string(),
-                        );
-                    } else {
-                        let _ = on_flash.try_run(err.message);
-                    }
-                }
-            }
-            let _ = set_busy.try_set(false);
-        });
+        if doc.get_untracked().has_secret {
+            set_pending_action.set(Some(PendingAccessAction::ConfirmLinkCircle {
+                circle,
+                access,
+            }));
+        } else {
+            execute_link_circle(circle, access, false);
+        }
     };
 
     let execute_role_change = move |member_raw: String, new_role: AclRole| {
@@ -413,6 +488,7 @@ pub fn AccessPanel(
                 return;
             }
             let _ = set_busy_row.try_set(None);
+            let _ = set_pending_action.try_set(None);
             match res {
                 Ok(_) => {
                     let _ = on_flash.try_run("Updated member role.".to_string());
@@ -430,11 +506,26 @@ pub fn AccessPanel(
     };
 
     let confirm_pending_action = Callback::new(move |()| {
+        if busy.get_untracked() || busy_row.get_untracked().is_some() {
+            return;
+        }
         let Some(action) = pending_action.get_untracked() else {
             return;
         };
-        set_pending_action.set(None);
         match action {
+            PendingAccessAction::ConfirmMoveSpace { space } => {
+                execute_move_space(space, true);
+            }
+            PendingAccessAction::ConfirmAddMember {
+                member,
+                role,
+                has_secret,
+            } => {
+                execute_add_member(member, role, has_secret);
+            }
+            PendingAccessAction::ConfirmLinkCircle { circle, access } => {
+                execute_link_circle(circle, access, true);
+            }
             PendingAccessAction::PromoteOrDemoteMember {
                 member, new_role, ..
             } => {
@@ -461,6 +552,7 @@ pub fn AccessPanel(
                         return;
                     }
                     let _ = set_busy_row.try_set(None);
+                    let _ = set_pending_action.try_set(None);
                     match res {
                         Ok(_) => {
                             let _ = on_flash.try_run(if is_self {
@@ -501,6 +593,7 @@ pub fn AccessPanel(
                         return;
                     }
                     let _ = set_busy_row.try_set(None);
+                    let _ = set_pending_action.try_set(None);
                     match res {
                         Ok(_) => {
                             let _ = on_flash.try_run("Unlinked circle.".to_string());
@@ -521,6 +614,60 @@ pub fn AccessPanel(
 
     let confirm_modal_spec = Signal::derive(move || {
         pending_action.get().map(|act| match act {
+            PendingAccessAction::ConfirmMoveSpace { space } => ConfirmDialogSpec {
+                title: format!("Move secret document to \"{}\"?", space.as_str()),
+                body: format!(
+                    "This document contains a vault secret. Moving it to \"{}\" will allow members of that space to reveal the secret.",
+                    space.as_str()
+                ),
+                confirm_label: "Move & share secret".to_string(),
+                danger: true,
+            },
+            PendingAccessAction::ConfirmAddMember {
+                member,
+                role,
+                has_secret,
+            } => {
+                if role == AclRole::Owner {
+                    ConfirmDialogSpec {
+                        title: format!("Add {} as joint owner?", member.as_str()),
+                        body: if has_secret {
+                            format!(
+                                "Joint owners cannot be removed or demoted by another owner, and {} will gain full access to this document's vault secret.",
+                                member.as_str()
+                            )
+                        } else {
+                            format!(
+                                "Joint owners have full control over this document and cannot be removed or demoted by another owner. Add {} as owner?",
+                                member.as_str()
+                            )
+                        },
+                        confirm_label: "Add owner".to_string(),
+                        danger: true,
+                    }
+                } else {
+                    ConfirmDialogSpec {
+                        title: format!("Share secret document with {}?", member.as_str()),
+                        body: format!(
+                            "This document contains a vault secret. Granting {} {} access will allow them to reveal the secret.",
+                            member.as_str(),
+                            role.as_str()
+                        ),
+                        confirm_label: "Share secret".to_string(),
+                        danger: true,
+                    }
+                }
+            }
+            PendingAccessAction::ConfirmLinkCircle { circle, access } => ConfirmDialogSpec {
+                title: format!("Share secret document with \"{}\"?", circle.as_str()),
+                body: format!(
+                    "This document contains a vault secret. Linking \"{}\" with {} access will allow circle members to reveal the secret.",
+                    circle.as_str(),
+                    access.as_str()
+                ),
+                confirm_label: "Link & share secret".to_string(),
+                danger: true,
+            },
             PendingAccessAction::PromoteOrDemoteMember {
                 member,
                 new_role,
@@ -551,140 +698,376 @@ pub fn AccessPanel(
                 title: if is_self {
                     "Leave this document?".to_string()
                 } else {
-                    format!("Remove {member}?")
+                    format!("Remove {member}'s direct access?")
                 },
                 body: if is_self {
-                    "You will lose direct access to this document unless you remain in a linked circle.".to_string()
+                    "You will lose direct access to this document (any linked circle access may still apply).".to_string()
                 } else {
-                    format!("Revoke {member}'s direct access to this document?")
+                    format!("{member} will lose direct access to this document.")
                 },
                 confirm_label: if is_self {
-                    "Leave".to_string()
+                    "Leave Document".to_string()
                 } else {
-                    "Remove".to_string()
+                    "Remove Access".to_string()
                 },
                 danger: true,
             },
             PendingAccessAction::UnlinkCircle { circle } => ConfirmDialogSpec {
                 title: format!("Unlink circle \"{circle}\"?"),
                 body: format!(
-                    "Members of \"{circle}\" who do not have direct access will lose access to this document."
+                    "Members who only had access through \"{circle}\" will lose access to this document."
                 ),
-                confirm_label: "Unlink circle".to_string(),
+                confirm_label: "Unlink Circle".to_string(),
                 danger: true,
             },
         })
     });
 
+    let space_move_options = Signal::derive(move || {
+        let cur = doc.get().space;
+        let me = current_user_store.get_value();
+        let circles_list = all_circles.get();
+        let _ = allowed_spaces.get();
+        let cur_target = target_space.get();
+        let is_checked = |sp: &str| cur_target == sp || (cur_target.is_empty() && sp == cur);
+        let mut opts = Vec::new();
+        let mut seen = std::collections::BTreeSet::new();
+        if !me.is_empty() && seen.insert(me.clone()) {
+            opts.push(
+                DropdownOption::new(me.clone(), me.clone())
+                    .hint("Personal space")
+                    .icon(IconName::User)
+                    .checked(is_checked(&me)),
+            );
+        }
+        for c in &circles_list {
+            if c.archived_at.is_none()
+                && (matches!(c.my_role.as_str(), "owner" | "write") || c.name == cur)
+                && seen.insert(c.name.clone())
+            {
+                let hint = if c.auto_co_own {
+                    "Shared circle \u{00B7} Joint ownership"
+                } else {
+                    "Shared circle"
+                };
+                opts.push(
+                    DropdownOption::new(c.name.clone(), c.name.clone())
+                        .hint(hint)
+                        .icon(IconName::Users)
+                        .checked(is_checked(&c.name)),
+                );
+            }
+        }
+        if !cur.is_empty() && seen.insert(cur.clone()) {
+            opts.push(
+                DropdownOption::new(cur.clone(), cur.clone())
+                    .icon(IconName::Users)
+                    .checked(is_checked(&cur)),
+            );
+        }
+        opts
+    });
+    let member_role_opts_for = |cur: &'static str| {
+        Signal::derive(move || {
+            vec![
+                DropdownOption::new("read", "read")
+                    .hint("Read-only access")
+                    .checked(cur == "read"),
+                DropdownOption::new("write", "write")
+                    .hint("Can edit content & files")
+                    .checked(cur == "write"),
+                DropdownOption::new("owner", "owner")
+                    .hint("Full control & sharing")
+                    .checked(cur == "owner"),
+            ]
+        })
+    };
+    let add_member_role_options = Signal::derive(move || {
+        let cur = member_role.get();
+        vec![
+            DropdownOption::new("read", "read")
+                .hint("Read-only access")
+                .checked(cur == "read"),
+            DropdownOption::new("write", "write")
+                .hint("Can edit content & files")
+                .checked(cur == "write"),
+            DropdownOption::new("owner", "owner")
+                .hint("Full control & sharing")
+                .checked(cur == "owner"),
+        ]
+    });
+    let add_circle_access_options = Signal::derive(move || {
+        let cur = circle_access.get();
+        vec![
+            DropdownOption::new("read", "read")
+                .hint("Cap circle members to read-only")
+                .checked(cur == "read"),
+            DropdownOption::new("write", "write")
+                .hint("Allow up to write (per circle role)")
+                .checked(cur == "write"),
+        ]
+    });
+    let available_user_options = Signal::derive(move || {
+        let cur = member_name.get();
+        available_users
+            .get()
+            .into_iter()
+            .map(|u| {
+                let checked = cur == u;
+                DropdownOption::new(u.clone(), u).checked(checked)
+            })
+            .collect::<Vec<_>>()
+    });
+    let available_circle_options = Signal::derive(move || {
+        let cur = circle_name.get();
+        available_circles
+            .get()
+            .into_iter()
+            .map(|c| {
+                let checked = cur == c.name;
+                let opt = DropdownOption::new(c.name.clone(), c.name).checked(checked);
+                if c.auto_co_own {
+                    opt.hint("Joint ownership")
+                } else {
+                    opt
+                }
+            })
+            .collect::<Vec<_>>()
+    });
+
     view! {
-        <div class="panel-box">
-            <h3 class="u-mt-0">"Access & Sharing"</h3>
-            <p class="muted u-mt-0">
-                {move || {
-                    let d = doc.get();
-                    format!("Home space: {} - Your access: {}", d.space, d.my_access)
-                }}
-            </p>
+        <div class="access-panel">
+            {move || panel_error.get().map(|err| view! {
+                <div class="flash flash-err" role="alert">
+                    <span class="flash-content">
+                        <span class="flash-icon"><Icon name=IconName::Alert size=IconSize::Sm /></span>
+                        <span>{err}</span>
+                    </span>
+                </div>
+            })}
 
             <Show when=move || is_archived.get()>
-                <div class="banner banner-warn u-mb-12" role="status">
-                    <span>"This document is archived. Restore it before changing space, members, or linked circles."</span>
-                </div>
+                <p class="flush-note">
+                    "This document is archived. Restore it before moving spaces or changing access."
+                </p>
             </Show>
 
-            <Show when=move || can_manage.get() && has_secret.get()>
-                <div class="banner banner-warn u-mb-12">
-                    <label class="checkbox-label">
-                        <input
-                            type="checkbox"
-                            prop:checked=move || confirm_secret.get()
-                            on:change=move |ev| {
-                                if let Some(target) = ev.target()
-                                    && let Ok(input) = target.dyn_into::<web_sys::HtmlInputElement>()
-                                {
-                                    set_confirm_secret.set(input.checked());
-                                }
+            <section class="section-block" aria-label="Space">
+                <div class="section-head">
+                    <h2>"Space"</h2>
+                </div>
+                <div class="flush-list">
+                    <div class="flush-row access-space-row">
+                        <div class="row-main">
+                            <div class="row-title-line">
+                                <span class="row-cue" aria-hidden="true">
+                                    {move || {
+                                        let is_personal = doc.get().space == current_user_store.get_value();
+                                        view! {
+                                            <Icon
+                                                name=if is_personal { IconName::User } else { IconName::Users }
+                                                size=IconSize::Sm
+                                            />
+                                        }
+                                    }}
+                                </span>
+                                <span class="row-title"><code>{move || doc.get().space}</code></span>
+                            </div>
+                            <div class="access-space-desc">
+                                "Controls where this document lives. Moving to a shared circle redacts pre-share drafts."
+                            </div>
+                        </div>
+
+                        <Show when=move || can_manage.get()>
+                            <form on:submit=move_space class="access-space-controls">
+                                <DropdownMenu
+                                    label=Signal::derive(move || {
+                                        let t = target_space.get();
+                                        if t.is_empty() { doc.get().space } else { t }
+                                    })
+                                    aria_label="Move document to space"
+                                    sheet_title="Move to space"
+                                    variant=DropdownVariant::Select
+                                    size=DropdownSize::Sm
+                                    align=DropdownAlign::Right
+                                    options=space_move_options
+                                    disabled=Signal::derive(move || busy.get())
+                                    on_select=Callback::new(move |val: String| set_target_space.set(val))
+                                />
+                                <button
+                                    type="submit"
+                                    class="btn btn-sm"
+                                    disabled=move || {
+                                        let t = target_space.get();
+                                        busy.get() || t.is_empty() || t == doc.get().space
+                                    }
+                                >
+                                    {move || if moving_space.get() { "Moving..." } else { "Move" }}
+                                </button>
+                            </form>
+                        </Show>
+                    </div>
+                </div>
+            </section>
+
+            <section class="section-block" aria-label="People with access">
+                <div class="section-head">
+                    <h2>"People with access"</h2>
+                    <span class="section-head-state">
+                        {move || {
+                            if merged_people.get().len() <= 1 && doc.get().circles.is_empty() {
+                                "Private \u{00B7} Only you"
+                            } else {
+                                "Shared"
                             }
-                        />
-                        <span>"Confirm sharing vault secret when moving space or adding members/circles"</span>
-                    </label>
+                        }}
+                    </span>
                 </div>
-            </Show>
 
-            <Show when=move || can_manage.get()>
-                <div class="subpanel u-mb-14">
-                    <div class="nav-label u-mb-6">"Move space"</div>
-                    <form on:submit=move_space class="inline-form">
-                        <select
-                            class="text-input"
-                            aria-label="Destination space"
-                            prop:value=move || target_space.get()
-                            on:change=move |ev| set_target_space.set(event_target_value(&ev))
-                        >
-                            {move || {
-                                let cur = doc.get().space;
-                                let others: Vec<String> = allowed_spaces
-                                    .get()
-                                    .into_iter()
-                                    .filter(|s| s != &cur)
-                                    .collect();
-                                if others.is_empty() {
-                                    view! { <option value="">"No other spaces available"</option> }.into_any()
-                                } else {
-                                    others
-                                        .into_iter()
-                                        .map(|sp| {
-                                            let val = sp.clone();
-                                            view! { <option value=val>{sp}</option> }
-                                        })
-                                        .collect_view()
-                                        .into_any()
-                                }
-                            }}
-                        </select>
-                        <button
-                            type="submit"
-                            class="btn btn-sm"
-                            disabled=move || busy.get() || target_space.get().is_empty()
-                        >
-                            "Move space"
-                        </button>
-                    </form>
-                    <p class="muted u-text-12 u-mt-4 u-mb-0">
-                        "Moving to a circle space shares the document with that circle's members. Earlier revision history stays hidden from newly added viewers."
-                    </p>
+                <div class="flush-list">
+                    {move || {
+                        let manage = can_manage.get();
+                        let cur_user = current_user_store.get_value();
+                        let owners = owner_count.get();
+                        let people = merged_people.get();
+                        if people.is_empty() {
+                            return view! { <div class="flush-empty">"No people listed."</div> }.into_any();
+                        }
+                        people.into_iter().map(|p| {
+                            let uname = p.username.clone();
+                            let is_self = uname.eq_ignore_ascii_case(&cur_user);
+                            let is_direct_owner = p.direct_role.as_deref() == Some("owner");
+                            let is_sole_owner = is_self && is_direct_owner && owners <= 1;
+                            let can_change_role = p.direct_role.is_some() && manage && !is_direct_owner;
+                            let can_remove = p.direct_role.is_some() && manage && (!is_direct_owner || (is_self && owners > 1));
+                            let row_key = format!("member:{uname}");
+                            let row_key_btn = row_key.clone();
+                            let name_role = uname.clone();
+                            let name_rm = uname.clone();
+                            let direct_role = p.direct_role.clone();
+                            let via_names: Vec<String> = p.via_circles.iter().map(|(c, _)| c.clone()).collect();
+                            let subtitle = match direct_role.as_deref() {
+                                Some("owner") if owners > 1 && !via_names.is_empty() => format!("Joint owner \u{00B7} Also in {}", via_names.join(", ")),
+                                Some("owner") if owners > 1 => "Joint owner".to_string(),
+                                Some("owner") if !via_names.is_empty() => format!("Direct owner \u{00B7} Also in {}", via_names.join(", ")),
+                                Some("owner") => "Direct owner".to_string(),
+                                Some(_) if !via_names.is_empty() => format!("Direct share \u{00B7} Also in {}", via_names.join(", ")),
+                                Some(_) => "Direct share".to_string(),
+                                None if !via_names.is_empty() => format!("Via {}", via_names.join(", ")),
+                                None => "Inherited".to_string(),
+                            };
+                            view! {
+                                <div class="flush-row">
+                                    <div class="row-main">
+                                        <div class="row-title-line">
+                                            <span class="row-title">{uname}</span>
+                                            {is_self.then(|| view! { <span class="micro-label">"You"</span> })}
+                                        </div>
+                                        <div class="row-sub">{subtitle}</div>
+                                    </div>
+                                    <div class="member-row-controls">
+                                        {if let Some(cur_r) = direct_role && can_change_role {
+                                            let prev_role = cur_r.clone();
+                                            let cur_static: &'static str = match cur_r.as_str() {
+                                                "owner" => "owner",
+                                                "write" => "write",
+                                                _ => "read",
+                                            };
+                                            let role_label = format!("Access role for {name_role}");
+                                            view! {
+                                                <DropdownMenu
+                                                    label=cur_r
+                                                    aria_label=role_label
+                                                    variant=DropdownVariant::Select
+                                                    size=DropdownSize::Sm
+                                                    align=DropdownAlign::Right
+                                                    options=member_role_opts_for(cur_static)
+                                                    disabled=Signal::derive(move || {
+                                                        busy_row.get().as_deref() == Some(row_key.as_str()) || is_sole_owner
+                                                    })
+                                                    on_select=Callback::new(move |val: String| {
+                                                        let Some(new_role) = AclRole::parse_case_insensitive(&val) else {
+                                                            return;
+                                                        };
+                                                        if new_role.as_str() == prev_role {
+                                                            return;
+                                                        }
+                                                        let needs_confirm = new_role == AclRole::Owner
+                                                            || (is_self && prev_role == "owner");
+                                                        if needs_confirm {
+                                                            set_pending_action.set(Some(
+                                                                PendingAccessAction::PromoteOrDemoteMember {
+                                                                    member: name_role.clone(),
+                                                                    new_role,
+                                                                    is_self_step_down: is_self && prev_role == "owner",
+                                                                },
+                                                            ));
+                                                        } else {
+                                                            execute_role_change(name_role.clone(), new_role);
+                                                        }
+                                                    })
+                                                />
+                                            }.into_any()
+                                        } else {
+                                            view! { <span class="role-static">{p.effective_role}</span> }.into_any()
+                                        }}
+                                        {can_remove.then(|| view! {
+                                            <button
+                                                type="button"
+                                                class=if is_self { "btn btn-sm btn-ghost" } else { "btn btn-sm btn-danger" }
+                                                disabled=move || busy_row.get().as_deref() == Some(row_key_btn.as_str()) || is_sole_owner
+                                                on:click=move |_| {
+                                                    set_pending_action.set(Some(
+                                                        PendingAccessAction::RemoveMember {
+                                                            member: name_rm.clone(),
+                                                            is_self,
+                                                        },
+                                                    ));
+                                                }
+                                            >
+                                                {if is_self { "Leave" } else { "Remove" }}
+                                            </button>
+                                        })}
+                                    </div>
+                                </div>
+                            }
+                        }).collect_view().into_any()
+                    }}
                 </div>
-            </Show>
 
-            <section aria-label="People with access">
-                <h4 class="u-my-14-8">"People with access"</h4>
+                <Show when=move || has_secret.get()>
+                    <div class="flush-inline-note">
+                        <span class="access-exposure-icon" aria-hidden="true">
+                            <Icon name=IconName::Lock size=IconSize::Sm />
+                        </span>
+                        <span>"Everyone above can open secret fields and files on this document."</span>
+                    </div>
+                </Show>
+
                 <Show when=move || can_manage.get()>
-                    <form on:submit=add_member class="inline-form">
+                    <form on:submit=add_member class="flush-inline-bar">
                         {move || {
                             let candidates = available_users.get();
-                            if !candidates.is_empty() && !member_custom_mode.get() {
+                            if !candidates.is_empty() {
                                 view! {
-                                    <select
-                                        class="text-input"
-                                        aria-label="Select person to add"
-                                        prop:value=move || member_name.get()
-                                        on:change=move |ev| {
-                                            let v = event_target_value(&ev);
-                                            if v == "__custom__" {
-                                                set_member_custom_mode.set(true);
-                                                set_member_name.set(String::new());
-                                            } else {
-                                                set_member_name.set(v);
-                                            }
-                                        }
-                                    >
-                                        <option value="">"Select person..."</option>
-                                        {candidates.into_iter().map(|u| {
-                                            let val = u.clone();
-                                            view! { <option value=val>{u}</option> }
-                                        }).collect_view()}
-                                        <option value="__custom__">"Enter another username..."</option>
-                                    </select>
+                                    <div class="invite-grow">
+                                        <DropdownMenu
+                                            label=Signal::derive(move || {
+                                                let cur = member_name.get();
+                                                if cur.is_empty() { "Add person...".to_string() } else { cur }
+                                            })
+                                            aria_label="Select person to share with"
+                                            sheet_title="Add person"
+                                            variant=DropdownVariant::Select
+                                            size=DropdownSize::Md
+                                            full_width=true
+                                            placeholder=Signal::derive(move || member_name.get().is_empty())
+                                            align=DropdownAlign::Left
+                                            options=available_user_options
+                                            disabled=Signal::derive(move || busy.get())
+                                            on_select=Callback::new(move |val: String| set_member_name.set(val))
+                                        />
+                                    </div>
                                 }.into_any()
                             } else {
                                 view! {
@@ -692,337 +1075,233 @@ pub fn AccessPanel(
                                         type="text"
                                         placeholder="Username..."
                                         aria-label="Username to add"
-                                        class="text-input"
+                                        class="invite-text-input invite-grow"
+                                        maxlength="63"
+                                        disabled=move || busy.get()
                                         prop:value=move || member_name.get()
                                         on:input=move |ev| set_member_name.set(event_target_value(&ev))
                                     />
                                 }.into_any()
                             }
                         }}
-                        <select
-                            class="text-input"
-                            aria-label="Role for new member"
-                            prop:value=move || member_role.get()
-                            on:change=move |ev| set_member_role.set(event_target_value(&ev))
-                        >
-                            <option value="read">"read"</option>
-                            <option value="write">"write"</option>
-                            <option value="owner">"owner"</option>
-                        </select>
+                        <DropdownMenu
+                            label=Signal::derive(move || member_role.get())
+                            aria_label="Role for new member"
+                            sheet_title="Access role"
+                            variant=DropdownVariant::Select
+                            size=DropdownSize::Md
+                            align=DropdownAlign::Right
+                            options=add_member_role_options
+                            disabled=Signal::derive(move || busy.get())
+                            on_select=Callback::new(move |val: String| set_member_role.set(val))
+                        />
                         <button
                             type="submit"
-                            class="btn btn-primary btn-sm"
+                            class="btn btn-sm"
                             disabled=move || busy.get() || member_name.get().trim().is_empty()
                         >
-                            <Icon name=IconName::Plus size=IconSize::Sm />
-                            <span>"Add"</span>
+                            "Add"
                         </button>
                     </form>
                 </Show>
-
-                <div class="table-card u-mb-14">
-                    <table>
-                        <thead>
-                            <tr>
-                                <th>"Person"</th>
-                                <th>"Access"</th>
-                                <th>"Source"</th>
-                                <th></th>
-                            </tr>
-                        </thead>
-                        <tbody>
-                            {move || {
-                                let manage = can_manage.get();
-                                let cur_user = current_user_store.get_value();
-                                let owners = owner_count.get();
-                                merged_people.get().into_iter().map(|p| {
-                                    let uname = p.username.clone();
-                                    let is_self = uname.eq_ignore_ascii_case(&cur_user);
-                                    let is_sole_owner = is_self && p.direct_role.as_deref() == Some("owner") && owners <= 1;
-                                    let is_other_owner = !is_self && p.direct_role.as_deref() == Some("owner");
-                                    let row_key = format!("member:{uname}");
-                                    let row_key_btn = row_key.clone();
-                                    let name_role = uname.clone();
-                                    let name_rm = uname.clone();
-                                    let direct_role = p.direct_role.clone();
-                                    let direct_from = p.direct_from_version;
-                                    let via = p.via_circles.clone();
-                                    view! {
-                                        <tr>
-                                            <td>
-                                                <strong>{uname}</strong>
-                                                {is_self.then(|| view! { <span class="badge u-ml-6">"You"</span> })}
-                                            </td>
-                                            <td>
-                                                {if let Some(cur_r) = direct_role.clone()
-                                                    && manage
-                                                    && !is_other_owner
-                                                {
-                                                    let prev_role = cur_r.clone();
-                                                    let role_label = format!("Access role for {name_role}");
-                                                    view! {
-                                                        <select
-                                                            class="text-input"
-                                                            aria-label=role_label
-                                                            disabled=move || busy_row.get().as_deref() == Some(row_key.as_str()) || is_sole_owner
-                                                            title=if is_sole_owner { "Assign another owner before stepping down" } else { "" }
-                                                            prop:value=cur_r
-                                                            on:change=move |ev| {
-                                                                let select_el = ev
-                                                                    .target()
-                                                                    .and_then(|t| t.dyn_into::<web_sys::HtmlSelectElement>().ok());
-                                                                let Some(new_role) = AclRole::parse_case_insensitive(&event_target_value(&ev)) else {
-                                                                    return;
-                                                                };
-                                                                if new_role.as_str() == prev_role {
-                                                                    return;
-                                                                }
-                                                                let needs_confirm = new_role == AclRole::Owner
-                                                                    || (is_self && prev_role == "owner");
-                                                                if needs_confirm {
-                                                                    if let Some(el) = select_el {
-                                                                        el.set_value(&prev_role);
-                                                                    }
-                                                                    set_pending_action.set(Some(
-                                                                        PendingAccessAction::PromoteOrDemoteMember {
-                                                                            member: name_role.clone(),
-                                                                            new_role,
-                                                                            is_self_step_down: is_self && prev_role == "owner",
-                                                                        },
-                                                                    ));
-                                                                } else {
-                                                                    execute_role_change(name_role.clone(), new_role);
-                                                                }
-                                                            }
-                                                        >
-                                                            <option value="read">"read"</option>
-                                                            <option value="write">"write"</option>
-                                                            <option value="owner">"owner"</option>
-                                                        </select>
-                                                    }.into_any()
-                                                } else {
-                                                    view! { <span class="badge">{p.effective_role}</span> }.into_any()
-                                                }}
-                                            </td>
-                                            <td>
-                                                <div class="pill-group">
-                                                    {direct_from.map(|v| view! {
-                                                        <span class="badge mono">{format!("Direct (v{v}+)")}</span>
-                                                    })}
-                                                    {via.into_iter().map(|(c, r)| view! {
-                                                        <span class="badge">{format!("via {c} ({r})")}</span>
-                                                    }).collect_view()}
-                                                </div>
-                                            </td>
-                                            <td>
-                                                {(manage && direct_role.is_some() && !is_other_owner).then(|| view! {
-                                                    <button
-                                                        type="button"
-                                                        class="btn btn-danger btn-sm"
-                                                        disabled=move || busy_row.get().as_deref() == Some(row_key_btn.as_str()) || is_sole_owner
-                                                        title=if is_sole_owner { "Assign another owner before leaving" } else { "" }
-                                                        on:click=move |_| {
-                                                            set_pending_action.set(Some(
-                                                                PendingAccessAction::RemoveMember {
-                                                                    member: name_rm.clone(),
-                                                                    is_self,
-                                                                },
-                                                            ));
-                                                        }
-                                                    >
-                                                        {if is_self { "Leave" } else { "Remove" }}
-                                                    </button>
-                                                })}
-                                            </td>
-                                        </tr>
-                                    }
-                                }).collect_view()
-                            }}
-                        </tbody>
-                    </table>
-                </div>
             </section>
 
-            <h4 class="u-my-14-8">"Linked circles"</h4>
-            <Show when=move || can_manage.get()>
-                <form on:submit=link_circle class="inline-form">
-                    {move || {
-                        let circles = available_circles.get();
-                        if !circles.is_empty() {
-                            view! {
-                                <select
-                                    class="text-input"
-                                    aria-label="Select circle to link"
-                                    prop:value=move || circle_name.get()
-                                    on:change=move |ev| set_circle_name.set(event_target_value(&ev))
-                                >
-                                    <option value="">"Select circle..."</option>
-                                    {circles.into_iter().map(|c| {
-                                        let val = c.clone();
-                                        view! { <option value=val>{c}</option> }
-                                    }).collect_view()}
-                                </select>
-                            }.into_any()
-                        } else {
-                            view! {
-                                <input
-                                    type="text"
-                                    placeholder="Circle name (e.g. family)"
-                                    aria-label="Circle name to link"
-                                    class="text-input"
-                                    prop:value=move || circle_name.get()
-                                    on:input=move |ev| set_circle_name.set(event_target_value(&ev))
-                                />
-                            }.into_any()
-                        }
-                    }}
-                    <select
-                        class="text-input"
-                        aria-label="Circle access level"
-                        prop:value=move || circle_access.get()
-                        on:change=move |ev| set_circle_access.set(event_target_value(&ev))
-                    >
-                        <option value="read">"read"</option>
-                        <option value="write">"write"</option>
-                    </select>
-                    <button
-                        type="submit"
-                        class="btn btn-primary btn-sm"
-                        disabled=move || busy.get() || circle_name.get().trim().is_empty()
-                    >
-                        <Icon name=IconName::Link size=IconSize::Sm />
-                        <span>"Link circle"</span>
-                    </button>
-                </form>
-            </Show>
+            <section class="section-block" aria-label="Shared circles">
+                <div class="section-head">
+                    <h2>"Shared circles"</h2>
+                </div>
 
-            <div class="table-card">
-                <table>
-                    <thead>
-                        <tr>
-                            <th>"Circle"</th>
-                            <th>"Access"</th>
-                            <th>"From version"</th>
-                            <th></th>
-                        </tr>
-                    </thead>
-                    <tbody>
-                        {move || {
-                            let d = doc.get();
-                            let doc_id = d.id;
-                            let doc_space = d.space;
-                            let manage = can_manage.get();
-                            d.circles.into_iter().map(|c| {
+                {move || {
+                    let d = doc.get();
+                    if d.circles.is_empty() {
+                        return view! { <div class="flush-empty">"Not shared with any circle."</div> }.into_any();
+                    }
+                    let doc_id = d.id;
+                    let doc_space = d.space;
+                    let manage = can_manage.get();
+                    view! {
+                        <div class="flush-list">
+                            {d.circles.into_iter().map(|c| {
                                 let cname_acc = c.circle.clone();
                                 let cname_rm = c.circle.clone();
                                 let cur_acc = c.access.clone();
+                                let cur_acc_display = c.access.clone();
                                 let is_home = c.circle == doc_space;
                                 let row_key = format!("circle:{}", c.circle);
                                 let row_key_rm = row_key.clone();
+                                let acc_opts = Signal::derive({
+                                    let ca = cur_acc.clone();
+                                    move || {
+                                        vec![
+                                            DropdownOption::new("read", "read")
+                                                .hint("Cap circle members to read-only")
+                                                .checked(ca == "read"),
+                                            DropdownOption::new("write", "write")
+                                                .hint("Allow up to write (per circle role)")
+                                                .checked(ca == "write"),
+                                        ]
+                                    }
+                                });
+                                let aria_circle = format!("Access cap for circle {}", c.circle);
                                 view! {
-                                    <tr>
-                                        <td>
-                                            <strong>{c.circle}</strong>
-                                            {is_home.then(|| view! {
-                                                <span class="badge u-ml-6">"Home circle"</span>
-                                            })}
-                                        </td>
-                                        <td>
+                                    <div class="flush-row">
+                                        <div class="row-main">
+                                            <div class="row-title-line">
+                                                <span class="row-title">{c.circle}</span>
+                                                {is_home.then(|| view! {
+                                                    <span class="micro-label">"Home circle"</span>
+                                                })}
+                                            </div>
+                                            <div class="row-sub">
+                                                {format!("Members inherit up to {cur_acc_display} access (capped by their circle role).")}
+                                            </div>
+                                        </div>
+                                        <div class="member-row-controls">
                                             {if manage {
-                                                let prev_acc = cur_acc.clone();
                                                 view! {
-                                                    <select
-                                                        class="text-input"
-                                                        disabled=move || busy_row.get().as_deref() == Some(row_key.as_str())
-                                                        prop:value=cur_acc
-                                                        on:change=move |ev| {
-                                                            let select_el = ev
-                                                                .target()
-                                                                .and_then(|t| t.dyn_into::<web_sys::HtmlSelectElement>().ok());
-                                                            let Some(client) = api_store.try_get_value() else {
-                                                                return;
-                                                            };
-                                                            let Some(alive_tok) = alive.token() else {
-                                                                return;
-                                                            };
-                                                            let Some(new_acc) = CircleAccess::parse_case_insensitive(&event_target_value(&ev)) else {
-                                                                return;
-                                                            };
-                                                            let Ok(circle) = CircleName::try_new(&cname_acc) else {
-                                                                return;
-                                                            };
-                                                            let revert_to = prev_acc.clone();
-                                                            let key_busy = format!("circle:{cname_acc}");
-                                                            set_busy_row.set(Some(key_busy));
-                                                            spawn_local(async move {
-                                                                let res = client.set_document_circle_access(
-                                                                    doc_id,
-                                                                    &circle,
-                                                                    &SetCircleAccessRequest { access: new_acc, reason: None },
-                                                                ).await;
-                                                                if !alive_tok.load(Ordering::Acquire) {
-                                                                    myctx_ui::report_browser_error(res, "change document access");
+                                                    <>
+                                                        <DropdownMenu
+                                                            label=cur_acc
+                                                            aria_label=aria_circle
+                                                            variant=DropdownVariant::Select
+                                                            size=DropdownSize::Sm
+                                                            align=DropdownAlign::Right
+                                                            options=acc_opts
+                                                            disabled=Signal::derive(move || busy_row.get().as_deref() == Some(row_key.as_str()))
+                                                            on_select=Callback::new(move |val: String| {
+                                                                let Some(client) = api_store.try_get_value() else {
                                                                     return;
-                                                                }
-                                                                let _ = set_busy_row.try_set(None);
-                                                                match res {
-                                                                    Ok(_) => {
-                                                                        let _ = on_flash.try_run("Updated circle access.".to_string());
-                                                                        let _ = on_reload_doc.try_run(());
+                                                                };
+                                                                let Some(alive_tok) = alive.token() else {
+                                                                    return;
+                                                                };
+                                                                let Some(new_acc) = CircleAccess::parse_case_insensitive(&val) else {
+                                                                    return;
+                                                                };
+                                                                let Ok(circle) = CircleName::try_new(&cname_acc) else {
+                                                                    return;
+                                                                };
+                                                                let key_busy = format!("circle:{cname_acc}");
+                                                                set_busy_row.set(Some(key_busy));
+                                                                spawn_local(async move {
+                                                                    let res = client.set_document_circle_access(
+                                                                        doc_id,
+                                                                        &circle,
+                                                                        &SetCircleAccessRequest { access: new_acc, reason: None },
+                                                                    ).await;
+                                                                    if !alive_tok.load(Ordering::Acquire) {
+                                                                        return;
                                                                     }
-                                                                    Err(err) => {
-                                                                        if let Some(el) = select_el {
-                                                                            el.set_value(&revert_to);
+                                                                    let _ = set_busy_row.try_set(None);
+                                                                    match res {
+                                                                        Ok(_) => {
+                                                                            let _ = on_flash.try_run("Updated circle access.".to_string());
+                                                                            let _ = on_reload_doc.try_run(());
                                                                         }
-                                                                        if err.is_unauthorized() || err.reauth_url.is_some() {
-                                                                            let _ = on_auth_err.try_run(err);
-                                                                        } else {
-                                                                            let _ = on_flash.try_run(err.message);
+                                                                        Err(err) => {
+                                                                            if err.is_unauthorized() || err.reauth_url.is_some() {
+                                                                                let _ = on_auth_err.try_run(err);
+                                                                            } else {
+                                                                                let _ = on_flash.try_run(err.message);
+                                                                            }
                                                                         }
                                                                     }
-                                                                }
-                                                            });
-                                                        }
-                                                    >
-                                                        <option value="read">"read"</option>
-                                                        <option value="write">"write"</option>
-                                                    </select>
+                                                                });
+                                                            })
+                                                        />
+                                                        <button
+                                                            type="button"
+                                                            class="btn btn-sm btn-danger"
+                                                            disabled=move || busy_row.get().as_deref() == Some(row_key_rm.as_str())
+                                                            on:click=move |_| {
+                                                                set_pending_action.set(Some(
+                                                                    PendingAccessAction::UnlinkCircle {
+                                                                        circle: cname_rm.clone(),
+                                                                    },
+                                                                ));
+                                                            }
+                                                        >
+                                                            "Unlink"
+                                                        </button>
+                                                    </>
                                                 }.into_any()
                                             } else {
-                                                view! { <span class="badge">{cur_acc}</span> }.into_any()
+                                                view! { <span class="role-static">{cur_acc}</span> }.into_any()
                                             }}
-                                        </td>
-                                        <td class="mono muted">{format!("v{}", c.from_version)}</td>
-                                        <td>
-                                            {manage.then(|| view! {
-                                                <button
-                                                    type="button"
-                                                    class="btn btn-danger btn-sm"
-                                                    disabled=move || busy_row.get().as_deref() == Some(row_key_rm.as_str())
-                                                    on:click=move |_| {
-                                                        set_pending_action.set(Some(
-                                                            PendingAccessAction::UnlinkCircle {
-                                                                circle: cname_rm.clone(),
-                                                            },
-                                                        ));
-                                                    }
-                                                >
-                                                    "Unlink"
-                                                </button>
-                                            })}
-                                        </td>
-                                    </tr>
+                                        </div>
+                                    </div>
                                 }
-                            }).collect_view()
+                            }).collect_view()}
+                        </div>
+                    }.into_any()
+                }}
+
+                <Show when=move || can_manage.get()>
+                    <form on:submit=link_circle class="flush-inline-bar">
+                        {move || {
+                            let circles = available_circles.get();
+                            if !circles.is_empty() {
+                                view! {
+                                    <div class="invite-grow">
+                                        <DropdownMenu
+                                            label=Signal::derive(move || {
+                                                let cur = circle_name.get();
+                                                if cur.is_empty() { "Link circle...".to_string() } else { cur }
+                                            })
+                                            aria_label="Select circle to link"
+                                            sheet_title="Link circle"
+                                            variant=DropdownVariant::Select
+                                            size=DropdownSize::Md
+                                            full_width=true
+                                            placeholder=Signal::derive(move || circle_name.get().is_empty())
+                                            align=DropdownAlign::Left
+                                            options=available_circle_options
+                                            disabled=Signal::derive(move || busy.get())
+                                            on_select=Callback::new(move |val: String| set_circle_name.set(val))
+                                        />
+                                    </div>
+                                }.into_any()
+                            } else {
+                                view! {
+                                    <input
+                                        type="text"
+                                        placeholder="Circle name..."
+                                        aria-label="Circle name to link"
+                                        class="invite-text-input invite-grow"
+                                        maxlength="63"
+                                        disabled=move || busy.get()
+                                        prop:value=move || circle_name.get()
+                                        on:input=move |ev| set_circle_name.set(event_target_value(&ev))
+                                    />
+                                }.into_any()
+                            }
                         }}
-                    </tbody>
-                </table>
-            </div>
+                        <DropdownMenu
+                            label=Signal::derive(move || circle_access.get())
+                            aria_label="Circle access level"
+                            sheet_title="Circle access cap"
+                            variant=DropdownVariant::Select
+                            size=DropdownSize::Md
+                            align=DropdownAlign::Right
+                            options=add_circle_access_options
+                            disabled=Signal::derive(move || busy.get())
+                            on_select=Callback::new(move |val: String| set_circle_access.set(val))
+                        />
+                        <button
+                            type="submit"
+                            class="btn btn-sm"
+                            disabled=move || busy.get() || circle_name.get().trim().is_empty()
+                        >
+                            "Link"
+                        </button>
+                    </form>
+                </Show>
+            </section>
 
             {move || confirm_modal_spec.get().map(|spec| view! {
                 <ConfirmModal
                     spec=spec
-                    busy=Signal::derive(move || busy_row.get().is_some())
+                    busy=Signal::derive(move || busy.get() || busy_row.get().is_some())
                     on_confirm=confirm_pending_action
                     on_cancel=Callback::new(move |()| set_pending_action.set(None))
                 />

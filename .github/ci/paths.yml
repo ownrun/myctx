@@ -29,6 +29,7 @@ server:
   - '!webapp/**'
 manifest: '**/Cargo.toml'
 format:
+  - .github/ci/dylint.sh
   - '**/*.rs'
   - rustfmt.toml
   - scripts/fmt.sh
@@ -40,11 +41,13 @@ console:
   - &browser .github/actions/browser/**
   - 'server/myctx-http/ui/**'
   - '!server/myctx-http/ui/tests/{demo,wasm}.browser.mjs'
+  - '!server/myctx-http/ui/tests/wasm/**'
 embedded: 'server/myctx-http/ui/dist/**'
 webapp:
   - *browser
   - server/myctx-http/ui/tests/browser.mjs
   - server/myctx-http/ui/tests/wasm.browser.mjs
+  - 'server/myctx-http/ui/tests/wasm/**'
   - *npm
   - 'webapp/**'
   - 'domain/**'

@@ -1,13 +1,12 @@
 use std::collections::BTreeSet;
-use std::time::Duration;
 
 use leptos::ev;
 use leptos::prelude::*;
 use myctx_http_client::{ApiClientError, ConsoleApi};
 use myctx_types::SpaceName;
 use myctx_ui::{
-    Icon, IconName, IconSize, clean_browse_snippet, format_relative_past, restore_focus_deferred,
-    trap_dialog_tab,
+    AliveGuard, Icon, IconName, IconSize, JsTimeoutHandle, clean_browse_snippet,
+    format_relative_past, restore_focus_deferred, set_js_timeout, trap_dialog_tab,
 };
 use myctx_wire::content::{ContentDocumentSummary, ContentOverviewResponse, SearchMatch};
 use uuid::Uuid;
@@ -152,7 +151,7 @@ fn build_nav_targets(
                 key: "nav:expiring".to_string(),
                 label: "Expiring soon".to_string(),
                 keywords: "expiring soon attention deadline".to_string(),
-                badge: Some(ov.expiring_soon_count.to_string()),
+                badge: None,
                 route: ConsoleRoute::Documents {
                     space: None,
                     query: None,
@@ -168,9 +167,9 @@ fn build_nav_targets(
         if ov.archived_count > 0 {
             targets.push(NavTarget {
                 key: "nav:archived".to_string(),
-                label: "Include archived documents".to_string(),
+                label: "Archived documents".to_string(),
                 keywords: "archived archive include hidden deleted".to_string(),
-                badge: Some(ov.archived_count.to_string()),
+                badge: None,
                 route: ConsoleRoute::Documents {
                     space: None,
                     query: None,
@@ -394,8 +393,9 @@ pub fn CommandPalette(
     on_navigate: Callback<ConsoleRoute>,
     on_auth_err: Callback<ApiClientError>,
 ) -> impl IntoView {
+    let alive = AliveGuard::new();
     let api_store = StoredValue::new(api);
-    let debounce_timer = StoredValue::new_local(Option::<TimeoutHandle>::None);
+    let debounce_timer = StoredValue::new_local(Option::<JsTimeoutHandle>::None);
     let active_preview = StoredValue::new_local(Option::<SearchPreviewHandle>::None);
     let last_trimmed = StoredValue::new(String::new());
     let dialog_ref = NodeRef::<leptos::html::Div>::new();
@@ -532,14 +532,21 @@ pub fn CommandPalette(
             return;
         }
         set_searching.set(true);
-        if let Ok(timer) = set_timeout_with_handle(
+        let alive_tok = alive.token();
+        if let Some(timer) = set_js_timeout(
             move || {
-                debounce_timer.set_value(None);
-                if last_trimmed.get_value() == trimmed {
+                if alive_tok
+                    .as_ref()
+                    .is_some_and(|t| !t.load(std::sync::atomic::Ordering::Acquire))
+                {
+                    return;
+                }
+                let _ = debounce_timer.try_set_value(None);
+                if last_trimmed.try_get_value().as_deref() == Some(trimmed.as_str()) {
                     start_live_search(trimmed);
                 }
             },
-            Duration::from_millis(DEBOUNCE_MS),
+            DEBOUNCE_MS as u32,
         ) {
             debounce_timer.set_value(Some(timer));
         }
@@ -610,6 +617,9 @@ pub fn CommandPalette(
         let Some(opt_id) = active_descendant.get() else {
             return;
         };
+        if !user_selected.get_untracked() {
+            return;
+        }
         myctx_ui::hooks::scroll_into_view_deferred(opt_id);
     });
 
@@ -693,20 +703,23 @@ pub fn CommandPalette(
     });
 
     view! {
-        <div
-            class="modal-backdrop palette-backdrop"
-            on:click=move |_| { let _ = on_close.try_run(()); }
-        >
+        <div class="modal-layer palette-layer">
+            <button
+                type="button"
+                class="scrim"
+                tabindex="-1"
+                aria-label="Close quick jump"
+                on:click=move |_| { let _ = on_close.try_run(()); }
+            ></button>
             <div
                 node_ref=dialog_ref
-                class="modal palette-dialog"
+                class="palette-dialog"
                 role="dialog"
                 aria-modal="true"
                 aria-label="Quick jump and search"
-                on:click=|ev| ev.stop_propagation()
             >
                 <div class="palette-input-bar">
-                    <span class="palette-search-glyph" aria-hidden="true">
+                    <span class="palette-search-icon" aria-hidden="true">
                         <Icon name=IconName::Search size=IconSize::Sm />
                     </span>
                     <input
@@ -779,7 +792,7 @@ pub fn CommandPalette(
                             <Icon name=IconName::Close size=IconSize::Sm />
                         </button>
                     </Show>
-                    <kbd class="kbd" aria-hidden="true">"Esc"</kbd>
+                    <span class="palette-esc-hint" aria-hidden="true">"Esc"</span>
                 </div>
 
                 <div
@@ -877,7 +890,7 @@ pub fn CommandPalette(
                                                 let snippet_view = if row.entry.section == PaletteSection::Results {
                                                     if let Some(h) = hit {
                                                         let sub = match h.excerpt() {
-                                                            Some(ex) => format!("{} - {ex}", doc.title),
+                                                            Some(ex) => format!("{} \u{00B7} {ex}", doc.title),
                                                             None => doc.title.clone(),
                                                         };
                                                         Some(view! { <span class="palette-item-snippet">{sub}</span> }.into_any())
@@ -919,12 +932,14 @@ pub fn CommandPalette(
                                                     >
                                                         <span class="palette-item-main">
                                                             <span class="palette-item-title-line">
-                                                                <Icon name=item_icon size=IconSize::Sm />
+                                                                <span class="palette-row-icon" aria-hidden="true">
+                                                                    <Icon name=item_icon size=IconSize::Sm />
+                                                                </span>
                                                                 <span class="palette-item-title">{title}</span>
                                                             </span>
                                                             {snippet_view}
                                                         </span>
-                                                        <span class="palette-item-meta">
+                                                        <span class="palette-item-meta tabular">
                                                             <code class="palette-space">{space}</code>
                                                             <span class="palette-when">{updated}</span>
                                                         </span>
@@ -951,8 +966,8 @@ pub fn CommandPalette(
                                                     ConsoleRoute::Settings(s) => match s.tab {
                                                         SettingsTab::Agents => IconName::Shield,
                                                         SettingsTab::Secrets => IconName::Key,
-                                                        SettingsTab::Sources => IconName::Layers,
-                                                        SettingsTab::Account => IconName::Settings,
+                                                        SettingsTab::Sources => IconName::Mail,
+                                                        SettingsTab::Account => IconName::User,
                                                     },
                                                 };
                                                 view! {
@@ -968,10 +983,12 @@ pub fn CommandPalette(
                                                         on:click=move |_| execute_entry(entry_click.clone())
                                                     >
                                                         <span class="palette-nav-left">
-                                                            <Icon name=nav_icon size=IconSize::Sm />
+                                                            <span class="palette-row-icon" aria-hidden="true">
+                                                                <Icon name=nav_icon size=IconSize::Sm />
+                                                            </span>
                                                             <span class="palette-nav-label">{label_str}</span>
                                                         </span>
-                                                        {badge_str.map(|b| view! { <span class="badge">{b}</span> })}
+                                                        {badge_str.filter(|b| b != "Personal" && b != "Circle").map(|b| view! { <span class="palette-when tabular">{b}</span> })}
                                                     </button>
                                                 }.into_any()
                                             }
@@ -984,16 +1001,20 @@ pub fn CommandPalette(
                                                         tabindex="-1"
                                                         role="option"
                                                         aria-selected=is_active_aria
-                                                        class="palette-row palette-row-action"
+                                                        class="palette-row palette-row-search-all"
                                                         class:palette-row-active=is_active_class
                                                         on:mouseenter=on_hover
                                                         on:click=move |_| execute_entry(entry_click.clone())
                                                     >
                                                         <span class="palette-nav-left">
-                                                            <Icon name=IconName::Search size=IconSize::Sm />
+                                                            <span class="palette-row-icon" aria-hidden="true">
+                                                                <Icon name=IconName::Search size=IconSize::Sm />
+                                                            </span>
                                                             <span class="palette-nav-label">{label}</span>
                                                         </span>
-                                                        <span class="muted">"Enter"</span>
+                                                        <span class="palette-row-icon" aria-hidden="true">
+                                                            <Icon name=IconName::ArrowRight size=IconSize::Sm />
+                                                        </span>
                                                     </button>
                                                 }.into_any()
                                             }
@@ -1006,13 +1027,20 @@ pub fn CommandPalette(
                                                         tabindex="-1"
                                                         role="option"
                                                         aria-selected=is_active_aria
-                                                        class="palette-row palette-row-action"
+                                                        class="palette-row palette-row-search-all"
                                                         class:palette-row-active=is_active_class
                                                         on:mouseenter=on_hover
                                                         on:click=move |_| execute_entry(entry_click.clone())
                                                     >
-                                                        <span class="palette-nav-label">{label}</span>
-                                                        <span class="muted">"Feed"</span>
+                                                        <span class="palette-nav-left">
+                                                            <span class="palette-row-icon" aria-hidden="true">
+                                                                <Icon name=IconName::Mail size=IconSize::Sm />
+                                                            </span>
+                                                            <span class="palette-nav-label">{label}</span>
+                                                        </span>
+                                                        <span class="palette-row-icon" aria-hidden="true">
+                                                            <Icon name=IconName::ArrowRight size=IconSize::Sm />
+                                                        </span>
                                                     </button>
                                                 }.into_any()
                                             }
@@ -1026,8 +1054,8 @@ pub fn CommandPalette(
                 </div>
 
                 <div class="palette-footer">
-                    <span class="palette-hint">"Up/Down navigate"</span>
-                    <span class="palette-hint">"Enter open"</span>
+                    <span class="palette-hint">"\u{2191}\u{2193} navigate"</span>
+                    <span class="palette-hint">"\u{21B5} open"</span>
                     <span class="palette-hint">"Esc close"</span>
                 </div>
             </div>

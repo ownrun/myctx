@@ -122,7 +122,7 @@ pub fn MarkdownBodyView(
                 view! {
                     {truncated.then(|| view! {
                         <div class="banner banner-warn">
-                            <span>"Rendered Markdown was truncated for display. Switch to Source view to inspect the full text."</span>
+                            <span>"Rendered Markdown was truncated for display."</span>
                         </div>
                     })}
                     {content}
@@ -138,7 +138,7 @@ enum MarkdownSection {
         id: String,
         level: u8,
         inlines: Vec<InlineNode>,
-        children: Vec<BlockNode>,
+        children: Vec<MarkdownSection>,
     },
 }
 
@@ -146,24 +146,68 @@ fn group_collapsible_sections(blocks: Vec<BlockNode>) -> Vec<MarkdownSection> {
     let mut sections: Vec<MarkdownSection> = Vec::new();
     for block in blocks {
         match block {
-            BlockNode::Heading { id, level, inlines } if level == 2 || level == 3 => {
+            BlockNode::Heading {
+                id,
+                level: 2,
+                inlines,
+            } => {
                 sections.push(MarkdownSection::Collapsible {
                     id,
-                    level,
+                    level: 2,
                     inlines,
                     children: Vec::new(),
                 });
             }
-            BlockNode::Heading { id, level, inlines } if level == 1 => {
+            BlockNode::Heading {
+                id,
+                level: 3,
+                inlines,
+            } => {
+                let sub = MarkdownSection::Collapsible {
+                    id,
+                    level: 3,
+                    inlines,
+                    children: Vec::new(),
+                };
+                if let Some(MarkdownSection::Collapsible {
+                    level: 2, children, ..
+                }) = sections.last_mut()
+                {
+                    children.push(sub);
+                } else {
+                    sections.push(sub);
+                }
+            }
+            BlockNode::Heading {
+                id,
+                level: 1,
+                inlines,
+            } => {
                 sections.push(MarkdownSection::Loose(BlockNode::Heading {
                     id,
-                    level,
+                    level: 1,
                     inlines,
                 }));
             }
             other => {
-                if let Some(MarkdownSection::Collapsible { children, .. }) = sections.last_mut() {
-                    children.push(other);
+                if let Some(MarkdownSection::Collapsible {
+                    level: 2, children, ..
+                }) = sections.last_mut()
+                {
+                    if let Some(MarkdownSection::Collapsible {
+                        level: 3,
+                        children: sub_children,
+                        ..
+                    }) = children.last_mut()
+                    {
+                        sub_children.push(MarkdownSection::Loose(other));
+                    } else {
+                        children.push(MarkdownSection::Loose(other));
+                    }
+                } else if let Some(MarkdownSection::Collapsible { children, .. }) =
+                    sections.last_mut()
+                {
+                    children.push(MarkdownSection::Loose(other));
                 } else {
                     sections.push(MarkdownSection::Loose(other));
                 }
@@ -173,20 +217,19 @@ fn group_collapsible_sections(blocks: Vec<BlockNode>) -> Vec<MarkdownSection> {
     sections
 }
 
-fn render_collapsible_blocks(
-    blocks: Vec<BlockNode>,
+fn render_collapsible_sections(
+    sections: Vec<MarkdownSection>,
     on_navigate_href: Callback<String>,
     origin: Option<&str>,
     canonicalize_internal: Option<InternalLinkCanonicalizer>,
     collapsed_sections: Signal<BTreeSet<String>>,
     on_toggle_section: Callback<String>,
 ) -> AnyView {
-    let sections = group_collapsible_sections(blocks);
     sections
         .into_iter()
         .map(|sec| match sec {
             MarkdownSection::Loose(block) => {
-                render_block(block, on_navigate_href, origin, canonicalize_internal)
+                render_block(block, on_navigate_href, origin, canonicalize_internal, false)
             }
             MarkdownSection::Collapsible {
                 id,
@@ -196,54 +239,56 @@ fn render_collapsible_blocks(
             } => {
                 let heading_children =
                     render_inlines(inlines, on_navigate_href, origin, canonicalize_internal);
-                let body_view =
-                    render_blocks(children, on_navigate_href, origin, canonicalize_internal);
+                let body_view = render_collapsible_sections(
+                    children,
+                    on_navigate_href,
+                    origin,
+                    canonicalize_internal,
+                    collapsed_sections,
+                    on_toggle_section,
+                );
                 let id_toggle = id.clone();
                 let id_check = id.clone();
-                let is_collapsed = Signal::derive(move || collapsed_sections.get().contains(&id_check));
+                let is_collapsed =
+                    Signal::derive(move || collapsed_sections.get().contains(&id_check));
+                let toggle_btn = view! {
+                    <button
+                        type="button"
+                        class="md-section-toggle"
+                        aria-label=move || {
+                            if is_collapsed.get() {
+                                "Expand section"
+                            } else {
+                                "Collapse section"
+                            }
+                        }
+                        aria-expanded=move || if is_collapsed.get() { "false" } else { "true" }
+                        on:click=move |_| {
+                            let _ = on_toggle_section.try_run(id_toggle.clone());
+                        }
+                    >
+                        <span
+                            class="md-section-chevron"
+                            class:md-section-chevron-collapsed=move || is_collapsed.get()
+                            aria-hidden="true"
+                        >
+                            <Icon name=IconName::ChevronDown size=IconSize::Sm />
+                        </span>
+                    </button>
+                };
                 let heading_tag = if level == 2 {
                     view! {
-                        <h2 id=id class="md-h2 md-section-heading">
-                            <button
-                                type="button"
-                                class="md-section-toggle"
-                                aria-expanded=move || if is_collapsed.get() { "false" } else { "true" }
-                                on:click=move |_| {
-                                    let _ = on_toggle_section.try_run(id_toggle.clone());
-                                }
-                            >
-                                <span
-                                    class="md-section-chevron"
-                                    class:md-section-chevron-collapsed=move || is_collapsed.get()
-                                    aria-hidden="true"
-                                >
-                                    <Icon name=IconName::Chevron size=IconSize::Sm />
-                                </span>
-                                <span>{heading_children}</span>
-                            </button>
+                        <h2 id=id class="md-h2 md-section-heading md-heading-collapsible">
+                            {toggle_btn}
+                            <span>{heading_children}</span>
                         </h2>
                     }
                     .into_any()
                 } else {
                     view! {
-                        <h3 id=id class="md-h3 md-section-heading">
-                            <button
-                                type="button"
-                                class="md-section-toggle"
-                                aria-expanded=move || if is_collapsed.get() { "false" } else { "true" }
-                                on:click=move |_| {
-                                    let _ = on_toggle_section.try_run(id_toggle.clone());
-                                }
-                            >
-                                <span
-                                    class="md-section-chevron"
-                                    class:md-section-chevron-collapsed=move || is_collapsed.get()
-                                    aria-hidden="true"
-                                >
-                                    <Icon name=IconName::Chevron size=IconSize::Sm />
-                                </span>
-                                <span>{heading_children}</span>
-                            </button>
+                        <h3 id=id class="md-h3 md-section-heading md-heading-collapsible">
+                            {toggle_btn}
+                            <span>{heading_children}</span>
                         </h3>
                     }
                     .into_any()
@@ -263,15 +308,58 @@ fn render_collapsible_blocks(
         .into_any()
 }
 
+fn render_collapsible_blocks(
+    blocks: Vec<BlockNode>,
+    on_navigate_href: Callback<String>,
+    origin: Option<&str>,
+    canonicalize_internal: Option<InternalLinkCanonicalizer>,
+    collapsed_sections: Signal<BTreeSet<String>>,
+    on_toggle_section: Callback<String>,
+) -> AnyView {
+    let sections = group_collapsible_sections(blocks);
+    render_collapsible_sections(
+        sections,
+        on_navigate_href,
+        origin,
+        canonicalize_internal,
+        collapsed_sections,
+        on_toggle_section,
+    )
+}
+
 fn render_blocks(
     blocks: Vec<BlockNode>,
     on_navigate_href: Callback<String>,
     origin: Option<&str>,
     canonicalize_internal: Option<InternalLinkCanonicalizer>,
 ) -> AnyView {
+    render_blocks_nested(
+        blocks,
+        on_navigate_href,
+        origin,
+        canonicalize_internal,
+        false,
+    )
+}
+
+fn render_blocks_nested(
+    blocks: Vec<BlockNode>,
+    on_navigate_href: Callback<String>,
+    origin: Option<&str>,
+    canonicalize_internal: Option<InternalLinkCanonicalizer>,
+    nested: bool,
+) -> AnyView {
     blocks
         .into_iter()
-        .map(|block| render_block(block, on_navigate_href, origin, canonicalize_internal))
+        .map(|block| {
+            render_block(
+                block,
+                on_navigate_href,
+                origin,
+                canonicalize_internal,
+                nested,
+            )
+        })
         .collect_view()
         .into_any()
 }
@@ -281,17 +369,19 @@ fn render_block(
     on_navigate_href: Callback<String>,
     origin: Option<&str>,
     canonicalize_internal: Option<InternalLinkCanonicalizer>,
+    nested: bool,
 ) -> AnyView {
     match block {
         BlockNode::Heading { id, level, inlines } => {
             let children = render_inlines(inlines, on_navigate_href, origin, canonicalize_internal);
+            let id_attr = (!nested && !id.is_empty()).then_some(id);
             match level {
-                1 => view! { <h1 id=id class="md-h1">{children}</h1> }.into_any(),
-                2 => view! { <h2 id=id class="md-h2">{children}</h2> }.into_any(),
-                3 => view! { <h3 id=id class="md-h3">{children}</h3> }.into_any(),
-                4 => view! { <h4 id=id class="md-h4">{children}</h4> }.into_any(),
-                5 => view! { <h5 id=id class="md-h5">{children}</h5> }.into_any(),
-                _ => view! { <h6 id=id class="md-h6">{children}</h6> }.into_any(),
+                1 => view! { <h1 id=id_attr class="md-h1">{children}</h1> }.into_any(),
+                2 => view! { <h2 id=id_attr class="md-h2">{children}</h2> }.into_any(),
+                3 => view! { <h3 id=id_attr class="md-h3">{children}</h3> }.into_any(),
+                4 => view! { <h4 id=id_attr class="md-h4">{children}</h4> }.into_any(),
+                5 => view! { <h5 id=id_attr class="md-h5">{children}</h5> }.into_any(),
+                _ => view! { <h6 id=id_attr class="md-h6">{children}</h6> }.into_any(),
             }
         }
         BlockNode::Paragraph(inlines) => view! {
@@ -299,7 +389,7 @@ fn render_block(
         }
         .into_any(),
         BlockNode::Blockquote(inner) => view! {
-            <blockquote class="md-quote">{render_blocks(inner, on_navigate_href, origin, canonicalize_internal)}</blockquote>
+            <blockquote class="md-quote">{render_blocks_nested(inner, on_navigate_href, origin, canonicalize_internal, true)}</blockquote>
         }
         .into_any(),
         BlockNode::List { ordered, items } => {
@@ -311,11 +401,12 @@ fn render_block(
                     let nested = if item.children.is_empty() {
                         None
                     } else {
-                        Some(render_blocks(
+                        Some(render_blocks_nested(
                             item.children,
                             on_navigate_href,
                             origin,
                             canonicalize_internal,
+                            true,
                         ))
                     };
                     view! { <li>{main}{nested}</li> }
@@ -351,7 +442,7 @@ fn render_block(
                 })
                 .collect_view();
             view! {
-                <div class="table-card md-table-wrap">
+                <div class="md-table-wrap">
                     <table>
                         <thead><tr>{header_cells}</tr></thead>
                         <tbody>{body_rows}</tbody>
@@ -365,10 +456,11 @@ fn render_block(
 
 #[component]
 fn MarkdownCodeBlock(lang: String, code: String) -> impl IntoView {
+    let alive = crate::hooks::AliveGuard::new();
     let (copied, set_copied) = signal(false);
     let timer = StoredValue::new_local(Option::<TimeoutHandle>::None);
     on_cleanup(move || {
-        timer.update_value(|slot| {
+        let _ = timer.try_update_value(|slot| {
             if let Some(h) = slot.take() {
                 h.clear();
             }
@@ -384,13 +476,19 @@ fn MarkdownCodeBlock(lang: String, code: String) -> impl IntoView {
                 </span>
                 <button
                     type="button"
-                    class="btn btn-ghost btn-sm md-code-copy"
+                    class="md-code-copy"
+                    class:md-code-copy-done=move || copied.get()
                     aria-label="Copy code block"
                     on:click=move |_| {
                         if let Some(window) = web_sys::window() {
                             let clipboard = window.navigator().clipboard();
+                            let alive_tok = alive.token();
                             crate::copy_to_clipboard(clipboard.write_text(&code_copy), move |copied| {
-                                if !copied {
+                                if !copied
+                                    || alive_tok.as_ref().is_some_and(|t| {
+                                        !t.load(std::sync::atomic::Ordering::Acquire)
+                                    })
+                                {
                                     return;
                                 }
                                 let _ = set_copied.try_set(true);
@@ -402,7 +500,7 @@ fn MarkdownCodeBlock(lang: String, code: String) -> impl IntoView {
                                         move || {
                                             let _ = set_copied.try_set(false);
                                         },
-                                        Duration::from_millis(1800),
+                                        Duration::from_millis(1500),
                                     ) {
                                         *slot = Some(h);
                                     }
@@ -411,7 +509,13 @@ fn MarkdownCodeBlock(lang: String, code: String) -> impl IntoView {
                         }
                     }
                 >
-                    <Icon name=if copied.get() { IconName::Check } else { IconName::Copy } size=IconSize::Sm />
+                    {move || {
+                        if copied.get() {
+                            view! { <Icon name=IconName::Check size=IconSize::Sm /> }.into_any()
+                        } else {
+                            view! { <Icon name=IconName::Copy size=IconSize::Sm /> }.into_any()
+                        }
+                    }}
                     <span>{move || if copied.get() { "Copied" } else { "Copy" }}</span>
                 </button>
             </div>
@@ -455,9 +559,15 @@ fn render_inlines(
                         view! {
                             <a
                                 href=canon_href
-                                class="md-link"
+                                class="md-doc-link"
                                 on:click=move |ev: ev::MouseEvent| {
-                                    if ev.meta_key() || ev.ctrl_key() || ev.shift_key() || ev.alt_key() {
+                                    if ev.button() != 0
+                                        || ev.default_prevented()
+                                        || ev.meta_key()
+                                        || ev.ctrl_key()
+                                        || ev.shift_key()
+                                        || ev.alt_key()
+                                    {
                                         return;
                                     }
                                     ev.prevent_default();

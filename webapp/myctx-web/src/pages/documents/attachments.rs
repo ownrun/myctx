@@ -21,7 +21,8 @@ use myctx_http_client::{ApiClientError, ConsoleApi, build_file_download_url};
 use myctx_types::{ShortDescription, UploadFilename};
 use myctx_ui::{
     AliveGuard, ConfirmDialogSpec, ConfirmModal, GenCounter, Icon, IconName, IconSize,
-    PreviewTarget, format_bytes, format_file_type_label, format_relative_past,
+    PreviewTarget, SecretFileOption, format_bytes, format_file_type_label, format_relative_past,
+    middle_truncate_filename,
 };
 use myctx_wire::agents::{ApprovalDecision, SecretApprovalView};
 use myctx_wire::auth::UploadCapabilitiesView;
@@ -51,8 +52,6 @@ struct PendingChoiceMeta {
     size_bytes: u64,
     replace_file_id: Option<Uuid>,
     replace_filename: Option<String>,
-    is_secret: bool,
-    description: String,
     resuming_session_id: Option<Uuid>,
 }
 
@@ -420,6 +419,8 @@ pub fn AttachmentsPanel(
 
     let (upload_state, set_upload_state) = signal(UploadUiState::idle(initial_saved));
     let (pending_choice, set_pending_choice) = signal(Option::<PendingChoiceMeta>::None);
+    let (choice_secret, set_choice_secret) = signal(false);
+    let (choice_description, set_choice_description) = signal(String::new());
     let pending_file_handle = StoredValue::new_local(Option::<web_sys::File>::None);
     let active_file_handle = StoredValue::new_local(Option::<web_sys::File>::None);
     let run_tracker = StoredValue::new_local(Rc::new(RefCell::new(RunTrackerInner::default())));
@@ -507,13 +508,13 @@ pub fn AttachmentsPanel(
                 return;
             }
             pending_file_handle.set_value(Some(file));
+            set_choice_secret.set(saved.is_secret);
+            set_choice_description.set(saved.description);
             set_pending_choice.set(Some(PendingChoiceMeta {
                 filename,
                 size_bytes,
                 replace_file_id: saved.replace_file_id,
                 replace_filename: saved.replace_filename,
-                is_secret: saved.is_secret,
-                description: saved.description,
                 resuming_session_id: Some(saved.upload_id),
             }));
             return;
@@ -524,13 +525,13 @@ pub fn AttachmentsPanel(
             None => (None, None, false),
         };
         pending_file_handle.set_value(Some(file));
+        set_choice_secret.set(is_secret);
+        set_choice_description.set(String::new());
         set_pending_choice.set(Some(PendingChoiceMeta {
             filename,
             size_bytes,
             replace_file_id,
             replace_filename,
-            is_secret,
-            description: String::new(),
             resuming_session_id: None,
         }));
         set_upload_state.update(|s| {
@@ -1358,8 +1359,10 @@ pub fn AttachmentsPanel(
         if upload_state.get_untracked().phase.is_busy() {
             return;
         }
+        let is_secret = choice_secret.get_untracked();
+        let description = choice_description.get_untracked();
         if choice.resuming_session_id.is_none() {
-            let trimmed_desc = choice.description.trim();
+            let trimmed_desc = description.trim();
             if !trimmed_desc.is_empty()
                 && let Err(err) = ShortDescription::try_truncated(trimmed_desc)
             {
@@ -1381,8 +1384,8 @@ pub fn AttachmentsPanel(
             mime_type: file.type_(),
             replace_file_id: choice.replace_file_id,
             replace_filename: choice.replace_filename,
-            is_secret: choice.is_secret,
-            description: choice.description,
+            is_secret,
+            description,
         };
         let explicit_session = choice.resuming_session_id.and_then(|uid| {
             load_stored_sessions()
@@ -1592,15 +1595,18 @@ pub fn AttachmentsPanel(
 
     let is_single_shot = upload_mode == AttachmentUploadMode::SingleShot;
     let (file_filter, set_file_filter) = signal(String::new());
-    let (secret_only_filter, set_secret_only_filter) = signal(false);
+    let (file_kind_filter, set_file_kind_filter) = signal("all");
+    let upload_input_ref = NodeRef::<leptos::html::Input>::new();
+    let pending_replace_target = StoredValue::new(Option::<(Uuid, String, bool)>::None);
     let (file_approvals, set_file_approvals) = signal(Vec::<SecretApprovalView>::new());
     let (confirm_protect, set_confirm_protect) = signal(Option::<(Uuid, String, bool)>::None);
     let (confirm_restore_file, set_confirm_restore_file) =
         signal(Option::<(Uuid, Uuid, i32, String)>::None);
 
-    // Fetch document secret approvals so secret files can display approved agent access badges.
+    // Fetch document secret approvals so secret files can display approved agent access badges
+    // (for any user with vault access, not only owners).
     Effect::new(move || {
-        if !secrets_enabled || !is_owner {
+        if !secrets_enabled || !can_access_vault.get() {
             return;
         }
         let has_secret_file = files.get().iter().any(|f| f.is_secret);
@@ -1666,7 +1672,6 @@ pub fn AttachmentsPanel(
         let Some(alive_tok) = alive.token() else {
             return;
         };
-        set_confirm_protect.set(None);
         set_busy_file.set(Some(fid));
         spawn_local(async move {
             let res = client.set_file_protection(fid, !was_secret).await;
@@ -1674,6 +1679,7 @@ pub fn AttachmentsPanel(
                 myctx_ui::report_browser_error(res, "change file protection");
                 return;
             }
+            let _ = set_confirm_protect.try_set(None);
             match res {
                 Ok(_) => {
                     let _ = on_flash.try_run(if was_secret {
@@ -1705,13 +1711,13 @@ pub fn AttachmentsPanel(
         let Some(alive_tok) = alive.token() else {
             return;
         };
-        set_confirm_restore_file.set(None);
         set_busy_file.set(Some(root_fid));
         spawn_local(async move {
             let res = client.restore_file_version(root_fid, src_id).await;
             if !alive_tok.load(Ordering::Acquire) {
                 return;
             }
+            let _ = set_confirm_restore_file.try_set(None);
             let _ = set_busy_file.try_set(None);
             match res {
                 Ok(_) => {
@@ -1761,11 +1767,66 @@ pub fn AttachmentsPanel(
         })
     });
 
+    let max_upload_label =
+        (uploads.max_blob_bytes > 0).then(|| format_bytes(uploads.max_blob_bytes));
+    let max_upload_label_empty = max_upload_label.clone();
+    let drag_depth = StoredValue::new(0i32);
+
     view! {
-        <div class="panel-box">
-            <div class="sheet-header u-mb-12">
-                <div class="u-flex u-items-center u-gap-8 u-flex-wrap">
-                    <h3 class="u-m-0">"Attached files"</h3>
+        <section
+            class="files-view"
+            class:files-view-dragging=move || drag_over.get()
+            aria-label="Attached files"
+            on:dragenter=move |ev: ev::DragEvent| {
+                if !can_upload() {
+                    return;
+                }
+                let has_files = ev
+                    .data_transfer()
+                    .is_some_and(|dt| dt.types().iter().any(|t| t.as_string().as_deref() == Some("Files")));
+                if has_files {
+                    ev.prevent_default();
+                    let next = drag_depth.get_value() + 1;
+                    drag_depth.set_value(next);
+                    set_drag_over.set(true);
+                }
+            }
+            on:dragover=move |ev: ev::DragEvent| {
+                if !can_upload() {
+                    return;
+                }
+                if let Some(dt) = ev.data_transfer() {
+                    let has_files = dt.types().iter().any(|t| t.as_string().as_deref() == Some("Files"));
+                    if has_files {
+                        ev.prevent_default();
+                        dt.set_drop_effect("copy");
+                        set_drag_over.set(true);
+                    }
+                }
+            }
+            on:dragleave=move |_| {
+                let next = (drag_depth.get_value() - 1).max(0);
+                drag_depth.set_value(next);
+                if next == 0 {
+                    set_drag_over.set(false);
+                }
+            }
+            on:drop=move |ev: ev::DragEvent| {
+                drag_depth.set_value(0);
+                set_drag_over.set(false);
+                if can_upload()
+                    && let Some(dt) = ev.data_transfer()
+                    && let Some(list) = dt.files()
+                    && let Some(file) = list.get(0)
+                {
+                    ev.prevent_default();
+                    stage_choice(file, None, None);
+                }
+            }
+        >
+            <div class="files-view-head">
+                <div class="files-view-title-group">
+                    <h2>"Attached files"</h2>
                     {move || {
                         let list = files.get();
                         if list.is_empty() {
@@ -1773,106 +1834,112 @@ pub fn AttachmentsPanel(
                         }
                         let total_bytes: u64 = list.iter().filter_map(|f| f.size_bytes).sum();
                         let count = list.len();
-                        let word = if count == 1 { "file" } else { "files" };
                         Some(view! {
-                            <span class="muted u-text-12 tabular">
-                                {format!("{count} {word} - {}", format_bytes(total_bytes))}
+                            <span class="files-view-count tabular">
+                                {format!("{count} \u{00B7} {}", format_bytes(total_bytes))}
                             </span>
                         })
                     }}
                 </div>
+
+                <Show when=can_upload>
+                    <button
+                        type="button"
+                        class="btn btn-primary btn-sm"
+                        disabled=move || upload_state.get().phase.is_busy()
+                        on:click=move |_| {
+                            pending_replace_target.set_value(None);
+                            if let Some(el) = upload_input_ref.get_untracked() {
+                                el.click();
+                            }
+                        }
+                    >
+                        <Icon name=IconName::Upload size=IconSize::Sm />
+                        <span>
+                            {move || {
+                                let st = upload_state.get();
+                                if !st.phase.is_busy() {
+                                    "Upload file".to_string()
+                                } else if let (Some(sess), Some(f)) =
+                                    (&st.active_session, &st.active_file)
+                                {
+                                    let p = calculate_upload_progress(
+                                        st.uploaded_bytes,
+                                        f.size_bytes,
+                                        st.next_part_number,
+                                        sess.total_parts,
+                                    );
+                                    format!("Uploading {}%...", p.percent)
+                                } else {
+                                    "Uploading...".to_string()
+                                }
+                            }}
+                        </span>
+                    </button>
+                </Show>
             </div>
 
             <Show when=can_upload>
-                <div
-                    class="dropzone"
-                    class:over=move || drag_over.get()
-                    on:dragover=move |ev: ev::DragEvent| {
-                        ev.prevent_default();
-                        set_drag_over.set(true);
-                    }
-                    on:dragleave=move |_| set_drag_over.set(false)
-                    on:drop=move |ev: ev::DragEvent| {
-                        ev.prevent_default();
-                        set_drag_over.set(false);
-                        if let Some(dt) = ev.data_transfer()
-                            && let Some(list) = dt.files()
-                            && let Some(file) = list.get(0)
-                        {
-                            stage_choice(file, None, None);
+                <div class="upload-toolbar upload-toolbar-hidden">
+                    <input
+                        node_ref=upload_input_ref
+                        type="file"
+                        class="u-hidden"
+                        aria-label="Choose file to attach"
+                        disabled=move || upload_state.get().phase.is_busy()
+                        on:change=move |ev: ev::Event| {
+                            if let Some(target) = ev.target()
+                                && let Ok(input) = target.dyn_into::<web_sys::HtmlInputElement>()
+                                && let Some(list) = input.files()
+                                && let Some(file) = list.get(0)
+                            {
+                                let replace_tgt = pending_replace_target.get_value();
+                                pending_replace_target.set_value(None);
+                                stage_choice(file, replace_tgt, None);
+                                input.set_value("");
+                            }
+                        }
+                    />
+                </div>
+            </Show>
+
+            <Show when=move || can_upload() && !files.get().is_empty()>
+                <button
+                    type="button"
+                    class="files-inline-drop"
+                    class:files-inline-drop-active=move || drag_over.get()
+                    disabled=move || upload_state.get().phase.is_busy()
+                    on:click=move |_| {
+                        pending_replace_target.set_value(None);
+                        if let Some(el) = upload_input_ref.get_untracked() {
+                            el.click();
                         }
                     }
                 >
-                    <div class="u-flex u-gap-10 u-items-center u-justify-center u-flex-wrap u-mb-8">
-                        <label class="btn btn-primary btn-sm">
-                            <span>
-                                {move || {
-                                    let st = upload_state.get();
-                                    if !st.phase.is_busy() {
-                                        "Attach file".to_string()
-                                    } else if let (Some(sess), Some(f)) =
-                                        (&st.active_session, &st.active_file)
-                                    {
-                                        let p = calculate_upload_progress(
-                                            st.uploaded_bytes,
-                                            f.size_bytes,
-                                            st.next_part_number,
-                                            sess.total_parts,
-                                        );
-                                        format!("Uploading {}%...", p.percent)
-                                    } else {
-                                        "Uploading...".to_string()
-                                    }
-                                }}
-                            </span>
-                            <input
-                                type="file"
-                                aria-label="Choose file to attach"
-                                disabled=move || upload_state.get().phase.is_busy()
-                                class="u-hidden"
-                                on:change=move |ev: ev::Event| {
-                                    if let Some(target) = ev.target()
-                                        && let Ok(input) = target.dyn_into::<web_sys::HtmlInputElement>()
-                                        && let Some(list) = input.files()
-                                        && let Some(file) = list.get(0)
-                                    {
-                                        stage_choice(file, None, None);
-                                        input.set_value("");
-                                    }
-                                }
-                            />
-                        </label>
-                    </div>
-                    <div class="muted u-text-12">
-                        {if is_single_shot {
-                            "Drop a file here or choose from disk to attach directly to this document."
+                    <Icon name=IconName::Upload size=IconSize::Sm />
+                    <span>
+                        {move || if drag_over.get() {
+                            "Drop file to review and attach"
                         } else {
-                            "Drop a file here or choose from disk. Large files upload in resumable encrypted parts."
+                            "Drop a file here or click to attach"
                         }}
-                    </div>
-                </div>
+                    </span>
+                    {max_upload_label.clone().map(|lbl| view! {
+                        <span class="files-inline-drop-limit tabular">{format!("Up to {lbl}")}</span>
+                    })}
+                </button>
             </Show>
 
             {move || {
                 if let Some(choice) = pending_choice.get() {
                     let is_replace = choice.replace_file_id.is_some();
                     let is_resuming = choice.resuming_session_id.is_some();
-                    let is_secret = choice.is_secret;
-                    let confirm_label = if is_resuming {
-                        "Resume upload"
-                    } else if is_replace {
-                        "Replace file"
-                    } else if is_secret {
-                        "Upload secret file"
-                    } else {
-                        "Confirm upload"
-                    };
                     return view! {
                         <section class="upload-panel" aria-label="Review upload">
                             {if let Some(old_name) = choice.replace_filename.clone() {
                                 view! {
                                     <div>
-                                        <strong class="mono">
+                                        <strong class="mono-wrap">
                                             {format!(
                                                 "{}Replace {old_name} with {}?",
                                                 if is_resuming { "Resume: " } else { "" },
@@ -1880,7 +1947,7 @@ pub fn AttachmentsPanel(
                                             )}
                                         </strong>
                                         <div class="muted u-mt-4">
-                                            {if is_secret {
+                                            {move || if choice_secret.get() {
                                                 "This file stays secret. Agents will need fresh approval."
                                             } else {
                                                 "This file stays ordinary. Agents with file access can download it without asking."
@@ -1891,65 +1958,53 @@ pub fn AttachmentsPanel(
                             } else {
                                 view! {
                                     <div>
-                                        <strong class="mono">{choice.filename.clone()}</strong>
+                                        <strong class="mono-wrap">{choice.filename.clone()}</strong>
                                         <span class="muted u-ml-8">
                                             {format_bytes(choice.size_bytes)}
                                         </span>
                                         {is_resuming.then(|| view! {
                                             <span class="badge u-ml-6">"Resuming saved upload"</span>
                                         })}
-                                        {is_secret.then(|| view! {
+                                        <Show when=move || choice_secret.get()>
                                             <span class="badge badge-warn u-ml-6">"Secret"</span>
-                                        })}
-                                        <div class="inline-form u-mt-8 u-mb-0">
+                                        </Show>
+                                        <div class="u-flex u-gap-10 u-items-center u-flex-wrap u-mt-8">
                                             <input
                                                 type="text"
                                                 placeholder="Optional file description..."
-                                                class="text-input u-min-w-240"
+                                                class="u-min-w-240"
                                                 disabled=is_resuming
-                                                prop:value=choice.description
+                                                prop:value=move || choice_description.get()
                                                 on:input=move |ev| {
-                                                    let val = event_target_value(&ev);
-                                                    set_pending_choice.update(|slot| {
-                                                        if let Some(c) = slot.as_mut() {
-                                                            c.description = val;
-                                                        }
-                                                    });
+                                                    set_choice_description.set(event_target_value(&ev));
                                                 }
                                             />
                                             {secrets_enabled.then(|| view! {
-                                                <label class="checkbox-label">
-                                                    <input
-                                                        type="checkbox"
-                                                        disabled=is_resuming
-                                                        prop:checked=is_secret
-                                                        on:change=move |ev| {
-                                                            if let Some(target) = ev.target()
-                                                                && let Ok(input) = target.dyn_into::<web_sys::HtmlInputElement>()
-                                                            {
-                                                                let checked = input.checked();
-                                                                set_pending_choice.update(|slot| {
-                                                                    if let Some(c) = slot.as_mut() {
-                                                                        c.is_secret = checked;
-                                                                    }
-                                                                });
-                                                            }
-                                                        }
-                                                    />
-                                                    <span>"Secret file"</span>
-                                                </label>
+                                                <SecretFileOption
+                                                    checked=choice_secret
+                                                    disabled=Signal::derive(move || is_resuming || upload_state.get().phase.is_busy())
+                                                    on_change=Callback::new(move |val| set_choice_secret.set(val))
+                                                />
                                             })}
                                         </div>
                                     </div>
                                 }.into_any()
                             }}
-                            <div class="pill-group">
+                            <div class="upload-actions">
                                 <button
                                     type="button"
                                     class="btn btn-primary btn-sm"
                                     on:click=confirm_choice
                                 >
-                                    {confirm_label}
+                                    {move || if is_resuming {
+                                        "Resume upload"
+                                    } else if is_replace {
+                                        "Replace file"
+                                    } else if choice_secret.get() {
+                                        "Upload secret file"
+                                    } else {
+                                        "Confirm upload"
+                                    }}
                                 </button>
                                 <button
                                     type="button"
@@ -1981,7 +2036,7 @@ pub fn AttachmentsPanel(
                                         <div>
                                             <span>
                                                 "Unfinished upload: "
-                                                <strong class="mono">{saved.filename}</strong>
+                                                <strong class="mono-wrap">{saved.filename}</strong>
                                                 {format!(" ({})", format_bytes(saved.size))}
                                             </span>
                                             {saved.is_secret.then(|| view! {
@@ -1996,7 +2051,7 @@ pub fn AttachmentsPanel(
                                                 </div>
                                             })}
                                         </div>
-                                        <div class="pill-group">
+                                        <div class="upload-actions">
                                             <label class="btn btn-primary btn-sm">
                                                 <span>"Resume..."</span>
                                                 <input
@@ -2036,13 +2091,13 @@ pub fn AttachmentsPanel(
                     }.into_any();
                 }
 
-                view! { <span></span> }.into_any()
+                ().into_any()
             }}
 
             {move || {
                 let st = upload_state.get();
                 if st.phase == UploadPhase::Idle {
-                    return view! { <span></span> }.into_any();
+                    return ().into_any();
                 }
                 let progress = match (&st.active_session, &st.active_file) {
                     (Some(sess), Some(f)) => Some(calculate_upload_progress(
@@ -2151,19 +2206,142 @@ pub fn AttachmentsPanel(
                 }.into_any()
             }}
 
+            <Show when=move || files.with(|f| f.len() >= 6)>
+                {move || {
+                    let list = files.get();
+                    let total = list.len();
+                    let mut pdf_count = 0usize;
+                    let mut img_count = 0usize;
+                    let mut other_count = 0usize;
+                    for f in &list {
+                        let m = f.mime_type.to_ascii_lowercase();
+                        if m == "application/pdf" || f.filename.to_ascii_lowercase().ends_with(".pdf") {
+                            pdf_count += 1;
+                        } else if m.starts_with("image/") {
+                            img_count += 1;
+                        } else {
+                            other_count += 1;
+                        }
+                    }
+                    view! {
+                        <div class="files-toolbar">
+                            <div class="files-filter-pills" role="group" aria-label="Filter by file type">
+                                <button
+                                    type="button"
+                                    class="files-fpill"
+                                    class:files-fpill-active=move || file_kind_filter.get() == "all"
+                                    on:click=move |_| set_file_kind_filter.set("all")
+                                >
+                                    <span>"All"</span>
+                                    <span class="files-fpill-n tabular">{total}</span>
+                                </button>
+                                {(pdf_count > 0).then(|| view! {
+                                    <button
+                                        type="button"
+                                        class="files-fpill"
+                                        class:files-fpill-active=move || file_kind_filter.get() == "pdf"
+                                        on:click=move |_| set_file_kind_filter.set("pdf")
+                                    >
+                                        <span>"PDFs"</span>
+                                        <span class="files-fpill-n tabular">{pdf_count}</span>
+                                    </button>
+                                })}
+                                {(img_count > 0).then(|| view! {
+                                    <button
+                                        type="button"
+                                        class="files-fpill"
+                                        class:files-fpill-active=move || file_kind_filter.get() == "image"
+                                        on:click=move |_| set_file_kind_filter.set("image")
+                                    >
+                                        <span>"Images"</span>
+                                        <span class="files-fpill-n tabular">{img_count}</span>
+                                    </button>
+                                })}
+                                {(other_count > 0).then(|| view! {
+                                    <button
+                                        type="button"
+                                        class="files-fpill"
+                                        class:files-fpill-active=move || file_kind_filter.get() == "other"
+                                        on:click=move |_| set_file_kind_filter.set("other")
+                                    >
+                                        <span>"Other"</span>
+                                        <span class="files-fpill-n tabular">{other_count}</span>
+                                    </button>
+                                })}
+                            </div>
+                            <div class="files-search-wrap">
+                                <span class="files-search-icon" aria-hidden="true">
+                                    <Icon name=IconName::Search size=IconSize::Sm />
+                                </span>
+                                <input
+                                    type="search"
+                                    class="files-search-input"
+                                    data-inline-filter="true"
+                                    placeholder="Filter filenames..."
+                                    aria-label="Filter attached files by filename"
+                                    prop:value=move || file_filter.get()
+                                    on:input=move |ev| set_file_filter.set(event_target_value(&ev))
+                                />
+                            </div>
+                        </div>
+                    }
+                }}
+            </Show>
+
             {move || {
                 let all_list = files.get();
                 if all_list.is_empty() {
-                    return view! { <p class="muted">"No files attached to this document."</p> }.into_any();
+                    return view! {
+                        <div class="files-empty-drop">
+                            <Icon name=IconName::Paperclip size=IconSize::Md />
+                            <p class="files-empty-title">"No attached files yet"</p>
+                            <p class="files-empty-sub">
+                                {if can_upload() {
+                                    match max_upload_label_empty.as_deref() {
+                                        Some(lbl) => format!(
+                                            "Drop a file here or choose one to encrypt and attach (up to {lbl})."
+                                        ),
+                                        None => "Drop a file here or choose one to encrypt and attach."
+                                            .to_string(),
+                                    }
+                                } else {
+                                    "This document has no attached files.".to_string()
+                                }}
+                            </p>
+                            <Show when=can_upload>
+                                <button
+                                    type="button"
+                                    class="btn btn-sm"
+                                    disabled=move || upload_state.get().phase.is_busy()
+                                    on:click=move |_| {
+                                        pending_replace_target.set_value(None);
+                                        if let Some(el) = upload_input_ref.try_get_untracked().flatten() {
+                                            el.click();
+                                        }
+                                    }
+                                >
+                                    <Icon name=IconName::Upload size=IconSize::Sm />
+                                    <span>"Choose file"</span>
+                                </button>
+                            </Show>
+                        </div>
+                    }.into_any();
                 }
-                let show_filter_bar = all_list.len() >= 6;
                 let needle = file_filter.get().trim().to_ascii_lowercase();
-                let only_sec = secret_only_filter.get();
+                let kind_filter = file_kind_filter.get();
                 let list: Vec<ContentFileView> = all_list
                     .into_iter()
                     .filter(|f| {
-                        if only_sec && !f.is_secret {
-                            return false;
+                        let m = f.mime_type.to_ascii_lowercase();
+                        let is_pdf = f.preview_kind.as_deref() == Some("pdf")
+                            || m == "application/pdf";
+                        let is_img = f.preview_kind.as_deref() == Some("image")
+                            || m.starts_with("image/");
+                        match kind_filter {
+                            "pdf" if !is_pdf => return false,
+                            "image" if !is_img => return false,
+                            "other" if is_pdf || is_img => return false,
+                            _ => {}
                         }
                         if needle.is_empty() {
                             return true;
@@ -2177,212 +2355,280 @@ pub fn AttachmentsPanel(
                 let show_replace = can_upload();
                 let agents_map = file_agents_map.get();
                 view! {
-                    <div>
-                        {show_filter_bar.then(|| view! {
-                            <div class="inline-form u-mb-10">
-                                <input
-                                    type="text"
-                                    class="text-input"
-                                    placeholder="Filter attached files..."
-                                    aria-label="Filter attached files"
-                                    prop:value=move || file_filter.get()
-                                    on:input=move |ev| set_file_filter.set(event_target_value(&ev))
-                                />
-                                {secrets_enabled.then(|| view! {
-                                    <label class="checkbox-label">
-                                        <input
-                                            type="checkbox"
-                                            prop:checked=move || secret_only_filter.get()
-                                            on:change=move |ev| {
-                                                if let Some(target) = ev.target()
-                                                    && let Ok(input) = target.dyn_into::<web_sys::HtmlInputElement>()
-                                                {
-                                                    set_secret_only_filter.set(input.checked());
-                                                }
-                                            }
-                                        />
-                                        <span>"Secret only"</span>
-                                    </label>
-                                })}
-                            </div>
-                        })}
+                    <>
                         {if list.is_empty() {
-                            view! { <p class="muted">"No attached files match your filter."</p> }.into_any()
+                            view! {
+                                <div class="flush-empty">
+                                    <span>"No files match the current filter. "</span>
+                                    <button
+                                        type="button"
+                                        class="inline-link"
+                                        on:click=move |_| {
+                                            set_file_filter.set(String::new());
+                                            set_file_kind_filter.set("all");
+                                        }
+                                    >
+                                        "Reset filter"
+                                    </button>
+                                </div>
+                            }.into_any()
                         } else {
                             view! {
-                                <div class="table-card">
-                                    <table>
-                                        <thead>
-                                            <tr>
-                                                <th>"Filename"</th>
-                                                <th>"Type"</th>
-                                                <th>"Size"</th>
-                                                <th>"Added"</th>
-                                                <th>"Actions"</th>
-                                            </tr>
-                                        </thead>
-                                        <tbody>
-                                            {list.into_iter().map(|file| {
-                                                let fid = file.id;
-                                                let row_id = format!("attachment-row-{fid}");
-                                                let is_highlighted = move || highlight_file_id.get() == Some(fid);
-                                                let is_secret = file.is_secret;
-                                                let is_ref = !file.downloadable && file.external_uri.is_some();
-                                                let rev = file.revision;
-                                                let fname_for_replace = file.filename.clone();
-                                                let fname_for_protect = file.filename.clone();
-                                                let ext_uri = file.external_uri.clone();
-                                                let type_label = format_file_type_label(
-                                                    &file.mime_type,
-                                                    &file.filename,
-                                                    file.downloadable,
-                                                    file.external_uri.is_some(),
-                                                );
-                                                let size = file.size_bytes.map_or_else(|| "-".to_string(), format_bytes);
-                                                let added_rel = format_relative_past(Some(&file.created_at), &file.created_at);
-                                                let added_iso = file.created_at.clone();
-                                                let dl_url = build_file_download_url(fid, false, None);
-                                                let preview_file = file.clone();
-                                                let can_preview = file.downloadable && file.preview_kind.is_some();
-                                                let can_dl = file.downloadable;
-                                                let granted_agents = agents_map.get(&fid).cloned().unwrap_or_default();
-                                                view! {
-                                                    <tr id=row_id class:row-highlight=is_highlighted>
-                                                        <td>
-                                                            <div class="doc-title-row">
-                                                                <strong>{file.filename.clone()}</strong>
-                                                                {is_secret.then(|| view! {
-                                                                    <span class="badge badge-warn">"Secret"</span>
-                                                                })}
-                                                                {is_ref.then(|| view! {
-                                                                    <span class="badge">"Ref"</span>
-                                                                })}
-                                                                {(rev > 1).then(|| view! {
-                                                                    <span class="badge mono">{format!("rev {rev}")}</span>
-                                                                })}
-                                                                {granted_agents.into_iter().map(|ag| view! {
-                                                                    <span class="badge" title="Approved agent secret access">{ag}</span>
-                                                                }).collect_view()}
-                                                            </div>
-                                                            {(!file.description.is_empty()).then(|| view! {
-                                                                <div class="muted u-text-12">{file.description.clone()}</div>
-                                                            })}
-                                                            {ext_uri.map(|uri| {
-                                                                let uri_copy = uri.clone();
-                                                                view! {
-                                                                    <div class="u-flex u-items-center u-gap-6 u-mt-2">
-                                                                        <code class="muted u-text-11 u-break-all">{uri}</code>
-                                                                        <button
-                                                                            type="button"
-                                                                            class="btn btn-ghost btn-sm"
-                                                                            aria-label="Copy external URI"
-                                                                            on:click=move |_| {
-                                                                                if let Some(w) = web_sys::window() {
-                                                                                    myctx_ui::copy_to_clipboard(w.navigator().clipboard().write_text(&uri_copy), move |copied| {
-                                                                                        let message = if copied { "External URI copied." } else { "Could not copy external URI." };
-                                                                                        let _ = on_flash.try_run(message.to_string());
-                                                                                    });
-                                                                                }
-                                                                            }
-                                                                        >
-                                                                            <Icon name=IconName::Copy size=IconSize::Sm />
-                                                                            <span>"Copy URI"</span>
-                                                                        </button>
-                                                                    </div>
+                                <div class="files-table">
+                                    <div class="files-thead" aria-hidden="true">
+                                        <span>"Filename"</span>
+                                        <span>"Added"</span>
+                                        <span class="files-col-right">"Size"</span>
+                                        <span class="files-col-right">"Actions"</span>
+                                    </div>
+                                    {list.into_iter().map(|file| {
+                                        let fid = file.id;
+                                        let row_id = format!("attachment-row-{fid}");
+                                        let is_highlighted = move || highlight_file_id.get() == Some(fid);
+                                        let is_secret = file.is_secret;
+                                        let is_ref = !file.downloadable && file.external_uri.is_some();
+                                        let rev = file.revision;
+                                        let fname_for_replace = file.filename.clone();
+                                        let fname_for_protect = file.filename.clone();
+                                        let ext_uri = file.external_uri.clone();
+                                        let ext_uri_row_click = file.external_uri.clone();
+                                        let type_label = format_file_type_label(
+                                            &file.mime_type,
+                                            &file.filename,
+                                            file.downloadable,
+                                            file.external_uri.is_some(),
+                                        );
+                                        let size = file.size_bytes.map_or_else(|| type_label.clone(), format_bytes);
+                                        let added_rel = format_relative_past(Some(&file.created_at), &file.created_at);
+                                        let added_iso = file.created_at.clone();
+                                        let dl_url = build_file_download_url(fid, false, None);
+                                        let dl_url_row_click = dl_url.clone();
+                                        let preview_file = file.clone();
+                                        let preview_file_row = file.clone();
+                                        let can_preview = file.downloadable && file.preview_kind.is_some();
+                                        let can_dl = file.downloadable;
+                                        let is_image = file.mime_type.starts_with("image/");
+                                        let granted_agents = agents_map.get(&fid).cloned().unwrap_or_default();
+                                        let show_subactions = rev > 1
+                                            || (show_replace && file.downloadable && !is_ref)
+                                            || (is_owner && secrets_enabled && vault_ok && !is_ref);
+                                        view! {
+                                            <div id=row_id class="files-row" class:row-highlight=is_highlighted>
+                                                <div class="files-row-main">
+                                                    <button
+                                                        type="button"
+                                                        class="files-row-trigger"
+                                                        title=file.filename.clone()
+                                                        on:click=move |_| {
+                                                            if can_preview {
+                                                                let _ = on_preview.try_run(PreviewTarget::new(preview_file_row.clone(), None));
+                                                            } else if can_dl {
+                                                                if let Some(w) = web_sys::window() {
+                                                                    myctx_ui::report_browser_error(
+                                                                        w.location().assign(&dl_url_row_click),
+                                                                        "download file",
+                                                                    );
                                                                 }
+                                                            } else if let Some(uri) = ext_uri_row_click.as_ref()
+                                                                && let Some(w) = web_sys::window()
+                                                            {
+                                                                myctx_ui::copy_to_clipboard(
+                                                                    w.navigator().clipboard().write_text(uri),
+                                                                    move |copied| {
+                                                                        let message = if copied {
+                                                                            "External URI copied."
+                                                                        } else {
+                                                                            "Could not copy external URI."
+                                                                        };
+                                                                        let _ = on_flash.try_run(message.to_string());
+                                                                    },
+                                                                );
+                                                            }
+                                                        }
+                                                    >
+                                                        <span class=if is_image { "files-row-icon files-row-icon-img" } else { "files-row-icon" } aria-hidden="true">
+                                                            <Icon
+                                                                name=if is_image {
+                                                                    IconName::Image
+                                                                } else if file.preview_kind.as_deref() == Some("pdf")
+                                                                    || file.preview_kind.as_deref() == Some("text")
+                                                                    || file.mime_type.eq_ignore_ascii_case("application/pdf")
+                                                                {
+                                                                    IconName::FileText
+                                                                } else if is_ref {
+                                                                    IconName::Link
+                                                                } else {
+                                                                    IconName::File
+                                                                }
+                                                                size=IconSize::Sm
+                                                            />
+                                                        </span>
+                                                        <span class="files-row-copy">
+                                                            <span class="files-row-title-line">
+                                                                <span class="files-row-name">{middle_truncate_filename(&file.filename, 46)}</span>
+                                                                {is_secret.then(|| view! {
+                                                                    <span class="files-row-secret-pill" title="Protected secret file">
+                                                                        <Icon name=IconName::Lock size=IconSize::Sm />
+                                                                        <span>"Secret"</span>
+                                                                    </span>
+                                                                })}
+                                                            </span>
+                                                            {if !file.description.is_empty() {
+                                                                Some(view! {
+                                                                    <span class="files-row-desc" title=file.description.clone()>{file.description.clone()}</span>
+                                                                }.into_any())
+                                                            } else if !file.downloadable
+                                                                && let Some(uri) = ext_uri.as_ref()
+                                                            {
+                                                                Some(view! {
+                                                                    <span class="files-row-desc mono-wrap">{uri.clone()}</span>
+                                                                }.into_any())
+                                                            } else {
+                                                                None
+                                                            }}
+                                                        </span>
+                                                    </button>
+
+                                                    {show_subactions.then(|| view! {
+                                                        <div class="files-row-subactions">
+                                                            {(rev > 1).then(|| view! {
+                                                                <button
+                                                                    type="button"
+                                                                    class="files-subaction-btn"
+                                                                    on:click=move |_| toggle_history(fid)
+                                                                >
+                                                                    {format!("History (v{rev})")}
+                                                                </button>
                                                             })}
-                                                        </td>
-                                                        <td class="muted u-text-12" title=file.mime_type.clone()>{type_label}</td>
-                                                        <td class="mono muted tabular">{size}</td>
-                                                        <td class="muted u-text-12 tabular" title=added_iso>{added_rel}</td>
-                                                        <td>
-                                                            <div class="pill-group">
-                                                                {can_preview.then(|| {
-                                                                    let pf = preview_file.clone();
-                                                                    view! {
-                                                                        <button
-                                                                            type="button"
-                                                                            class="btn btn-sm"
-                                                                            on:click=move |_| {
-                                                                                let _ = on_preview.try_run(PreviewTarget::new(pf.clone(), None));
-                                                                            }
-                                                                        >
-                                                                            "Preview"
-                                                                        </button>
-                                                                    }
-                                                                })}
-                                                                {can_dl.then(|| {
-                                                                    let dl_label = format!("Download {}", file.filename);
-                                                                    view! {
-                                                                        <a
-                                                                            href=dl_url
-                                                                            download=file.filename.clone()
-                                                                            aria-label=dl_label
-                                                                            class="btn btn-sm"
-                                                                        >
-                                                                            "Download"
-                                                                        </a>
-                                                                    }
-                                                                })}
-                                                                {(is_owner && secrets_enabled && vault_ok && !is_ref).then(|| view! {
+                                                            {(show_replace && file.downloadable && !is_ref).then(|| {
+                                                                let old_name = fname_for_replace.clone();
+                                                                let aria_replace = format!("Replace {old_name}");
+                                                                view! {
                                                                     <button
                                                                         type="button"
-                                                                        class="btn btn-sm"
+                                                                        class="files-subaction-btn"
+                                                                        aria-label=aria_replace
+                                                                        disabled=move || upload_state.get().phase.is_busy()
+                                                                        on:click=move |_| {
+                                                                            pending_replace_target.set_value(Some((
+                                                                                fid,
+                                                                                old_name.clone(),
+                                                                                is_secret,
+                                                                            )));
+                                                                            if let Some(el) = upload_input_ref.get_untracked() {
+                                                                                el.click();
+                                                                            }
+                                                                        }
+                                                                    >
+                                                                        "Replace"
+                                                                    </button>
+                                                                }
+                                                            })}
+                                                            {(is_owner && secrets_enabled && vault_ok && !is_ref).then(|| {
+                                                                let aria_prot = if is_secret {
+                                                                    format!("Remove protection from {fname_for_protect}")
+                                                                } else {
+                                                                    format!("Make secret {fname_for_protect}")
+                                                                };
+                                                                view! {
+                                                                    <button
+                                                                        type="button"
+                                                                        class="files-subaction-btn"
+                                                                        aria-label=aria_prot
                                                                         disabled=move || busy_file.get() == Some(fid)
                                                                         on:click=move |_| {
                                                                             set_confirm_protect.set(Some((fid, fname_for_protect.clone(), is_secret)));
                                                                         }
                                                                     >
-                                                                        {if is_secret { "Unprotect" } else { "Make secret" }}
+                                                                        <Icon name=IconName::Lock size=IconSize::Sm />
+                                                                        <span>{if is_secret { "Remove protection" } else { "Make secret" }}</span>
                                                                     </button>
-                                                                })}
-                                                                {(show_replace && file.downloadable && !is_ref).then(|| {
-                                                                    let old_name = fname_for_replace.clone();
-                                                                    view! {
-                                                                        <label class="btn btn-sm">
-                                                                            <span>"Replace"</span>
-                                                                            <input
-                                                                                type="file"
-                                                                                disabled=move || upload_state.get().phase.is_busy()
-                                                                                class="u-hidden"
-                                                                                on:change=move |ev: ev::Event| {
-                                                                                    if let Some(target) = ev.target()
-                                                                                        && let Ok(input) = target.dyn_into::<web_sys::HtmlInputElement>()
-                                                                                        && let Some(list) = input.files()
-                                                                                        && let Some(file) = list.get(0)
-                                                                                    {
-                                                                                        stage_choice(
-                                                                                            file,
-                                                                                            Some((fid, old_name.clone(), is_secret)),
-                                                                                            None,
-                                                                                        );
-                                                                                        input.set_value("");
-                                                                                    }
-                                                                                }
-                                                                            />
-                                                                        </label>
-                                                                    }
-                                                                })}
-                                                                {(rev > 1).then(|| view! {
-                                                                    <button
-                                                                        type="button"
-                                                                        class="btn btn-sm"
-                                                                        on:click=move |_| toggle_history(fid)
-                                                                    >
-                                                                        "Versions"
-                                                                    </button>
-                                                                })}
+                                                                }
+                                                            })}
+                                                        </div>
+                                                    })}
+
+                                                    {(!granted_agents.is_empty()).then(|| {
+                                                        let label = if granted_agents.len() == 1 {
+                                                            format!("Your agent: {}", granted_agents[0])
+                                                        } else {
+                                                            format!("{} of your agents", granted_agents.len())
+                                                        };
+                                                        view! {
+                                                            <div class="files-row-shared">
+                                                                <a class="shared" href="/?tab=secrets">{label}</a>
                                                             </div>
-                                                        </td>
-                                                    </tr>
-                                                }
-                                            }).collect_view()}
-                                        </tbody>
-                                    </table>
+                                                        }
+                                                    })}
+                                                </div>
+
+                                                <span class="files-row-added tabular" title=added_iso>{added_rel}</span>
+                                                <span class="files-row-size tabular">{size}</span>
+
+                                                <div class="files-row-actions">
+                                                    {can_preview.then(|| {
+                                                        let pf = preview_file.clone();
+                                                        view! {
+                                                            <button
+                                                                type="button"
+                                                                class="btn btn-sm files-action-btn"
+                                                                on:click=move |_| {
+                                                                    let _ = on_preview.try_run(PreviewTarget::new(pf.clone(), None));
+                                                                }
+                                                            >
+                                                                "Preview"
+                                                            </button>
+                                                        }
+                                                    })}
+                                                    {if can_dl {
+                                                        let dl_label = format!("Download {}", file.filename);
+                                                        view! {
+                                                            <a
+                                                                href=dl_url
+                                                                download=file.filename.clone()
+                                                                aria-label=dl_label
+                                                                title="Download"
+                                                                class="icon-btn"
+                                                            >
+                                                                <Icon name=IconName::Download size=IconSize::Sm />
+                                                            </a>
+                                                        }.into_any()
+                                                    } else if let Some(uri) = ext_uri {
+                                                        view! {
+                                                            <button
+                                                                type="button"
+                                                                class="btn btn-sm"
+                                                                on:click=move |_| {
+                                                                    if let Some(w) = web_sys::window() {
+                                                                        myctx_ui::copy_to_clipboard(
+                                                                            w.navigator().clipboard().write_text(&uri),
+                                                                            move |copied| {
+                                                                                let message = if copied {
+                                                                                    "External URI copied."
+                                                                                } else {
+                                                                                    "Could not copy external URI."
+                                                                                };
+                                                                                let _ = on_flash.try_run(message.to_string());
+                                                                            },
+                                                                        );
+                                                                    }
+                                                                }
+                                                            >
+                                                                <Icon name=IconName::Copy size=IconSize::Sm />
+                                                                <span>"Copy"</span>
+                                                            </button>
+                                                        }.into_any()
+                                                    } else {
+                                                        view! { <span class="u-hidden"></span> }.into_any()
+                                                    }}
+                                                </div>
+                                            </div>
+                                        }
+                                    }).collect_view()}
                                 </div>
                             }.into_any()
                         }}
-                    </div>
+                    </>
                 }.into_any()
             }}
 
@@ -2513,6 +2759,6 @@ pub fn AttachmentsPanel(
                     on_cancel=Callback::new(move |()| set_confirm_restore_file.set(None))
                 />
             })}
-        </div>
+        </section>
     }
 }

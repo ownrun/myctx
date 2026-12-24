@@ -18,6 +18,7 @@ use crate::routes::{SettingsRoute, SettingsTab, ThemeMode};
 #[component]
 pub fn SettingsView(
     api: ConsoleApi,
+    username: String,
     display_name: String,
     secrets_enabled: bool,
     sources_enabled: bool,
@@ -44,17 +45,21 @@ pub fn SettingsView(
     let no_embedded_agent = Signal::derive(|| Option::<AgentId>::None);
     let defaults_store = StoredValue::new_local(source_defaults);
     let target_space_store = StoredValue::new_local(target_space);
+    let username_store = StoredValue::new_local(username);
     let display_name_store = StoredValue::new_local(display_name);
 
     view! {
-        <div class="sheet">
+        <>
             {move || match active_tab.get() {
                 SettingsTab::Account => view! {
                     <AccountSettingsView
                         api=api.clone()
+                        username=username_store.try_get_value().unwrap_or_default()
                         display_name=display_name_store.try_get_value().unwrap_or_default()
+                        target_space=target_space_store.try_get_value().unwrap_or_default()
                         route=route
                         on_select_route=on_select_route
+                        on_replace_route=on_replace_route
                         theme=theme
                         set_theme=set_theme
                         on_signed_out=on_signed_out
@@ -65,8 +70,8 @@ pub fn SettingsView(
                 SettingsTab::Sources => {
                     if !sources_enabled {
                         return view! {
-                            <div class="section-card">
-                                <h3 class="u-mt-0">"Connectors are disabled"</h3>
+                            <div class="surface-box surface-pad">
+                                <h2 class="u-mt-0">"Connectors are disabled"</h2>
                                 <p class="muted">"External sources are not enabled on this server."</p>
                                 <button
                                     type="button"
@@ -119,8 +124,8 @@ pub fn SettingsView(
                 SettingsTab::Secrets => {
                     if !secrets_enabled {
                         return view! {
-                            <div class="section-card">
-                                <h3 class="u-mt-0">"Secret access is disabled"</h3>
+                            <div class="surface-box surface-pad">
+                                <h2 class="u-mt-0">"Secret access is disabled"</h2>
                                 <p class="muted">"Secret storage and approval workflows are disabled on this server."</p>
                                 <button
                                     type="button"
@@ -149,6 +154,6 @@ pub fn SettingsView(
                     }.into_any()
                 }
             }}
-        </div>
+        </>
     }
 }

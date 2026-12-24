@@ -54,9 +54,29 @@ fn split_lines(text: &str) -> Vec<&str> {
     if text.is_empty() {
         return Vec::new();
     }
-    text.split('\n')
-        .map(|line| line.strip_suffix('\r').unwrap_or(line))
-        .collect()
+    let bytes = text.as_bytes();
+    let mut out = Vec::new();
+    let mut start = 0usize;
+    let mut i = 0usize;
+    while i < bytes.len() {
+        if bytes[i] == b'\r' {
+            out.push(&text[start..i]);
+            if i + 1 < bytes.len() && bytes[i + 1] == b'\n' {
+                i += 2;
+            } else {
+                i += 1;
+            }
+            start = i;
+        } else if bytes[i] == b'\n' {
+            out.push(&text[start..i]);
+            i += 1;
+            start = i;
+        } else {
+            i += 1;
+        }
+    }
+    out.push(&text[start..]);
+    out
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -212,12 +232,12 @@ pub fn compute_line_diff(before: &str, after: &str) -> LineDiffResult {
     let a = split_lines(before);
     let b = split_lines(after);
 
-    if a.len() + b.len() > MAX_DIFF_LINES * 2 {
+    if a.len() > MAX_DIFF_LINES || b.len() > MAX_DIFF_LINES {
         return LineDiffResult {
             too_large: true,
             fallback_used: false,
-            added: b.len(),
-            removed: a.len(),
+            added: 0,
+            removed: 0,
             items: Vec::new(),
         };
     }
@@ -313,30 +333,54 @@ pub fn compute_line_diff(before: &str, after: &str) -> LineDiffResult {
         };
     }
 
-    // Fallback: mark all old lines deleted and all new lines added.
-    let mut lines = Vec::with_capacity(a.len() + b.len());
-    for (idx, line) in a.iter().enumerate() {
+    // Fallback: preserve trimmed prefix/suffix context and mark only the middle block del/add.
+    let mut lines = Vec::with_capacity(prefix + a_mid.len() + b_mid.len() + suffix);
+    let mut old_idx = 0usize;
+    let mut new_idx = 0usize;
+    for line in &a[..prefix] {
+        old_idx += 1;
+        new_idx += 1;
+        lines.push(DiffLine {
+            kind: DiffLineKind::Context,
+            old_line: Some(old_idx),
+            new_line: Some(new_idx),
+            text: (*line).to_string(),
+        });
+    }
+    for line in a_mid {
+        old_idx += 1;
         lines.push(DiffLine {
             kind: DiffLineKind::Del,
-            old_line: Some(idx + 1),
+            old_line: Some(old_idx),
             new_line: None,
             text: (*line).to_string(),
         });
     }
-    for (idx, line) in b.iter().enumerate() {
+    for line in b_mid {
+        new_idx += 1;
         lines.push(DiffLine {
             kind: DiffLineKind::Add,
             old_line: None,
-            new_line: Some(idx + 1),
+            new_line: Some(new_idx),
+            text: (*line).to_string(),
+        });
+    }
+    for line in &a[a.len() - suffix..] {
+        old_idx += 1;
+        new_idx += 1;
+        lines.push(DiffLine {
+            kind: DiffLineKind::Context,
+            old_line: Some(old_idx),
+            new_line: Some(new_idx),
             text: (*line).to_string(),
         });
     }
     LineDiffResult {
         too_large: false,
         fallback_used: true,
-        added: b.len(),
-        removed: a.len(),
-        items: lines.into_iter().map(DiffRenderItem::Line).collect(),
+        added: b_mid.len(),
+        removed: a_mid.len(),
+        items: collapse_unchanged(lines),
     }
 }
 
@@ -359,46 +403,56 @@ pub fn compute_metadata_changes(
             after: after.space.to_string(),
         });
     }
-    let mut before_tags: Vec<&str> = before.tags.iter().map(String::as_str).collect();
-    let mut after_tags: Vec<&str> = after.tags.iter().map(String::as_str).collect();
-    before_tags.sort_unstable();
-    after_tags.sort_unstable();
-    if before_tags != after_tags {
-        let format_tags = |tags: &[&str]| -> String {
+    let mut before_sorted: Vec<&str> = before.tags.iter().map(String::as_str).collect();
+    let mut after_sorted: Vec<&str> = after.tags.iter().map(String::as_str).collect();
+    before_sorted.sort_unstable();
+    after_sorted.sort_unstable();
+    if before_sorted != after_sorted {
+        let format_tags = |tags: &[String]| -> String {
             if tags.is_empty() {
-                "none".to_string()
+                "\u{2014}".to_string()
             } else {
                 tags.iter()
                     .map(|t| format!("#{t}"))
                     .collect::<Vec<_>>()
-                    .join(", ")
+                    .join(" ")
             }
         };
         changes.push(MetadataChange {
             field: "Tags",
-            before: format_tags(&before_tags),
-            after: format_tags(&after_tags),
+            before: format_tags(before.tags),
+            after: format_tags(after.tags),
         });
     }
     if before.starts_on != after.starts_on {
         changes.push(MetadataChange {
-            field: "Starts on",
-            before: before.starts_on.unwrap_or("-").to_string(),
-            after: after.starts_on.unwrap_or("-").to_string(),
+            field: "Starts",
+            before: before.starts_on.unwrap_or("\u{2014}").to_string(),
+            after: after.starts_on.unwrap_or("\u{2014}").to_string(),
         });
     }
     if before.ends_on != after.ends_on {
         changes.push(MetadataChange {
-            field: "Ends on",
-            before: before.ends_on.unwrap_or("-").to_string(),
-            after: after.ends_on.unwrap_or("-").to_string(),
+            field: "Ends",
+            before: before.ends_on.unwrap_or("\u{2014}").to_string(),
+            after: after.ends_on.unwrap_or("\u{2014}").to_string(),
         });
     }
-    if before.archived_at != after.archived_at {
+    if before.archived_at.is_some() != after.archived_at.is_some() {
         changes.push(MetadataChange {
-            field: "Archived",
-            before: before.archived_at.unwrap_or("active").to_string(),
-            after: after.archived_at.unwrap_or("active").to_string(),
+            field: "Status",
+            before: if before.archived_at.is_some() {
+                "Archived"
+            } else {
+                "Active"
+            }
+            .to_string(),
+            after: if after.archived_at.is_some() {
+                "Archived"
+            } else {
+                "Active"
+            }
+            .to_string(),
         });
     }
     changes
@@ -495,5 +549,48 @@ mod tests {
         assert!(!diff.fallback_used);
         assert_eq!(diff.added, 1);
         assert_eq!(diff.removed, 1);
+    }
+
+    #[test]
+    fn guards_per_document_max_lines_and_normalizes_status_and_dates() {
+        let huge = (0..1501)
+            .map(|i| format!("line {i}"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        let diff = compute_line_diff(&huge, "small");
+        assert!(diff.too_large);
+        assert!(diff.items.is_empty());
+
+        let changes = compute_metadata_changes(
+            &VersionMetaSnapshot {
+                title: "Doc",
+                space: "alice",
+                tags: &[],
+                starts_on: None,
+                ends_on: Some("2026-01-01"),
+                archived_at: None,
+            },
+            &VersionMetaSnapshot {
+                title: "Doc",
+                space: "alice",
+                tags: &["travel".to_string(), "id".to_string()],
+                starts_on: Some("2026-02-01"),
+                ends_on: None,
+                archived_at: Some("2026-03-01T00:00:00Z"),
+            },
+        );
+        assert_eq!(changes.len(), 4);
+        assert_eq!(changes[0].field, "Tags");
+        assert_eq!(changes[0].before, "\u{2014}");
+        assert_eq!(changes[0].after, "#travel #id");
+        assert_eq!(changes[1].field, "Starts");
+        assert_eq!(changes[1].before, "\u{2014}");
+        assert_eq!(changes[1].after, "2026-02-01");
+        assert_eq!(changes[2].field, "Ends");
+        assert_eq!(changes[2].before, "2026-01-01");
+        assert_eq!(changes[2].after, "\u{2014}");
+        assert_eq!(changes[3].field, "Status");
+        assert_eq!(changes[3].before, "Active");
+        assert_eq!(changes[3].after, "Archived");
     }
 }

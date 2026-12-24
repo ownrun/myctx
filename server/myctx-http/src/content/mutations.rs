@@ -18,6 +18,7 @@ use myctx_store::secrets::{
 };
 use myctx_store::{format_opt_ts, format_ts};
 use myctx_wire::OkResponse;
+use myctx_wire::content::DocumentLinkDirection;
 use serde::Deserialize;
 use uuid::Uuid;
 
@@ -128,8 +129,6 @@ enum MutationError {
     Serialize(#[source] serde_json::Error),
     #[error("`data` exceeds maximum serialized size of {MAX_SECRET_DATA_BYTES} bytes.")]
     PayloadSize,
-    #[error("Invalid `direction`: expected \"outgoing\" or \"incoming\".")]
-    Direction,
     #[error("Cannot link a document to itself.")]
     SelfLink,
     #[error("Cannot unlink a document from itself.")]
@@ -413,25 +412,6 @@ async fn put_api_content_document_secret(
 // 14. DELETE /api/content/documents/{id}/links
 // ============================================================================
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum DocumentLinkDirection {
-    Outgoing,
-    Incoming,
-}
-
-fn parse_document_link_direction(
-    raw: Option<&str>,
-) -> Result<DocumentLinkDirection, MutationError> {
-    let Some(s) = raw else {
-        return Ok(DocumentLinkDirection::Outgoing);
-    };
-    match s.trim().to_ascii_lowercase().as_str() {
-        "outgoing" => Ok(DocumentLinkDirection::Outgoing),
-        "incoming" => Ok(DocumentLinkDirection::Incoming),
-        _ => Err(MutationError::Direction),
-    }
-}
-
 #[derive(Debug, PartialEq, Eq)]
 struct ValidatedCreateDocumentLink {
     from_id: Uuid,
@@ -480,7 +460,7 @@ fn validate_delete_document_link(
     if req.to_id == document_id {
         return Err(MutationError::SelfUnlink);
     }
-    let direction = parse_document_link_direction(req.direction.as_deref())?;
+    let direction = req.direction.unwrap_or_default();
     let relation = req.relation.as_str().to_string();
     let reason = validate_reason(
         req.reason.as_deref(),

@@ -369,21 +369,26 @@ fn document_link_create_and_delete_validation() -> anyhow::Result<()> {
         );
     }
 
-    // Direction parsing: None defaults to Outgoing, case-insensitive, rejects unknown values.
+    // Direction parsing: None defaults to Outgoing, trimmed & case-insensitive, rejects unknown values.
     assert_eq!(
-        parse_document_link_direction(None)?,
+        serde_json::from_value::<DeleteDocumentLinkRequest>(serde_json::json!({
+            "to_id": b,
+            "relation": "part_of"
+        }))?
+        .direction
+        .unwrap_or_default(),
         DocumentLinkDirection::Outgoing
     );
     assert_eq!(
-        parse_document_link_direction(Some(" outgoing "))?,
+        serde_json::from_value::<DocumentLinkDirection>(serde_json::json!(" outgoing "))?,
         DocumentLinkDirection::Outgoing
     );
     assert_eq!(
-        parse_document_link_direction(Some("INCOMING"))?,
+        serde_json::from_value::<DocumentLinkDirection>(serde_json::json!("INCOMING"))?,
         DocumentLinkDirection::Incoming
     );
-    assert!(parse_document_link_direction(Some("")).is_err());
-    assert!(parse_document_link_direction(Some("both")).is_err());
+    assert!(serde_json::from_value::<DocumentLinkDirection>(serde_json::json!("")).is_err());
+    assert!(serde_json::from_value::<DocumentLinkDirection>(serde_json::json!("both")).is_err());
 
     // Create validation: valid + self-link rejection + unknown fields rejection.
     let created = validate_create_document_link(
@@ -441,7 +446,7 @@ fn document_link_create_and_delete_validation() -> anyhow::Result<()> {
         &DeleteDocumentLinkRequest {
             to_id: b,
             relation: LinkRelation::try_new("evidence_for")?,
-            direction: Some("incoming".to_string()),
+            direction: Some(DocumentLinkDirection::Incoming),
             reason: Some("  Cleanup duplicate link ".to_string()),
         },
     )?;

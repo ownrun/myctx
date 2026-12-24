@@ -1,10 +1,15 @@
 pub fn format_bytes(bytes: u64) -> String {
+    const KB: f64 = 1024.0;
+    const MB: f64 = 1024.0 * 1024.0;
+    const GB: f64 = 1024.0 * 1024.0 * 1024.0;
     if bytes < 1024 {
         format!("{bytes} B")
-    } else if bytes < 1024 * 1024 {
-        format!("{:.1} KB", bytes as f64 / 1024.0)
+    } else if (bytes as f64) < MB {
+        format!("{:.1} KB", bytes as f64 / KB)
+    } else if (bytes as f64) < GB {
+        format!("{:.1} MB", bytes as f64 / MB)
     } else {
-        format!("{:.1} MB", bytes as f64 / (1024.0 * 1024.0))
+        format!("{:.1} GB", bytes as f64 / GB)
     }
 }
 
@@ -131,6 +136,48 @@ pub fn format_short_date(iso: &str) -> String {
 #[cfg(not(target_arch = "wasm32"))]
 pub fn format_short_date(iso: &str) -> String {
     format_short_date_with_year(iso, None)
+}
+
+/// Format an email timestamp (`Date` header or ISO-8601 string) cleanly for display,
+/// returning invalid strings verbatim (matching Svelte's `formatEmailDate`).
+#[cfg(target_arch = "wasm32")]
+pub fn format_email_date(raw: &str) -> String {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return String::new();
+    }
+    let ms = js_sys::Date::parse(trimmed);
+    if !ms.is_finite() {
+        return trimmed.to_string();
+    }
+    let date = js_sys::Date::new(&wasm_bindgen::JsValue::from_f64(ms));
+    let now = js_sys::Date::new_0();
+    let opts = js_sys::Object::new();
+    for (key, val) in [
+        ("month", "short"),
+        ("day", "numeric"),
+        ("hour", "numeric"),
+        ("minute", "2-digit"),
+    ] {
+        crate::report_browser_error(
+            js_sys::Reflect::set(&opts, &key.into(), &val.into()),
+            "format email date option",
+        );
+    }
+    if date.get_full_year() != now.get_full_year() {
+        crate::report_browser_error(
+            js_sys::Reflect::set(&opts, &"year".into(), &"numeric".into()),
+            "format email date option",
+        );
+    }
+    date.to_locale_string("default", &opts)
+        .as_string()
+        .unwrap_or_else(|| trimmed.to_string())
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+pub fn format_email_date(raw: &str) -> String {
+    raw.trim().to_string()
 }
 
 /// Concise human-readable file type pill label matching Svelte's `formatFileTypeLabel`.

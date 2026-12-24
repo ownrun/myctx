@@ -867,5 +867,65 @@ impl SecretFieldKey {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum SourcePrefixError {
+    #[error("Invalid `source_prefix`: expected 8 to 32 hexadecimal characters.")]
+    InvalidFormat,
+}
+
+/// Strictly validated 8..=32-character lowercase hexadecimal source UUID prefix used to filter
+/// synced email documents (`/?src=<hex>` / `?source_prefix=<hex>`).
+#[nutype(
+    sanitize(trim, with = to_ascii_lowercase_string),
+    validate(with = SourcePrefix::validate, error = SourcePrefixError),
+    derive(
+        Debug,
+        Clone,
+        PartialEq,
+        Eq,
+        PartialOrd,
+        Ord,
+        Hash,
+        Display,
+        AsRef,
+        Deref,
+        TryFrom,
+        FromStr,
+        Serialize,
+        Deserialize,
+    )
+)]
+pub struct SourcePrefix(String);
+
+impl SourcePrefix {
+    pub const MIN_LEN: usize = 8;
+    pub const MAX_LEN: usize = 32;
+
+    fn validate(s: &str) -> Result<(), SourcePrefixError> {
+        if !(Self::MIN_LEN..=Self::MAX_LEN).contains(&s.len())
+            || !s.bytes().all(|b| b.is_ascii_hexdigit())
+        {
+            return Err(SourcePrefixError::InvalidFormat);
+        }
+        Ok(())
+    }
+
+    pub fn as_str(&self) -> &str {
+        self.as_ref()
+    }
+
+    /// Extract a validated `SourcePrefix` from an `email:<hex>:<rest>` external key.
+    pub fn from_email_external_key(key: &str) -> Option<Self> {
+        let rest = key.trim().strip_prefix("email:")?;
+        let (prefix, _) = rest.split_once(':')?;
+        Self::try_new(prefix).ok()
+    }
+
+    /// Format as the `email:<hex>:` external-key prefix used by server-side document filtering.
+    pub fn email_external_key_prefix(&self) -> String {
+        format!("email:{}:", self.as_str())
+    }
+}
+
 #[cfg(test)]
 mod tests;

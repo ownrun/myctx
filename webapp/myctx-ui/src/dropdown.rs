@@ -1,6 +1,7 @@
 use leptos::ev;
 use leptos::prelude::*;
 use wasm_bindgen::JsCast;
+use wasm_bindgen::closure::Closure;
 
 use crate::icon::{Icon, IconName, IconSize};
 
@@ -108,12 +109,14 @@ pub fn DropdownMenu(
     #[prop(default = DropdownVariant::Ghost)] variant: DropdownVariant,
     #[prop(default = DropdownSize::Sm)] size: DropdownSize,
     #[prop(default = false)] full_width: bool,
-    #[prop(default = false)] placeholder: bool,
+    #[prop(into, optional)] placeholder: Option<Signal<bool>>,
     #[prop(default = false)] compact: bool,
     #[prop(into, optional)] active: Option<Signal<bool>>,
     #[prop(into, optional)] disabled: Option<Signal<bool>>,
     #[prop(into, optional)] sheet_title: Option<Signal<String>>,
     #[prop(into, optional)] title: Option<Signal<String>>,
+    #[prop(into, optional)] id: Option<String>,
+    #[prop(optional)] on_open_change: Option<Callback<bool>>,
     on_select: Callback<String>,
 ) -> impl IntoView {
     let (open, set_open) = signal(false);
@@ -126,6 +129,7 @@ pub fn DropdownMenu(
     let is_disabled = move || disabled.is_some_and(|d| d.get());
     let is_disabled_untracked = move || disabled.is_some_and(|d| d.get_untracked());
     let is_active = move || active.is_some_and(|a| a.get());
+    let is_placeholder = move || placeholder.is_some_and(|p| p.get());
 
     let compute_placement = move || {
         let Some(window) = web_sys::window() else {
@@ -175,6 +179,9 @@ pub fn DropdownMenu(
             set_focus_idx.set(None);
         }
         set_open.set(next);
+        if let Some(cb) = on_open_change {
+            let _ = cb.try_run(next);
+        }
     };
 
     let mousedown_handle = window_event_listener(ev::mousedown, move |ev: web_sys::MouseEvent| {
@@ -196,75 +203,100 @@ pub fn DropdownMenu(
         }
     });
 
-    let keydown_handle = window_event_listener(ev::keydown, move |ev: web_sys::KeyboardEvent| {
-        if !open.get_untracked() {
-            return;
-        }
-        let key = ev.key();
-        match key.as_str() {
-            "Escape" => {
-                ev.prevent_default();
-                ev.stop_propagation();
-                toggle_open(false);
-                if let Some(btn) = trigger_ref.get_untracked() {
-                    crate::hooks::try_focus(&btn);
+    let keydown_closure =
+        Closure::<dyn FnMut(web_sys::KeyboardEvent)>::new(move |ev: web_sys::KeyboardEvent| {
+            if !open.get_untracked() {
+                return;
+            }
+            let key = ev.key();
+            match key.as_str() {
+                "Escape" => {
+                    ev.prevent_default();
+                    ev.stop_propagation();
+                    toggle_open(false);
+                    if let Some(btn) = trigger_ref.get_untracked() {
+                        crate::hooks::try_focus(&btn);
+                    }
                 }
-            }
-            "ArrowDown" | "ArrowUp" | "Home" | "End" => {
-                ev.prevent_default();
-                ev.stop_propagation();
-                let opts = options.get_untracked();
-                let enabled: Vec<usize> = opts
-                    .iter()
-                    .enumerate()
-                    .filter_map(|(i, o)| (!o.disabled).then_some(i))
-                    .collect();
-                let (Some(&first), Some(&last)) = (enabled.first(), enabled.last()) else {
-                    return;
-                };
-                let next = match key.as_str() {
-                    "Home" => first,
-                    "End" => last,
-                    "ArrowDown" => match focus_idx
-                        .get_untracked()
-                        .and_then(|cur| enabled.iter().position(|&idx| idx == cur))
-                    {
-                        Some(pos) => enabled[(pos + 1) % enabled.len()],
-                        None => first,
-                    },
-                    _ => match focus_idx
-                        .get_untracked()
-                        .and_then(|cur| enabled.iter().position(|&idx| idx == cur))
-                    {
-                        Some(0) | None => last,
-                        Some(pos) => enabled[pos - 1],
-                    },
-                };
-                set_focus_idx.set(Some(next));
-            }
-            "Enter" | " " => {
-                if let Some(idx) = focus_idx.get_untracked() {
+                "ArrowDown" | "ArrowUp" | "Home" | "End" => {
+                    ev.prevent_default();
+                    ev.stop_propagation();
                     let opts = options.get_untracked();
-                    if let Some(chosen) = opts.get(idx).filter(|o| !o.disabled) {
-                        ev.prevent_default();
-                        ev.stop_propagation();
-                        let val = chosen.value.clone();
-                        toggle_open(false);
-                        let _ = on_select.try_run(val);
-                        if let Some(btn) = trigger_ref.get_untracked() {
-                            crate::hooks::try_focus(&btn);
+                    let enabled: Vec<usize> = opts
+                        .iter()
+                        .enumerate()
+                        .filter_map(|(i, o)| (!o.disabled).then_some(i))
+                        .collect();
+                    let (Some(&first), Some(&last)) = (enabled.first(), enabled.last()) else {
+                        return;
+                    };
+                    let next = match key.as_str() {
+                        "Home" => first,
+                        "End" => last,
+                        "ArrowDown" => match focus_idx
+                            .get_untracked()
+                            .and_then(|cur| enabled.iter().position(|&idx| idx == cur))
+                        {
+                            Some(pos) => enabled[(pos + 1) % enabled.len()],
+                            None => first,
+                        },
+                        _ => match focus_idx
+                            .get_untracked()
+                            .and_then(|cur| enabled.iter().position(|&idx| idx == cur))
+                        {
+                            Some(0) | None => last,
+                            Some(pos) => enabled[pos - 1],
+                        },
+                    };
+                    set_focus_idx.set(Some(next));
+                }
+                "Enter" | " " => {
+                    if let Some(idx) = focus_idx.get_untracked() {
+                        let opts = options.get_untracked();
+                        if let Some(chosen) = opts.get(idx).filter(|o| !o.disabled) {
+                            ev.prevent_default();
+                            ev.stop_propagation();
+                            let val = chosen.value.clone();
+                            toggle_open(false);
+                            let _ = on_select.try_run(val);
+                            if let Some(btn) = trigger_ref.get_untracked() {
+                                crate::hooks::try_focus(&btn);
+                            }
                         }
                     }
                 }
+                _ => {}
             }
-            _ => {}
-        }
-    });
+        });
+    if let Some(win) = web_sys::window() {
+        crate::report_browser_error(
+            win.add_event_listener_with_callback_and_bool(
+                "keydown",
+                keydown_closure.as_ref().unchecked_ref(),
+                true,
+            ),
+            "register dropdown keydown listener",
+        );
+    }
+    let keydown_store = StoredValue::new_local(Some(keydown_closure));
 
     on_cleanup(move || {
         mousedown_handle.remove();
         resize_handle.remove();
-        keydown_handle.remove();
+        keydown_store.update_value(|slot| {
+            if let Some(cb) = slot.take()
+                && let Some(win) = web_sys::window()
+            {
+                crate::report_browser_error(
+                    win.remove_event_listener_with_callback_and_bool(
+                        "keydown",
+                        cb.as_ref().unchecked_ref(),
+                        true,
+                    ),
+                    "remove dropdown keydown listener",
+                );
+            }
+        });
     });
 
     let effective_sheet_title = move || {
@@ -378,6 +410,7 @@ pub fn DropdownMenu(
         >
             <button
                 node_ref=trigger_ref
+                id=id
                 type="button"
                 class=move || {
                     let mut cls = String::from("menu-trigger");
@@ -392,7 +425,7 @@ pub fn DropdownMenu(
                     if full_width {
                         cls.push_str(" menu-trigger-full");
                     }
-                    if placeholder {
+                    if is_placeholder() {
                         cls.push_str(" menu-trigger-placeholder");
                     }
                     if compact {
@@ -410,7 +443,7 @@ pub fn DropdownMenu(
                 aria-haspopup=role_list
                 aria-expanded=move || if open.get() { "true" } else { "false" }
                 disabled=is_disabled
-                title=move || title.map(|t| t.get()).unwrap_or_default()
+                title=move || title.map(|t| t.get()).filter(|s| !s.is_empty())
                 on:click=move |_| toggle_open(!open.get_untracked())
                 on:keydown=move |ev: web_sys::KeyboardEvent| {
                     if is_disabled_untracked() || open.get_untracked() {

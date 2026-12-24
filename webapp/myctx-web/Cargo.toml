@@ -45,6 +45,8 @@ web-sys = { workspace = true, features = [
   "Location",
   "MediaQueryList",
   "Navigator",
+  "ScrollIntoViewOptions",
+  "ScrollLogicalPosition",
   "Storage",
   "Window",
 ] }

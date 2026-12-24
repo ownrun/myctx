@@ -2,7 +2,8 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 use leptos::prelude::*;
-use wasm_bindgen::JsCast;
+use wasm_bindgen::closure::Closure;
+use wasm_bindgen::{JsCast, JsValue};
 
 /// Return `true` when an event target is an interactive text-entry control (`input`, `textarea`,
 /// `select`, or `contenteditable`), so single-key shortcuts do not hijack typing.
@@ -192,4 +193,66 @@ impl Default for GenCounter {
     fn default() -> Self {
         Self::new()
     }
+}
+
+/// Browser `setTimeout` handle that stores the raw `JsValue` timer ID instead of truncating it
+/// to `i32` (preventing missed cancellations when synthetic clocks allocate IDs above `i32::MAX`).
+pub struct JsTimeoutHandle {
+    id: JsValue,
+    _cb: Closure<dyn FnMut()>,
+    cleared: bool,
+}
+
+impl JsTimeoutHandle {
+    pub fn clear(mut self) {
+        self.clear_inner();
+    }
+
+    fn clear_inner(&mut self) {
+        if self.cleared {
+            return;
+        }
+        self.cleared = true;
+        if let Some(window) = web_sys::window()
+            && let Ok(clear_val) = js_sys::Reflect::get(&window, &JsValue::from_str("clearTimeout"))
+            && let Ok(clear_fn) = clear_val.dyn_into::<js_sys::Function>()
+        {
+            crate::report_browser_error(clear_fn.call1(&window, &self.id), "clear timeout");
+        }
+    }
+}
+
+impl Drop for JsTimeoutHandle {
+    fn drop(&mut self) {
+        self.clear_inner();
+    }
+}
+
+/// Schedule a one-shot browser timeout returning a `JsTimeoutHandle` that preserves full JS
+/// timer IDs and cancels automatically on `.clear()` or drop.
+pub fn set_js_timeout<F>(cb: F, delay_ms: u32) -> Option<JsTimeoutHandle>
+where
+    F: FnOnce() + 'static,
+{
+    let window = web_sys::window()?;
+    let set_val = js_sys::Reflect::get(&window, &JsValue::from_str("setTimeout")).ok()?;
+    let set_fn = set_val.dyn_into::<js_sys::Function>().ok()?;
+    let mut cb_opt = Some(cb);
+    let closure = Closure::wrap(Box::new(move || {
+        if let Some(f) = cb_opt.take() {
+            f();
+        }
+    }) as Box<dyn FnMut()>);
+    let id = set_fn
+        .call2(
+            &window,
+            closure.as_ref().unchecked_ref(),
+            &JsValue::from_f64(f64::from(delay_ms)),
+        )
+        .ok()?;
+    Some(JsTimeoutHandle {
+        id,
+        _cb: closure,
+        cleared: false,
+    })
 }

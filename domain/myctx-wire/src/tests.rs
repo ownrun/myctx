@@ -177,6 +177,44 @@ fn wire_nutype_fields_sanitize_and_reject_invalid_values() -> TestResult {
     }))?;
     assert_eq!(moved.space, SpaceName::try_new("family")?);
 
+    let del_link: crate::content::DeleteDocumentLinkRequest =
+        serde_json::from_value(serde_json::json!({
+            "to_id": Uuid::now_v7(),
+            "relation": "  Related_To ",
+            "direction": "incoming"
+        }))?;
+    assert_eq!(
+        del_link.direction,
+        Some(crate::content::DocumentLinkDirection::Incoming)
+    );
+    assert!(
+        serde_json::from_value::<crate::content::DeleteDocumentLinkRequest>(serde_json::json!({
+            "to_id": Uuid::now_v7(),
+            "relation": "related_to",
+            "direction": "sideways"
+        }))
+        .is_err()
+    );
+
+    let triage: crate::sources::EmailTriagePayload = serde_json::from_value(serde_json::json!({
+        "external_key": "  email:0194f0a01111:42  "
+    }))?;
+    assert_eq!(triage.external_key.as_str(), "email:0194f0a01111:42");
+    assert!(
+        serde_json::from_value::<crate::sources::EmailTriagePayload>(serde_json::json!({
+            "external_key": "   "
+        }))
+        .is_err()
+    );
+
+    let prefix = myctx_types::SourcePrefix::from_email_external_key("email:0194F0A01111:42");
+    assert_eq!(prefix.as_ref().map(|p| p.as_str()), Some("0194f0a01111"));
+    assert_eq!(
+        prefix.map(|p| p.email_external_key_prefix()).as_deref(),
+        Some("email:0194f0a01111:")
+    );
+    assert!(myctx_types::SourcePrefix::try_new("xyz").is_err());
+
     let renamed: AgentNameRequest = serde_json::from_value(serde_json::json!({
         "name": "  Work Bot  "
     }))?;

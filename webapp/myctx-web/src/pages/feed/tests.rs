@@ -1,0 +1,303 @@
+use super::*;
+
+fn sample_hit(
+    kind: SourceKindWire,
+    folder: &str,
+    uid: u32,
+    status: EmailImportStatusWire,
+) -> EmailFeedHitView {
+    EmailFeedHitView {
+        source_id: Uuid::from_u128(1),
+        source_name: "Personal Gmail".to_string(),
+        kind,
+        folder: folder.to_string(),
+        uidvalidity: 7,
+        uid,
+        from: "\"Lee\" <lee@example.com>".to_string(),
+        to: "alice@example.com".to_string(),
+        subject: "Invoice".to_string(),
+        date: Some("2026-12-20T09:00:00Z".to_string()),
+        message_id: None,
+        size_bytes: 1024,
+        unseen: false,
+        has_attachments: uid == 2,
+        external_key: Some(format!("email:{folder}:{uid}")),
+        import_status: status,
+        existing_document_id: None,
+        existing_space: None,
+        doc_id: (kind == SourceKindWire::Paperless).then_some(u64::from(uid)),
+        correspondent: (kind == SourceKindWire::Paperless).then(|| "City Clinic".to_string()),
+        document_type: None,
+        paperless_tags: None,
+        original_file_name: None,
+        external_uri: None,
+        archive_serial_number: None,
+        thread_id: None,
+        thread_count: 1,
+        thread_participants: Vec::new(),
+        thread_messages: Vec::new(),
+    }
+}
+
+#[test]
+fn imap_keys_distinguish_identical_uids_across_folders_and_prevent_wrong_external_key() {
+    let inbox_hit = sample_hit(
+        SourceKindWire::Imap,
+        "INBOX",
+        42,
+        EmailImportStatusWire::New,
+    );
+    let mut archive_hit = sample_hit(
+        SourceKindWire::Imap,
+        "Archive",
+        42,
+        EmailImportStatusWire::New,
+    );
+    archive_hit.external_key = None;
+
+    // Identical `(source_id, uidvalidity, uid)` in different folders produce distinct keys.
+    assert_ne!(hit_key(&inbox_hit), hit_key(&archive_hit));
+
+    // Previewing INBOX UID 42 must NOT leak its external_key when resolving Archive UID 42.
+    let inbox_preview = GetEmailOutcomeView {
+        source_id: inbox_hit.source_id,
+        source_name: "Personal Gmail".to_string(),
+        folder: "INBOX".to_string(),
+        uid: 42,
+        uidvalidity: 7,
+        from: "Lee <lee@example.com>".to_string(),
+        to: None,
+        cc: None,
+        reply_to: None,
+        subject: "Inbox msg".to_string(),
+        date: None,
+        message_id: None,
+        external_key: "email:inbox-only".to_string(),
+        import_status: EmailImportStatusWire::New,
+        existing_document_id: None,
+        existing_space: None,
+        body: "Hi".to_string(),
+        body_total_chars: 2,
+        body_truncated: false,
+        attachments: Vec::new(),
+    };
+    let mut cache = HashMap::new();
+    cache.insert(email_preview_key(&inbox_preview), inbox_preview.clone());
+
+    assert_eq!(
+        resolve_cached_external_key(&archive_hit, Some(&inbox_preview), &cache),
+        None
+    );
+    let mut inbox_no_key = inbox_hit;
+    inbox_no_key.external_key = None;
+    assert_eq!(
+        resolve_cached_external_key(&inbox_no_key, Some(&inbox_preview), &cache),
+        Some("email:inbox-only".to_string())
+    );
+}
+
+#[test]
+fn bounded_thread_import_updates_only_submitted_members_and_preserves_existing_docs() {
+    let existing_doc = Uuid::from_u128(500);
+    let new_chain_doc = Uuid::from_u128(900);
+    let src_id = Uuid::from_u128(1);
+
+    // 26-member thread where member #1 was already independently imported.
+    let mut members = Vec::new();
+    for i in 1..=26u32 {
+        members.push(EmailThreadMemberView {
+            uid: i,
+            uidvalidity: 7,
+            folder: "INBOX".to_string(),
+            from: "Lee <lee@example.com>".to_string(),
+            subject: format!("Re: Thread {i}"),
+            date: None,
+            has_attachments: false,
+            external_key: Some(format!("email:{i}")),
+            import_status: if i == 1 {
+                EmailImportStatusWire::Imported
+            } else {
+                EmailImportStatusWire::New
+            },
+            existing_document_id: (i == 1).then_some(existing_doc),
+            existing_space: (i == 1).then(|| "family".to_string()),
+            matched: true,
+        });
+    }
+    let mut hit = sample_hit(
+        SourceKindWire::Imap,
+        "INBOX",
+        26,
+        EmailImportStatusWire::New,
+    );
+    hit.thread_count = 26;
+    hit.thread_messages = members;
+
+    let covered: HashSet<FeedItemKey> = hit
+        .thread_messages
+        .iter()
+        .take(MAX_THREAD_IMPORT_MESSAGES)
+        .map(|m| member_preview_key(src_id, m))
+        .collect();
+
+    apply_thread_import_result(
+        &mut hit,
+        &covered,
+        EmailImportStatusWire::Imported,
+        new_chain_doc,
+        "alice",
+    );
+
+    // Member #1 kept its original independent document link!
+    assert_eq!(
+        hit.thread_messages[0].existing_document_id,
+        Some(existing_doc)
+    );
+    assert_eq!(
+        hit.thread_messages[0].existing_space.as_deref(),
+        Some("family")
+    );
+    // Member #25 was covered and got the new chain document.
+    assert_eq!(
+        hit.thread_messages[24].import_status,
+        EmailImportStatusWire::Imported
+    );
+    assert_eq!(
+        hit.thread_messages[24].existing_document_id,
+        Some(new_chain_doc)
+    );
+    // Member #26 was NOT submitted and remains New (aggregate status stays New!).
+    assert_eq!(
+        hit.thread_messages[25].import_status,
+        EmailImportStatusWire::New
+    );
+    assert_eq!(hit.thread_messages[25].existing_document_id, None);
+    assert_eq!(hit.import_status, EmailImportStatusWire::New);
+}
+
+#[test]
+fn feed_helpers_handle_senders_thread_status_and_filters() {
+    let imap = sample_hit(SourceKindWire::Imap, "INBOX", 1, EmailImportStatusWire::New);
+    let pl = sample_hit(
+        SourceKindWire::Paperless,
+        "",
+        2,
+        EmailImportStatusWire::Imported,
+    );
+    let dismissed = sample_hit(
+        SourceKindWire::Imap,
+        "INBOX",
+        3,
+        EmailImportStatusWire::Dismissed,
+    );
+
+    assert_eq!(extract_sender_display("\"Lee\" <lee@example.com>"), "Lee");
+    assert_eq!(hit_sender_label(&pl), "City Clinic");
+    assert!(is_batch_selectable(&imap));
+    assert!(!is_batch_selectable(&pl));
+    assert!(is_batch_selectable(&dismissed));
+
+    let all = vec![imap, pl, dismissed];
+    assert_eq!(
+        filter_visible_hits(&all, FeedStatusFilter::New, false).len(),
+        1
+    );
+    assert_eq!(
+        filter_visible_hits(&all, FeedStatusFilter::Imported, false).len(),
+        1
+    );
+    assert_eq!(
+        filter_visible_hits(&all, FeedStatusFilter::Dismissed, false).len(),
+        1
+    );
+    assert_eq!(
+        filter_visible_hits(&all, FeedStatusFilter::All, true).len(),
+        1
+    );
+
+    let counts = compute_status_counts(&all);
+    assert_eq!(counts.new, 1);
+    assert_eq!(counts.imported, 1);
+    assert_eq!(counts.dismissed, 1);
+    assert_eq!(counts.total, 3);
+}
+
+#[test]
+fn custom_import_fields_validate_space_title_relation_and_note() {
+    let doc_id = Uuid::now_v7();
+    let ok = build_custom_import_fields(&CustomImportInput {
+        target_space: "family",
+        base_title: "Original",
+        use_custom: true,
+        custom_title_raw: "Custom Title",
+        custom_tags_csv: "Finance, Tax, finance",
+        link_to_id: Some(doc_id),
+        link_relation_raw: "evidence_for",
+        link_note_raw: "Attached bill",
+    });
+    assert!(ok.is_ok());
+    if let Ok(c) = ok {
+        assert_eq!(c.space.as_deref(), Some("family"));
+        assert_eq!(c.title.as_deref(), Some("Custom Title"));
+        assert_eq!(c.tags, vec!["finance".to_string(), "tax".to_string()]);
+        assert_eq!(c.link_to_id, Some(doc_id));
+        assert_eq!(c.link_relation.as_deref(), Some("evidence_for"));
+        assert_eq!(c.link_note.as_deref(), Some("Attached bill"));
+    }
+
+    // Invalid space fails cleanly with typed error variant.
+    let err = build_custom_import_fields(&CustomImportInput {
+        target_space: "bad space!",
+        base_title: "Orig",
+        use_custom: false,
+        custom_title_raw: "",
+        custom_tags_csv: "",
+        link_to_id: None,
+        link_relation_raw: "evidence_for",
+        link_note_raw: "",
+    });
+    assert!(matches!(err, Err(FeedImportError::Space(_))));
+}
+
+#[test]
+fn default_attachment_selection_skips_inline_and_non_importable_attachments() {
+    let atts = vec![
+        myctx_wire::sources::EmailAttachmentMetaView {
+            filename: "invoice.pdf".to_string(),
+            mime_type: "application/pdf".to_string(),
+            size_bytes: 1024,
+            importable: true,
+            is_inline: false,
+        },
+        myctx_wire::sources::EmailAttachmentMetaView {
+            filename: "logo.png".to_string(),
+            mime_type: "image/png".to_string(),
+            size_bytes: 512,
+            importable: true,
+            is_inline: true,
+        },
+        myctx_wire::sources::EmailAttachmentMetaView {
+            filename: "archive.zip".to_string(),
+            mime_type: "application/zip".to_string(),
+            size_bytes: 2048,
+            importable: false,
+            is_inline: false,
+        },
+    ];
+    let selected = default_attachment_selection(&atts);
+    assert_eq!(selected, HashSet::from([0]));
+
+    let start_of_today = 1_700_000_000_000.0;
+    assert_eq!(
+        feed_date_group_label_from_ms(start_of_today + 3_600_000.0, start_of_today),
+        "TODAY"
+    );
+    assert_eq!(
+        feed_date_group_label_from_ms(start_of_today - 3.0 * 86_400_000.0, start_of_today),
+        "THIS WEEK"
+    );
+    assert_eq!(
+        feed_date_group_label_from_ms(start_of_today - 14.0 * 86_400_000.0, start_of_today),
+        "EARLIER"
+    );
+}

@@ -273,7 +273,11 @@ fn build_gloo_request(
             .header("Content-Type", "application/octet-stream")
             .body(&blob)
             .map_err(|err| ApiClientError::local(format!("Failed building blob request: {err}"))),
-        RequestBody::MultipartForm { file, description } => {
+        RequestBody::MultipartForm {
+            file,
+            filename,
+            description,
+        } => {
             let form = FormData::new()
                 .map_err(|_| ApiClientError::local("Failed to construct upload form."))?;
             if let Some(desc) = description {
@@ -281,7 +285,8 @@ fn build_gloo_request(
                     ApiClientError::local("Failed to attach description to upload request.")
                 })?;
             }
-            form.append_with_blob_and_filename("file", &file, &file.name())
+            let effective_name = filename.unwrap_or_else(|| file.name());
+            form.append_with_blob_and_filename("file", &file, &effective_name)
                 .map_err(|_| ApiClientError::local("Failed to attach file to upload request."))?;
             builder.body(form).map_err(|err| {
                 ApiClientError::local(format!("Failed preparing upload request: {err}"))

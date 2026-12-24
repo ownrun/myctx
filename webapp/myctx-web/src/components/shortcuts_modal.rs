@@ -10,12 +10,12 @@ struct ShortcutRow {
 
 const SHORTCUTS: &[ShortcutRow] = &[
     ShortcutRow {
-        keys: &["Cmd/Ctrl", "K"],
-        desc: "Global search and jump",
+        keys: &["\u{2318}K"],
+        desc: "Global search & jump",
     },
     ShortcutRow {
         keys: &["/"],
-        desc: "Filter current view by keyword",
+        desc: "Filter current table by keyword",
     },
     ShortcutRow {
         keys: &["["],
@@ -30,28 +30,24 @@ const SHORTCUTS: &[ShortcutRow] = &[
         desc: "Edit current document",
     },
     ShortcutRow {
-        keys: &["Cmd/Ctrl", "S"],
-        desc: "Save changes while editing",
-    },
-    ShortcutRow {
         keys: &["1", "2", "3", "4"],
         desc: "Switch Document / History / Links / Files",
     },
     ShortcutRow {
         keys: &["j", "k"],
-        desc: "Next / previous item in Feed",
+        desc: "Next / previous email in Email Feed",
     },
     ShortcutRow {
         keys: &["i", "s", "u"],
-        desc: "Import / Skip / Restore in Feed",
+        desc: "Import / Skip / Restore in Email Feed",
     },
     ShortcutRow {
         keys: &["c", "r"],
-        desc: "Customize and link / Refresh Feed",
+        desc: "Customize & link / Refresh Email Feed",
     },
     ShortcutRow {
         keys: &["Esc"],
-        desc: "Close modal or go back",
+        desc: "Close modal or return",
     },
     ShortcutRow {
         keys: &["?"],
@@ -97,22 +93,29 @@ pub fn ShortcutsModal(on_close: Callback<()>) -> impl IntoView {
     });
 
     view! {
-        <div class="modal-backdrop" on:click=move |_| { let _ = on_close.try_run(()); }>
+        <div class="modal-layer">
+            <button
+                type="button"
+                class="scrim"
+                tabindex="-1"
+                aria-label="Close keyboard shortcuts"
+                on:click=move |_| { let _ = on_close.try_run(()); }
+            ></button>
             <div
                 node_ref=dialog_ref
-                class="modal shortcuts-modal"
+                class="modal-dialog shortcuts-dialog"
                 role="dialog"
                 aria-modal="true"
                 aria-label="Keyboard shortcuts"
                 on:click=|ev| ev.stop_propagation()
             >
                 <div class="shortcuts-head">
-                    <h2 class="shortcuts-title">"Keyboard shortcuts"</h2>
+                    <h2 class="modal-title">"Keyboard shortcuts"</h2>
                     <button
                         node_ref=close_btn_ref
                         type="button"
                         class="icon-btn"
-                        aria-label="Close keyboard shortcuts"
+                        aria-label="Close"
                         on:click=move |_| { let _ = on_close.try_run(()); }
                     >
                         <Icon name=IconName::Close size=IconSize::Sm />
@@ -130,7 +133,7 @@ pub fn ShortcutsModal(on_close: Callback<()>) -> impl IntoView {
                                         {row
                                             .keys
                                             .iter()
-                                            .map(|k| view! { <kbd class="kbd">{*k}</kbd> })
+                                            .map(|k| view! { <kbd class="kbd-key">{*k}</kbd> })
                                             .collect_view()}
                                     </span>
                                 </div>

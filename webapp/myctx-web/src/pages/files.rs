@@ -1,44 +1,30 @@
 use std::sync::atomic::Ordering;
-use std::time::Duration;
 
-use js_sys::Uint8Array;
 use leptos::ev;
 use leptos::prelude::*;
 use leptos::task::spawn_local;
-use myctx_http_client::upload::{
-    PrivateBatchOutcome, SINGLE_SHOT_CANCEL_WARNING, can_upload_private_file,
-};
+use myctx_http_client::upload::{SINGLE_SHOT_CANCEL_WARNING, can_upload_private_file};
 use myctx_http_client::{ApiClientError, ConsoleApi, build_file_download_url};
-use myctx_types::{
-    SpaceName, UploadFilename, is_inline_preview_allowed, normalize_and_validate_mime_type,
-    sniff_mime,
-};
+use myctx_types::{SpaceName, UploadFilename};
 use myctx_ui::{
-    AliveGuard, FilePreviewModal, FolderMascot, GenCounter, Icon, IconName, IconSize, MascotScene,
-    PreviewTarget, format_bytes, format_file_type_label, format_relative_past,
+    AliveGuard, DropdownAlign, DropdownMenu, DropdownOption, DropdownVariant, FilePreviewModal,
+    FolderMascot, GenCounter, Icon, IconName, IconSize, JsTimeoutHandle, MascotScene,
+    PreviewTarget, SecretFileOption, format_bytes, format_file_type_label, format_relative_past,
+    set_js_timeout,
 };
 use myctx_wire::auth::UploadCapabilitiesView;
 use myctx_wire::content::{ContentDocumentSummary, DocumentsQuery, FileListEntry, FilesQuery};
 use strum::VariantArray;
 use uuid::Uuid;
 use wasm_bindgen::JsCast;
-use wasm_bindgen_futures::JsFuture;
 
+use crate::app::{ShellContext, render_topbar_search_button};
 use crate::routes::{ConsoleRoute, FileKindFilter};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum UploadTargetMode {
     PrivateDoc,
     AttachToDoc,
-}
-
-#[derive(Debug, Clone)]
-struct PreflightFile {
-    filename: String,
-    declared_mime: String,
-    sniffed_mime: Option<&'static str>,
-    size_bytes: u64,
-    inline_preview_candidate: bool,
 }
 
 #[component]
@@ -48,6 +34,7 @@ pub fn FilesView(
     space: Signal<Option<SpaceName>>,
     query: Signal<Option<String>>,
     allowed_spaces: Signal<Vec<String>>,
+    personal_space: String,
     secrets_enabled: bool,
     can_access_vault: Signal<bool>,
     uploads: UploadCapabilitiesView,
@@ -60,23 +47,36 @@ pub fn FilesView(
     let files_gen = GenCounter::new();
     let upload_gen = GenCounter::new();
     let doc_search_gen = GenCounter::new();
+    let personal_space_store = StoredValue::new(personal_space);
     let uploads_store = StoredValue::new(uploads.clone());
     let can_upload = move || {
+        uploads_store.try_get_value().is_some_and(|u| {
+            can_access_vault.get() && (u.single_shot_enabled || u.multipart_enabled)
+        })
+    };
+    let can_upload_untracked = move || {
+        uploads_store.try_get_value().is_some_and(|u| {
+            can_access_vault.get_untracked() && (u.single_shot_enabled || u.multipart_enabled)
+        })
+    };
+    let can_upload_private = move || {
         uploads_store
             .try_get_value()
             .is_some_and(|u| can_upload_private_file(can_access_vault.get(), Some(&u)))
     };
-    let can_upload_untracked = move || {
-        uploads_store
-            .try_get_value()
-            .is_some_and(|u| can_upload_private_file(can_access_vault.get_untracked(), Some(&u)))
+    let initial_upload_mode = if uploads.single_shot_enabled {
+        UploadTargetMode::PrivateDoc
+    } else {
+        UploadTargetMode::AttachToDoc
     };
     let max_blob_bytes = uploads.max_blob_bytes;
     let upload_abort = StoredValue::new_local(Option::<web_sys::AbortController>::None);
+    let pending_file = StoredValue::new_local(Option::<web_sys::File>::None);
+    let file_input_ref = NodeRef::<leptos::html::Input>::new();
     let fetch_abort = StoredValue::new_local(Option::<web_sys::AbortController>::None);
     let append_abort = StoredValue::new_local(Option::<web_sys::AbortController>::None);
-    let inline_debounce = StoredValue::new_local(Option::<TimeoutHandle>::None);
-    let doc_picker_timer = StoredValue::new_local(Option::<TimeoutHandle>::None);
+    let inline_debounce = StoredValue::new_local(Option::<JsTimeoutHandle>::None);
+    let doc_picker_timer = StoredValue::new_local(Option::<JsTimeoutHandle>::None);
     let last_committed_trimmed = StoredValue::new(
         query
             .get_untracked()
@@ -95,14 +95,17 @@ pub fn FilesView(
     let (error, set_error) = signal(Option::<String>::None);
     let (next_cursor, set_next_cursor) = signal(Option::<String>::None);
     let (drag_over, set_drag_over) = signal(false);
-    let (preflight, set_preflight) = signal(Vec::<PreflightFile>::new());
+    let drag_depth = StoredValue::new(0i32);
     let (uploading, set_uploading) = signal(false);
-    let (upload_mode, set_upload_mode) = signal(UploadTargetMode::PrivateDoc);
+    let (picking_upload, set_picking_upload) = signal(false);
+    let (pending_meta, set_pending_meta) = signal(Option::<(String, u64)>::None);
+    let (pending_filename, set_pending_filename) = signal(String::new());
+    let (upload_mode, set_upload_mode) = signal(initial_upload_mode);
     let (upload_secret, set_upload_secret) = signal(false);
-    let (upload_desc, set_upload_desc) = signal(String::new());
     let (attach_doc_query, set_attach_doc_query) = signal(String::new());
     let (attach_doc_results, set_attach_doc_results) = signal(Vec::<ContentDocumentSummary>::new());
-    let (attach_target_doc, set_attach_target_doc) = signal(Option::<(Uuid, String)>::None);
+    let (attach_doc_loading, set_attach_doc_loading) = signal(false);
+    let (attach_target_doc, set_attach_target_doc) = signal(Option::<(Uuid, String, String)>::None);
     let (preview_target, set_preview_target) = signal(Option::<PreviewTarget>::None);
     let (filter_input, set_filter_input) = signal(query.get_untracked().unwrap_or_default());
     let (retry_nonce, set_retry_nonce) = signal(0u64);
@@ -256,13 +259,18 @@ pub fn FilesView(
             }
         });
         let trimmed = raw.trim().to_string();
-        if trimmed.is_empty() {
-            let _ = doc_search_gen.next_token();
-            set_attach_doc_results.set(Vec::new());
-            return;
-        }
-        if let Ok(handle) = set_timeout_with_handle(
+        let delay = if trimmed.is_empty() { 0 } else { 250 };
+        set_attach_doc_loading.set(true);
+        let alive_tok = alive.token();
+        if let Some(handle) = set_js_timeout(
             move || {
+                if alive_tok
+                    .as_ref()
+                    .is_some_and(|t| !t.load(Ordering::Acquire))
+                {
+                    return;
+                }
+                let _ = doc_picker_timer.try_set_value(None);
                 let Some(client) = api_store.try_get_value() else {
                     return;
                 };
@@ -275,8 +283,9 @@ pub fn FilesView(
                 spawn_local(async move {
                     let res = client
                         .documents(&DocumentsQuery {
-                            q: Some(trimmed),
+                            q: (!trimmed.is_empty()).then_some(trimmed),
                             limit: Some("8".to_string()),
+                            sort: Some("updated".to_string()),
                             ..DocumentsQuery::default()
                         })
                         .await;
@@ -285,80 +294,75 @@ pub fn FilesView(
                     {
                         return;
                     }
-                    if let Ok(resp) = res {
-                        let writable = resp
-                            .documents
-                            .into_iter()
-                            .filter(|d| {
-                                d.archived_at.is_none()
-                                    && matches!(d.my_access.as_str(), "owner" | "write")
-                            })
-                            .collect();
-                        let _ = set_attach_doc_results.try_set(writable);
+                    let _ = set_attach_doc_loading.try_set(false);
+                    match res {
+                        Ok(resp) => {
+                            let _ = set_attach_doc_results.try_set(resp.documents);
+                        }
+                        Err(err) => {
+                            let _ = set_attach_doc_results.try_set(Vec::new());
+                            if err.is_unauthorized() || err.reauth_url.is_some() {
+                                on_auth_err(err);
+                            } else {
+                                on_flash(err.message);
+                            }
+                        }
                     }
                 });
             },
-            Duration::from_millis(200),
+            delay,
         ) {
             doc_picker_timer.set_value(Some(handle));
         }
     };
 
-    let upload_and_inspect_files = move |list: web_sys::FileList| {
+    let accept_staged_file = move |file: web_sys::File| {
         if !can_upload_untracked() || uploading.get_untracked() {
             return;
         }
-        let target_doc = if upload_mode.get_untracked() == UploadTargetMode::AttachToDoc {
-            let Some((doc_id, _)) = attach_target_doc.get_untracked() else {
-                on_flash("Select a target document before uploading.".to_string());
-                return;
+        let size_bytes = file.size() as u64;
+        if size_bytes == 0 || (max_blob_bytes > 0 && size_bytes > max_blob_bytes) {
+            let msg = if max_blob_bytes > 0 {
+                format!(
+                    "Choose a non-empty file up to {}.",
+                    format_bytes(max_blob_bytes)
+                )
+            } else {
+                "Choose a non-empty file within the upload limit.".to_string()
             };
-            Some(doc_id)
+            on_flash(msg);
+            return;
+        }
+        let name = file.name();
+        pending_file.set_value(Some(file));
+        set_pending_meta.set(Some((name.clone(), size_bytes)));
+        set_pending_filename.set(name);
+        set_picking_upload.set(true);
+        if !can_upload_private() {
+            set_upload_mode.set(UploadTargetMode::AttachToDoc);
+            schedule_attach_doc_search(attach_doc_query.get_untracked());
+        }
+    };
+
+    let submit_staged_upload = move |target_doc: Option<(Uuid, String)>| {
+        if !can_upload_untracked() || uploading.get_untracked() {
+            return;
+        }
+        let Some(file) = pending_file.try_get_value().flatten() else {
+            return;
+        };
+        let private_filename = if target_doc.is_none() {
+            let name_trimmed = pending_filename.get_untracked().trim().to_string();
+            match UploadFilename::try_new(name_trimmed) {
+                Ok(valid) => Some(valid.into_inner()),
+                Err(err) => {
+                    on_flash(err.to_string());
+                    return;
+                }
+            }
         } else {
             None
         };
-
-        let mut valid_files = Vec::new();
-        let mut preflight_warnings = Vec::new();
-        for idx in 0..list.length() {
-            let Some(file) = list.get(idx) else {
-                continue;
-            };
-            let raw_name = file.name();
-            let valid_name = match UploadFilename::try_new(raw_name.clone()) {
-                Ok(n) => n.into_inner(),
-                Err(err) => {
-                    preflight_warnings.push(format!("Rejected filename '{raw_name}': {err}"));
-                    continue;
-                }
-            };
-            let size_bytes = file.size() as u64;
-            if size_bytes == 0 {
-                preflight_warnings.push(format!(
-                    "Skipped '{raw_name}': cannot upload an empty file."
-                ));
-                continue;
-            }
-            if max_blob_bytes > 0 && size_bytes > max_blob_bytes {
-                preflight_warnings.push(format!(
-                    "Skipped '{raw_name}': exceeds maximum size of {}.",
-                    format_bytes(max_blob_bytes)
-                ));
-                continue;
-            }
-            let declared_mime = normalize_and_validate_mime_type(&file.type_())
-                .unwrap_or_else(|| "application/octet-stream".to_string());
-            let head = file.slice_with_f64_and_f64(0.0, 16.0).ok();
-            valid_files.push((file, valid_name, declared_mime, size_bytes, head));
-        }
-
-        if valid_files.is_empty() {
-            if !preflight_warnings.is_empty() {
-                on_flash(preflight_warnings.join(" "));
-            }
-            return;
-        }
-
         let Some(client) = api_store.try_get_value() else {
             return;
         };
@@ -375,108 +379,54 @@ pub fn FilesView(
         let signal = ctrl.signal();
         upload_abort.set_value(Some(ctrl));
         let is_secret = upload_secret.get_untracked();
-        let desc = upload_desc.get_untracked();
+        let file_name_display = file.name();
         set_uploading.set(true);
         spawn_local(async move {
-            let mut outcome = PrivateBatchOutcome {
-                failures: preflight_warnings,
-                ..PrivateBatchOutcome::default()
+            let res = if let Some((doc_id, ref doc_title)) = target_doc {
+                client
+                    .upload_document_file(doc_id, &file)
+                    .secret(is_secret)
+                    .signal(&signal)
+                    .await
+                    .map(|u| format!("Attached {} to \"{doc_title}\".", u.filename))
+            } else {
+                client
+                    .upload_private_file(&file)
+                    .filename(private_filename.as_deref())
+                    .secret(is_secret)
+                    .signal(&signal)
+                    .await
+                    .map(|u| format!("Saved {} as a private document.", u.filename))
             };
-            for (file, valid_name, declared_mime, size_bytes, head) in valid_files {
-                if !alive_tok.load(Ordering::Acquire) || gen_arc.load(Ordering::Acquire) != req_gen
-                {
-                    return;
-                }
-                if signal.aborted() {
-                    outcome.cancelled = true;
-                    break;
-                }
-                let sniffed_mime = match head {
-                    Some(slice) => match JsFuture::from(slice.array_buffer()).await {
-                        Ok(buf) => sniff_mime(&Uint8Array::new(&buf).to_vec()).map(|s| s.mime),
-                        Err(_) => None,
-                    },
-                    None => None,
-                };
-                if !alive_tok.load(Ordering::Acquire) || gen_arc.load(Ordering::Acquire) != req_gen
-                {
-                    return;
-                }
-                if signal.aborted() {
-                    outcome.cancelled = true;
-                    break;
-                }
-                let inline_preview_candidate = sniffed_mime.is_some_and(is_inline_preview_allowed);
-                let _ = set_preflight.try_update(|all| {
-                    all.insert(
-                        0,
-                        PreflightFile {
-                            filename: valid_name,
-                            declared_mime,
-                            sniffed_mime,
-                            size_bytes,
-                            inline_preview_candidate,
-                        },
-                    );
-                });
-
-                let desc_opt = (!desc.trim().is_empty()).then_some(desc.as_str());
-                let res = if let Some(doc_id) = target_doc {
-                    client
-                        .upload_document_file(doc_id, &file)
-                        .description(desc_opt)
-                        .secret(is_secret)
-                        .signal(&signal)
-                        .await
-                        .map(|_| ())
-                } else {
-                    client
-                        .upload_private_file(&file)
-                        .description(desc_opt)
-                        .secret(is_secret)
-                        .signal(&signal)
-                        .await
-                        .map(|_| ())
-                };
-                if !alive_tok.load(Ordering::Acquire) || gen_arc.load(Ordering::Acquire) != req_gen
-                {
-                    return;
-                }
-                match res {
-                    Ok(()) => outcome.uploaded_count += 1,
-                    Err(err) => {
-                        if err.aborted {
-                            outcome.cancelled = true;
-                            break;
-                        }
-                        if err.is_unauthorized() || err.reauth_url.is_some() {
-                            upload_abort.set_value(None);
-                            let _ = set_uploading.try_set(false);
-                            on_auth_err(err);
-                            return;
-                        }
-                        if err.ambiguous {
-                            outcome.ambiguous_failure = true;
-                        }
-                        outcome.failures.push(format!(
-                            "Upload failed for '{}': {}",
-                            file.name(),
-                            err.message
-                        ));
-                    }
-                }
-            }
-            if gen_arc.load(Ordering::Acquire) != req_gen {
+            if !alive_tok.load(Ordering::Acquire) || gen_arc.load(Ordering::Acquire) != req_gen {
                 return;
             }
             upload_abort.set_value(None);
             let _ = set_uploading.try_set(false);
-            if outcome.uploaded_count > 0 {
-                let _ = set_upload_desc.try_set(String::new());
-                fetch_page(None, false);
-            }
-            if let Some(msg) = outcome.summary_message() {
-                on_flash(msg);
+            match res {
+                Ok(msg) => {
+                    pending_file.set_value(None);
+                    let _ = set_pending_meta.try_set(None);
+                    let _ = set_pending_filename.try_set(String::new());
+                    let _ = set_attach_target_doc.try_set(None);
+                    let _ = set_picking_upload.try_set(false);
+                    on_flash(msg);
+                    fetch_page(None, false);
+                }
+                Err(err) => {
+                    if err.aborted {
+                        on_flash(SINGLE_SHOT_CANCEL_WARNING.to_string());
+                        return;
+                    }
+                    if err.is_unauthorized() || err.reauth_url.is_some() {
+                        on_auth_err(err);
+                        return;
+                    }
+                    on_flash(format!(
+                        "Upload failed for '{file_name_display}': {}",
+                        err.message
+                    ));
+                }
             }
         });
     };
@@ -500,21 +450,33 @@ pub fn FilesView(
         if trimmed == prev && !failed {
             return;
         }
-        if let Ok(handle) = set_timeout_with_handle(
+        let alive_tok = alive.token();
+        if let Some(handle) = set_js_timeout(
             move || {
-                inline_debounce.set_value(None);
-                if filter_input.get_untracked().trim() != trimmed {
+                if alive_tok
+                    .as_ref()
+                    .is_some_and(|t| !t.load(Ordering::Acquire))
+                {
                     return;
                 }
-                let prev_now = last_committed_trimmed.get_value();
+                let _ = inline_debounce.try_set_value(None);
+                let Some(cur_input) = filter_input.try_get_untracked() else {
+                    return;
+                };
+                if cur_input.trim() != trimmed {
+                    return;
+                }
+                let Some(prev_now) = last_committed_trimmed.try_get_value() else {
+                    return;
+                };
                 if trimmed == prev_now {
-                    if last_failed.get_value() {
-                        set_retry_nonce.update(|n| *n = n.saturating_add(1));
+                    if last_failed.try_get_value().unwrap_or(false) {
+                        let _ = set_retry_nonce.try_update(|n| *n = n.saturating_add(1));
                     }
                     return;
                 }
-                last_committed_trimmed.set_value(trimmed.clone());
-                internal_commit.set_value(true);
+                let _ = last_committed_trimmed.try_set_value(trimmed.clone());
+                let _ = internal_commit.try_set_value(true);
                 let _ = on_update_route.try_run((
                     ConsoleRoute::Files {
                         kind: kind.get_untracked(),
@@ -524,7 +486,7 @@ pub fn FilesView(
                     true,
                 ));
             },
-            Duration::from_millis(180),
+            180,
         ) {
             inline_debounce.set_value(Some(handle));
         }
@@ -563,7 +525,107 @@ pub fn FilesView(
         ));
     };
 
-    let has_multiple_spaces = Memo::new(move |_| allowed_spaces.get().len() > 1);
+    let shell = use_context::<ShellContext>();
+    let is_desktop_rail = Signal::derive(move || shell.is_none_or(|s| s.is_desktop_rail.get()));
+    let show_rail_expand = Signal::derive(move || shell.is_some_and(|s| s.show_rail_expand.get()));
+    let on_expand_rail = Callback::new(move |()| {
+        if let Some(s) = shell {
+            s.on_expand_rail.run(());
+        }
+    });
+    let on_open_palette = Callback::new(move |()| {
+        if let Some(s) = shell {
+            s.on_open_command_palette.run(());
+        }
+    });
+
+    let space_label = Signal::derive(move || {
+        space
+            .get()
+            .map_or_else(|| "All spaces".to_string(), SpaceName::into_inner)
+    });
+    let space_active = Signal::derive(move || space.get().is_some());
+    let space_menu_options = Signal::derive(move || {
+        let cur = space.get().map(SpaceName::into_inner).unwrap_or_default();
+        let personal = personal_space_store.try_get_value().unwrap_or_default();
+        let mut opts = vec![
+            DropdownOption::new("", "All spaces")
+                .icon(IconName::Layers)
+                .checked(cur.is_empty()),
+        ];
+        for sp in allowed_spaces.get() {
+            let checked = cur == sp;
+            let is_personal = sp == personal;
+            opts.push(
+                DropdownOption::new(sp.clone(), sp)
+                    .detail(if is_personal { "Personal" } else { "Circle" })
+                    .icon(if is_personal {
+                        IconName::User
+                    } else {
+                        IconName::Users
+                    })
+                    .checked(checked),
+            );
+        }
+        opts
+    });
+    let on_select_space = Callback::new(move |val: String| {
+        let next_sp = (!val.is_empty())
+            .then(|| SpaceName::try_new(val).ok())
+            .flatten();
+        let _ = on_update_route.try_run((
+            ConsoleRoute::Files {
+                kind: kind.get_untracked(),
+                space: next_sp,
+                query: query.get_untracked(),
+            },
+            false,
+        ));
+    });
+
+    let type_label = Signal::derive(move || {
+        let k = kind.get();
+        if k == FileKindFilter::All {
+            "Type".to_string()
+        } else {
+            k.label().to_string()
+        }
+    });
+    let type_active = Signal::derive(move || kind.get() != FileKindFilter::All);
+    let type_menu_options = Signal::derive(move || {
+        let cur = kind.get();
+        FileKindFilter::VARIANTS
+            .iter()
+            .copied()
+            .map(|k| {
+                let val = k.query_value().unwrap_or_default().to_string();
+                let label = if k == FileKindFilter::All {
+                    "All types"
+                } else {
+                    k.label()
+                };
+                DropdownOption::new(val, label).checked(cur == k)
+            })
+            .collect::<Vec<_>>()
+    });
+    let on_select_type = Callback::new(move |val: String| {
+        let next_kind = FileKindFilter::from_query(if val.is_empty() {
+            None
+        } else {
+            Some(val.as_str())
+        });
+        let _ = on_update_route.try_run((
+            ConsoleRoute::Files {
+                kind: next_kind,
+                space: space.get_untracked(),
+                query: query.get_untracked(),
+            },
+            false,
+        ));
+    });
+
+    let has_removable_chips =
+        Signal::derive(move || space.get().is_some() || kind.get() != FileKindFilter::All);
 
     let preview_gallery = Memo::new(move |_| {
         items
@@ -579,119 +641,617 @@ pub fn FilesView(
 
     view! {
         <div
-            class="files-drop-shell"
-            class:files-drop-over=move || drag_over.get()
-            on:dragover=move |ev: ev::DragEvent| {
-                if can_upload_untracked() {
+            class="collection-view files-drop-host"
+            role="region"
+            aria-label="Files library"
+            on:dragenter=move |ev: ev::DragEvent| {
+                if can_upload_untracked()
+                    && ev.data_transfer().is_some_and(|dt| {
+                        dt.types()
+                            .iter()
+                            .any(|t| t.as_string().as_deref() == Some("Files"))
+                    })
+                {
                     ev.prevent_default();
+                    drag_depth.update_value(|d| *d += 1);
                     set_drag_over.set(true);
                 }
             }
-            on:dragleave=move |_| set_drag_over.set(false)
+            on:dragover=move |ev: ev::DragEvent| {
+                if can_upload_untracked() {
+                    ev.prevent_default();
+                }
+            }
+            on:dragleave=move |_| {
+                drag_depth.update_value(|d| *d = (*d - 1).max(0));
+                if drag_depth.get_value() == 0 {
+                    set_drag_over.set(false);
+                }
+            }
             on:drop=move |ev: ev::DragEvent| {
+                drag_depth.set_value(0);
                 set_drag_over.set(false);
                 if can_upload_untracked()
                     && let Some(dt) = ev.data_transfer()
                     && let Some(list) = dt.files()
-                    && list.length() > 0
+                    && let Some(file) = list.get(0)
                 {
                     ev.prevent_default();
-                    upload_and_inspect_files(list);
+                    accept_staged_file(file);
                 }
             }
         >
-            <Show
-                when=move || can_access_vault.get()
-                fallback=|| view! {
-                    <div class="empty-state-card">
-                        <FolderMascot scene=MascotScene::Empty />
-                        <h3 class="u-mb-6-only">"Vault file access is disabled"</h3>
-                        <p class="muted u-m-0">
-                            "Your current session does not have vault access enabled to browse or upload files."
-                        </p>
-                    </div>
-                }
-            >
-                <div class="filter-bar">
-                    <div class="pill-group u-items-center">
-                        <div class="inline-search-wrap">
-                            <input
-                                node_ref=filter_input_ref
-                                type="text"
-                                class="text-input inline-search-input"
-                                data-inline-filter="true"
-                                placeholder="Filter files (/)..."
-                                aria-label="Filter files by filename or description"
-                                prop:value=move || filter_input.get()
-                                on:input=move |ev| handle_inline_input(event_target_value(&ev))
-                                on:keydown=move |ev: ev::KeyboardEvent| {
-                                    if ev.key() == "Escape" {
-                                        ev.prevent_default();
-                                        ev.stop_propagation();
-                                        if !filter_input.get_untracked().is_empty() {
-                                            clear_inline_filter();
-                                        } else if let Some(el) = filter_input_ref.get_untracked() {
-                                            myctx_ui::report_browser_error(el.blur(), "blur element");
-                                        }
-                                    }
-                                }
-                            />
-                            <Show when=move || !filter_input.get().is_empty()>
+            <Show when=move || is_desktop_rail.get()>
+                <div class="canvas-topbar">
+                    <div class="canvas-topbar-inner">
+                        <div class="canvas-topbar-left">
+                            <Show when=move || show_rail_expand.get()>
                                 <button
                                     type="button"
-                                    class="inline-search-clear"
-                                    aria-label="Clear file filter"
-                                    on:click=move |_| {
-                                        clear_inline_filter();
-                                        if let Some(el) = filter_input_ref.get_untracked() {
-                                            myctx_ui::hooks::try_focus(&el);
-                                        }
-                                    }
+                                    class="rail-icon-btn"
+                                    aria-label="Show navigation sidebar"
+                                    title="Show sidebar ([)"
+                                    on:click=move |_| on_expand_rail.run(())
                                 >
-                                    <Icon name=IconName::Close size=IconSize::Sm />
+                                    <Icon name=IconName::Sidebar size=IconSize::Sm />
                                 </button>
                             </Show>
+
+                            <nav class="topbar-breadcrumbs topbar-breadcrumbs-primary" aria-label="Files scope">
+                                <span class="topbar-title-crumb">"Files"</span>
+                                <span class="topbar-crumb-sep" aria-hidden="true">"/"</span>
+                                <div class="topbar-scope-menu">
+                                    <DropdownMenu
+                                        label=space_label
+                                        aria_label="Switch space scope"
+                                        options=space_menu_options
+                                        variant=DropdownVariant::Ghost
+                                        align=DropdownAlign::Left
+                                        on_select=on_select_space
+                                    />
+                                </div>
+                            </nav>
                         </div>
 
-                        <Show when=move || has_multiple_spaces.get()>
-                            <select
-                                class="text-input"
-                                aria-label="Filter files by space"
-                                prop:value=move || space.get().map_or_else(String::new, SpaceName::into_inner)
-                                on:change=move |ev| {
-                                    let val = event_target_value(&ev);
-                                    let next_sp = (!val.is_empty()).then(|| SpaceName::try_new(val).ok()).flatten();
-                                    let _ = on_update_route.try_run((
-                                        ConsoleRoute::Files {
-                                            kind: kind.get_untracked(),
-                                            space: next_sp,
-                                            query: query.get_untracked(),
-                                        },
-                                        false,
-                                    ));
-                                }
-                            >
-                                <option value="">"All spaces"</option>
-                                {move || allowed_spaces.get().into_iter().map(|sp| {
-                                    let val = sp.clone();
-                                    view! { <option value=val>{sp}</option> }
-                                }).collect_view()}
-                            </select>
-                        </Show>
+                        {render_topbar_search_button(on_open_palette)}
 
-                        {FileKindFilter::VARIANTS
-                            .iter()
-                            .copied()
-                            .map(|k| {
-                                view! {
+                        <div class="canvas-topbar-right">
+                            <Show when=move || can_access_vault.get()>
+                                <DropdownMenu
+                                    label=type_label
+                                    icon=IconName::Filter
+                                    aria_label="Filter files by type"
+                                    sheet_title="File type"
+                                    options=type_menu_options
+                                    variant=DropdownVariant::Secondary
+                                    align=DropdownAlign::Right
+                                    active=type_active
+                                    on_select=on_select_type
+                                />
+                                <Show when=can_upload>
                                     <button
                                         type="button"
                                         class="btn btn-sm"
-                                        class:btn-primary=move || kind.get() == k
+                                        class:btn-primary=move || !picking_upload.get()
+                                        aria-expanded=move || if picking_upload.get() { "true" } else { "false" }
+                                        disabled=move || uploading.get()
+                                        on:click=move |_| {
+                                            let next = !picking_upload.get_untracked();
+                                            if !next {
+                                                pending_file.set_value(None);
+                                                set_pending_meta.set(None);
+                                                set_pending_filename.set(String::new());
+                                                set_attach_target_doc.set(None);
+                                            }
+                                            set_picking_upload.set(next);
+                                        }
+                                    >
+                                        {move || if picking_upload.get() {
+                                            view! { <Icon name=IconName::Close size=IconSize::Sm /> }.into_any()
+                                        } else {
+                                            view! { <Icon name=IconName::Upload size=IconSize::Sm /> }.into_any()
+                                        }}
+                                        <span>{move || if picking_upload.get() { "Cancel" } else { "Upload" }}</span>
+                                    </button>
+                                </Show>
+                            </Show>
+                        </div>
+                    </div>
+                </div>
+            </Show>
+
+            <div class="collection-canvas">
+                <Show
+                    when=move || can_access_vault.get()
+                    fallback=|| view! {
+                        <section class="surface-box empty-state">
+                            <FolderMascot scene=MascotScene::Empty />
+                            <h2>"Vault access required"</h2>
+                            <p>"Vault access is required to view attachments."</p>
+                        </section>
+                    }
+                >
+                    <Show when=move || !is_desktop_rail.get()>
+                        <div class="collection-filterbar">
+                            <div class="collection-menus collection-menus-mobile">
+                                <DropdownMenu
+                                    label=space_label
+                                    aria_label="Switch space scope"
+                                    sheet_title="Space"
+                                    options=space_menu_options
+                                    variant=DropdownVariant::Secondary
+                                    align=DropdownAlign::Left
+                                    active=space_active
+                                    on_select=on_select_space
+                                />
+                                <DropdownMenu
+                                    label=type_label
+                                    icon=IconName::Filter
+                                    aria_label="Filter files by type"
+                                    sheet_title="File type"
+                                    options=type_menu_options
+                                    variant=DropdownVariant::Secondary
+                                    align=DropdownAlign::Left
+                                    active=type_active
+                                    on_select=on_select_type
+                                />
+                                <Show when=can_upload>
+                                    <button
+                                        type="button"
+                                        class="btn btn-sm"
+                                        class:btn-primary=move || !picking_upload.get()
+                                        aria-expanded=move || if picking_upload.get() { "true" } else { "false" }
+                                        disabled=move || uploading.get()
+                                        on:click=move |_| {
+                                            let next = !picking_upload.get_untracked();
+                                            if !next {
+                                                pending_file.set_value(None);
+                                                set_pending_meta.set(None);
+                                                set_pending_filename.set(String::new());
+                                                set_attach_target_doc.set(None);
+                                            }
+                                            set_picking_upload.set(next);
+                                        }
+                                    >
+                                        {move || if picking_upload.get() {
+                                            view! { <Icon name=IconName::Close size=IconSize::Sm /> }.into_any()
+                                        } else {
+                                            view! { <Icon name=IconName::Upload size=IconSize::Sm /> }.into_any()
+                                        }}
+                                        <span>{move || if picking_upload.get() { "Cancel" } else { "Upload" }}</span>
+                                    </button>
+                                </Show>
+                            </div>
+                            <div class="collection-search-wrap collection-keyword-row">
+                                <span class="collection-search-icon" aria-hidden="true">
+                                    <Icon name=IconName::Filter size=IconSize::Sm />
+                                </span>
+                                <input
+                                    node_ref=filter_input_ref
+                                    type="text"
+                                    data-inline-filter="true"
+                                    class="collection-search-input"
+                                    maxlength="200"
+                                    placeholder="Filter files or indexed text..."
+                                    aria-label="Search files"
+                                    prop:value=move || filter_input.get()
+                                    on:input=move |ev| handle_inline_input(event_target_value(&ev))
+                                    on:keydown=move |ev: ev::KeyboardEvent| {
+                                        if ev.key() == "Escape" {
+                                            ev.prevent_default();
+                                            ev.stop_propagation();
+                                            if !filter_input.get_untracked().is_empty() {
+                                                clear_inline_filter();
+                                            } else if let Some(el) = filter_input_ref.get_untracked() {
+                                                myctx_ui::report_browser_error(el.blur(), "blur element");
+                                            }
+                                        }
+                                    }
+                                />
+                                <Show when=move || !filter_input.get().is_empty()>
+                                    <button
+                                        type="button"
+                                        class="search-clear"
+                                        aria-label="Clear file search"
+                                        on:mousedown=|ev| ev.prevent_default()
+                                        on:click=move |_| clear_inline_filter()
+                                    >
+                                        <Icon name=IconName::Close size=IconSize::Sm />
+                                    </button>
+                                </Show>
+                            </div>
+                        </div>
+                    </Show>
+
+                    <div class="files-intro-row">
+                        <p class="files-subnote">
+                            "Attachments across your documents. Files marked secret need your approval before an agent can download them."
+                        </p>
+                        <Show when=move || is_desktop_rail.get()>
+                            <div class="collection-search-wrap files-inline-filter">
+                                <span class="collection-search-icon" aria-hidden="true">
+                                    <Icon name=IconName::Filter size=IconSize::Sm />
+                                </span>
+                                <input
+                                    node_ref=filter_input_ref
+                                    type="text"
+                                    data-inline-filter="true"
+                                    class="collection-search-input"
+                                    maxlength="200"
+                                    placeholder="Filter files or text..."
+                                    aria-label="Search files"
+                                    prop:value=move || filter_input.get()
+                                    on:input=move |ev| handle_inline_input(event_target_value(&ev))
+                                    on:keydown=move |ev: ev::KeyboardEvent| {
+                                        if ev.key() == "Escape" {
+                                            ev.prevent_default();
+                                            ev.stop_propagation();
+                                            if !filter_input.get_untracked().is_empty() {
+                                                clear_inline_filter();
+                                            } else if let Some(el) = filter_input_ref.get_untracked() {
+                                                myctx_ui::report_browser_error(el.blur(), "blur element");
+                                            }
+                                        }
+                                    }
+                                />
+                                <Show when=move || !filter_input.get().is_empty()>
+                                    <button
+                                        type="button"
+                                        class="search-clear"
+                                        aria-label="Clear file search"
+                                        on:mousedown=|ev| ev.prevent_default()
+                                        on:click=move |_| {
+                                            clear_inline_filter();
+                                            if let Some(el) = filter_input_ref.get_untracked() {
+                                                myctx_ui::hooks::try_focus(&el);
+                                            }
+                                        }
+                                    >
+                                        <Icon name=IconName::Close size=IconSize::Sm />
+                                    </button>
+                                </Show>
+                            </div>
+                        </Show>
+                    </div>
+
+                    <Show when=move || drag_over.get() && can_upload()>
+                        <div class="files-view-drop-banner" role="status">
+                            <Icon name=IconName::Upload size=IconSize::Sm />
+                            <span>"Drop file to upload"</span>
+                        </div>
+                    </Show>
+
+                    <Show when=move || picking_upload.get() && can_upload()>
+                        <div class="files-upload-panel">
+                            <section
+                                class="upload-picker"
+                                class:upload-picker-dragging=move || drag_over.get()
+                                aria-label="Upload file"
+                            >
+                                <input
+                                    node_ref=file_input_ref
+                                    type="file"
+                                    hidden=true
+                                    aria-label="Choose a file to upload"
+                                    disabled=move || uploading.get()
+                                    on:change=move |ev: ev::Event| {
+                                        if let Some(target) = ev.target()
+                                            && let Ok(input) = target.dyn_into::<web_sys::HtmlInputElement>()
+                                            && let Some(list) = input.files()
+                                            && let Some(file) = list.get(0)
+                                        {
+                                            accept_staged_file(file);
+                                            input.set_value("");
+                                        }
+                                    }
+                                />
+
+                                {move || match pending_meta.get() {
+                                    None => {
+                                        let sub_text = if max_blob_bytes == 0 {
+                                            "Encrypt and store as a private file or attach to a document.".to_string()
+                                        } else {
+                                            format!(
+                                                "Encrypt and store as a private file or attach to a document (up to {}).",
+                                                format_bytes(max_blob_bytes)
+                                            )
+                                        };
+                                        view! {
+                                            <button
+                                                type="button"
+                                                class="dropzone"
+                                                disabled=move || uploading.get()
+                                                on:click=move |_| {
+                                                    if let Some(el) = file_input_ref.get_untracked() {
+                                                        el.click();
+                                                    }
+                                                }
+                                            >
+                                                <span class="dropzone-icon" aria-hidden="true">
+                                                    <Icon name=IconName::Upload size=IconSize::Sm />
+                                                </span>
+                                                <span class="dropzone-copy">
+                                                    <strong>"Drop a file here or click to select"</strong>
+                                                    <span class="dropzone-sub">{sub_text}</span>
+                                                </span>
+                                            </button>
+                                        }.into_any()
+                                    }
+                                    Some((file_name, file_size)) => view! {
+                                        <>
+                                            <div class="picked-file-bar">
+                                                <div class="picked-file-info">
+                                                    <Icon name=IconName::Paperclip size=IconSize::Sm />
+                                                    <strong class="picked-file-name">{file_name}</strong>
+                                                    <span class="picked-file-size tabular">{format_bytes(file_size)}</span>
+                                                </div>
+                                                <div class="picked-file-actions">
+                                                    <button
+                                                        type="button"
+                                                        class="btn btn-sm"
+                                                        disabled=move || uploading.get()
+                                                        on:click=move |_| {
+                                                            if let Some(el) = file_input_ref.get_untracked() {
+                                                                el.click();
+                                                            }
+                                                        }
+                                                    >
+                                                        "Replace"
+                                                    </button>
+                                                    <button
+                                                        type="button"
+                                                        class="btn btn-ghost btn-sm"
+                                                        disabled=move || uploading.get()
+                                                        on:click=move |_| {
+                                                            pending_file.set_value(None);
+                                                            set_pending_meta.set(None);
+                                                            set_pending_filename.set(String::new());
+                                                            set_attach_target_doc.set(None);
+                                                        }
+                                                    >
+                                                        "Clear"
+                                                    </button>
+                                                </div>
+                                            </div>
+
+                                            <Show when=can_upload_private>
+                                                <div class="dest-switch" role="tablist" aria-label="Upload destination">
+                                                    <button
+                                                        type="button"
+                                                        role="tab"
+                                                        aria-selected=move || if upload_mode.get() == UploadTargetMode::PrivateDoc { "true" } else { "false" }
+                                                        disabled=move || uploading.get()
+                                                        class="dest-tab"
+                                                        class:dest-tab-active=move || upload_mode.get() == UploadTargetMode::PrivateDoc
+                                                        on:click=move |_| {
+                                                            set_upload_mode.set(UploadTargetMode::PrivateDoc);
+                                                            set_attach_target_doc.set(None);
+                                                        }
+                                                    >
+                                                        "New private document"
+                                                    </button>
+                                                    <button
+                                                        type="button"
+                                                        role="tab"
+                                                        aria-selected=move || if upload_mode.get() == UploadTargetMode::AttachToDoc { "true" } else { "false" }
+                                                        disabled=move || uploading.get()
+                                                        class="dest-tab"
+                                                        class:dest-tab-active=move || upload_mode.get() == UploadTargetMode::AttachToDoc
+                                                        on:click=move |_| {
+                                                            set_upload_mode.set(UploadTargetMode::AttachToDoc);
+                                                            schedule_attach_doc_search(attach_doc_query.get_untracked());
+                                                        }
+                                                    >
+                                                        "Attach to document"
+                                                    </button>
+                                                </div>
+                                            </Show>
+
+                                            {move || {
+                                                let private_mode = upload_mode.get() == UploadTargetMode::PrivateDoc && can_upload_private();
+                                                if private_mode {
+                                                    let valid_name = move || {
+                                                        let raw = pending_filename.get();
+                                                        let stripped = raw.trim().trim_start_matches(['.', ' ']);
+                                                        !stripped.is_empty() && !raw.contains(['/', '\\'])
+                                                    };
+                                                    view! {
+                                                        <form
+                                                            class="dest-form"
+                                                            on:submit=move |ev: ev::SubmitEvent| {
+                                                                ev.prevent_default();
+                                                                submit_staged_upload(None);
+                                                            }
+                                                        >
+                                                            <label class="field-label">
+                                                                <span>"Filename"</span>
+                                                                <input
+                                                                    type="text"
+                                                                    required=true
+                                                                    disabled=move || uploading.get()
+                                                                    aria-describedby="private-note"
+                                                                    prop:value=move || pending_filename.get()
+                                                                    on:input=move |ev| set_pending_filename.set(event_target_value(&ev))
+                                                                />
+                                                            </label>
+                                                            <p id="private-note" class="dest-note">
+                                                                "Only you have access. The filename becomes the document title."
+                                                            </p>
+                                                            <Show when=move || !valid_name()>
+                                                                <p class="dest-err" role="alert">"Enter a filename without slashes."</p>
+                                                            </Show>
+                                                            {secrets_enabled.then(|| view! {
+                                                                <SecretFileOption
+                                                                    checked=upload_secret
+                                                                    disabled=uploading
+                                                                    on_change=Callback::new(move |val| set_upload_secret.set(val))
+                                                                />
+                                                            })}
+                                                            <div class="dest-actions">
+                                                                <button
+                                                                    class="btn btn-primary btn-sm"
+                                                                    type="submit"
+                                                                    disabled=move || uploading.get() || !valid_name()
+                                                                >
+                                                                    {move || if uploading.get() {
+                                                                        "Uploading..."
+                                                                    } else if upload_secret.get() {
+                                                                        "Upload secret file"
+                                                                    } else {
+                                                                        "Upload privately"
+                                                                    }}
+                                                                </button>
+                                                                <Show when=move || uploading.get()>
+                                                                    <button type="button" class="btn btn-sm" on:click=cancel_upload>"Cancel"</button>
+                                                                </Show>
+                                                            </div>
+                                                        </form>
+                                                    }.into_any()
+                                                } else if let Some((did, title, sp)) = attach_target_doc.get() {
+                                                    let title_submit = title.clone();
+                                                    view! {
+                                                        <>
+                                                            <div class="destination">
+                                                                <div class="destination-copy">
+                                                                    <strong>{title}</strong>
+                                                                    <small>{format!("{sp} \u{00B7} People with access to this document can open this file.")}</small>
+                                                                </div>
+                                                                <button
+                                                                    type="button"
+                                                                    class="btn btn-sm"
+                                                                    disabled=move || uploading.get()
+                                                                    on:click=move |_| set_attach_target_doc.set(None)
+                                                                >
+                                                                    "Change"
+                                                                </button>
+                                                            </div>
+                                                            {secrets_enabled.then(|| view! {
+                                                                <SecretFileOption
+                                                                    checked=upload_secret
+                                                                    disabled=uploading
+                                                                    on_change=Callback::new(move |val| set_upload_secret.set(val))
+                                                                />
+                                                            })}
+                                                            <div class="dest-actions">
+                                                                <button
+                                                                    type="button"
+                                                                    class="btn btn-primary btn-sm"
+                                                                    disabled=move || uploading.get()
+                                                                    on:click=move |_| submit_staged_upload(Some((did, title_submit.clone())))
+                                                                >
+                                                                    {move || if uploading.get() {
+                                                                        "Uploading..."
+                                                                    } else if upload_secret.get() {
+                                                                        "Attach secret file"
+                                                                    } else {
+                                                                        "Attach file"
+                                                                    }}
+                                                                </button>
+                                                                <Show when=move || uploading.get()>
+                                                                    <button type="button" class="btn btn-sm" on:click=cancel_upload>"Cancel"</button>
+                                                                </Show>
+                                                            </div>
+                                                        </>
+                                                    }.into_any()
+                                                } else {
+                                                    view! {
+                                                        <div class="doc-picker">
+                                                            <input
+                                                                type="search"
+                                                                placeholder="Search documents to attach to..."
+                                                                aria-label="Find a document"
+                                                                maxlength="200"
+                                                                prop:value=move || attach_doc_query.get()
+                                                                on:input=move |ev| {
+                                                                    let val = event_target_value(&ev);
+                                                                    set_attach_doc_query.set(val.clone());
+                                                                    schedule_attach_doc_search(val);
+                                                                }
+                                                            />
+                                                            {move || {
+                                                                if attach_doc_loading.get() {
+                                                                    return view! { <p class="dest-note" role="status">"Loading documents..."</p> }.into_any();
+                                                                }
+                                                                let docs = attach_doc_results.get();
+                                                                if docs.is_empty() {
+                                                                    return view! { <p class="dest-note">"No matching documents."</p> }.into_any();
+                                                                }
+                                                                view! {
+                                                                    <div class="doc-choices">
+                                                                        {docs.into_iter().map(|doc| {
+                                                                            let did = doc.id;
+                                                                            let writable = doc.archived_at.is_none()
+                                                                                && matches!(doc.my_access.as_str(), "owner" | "write");
+                                                                            let title = doc.title.clone();
+                                                                            let title_pick = doc.title;
+                                                                            let sp_display = if writable {
+                                                                                doc.space.clone()
+                                                                            } else {
+                                                                                format!("{} (read only)", doc.space)
+                                                                            };
+                                                                            let sp_pick = doc.space;
+                                                                            view! {
+                                                                                <button
+                                                                                    type="button"
+                                                                                    class="choice"
+                                                                                    disabled=move || !writable || uploading.get()
+                                                                                    on:click=move |_| {
+                                                                                        set_attach_target_doc.set(Some((did, title_pick.clone(), sp_pick.clone())));
+                                                                                    }
+                                                                                >
+                                                                                    <span class="choice-title">{title}</span>
+                                                                                    <small>{sp_display}</small>
+                                                                                </button>
+                                                                            }
+                                                                        }).collect_view()}
+                                                                    </div>
+                                                                }.into_any()
+                                                            }}
+                                                        </div>
+                                                    }.into_any()
+                                                }
+                                            }}
+                                        </>
+                                    }.into_any(),
+                                }}
+                            </section>
+                        </div>
+                    </Show>
+
+                    <Show when=move || has_removable_chips.get()>
+                        <div class="collection-active-chips" aria-label="Active filters">
+                            {move || space.get().map(|sp| {
+                                let label = format!("Space: {}", sp.as_str());
+                                view! {
+                                    <button
+                                        type="button"
+                                        class="active-filter-pill"
                                         on:click=move |_| {
                                             let _ = on_update_route.try_run((
                                                 ConsoleRoute::Files {
-                                                    kind: k,
+                                                    kind: kind.get_untracked(),
+                                                    space: None,
+                                                    query: query.get_untracked(),
+                                                },
+                                                false,
+                                            ));
+                                        }
+                                    >
+                                        <span>{label}</span>
+                                        <Icon name=IconName::Close size=IconSize::Sm />
+                                    </button>
+                                }
+                            })}
+                            {move || (kind.get() != FileKindFilter::All).then(|| {
+                                let lbl = kind.get().label().to_string();
+                                view! {
+                                    <button
+                                        type="button"
+                                        class="active-filter-pill"
+                                        on:click=move |_| {
+                                            let _ = on_update_route.try_run((
+                                                ConsoleRoute::Files {
+                                                    kind: FileKindFilter::All,
                                                     space: space.get_untracked(),
                                                     query: query.get_untracked(),
                                                 },
@@ -699,335 +1259,124 @@ pub fn FilesView(
                                             ));
                                         }
                                     >
-                                        {k.label()}
+                                        <span>{lbl}</span>
+                                        <Icon name=IconName::Close size=IconSize::Sm />
                                     </button>
                                 }
-                            })
-                            .collect_view()}
-                    </div>
-                </div>
-
-                <Show when=has_any_filter>
-                    <div class="active-filter-strip">
-                        {move || space.get().map(|sp| {
-                            let label = format!("Space: {}", sp.as_str());
-                            view! {
-                                <button
-                                    type="button"
-                                    class="filter-chip filter-chip-active"
-                                    on:click=move |_| {
-                                        let _ = on_update_route.try_run((
-                                            ConsoleRoute::Files {
-                                                kind: kind.get_untracked(),
-                                                space: None,
-                                                query: query.get_untracked(),
-                                            },
-                                            false,
-                                        ));
-                                    }
-                                >
-                                    <span>{label}</span>
-                                    <Icon name=IconName::Close size=IconSize::Sm />
-                                </button>
-                            }
-                        })}
-                        {move || (kind.get() != FileKindFilter::All).then(|| {
-                            let lbl = format!("Type: {}", kind.get().label());
-                            view! {
-                                <button
-                                    type="button"
-                                    class="filter-chip filter-chip-active"
-                                    on:click=move |_| {
-                                        let _ = on_update_route.try_run((
-                                            ConsoleRoute::Files {
-                                                kind: FileKindFilter::All,
-                                                space: space.get_untracked(),
-                                                query: query.get_untracked(),
-                                            },
-                                            false,
-                                        ));
-                                    }
-                                >
-                                    <span>{lbl}</span>
-                                    <Icon name=IconName::Close size=IconSize::Sm />
-                                </button>
-                            }
-                        })}
-                        <button
-                            type="button"
-                            class="btn btn-ghost btn-sm"
-                            on:click=move |_| clear_all_filters()
-                        >
-                            "Clear all"
-                        </button>
-                    </div>
-                </Show>
-
-                <Show when=can_upload>
-                    <div class="dropzone" class:over=move || drag_over.get()>
-                        <div class="pill-group u-justify-center u-mb-10">
-                            <button
-                                type="button"
-                                class="btn btn-sm"
-                                class:btn-primary=move || upload_mode.get() == UploadTargetMode::PrivateDoc
-                                on:click=move |_| set_upload_mode.set(UploadTargetMode::PrivateDoc)
-                            >
-                                "New private document"
-                            </button>
-                            <button
-                                type="button"
-                                class="btn btn-sm"
-                                class:btn-primary=move || upload_mode.get() == UploadTargetMode::AttachToDoc
-                                on:click=move |_| set_upload_mode.set(UploadTargetMode::AttachToDoc)
-                            >
-                                "Attach to document"
-                            </button>
-                        </div>
-
-                        <Show when=move || upload_mode.get() == UploadTargetMode::AttachToDoc>
-                            <div class="rel-picker-wrap u-max-w-420 u-mx-auto-mb-8">
-                                {move || match attach_target_doc.get() {
-                                    Some((_, title)) => view! {
-                                        <div class="rel-selected-chip">
-                                            <Icon name=IconName::FileText size=IconSize::Sm />
-                                            <span class="rel-selected-title">{title}</span>
-                                            <button
-                                                type="button"
-                                                class="icon-btn"
-                                                aria-label="Clear target document"
-                                                on:click=move |_| set_attach_target_doc.set(None)
-                                            >
-                                                <Icon name=IconName::Close size=IconSize::Sm />
-                                            </button>
-                                        </div>
-                                    }.into_any(),
-                                    None => view! {
-                                        <div class="rel-search-box">
-                                            <input
-                                                type="text"
-                                                class="text-input u-w-full"
-                                                placeholder="Search target document to attach to..."
-                                                aria-label="Search target document for upload"
-                                                prop:value=move || attach_doc_query.get()
-                                                on:input=move |ev| {
-                                                    let val = event_target_value(&ev);
-                                                    set_attach_doc_query.set(val.clone());
-                                                    schedule_attach_doc_search(val);
-                                                }
-                                            />
-                                            <Show when=move || !attach_doc_results.get().is_empty()>
-                                                <div class="rel-search-results" role="listbox" aria-label="Target documents">
-                                                    {move || attach_doc_results.get().into_iter().map(|doc| {
-                                                        let did = doc.id;
-                                                        let title = doc.title.clone();
-                                                        let title_pick = doc.title;
-                                                        let sp = doc.space;
-                                                        view! {
-                                                            <button
-                                                                type="button"
-                                                                class="rel-search-option"
-                                                                role="option"
-                                                                on:click=move |_| {
-                                                                    set_attach_target_doc.set(Some((did, title_pick.clone())));
-                                                                    set_attach_doc_query.set(String::new());
-                                                                    set_attach_doc_results.set(Vec::new());
-                                                                }
-                                                            >
-                                                                <span class="rel-search-option-title">{title}</span>
-                                                                <span class="badge mono">{sp}</span>
-                                                            </button>
-                                                        }
-                                                    }).collect_view()}
-                                                </div>
-                                            </Show>
-                                        </div>
-                                    }.into_any(),
-                                }}
-                            </div>
-                        </Show>
-
-                        <div class="u-flex u-gap-10 u-items-center u-justify-center u-flex-wrap u-mb-8">
-                            <input
-                                type="text"
-                                placeholder="Optional file description..."
-                                class="text-input"
-                                prop:value=move || upload_desc.get()
-                                on:input=move |ev| set_upload_desc.set(event_target_value(&ev))
-                            />
-                            {secrets_enabled.then(|| view! {
-                                <label class="checkbox-label">
-                                    <input
-                                        type="checkbox"
-                                        prop:checked=move || upload_secret.get()
-                                        on:change=move |ev| {
-                                            if let Some(target) = ev.target()
-                                                && let Ok(input) = target.dyn_into::<web_sys::HtmlInputElement>()
-                                            {
-                                                set_upload_secret.set(input.checked());
-                                            }
-                                        }
-                                    />
-                                    <span>"Secret file"</span>
-                                </label>
                             })}
-                            <label class="btn btn-primary btn-sm">
-                                <Icon name=IconName::Upload size=IconSize::Sm />
-                                <span>{move || if uploading.get() { "Uploading..." } else { "Upload file" }}</span>
-                                <input
-                                    type="file"
-                                    multiple=true
-                                    disabled=move || uploading.get()
-                                    class="u-hidden"
-                                    on:change=move |ev: ev::Event| {
-                                        if let Some(target) = ev.target()
-                                            && let Ok(input) = target.dyn_into::<web_sys::HtmlInputElement>()
-                                            && let Some(list) = input.files()
-                                        {
-                                            upload_and_inspect_files(list);
-                                            input.set_value("");
-                                        }
-                                    }
-                                />
-                            </label>
-                            <Show when=move || uploading.get()>
-                                <button type="button" class="btn btn-sm" on:click=cancel_upload>
-                                    "Cancel"
-                                </button>
-                            </Show>
+                            <button
+                                type="button"
+                                class="inline-link collection-reset-link"
+                                on:click=move |_| clear_all_filters()
+                            >
+                                "Clear all"
+                            </button>
                         </div>
-                        <Show when=move || uploading.get()>
-                            <progress
-                                class="upload-progress-bar u-max-w-420 u-mx-auto-mb-8"
-                                aria-label="File upload in progress"
-                            ></progress>
-                        </Show>
-                        <div class="muted u-text-12">
-                            "Drop files anywhere on this page or choose from disk (preflighted locally, enforced by server)."
+                    </Show>
+
+                    {move || error.get().map(|msg| view! {
+                        <div class="flash flash-err" role="alert">
+                            <span class="flash-content">
+                                <span class="flash-icon"><Icon name=IconName::Alert size=IconSize::Sm /></span>
+                                <span>{msg}</span>
+                            </span>
+                            <button
+                                type="button"
+                                class="btn btn-sm"
+                                on:click=move |_| set_retry_nonce.update(|n| *n = n.saturating_add(1))
+                            >
+                                "Retry"
+                            </button>
                         </div>
-                    </div>
-                </Show>
+                    })}
 
-                <Show when=move || !preflight.get().is_empty()>
-                    <div class="table-card u-mb-16">
-                        <table>
-                            <thead>
-                                <tr>
-                                    <th>"Recent upload preflight"</th>
-                                    <th>"Declared MIME"</th>
-                                    <th>"Magic-byte sniff"</th>
-                                    <th>"Size"</th>
-                                </tr>
-                            </thead>
-                            <tbody>
-                                {move || preflight.get().into_iter().map(|f| view! {
-                                    <tr>
-                                        <td><strong>{f.filename}</strong></td>
-                                        <td class="mono muted">{f.declared_mime}</td>
-                                        <td>
-                                            {match f.sniffed_mime {
-                                                Some(m) => view! {
-                                                    <span class=if f.inline_preview_candidate { "badge badge-ok" } else { "badge" }>
-                                                        {m}
-                                                    </span>
-                                                }.into_any(),
-                                                None => view! {
-                                                    <span class="muted">"unmatched (attachment-only)"</span>
-                                                }.into_any(),
-                                            }}
-                                        </td>
-                                        <td class="mono muted">{format_bytes(f.size_bytes)}</td>
-                                    </tr>
-                                }).collect_view()}
-                            </tbody>
-                        </table>
-                    </div>
-                </Show>
-
-                {move || error.get().map(|msg| view! {
-                    <div class="banner banner-err" role="alert">
-                        <span>{msg}</span>
-                        <button
-                            type="button"
-                            class="btn btn-sm"
-                            on:click=move |_| set_retry_nonce.update(|n| *n = n.saturating_add(1))
-                        >
-                            "Retry"
-                        </button>
-                    </div>
-                })}
-
-                <Show
-                    when=move || !loading.get()
-                    fallback=|| view! { <p class="muted">"Loading files..."</p> }
-                >
                     <Show
-                        when=move || !items.get().is_empty()
-                        fallback=move || {
-                            if error.get().is_some() {
-                                return view! { <span class="u-hidden"></span> }.into_any();
-                            }
-                            let filtered = has_any_filter();
-                            view! {
-                                <div class="empty-state-card">
-                                    <FolderMascot scene=if filtered { MascotScene::Search } else { MascotScene::Empty } />
-                                    <h3 class="u-mb-6-only">
-                                        {if filtered { "No matching files" } else { "No files yet" }}
-                                    </h3>
-                                    <p class="muted u-m-0">
-                                        {if filtered {
-                                            "Try clearing the search query, space, or file type filter."
-                                        } else {
-                                            "Upload a private file above or attach files inside any document."
-                                        }}
-                                    </p>
-                                </div>
-                            }.into_any()
-                        }
+                        when=move || !loading.get() || !items.get().is_empty()
+                        fallback=|| view! { <div class="loading-box" role="status">"Loading files..."</div> }
                     >
-                        <div class="table-card">
-                            <table>
-                                <thead>
-                                    <tr>
-                                        <th>"Filename"</th>
-                                        <th>"Document"</th>
-                                        <th>"Space"</th>
-                                        <th>"Type"</th>
-                                        <th>"Size"</th>
-                                        <th>"Added"</th>
-                                        <th>"Actions"</th>
-                                    </tr>
-                                </thead>
-                                <tbody>
-                                    {move || items.get().into_iter().map(|entry| {
-                                        let doc_id = entry.document_id;
-                                        let fid = entry.file.id;
-                                        let is_secret = entry.file.is_secret;
-                                        let is_ref = !entry.file.downloadable && entry.file.external_uri.is_some();
-                                        let can_preview = entry.file.preview_kind.is_some() && entry.file.downloadable;
-                                        let dl_url = build_file_download_url(fid, false, None);
-                                        let preview_file = entry.file.clone();
-                                        let preview_file_name = entry.file.clone();
-                                        let page_u32 = entry.page.and_then(|p| u32::try_from(p).ok());
-                                        let page_badge = entry.page;
-                                        let excerpt = entry.excerpt;
-                                        let type_label = format_file_type_label(
-                                            &entry.file.mime_type,
-                                            &entry.file.filename,
-                                            entry.file.downloadable,
-                                            entry.file.external_uri.is_some(),
-                                        );
-                                        let size = entry.file.size_bytes.map_or_else(|| "-".to_string(), format_bytes);
-                                        let added_rel = format_relative_past(Some(&entry.file.created_at), &entry.file.created_at);
-                                        let added_iso = entry.file.created_at.clone();
-                                        view! {
-                                            <tr>
-                                                <td>
-                                                    <div class="doc-title-row">
+                        <Show
+                            when=move || !items.get().is_empty()
+                            fallback=move || {
+                                if error.get().is_some() {
+                                    return view! { <span class="u-hidden"></span> }.into_any();
+                                }
+                                let filtered = has_any_filter();
+                                view! {
+                                    <section class="surface-box empty-state">
+                                        <FolderMascot scene=if filtered { MascotScene::Search } else { MascotScene::Empty } />
+                                        <h2>{if filtered { "No matching files" } else { "No files attached yet" }}</h2>
+                                        <p>
+                                            {if filtered {
+                                                "Try a different search or clear your filters."
+                                            } else {
+                                                "Files attached to documents you can access will appear here."
+                                            }}
+                                        </p>
+                                        {filtered.then(|| view! {
+                                            <button type="button" class="btn" on:click=move |_| clear_all_filters()>
+                                                "Clear all"
+                                            </button>
+                                        })}
+                                    </section>
+                                }.into_any()
+                            }
+                        >
+                            <section class="doc-table files-collection-table" aria-label="Files">
+                                <div class="doc-table-head files-lib-grid" role="row">
+                                    <div class="doc-col-title" role="columnheader">
+                                        <span class="col-static-label">"File"</span>
+                                    </div>
+                                    <div class="doc-col-space" role="columnheader">
+                                        <span class="col-static-label">"Space"</span>
+                                    </div>
+                                    <div class="files-col-type" role="columnheader">
+                                        <span class="col-static-label">"Type"</span>
+                                    </div>
+                                    <div class="files-col-size" role="columnheader">
+                                        <span class="col-static-label">"Size"</span>
+                                    </div>
+                                    <div class="doc-col-updated" role="columnheader">
+                                        <span class="col-static-label">"Added"</span>
+                                    </div>
+                                    <div class="files-col-actions" role="columnheader">
+                                        <span class="col-static-label">"Actions"</span>
+                                    </div>
+                                </div>
+
+                                {move || items.get().into_iter().map(|entry| {
+                                    let doc_id = entry.document_id;
+                                    let fid = entry.file.id;
+                                    let is_secret = entry.file.is_secret;
+                                    let can_preview = entry.file.preview_kind.is_some() && entry.file.downloadable;
+                                    let dl_url = build_file_download_url(fid, false, None);
+                                    let preview_file = entry.file.clone();
+                                    let preview_file_name = entry.file.clone();
+                                    let page_u32 = entry.page.and_then(|p| u32::try_from(p).ok());
+                                    let page_badge = entry.page;
+                                    let excerpt = entry.excerpt;
+                                    let type_label = format_file_type_label(
+                                        &entry.file.mime_type,
+                                        &entry.file.filename,
+                                        entry.file.downloadable,
+                                        entry.file.external_uri.is_some(),
+                                    );
+                                    let size = entry.file.size_bytes.map_or_else(|| "-".to_string(), format_bytes);
+                                    let added_rel = format_relative_past(Some(&entry.file.created_at), &entry.file.created_at);
+                                    let added_iso = entry.file.created_at.clone();
+                                    let fname_title = entry.file.filename.clone();
+                                    let fname_aria = entry.file.filename.clone();
+                                    let fname_dl_aria = entry.file.filename.clone();
+                                    view! {
+                                        <div class="doc-table-row files-lib-grid" role="row">
+                                            <div class="doc-col-title" role="cell">
+                                                <div class="files-title-cell">
+                                                    <div class="doc-row-title-line">
                                                         {if can_preview {
                                                             view! {
                                                                 <button
                                                                     type="button"
-                                                                    class="btn btn-ghost btn-sm u-p-0 u-font-semibold"
+                                                                    class="doc-row-title files-name-btn"
+                                                                    title=format!("Preview {fname_title}")
                                                                     on:click=move |_| {
                                                                         set_preview_target.set(Some(
                                                                             PreviewTarget::new(preview_file_name.clone(), None).with_page(page_u32)
@@ -1038,80 +1387,103 @@ pub fn FilesView(
                                                                 </button>
                                                             }.into_any()
                                                         } else {
-                                                            view! { <strong>{entry.file.filename.clone()}</strong> }.into_any()
+                                                            view! { <span class="doc-row-title">{entry.file.filename.clone()}</span> }.into_any()
                                                         }}
                                                         {is_secret.then(|| view! {
-                                                            <span class="badge badge-warn">"Secret"</span>
-                                                        })}
-                                                        {is_ref.then(|| view! {
-                                                            <span class="badge">"Ref"</span>
-                                                        })}
-                                                        {page_badge.map(|p| view! {
-                                                            <span class="badge mono">{format!("p.{p}")}</span>
+                                                            <span class="files-secret-pill" title="Protected secret file">
+                                                                <Icon name=IconName::Lock size=IconSize::Sm />
+                                                                <span>"Secret"</span>
+                                                            </span>
                                                         })}
                                                     </div>
-                                                    {excerpt.filter(|ex| !ex.trim().is_empty()).map(|ex| view! {
-                                                        <div class="doc-snippet">{ex}</div>
-                                                    })}
-                                                </td>
-                                                <td>
+
                                                     <button
                                                         type="button"
-                                                        class="btn btn-ghost btn-sm"
+                                                        class="doc-row-snippet files-parent-btn"
+                                                        title=format!("Open {}", entry.title)
                                                         on:click=move |_| on_open_doc(doc_id)
                                                     >
-                                                        {entry.title}
+                                                        {entry.title.clone()}
                                                     </button>
-                                                </td>
-                                                <td class="mono muted u-text-12">{entry.space}</td>
-                                                <td class="muted u-text-12" title=entry.file.mime_type>{type_label}</td>
-                                                <td class="mono muted tabular">{size}</td>
-                                                <td class="muted u-text-12 tabular" title=added_iso>{added_rel}</td>
-                                                <td>
-                                                    <div class="pill-group">
-                                                        {can_preview.then(|| {
-                                                            let pf = preview_file.clone();
-                                                            view! {
-                                                                <button
-                                                                    type="button"
-                                                                    class="btn btn-sm"
-                                                                    on:click=move |_| {
-                                                                        set_preview_target.set(Some(
-                                                                            PreviewTarget::new(pf.clone(), None).with_page(page_u32)
-                                                                        ));
-                                                                    }
-                                                                >
-                                                                    "Preview"
-                                                                </button>
-                                                            }
-                                                        })}
-                                                        {entry.file.downloadable.then(|| view! {
-                                                            <a href=dl_url download=entry.file.filename class="btn btn-sm">
-                                                                "Download"
-                                                            </a>
-                                                        })}
-                                                    </div>
-                                                </td>
-                                            </tr>
-                                        }
-                                    }).collect_view()}
-                                </tbody>
-                            </table>
-                        </div>
 
-                        <div class="table-footer u-mt-12 u-text-center">
-                            <span class="muted u-text-12 tabular">
-                                {move || {
-                                    let n = items.get().len();
-                                    if n == 1 {
-                                        "1 file shown".to_string()
-                                    } else {
-                                        format!("{n} files shown")
+                                                    {page_badge.map(|p| {
+                                                        let text = match excerpt.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+                                                            Some(ex) => format!("Page {p} \u{00B7} {ex}"),
+                                                            None => format!("Page {p}"),
+                                                        };
+                                                        view! { <span class="files-page-excerpt">{text}</span> }
+                                                    })}
+                                                </div>
+                                            </div>
+
+                                            <div class="doc-col-space" role="cell">
+                                                <code class="doc-space-code">{entry.space}</code>
+                                            </div>
+
+                                            <div class="files-col-type" role="cell">
+                                                <span class="doc-tag-token files-type-token" title=entry.file.mime_type>{type_label}</span>
+                                            </div>
+
+                                            <div class="files-col-size tabular" role="cell">{size}</div>
+
+                                            <div class="doc-col-updated tabular" role="cell">
+                                                <time datetime=added_iso>{added_rel}</time>
+                                            </div>
+
+                                            <div class="files-col-actions" role="cell">
+                                                {can_preview.then(|| {
+                                                    let pf = preview_file.clone();
+                                                    view! {
+                                                        <button
+                                                            type="button"
+                                                            class="icon-btn"
+                                                            title="Preview"
+                                                            aria-label=format!("Preview {fname_aria}")
+                                                            on:click=move |_| {
+                                                                set_preview_target.set(Some(
+                                                                    PreviewTarget::new(pf.clone(), None).with_page(page_u32)
+                                                                ));
+                                                            }
+                                                        >
+                                                            <Icon name=IconName::Eye size=IconSize::Sm />
+                                                        </button>
+                                                    }
+                                                })}
+                                                {if entry.file.downloadable {
+                                                    view! {
+                                                        <a
+                                                            class="icon-btn"
+                                                            href=dl_url
+                                                            download=entry.file.filename
+                                                            title="Download"
+                                                            aria-label=format!("Download {fname_dl_aria}")
+                                                        >
+                                                            <Icon name=IconName::Download size=IconSize::Sm />
+                                                        </a>
+                                                    }.into_any()
+                                                } else {
+                                                    view! { <span class="files-ref-note">"Ref"</span> }.into_any()
+                                                }}
+                                            </div>
+                                        </div>
                                     }
-                                }}
-                            </span>
-                            {move || next_cursor.get().map(|cursor| view! {
-                                <div class="u-mt-8">
+                                }).collect_view()}
+                            </section>
+
+                            <div class="files-table-footer">
+                                <span class="hint tabular" role="status">
+                                    {move || {
+                                        let n = items.get().len();
+                                        if loading.get() || loading_more.get() {
+                                            "Updating...".to_string()
+                                        } else if n == 1 {
+                                            "1 file shown".to_string()
+                                        } else {
+                                            format!("{n} files shown")
+                                        }
+                                    }}
+                                </span>
+                                {move || next_cursor.get().map(|cursor| view! {
                                     <button
                                         type="button"
                                         class="btn btn-sm"
@@ -1120,22 +1492,22 @@ pub fn FilesView(
                                     >
                                         {move || if loading_more.get() { "Loading..." } else { "Load more" }}
                                     </button>
-                                </div>
-                            })}
-                        </div>
-                    </Show>
+                                })}
+                            </div>
+                        </Show>
 
-                    {move || preview_target.get().map(|target| view! {
-                        <FilePreviewModal
-                            api=api_store.get_value()
-                            target=target
-                            gallery=preview_gallery.get()
-                            on_close=Callback::new(move |()| set_preview_target.set(None))
-                            on_auth_err=Callback::new(on_auth_err)
-                        />
-                    })}
+                        {move || preview_target.get().map(|target| view! {
+                            <FilePreviewModal
+                                api=api_store.get_value()
+                                target=target
+                                gallery=preview_gallery.get_untracked()
+                                on_close=Callback::new(move |()| set_preview_target.set(None))
+                                on_auth_err=Callback::new(on_auth_err)
+                            />
+                        })}
+                    </Show>
                 </Show>
-            </Show>
+            </div>
         </div>
     }
 }

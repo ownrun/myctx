@@ -111,15 +111,9 @@ fn parse_source_prefix(raw: Option<&str>) -> Result<Option<String>, QueryError> 
     let Some(s) = raw.map(str::trim).filter(|s| !s.is_empty()) else {
         return Ok(None);
     };
-    let lower = s.to_ascii_lowercase();
-    if !(8..=32).contains(&lower.len())
-        || !lower
-            .bytes()
-            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
-    {
-        return Err(QueryError::SourcePrefix);
-    }
-    Ok(Some(format!("email:{lower}:")))
+    let prefix =
+        myctx_core::validated::SourcePrefix::try_new(s).map_err(|_| QueryError::SourcePrefix)?;
+    Ok(Some(prefix.email_external_key_prefix()))
 }
 
 fn parse_sort_param(raw: Option<&str>) -> Result<Option<SortOrder>, QueryError> {

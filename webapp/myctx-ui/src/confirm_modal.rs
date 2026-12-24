@@ -107,44 +107,51 @@ pub fn ConfirmModal(
     });
 
     let confirm_class = if spec.danger {
-        "btn btn-danger-solid btn-sm"
+        "btn btn-danger-solid"
     } else {
-        "btn btn-primary btn-sm"
+        "btn btn-primary"
     };
     let confirm_label = spec.confirm_label.clone();
-    let busy_label = if confirm_label.to_ascii_lowercase().starts_with("delete") {
+    let lower_label = confirm_label.to_ascii_lowercase();
+    let busy_label = if lower_label.starts_with("delete") {
         "Deleting...".to_string()
+    } else if lower_label.starts_with("sign out") {
+        "Signing out...".to_string()
+    } else if lower_label.starts_with("unlink") {
+        "Unlinking...".to_string()
     } else {
         "Working...".to_string()
     };
 
-    let aria_title = spec.title.clone();
-
     view! {
-        <div
-            class="modal-backdrop"
-            on:click=move |_| {
-                if !busy.get_untracked() {
-                    let _ = on_cancel.try_run(());
+        <div class="modal-layer">
+            <button
+                type="button"
+                class="scrim"
+                tabindex="-1"
+                aria-label="Close confirmation dialog"
+                disabled=move || busy.get()
+                on:click=move |_| {
+                    if !busy.get_untracked() {
+                        let _ = on_cancel.try_run(());
+                    }
                 }
-            }
-        >
+            ></button>
             <div
-                class="modal confirm-modal"
+                class="modal-dialog"
                 role="dialog"
                 aria-modal="true"
-                aria-label=aria_title
+                aria-labelledby="confirm-modal-title"
+                aria-describedby="confirm-modal-body"
                 on:click=|ev| ev.stop_propagation()
             >
-                <div class="confirm-modal-body">
-                    <h3 class="u-mb-8-only">{spec.title}</h3>
-                    <p class="muted u-m-0 u-leading-normal u-text-13">{spec.body}</p>
-                </div>
-                <div class="confirm-modal-footer">
+                <h2 id="confirm-modal-title" class="modal-title">{spec.title}</h2>
+                <p id="confirm-modal-body" class="modal-body">{spec.body}</p>
+                <div class="modal-actions">
                     <button
                         node_ref=cancel_ref
                         type="button"
-                        class="btn btn-sm"
+                        class="btn"
                         disabled=move || busy.get()
                         on:click=move |_| {
                             let _ = on_cancel.try_run(());

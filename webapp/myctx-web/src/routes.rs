@@ -1,5 +1,5 @@
 use myctx_http_client::ApiClientError;
-use myctx_types::{AgentId, CircleName, ConnectionId, SecretFieldId, SpaceName, Tag};
+use myctx_types::{AgentId, CircleName, ConnectionId, SecretFieldId, SourcePrefix, SpaceName, Tag};
 use strum::{AsRefStr, EnumString, IntoStaticStr, VariantArray};
 use url::{Url, form_urlencoded};
 use uuid::Uuid;
@@ -236,8 +236,8 @@ impl FileKindFilter {
     pub const fn label(self) -> &'static str {
         match self {
             Self::All => "All",
-            Self::Pdf => "PDF",
-            Self::Image => "Image",
+            Self::Pdf => "PDFs",
+            Self::Image => "Images",
             Self::Text => "Text",
             Self::Other => "Other",
         }
@@ -263,7 +263,7 @@ pub enum ConsoleRoute {
         query: Option<String>,
         tags: Vec<String>,
         origin: Option<String>,
-        source_prefix: Option<String>,
+        source_prefix: Option<SourcePrefix>,
         sort: Option<String>,
         expiring: bool,
         archived: bool,
@@ -314,12 +314,12 @@ fn normalize_sort_query(raw: Option<&str>) -> Option<String> {
     }
 }
 
-fn normalize_source_prefix(raw: Option<&str>) -> Option<String> {
-    let trimmed = raw?.trim();
-    if trimmed.is_empty() || trimmed.len() > 64 || trimmed.chars().any(char::is_control) {
-        return None;
-    }
-    Some(trimmed.to_string())
+const MAX_HISTORY_VERSION: i32 = 100_000;
+const MAX_QUERY_LEN: usize = 200;
+const MAX_RETURN_TO_LEN: usize = 1024;
+
+fn normalize_source_prefix(raw: Option<&str>) -> Option<SourcePrefix> {
+    SourcePrefix::try_new(raw?).ok()
 }
 
 fn normalize_doc_view(raw: Option<&str>) -> Option<String> {
@@ -381,8 +381,10 @@ impl ConsoleRoute {
                 if let Some(sp) = space {
                     ser.append_pair("space", sp.as_str());
                 }
-                if let Some(q) = query.as_deref().map(str::trim).filter(|q| !q.is_empty()) {
-                    ser.append_pair("q", q);
+                let trimmed_q = query.as_deref().map(str::trim).filter(|q| !q.is_empty());
+                if let Some(q) = trimmed_q {
+                    let capped: String = q.chars().take(MAX_QUERY_LEN).collect();
+                    ser.append_pair("q", &capped);
                 }
                 let clean_tags: Vec<&str> = tags
                     .iter()
@@ -398,13 +400,13 @@ impl ConsoleRoute {
                 if let Some(orig) = normalize_origin_query(origin.as_deref()) {
                     ser.append_pair("origin", &orig);
                 }
-                if let Some(src) = normalize_source_prefix(source_prefix.as_deref()) {
-                    ser.append_pair("src", &src);
+                if let Some(src) = source_prefix {
+                    ser.append_pair("src", src.as_str());
                 }
                 if let Some(s) = normalize_sort_query(sort.as_deref()) {
                     ser.append_pair("sort", &s);
                 }
-                if *expiring {
+                if *expiring && trimmed_q.is_none() {
                     ser.append_pair("expiring", "1");
                 } else if *archived {
                     ser.append_pair("archived", "1");
@@ -421,13 +423,19 @@ impl ConsoleRoute {
                 if let Some(v) = normalize_doc_view(view.as_deref()) {
                     ser.append_pair("view", &v);
                     if v == "history" {
-                        if let Some(hm) = normalize_history_mode(hmode.as_deref()) {
+                        let norm_hmode = normalize_history_mode(hmode.as_deref());
+                        let is_snapshot = norm_hmode.as_deref() == Some("snapshot");
+                        if let Some(hm) = norm_hmode {
                             ser.append_pair("hmode", &hm);
                         }
-                        if let Some(ver) = version.filter(|n| *n > 0) {
+                        if let Some(ver) = version.filter(|n| (1..=MAX_HISTORY_VERSION).contains(n))
+                        {
                             ser.append_pair("v", &ver.to_string());
                         }
-                        if let Some(cmp) = compare_from.filter(|n| *n > 0) {
+                        if !is_snapshot
+                            && let Some(cmp) =
+                                compare_from.filter(|n| (1..=MAX_HISTORY_VERSION).contains(n))
+                        {
                             ser.append_pair("cmp", &cmp.to_string());
                         }
                     }
@@ -610,27 +618,29 @@ impl ConsoleRoute {
         {
             let doc_view = normalize_doc_view(view.as_deref());
             let is_hist = doc_view.as_deref() == Some("history");
+            let norm_hmode = if is_hist {
+                normalize_history_mode(hmode.as_deref())
+            } else {
+                None
+            };
+            let is_snapshot = norm_hmode.as_deref() == Some("snapshot");
             return Self::Document {
                 id,
                 view: doc_view,
-                hmode: if is_hist {
-                    normalize_history_mode(hmode.as_deref())
-                } else {
-                    None
-                },
+                hmode: norm_hmode,
                 version: if is_hist {
                     ver_param
                         .as_deref()
                         .and_then(|s| s.trim().parse::<i32>().ok())
-                        .filter(|n| *n > 0)
+                        .filter(|n| (1..=MAX_HISTORY_VERSION).contains(n))
                 } else {
                     None
                 },
-                compare_from: if is_hist {
+                compare_from: if is_hist && !is_snapshot {
                     cmp_param
                         .as_deref()
                         .and_then(|s| s.trim().parse::<i32>().ok())
-                        .filter(|n| *n > 0)
+                        .filter(|n| (1..=MAX_HISTORY_VERSION).contains(n))
                 } else {
                     None
                 },
@@ -639,7 +649,7 @@ impl ConsoleRoute {
 
         let validated_space = space.and_then(|s| SpaceName::try_new(s).ok());
         let cleaned_query = query
-            .map(|q| q.trim().to_string())
+            .map(|q| q.trim().chars().take(MAX_QUERY_LEN).collect::<String>())
             .filter(|q| !q.is_empty());
         let parse_agent = |raw: Option<String>| -> Option<AgentId> {
             raw.and_then(|s| AgentId::try_new(s.trim()).ok())
@@ -764,6 +774,20 @@ impl ConsoleRoute {
                     })
                 }
             }
+            Some("auth" | "settings" | "ai" | "activity")
+                if focus_approval.is_some() || shared_grant.is_some() =>
+            {
+                Self::Settings(SettingsRoute {
+                    tab: SettingsTab::Secrets,
+                    source: None,
+                    agent: None,
+                    field: None,
+                    connection: None,
+                    focus_approval,
+                    shared_grant,
+                    audit_filter: AuditFilter::All,
+                })
+            }
             Some("auth" | "settings" | "ai" | "activity") => Self::Settings(
                 SettingsRoute::account_with_audit(AuditFilter::from_query(audit.as_deref())),
             ),
@@ -803,6 +827,8 @@ impl ConsoleRoute {
                         parsed_tags.push(inner);
                     }
                 }
+                let has_query = cleaned_query.is_some();
+                let eff_expiring = expiring && !has_query;
                 Self::Documents {
                     space: validated_space,
                     query: cleaned_query,
@@ -810,8 +836,8 @@ impl ConsoleRoute {
                     origin: normalize_origin_query(origin.as_deref()),
                     source_prefix: normalize_source_prefix(src_prefix.as_deref()),
                     sort: normalize_sort_query(sort.as_deref()),
-                    expiring,
-                    archived: archived && !expiring,
+                    expiring: eff_expiring,
+                    archived: archived && !eff_expiring,
                 }
             }
         }
@@ -838,6 +864,7 @@ impl ConsoleRoute {
     }
 
     /// Human-readable title displayed in the contextual topbar.
+    #[cfg(test)]
     pub fn topbar_title(&self) -> String {
         match self {
             Self::Documents {
@@ -952,13 +979,18 @@ pub fn extract_draft_token(search: &str) -> Option<String> {
 
 /// Build a canonical internal `return_to` path, preserving a pending `?draft=` token when present.
 pub fn build_return_to(route: &ConsoleRoute, draft_token: Option<&str>) -> String {
-    if let Some(tok) = draft_token.map(str::trim).filter(|t| !t.is_empty()) {
+    let path = if let Some(tok) = draft_token.map(str::trim).filter(|t| !t.is_empty()) {
         let qs = form_urlencoded::Serializer::new(String::new())
             .append_pair("draft", tok)
             .finish();
         format!("/?{qs}")
     } else {
         route.to_href()
+    };
+    if path.len() > MAX_RETURN_TO_LEN {
+        "/".to_string()
+    } else {
+        path
     }
 }
 
@@ -1095,8 +1127,18 @@ mod tests {
                 query: Some("boiler".to_string()),
                 tags: vec!["home".to_string(), "heating".to_string()],
                 origin: Some("note".to_string()),
-                source_prefix: Some("email:".to_string()),
+                source_prefix: Some(SourcePrefix::try_new("0194f0a01111")?),
                 sort: Some("version".to_string()),
+                expiring: false,
+                archived: false,
+            },
+            ConsoleRoute::Documents {
+                space: None,
+                query: None,
+                tags: Vec::new(),
+                origin: None,
+                source_prefix: None,
+                sort: None,
                 expiring: true,
                 archived: false,
             },
@@ -1126,6 +1168,13 @@ mod tests {
                 id: doc_id,
                 view: Some("history".to_string()),
                 hmode: Some("snapshot".to_string()),
+                version: Some(3),
+                compare_from: None,
+            },
+            ConsoleRoute::Document {
+                id: doc_id,
+                view: Some("history".to_string()),
+                hmode: None,
                 version: Some(3),
                 compare_from: Some(1),
             },
@@ -1415,5 +1464,38 @@ mod tests {
             "/login?provider=dex&return_to=%2F%3Fdraft%3Dtok123"
         );
         Ok(())
+    }
+
+    #[test]
+    fn enforces_permalink_invariants_for_snapshot_expiring_src_version_and_return_to() {
+        let id = "01950000-0000-7000-8000-000000000101";
+        assert_eq!(
+            ConsoleRoute::from_search(&format!(
+                "?document={id}&view=history&hmode=snapshot&v=3&cmp=2"
+            ))
+            .to_href(),
+            format!("/?document={id}&view=history&hmode=snapshot&v=3")
+        );
+        assert_eq!(
+            ConsoleRoute::from_search(&format!("?document={id}&view=history&v=4&cmp=999999"))
+                .to_href(),
+            format!("/?document={id}&view=history&v=4")
+        );
+        assert_eq!(
+            ConsoleRoute::from_search("?q=policy&expiring=1").to_href(),
+            "/?q=policy"
+        );
+        assert_eq!(ConsoleRoute::from_search("?src=xyz").to_href(), "/");
+        assert_eq!(
+            ConsoleRoute::from_search("?src=0194F0A01111").to_href(),
+            "/?src=0194f0a01111"
+        );
+        let huge_q = format!("?q={}", "x".repeat(1200));
+        let parsed = ConsoleRoute::from_search(&huge_q);
+        assert!(parsed.to_href().len() <= MAX_RETURN_TO_LEN);
+        assert_eq!(
+            build_return_to(&ConsoleRoute::documents_all(), Some(&"z".repeat(1200))),
+            "/"
+        );
     }
 }
