@@ -8,6 +8,10 @@ keeping earlier versions and from matching attachment text differently
 from everything else. Both are now fixed. See the
 [design](../decisions/0006-search-execution.md) for how search works.
 
+<!-- contents -->
+**Contents** &nbsp; [1. Fixed: two keyword rankers](#1-fixed-two-keyword-rankers) | [2. Fixed: attachment pages needed the exact text](#2-fixed-attachment-pages-needed-the-exact-text) | [3. Fixed: the Files list was slow](#3-fixed-the-files-list-was-slow) | [4. Fixed: one cutoff for every embedding model](#4-fixed-one-cutoff-for-every-embedding-model) | [5. Fixed: previews of long files](#5-fixed-previews-of-long-files) | [6. Later](#6-later) | [7. Checking relevance](#7-checking-relevance)
+<!-- /contents -->
+
 ## 1. Fixed: two keyword rankers
 
 The app ranked with `context.keyword_window`. An older copy of the same
@@ -78,13 +82,32 @@ Each registered model can now have its
 [own cutoff](../operations/search.md#manage-embedding-models). Existing
 installations keep the previous value.
 
-## 5. Later
+## 5. Fixed: previews of long files
+
+One live search for two common words took about 0.7 seconds on a server with
+two cores. Its log showed 474 ms waiting for a hosted encoder, 145 ms on
+previews and 85 ms on semantic ranking. Repeats waited 170 to 250 ms for the
+encoder.
+
+A text file is stored as one page, and a preview read all of it. It now looks
+at the start first and reads the rest only when nothing matches there. For 16
+files with 1.8 million characters this took 9 ms instead of 49 ms on a laptop.
+A preview can now show a single word near the start when the whole phrase only
+appears much later.
+
+Document and file vectors are already stored in advance. Ranking 2,000 of them
+exactly takes about 6 ms on a laptop, with the vectors stored inside or outside
+the table's rows, so neither a [vector index](embedding-retrieval.md) nor
+another storage layout is worth adding. The query is new text, so its vector
+cannot be prepared. `fallback` mode skips the encoder when keywords match.
+
+## 6. Later
 
 - **A common title word can beat a rare word in the text.** With several
   notes titled "... visit", `visit lisbon` lists them above the only note
   about Lisbon. The relevance suite records this as a known miss.
 
-## 6. Checking relevance
+## 7. Checking relevance
 
 The [quality study](search-quality.md) ran in a lab on private data and
 cannot be repeated here. The [relevance suite](../../postgres/tests/35_relevance.sql)

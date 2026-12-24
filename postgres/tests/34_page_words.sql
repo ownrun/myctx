@@ -53,6 +53,14 @@ BEGIN
      OR context.page_excerpt(repeat('the words before it ',50)||'agreements end','the agreement') NOT LIKE '%agreements end' THEN
     RAISE EXCEPTION 'excerpt missed the match';
   END IF;
+  -- A match near the start must not read the rest of a long page.
+  -- A match further down is still found. Whole words come first.
+  IF context.page_excerpt('repo here '||repeat('filler ',5000)||'repo review','repo review') NOT LIKE 'repo here%'
+     OR context.page_excerpt(repeat('filler ',5000)||'repo review','repo review') NOT LIKE '%repo review'
+     OR context.page_excerpt('report '||repeat('filler ',100)||'the repo','repo') NOT LIKE '%the repo'
+     OR context.page_excerpt(NULL,'repo') IS NOT NULL THEN
+    RAISE EXCEPTION 'excerpt chose the wrong place in a long page';
+  END IF;
   RESET ROLE;
 
   -- New text makes the old embedding wrong.
