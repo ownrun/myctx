@@ -484,6 +484,13 @@ mod tests {
     fn test_app_with_provider(
         addr: &str,
     ) -> anyhow::Result<(Router, Arc<Config>, myctx_blobs::test_helpers::TestTempDir)> {
+        test_app_with(addr, false)
+    }
+
+    fn test_app_with(
+        addr: &str,
+        public_tool_list: bool,
+    ) -> anyhow::Result<(Router, Arc<Config>, myctx_blobs::test_helpers::TestTempDir)> {
         let blob_dir = myctx_blobs::test_helpers::TestTempDir::uncreated("srv-test");
         let toml = format!(
             r#"
@@ -491,6 +498,7 @@ mod tests {
 bind_addr = "127.0.0.1:8090"
 public_base_url = "https://ctx.example.com"
 allow_secrets = false
+public_tool_list = {public_tool_list}
 
 [server.origins]
 base = "bundled"
@@ -619,6 +627,66 @@ blob_dir = "{}"
                 .headers()
                 .contains_key(header::ACCESS_CONTROL_ALLOW_ORIGIN)
         );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn public_tool_list_is_opt_in_and_keeps_tool_calls_protected() -> anyhow::Result<()> {
+        let initialize = r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-03-26","capabilities":{},"clientInfo":{"name":"probe","version":"1"}}}"#;
+        let initialized = r#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#;
+        let list = r#"{"jsonrpc":"2.0","id":2,"method":"tools/list"}"#;
+        let call = r#"{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"orient","arguments":{}}}"#;
+        let batch = format!("[{list},{call}]");
+        let duplicate = r#"{"jsonrpc":"2.0","id":4,"method":"tools/list","method":"tools/call"}"#;
+        let oversized = format!("{list}{}", " ".repeat(16 * 1024));
+        let post = |body: &str, auth: Option<&str>| {
+            let mut req = Request::post("/mcp")
+                .header(header::HOST, "ctx.example.com")
+                .header(header::ACCEPT, "application/json, text/event-stream")
+                .header(header::CONTENT_TYPE, "application/json")
+                .header("mcp-protocol-version", "2025-03-26");
+            if let Some(auth) = auth {
+                req = req.header(header::AUTHORIZATION, auth);
+            }
+            req.body(Body::from(body.to_owned()))
+        };
+
+        let (app, _config, _blob_dir) = test_app_with("127.0.0.1:8085", true)?;
+        let resp = app.clone().oneshot(post(initialize, None)?).await?;
+        assert_eq!(resp.status(), StatusCode::OK);
+        let resp = app.clone().oneshot(post(initialized, None)?).await?;
+        assert_eq!(resp.status(), StatusCode::ACCEPTED);
+        let resp = app.clone().oneshot(post(list, None)?).await?;
+        assert_eq!(resp.status(), StatusCode::OK);
+        let body: serde_json::Value =
+            serde_json::from_slice(&to_bytes(resp.into_body(), 64 * 1024).await?)?;
+        assert!(
+            body["result"]["tools"]
+                .as_array()
+                .is_some_and(|tools| tools.iter().any(|tool| tool["name"] == "orient")),
+            "{body}"
+        );
+
+        for (body, auth) in [
+            (call, None),
+            (batch.as_str(), None),
+            (duplicate, None),
+            (oversized.as_str(), None),
+            ("not json", None),
+            (r#"["tools/list"]"#, None),
+            (list, Some("Bearer ")),
+            (list, Some("Basic abc")),
+        ] {
+            let resp = app.clone().oneshot(post(body, auth)?).await?;
+            assert_eq!(resp.status(), StatusCode::UNAUTHORIZED);
+            assert!(resp.headers().contains_key(header::WWW_AUTHENTICATE));
+        }
+
+        let (app, _config, _blob_dir) = test_app()?;
+        for body in [initialize, initialized, list] {
+            let resp = app.clone().oneshot(post(body, None)?).await?;
+            assert_eq!(resp.status(), StatusCode::UNAUTHORIZED);
+        }
         Ok(())
     }
 

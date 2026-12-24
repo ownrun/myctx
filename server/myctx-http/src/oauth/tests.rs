@@ -2143,3 +2143,12 @@ required_scopes = ["context:read"]
     server_task.abort();
     Ok(())
 }
+
+#[tokio::test(start_paused = true)]
+async fn slow_anonymous_mcp_body_is_dropped() -> anyhow::Result<()> {
+    let body = Body::from_stream(futures_util::stream::pending::<std::io::Result<bytes::Bytes>>());
+    let started = tokio::time::Instant::now();
+    assert!(public_mcp_request(Request::new(body)).await.is_none());
+    assert_eq!(started.elapsed(), PUBLIC_MCP_BODY_TIMEOUT);
+    Ok(())
+}

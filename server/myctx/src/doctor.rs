@@ -668,12 +668,13 @@ pub fn check_external_as_sanity(config: &Config) -> DoctorCheck {
             )
         };
         Ok(format!(
-            "provider={}, issuer={}, registration={reg_str}, required_scopes=[{}]{default_scopes_note}, introspect={}, allow_secrets={}, host={host} ({https_note}), origins={}",
+            "provider={}, issuer={}, registration={reg_str}, required_scopes=[{}]{default_scopes_note}, introspect={}, allow_secrets={}, public_tool_list={}, host={host} ({https_note}), origins={}",
             ext.provider_id,
             ext.issuer,
             ext.required_scopes.join(", "),
             ext.introspect,
             config.server.allow_secrets,
+            config.server.public_tool_list,
             rmcp_origins.len(),
         ))
     })();

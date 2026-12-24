@@ -1,7 +1,9 @@
 use std::sync::Arc;
+use std::time::Duration;
 
+use axum::body::{Body, to_bytes};
 use axum::extract::{DefaultBodyLimit, Form, Path, Query, Request, State};
-use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
+use axum::http::{HeaderMap, HeaderValue, Method, StatusCode, header};
 use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
 use axum::{
@@ -25,6 +27,9 @@ mod tests;
 
 const MAX_INVITE_BODY_BYTES: usize = 4 * 1024;
 const MAX_BCL_BODY_BYTES: usize = 16 * 1024;
+const MAX_PUBLIC_MCP_BODY_BYTES: usize = 16 * 1024;
+// Slow anonymous uploads must not hold the shared MCP concurrency slots.
+const PUBLIC_MCP_BODY_TIMEOUT: Duration = Duration::from_secs(2);
 
 /// Build the Axum router serving RFC 9728 Protected Resource Metadata, OIDC RP `/oauth/callback`,
 /// and OIDC Back-Channel Logout `POST /oauth/backchannel-logout/{provider_id}`.
@@ -81,6 +86,14 @@ pub async fn bearer_auth_middleware(
         .map(str::to_owned);
 
     let Some(token) = token else {
+        if state.config().server.public_tool_list
+            && req.method() == Method::POST
+            && !req.headers().contains_key(header::AUTHORIZATION)
+            && let Some(req) = public_mcp_request(req).await
+        {
+            // No AuthUser is attached, so a tool handler would still return an error.
+            return next.run(req).await;
+        }
         return unauthorized_response(state.config());
     };
 
@@ -108,6 +121,31 @@ pub async fn bearer_auth_middleware(
             unauthorized_response(state.config())
         }
     }
+}
+
+/// Return the request with its body restored if it is a single tool-discovery message.
+async fn public_mcp_request(req: Request) -> Option<Request> {
+    #[derive(Deserialize)]
+    struct Message {
+        method: String,
+    }
+
+    let (parts, body) = req.into_parts();
+    let read = to_bytes(body, MAX_PUBLIC_MCP_BODY_BYTES);
+    let body = tokio::time::timeout(PUBLIC_MCP_BODY_TIMEOUT, read)
+        .await
+        .ok()?
+        .ok()?;
+    // Serde also reads a struct from an array, which is not a single JSON-RPC message.
+    if !body.trim_ascii_start().starts_with(b"{") {
+        return None;
+    }
+    let message: Message = serde_json::from_slice(&body).ok()?;
+    matches!(
+        message.method.as_str(),
+        "initialize" | "notifications/initialized" | "tools/list"
+    )
+    .then(|| Request::from_parts(parts, Body::from(body)))
 }
 
 /// Format the RFC 9728 / RFC 6750 initial `401 WWW-Authenticate` challenge header value.
