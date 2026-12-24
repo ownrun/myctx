@@ -269,9 +269,6 @@ pub fn AccountSettingsView(
         let Some(client) = api_store.try_get_value() else {
             return;
         };
-        let Some(alive_tok) = alive.token() else {
-            return;
-        };
         set_logging_out.set(true);
         let call = client.logout();
         spawn_local(async move {
@@ -285,9 +282,9 @@ pub fn AccountSettingsView(
                 Err(err) => {
                     if is_auth_redirect_error(&err) {
                         on_auth_err(err);
-                    } else if alive_tok.load(Ordering::Acquire) {
+                    } else {
                         let _ = set_logging_out.try_set(false);
-                        on_flash(err.message);
+                        on_flash(format!("Failed to sign out: {}", err.message));
                     }
                 }
             }

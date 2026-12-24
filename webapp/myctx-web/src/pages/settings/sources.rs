@@ -825,6 +825,9 @@ pub fn SourcesSettingsView(
         spawn_local(async move {
             let res = client.toggle_source(id).await;
             if !alive_tok.load(Ordering::Acquire) {
+                if let Err(err) = res {
+                    on_flash(format!("Could not update \"{name}\": {}", err.message));
+                }
                 return;
             }
             set_busy(id, None);
@@ -872,6 +875,9 @@ pub fn SourcesSettingsView(
         spawn_local(async move {
             let res = client.delete_source(id).await;
             if !alive_tok.load(Ordering::Acquire) {
+                if let Err(err) = res {
+                    on_flash(format!("Failed to delete \"{name}\": {}", err.message));
+                }
                 return;
             }
             set_busy(id, None);
@@ -935,6 +941,9 @@ pub fn SourcesSettingsView(
                 None => client.create_source(&payload).await,
             };
             if !alive_tok.load(Ordering::Acquire) {
+                if let Err(err) = res {
+                    on_flash(format!("Failed to save connector: {}", err.message));
+                }
                 return;
             }
             if let Some(id) = edit_id {

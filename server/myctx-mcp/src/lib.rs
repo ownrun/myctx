@@ -45,6 +45,7 @@ trait AppErrorMcpExt {
 
 impl AppErrorMcpExt for AppError {
     fn to_mcp_call_result(&self) -> CallToolResult {
+        self.log_hidden_cause();
         CallToolResult::error(vec![ContentBlock::text(self.mcp_error_json())])
     }
 }

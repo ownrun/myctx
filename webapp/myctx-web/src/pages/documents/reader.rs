@@ -820,6 +820,12 @@ pub fn DocumentReaderView(
                 client.archive_document(id, &req).await
             };
             if !alive_tok.load(Ordering::Acquire) {
+                if let Err(err) = res {
+                    on_flash(format!(
+                        "Could not archive or restore the document: {}",
+                        err.message
+                    ));
+                }
                 return;
             }
             let _ = set_confirming_archive.try_set(false);

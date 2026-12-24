@@ -332,11 +332,15 @@ impl OAuthState {
             return Err(ConsoleSessionError::Unauthorized);
         }
         let token_hash = hash_token(trimmed);
+        let lookup_failed = |err: anyhow::Error| {
+            tracing::error!(error = %format!("{err:#}"), "web session lookup failed");
+            ConsoleSessionError::Unauthorized
+        };
         let Some(session) = self
             .repo
             .lookup_web_session(&token_hash)
             .await
-            .map_err(|_| ConsoleSessionError::Unauthorized)?
+            .map_err(lookup_failed)?
         else {
             return Err(ConsoleSessionError::Unauthorized);
         };
@@ -357,7 +361,7 @@ impl OAuthState {
                 &session.identity_subject,
             )
             .await
-            .map_err(|_| ConsoleSessionError::Unauthorized)?
+            .map_err(lookup_failed)?
         else {
             return Err(ConsoleSessionError::Unauthorized);
         };

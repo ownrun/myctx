@@ -1399,17 +1399,18 @@ impl FileTransfers {
                     // replace target missing, duplicate file). Under advisory lock, verify
                     // `mcp.check_file_published == false` before durably committing
                     // `abort_requested` (leaving actual S3 deletion to sweeper / cleanup).
-                    if let Ok(mut tx) = self.pools.main_pool().begin().await
-                        && acquire_upload_advisory_lock(&mut tx, session.file_id)
-                            .await
-                            .is_ok()
-                        && let Ok(is_pub) =
-                            sqlx::query_scalar::<_, bool>("SELECT mcp.check_file_published($1, $2)")
-                                .bind(session.file_id)
-                                .bind(&external_uri)
-                                .fetch_one(&mut *tx)
-                                .await
-                    {
+                    let mut is_pub = false;
+                    // Preserve the publish outcome even if recording it requires a later retry.
+                    let recorded = async {
+                        let mut tx = self.pools.main_pool().begin().await?;
+                        acquire_upload_advisory_lock(&mut tx, session.file_id).await?;
+                        is_pub = sqlx::query_scalar::<_, bool>(
+                            "SELECT mcp.check_file_published($1, $2)",
+                        )
+                        .bind(session.file_id)
+                        .bind(&external_uri)
+                        .fetch_one(&mut *tx)
+                        .await?;
                         let update = if is_pub {
                             "UPDATE mcp.blob_uploads
                              SET status = 'published', encrypted_dek = NULL, updated_at = now()
@@ -1419,30 +1420,32 @@ impl FileTransfers {
                              SET status = 'abort_requested', updated_at = now()
                              WHERE id = $1 AND status = 'object_committed'"
                         };
-                        // Preserve the publish outcome even if recording it requires a later retry.
-                        let recorded = async {
-                            sqlx::query(update)
-                                .bind(session.id)
-                                .execute(&mut *tx)
-                                .await?;
-                            tx.commit().await
-                        }
-                        .await;
-                        if let Err(err) = recorded {
-                            tracing::warn!(upload_id = %session.id, error = %err,
-                                "failed to record multipart outcome; sweeper will reconcile");
-                        }
-                        if is_pub
-                            && let Ok(res) = self
-                                .fetch_published_file_result(
-                                    caller,
-                                    session.file_id,
-                                    session.replace_file_id,
-                                )
-                                .await
-                        {
-                            return Ok((UploadCompletion::Created, res));
-                        }
+                        sqlx::query(update)
+                            .bind(session.id)
+                            .execute(&mut *tx)
+                            .await?;
+                        tx.commit().await?;
+                        Ok::<(), AppError>(())
+                    }
+                    .await;
+                    if let Err(err) = recorded {
+                        tracing::warn!(upload_id = %session.id, error = %err,
+                            "failed to record multipart outcome; sweeper will reconcile");
+                    }
+                    if is_pub
+                        && let Ok(res) = self
+                            .fetch_published_file_result(
+                                caller,
+                                session.file_id,
+                                session.replace_file_id,
+                            )
+                            .await
+                            .inspect_err(|err| {
+                                tracing::warn!(upload_id = %session.id, error = %err,
+                                        "failed to load already published file");
+                            })
+                    {
+                        return Ok((UploadCompletion::Created, res));
                     }
                 }
                 // Uncertain DB error preserves `object_committed` so retry / sweeper reconciles.

@@ -91,7 +91,13 @@ pub fn trap_dialog_tab(dialog: &web_sys::Element, ev: &web_sys::KeyboardEvent) {
 
 /// A delayed focus request can outlive its target.
 pub fn try_focus(el: &web_sys::HtmlElement) -> bool {
-    el.is_connected() && el.focus().is_ok()
+    if !el.is_connected() {
+        return false;
+    }
+    let result = el.focus();
+    let focused = result.is_ok();
+    crate::report_browser_error(result, "focus element");
+    focused
 }
 
 pub fn scroll_into_view_deferred(id: String) {

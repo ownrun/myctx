@@ -359,6 +359,14 @@ async fn healthz() -> Response {
     resp
 }
 
+/// The response only says "error", so the reason goes to the log.
+fn ready_or_warn<T>(component: &str, check: anyhow::Result<T>) -> bool {
+    if let Err(err) = &check {
+        tracing::warn!(component, error = %format!("{err:#}"), "readiness check failed");
+    }
+    check.is_ok()
+}
+
 async fn readyz(State(state): State<HealthState>, headers: HeaderMap) -> Response {
     // Reject any request arriving via a reverse proxy (prevents Public VPS Caddy from exposing /readyz).
     if headers.contains_key("x-forwarded-for")
@@ -371,25 +379,27 @@ async fn readyz(State(state): State<HealthState>, headers: HeaderMap) -> Respons
         return resp;
     }
 
-    let db_ok = tokio::time::timeout(
+    let db_check = tokio::time::timeout(
         Duration::from_secs(2),
         sqlx::query_scalar::<_, i32>("SELECT 1").fetch_one(state.pools.main_pool()),
     )
     .await
-    .map(|r| r.is_ok())
-    .unwrap_or(false);
+    .map_err(anyhow::Error::from)
+    .and_then(|res| Ok(res?));
+    let db_ok = ready_or_warn("database", db_check);
 
     let blob_ok = if let Some(registry) = state.registry.clone() {
         if state.config.files.stores.is_empty() {
             false
         } else {
-            tokio::time::timeout(
+            let blob_check = tokio::time::timeout(
                 Duration::from_secs(2),
                 tokio::task::spawn_blocking(move || registry.verify_local_stores_health()),
             )
             .await
-            .map(|join_res| join_res.map(|res| res.is_ok()).unwrap_or(false))
-            .unwrap_or(false)
+            .map_err(anyhow::Error::from)
+            .and_then(|joined| Ok(joined??));
+            ready_or_warn("blob_store", blob_check)
         }
     } else {
         // Fallback when assembled without a `StoreRegistry` (e.g. unit tests): read-only check

@@ -149,6 +149,7 @@ p{{color:#4b5563;font-size:.95rem;line-height:1.45;margin:0}}
 }
 
 fn upload_error_response(err: AppError) -> Response {
+    err.log_hidden_cause();
     let status = err.status_code();
     let title = match status {
         StatusCode::PAYLOAD_TOO_LARGE => "File too large",

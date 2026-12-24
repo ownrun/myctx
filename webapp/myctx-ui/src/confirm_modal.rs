@@ -95,10 +95,11 @@ pub fn ConfirmModal(
                 && let Ok(Some(fallback)) = doc.query_selector("main h2, main h1, main")
                 && let Ok(html_el) = fallback.dyn_into::<web_sys::HtmlElement>()
             {
-                if !html_el.has_attribute("tabindex")
-                    && html_el.set_attribute("tabindex", "-1").is_err()
-                {
-                    return;
+                if !html_el.has_attribute("tabindex") {
+                    crate::report_browser_error(
+                        html_el.set_attribute("tabindex", "-1"),
+                        "make the fallback focusable",
+                    );
                 }
                 crate::hooks::try_focus(&html_el);
             }

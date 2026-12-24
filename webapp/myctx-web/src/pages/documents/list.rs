@@ -545,6 +545,9 @@ pub fn DocumentsView(
                 .bulk_archive_documents(&ContentBulkArchiveRequest { ids, reason })
                 .await;
             if !alive_tok.load(Ordering::Acquire) {
+                if let Err(err) = res {
+                    on_flash(format!("Could not archive documents: {}", err.message));
+                }
                 return;
             }
             match res {

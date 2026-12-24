@@ -650,6 +650,8 @@ pub fn AgentsSettingsView(
                             load_agents();
                         }
                         let _ = set_action_error.try_set(Some(err.message));
+                    } else {
+                        on_flash(format!("Could not rename agent: {}", err.message));
                     }
                 }
             }
@@ -734,6 +736,8 @@ pub fn AgentsSettingsView(
                             load_agents();
                         }
                         let _ = set_action_error.try_set(Some(err.message));
+                    } else {
+                        on_flash(format!("Could not update agent access: {}", err.message));
                     }
                 }
             }

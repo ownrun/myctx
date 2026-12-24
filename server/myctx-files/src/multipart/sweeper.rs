@@ -13,6 +13,20 @@ use super::types::{
     VerifiedSessionStore, is_definite_complete_rejection, load_completed_parts, parse_session_row,
 };
 
+/// A failed update leaves the row as it was, so a later sweep retries it.
+fn rows_or_warn(
+    upload_id: Uuid,
+    updated: Result<sqlx::postgres::PgQueryResult, sqlx::Error>,
+) -> u64 {
+    match updated {
+        Ok(done) => done.rows_affected(),
+        Err(err) => {
+            tracing::warn!(%upload_id, error = %err, "sweeper failed to record upload state");
+            0
+        }
+    }
+}
+
 impl FileTransfers {
     /// 6. Run one complete pass of the 6-state multipart upload sweeper / reconciler
     ///    (RFC 0006 Section 4.1 Step 4).
@@ -168,16 +182,14 @@ impl FileTransfers {
                 .bind(&out.etag)
                 .execute(self.pools.main_pool())
                 .await;
-                if let Ok(r) = upd {
-                    stats.completing_reconciled_committed += r.rows_affected();
-                }
+                stats.completing_reconciled_committed += rows_or_warn(session.id, upd);
             }
             Err(s3_err) if s3_err.is_no_such_upload() => {
                 match reconcile_completing_via_footer(self, session, &s3_store, store_id, gen_id)
                     .await
                 {
                     FooterReconcileOutcome::Matched { etag } => {
-                        if let Ok(r) = sqlx::query(
+                        let updated = sqlx::query(
                             "UPDATE mcp.blob_uploads
                              SET status = 'object_committed',
                                  s3_etag = COALESCE($2, s3_etag),
@@ -187,13 +199,11 @@ impl FileTransfers {
                         .bind(session.id)
                         .bind(etag.as_deref())
                         .execute(self.pools.main_pool())
-                        .await
-                        {
-                            stats.completing_reconciled_committed += r.rows_affected();
-                        }
+                        .await;
+                        stats.completing_reconciled_committed += rows_or_warn(session.id, updated);
                     }
                     FooterReconcileOutcome::ConfirmedAbsent => {
-                        if let Ok(r) = sqlx::query(
+                        let updated = sqlx::query(
                             "UPDATE mcp.blob_uploads
                              SET status = 'abort_requested',
                                  updated_at = now()
@@ -201,10 +211,8 @@ impl FileTransfers {
                         )
                         .bind(session.id)
                         .execute(self.pools.main_pool())
-                        .await
-                        {
-                            stats.completing_aborted += r.rows_affected();
-                        }
+                        .await;
+                        stats.completing_aborted += rows_or_warn(session.id, updated);
                     }
                     FooterReconcileOutcome::Quarantine(reason) => {
                         tracing::error!(
@@ -214,7 +222,7 @@ impl FileTransfers {
                             reason = %reason,
                             "CRITICAL: sweeper quarantined completing upload on authenticated EOF footer mismatch; leaving S3 object intact"
                         );
-                        if let Ok(r) = sqlx::query(
+                        let updated = sqlx::query(
                             "UPDATE mcp.blob_uploads
                              SET status = 'aborted',
                                  encrypted_dek = NULL,
@@ -223,10 +231,8 @@ impl FileTransfers {
                         )
                         .bind(session.id)
                         .execute(self.pools.main_pool())
-                        .await
-                        {
-                            stats.completing_quarantined += r.rows_affected();
-                        }
+                        .await;
+                        stats.completing_quarantined += rows_or_warn(session.id, updated);
                     }
                     FooterReconcileOutcome::Transient(reason) => {
                         tracing::warn!(
@@ -243,7 +249,7 @@ impl FileTransfers {
                     error = %s3_err,
                     "sweeper moving completing session to abort_requested after definite S3 4xx"
                 );
-                if let Ok(r) = sqlx::query(
+                let updated = sqlx::query(
                     "UPDATE mcp.blob_uploads
                      SET status = 'abort_requested',
                          updated_at = now()
@@ -251,10 +257,8 @@ impl FileTransfers {
                 )
                 .bind(session.id)
                 .execute(self.pools.main_pool())
-                .await
-                {
-                    stats.completing_aborted += r.rows_affected();
-                }
+                .await;
+                stats.completing_aborted += rows_or_warn(session.id, updated);
             }
             Err(s3_err) => {
                 tracing::warn!(

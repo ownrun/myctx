@@ -255,6 +255,9 @@ where
                     next = chunks.next() => next,
                 };
                 let Some(chunk) = next else { break false };
+                if let Err(err) = &chunk {
+                    tracing::warn!(error = %err, "blob read failed; download cut short");
+                }
                 match tokio::time::timeout(DOWNLOAD_IDLE_TIMEOUT, tx.send(chunk)).await {
                     Ok(Ok(())) => {}
                     Ok(Err(_)) => break false,

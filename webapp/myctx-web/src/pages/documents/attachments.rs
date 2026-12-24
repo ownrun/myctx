@@ -1615,10 +1615,11 @@ pub fn AttachmentsPanel(
             return;
         };
         spawn_local(async move {
-            if let Ok(list) = client.secret_approvals(Some(document_id)).await
-                && alive_tok.load(Ordering::Acquire)
-            {
-                let _ = set_file_approvals.try_set(list);
+            match client.secret_approvals(Some(document_id)).await {
+                Ok(list) if alive_tok.load(Ordering::Acquire) => {
+                    let _ = set_file_approvals.try_set(list);
+                }
+                res => myctx_ui::report_browser_error(res, "load secret approvals"),
             }
         });
     });
@@ -1670,6 +1671,7 @@ pub fn AttachmentsPanel(
         spawn_local(async move {
             let res = client.set_file_protection(fid, !was_secret).await;
             if !alive_tok.load(Ordering::Acquire) {
+                myctx_ui::report_browser_error(res, "change file protection");
                 return;
             }
             match res {

@@ -503,6 +503,9 @@ async fn main() -> Result<()> {
     {
         anyhow::bail!("could not load .env file");
     }
+    if !matches!(cli.command, Command::Serve(_) | Command::SyncSources(_)) {
+        init_command_tracing();
+    }
     match cli.command {
         Command::Serve(startup) => cmd_serve(startup).await,
         Command::Db(command) | Command::LegacyDb(command) => command.run().await,
@@ -535,6 +538,17 @@ async fn main() -> Result<()> {
         Command::SyncSources(args) => cmd_sync_sources(args).await,
         Command::UpsertSource(args) => cmd_upsert_source(args).await,
     }
+}
+
+/// One-shot commands print results on stdout, so their warnings go to stderr.
+fn init_command_tracing() {
+    let env_filter =
+        EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("warn,sqlx=error"));
+    tracing_subscriber::fmt()
+        .with_env_filter(env_filter)
+        .with_writer(std::io::stderr)
+        .compact()
+        .init();
 }
 
 fn init_tracing() {
@@ -575,12 +589,21 @@ impl StartupArgs {
             return check().await;
         }
         let limit = Duration::from_secs(self.wait_for_db_secs.into());
-        let mut last_error = None;
+        let mut last_error: Option<anyhow::Error> = None;
         let attempt = async {
             loop {
                 match check().await {
                     Ok(value) => return value,
-                    Err(error) => last_error = Some(error),
+                    Err(error) => {
+                        let text = format!("{error:#}");
+                        if last_error
+                            .as_ref()
+                            .is_none_or(|last| format!("{last:#}") != text)
+                        {
+                            tracing::warn!(error = %text, "database not ready; retrying");
+                        }
+                        last_error = Some(error);
+                    }
                 }
                 tokio::time::sleep(Duration::from_secs(2)).await;
             }
@@ -1661,10 +1684,11 @@ async fn shutdown_signal() {
 
     #[cfg(unix)]
     let terminate = async {
-        if let Ok(mut sig) =
-            tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())
-        {
-            sig.recv().await;
+        match tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate()) {
+            Ok(mut sig) => {
+                sig.recv().await;
+            }
+            Err(err) => tracing::error!(error = %err, "cannot listen for SIGTERM"),
         }
     };
 

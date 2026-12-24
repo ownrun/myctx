@@ -36,6 +36,9 @@ pub fn report_browser_error<T, E>(result: Result<T, E>, action: &'static str) {
 /// Start the write inside the user gesture and wait for browser confirmation.
 pub fn copy_to_clipboard(write: js_sys::Promise, done: impl FnOnce(bool) + 'static) {
     leptos::task::spawn_local(async move {
-        done(wasm_bindgen_futures::JsFuture::from(write).await.is_ok());
+        let result = wasm_bindgen_futures::JsFuture::from(write).await;
+        let copied = result.is_ok();
+        report_browser_error(result, "copy to clipboard");
+        done(copied);
     });
 }

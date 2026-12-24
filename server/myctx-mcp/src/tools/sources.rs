@@ -1050,32 +1050,15 @@ async fn manage_source_update(
     let new_enabled = input.enabled.unwrap_or(src.enabled);
 
     let cred_update = match &src.config {
-        SourceConfig::Imap(_) => {
-            let binding = src.endpoint_binding().ok_or_else(|| {
+        SourceConfig::Imap(_) => CredentialUpdate::KeepExisting {
+            // `source_username` logs the cause.
+            username: enabled.sync.source_username(&src).map_err(|_| {
                 AppError::tool(
                     McpErrorCode::InternalError,
-                    "Unable to read saved mailbox binding; edit this source in /?tab=sources.",
+                    "Unable to unlock saved mailbox credentials; re-enter them in /?tab=sources.",
                 )
-            })?;
-            let creds = enabled
-                .sync
-                .cipher()
-                .decrypt_for_endpoint(
-                    &binding,
-                    src.key_version,
-                    &src.credentials_enc,
-                    &src.credentials_nonce,
-                )
-                .map_err(|_| {
-                    AppError::tool(
-                        McpErrorCode::InternalError,
-                        "Unable to unlock saved mailbox credentials; re-enter them in /?tab=sources.",
-                    )
-                })?;
-            CredentialUpdate::KeepExisting {
-                username: creds.username.clone(),
-            }
-        }
+            })?,
+        },
         SourceConfig::Paperless(_) => CredentialUpdate::KeepExistingPaperless,
     };
 

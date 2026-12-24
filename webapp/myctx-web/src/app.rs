@@ -385,18 +385,21 @@ pub fn App() -> impl IntoView {
     let load_pending_approvals = move |csrf_token: String| {
         spawn_local(async move {
             let client = ConsoleApi::new(csrf_token);
-            if let Ok(list) = client.secret_approvals(None).await {
-                let now = js_sys::Date::now();
-                let count = list
-                    .iter()
-                    .filter(|a| {
-                        a.decision == ApprovalDecision::Pending
-                            && a.expires_at
-                                .as_deref()
-                                .is_none_or(|iso| js_sys::Date::parse(iso) > now)
-                    })
-                    .count();
-                let _ = set_secret_pending_count.try_set(count);
+            match client.secret_approvals(None).await {
+                Ok(list) => {
+                    let now = js_sys::Date::now();
+                    let count = list
+                        .iter()
+                        .filter(|a| {
+                            a.decision == ApprovalDecision::Pending
+                                && a.expires_at
+                                    .as_deref()
+                                    .is_none_or(|iso| js_sys::Date::parse(iso) > now)
+                        })
+                        .count();
+                    let _ = set_secret_pending_count.try_set(count);
+                }
+                res => myctx_ui::report_browser_error(res, "load pending secret approvals"),
             }
         });
     };
@@ -427,8 +430,11 @@ pub fn App() -> impl IntoView {
                 Ok(MeResponse::SignedOut { .. }) => {
                     set_document_title("myctx");
                     spawn_local(async move {
-                        if let Ok(resp) = ConsoleApi::default().auth_providers().await {
-                            let _ = set_auth_providers.try_set(resp.providers);
+                        match ConsoleApi::default().auth_providers().await {
+                            Ok(resp) => {
+                                let _ = set_auth_providers.try_set(resp.providers);
+                            }
+                            res => myctx_ui::report_browser_error(res, "load sign-in providers"),
                         }
                     });
                     None
@@ -1146,8 +1152,11 @@ pub fn App() -> impl IntoView {
                             show_flash(FlashKind::Err, "Signed out here. Could not open the provider sign-out page.".to_string());
                         }
                         spawn_local(async move {
-                            if let Ok(resp) = ConsoleApi::default().auth_providers().await {
-                                let _ = set_auth_providers.try_set(resp.providers);
+                            match ConsoleApi::default().auth_providers().await {
+                                Ok(resp) => {
+                                    let _ = set_auth_providers.try_set(resp.providers);
+                                }
+                                res => myctx_ui::report_browser_error(res, "load sign-in providers"),
                             }
                         });
                     }
@@ -1199,10 +1208,15 @@ pub fn App() -> impl IntoView {
                             let _ = set_loading_space_tags.try_update(|s| {
                                 s.remove(&space_name);
                             });
-                            if let Ok(ov) = res {
-                                let _ = set_space_tags.try_update(|m| {
-                                    m.insert(space_name, ov.tags);
-                                });
+                            match res {
+                                Ok(ov) => {
+                                    let _ = set_space_tags.try_update(|m| {
+                                        m.insert(space_name, ov.tags);
+                                    });
+                                }
+                                Err(err) => {
+                                    show_flash(FlashKind::Err, format!("Could not load topics: {}", err.message));
+                                }
                             }
                         });
                     }

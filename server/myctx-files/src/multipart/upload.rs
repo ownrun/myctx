@@ -7,7 +7,7 @@ use myctx_blobs::crypto::{
     build_record_aad, derive_lcb2_stream_key, deserialize_sha256_checkpoint, encrypt_lcb2_record,
     seal_lcb2_footer, serialize_sha256_checkpoint, unwrap_session_dek,
 };
-use myctx_blobs::s3::CompletedPart;
+use myctx_blobs::s3::{CompletedPart, S3Error};
 use myctx_blobs::s3_store::S3BlobStore;
 use myctx_core::error::{AppError, UploadErrorCode};
 use myctx_core::types::{
@@ -728,7 +728,20 @@ impl FileTransfers {
                     .await;
                 lease_guard.disarm();
                 return match s3_res {
-                    Err(s3_err) => Err(map_s3_upload_part_error(s3_err)),
+                    Err(s3_err) => {
+                        let http_status = match &s3_err {
+                            S3Error::HttpStatus { status, .. } => Some(*status),
+                            _ => None,
+                        };
+                        tracing::warn!(
+                            upload_id = %upload_id,
+                            part_number,
+                            http_status,
+                            retryable = s3_err.is_retryable(),
+                            "S3 UploadPart failed mid-stream; client must retry"
+                        );
+                        Err(map_s3_upload_part_error(s3_err))
+                    }
                     Ok(_) => Err(AppError::ServiceUnavailable(
                         "Object storage closed connection during part upload; please retry."
                             .to_string(),
