@@ -1,30 +1,24 @@
 use std::sync::Arc;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 use anyhow::Result;
-use myctx_browser_tests::fixtures::{empty_overview, signed_in_me};
+use myctx_browser_tests::fixtures::{
+    api_error, circle_member_view, circle_view, empty_circles_response, empty_overview,
+    signed_in_me,
+};
 use myctx_browser_tests::{NameMatch, RouteAction, WasmTestEnv};
-use myctx_wire::circles::{CircleEnvelope, CircleMemberView, CircleView, CirclesListResponse};
-use tokio::sync::watch;
+use myctx_wire::circles::{CircleEnvelope, CircleView, CirclesListResponse, CreateCircleRequest};
+use tokio::sync::{Mutex, watch};
 
 fn single_owner_family_circles(description: &str) -> CirclesListResponse {
-    CirclesListResponse {
-        circles: vec![CircleView {
-            name: "family".to_string(),
-            description: description.to_string(),
-            auto_co_own: false,
-            my_role: "owner".to_string(),
-            document_count: 1,
-            members: vec![CircleMemberView {
-                member: "alice".to_string(),
-                role: "owner".to_string(),
-                joined_at: "2026-12-20T00:00:00Z".to_string(),
-            }],
-            created_at: "2026-12-20T00:00:00Z".to_string(),
-            archived_at: None,
-        }],
-        known_users: vec!["alice".to_string(), "bob".to_string()],
-    }
+    let mut response = empty_circles_response();
+    response.circles = vec![circle_view(
+        "family",
+        description,
+        vec![circle_member_view("alice", "owner")],
+    )];
+    response.known_users = vec!["alice".to_string(), "bob".to_string()];
+    response
 }
 
 #[tokio::test]
@@ -88,34 +82,19 @@ async fn circles_renders_free_text_invite_input_when_all_known_users_are_members
     page.route_json("**/api/me", signed_in_me()?).await?;
     page.route_json("**/api/content/overview*", empty_overview())
         .await?;
-    page.route_json(
-        "**/api/circles*",
-        CirclesListResponse {
-            circles: vec![CircleView {
-                name: "family".to_string(),
-                description: "Home docs".to_string(),
-                auto_co_own: true,
-                my_role: "owner".to_string(),
-                document_count: 1,
-                created_at: "2026-12-20T00:00:00Z".to_string(),
-                archived_at: None,
-                members: vec![
-                    CircleMemberView {
-                        member: "alice".to_string(),
-                        role: "owner".to_string(),
-                        joined_at: "2026-12-20T00:00:00Z".to_string(),
-                    },
-                    CircleMemberView {
-                        member: "bob".to_string(),
-                        role: "write".to_string(),
-                        joined_at: "2026-12-20T00:00:00Z".to_string(),
-                    },
-                ],
-            }],
-            known_users: vec!["alice".to_string(), "bob".to_string()],
-        },
-    )
-    .await?;
+    let mut family = circle_view(
+        "family",
+        "Home docs",
+        vec![
+            circle_member_view("alice", "owner"),
+            circle_member_view("bob", "write"),
+        ],
+    );
+    family.auto_co_own = true;
+    let mut response = empty_circles_response();
+    response.circles = vec![family];
+    response.known_users = vec!["alice".to_string(), "bob".to_string()];
+    page.route_json("**/api/circles*", response).await?;
 
     // When all known_users are already members, free-text username invite input still renders.
     page.goto(&env.url("/?tab=circles&circle=family")).await?;
@@ -138,13 +117,20 @@ async fn stalled_circle_mutation_times_out_into_reconciliation_lock_and_unlocks_
         .await?;
 
     let get_count = Arc::new(AtomicUsize::new(0));
+    let put_csrf_ok = Arc::new(AtomicBool::new(false));
     let (stalled_put_tx, stalled_put_rx) = watch::channel(false);
     let (reconcile_get_tx, reconcile_get_rx) = watch::channel(false);
 
+    let put_csrf_route = Arc::clone(&put_csrf_ok);
     page.route("**/api/circles/family", move |req| {
+        let put_csrf_route = Arc::clone(&put_csrf_route);
         let mut put_rx = stalled_put_rx.clone();
         async move {
             if req.method == "PUT" {
+                if !req.has_csrf("fixture") {
+                    return RouteAction::json_status(403, api_error("Missing CSRF token"));
+                }
+                put_csrf_route.store(true, Ordering::Release);
                 drop(put_rx.wait_for(|&released| released).await);
                 return RouteAction::Abort;
             }
@@ -188,6 +174,7 @@ async fn stalled_circle_mutation_times_out_into_reconciliation_lock_and_unlocks_
     // Advance past the default 40s api_mutation timeout.
     page.clock().run_for(41_000).await?;
     drop(reconcile_req.await?);
+    assert!(put_csrf_ok.load(Ordering::Acquire));
 
     // Circle must stay locked with an uncertain-outcome banner until reconciliation GET completes.
     let reconcile_banner = page
@@ -218,10 +205,13 @@ async fn circles_crud_creates_circle_archives_toggles_archived_list_and_restores
     page.route_json("**/api/content/overview*", empty_overview())
         .await?;
 
-    let circles_state = Arc::new(tokio::sync::Mutex::new(Vec::<CircleView>::new()));
+    let circles_state = Arc::new(Mutex::new(Vec::<CircleView>::new()));
+    let created_payload: Arc<Mutex<Option<CreateCircleRequest>>> = Arc::new(Mutex::new(None));
     let circles_route = Arc::clone(&circles_state);
+    let created_payload_route = Arc::clone(&created_payload);
     page.route("**/api/circles*", move |req| {
         let circles_route = Arc::clone(&circles_route);
+        let created_payload_route = Arc::clone(&created_payload_route);
         async move {
             let path = req
                 .parsed_url()
@@ -237,41 +227,32 @@ async fn circles_crud_creates_circle_archives_toggles_archived_list_and_restores
                     .filter(|c| include_archived || c.archived_at.is_none())
                     .cloned()
                     .collect();
-                return RouteAction::json(CirclesListResponse {
-                    circles: list,
-                    known_users: vec!["alice".to_string(), "bob".to_string()],
-                });
+                let mut response = empty_circles_response();
+                response.circles = list;
+                response.known_users = vec!["alice".to_string(), "bob".to_string()];
+                return RouteAction::json(response);
+            }
+            if req.method == "POST" && !req.has_csrf("fixture") {
+                return RouteAction::json_status(403, api_error("Missing CSRF token"));
             }
             if req.method == "POST" && path == "/api/circles" {
-                let body = req.post_data_json().unwrap_or_default();
-                let name = body
-                    .get("name")
-                    .and_then(|v| v.as_str())
-                    .unwrap_or("cabin")
-                    .to_string();
-                let description = body
-                    .get("description")
-                    .and_then(|v| v.as_str())
-                    .unwrap_or_default()
-                    .to_string();
-                let auto_co_own = body
-                    .get("auto_co_own")
-                    .and_then(|v| v.as_bool())
-                    .unwrap_or(false);
-                let created = CircleView {
-                    name,
-                    description,
-                    auto_co_own,
-                    my_role: "owner".to_string(),
-                    document_count: 0,
-                    members: vec![CircleMemberView {
-                        member: "alice".to_string(),
-                        role: "owner".to_string(),
-                        joined_at: "2026-12-20T10:00:00Z".to_string(),
-                    }],
-                    created_at: "2026-12-20T10:00:00Z".to_string(),
-                    archived_at: None,
+                let Ok(payload) = req.post_data_as::<CreateCircleRequest>() else {
+                    return RouteAction::json_status(400, api_error("Invalid CreateCircleRequest"));
                 };
+                *created_payload_route.lock().await = Some(payload.clone());
+                let description = payload
+                    .description
+                    .as_ref()
+                    .map(|d| d.as_str().to_string())
+                    .unwrap_or_default();
+                let mut created = circle_view(
+                    payload.name.as_str(),
+                    description,
+                    vec![circle_member_view("alice", "owner")],
+                );
+                created.auto_co_own = payload.auto_co_own.unwrap_or(false);
+                created.document_count = 0;
+                created.created_at = "2026-12-20T10:00:00Z".to_string();
                 circles_route.lock().await.push(created.clone());
                 return RouteAction::json_status(201, CircleEnvelope { circle: created });
             }
@@ -293,7 +274,7 @@ async fn circles_crud_creates_circle_archives_toggles_archived_list_and_restores
                     });
                 }
             }
-            RouteAction::Continue
+            RouteAction::method_not_allowed(&req.method)
         }
     })
     .await?;
@@ -315,6 +296,22 @@ async fn circles_crud_creates_circle_archives_toggles_archived_list_and_restores
         .filter_has_text(NameMatch::exact("cabin"))
         .wait_for()
         .await?;
+    let recorded_create = created_payload.lock().await.clone();
+    assert_eq!(
+        recorded_create.as_ref().map(|r| r.name.as_str()),
+        Some("cabin")
+    );
+    assert_eq!(
+        recorded_create
+            .as_ref()
+            .and_then(|r| r.description.as_ref())
+            .map(|d| d.as_str()),
+        Some("Shared mountain cabin notes")
+    );
+    assert_eq!(
+        recorded_create.as_ref().and_then(|r| r.auto_co_own),
+        Some(false)
+    );
 
     // 2. Archive behind ConfirmModal: automatically returns to directory list with archived circle hidden.
     page.get_by_role("button", Some(NameMatch::exact("Archive")))

@@ -39,11 +39,23 @@ impl RouteRequest {
         serde_json::from_str(raw).with_context(|| format!("parse JSON body from {}", self.url))
     }
 
+    /// Deserialize the request body into a typed `myctx-wire` request payload.
+    pub fn post_data_as<T: serde::de::DeserializeOwned>(&self) -> Result<T> {
+        let raw = self.post_data.as_deref().unwrap_or("");
+        serde_json::from_str(raw)
+            .with_context(|| format!("deserialize typed JSON body from {}", self.url))
+    }
+
     pub fn header(&self, name: &str) -> Option<&str> {
         self.headers
             .iter()
             .find(|(k, _)| k.eq_ignore_ascii_case(name))
             .map(|(_, v)| v.as_str())
+    }
+
+    /// Return `true` when `x-csrf-token` matches `expected`.
+    pub fn has_csrf(&self, expected: &str) -> bool {
+        self.header("x-csrf-token") == Some(expected)
     }
 
     /// Return the first decoded query parameter value matching `key`, if present.
@@ -70,6 +82,14 @@ pub enum RouteAction {
 }
 
 impl RouteAction {
+    /// Fail closed with HTTP 405 Method Not Allowed for unexpected request methods.
+    pub fn method_not_allowed(method: &str) -> Self {
+        Self::json_status(
+            405,
+            crate::fixtures::api_error(format!("Unexpected HTTP method: {method}")),
+        )
+    }
+
     pub fn json(value: impl serde::Serialize) -> Self {
         Self::json_status(200, value)
     }
@@ -555,10 +575,6 @@ impl Page {
             }
             tokio::time::sleep(polling).await;
         }
-    }
-
-    pub async fn wait_for_timeout(&self, duration: Duration) {
-        tokio::time::sleep(duration).await;
     }
 
     /// Wait for the next matching browser HTTP request URL (using CDP `Network.requestWillBeSent`).
@@ -1087,26 +1103,16 @@ async fn handle_paused_request(
         .and_then(Value::as_str)
         .map(str::to_string);
 
-    // Match routes in LIFO order (most recently registered wins, matching Playwright).
-    let matched_handler = {
+    // Match routes in LIFO order (most recently registered wins); returning `RouteAction::Continue`
+    // falls through to earlier matching handlers before continuing to the network (Playwright `route.fallback()`).
+    let matched_handlers: Vec<RouteHandler> = {
         let guard = routes.lock().await;
         guard
             .iter()
             .rev()
-            .find(|r| url_matches_glob(&r.pattern, &url))
+            .filter(|r| url_matches_glob(&r.pattern, &url))
             .map(|r| Arc::clone(&r.handler))
-    };
-
-    let Some(handler) = matched_handler else {
-        drop(
-            conn.send(
-                Some(&session_id),
-                "Fetch.continueRequest",
-                json!({ "requestId": request_id }),
-            )
-            .await,
-        );
-        return;
+            .collect()
     };
 
     let req_url = url.clone();
@@ -1116,25 +1122,8 @@ async fn handle_paused_request(
         headers,
         post_data,
     };
-    let action = match AssertUnwindSafe(handler(req)).catch_unwind().await {
-        Ok(action) => action,
-        Err(payload) => {
-            let panic_msg = payload
-                .downcast_ref::<&str>()
-                .map(|s| (*s).to_string())
-                .or_else(|| payload.downcast_ref::<String>().cloned())
-                .unwrap_or_else(|| "unknown panic payload".to_string());
-            page_errors
-                .lock()
-                .await
-                .push(format!("Route handler panicked for {req_url}: {panic_msg}"));
-            RouteAction::text(
-                500,
-                "text/plain; charset=utf-8",
-                format!("Route handler panicked: {panic_msg}"),
-            )
-        }
-    };
+
+    let action = resolve_route_action(matched_handlers, &req, &req_url, &page_errors).await;
     match action {
         RouteAction::Fulfill {
             status,
@@ -1194,6 +1183,41 @@ async fn handle_paused_request(
     }
 }
 
+/// Execute matching route handlers in LIFO order, falling through to earlier handlers
+/// whenever a handler returns [`RouteAction::Continue`].
+async fn resolve_route_action(
+    matched_handlers: Vec<RouteHandler>,
+    req: &RouteRequest,
+    req_url: &str,
+    page_errors: &Arc<Mutex<Vec<String>>>,
+) -> RouteAction {
+    for handler in matched_handlers {
+        let action = match AssertUnwindSafe(handler(req.clone())).catch_unwind().await {
+            Ok(action) => action,
+            Err(payload) => {
+                let panic_msg = payload
+                    .downcast_ref::<&str>()
+                    .map(|s| (*s).to_string())
+                    .or_else(|| payload.downcast_ref::<String>().cloned())
+                    .unwrap_or_else(|| "unknown panic payload".to_string());
+                page_errors
+                    .lock()
+                    .await
+                    .push(format!("Route handler panicked for {req_url}: {panic_msg}"));
+                return RouteAction::text(
+                    500,
+                    "text/plain; charset=utf-8",
+                    format!("Route handler panicked: {panic_msg}"),
+                );
+            }
+        };
+        if !matches!(action, RouteAction::Continue) {
+            return action;
+        }
+    }
+    RouteAction::Continue
+}
+
 /// Return `true` when a CDP error was caused by a concurrent page navigation/redirect
 /// tearing down the execution context mid-poll (retryable until the locator/page deadline).
 pub(crate) fn is_transient_nav_error(err: &anyhow::Error) -> bool {
@@ -1240,13 +1264,15 @@ pub fn url_matches_glob(pattern: &str, url: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use std::collections::HashMap;
+    use std::sync::Arc;
 
     use anyhow::{Result, anyhow};
-    use serde_json::json;
+    use serde_json::{Value, json};
+    use tokio::sync::Mutex;
 
     use super::{
-        RouteAction, RouteRequest, WaitResponse, is_transient_nav_error, parse_key_combo,
-        resolve_key_spec, url_matches_glob,
+        RouteAction, RouteHandler, RouteRequest, WaitResponse, is_transient_nav_error,
+        parse_key_combo, resolve_key_spec, resolve_route_action, url_matches_glob,
     };
 
     #[test]
@@ -1332,7 +1358,27 @@ mod tests {
         assert_eq!(req.query_param("limit").as_deref(), Some("20"));
         assert_eq!(req.query_param("missing"), None);
         assert_eq!(req.header("x-csrf-token"), Some("tok123"));
+        assert!(req.has_csrf("tok123"));
+        assert!(!req.has_csrf("wrong"));
         assert_eq!(req.post_data_json()?, json!({ "title": "Home" }));
+        #[derive(serde::Deserialize, Debug, PartialEq, Eq)]
+        struct TitlePayload {
+            title: String,
+        }
+        assert_eq!(
+            req.post_data_as::<TitlePayload>()?,
+            TitlePayload {
+                title: "Home".to_string(),
+            }
+        );
+
+        let RouteAction::Fulfill {
+            status: mna_status, ..
+        } = RouteAction::method_not_allowed("DELETE")
+        else {
+            anyhow::bail!("expected Fulfill variant for 405");
+        };
+        assert_eq!(mna_status, 405);
 
         let action = RouteAction::json(json!({ "ok": true })).with_header("x-test", "1");
         let RouteAction::Fulfill {
@@ -1373,6 +1419,30 @@ mod tests {
         };
         assert_eq!(err_status, 500);
         assert!(String::from_utf8_lossy(&err_body).contains("boom"));
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn route_continue_falls_through_to_earlier_matching_handler() -> Result<()> {
+        let req = RouteRequest {
+            url: "http://127.0.0.1:4175/api/content/documents/1/relations".to_string(),
+            method: "GET".to_string(),
+            headers: HashMap::new(),
+            post_data: None,
+        };
+        let newer: RouteHandler = Arc::new(|_| Box::pin(async { RouteAction::Continue }));
+        let earlier: RouteHandler =
+            Arc::new(|_| Box::pin(async { RouteAction::json(json!({ "from": "earlier" })) }));
+        let page_errors = Arc::new(Mutex::new(Vec::new()));
+        let RouteAction::Fulfill { status, body, .. } =
+            resolve_route_action(vec![newer, earlier], &req, &req.url, &page_errors).await
+        else {
+            anyhow::bail!("expected Fulfill from earlier handler after Continue");
+        };
+        assert_eq!(status, 200);
+        let parsed: Value = serde_json::from_slice(&body)?;
+        assert_eq!(parsed, json!({ "from": "earlier" }));
+        assert!(page_errors.lock().await.is_empty());
         Ok(())
     }
 }

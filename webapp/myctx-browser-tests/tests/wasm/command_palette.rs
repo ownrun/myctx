@@ -92,6 +92,7 @@ async fn command_palette_live_search_hands_off_in_flight_preview_on_enter_reuses
     })
     .await?;
 
+    page.clock().install(None).await?;
     page.goto(&env.url("/")).await?;
     page.get_by_text(NameMatch::exact("Recent Note"))
         .wait_for()
@@ -120,6 +121,7 @@ async fn command_palette_live_search_hands_off_in_flight_preview_on_enter_reuses
         raw.contains("/api/content/documents") && raw.contains("q=repo+review")
     });
     input.fill("repo review").await?;
+    page.clock().run_for(250).await?;
     drop(first_req.await?);
     input.press("Enter").await?;
     let after_enter_url = Url::parse(&page.url().await?)?;
@@ -140,12 +142,13 @@ async fn command_palette_live_search_hands_off_in_flight_preview_on_enter_reuses
     page.keyboard().press("Control+k").await?;
     input.wait_for().await?;
     input.fill("boiler").await?;
+    page.clock().run_for(250).await?;
     palette
         .get_by_role("option", Some(NameMatch::regex("Result for boiler")))
         .wait_for()
         .await?;
     input.fill("boiler   ").await?;
-    page.wait_for_timeout(Duration::from_millis(250)).await;
+    page.clock().run_for(250).await?;
     let calls_after_space = search_calls.lock().await.clone();
     assert_eq!(
         calls_after_space,
@@ -591,15 +594,7 @@ async fn command_palette_overflowing_results_do_not_squish_or_overlap_snippets()
     page.route("**/api/content/documents*", move |req| {
         let docs = docs.clone();
         async move {
-            let url = Url::parse(&req.url).ok();
-            let q = url
-                .as_ref()
-                .and_then(|u| {
-                    u.query_pairs()
-                        .find(|(k, _)| k == "q")
-                        .map(|(_, v)| v.into_owned())
-                })
-                .unwrap_or_default();
+            let q = req.query_param("q").unwrap_or_default();
             if q.is_empty() {
                 RouteAction::json(empty_documents_response())
             } else {

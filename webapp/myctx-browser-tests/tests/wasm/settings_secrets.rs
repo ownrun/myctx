@@ -4,110 +4,82 @@ use std::time::Duration;
 use anyhow::{Context, Result};
 use chrono::{DateTime, SecondsFormat};
 use myctx_browser_tests::fixtures::{
-    AGENT_1, AGENT_2, CONN_1, FIELD_1, empty_overview, future_expiry_iso, signed_in_secrets_me,
+    AGENT_2, FIELD_1, api_error, empty_overview, future_expiry_iso, secret_approval_view,
+    signed_in_secrets_me,
 };
-use myctx_browser_tests::{NameMatch, RouteAction, WasmTestEnv};
-use myctx_types::{AgentId, ConnectionId, SecretFieldId};
+use myctx_browser_tests::{NameMatch, Page, RouteAction, WasmTestEnv};
+use myctx_types::AgentId;
 use myctx_wire::OkResponse;
-use myctx_wire::agents::{ApprovalDecision, SecretApprovalView};
-use serde_json::{Value, json};
+use myctx_wire::agents::{AgentView, ApprovalDecision};
+use myctx_wire::content::{ApprovalAction, ApprovalDecisionRequest};
 use tokio::sync::Mutex;
-use uuid::uuid;
+use uuid::{Uuid, uuid};
 
 // Deterministic fixed epoch: 2025-12-20T12:00:00Z.
 const FIXED_NOW_MS: i64 = 1_766_232_000_000;
 const FIXED_NOW_MS_F64: f64 = 1_766_232_000_000.0;
 
-#[tokio::test]
-async fn settings_secrets_tab_resolves_approval_hash_deep_link_details_reactive_expiry_and_shared_redirect()
--> Result<()> {
-    let env = WasmTestEnv::shared().await?;
-    let page = env.new_page().await?;
-    page.clock().pause_at(FIXED_NOW_MS_F64).await?;
+const DEEP_LINK_APPROVAL_ID: Uuid = uuid!("55555555-5555-4555-8555-555555555555");
+const SHARED_GRANT_ID: Uuid = uuid!("aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa");
+const ROUTER_DOC_ID: Uuid = uuid!("66666666-6666-4666-8666-666666666666");
 
+const HOME_VAULT_DOC_ID: Uuid = uuid!("01950000-0000-7000-8000-00000000e401");
+const REQ_ALLOW_ID: Uuid = uuid!("01950000-0000-7000-8000-00000000e402");
+const REQ_DENY_ID: Uuid = uuid!("01950000-0000-7000-8000-00000000e403");
+const BACKUP_GRANT_ID: Uuid = uuid!("01950000-0000-7000-8000-00000000e404");
+
+struct DeepLinkApprovalRoutes {
+    posted_body: Arc<Mutex<Option<ApprovalDecisionRequest>>>,
+    post_checks: Arc<Mutex<Vec<(String, bool)>>>,
+}
+
+async fn setup_deep_link_approval_routes(page: &Page) -> Result<DeepLinkApprovalRoutes> {
     page.route_json("**/api/me", signed_in_secrets_me()?)
         .await?;
     page.route_json("**/api/content/overview*", empty_overview())
         .await?;
 
-    let approval_id = uuid!("55555555-5555-4555-8555-555555555555");
-    let shared_grant_id = uuid!("aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa");
-    let doc_id = uuid!("66666666-6666-4666-8666-666666666666");
-    let agent_1 = AgentId::try_new(AGENT_1)?;
-    let conn_1 = ConnectionId::try_new(CONN_1)?;
-    let field_1 = SecretFieldId::try_new(FIELD_1)?;
     let short_expiry = DateTime::from_timestamp_millis(FIXED_NOW_MS + 4_000)
         .context("build fixed expiry timestamp")?
         .to_rfc3339_opts(SecondsFormat::Millis, true);
 
+    let mut base_pending = secret_approval_view(
+        DEEP_LINK_APPROVAL_ID,
+        ROUTER_DOC_ID,
+        "Router Credentials",
+        "wifi_password",
+        ApprovalDecision::Pending,
+    )?;
+    base_pending.expires_at = Some(short_expiry);
+    base_pending.nested = Some(true);
+
+    let mut shared_grant = secret_approval_view(
+        SHARED_GRANT_ID,
+        ROUTER_DOC_ID,
+        "Router Credentials",
+        "wifi_password",
+        ApprovalDecision::Always,
+    )?;
+    shared_grant.reported_name = None;
+    shared_grant.requested_at = "2026-12-20T11:00:00Z".to_string();
+    shared_grant.granted_at = Some("2026-12-20T11:01:00Z".to_string());
+    shared_grant.nested = Some(false);
+
     let decision = Arc::new(Mutex::new(ApprovalDecision::Pending));
-    let posted_body: Arc<Mutex<Option<Value>>> = Arc::new(Mutex::new(None));
-    let post_checks = Arc::new(Mutex::new(Vec::<(String, Option<String>)>::new()));
+    let posted_body: Arc<Mutex<Option<ApprovalDecisionRequest>>> = Arc::new(Mutex::new(None));
+    let post_checks = Arc::new(Mutex::new(Vec::<(String, bool)>::new()));
 
     let decision_get = Arc::clone(&decision);
     page.route("**/api/secret-approvals", move |_| {
         let decision_get = Arc::clone(&decision_get);
-        let short_expiry = short_expiry.clone();
-        let agent_1 = agent_1.clone();
-        let conn_1 = conn_1.clone();
-        let field_1 = field_1.clone();
+        let mut pending = base_pending.clone();
+        let shared = shared_grant.clone();
         async move {
             let current_decision = *decision_get.lock().await;
-            let granted_at = if current_decision.is_pending() {
-                None
-            } else {
-                Some("2026-12-20T12:01:00Z".to_string())
-            };
-            RouteAction::json(vec![
-                SecretApprovalView {
-                    id: approval_id,
-                    document_id: doc_id,
-                    title: Some("Router Credentials".to_string()),
-                    space: Some("alice".to_string()),
-                    key: "wifi_password".to_string(),
-                    file_id: None,
-                    issuer: "https://idp.example.com".to_string(),
-                    client_id: "dyn$bot".to_string(),
-                    connection_id: conn_1.clone(),
-                    agent_id: agent_1.clone(),
-                    access_agent_id: Some(agent_1.clone()),
-                    default_name: Some("Research Bot".to_string()),
-                    custom_name: None,
-                    reported_name: Some("Desktop Client".to_string()),
-                    field_id: field_1.clone(),
-                    can_remember: true,
-                    decision: current_decision,
-                    requested_at: "2026-12-20T12:00:00Z".to_string(),
-                    granted_at,
-                    expires_at: Some(short_expiry),
-                    available: true,
-                    nested: Some(true),
-                },
-                SecretApprovalView {
-                    id: shared_grant_id,
-                    document_id: doc_id,
-                    title: Some("Router Credentials".to_string()),
-                    space: Some("alice".to_string()),
-                    key: "wifi_password".to_string(),
-                    file_id: None,
-                    issuer: "https://idp.example.com".to_string(),
-                    client_id: "dyn$bot".to_string(),
-                    connection_id: conn_1,
-                    agent_id: agent_1.clone(),
-                    access_agent_id: Some(agent_1),
-                    default_name: Some("Research Bot".to_string()),
-                    custom_name: None,
-                    reported_name: None,
-                    field_id: field_1,
-                    can_remember: true,
-                    decision: ApprovalDecision::Always,
-                    requested_at: "2026-12-20T11:00:00Z".to_string(),
-                    granted_at: Some("2026-12-20T11:01:00Z".to_string()),
-                    expires_at: None,
-                    available: true,
-                    nested: Some(false),
-                },
-            ])
+            pending.decision = current_decision;
+            pending.granted_at =
+                (!current_decision.is_pending()).then(|| "2026-12-20T12:01:00Z".to_string());
+            RouteAction::json(vec![pending, shared])
         }
     })
     .await?;
@@ -116,19 +88,29 @@ async fn settings_secrets_tab_resolves_approval_hash_deep_link_details_reactive_
     let posted_body_route = Arc::clone(&posted_body);
     let post_checks_route = Arc::clone(&post_checks);
     page.route(
-        format!("**/api/secret-approvals/{approval_id}"),
+        format!("**/api/secret-approvals/{DEEP_LINK_APPROVAL_ID}"),
         move |req| {
             let decision_post = Arc::clone(&decision_post);
             let posted_body_route = Arc::clone(&posted_body_route);
             let post_checks_route = Arc::clone(&post_checks_route);
             async move {
-                let csrf = req.header("x-csrf-token").map(str::to_string);
-                let body = req.post_data_json().unwrap_or(Value::Null);
-                post_checks_route.lock().await.push((req.method, csrf));
-                if let Some(action) = body.get("action").and_then(Value::as_str)
-                    && let Ok(parsed) = action.parse::<ApprovalDecision>()
-                {
-                    *decision_post.lock().await = parsed;
+                let csrf_ok = req.has_csrf("fixture");
+                if !csrf_ok {
+                    return RouteAction::json_status(403, api_error("Missing CSRF token"));
+                }
+                let Ok(body) = req.post_data_as::<ApprovalDecisionRequest>() else {
+                    return RouteAction::json_status(
+                        400,
+                        api_error("Invalid ApprovalDecisionRequest"),
+                    );
+                };
+                post_checks_route.lock().await.push((req.method, csrf_ok));
+                match body.action {
+                    ApprovalAction::Once => *decision_post.lock().await = ApprovalDecision::Once,
+                    ApprovalAction::Always => {
+                        *decision_post.lock().await = ApprovalDecision::Always;
+                    }
+                    _ => {}
                 }
                 *posted_body_route.lock().await = Some(body);
                 RouteAction::json(OkResponse::OK)
@@ -137,7 +119,128 @@ async fn settings_secrets_tab_resolves_approval_hash_deep_link_details_reactive_
     )
     .await?;
 
-    page.goto(&env.url(&format!("/?tab=secrets#approval-{approval_id}")))
+    Ok(DeepLinkApprovalRoutes {
+        posted_body,
+        post_checks,
+    })
+}
+
+async fn setup_secret_decisions_routes(
+    page: &Page,
+    initial_allow_decision: ApprovalDecision,
+) -> Result<Arc<Mutex<Vec<ApprovalDecisionRequest>>>> {
+    let agent_2 = AgentId::try_new(AGENT_2)?;
+    let future_expiry = future_expiry_iso(3_600);
+
+    page.route_json("**/api/me", signed_in_secrets_me()?)
+        .await?;
+    page.route_json("**/api/content/overview*", empty_overview())
+        .await?;
+    page.route_json("**/api/agents*", Vec::<AgentView>::new())
+        .await?;
+
+    let mut row_allow = secret_approval_view(
+        REQ_ALLOW_ID,
+        HOME_VAULT_DOC_ID,
+        "Home Vault",
+        "wifi_password",
+        initial_allow_decision,
+    )?;
+    row_allow.default_name = Some("Helper Bot".to_string());
+    row_allow.reported_name = None;
+    row_allow.expires_at = initial_allow_decision
+        .is_pending()
+        .then(|| future_expiry.clone());
+    row_allow.nested = Some(false);
+
+    let mut row_backup = secret_approval_view(
+        BACKUP_GRANT_ID,
+        HOME_VAULT_DOC_ID,
+        "Home Vault",
+        "wifi_password",
+        ApprovalDecision::Always,
+    )?;
+    row_backup.client_id = "dyn$bot2".to_string();
+    row_backup.agent_id = agent_2.clone();
+    row_backup.access_agent_id = Some(agent_2);
+    row_backup.default_name = Some("Backup Bot".to_string());
+    row_backup.reported_name = None;
+    row_backup.requested_at = "2026-12-20T11:00:00Z".to_string();
+    row_backup.granted_at = Some("2026-12-20T11:01:00Z".to_string());
+    row_backup.nested = Some(false);
+
+    let mut row_deny = secret_approval_view(
+        REQ_DENY_ID,
+        HOME_VAULT_DOC_ID,
+        "Home Vault",
+        "alarm_code",
+        ApprovalDecision::Pending,
+    )?;
+    row_deny.default_name = Some("Helper Bot".to_string());
+    row_deny.reported_name = None;
+    row_deny.requested_at = "2026-12-20T12:01:00Z".to_string();
+    row_deny.expires_at = Some(future_expiry);
+    row_deny.nested = Some(false);
+
+    let rows = Arc::new(Mutex::new(vec![row_allow, row_backup, row_deny]));
+    let decisions: Arc<Mutex<Vec<ApprovalDecisionRequest>>> = Arc::new(Mutex::new(Vec::new()));
+
+    let rows_route = Arc::clone(&rows);
+    let decisions_route = Arc::clone(&decisions);
+    page.route("**/api/secret-approvals*", move |req| {
+        let rows_route = Arc::clone(&rows_route);
+        let decisions_route = Arc::clone(&decisions_route);
+        async move {
+            if req.method == "GET" {
+                return RouteAction::json(rows_route.lock().await.clone());
+            }
+            if req.method == "POST" {
+                if !req.has_csrf("fixture") {
+                    return RouteAction::json_status(403, api_error("Missing CSRF token"));
+                }
+                let Ok(body) = req.post_data_as::<ApprovalDecisionRequest>() else {
+                    return RouteAction::json_status(
+                        400,
+                        api_error("Invalid ApprovalDecisionRequest"),
+                    );
+                };
+                decisions_route.lock().await.push(body.clone());
+                let mut guard = rows_route.lock().await;
+                match body.action {
+                    ApprovalAction::Always => {
+                        if let Some(r) = guard.iter_mut().find(|r| r.id == REQ_ALLOW_ID) {
+                            r.decision = ApprovalDecision::Always;
+                            r.granted_at = Some("2026-12-20T12:02:00Z".to_string());
+                            r.expires_at = None;
+                        }
+                    }
+                    ApprovalAction::Deny => {
+                        guard.retain(|r| r.id != REQ_DENY_ID);
+                    }
+                    ApprovalAction::RevokeField => {
+                        guard.clear();
+                    }
+                    _ => {}
+                }
+                return RouteAction::json(OkResponse::OK);
+            }
+            RouteAction::method_not_allowed(&req.method)
+        }
+    })
+    .await?;
+
+    Ok(decisions)
+}
+
+#[tokio::test]
+async fn settings_secrets_approval_deep_link_shows_nested_details_allows_once_and_expires_reactively()
+-> Result<()> {
+    let env = WasmTestEnv::shared().await?;
+    let page = env.new_page().await?;
+    page.clock().pause_at(FIXED_NOW_MS_F64).await?;
+    let routes = setup_deep_link_approval_routes(&page).await?;
+
+    page.goto(&env.url(&format!("/?tab=secrets#approval-{DEEP_LINK_APPROVAL_ID}")))
         .await?;
     page.get_by_text("This includes all values inside the selected field.")
         .wait_for()
@@ -166,15 +269,15 @@ async fn settings_secrets_tab_resolves_approval_hash_deep_link_details_reactive_
     page.get_by_text("Approved. Go back to the chat and retry the request.")
         .wait_for()
         .await?;
-    let recorded_posts = post_checks.lock().await.clone();
-    assert_eq!(
-        recorded_posts,
-        vec![("POST".to_string(), Some("fixture".to_string()))]
-    );
-    let recorded_body = posted_body.lock().await.clone();
+    let recorded_posts = routes.post_checks.lock().await.clone();
+    assert_eq!(recorded_posts, vec![("POST".to_string(), true)]);
+    let recorded_body = routes.posted_body.lock().await.clone();
     assert_eq!(
         recorded_body,
-        Some(json!({ "action": "once", "expected_ids": null }))
+        Some(ApprovalDecisionRequest {
+            action: ApprovalAction::Once,
+            expected_ids: None,
+        })
     );
 
     // Advance clock past `short_expiry`: focused one-time grant expires reactively!
@@ -183,10 +286,26 @@ async fn settings_secrets_tab_resolves_approval_hash_deep_link_details_reactive_
         .wait_for()
         .await?;
 
+    page.close().await
+}
+
+#[tokio::test]
+async fn settings_secrets_shared_hash_redirects_to_field_detail_route() -> Result<()> {
+    let env = WasmTestEnv::shared().await?;
+    let page = env.new_page().await?;
+    page.clock().pause_at(FIXED_NOW_MS_F64).await?;
+    let _routes = setup_deep_link_approval_routes(&page).await?;
+
+    page.goto(&env.url(&format!("/?tab=secrets#approval-{DEEP_LINK_APPROVAL_ID}")))
+        .await?;
+    page.get_by_text("This includes all values inside the selected field.")
+        .wait_for()
+        .await?;
+
     // `#shared-<uuid>` hashchange resolves and replaces route to `?tab=secrets&field=<FIELD_1>`.
     let _ = page
         .eval_json(&format!(
-            "(() => {{ window.location.hash = '#shared-{shared_grant_id}'; }})()"
+            "(() => {{ window.location.hash = '#shared-{SHARED_GRANT_ID}'; }})()"
         ))
         .await?;
     let _ = page
@@ -198,6 +317,7 @@ async fn settings_secrets_tab_resolves_approval_hash_deep_link_details_reactive_
             None,
         )
         .await?;
+
     page.close().await
 }
 
@@ -206,69 +326,40 @@ async fn settings_secrets_shared_table_shows_granted_key_and_excludes_pending_ke
     let env = WasmTestEnv::shared().await?;
     let page = env.new_page().await?;
     let doc_id = uuid!("01950000-0000-7000-8000-00000000e201");
-    let agent_1 = AgentId::try_new(AGENT_1)?;
-    let conn_1 = ConnectionId::try_new(CONN_1)?;
-    let field_1 = SecretFieldId::try_new(FIELD_1)?;
     let future_expiry = future_expiry_iso(3_600);
 
     page.route_json("**/api/me", signed_in_secrets_me()?)
         .await?;
     page.route_json("**/api/content/overview*", empty_overview())
         .await?;
-    page.route_json(
-        "**/api/secret-approvals*",
-        vec![
-            SecretApprovalView {
-                id: uuid!("01950000-0000-7000-8000-00000000e301"),
-                document_id: doc_id,
-                title: Some("Policy".to_string()),
-                space: Some("family".to_string()),
-                key: "policy_number".to_string(),
-                file_id: None,
-                issuer: "https://idp.example.com".to_string(),
-                client_id: "dyn$bot".to_string(),
-                connection_id: conn_1.clone(),
-                agent_id: agent_1.clone(),
-                access_agent_id: Some(agent_1.clone()),
-                default_name: Some("Research Bot".to_string()),
-                custom_name: None,
-                reported_name: Some("codex-mcp-client".to_string()),
-                field_id: field_1.clone(),
-                can_remember: true,
-                decision: ApprovalDecision::Pending,
-                requested_at: "2026-12-20T12:00:00Z".to_string(),
-                granted_at: None,
-                expires_at: Some(future_expiry),
-                available: true,
-                nested: Some(false),
-            },
-            SecretApprovalView {
-                id: uuid!("01950000-0000-7000-8000-00000000e302"),
-                document_id: doc_id,
-                title: Some("Policy".to_string()),
-                space: Some("family".to_string()),
-                key: "agent_pin".to_string(),
-                file_id: None,
-                issuer: "https://idp.example.com".to_string(),
-                client_id: "dyn$bot".to_string(),
-                connection_id: conn_1,
-                agent_id: agent_1.clone(),
-                access_agent_id: Some(agent_1),
-                default_name: Some("Research Bot".to_string()),
-                custom_name: None,
-                reported_name: None,
-                field_id: field_1,
-                can_remember: true,
-                decision: ApprovalDecision::Always,
-                requested_at: "2026-12-20T11:00:00Z".to_string(),
-                granted_at: Some("2026-12-20T11:01:00Z".to_string()),
-                expires_at: None,
-                available: true,
-                nested: Some(false),
-            },
-        ],
-    )
-    .await?;
+
+    let mut pending = secret_approval_view(
+        uuid!("01950000-0000-7000-8000-00000000e301"),
+        doc_id,
+        "Policy",
+        "policy_number",
+        ApprovalDecision::Pending,
+    )?;
+    pending.space = Some("family".to_string());
+    pending.reported_name = Some("codex-mcp-client".to_string());
+    pending.expires_at = Some(future_expiry);
+    pending.nested = Some(false);
+
+    let mut granted = secret_approval_view(
+        uuid!("01950000-0000-7000-8000-00000000e302"),
+        doc_id,
+        "Policy",
+        "agent_pin",
+        ApprovalDecision::Always,
+    )?;
+    granted.space = Some("family".to_string());
+    granted.reported_name = None;
+    granted.requested_at = "2026-12-20T11:00:00Z".to_string();
+    granted.granted_at = Some("2026-12-20T11:01:00Z".to_string());
+    granted.nested = Some(false);
+
+    page.route_json("**/api/secret-approvals*", vec![pending, granted])
+        .await?;
 
     // Shared-secrets table picks granted `agent_pin`, NOT pending `policy_number`.
     page.goto(&env.url("/?tab=secrets")).await?;
@@ -287,142 +378,13 @@ async fn settings_secrets_shared_table_shows_granted_key_and_excludes_pending_ke
 }
 
 #[tokio::test]
-async fn settings_secrets_allows_always_denies_and_revokes_all_behind_confirm_modal() -> Result<()>
-{
+async fn settings_secrets_always_allows_and_denies_pending_request_via_hashchange() -> Result<()> {
     let env = WasmTestEnv::shared().await?;
     let page = env.new_page().await?;
-    let doc_id = uuid!("01950000-0000-7000-8000-00000000e401");
-    let req_allow_id = uuid!("01950000-0000-7000-8000-00000000e402");
-    let req_deny_id = uuid!("01950000-0000-7000-8000-00000000e403");
-    let agent_1 = AgentId::try_new(AGENT_1)?;
-    let agent_2 = AgentId::try_new(AGENT_2)?;
-    let field_1 = SecretFieldId::try_new(FIELD_1)?;
-    let conn_1 = ConnectionId::try_new(CONN_1)?;
-    let future_expiry = future_expiry_iso(3_600);
-
-    page.route_json("**/api/me", signed_in_secrets_me()?)
-        .await?;
-    page.route_json("**/api/content/overview*", empty_overview())
-        .await?;
-    page.route_json(
-        "**/api/agents*",
-        Vec::<myctx_wire::agents::AgentView>::new(),
-    )
-    .await?;
-
-    let rows = Arc::new(Mutex::new(vec![
-        SecretApprovalView {
-            id: req_allow_id,
-            document_id: doc_id,
-            title: Some("Home Vault".to_string()),
-            space: Some("alice".to_string()),
-            key: "wifi_password".to_string(),
-            file_id: None,
-            issuer: "https://idp.example.com".to_string(),
-            client_id: "dyn$bot".to_string(),
-            connection_id: conn_1.clone(),
-            agent_id: agent_1.clone(),
-            access_agent_id: Some(agent_1.clone()),
-            default_name: Some("Helper Bot".to_string()),
-            custom_name: None,
-            reported_name: None,
-            field_id: field_1.clone(),
-            can_remember: true,
-            decision: ApprovalDecision::Pending,
-            requested_at: "2026-12-20T12:00:00Z".to_string(),
-            granted_at: None,
-            expires_at: Some(future_expiry.clone()),
-            available: true,
-            nested: Some(false),
-        },
-        SecretApprovalView {
-            id: uuid!("01950000-0000-7000-8000-00000000e404"),
-            document_id: doc_id,
-            title: Some("Home Vault".to_string()),
-            space: Some("alice".to_string()),
-            key: "wifi_password".to_string(),
-            file_id: None,
-            issuer: "https://idp.example.com".to_string(),
-            client_id: "dyn$bot2".to_string(),
-            connection_id: conn_1.clone(),
-            agent_id: agent_2.clone(),
-            access_agent_id: Some(agent_2),
-            default_name: Some("Backup Bot".to_string()),
-            custom_name: None,
-            reported_name: None,
-            field_id: field_1.clone(),
-            can_remember: true,
-            decision: ApprovalDecision::Always,
-            requested_at: "2026-12-20T11:00:00Z".to_string(),
-            granted_at: Some("2026-12-20T11:01:00Z".to_string()),
-            expires_at: None,
-            available: true,
-            nested: Some(false),
-        },
-        SecretApprovalView {
-            id: req_deny_id,
-            document_id: doc_id,
-            title: Some("Home Vault".to_string()),
-            space: Some("alice".to_string()),
-            key: "alarm_code".to_string(),
-            file_id: None,
-            issuer: "https://idp.example.com".to_string(),
-            client_id: "dyn$bot".to_string(),
-            connection_id: conn_1,
-            agent_id: agent_1.clone(),
-            access_agent_id: Some(agent_1),
-            default_name: Some("Helper Bot".to_string()),
-            custom_name: None,
-            reported_name: None,
-            field_id: field_1.clone(),
-            can_remember: true,
-            decision: ApprovalDecision::Pending,
-            requested_at: "2026-12-20T12:01:00Z".to_string(),
-            granted_at: None,
-            expires_at: Some(future_expiry),
-            available: true,
-            nested: Some(false),
-        },
-    ]));
-    let actions: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
-
-    let rows_route = Arc::clone(&rows);
-    let actions_route = Arc::clone(&actions);
-    page.route("**/api/secret-approvals*", move |req| {
-        let rows_route = Arc::clone(&rows_route);
-        let actions_route = Arc::clone(&actions_route);
-        async move {
-            if req.method == "GET" {
-                return RouteAction::json(rows_route.lock().await.clone());
-            }
-            if req.method == "POST" {
-                let action = req
-                    .post_data_json()
-                    .ok()
-                    .and_then(|v| v.get("action").and_then(|a| a.as_str()).map(str::to_string))
-                    .unwrap_or_default();
-                actions_route.lock().await.push(action.clone());
-                let mut guard = rows_route.lock().await;
-                if action == "always" {
-                    if let Some(r) = guard.iter_mut().find(|r| r.id == req_allow_id) {
-                        r.decision = ApprovalDecision::Always;
-                        r.granted_at = Some("2026-12-20T12:02:00Z".to_string());
-                        r.expires_at = None;
-                    }
-                } else if action == "deny" {
-                    guard.retain(|r| r.id != req_deny_id);
-                } else if action == "revoke_field" {
-                    guard.clear();
-                }
-                return RouteAction::json(OkResponse::OK);
-            }
-            RouteAction::Continue
-        }
-    })
-    .await?;
+    let decisions = setup_secret_decisions_routes(&page, ApprovalDecision::Pending).await?;
 
     // 1. Always allow on focused request.
-    page.goto(&env.url(&format!("/?tab=secrets#approval-{req_allow_id}")))
+    page.goto(&env.url(&format!("/?tab=secrets#approval-{REQ_ALLOW_ID}")))
         .await?;
     page.get_by_role("button", Some(NameMatch::exact("Always allow")))
         .click()
@@ -436,7 +398,7 @@ async fn settings_secrets_allows_always_denies_and_revokes_all_behind_confirm_mo
 
     // 2. Deny on second pending request via hashchange.
     drop(
-        page.eval_json(&format!("window.location.hash = 'approval-{req_deny_id}'"))
+        page.eval_json(&format!("window.location.hash = 'approval-{REQ_DENY_ID}'"))
             .await?,
     );
     page.get_by_role("button", Some(NameMatch::exact("Deny")))
@@ -446,7 +408,23 @@ async fn settings_secrets_allows_always_denies_and_revokes_all_behind_confirm_mo
         .wait_for()
         .await?;
 
-    // 3. Field detail view -> Revoke all behind ConfirmModal.
+    let actions: Vec<ApprovalAction> = decisions
+        .lock()
+        .await
+        .iter()
+        .map(|req| req.action)
+        .collect();
+    assert_eq!(actions, vec![ApprovalAction::Always, ApprovalAction::Deny]);
+
+    page.close().await
+}
+
+#[tokio::test]
+async fn settings_secrets_field_detail_revokes_all_behind_confirm_modal() -> Result<()> {
+    let env = WasmTestEnv::shared().await?;
+    let page = env.new_page().await?;
+    let decisions = setup_secret_decisions_routes(&page, ApprovalDecision::Always).await?;
+
     page.goto(&env.url(&format!("/?tab=secrets&field={FIELD_1}")))
         .await?;
     page.get_by_role("button", Some(NameMatch::exact("Revoke all")))
@@ -465,13 +443,13 @@ async fn settings_secrets_allows_always_denies_and_revokes_all_behind_confirm_mo
         .wait_for()
         .await?;
 
+    let recorded = decisions.lock().await.clone();
+    assert_eq!(recorded.len(), 1);
+    assert_eq!(recorded[0].action, ApprovalAction::RevokeField);
     assert_eq!(
-        actions.lock().await.clone(),
-        vec![
-            "always".to_string(),
-            "deny".to_string(),
-            "revoke_field".to_string()
-        ]
+        recorded[0].expected_ids,
+        Some(vec![REQ_ALLOW_ID, BACKUP_GRANT_ID])
     );
+
     page.close().await
 }

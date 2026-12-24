@@ -3,66 +3,19 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use anyhow::Result;
 use myctx_browser_tests::fixtures::{
-    content_file_view, document_detail, empty_documents_response, empty_overview,
-    empty_relations_response, signed_in_secrets_me, vault_overview,
+    api_error, circle_member_view, circle_view, document_detail, empty_documents_response,
+    empty_overview, empty_relations_response, empty_secret_approvals, household_vault_doc,
+    secret_reveal_response, signed_in_secrets_me, vault_overview,
 };
 use myctx_browser_tests::{NameMatch, RouteAction, WasmTestEnv};
-use myctx_wire::circles::{CircleMemberView, CircleView, CirclesListResponse};
+use myctx_wire::circles::CirclesListResponse;
 use myctx_wire::content::{
-    ContentDocumentDetailResponse, PutSecretResponse, SecretRevealResponse, SecretVersionSummary,
+    PutSecretRequest, PutSecretResponse, SecretRevealRequest, SecretVersionSummary,
     SecretVersionsResponse,
 };
-use myctx_wire::{DocumentCircleView, DocumentMemberView};
-use serde_json::{Value, json};
+use serde_json::json;
 use tokio::sync::{Mutex, watch};
 use uuid::{Uuid, uuid};
-
-fn household_vault_doc(doc_id: Uuid, file1: Uuid, file2: Uuid) -> ContentDocumentDetailResponse {
-    let mut f1 = content_file_view(file1, "one.txt", "text/plain");
-    f1.size_bytes = Some(23);
-    f1.description = "First note".to_string();
-    f1.preview_kind = Some("text".to_string());
-    f1.created_at = "2026-12-20T10:00:00Z".to_string();
-
-    let mut f2 = content_file_view(file2, "two.txt", "text/plain");
-    f2.size_bytes = Some(24);
-    f2.description = "Second note".to_string();
-    f2.preview_kind = Some("text".to_string());
-    f2.created_at = "2026-12-20T10:01:00Z".to_string();
-
-    let mut doc = document_detail(
-        doc_id,
-        "family",
-        "Shared Household Vault",
-        "Household notes",
-    );
-    doc.version = 2;
-    doc.created_at = "2026-12-19T10:00:00Z".to_string();
-    doc.updated_at = "2026-12-20T10:00:00Z".to_string();
-    doc.has_secret = true;
-    doc.secret_version = Some(2);
-    doc.can_reveal_secret = true;
-    doc.can_manage_secret = true;
-    doc.members = vec![
-        DocumentMemberView {
-            member: "alice".to_string(),
-            role: "owner".to_string(),
-            from_version: 1,
-        },
-        DocumentMemberView {
-            member: "bob".to_string(),
-            role: "read".to_string(),
-            from_version: 1,
-        },
-    ];
-    doc.circles = vec![DocumentCircleView {
-        circle: "family".to_string(),
-        access: "write".to_string(),
-        from_version: 1,
-    }];
-    doc.files = vec![f1, f2];
-    doc
-}
 
 #[tokio::test]
 async fn delayed_full_body_load_does_not_wipe_unsaved_secret_edits_archive_disables_and_discard_releases_guard()
@@ -76,7 +29,7 @@ async fn delayed_full_body_load_does_not_wipe_unsaved_secret_edits_archive_disab
         .await?;
     page.route_json("**/api/content/overview*", empty_overview())
         .await?;
-    page.route_json("**/api/secret-approvals*", json!([]))
+    page.route_json("**/api/secret-approvals*", empty_secret_approvals())
         .await?;
 
     // Register routes from general to specific (LIFO).
@@ -128,16 +81,7 @@ async fn delayed_full_body_load_does_not_wipe_unsaved_secret_edits_archive_disab
 
     page.route_json(
         format!("**/api/content/documents/{doc_id}/secret/reveal"),
-        SecretRevealResponse {
-            document_id: doc_id,
-            space: "alice".to_string(),
-            version: 1,
-            latest_version: 1,
-            is_historical: false,
-            updated_by: "alice".to_string(),
-            updated_at: "2026-12-20T10:00:00Z".to_string(),
-            data: json!({ "api_key": "old-value" }),
-        },
+        secret_reveal_response(doc_id, 1, json!({ "api_key": "old-value" })),
     )
     .await?;
 
@@ -197,32 +141,19 @@ async fn access_panel_merges_circle_inherited_people_and_confirms_circle_unlink(
     page.route_json(
         "**/api/circles*",
         CirclesListResponse {
-            circles: vec![CircleView {
-                name: "family".to_string(),
-                description: "Household".to_string(),
-                auto_co_own: false,
-                my_role: "owner".to_string(),
-                document_count: 1,
-                members: vec![
-                    CircleMemberView {
-                        member: "alice".to_string(),
-                        role: "owner".to_string(),
-                        joined_at: "2026-12-20T00:00:00Z".to_string(),
-                    },
-                    CircleMemberView {
-                        member: "lee".to_string(),
-                        role: "write".to_string(),
-                        joined_at: "2026-12-20T00:00:00Z".to_string(),
-                    },
+            circles: vec![circle_view(
+                "family",
+                "Household",
+                vec![
+                    circle_member_view("alice", "owner"),
+                    circle_member_view("lee", "write"),
                 ],
-                created_at: "2026-12-20T00:00:00Z".to_string(),
-                archived_at: None,
-            }],
+            )],
             known_users: vec!["alice".to_string(), "bob".to_string(), "lee".to_string()],
         },
     )
     .await?;
-    page.route_json("**/api/secret-approvals*", json!([]))
+    page.route_json("**/api/secret-approvals*", empty_secret_approvals())
         .await?;
     page.route_json(
         format!("**/api/content/documents/{doc_id}*"),
@@ -273,13 +204,13 @@ async fn secret_panel_auto_loads_versions_and_restores_v1_behind_confirm_modal()
     let doc_id = Uuid::parse_str("01950000-0000-7000-8000-000000000931")?;
     let file1 = Uuid::parse_str("01950000-0000-7000-8000-000000000932")?;
     let file2 = Uuid::parse_str("01950000-0000-7000-8000-000000000933")?;
-    let secret_puts: Arc<Mutex<Vec<Value>>> = Arc::new(Mutex::new(Vec::new()));
+    let secret_puts: Arc<Mutex<Vec<PutSecretRequest>>> = Arc::new(Mutex::new(Vec::new()));
 
     page.route_json("**/api/me", signed_in_secrets_me()?)
         .await?;
     page.route_json("**/api/content/overview*", vault_overview())
         .await?;
-    page.route_json("**/api/secret-approvals*", json!([]))
+    page.route_json("**/api/secret-approvals*", empty_secret_approvals())
         .await?;
 
     // Register general document route before specific secret sub-routes (LIFO).
@@ -295,10 +226,22 @@ async fn secret_panel_auto_loads_versions_and_restores_v1_behind_confirm_modal()
         move |req| {
             let secret_puts_route = Arc::clone(&secret_puts_route);
             async move {
-                secret_puts_route
-                    .lock()
-                    .await
-                    .push(req.post_data_json().unwrap_or(Value::Null));
+                if req.method != "PUT" {
+                    return RouteAction::method_not_allowed(&req.method);
+                }
+                if !req.has_csrf("fixture") {
+                    return RouteAction::json_status(403, api_error("Missing CSRF token"));
+                }
+                let payload = match req.post_data_as::<PutSecretRequest>() {
+                    Ok(payload) => payload,
+                    Err(err) => {
+                        return RouteAction::json_status(
+                            400,
+                            api_error(format!("Invalid put secret payload: {err}")),
+                        );
+                    }
+                };
+                secret_puts_route.lock().await.push(payload);
                 RouteAction::json(PutSecretResponse {
                     document_id: doc_id,
                     version: 3,
@@ -334,11 +277,16 @@ async fn secret_panel_auto_loads_versions_and_restores_v1_behind_confirm_modal()
     page.route(
         format!("**/api/content/documents/{doc_id}/secret/reveal"),
         move |req| async move {
+            if req.method != "POST" {
+                return RouteAction::method_not_allowed(&req.method);
+            }
+            if !req.has_csrf("fixture") {
+                return RouteAction::json_status(403, api_error("Missing CSRF token"));
+            }
             let ver = req
-                .post_data_json()
+                .post_data_as::<SecretRevealRequest>()
                 .ok()
-                .and_then(|v| v.get("version").and_then(Value::as_i64))
-                .and_then(|v| i32::try_from(v).ok())
+                .and_then(|body| body.version)
                 .filter(|&v| v != 0)
                 .unwrap_or(2);
             let data = if ver == 1 {
@@ -346,16 +294,11 @@ async fn secret_panel_auto_loads_versions_and_restores_v1_behind_confirm_modal()
             } else {
                 json!({ "pin": "2222" })
             };
-            RouteAction::json(SecretRevealResponse {
-                document_id: doc_id,
-                space: "family".to_string(),
-                version: ver,
-                latest_version: 2,
-                is_historical: ver != 2,
-                updated_by: "alice".to_string(),
-                updated_at: "2026-12-20T10:00:00Z".to_string(),
-                data,
-            })
+            let mut resp = secret_reveal_response(doc_id, ver, data);
+            resp.space = "family".to_string();
+            resp.latest_version = 2;
+            resp.is_historical = ver != 2;
+            RouteAction::json(resp)
         },
     )
     .await?;
@@ -391,11 +334,11 @@ async fn secret_panel_auto_loads_versions_and_restores_v1_behind_confirm_modal()
     let recorded_puts = secret_puts.lock().await.clone();
     assert_eq!(
         recorded_puts,
-        vec![json!({
-            "data": { "pin": "1111" },
-            "expected_version": 2,
-            "reason": "Restored secret from v1",
-        })]
+        vec![PutSecretRequest {
+            data: json!({ "pin": "1111" }),
+            expected_version: Some(2),
+            reason: Some("Restored secret from v1".to_string()),
+        }]
     );
 
     page.close().await
@@ -411,7 +354,7 @@ async fn secret_panel_creates_new_secret_validates_duplicate_keys_and_saves() ->
         .await?;
     page.route_json("**/api/content/overview*", vault_overview())
         .await?;
-    page.route_json("**/api/secret-approvals*", json!([]))
+    page.route_json("**/api/secret-approvals*", empty_secret_approvals())
         .await?;
     page.route_json(
         format!("**/api/content/documents/{doc_id}/relations*"),
@@ -467,7 +410,7 @@ async fn secret_panel_creates_new_secret_validates_duplicate_keys_and_saves() ->
     )
     .await?;
 
-    let secret_puts: Arc<Mutex<Vec<Value>>> = Arc::new(Mutex::new(Vec::new()));
+    let secret_puts: Arc<Mutex<Vec<PutSecretRequest>>> = Arc::new(Mutex::new(Vec::new()));
     let secret_puts_route = Arc::clone(&secret_puts);
     let has_secret_put = Arc::clone(&has_secret);
     page.route(
@@ -477,9 +420,19 @@ async fn secret_panel_creates_new_secret_validates_duplicate_keys_and_saves() ->
             let has_secret_put = Arc::clone(&has_secret_put);
             async move {
                 if req.method == "PUT" {
-                    if let Ok(body) = req.post_data_json() {
-                        secret_puts_route.lock().await.push(body);
+                    if !req.has_csrf("fixture") {
+                        return RouteAction::json_status(403, api_error("Missing CSRF token"));
                     }
+                    let payload = match req.post_data_as::<PutSecretRequest>() {
+                        Ok(payload) => payload,
+                        Err(err) => {
+                            return RouteAction::json_status(
+                                400,
+                                api_error(format!("Invalid put secret payload: {err}")),
+                            );
+                        }
+                    };
+                    secret_puts_route.lock().await.push(payload);
                     has_secret_put.store(true, Ordering::Release);
                     return RouteAction::json(PutSecretResponse {
                         document_id: doc_id,
@@ -530,8 +483,8 @@ async fn secret_panel_creates_new_secret_validates_duplicate_keys_and_saves() ->
     let recorded = secret_puts.lock().await.clone();
     assert_eq!(recorded.len(), 1);
     assert_eq!(
-        recorded[0].get("data"),
-        Some(&json!({ "pin": "4321", "backup_code": "9999" }))
+        recorded[0].data,
+        json!({ "pin": "4321", "backup_code": "9999" })
     );
 
     page.close().await

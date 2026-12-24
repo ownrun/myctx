@@ -4,18 +4,15 @@ use std::time::Duration;
 
 use anyhow::Result;
 use myctx_browser_tests::fixtures::{
-    api_error, document_detail, document_summary, empty_documents_response, empty_overview,
-    empty_relations_response, signed_in_me,
+    api_error, document_detail, document_summary, empty_circles_response, empty_documents_response,
+    empty_overview, empty_relations_response, empty_secret_approvals, owner_member, signed_in_me,
 };
 use myctx_browser_tests::{NameMatch, RouteAction, WasmTestEnv};
-use myctx_wire::DocumentMemberView;
-use myctx_wire::circles::CirclesListResponse;
 use myctx_wire::content::{
     ContentDocumentDetailResponse, ContentDocumentLinkMutationResponse, ContentDocumentLinkTarget,
     ContentDocumentLinkView, ContentDocumentVersionsResponse, ContentVersionDetailResponse,
     ContentVersionSummary, DeleteDocumentLinkResponse,
 };
-use serde_json::json;
 use tokio::sync::Mutex;
 use uuid::Uuid;
 
@@ -52,11 +49,7 @@ fn boiler_guide_doc(doc_id: Uuid) -> ContentDocumentDetailResponse {
     doc.version = 2;
     doc.created_at = "2026-12-20T00:00:00Z".to_string();
     doc.updated_at = "2026-12-21T00:00:00Z".to_string();
-    doc.members = vec![DocumentMemberView {
-        member: "alice".to_string(),
-        role: "owner".to_string(),
-        from_version: 1,
-    }];
+    doc.members = vec![owner_member("alice")];
     doc
 }
 
@@ -123,15 +116,9 @@ async fn history_panel_shows_status_metadata_diff_and_drops_stale_cmp_on_snapsho
     page.route_json("**/api/me", signed_in_me()?).await?;
     page.route_json("**/api/content/overview*", empty_overview())
         .await?;
-    page.route_json(
-        "**/api/circles",
-        CirclesListResponse {
-            circles: Vec::new(),
-            known_users: vec!["alice".to_string()],
-        },
-    )
-    .await?;
-    page.route_json("**/api/secret-approvals*", json!([]))
+    page.route_json("**/api/circles", empty_circles_response())
+        .await?;
+    page.route_json("**/api/secret-approvals*", empty_secret_approvals())
         .await?;
 
     // Register general document routes before specific sub-routes (LIFO).
@@ -206,15 +193,9 @@ async fn relations_panel_preloads_candidates_creates_custom_link_and_unlinks_wit
     page.route_json("**/api/me", signed_in_me()?).await?;
     page.route_json("**/api/content/overview*", empty_overview())
         .await?;
-    page.route_json(
-        "**/api/circles",
-        CirclesListResponse {
-            circles: Vec::new(),
-            known_users: vec!["alice".to_string()],
-        },
-    )
-    .await?;
-    page.route_json("**/api/secret-approvals*", json!([]))
+    page.route_json("**/api/circles", empty_circles_response())
+        .await?;
+    page.route_json("**/api/secret-approvals*", empty_secret_approvals())
         .await?;
 
     let links_route = Arc::clone(&links);
@@ -245,6 +226,9 @@ async fn relations_panel_preloads_candidates_creates_custom_link_and_unlinks_wit
             }
             if path.starts_with(&format!("/api/content/documents/{doc_id}/links")) {
                 if req.method == "POST" {
+                    if !req.has_csrf("fixture") {
+                        return RouteAction::json_status(403, api_error("Missing CSRF token"));
+                    }
                     created_links_route.fetch_add(1, Ordering::AcqRel);
                     let mut guard = links_route.lock().await;
                     *guard = vec![ContentDocumentLinkView {
@@ -274,11 +258,14 @@ async fn relations_panel_preloads_candidates_creates_custom_link_and_unlinks_wit
                     });
                 }
                 if req.method == "DELETE" {
+                    if !req.has_csrf("fixture") {
+                        return RouteAction::json_status(403, api_error("Missing CSRF token"));
+                    }
                     deleted_links_route.fetch_add(1, Ordering::AcqRel);
                     links_route.lock().await.clear();
                     return RouteAction::json(DeleteDocumentLinkResponse { deleted: true });
                 }
-                return RouteAction::Continue;
+                return RouteAction::method_not_allowed(&req.method);
             }
             RouteAction::Continue
         }

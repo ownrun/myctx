@@ -46,6 +46,9 @@ async fn files_view_shows_personal_circle_space_menu_details_type_filter_chips_a
         let uploaded_count_route = Arc::clone(&uploaded_count_route);
         async move {
             if req.method == "POST" {
+                if !req.has_csrf("fixture") {
+                    return RouteAction::json_status(403, api_error("Missing CSRF token"));
+                }
                 uploaded_count_route.fetch_add(1, Ordering::AcqRel);
                 return RouteAction::json_status(
                     201,
@@ -65,6 +68,9 @@ async fn files_view_shows_personal_circle_space_menu_details_type_filter_chips_a
                         created_at: "2026-12-22T00:00:00Z".to_string(),
                     },
                 );
+            }
+            if req.method != "GET" {
+                return RouteAction::method_not_allowed(&req.method);
             }
             let kind = req.query_param("kind");
             let mut resp = empty_files_response();
@@ -194,6 +200,9 @@ async fn files_inline_debounce_cancels_on_revert_and_retry_recovers_after_error(
         let file_queries_route = Arc::clone(&file_queries_route);
         let files_fail_once_route = Arc::clone(&files_fail_once);
         async move {
+            if req.method != "GET" {
+                return RouteAction::method_not_allowed(&req.method);
+            }
             let q = req.query_param("q");
             file_queries_route.lock().await.push(q.clone());
             if q.as_deref() == Some("invoice")

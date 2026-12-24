@@ -5,18 +5,19 @@ use anyhow::{Context, Result};
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as BASE64_STANDARD;
 use myctx_browser_tests::fixtures::{
-    api_error, empty_documents_response, empty_overview, signed_in_me, signed_out_me,
+    api_error, auth_provider_view, auth_providers_response, empty_documents_response,
+    empty_overview, signed_in_me, signed_out_me,
 };
-use myctx_browser_tests::{NameMatch, RouteAction, WasmTestEnv};
-use myctx_types::OidcProviderId;
-use myctx_wire::auth::{AuthProviderView, AuthProvidersResponse};
+use myctx_browser_tests::{NameMatch, Page, RouteAction, WasmTestEnv};
 use serde_json::json;
 use sha2::{Digest as _, Sha384};
 
 const STRICT_UI_CSP: &str = "default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self'; img-src 'self'; frame-src 'self'; connect-src 'self'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'";
+const IMMUTABLE_CACHE_CONTROL: &str = "public, max-age=31536000, immutable";
 
 struct FingerprintedAsset {
     path: String,
+    etag: String,
     sri: String,
     bytes: Vec<u8>,
 }
@@ -33,6 +34,7 @@ fn fingerprint_asset(prefix: &str, ext: &str, bytes: Vec<u8>) -> FingerprintedAs
     let short_hex = hex::encode(&digest[..8]);
     FingerprintedAsset {
         path: format!("/assets/{prefix}.{short_hex}.{ext}"),
+        etag: format!("\"{short_hex}\""),
         sri: format!("sha384-{}", BASE64_STANDARD.encode(digest)),
         bytes,
     }
@@ -95,6 +97,10 @@ __myctxBoot().catch((err) => {{\n\
     <meta name=\"viewport\" content=\"width=device-width, initial-scale=1\" />\n\
     <meta name=\"color-scheme\" content=\"light dark\" />\n\
     <title>myctx</title>\n\
+    <link rel=\"icon\" href=\"/icon.svg\" type=\"image/svg+xml\" />\n\
+    <link rel=\"icon\" href=\"/icon.png\" type=\"image/png\" sizes=\"128x128\" />\n\
+    <link rel=\"icon\" href=\"/favicon.ico\" sizes=\"any\" />\n\
+    <link rel=\"apple-touch-icon\" href=\"/apple-touch-icon.png\" />\n\
     <link rel=\"stylesheet\" href=\"{css_path}\" integrity=\"{css_sri}\" />\n\
     <script type=\"module\" src=\"{app_js_path}\" integrity=\"{app_js_sri}\"></script>\n\
   </head>\n\
@@ -113,12 +119,71 @@ __myctxBoot().catch((err) => {{\n\
     })
 }
 
-async fn mount_signed_in_empty_console_apis(page: &myctx_browser_tests::Page) -> Result<()> {
+async fn mount_signed_in_empty_console_apis(page: &Page) -> Result<()> {
     page.route_json("**/api/me", signed_in_me()?).await?;
     page.route_json("**/api/content/overview*", empty_overview())
         .await?;
     page.route_json("**/api/content/documents*", empty_documents_response())
         .await?;
+    Ok(())
+}
+
+async fn mount_single_module_routes(
+    env: &WasmTestEnv,
+    page: &Page,
+    assets: &Arc<SingleModuleAssets>,
+) -> Result<()> {
+    let html_assets = Arc::clone(assets);
+    page.route(env.url("/"), move |_| {
+        let html = html_assets.index_html.clone();
+        async move {
+            RouteAction::text(200, "text/html; charset=utf-8", html)
+                .with_header("cache-control", "no-store")
+                .with_header("content-security-policy", STRICT_UI_CSP)
+                .with_header("x-frame-options", "DENY")
+                .with_header("cross-origin-opener-policy", "same-origin")
+        }
+    })
+    .await?;
+
+    let css_bytes = assets.app_css.bytes.clone();
+    let css_etag = assets.app_css.etag.clone();
+    page.route(env.url(&assets.app_css.path), move |_| {
+        let bytes = css_bytes.clone();
+        let etag = css_etag.clone();
+        async move {
+            RouteAction::text(200, "text/css; charset=utf-8", bytes)
+                .with_header("cache-control", IMMUTABLE_CACHE_CONTROL)
+                .with_header("etag", etag)
+        }
+    })
+    .await?;
+
+    let js_bytes = assets.app_js.bytes.clone();
+    let js_etag = assets.app_js.etag.clone();
+    page.route(env.url(&assets.app_js.path), move |_| {
+        let bytes = js_bytes.clone();
+        let etag = js_etag.clone();
+        async move {
+            RouteAction::text(200, "text/javascript; charset=utf-8", bytes)
+                .with_header("cache-control", IMMUTABLE_CACHE_CONTROL)
+                .with_header("etag", etag)
+        }
+    })
+    .await?;
+
+    let wasm_bytes = assets.wasm_bg.bytes.clone();
+    let wasm_etag = assets.wasm_bg.etag.clone();
+    page.route(env.url(&assets.wasm_bg.path), move |_| {
+        let bytes = wasm_bytes.clone();
+        let etag = wasm_etag.clone();
+        async move {
+            RouteAction::text(200, "application/wasm", bytes)
+                .with_header("cache-control", IMMUTABLE_CACHE_CONTROL)
+                .with_header("etag", etag)
+        }
+    })
+    .await?;
     Ok(())
 }
 
@@ -218,37 +283,9 @@ async fn single_module_sri_bootstrap_boots_under_strict_csp_with_zero_violations
     .await?;
 
     mount_signed_in_empty_console_apis(&page).await?;
+    mount_single_module_routes(&env, &page, &assets).await?;
 
-    let root_url = env.url("/");
-    let html_assets = Arc::clone(&assets);
-    page.route(root_url.clone(), move |_| {
-        let html = html_assets.index_html.clone();
-        async move {
-            RouteAction::text(200, "text/html; charset=utf-8", html)
-                .with_header("content-security-policy", STRICT_UI_CSP)
-        }
-    })
-    .await?;
-    let css_bytes = assets.app_css.bytes.clone();
-    page.route(env.url(&assets.app_css.path), move |_| {
-        let bytes = css_bytes.clone();
-        async move { RouteAction::text(200, "text/css; charset=utf-8", bytes) }
-    })
-    .await?;
-    let js_bytes = assets.app_js.bytes.clone();
-    page.route(env.url(&assets.app_js.path), move |_| {
-        let bytes = js_bytes.clone();
-        async move { RouteAction::text(200, "text/javascript; charset=utf-8", bytes) }
-    })
-    .await?;
-    let wasm_bytes = assets.wasm_bg.bytes.clone();
-    page.route(env.url(&assets.wasm_bg.path), move |_| {
-        let bytes = wasm_bytes.clone();
-        async move { RouteAction::text(200, "application/wasm", bytes) }
-    })
-    .await?;
-
-    page.goto(&root_url).await?;
+    page.goto(&env.url("/")).await?;
     page.get_by_text("No documents saved yet")
         .wait_for()
         .await?;
@@ -263,47 +300,24 @@ async fn wasm_404_renders_boot_error_fallback_and_reload_recovers() -> Result<()
     let assets = Arc::new(build_single_module_assets(&env)?);
     let page = env.new_page().await?;
     mount_signed_in_empty_console_apis(&page).await?;
-
-    let root_url = env.url("/");
-    let html_assets = Arc::clone(&assets);
-    page.route(root_url.clone(), move |_| {
-        let html = html_assets.index_html.clone();
-        async move {
-            RouteAction::text(200, "text/html; charset=utf-8", html)
-                .with_header("content-security-policy", STRICT_UI_CSP)
-        }
-    })
-    .await?;
-    let css_bytes = assets.app_css.bytes.clone();
-    page.route(env.url(&assets.app_css.path), move |_| {
-        let bytes = css_bytes.clone();
-        async move { RouteAction::text(200, "text/css; charset=utf-8", bytes) }
-    })
-    .await?;
-    let js_bytes = assets.app_js.bytes.clone();
-    page.route(env.url(&assets.app_js.path), move |_| {
-        let bytes = js_bytes.clone();
-        async move { RouteAction::text(200, "text/javascript; charset=utf-8", bytes) }
-    })
-    .await?;
+    mount_single_module_routes(&env, &page, &assets).await?;
 
     let fail_first_wasm = Arc::new(AtomicBool::new(true));
-    let wasm_bytes = assets.wasm_bg.bytes.clone();
     let fail_flag = Arc::clone(&fail_first_wasm);
     page.route(env.url(&assets.wasm_bg.path), move |_| {
-        let bytes = wasm_bytes.clone();
         let fail_flag = Arc::clone(&fail_flag);
         async move {
             if fail_flag.swap(false, Ordering::AcqRel) {
                 RouteAction::text(404, "text/plain; charset=utf-8", "Not found")
+                    .with_header("cache-control", "no-store")
             } else {
-                RouteAction::text(200, "application/wasm", bytes)
+                RouteAction::Continue
             }
         }
     })
     .await?;
 
-    page.goto(&root_url).await?;
+    page.goto(&env.url("/")).await?;
     let alert = page.locator("main.center-card[role='alert']");
     alert.wait_for().await?;
     alert
@@ -327,41 +341,26 @@ async fn wasm_sri_mismatch_renders_boot_error_fallback() -> Result<()> {
     let assets = Arc::new(build_single_module_assets(&env)?);
     let page = env.new_page().await?;
     mount_signed_in_empty_console_apis(&page).await?;
+    mount_single_module_routes(&env, &page, &assets).await?;
 
-    let root_url = env.url("/");
-    let html_assets = Arc::clone(&assets);
-    page.route(root_url.clone(), move |_| {
-        let html = html_assets.index_html.clone();
-        async move {
-            RouteAction::text(200, "text/html; charset=utf-8", html)
-                .with_header("content-security-policy", STRICT_UI_CSP)
-        }
-    })
-    .await?;
-    let css_bytes = assets.app_css.bytes.clone();
-    page.route(env.url(&assets.app_css.path), move |_| {
-        let bytes = css_bytes.clone();
-        async move { RouteAction::text(200, "text/css; charset=utf-8", bytes) }
-    })
-    .await?;
-    let js_bytes = assets.app_js.bytes.clone();
-    page.route(env.url(&assets.app_js.path), move |_| {
-        let bytes = js_bytes.clone();
-        async move { RouteAction::text(200, "text/javascript; charset=utf-8", bytes) }
-    })
-    .await?;
     // Append a valid 3-byte empty WebAssembly custom section (id=0, size=1, name_len=0) so the
     // payload remains an executable Wasm module whose SHA-384 differs from the declared SRI hash.
     // Without SRI enforcement, the app would boot cleanly instead of showing the fallback card.
     let mut tampered_valid_wasm = assets.wasm_bg.bytes.clone();
     tampered_valid_wasm.extend_from_slice(&[0x00, 0x01, 0x00]);
+    let wasm_etag = assets.wasm_bg.etag.clone();
     page.route(env.url(&assets.wasm_bg.path), move |_| {
         let bytes = tampered_valid_wasm.clone();
-        async move { RouteAction::text(200, "application/wasm", bytes) }
+        let etag = wasm_etag.clone();
+        async move {
+            RouteAction::text(200, "application/wasm", bytes)
+                .with_header("cache-control", IMMUTABLE_CACHE_CONTROL)
+                .with_header("etag", etag)
+        }
     })
     .await?;
 
-    page.goto(&root_url).await?;
+    page.goto(&env.url("/")).await?;
     let alert = page.locator("main.center-card[role='alert']");
     alert.wait_for().await?;
     alert
@@ -393,22 +392,12 @@ async fn multi_provider_sign_in_url_error_flash_and_retry_recovery() -> Result<(
         }
     })
     .await?;
+    let dex_provider = auth_provider_view("dex", "Demo")?;
+    let mut github_provider = auth_provider_view("github", "GitHub")?;
+    github_provider.registration = "invite".to_string();
     page.route_json(
         "**/api/auth/providers",
-        AuthProvidersResponse {
-            providers: vec![
-                AuthProviderView {
-                    id: OidcProviderId::try_new("dex")?,
-                    display_name: "Demo".to_string(),
-                    registration: "open".to_string(),
-                },
-                AuthProviderView {
-                    id: OidcProviderId::try_new("github")?,
-                    display_name: "GitHub".to_string(),
-                    registration: "invite".to_string(),
-                },
-            ],
-        },
+        auth_providers_response(vec![dex_provider, github_provider]),
     )
     .await?;
 
@@ -457,13 +446,8 @@ async fn network_disconnect_on_me_shows_connection_error_and_recovers_on_retry()
         }
     })
     .await?;
-    page.route_json(
-        "**/api/auth/providers",
-        AuthProvidersResponse {
-            providers: Vec::new(),
-        },
-    )
-    .await?;
+    page.route_json("**/api/auth/providers", auth_providers_response(Vec::new()))
+        .await?;
 
     page.goto(&env.url("/")).await?;
     page.get_by_role("heading", Some(NameMatch::contains("Unable to connect")))

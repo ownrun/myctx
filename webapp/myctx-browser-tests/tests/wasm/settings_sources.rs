@@ -3,20 +3,45 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::Duration;
 
 use anyhow::{Context, Result};
-use myctx_browser_tests::fixtures::{empty_overview, signed_in_me_builder, space_summary};
-use myctx_browser_tests::{NameMatch, RouteAction, WasmTestEnv};
+use myctx_browser_tests::fixtures::{
+    api_error, empty_overview, imap_source_view, paperless_source_view, signed_in_me_builder,
+    space_summary,
+};
+use myctx_browser_tests::{NameMatch, Page, RouteAction, WasmTestEnv};
 use myctx_wire::DeletedResponse;
 use myctx_wire::sources::{
-    DraftEnvelope, ImapTlsModeWire, PaperlessTestResponse, SourceDefaultsView, SourceDraftView,
-    SourceEnvelope, SourceKindWire, SourcePayload, SourceToggleResponse, SourceView, SyncModeWire,
+    DraftEnvelope, PaperlessTestResponse, SourceDefaultsView, SourceDraftView, SourceEnvelope,
+    SourceKindWire, SourcePayload, SourceToggleResponse, SourceView,
 };
-use serde_json::{Value, json};
+use serde_json::json;
 use tokio::sync::{Mutex, Notify, watch};
 use url::Url;
 use uuid::uuid;
 
+const SOURCES_CSRF: &str = "csrf-sources";
+
+async fn setup_sources_base_routes(page: &Page, sources: Vec<SourceView>) -> Result<()> {
+    let mut me_builder =
+        signed_in_me_builder()
+            .with_sources(sources)
+            .with_defaults(SourceDefaultsView {
+                max_initial_messages: 50,
+                poll_interval_secs: 300,
+            });
+    me_builder.csrf_token = SOURCES_CSRF.to_string();
+    me_builder.oidc_display_name = "Dex".to_string();
+    page.route_json("**/api/me", me_builder.build()?).await?;
+
+    let mut overview = empty_overview();
+    overview.allowed_spaces = vec!["alice".to_string()];
+    overview.spaces = vec![space_summary("alice", 0)];
+    page.route_json("**/api/content/overview*", overview)
+        .await?;
+    Ok(())
+}
+
 #[tokio::test]
-async fn sources_settings_consumes_draft_setup_link_connects_paperless_ngx_discovers_tags_and_toggles_deletes()
+async fn sources_settings_consumes_draft_setup_link_connects_paperless_ngx_and_discovers_tags()
 -> Result<()> {
     let env = WasmTestEnv::shared().await?;
     let page = env.new_page().await?;
@@ -25,131 +50,87 @@ async fn sources_settings_consumes_draft_setup_link_connects_paperless_ngx_disco
     let draft_consumed = Arc::new(AtomicBool::new(false));
     let draft_requested = Arc::new(Notify::new());
     let (release_draft_tx, release_draft_rx) = watch::channel(false);
-    let created_payload: Arc<Mutex<Option<Value>>> = Arc::new(Mutex::new(None));
+    let created_payload: Arc<Mutex<Option<SourcePayload>>> = Arc::new(Mutex::new(None));
     let test_calls = Arc::new(AtomicUsize::new(0));
-    let toggled = Arc::new(AtomicBool::new(false));
-    let deleted = Arc::new(AtomicBool::new(false));
 
-    let mut me_builder = signed_in_me_builder()
-        .with_sources_enabled(true)
-        .with_defaults(SourceDefaultsView {
-            max_initial_messages: 50,
-            poll_interval_secs: 300,
-        });
-    me_builder.csrf_token = "csrf-sources".to_string();
-    me_builder.oidc_display_name = "Dex".to_string();
-    let me = me_builder.build()?;
-
-    let mut overview = empty_overview();
-    overview.allowed_spaces = vec!["alice".to_string()];
-    overview.spaces = vec![space_summary("alice", 0)];
+    setup_sources_base_routes(&page, Vec::new()).await?;
 
     let draft_consumed_route = Arc::clone(&draft_consumed);
     let draft_requested_route = Arc::clone(&draft_requested);
-    let created_payload_route = Arc::clone(&created_payload);
-    let test_calls_route = Arc::clone(&test_calls);
-    let toggled_route = Arc::clone(&toggled);
-    let deleted_route = Arc::clone(&deleted);
-
-    page.route("**/api/**", move |req| {
+    page.route("**/api/draft/tok-setup-123", move |req| {
         let draft_consumed_route = Arc::clone(&draft_consumed_route);
         let draft_requested_route = Arc::clone(&draft_requested_route);
         let mut release_draft_rx = release_draft_rx.clone();
-        let created_payload_route = Arc::clone(&created_payload_route);
-        let test_calls_route = Arc::clone(&test_calls_route);
-        let toggled_route = Arc::clone(&toggled_route);
-        let deleted_route = Arc::clone(&deleted_route);
-        let me = me.clone();
-        let overview = overview.clone();
         async move {
-            let Ok(url) = req.parsed_url() else {
+            if req.method != "GET" {
+                return RouteAction::method_not_allowed(&req.method);
+            }
+            draft_consumed_route.store(true, Ordering::Release);
+            draft_requested_route.notify_one();
+            if release_draft_rx
+                .wait_for(|released| *released)
+                .await
+                .is_err()
+            {
                 return RouteAction::Abort;
-            };
-            let path = url.path();
-            let method = req.method.as_str();
+            }
+            RouteAction::json(DraftEnvelope {
+                draft: SourceDraftView {
+                    kind: Some(SourceKindWire::Paperless),
+                    name: Some("Home Paperless".to_string()),
+                    base_url: Some("https://paperless.example.com".to_string()),
+                    default_tags: Some(vec!["paperless".to_string()]),
+                    save_pdf: Some(false),
+                    ..SourceDraftView::default()
+                },
+            })
+        }
+    })
+    .await?;
 
-            if path == "/api/me" {
-                return RouteAction::json(me);
+    let created_payload_route = Arc::clone(&created_payload);
+    page.route("**/api/sources", move |req| {
+        let created_payload_route = Arc::clone(&created_payload_route);
+        async move {
+            if req.method != "POST" {
+                return RouteAction::method_not_allowed(&req.method);
             }
-            if path == "/api/content/overview" {
-                return RouteAction::json(overview);
+            if !req.has_csrf(SOURCES_CSRF) {
+                return RouteAction::json_status(403, api_error("Missing CSRF token"));
             }
-            if path == "/api/draft/tok-setup-123" && method == "GET" {
-                draft_consumed_route.store(true, Ordering::Release);
-                draft_requested_route.notify_one();
-                if release_draft_rx
-                    .wait_for(|released| *released)
-                    .await
-                    .is_err()
-                {
-                    return RouteAction::Abort;
-                }
-                return RouteAction::json(DraftEnvelope {
-                    draft: SourceDraftView {
-                        kind: Some(SourceKindWire::Paperless),
-                        name: Some("Home Paperless".to_string()),
-                        base_url: Some("https://paperless.example.com".to_string()),
-                        default_tags: Some(vec!["paperless".to_string()]),
-                        save_pdf: Some(false),
-                        ..SourceDraftView::default()
-                    },
-                });
+            let Ok(payload) = req.post_data_as::<SourcePayload>() else {
+                return RouteAction::json_status(400, api_error("Invalid SourcePayload"));
+            };
+            let mut source =
+                paperless_source_view(created_id, payload.name.clone(), payload.save_pdf);
+            source.default_tags = payload.default_tags.clone();
+            source.save_attachments = false;
+            source.max_initial_messages = 0;
+            source.poll_interval_secs = 0;
+            source.base_url = Some(payload.base_url.clone());
+            source.include_tags = Some(payload.include_tags.clone());
+            *created_payload_route.lock().await = Some(payload);
+            RouteAction::json_status(201, SourceEnvelope { source })
+        }
+    })
+    .await?;
+
+    let test_calls_route = Arc::clone(&test_calls);
+    page.route(format!("**/api/sources/{created_id}/test"), move |req| {
+        let test_calls_route = Arc::clone(&test_calls_route);
+        async move {
+            if req.method != "POST" {
+                return RouteAction::method_not_allowed(&req.method);
             }
-            if path == "/api/sources" && method == "POST" {
-                let payload_val = req.post_data_json().unwrap_or_else(|_| json!({}));
-                *created_payload_route.lock().await = Some(payload_val.clone());
-                let payload: SourcePayload =
-                    serde_json::from_value(payload_val).unwrap_or_default();
-                return RouteAction::json_status(
-                    201,
-                    SourceEnvelope {
-                        source: SourceView {
-                            id: created_id,
-                            kind: "paperless".to_string(),
-                            name: payload.name.clone(),
-                            host: String::new(),
-                            port: 0,
-                            tls_mode: ImapTlsModeWire::Implicit,
-                            username: String::new(),
-                            folders: Vec::new(),
-                            default_tags: payload.default_tags.clone(),
-                            sender_rules_text: String::new(),
-                            only_matching_rules: false,
-                            save_attachments: false,
-                            max_initial_messages: 0,
-                            poll_interval_secs: 0,
-                            sync_mode: SyncModeWire::Manual,
-                            base_url: Some(payload.base_url.clone()),
-                            include_tags: Some(payload.include_tags.clone()),
-                            save_pdf: Some(payload.save_pdf),
-                            enabled: true,
-                            last_sync_at: None,
-                            last_success_at: None,
-                            next_sync_at: None,
-                            last_sync_count: 0,
-                            consecutive_errors: 0,
-                            last_error: None,
-                        },
-                    },
-                );
+            if !req.has_csrf(SOURCES_CSRF) {
+                return RouteAction::json_status(403, api_error("Missing CSRF token"));
             }
-            if path == format!("/api/sources/{created_id}/test") && method == "POST" {
-                test_calls_route.fetch_add(1, Ordering::AcqRel);
-                return RouteAction::json(PaperlessTestResponse {
-                    ok: true,
-                    document_count: 14,
-                    tags: vec!["medical".to_string(), "tax".to_string()],
-                });
-            }
-            if path == format!("/api/sources/{created_id}/toggle") && method == "POST" {
-                toggled_route.store(true, Ordering::Release);
-                return RouteAction::json(SourceToggleResponse { enabled: false });
-            }
-            if path == format!("/api/sources/{created_id}") && method == "DELETE" {
-                deleted_route.store(true, Ordering::Release);
-                return RouteAction::json(DeletedResponse { deleted: true });
-            }
-            RouteAction::Abort
+            test_calls_route.fetch_add(1, Ordering::AcqRel);
+            RouteAction::json(PaperlessTestResponse {
+                ok: true,
+                document_count: 14,
+                tags: vec!["medical".to_string(), "tax".to_string()],
+            })
         }
     })
     .await?;
@@ -200,16 +181,66 @@ async fn sources_settings_consumes_draft_setup_link_connects_paperless_ngx_disco
         .await?;
     let recorded_payload = created_payload.lock().await.clone();
     assert_eq!(
-        recorded_payload
-            .as_ref()
-            .and_then(|v| v.get("api_token"))
-            .and_then(Value::as_str),
+        recorded_payload.as_ref().map(|p| p.api_token.as_str()),
         Some("pl-secret-token")
     );
     assert_eq!(test_calls.load(Ordering::Acquire), 1);
     // Discovered tag chips appear immediately after auto-test.
     page.get_by_role("button", Some(NameMatch::contains("#medical")))
         .wait_for()
+        .await?;
+
+    page.close().await
+}
+
+#[tokio::test]
+async fn sources_settings_toggles_pause_and_deletes_connector_behind_confirm_modal() -> Result<()> {
+    let env = WasmTestEnv::shared().await?;
+    let page = env.new_page().await?;
+
+    let src_id = uuid!("01950000-0000-7000-8000-00000000c001");
+    let toggled = Arc::new(AtomicBool::new(false));
+    let deleted = Arc::new(AtomicBool::new(false));
+
+    let source = paperless_source_view(src_id, "Home Paperless", false);
+    setup_sources_base_routes(&page, vec![source]).await?;
+
+    let toggled_route = Arc::clone(&toggled);
+    page.route(format!("**/api/sources/{src_id}/toggle"), move |req| {
+        let toggled_route = Arc::clone(&toggled_route);
+        async move {
+            if req.method != "POST" {
+                return RouteAction::method_not_allowed(&req.method);
+            }
+            if !req.has_csrf(SOURCES_CSRF) {
+                return RouteAction::json_status(403, api_error("Missing CSRF token"));
+            }
+            toggled_route.store(true, Ordering::Release);
+            RouteAction::json(SourceToggleResponse { enabled: false })
+        }
+    })
+    .await?;
+
+    let deleted_route = Arc::clone(&deleted);
+    page.route(format!("**/api/sources/{src_id}"), move |req| {
+        let deleted_route = Arc::clone(&deleted_route);
+        async move {
+            if req.method != "DELETE" {
+                return RouteAction::method_not_allowed(&req.method);
+            }
+            if !req.has_csrf(SOURCES_CSRF) {
+                return RouteAction::json_status(403, api_error("Missing CSRF token"));
+            }
+            deleted_route.store(true, Ordering::Release);
+            RouteAction::json(DeletedResponse { deleted: true })
+        }
+    })
+    .await?;
+
+    page.goto(&env.url("/?tab=sources")).await?;
+    page.locator(".source-row-trigger")
+        .filter_has_text("Home Paperless")
+        .click()
         .await?;
 
     page.get_by_role("button", Some(NameMatch::contains("Pause")))
@@ -230,6 +261,7 @@ async fn sources_settings_consumes_draft_setup_link_connects_paperless_ngx_disco
         .wait_for()
         .await?;
     assert!(deleted.load(Ordering::Acquire));
+
     page.close().await
 }
 
@@ -240,36 +272,13 @@ async fn settings_sources_fix_button_opens_edit_focuses_password_and_warns_on_se
     let page = env.new_page().await?;
     let src_id = uuid!("01950000-0000-7000-8000-00000000e101");
 
-    let me = signed_in_me_builder()
-        .with_sources(vec![SourceView {
-            id: src_id,
-            kind: "imap".to_string(),
-            name: "Personal Mail".to_string(),
-            host: "imap.gmail.com".to_string(),
-            port: 993,
-            tls_mode: ImapTlsModeWire::Implicit,
-            username: "alice@example.com".to_string(),
-            folders: vec!["INBOX".to_string()],
-            default_tags: vec!["email".to_string()],
-            sender_rules_text: String::new(),
-            only_matching_rules: false,
-            save_attachments: true,
-            max_initial_messages: 50,
-            poll_interval_secs: 300,
-            sync_mode: SyncModeWire::Manual,
-            base_url: None,
-            include_tags: None,
-            save_pdf: None,
-            enabled: true,
-            last_sync_at: Some("2026-12-20T09:00:00Z".to_string()),
-            last_success_at: None,
-            next_sync_at: None,
-            last_sync_count: 0,
-            consecutive_errors: 1,
-            last_error: Some("Authentication failed".to_string()),
-        }])
-        .build()?;
+    let mut source = imap_source_view(src_id, "Personal Mail", vec!["INBOX"]);
+    source.host = "imap.gmail.com".to_string();
+    source.last_sync_at = Some("2026-12-20T09:00:00Z".to_string());
+    source.consecutive_errors = 1;
+    source.last_error = Some("Authentication failed".to_string());
 
+    let me = signed_in_me_builder().with_sources(vec![source]).build()?;
     page.route_json("**/api/me", me).await?;
     page.route_json("**/api/content/overview*", empty_overview())
         .await?;
