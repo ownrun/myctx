@@ -91,7 +91,7 @@ def path_cases():
         ("server/myctx-store/tests/indexing/main.rs", {"format", "rust", "components"}),
         ("server/myctx-files/tests/links.rs", {"format", "rust", "components"}),
         ("server/myctx-sources/tests/drafts.rs", {"format", "rust", "components"}),
-        ("webapp/myctx-web/style.css", {"webapp"}),
+        ("webapp/myctx-web/styles/00-tokens.css", {"webapp"}),
         ("webapp/myctx-web/src/app.rs", {"format", "webapp"}),
         ("webapp/myctx-web/Trunk.toml", {"webapp"}),
         ("domain/myctx-types/src/lib.rs", server | {"format", "webapp"}),
@@ -263,8 +263,12 @@ class RepositoryChecks(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             (root / "webapp/myctx-web/src").mkdir(parents=True)
-            (root / "webapp/myctx-web/style.css").write_text(
-                ":root { --used: #111; --used-alt: #333; --prefix-only: #444; --prefix-only-soft: #555; }\n"
+            (root / "webapp/myctx-web/styles").mkdir(parents=True)
+            (root / "webapp/myctx-web/styles/00-tokens.css").write_text(
+                ":root { --used: #111; --used-alt: #333; --prefix-only: #444; --prefix-only-soft: #555; }\n",
+                encoding="utf-8",
+            )
+            (root / "webapp/myctx-web/styles/20-primitives.css").write_text(
                 '.live-btn::before { content: "{ .not-a-class }"; color: var( --used ); background: var(--prefix-only-soft, #000); }\n'
                 'a[href$=".pdf"].live-btn { border-color: var(--used-alt); }\n'
                 ".toc-level-3 { padding-left: 12px; }\n"
@@ -279,8 +283,16 @@ class RepositoryChecks(unittest.TestCase):
             self.assertEqual(
                 errors,
                 [
-                    "webapp/myctx-web/style.css: unused CSS custom property --prefix-only",
-                    "webapp/myctx-web/style.css: dead CSS class selector .dead-class",
+                    "webapp/myctx-web/styles/00-tokens.css: unused CSS custom property --prefix-only",
+                    "webapp/myctx-web/styles/20-primitives.css: dead CSS class selector .dead-class",
+                ],
+            )
+            (root / "webapp/myctx-web/styles/unnumbered.css").write_text(".x {}\n", encoding="utf-8")
+            _, layout_errors = check.web_style_partials(root)
+            self.assertEqual(
+                layout_errors,
+                [
+                    "webapp/myctx-web/styles/unnumbered.css: unexpected stylesheet path (expected NN-name.css directly under webapp/myctx-web/styles)",
                 ],
             )
 

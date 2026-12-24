@@ -9,7 +9,8 @@ import tomllib
 import unicodedata
 
 WEB_DIST_DIR = Path("webapp/myctx-web/dist")
-WEB_STYLE_SRC = Path("webapp/myctx-web/style.css")
+WEB_STYLES_DIR = Path("webapp/myctx-web/styles")
+WEB_STYLE_PARTIAL_RE = re.compile(r"^[0-9]{2}-[a-z0-9-]+\.css$")
 WEB_MANIFEST_NAME = "build-manifest.json"
 WEB_REQUIRED_OUTPUTS = (
     "index.html",
@@ -28,7 +29,6 @@ WEB_INPUT_CRATES = (
 WEB_EXTRA_FILES = (
     Path("webapp/myctx-web/Trunk.toml"),
     Path("webapp/myctx-web/index.html"),
-    Path("webapp/myctx-web/style.css"),
 )
 WEB_INTERNAL_LIB_CRATES = (
     Path("webapp/myctx-ui"),
@@ -164,6 +164,11 @@ def compute_web_inputs_sha256(root=Path(".")):
         extra_path = root_path / extra
         if extra_path.is_file():
             input_files.add(extra_path)
+    styles_dir = root_path / WEB_STYLES_DIR
+    if styles_dir.is_dir():
+        for path in styles_dir.rglob("*"):
+            if path.is_file() and path.name != ".DS_Store":
+                input_files.add(path)
 
     for file_path in sorted(input_files, key=lambda p: p.relative_to(root_path).as_posix()):
         rel = file_path.relative_to(root_path).as_posix()
@@ -186,6 +191,27 @@ def build_web_manifest(root=Path("."), dist_dir=WEB_DIST_DIR):
     }
 
 
+def web_style_partials(root=Path(".")):
+    """Return ordered CSS partial paths under webapp/myctx-web/styles/ and any layout errors."""
+    root_path = Path(root)
+    styles_dir = root_path / WEB_STYLES_DIR
+    if not styles_dir.is_dir():
+        return [], [f"{WEB_STYLES_DIR}: missing styles directory"]
+    partials = []
+    errors = []
+    for path in sorted(p for p in styles_dir.rglob("*") if p.is_file() and p.name != ".DS_Store"):
+        rel = path.relative_to(styles_dir)
+        if len(rel.parts) != 1 or not WEB_STYLE_PARTIAL_RE.match(rel.name):
+            errors.append(
+                f"{path.relative_to(root_path).as_posix()}: unexpected stylesheet path (expected NN-name.css directly under {WEB_STYLES_DIR})"
+            )
+            continue
+        partials.append(path)
+    if not partials:
+        errors.append(f"{WEB_STYLES_DIR}: no ordered CSS partials found")
+    return partials, errors
+
+
 def check_web_manifest(root=Path("."), dist_dir=WEB_DIST_DIR):
     root_path = Path(root)
     dist_path = root_path / dist_dir if not Path(dist_dir).is_absolute() else Path(dist_dir)
@@ -193,13 +219,15 @@ def check_web_manifest(root=Path("."), dist_dir=WEB_DIST_DIR):
     if errors:
         return errors
 
-    style_src = root_path / WEB_STYLE_SRC
-    if not style_src.is_file():
-        errors.append(f"{style_src}: missing source stylesheet")
-    elif (dist_path / "style.css").read_bytes() != style_src.read_bytes():
-        errors.append(
-            f"{dist_path / 'style.css'}: out of sync with {WEB_STYLE_SRC}; rebuild with ./scripts/build-web.sh"
-        )
+    partials, style_errors = web_style_partials(root_path)
+    if style_errors:
+        errors.extend(style_errors)
+    else:
+        expected_css = b"".join(path.read_bytes() for path in partials)
+        if (dist_path / "style.css").read_bytes() != expected_css:
+            errors.append(
+                f"{dist_path / 'style.css'}: out of sync with {WEB_STYLES_DIR}; rebuild with ./scripts/build-web.sh"
+            )
 
     manifest_path = dist_path / WEB_MANIFEST_NAME
     if not manifest_path.is_file():
@@ -272,14 +300,21 @@ def check_wasm_bindgen_pins(root=Path(".")):
 
 
 def check_web_css(root=Path(".")):
-    """Fail if webapp/myctx-web/style.css defines unused CSS variables or dead class selectors."""
+    """Fail if webapp/myctx-web/styles/*.css defines unused CSS variables or dead class selectors."""
     root_path = Path(root)
-    css_path = root_path / WEB_STYLE_SRC
-    if not css_path.is_file():
-        return [f"{css_path}: missing source stylesheet"]
+    partials, style_errors = web_style_partials(root_path)
+    if style_errors:
+        return style_errors
 
-    css_text = css_path.read_text(encoding="utf-8")
-    css_no_comments = re.sub(r"/\*.*?\*/", "", css_text, flags=re.S)
+    partial_texts = [
+        (
+            path.relative_to(root_path).as_posix(),
+            re.sub(r"/\*.*?\*/", "", path.read_text(encoding="utf-8"), flags=re.S),
+        )
+        for path in partials
+    ]
+    combined_css = "\n".join(text for _, text in partial_texts)
+    partial_set = set(partials)
 
     corpus_tokens = set()
     for base in ("webapp", "server"):
@@ -287,55 +322,60 @@ def check_web_css(root=Path(".")):
         if not base_dir.is_dir():
             continue
         for file_path in base_dir.rglob("*"):
-            if not file_path.is_file() or "dist" in file_path.parts or file_path == css_path:
+            if not file_path.is_file() or "dist" in file_path.parts or file_path in partial_set:
                 continue
             if file_path.suffix not in (".rs", ".html", ".js", ".mjs", ".ts", ".svg"):
                 continue
             text = file_path.read_text(encoding="utf-8", errors="ignore")
             corpus_tokens.update(re.findall(r"[A-Za-z_-][A-Za-z0-9_-]*", text))
 
+    var_owners = {}
+    class_owners = {}
+    for rel, css_no_comments in partial_texts:
+        for var_name in re.findall(r"(--[A-Za-z0-9_-]+)\s*:", css_no_comments):
+            var_owners.setdefault(var_name, rel)
+
+        buf = []
+        quote = None
+        escaped = False
+        for ch in css_no_comments:
+            if quote is not None:
+                if escaped:
+                    escaped = False
+                elif ch == "\\":
+                    escaped = True
+                elif ch == quote:
+                    quote = None
+                buf.append(ch)
+                continue
+            if ch in ('"', "'"):
+                quote = ch
+                buf.append(ch)
+            elif ch == "{":
+                selector = "".join(buf).strip()
+                buf = []
+                if not selector.startswith("@"):
+                    selector_no_attrs = re.sub(r"\[[^\]]*\]", "", selector)
+                    for match in re.finditer(r"\.([A-Za-z_-][A-Za-z0-9_-]*)", selector_no_attrs):
+                        class_owners.setdefault(match.group(1), rel)
+            elif ch in ("}", ";"):
+                buf = []
+            else:
+                buf.append(ch)
+
     errors = []
-    for var_name in sorted(set(re.findall(r"(--[A-Za-z0-9_-]+)\s*:", css_no_comments))):
+    for var_name in sorted(var_owners):
         if (
-            not re.search(rf"var\(\s*{re.escape(var_name)}\s*[,)]", css_no_comments)
+            not re.search(rf"var\(\s*{re.escape(var_name)}\s*[,)]", combined_css)
             and var_name not in corpus_tokens
         ):
-            errors.append(f"{WEB_STYLE_SRC}: unused CSS custom property {var_name}")
+            errors.append(f"{var_owners[var_name]}: unused CSS custom property {var_name}")
 
-    css_classes = set()
-    buf = []
-    quote = None
-    escaped = False
-    for ch in css_no_comments:
-        if quote is not None:
-            if escaped:
-                escaped = False
-            elif ch == "\\":
-                escaped = True
-            elif ch == quote:
-                quote = None
-            buf.append(ch)
-            continue
-        if ch in ('"', "'"):
-            quote = ch
-            buf.append(ch)
-        elif ch == "{":
-            selector = "".join(buf).strip()
-            buf = []
-            if not selector.startswith("@"):
-                selector_no_attrs = re.sub(r"\[[^\]]*\]", "", selector)
-                for match in re.finditer(r"\.([A-Za-z_-][A-Za-z0-9_-]*)", selector_no_attrs):
-                    css_classes.add(match.group(1))
-        elif ch in ("}", ";"):
-            buf = []
-        else:
-            buf.append(ch)
-
-    for cls in sorted(css_classes):
+    for cls in sorted(class_owners):
         if any(cls.startswith(prefix) for prefix in DYNAMIC_CSS_CLASS_PREFIXES):
             continue
         if cls not in corpus_tokens:
-            errors.append(f"{WEB_STYLE_SRC}: dead CSS class selector .{cls}")
+            errors.append(f"{class_owners[cls]}: dead CSS class selector .{cls}")
     return errors
 
 
