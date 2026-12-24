@@ -852,16 +852,10 @@ impl AuthRepoBackend for InMemoryAuthRepo {
             }
         }
         let base = params.preferred_username.trim();
-        let mut candidate = base.to_string();
-        let mut suffix = 2u32;
-        while store
-            .users
-            .iter()
-            .any(|u| u.user.username.as_str() == candidate)
-        {
-            candidate = format!("{base}_{suffix}");
-            suffix = suffix.saturating_add(1);
-        }
+        let candidate = std::iter::once(base.to_string())
+            .chain((2..=u32::MAX).map(|suffix| format!("{base}_{suffix}")))
+            .find(|name| !store.users.iter().any(|u| u.user.username.as_str() == name))
+            .unwrap_or_else(|| base.to_string());
         let user_id =
             UserId::from_non_nil(Uuid::now_v7()).map_err(|err| AppError::Internal(err.into()))?;
         let username = DbRole::parse(&candidate).map_err(|err| AppError::Internal(err.into()))?;
@@ -924,17 +918,13 @@ impl AuthRepoBackend for InMemoryAuthRepo {
     ) -> Result<Option<AuthTransactionRecord>> {
         let mut store = self.store.write().await;
         let now = Utc::now();
-        for (th, sh, rec) in &mut store.auth_txs {
-            if th == tx_hash
-                && sh == state_hash
-                && rec.consumed_at.is_none()
-                && rec.expires_at > now
-            {
-                rec.consumed_at = Some(now);
-                return Ok(Some(rec.clone()));
-            }
-        }
-        Ok(None)
+        let found = store.auth_txs.iter_mut().find(|(th, sh, rec)| {
+            th == tx_hash && sh == state_hash && rec.consumed_at.is_none() && rec.expires_at > now
+        });
+        Ok(found.map(|(_, _, rec)| {
+            rec.consumed_at = Some(now);
+            rec.clone()
+        }))
     }
 
     async fn insert_web_session(&self, session: &NewWebSession) -> Result<WebSessionRecord> {
@@ -978,34 +968,36 @@ impl AuthRepoBackend for InMemoryAuthRepo {
         idle_expires_at: DateTime<Utc>,
     ) {
         let mut store = self.store.write().await;
-        for (_, s) in &mut store.sessions {
-            if s.id == session_id && s.revoked_at.is_none() {
+        store
+            .sessions
+            .iter_mut()
+            .filter(|(_, s)| s.id == session_id && s.revoked_at.is_none())
+            .for_each(|(_, s)| {
                 s.last_seen_at = last_seen_at;
                 s.idle_expires_at = idle_expires_at.min(s.absolute_expires_at);
-            }
-        }
+            });
     }
 
     async fn revoke_web_session_by_id(&self, session_id: Uuid) -> Result<bool> {
         let mut store = self.store.write().await;
-        for (_, s) in &mut store.sessions {
-            if s.id == session_id && s.revoked_at.is_none() {
-                s.revoked_at = Some(Utc::now());
-                return Ok(true);
-            }
-        }
-        Ok(false)
+        let session = store
+            .sessions
+            .iter_mut()
+            .find(|(_, s)| s.id == session_id && s.revoked_at.is_none());
+        Ok(session
+            .map(|(_, s)| s.revoked_at = Some(Utc::now()))
+            .is_some())
     }
 
     async fn revoke_web_session_owned(&self, session_id: Uuid, user_id: UserId) -> Result<bool> {
         let mut store = self.store.write().await;
-        for (_, s) in &mut store.sessions {
-            if s.id == session_id && s.user_id == user_id && s.revoked_at.is_none() {
-                s.revoked_at = Some(Utc::now());
-                return Ok(true);
-            }
-        }
-        Ok(false)
+        let session = store
+            .sessions
+            .iter_mut()
+            .find(|(_, s)| s.id == session_id && s.user_id == user_id && s.revoked_at.is_none());
+        Ok(session
+            .map(|(_, s)| s.revoked_at = Some(Utc::now()))
+            .is_some())
     }
 
     async fn apply_logout(&self, request: &LogoutRequest<'_>) -> Result<Option<LogoutResult>> {
@@ -1023,19 +1015,21 @@ impl AuthRepoBackend for InMemoryAuthRepo {
             request.expires_at,
         ));
         let now = Utc::now();
-        let mut revoked_sessions = 0;
-        for (_, session) in &mut store.sessions {
-            if session.identity_issuer == request.issuer
-                && session.revoked_at.is_none()
-                && (request
-                    .sid
-                    .is_some_and(|sid| session.upstream_sid.as_deref() == Some(sid))
-                    || request.subject == Some(session.identity_subject.as_str()))
-            {
+        let revoked_sessions = store
+            .sessions
+            .iter_mut()
+            .filter(|(_, session)| {
+                session.identity_issuer == request.issuer
+                    && session.revoked_at.is_none()
+                    && (request
+                        .sid
+                        .is_some_and(|sid| session.upstream_sid.as_deref() == Some(sid))
+                        || request.subject == Some(session.identity_subject.as_str()))
+            })
+            .fold(0, |count, (_, session)| {
                 session.revoked_at = Some(now);
-                revoked_sessions += 1;
-            }
-        }
+                count + 1
+            });
         let mut user_id = None;
         if let Some(subject) = request.subject
             && let Some(identity) = store
@@ -1244,15 +1238,16 @@ impl AuthRepoBackend for InMemoryAuthRepo {
                 "Identity not found.",
             ));
         }
-        for (_, s) in &mut store.sessions {
-            if s.user_id == user_id
-                && s.identity_issuer == issuer
-                && s.identity_subject == subject
-                && s.revoked_at.is_none()
-            {
-                s.revoked_at = Some(Utc::now());
-            }
-        }
+        store
+            .sessions
+            .iter_mut()
+            .filter(|(_, s)| {
+                s.user_id == user_id
+                    && s.identity_issuer == issuer
+                    && s.identity_subject == subject
+                    && s.revoked_at.is_none()
+            })
+            .for_each(|(_, s)| s.revoked_at = Some(Utc::now()));
         Ok(())
     }
 
@@ -1263,18 +1258,19 @@ impl AuthRepoBackend for InMemoryAuthRepo {
         let mut store = self.store.write().await;
         let now = Utc::now();
         let cutoff = DateTime::from_timestamp(now.timestamp() + 1, 0).unwrap_or(now);
-        let mut count = 0u64;
-        for (_, s) in &mut store.sessions {
-            if s.user_id == session.user_id && s.revoked_at.is_none() {
+        let count = store
+            .sessions
+            .iter_mut()
+            .filter(|(_, s)| s.user_id == session.user_id && s.revoked_at.is_none())
+            .fold(0u64, |count, (_, s)| {
                 s.revoked_at = Some(now);
-                count += 1;
-            }
-        }
-        for u in &mut store.users {
-            if u.user.user_id == session.user_id {
-                u.user.tokens_valid_after = Some(cutoff);
-            }
-        }
+                count + 1
+            });
+        store
+            .users
+            .iter_mut()
+            .filter(|u| u.user.user_id == session.user_id)
+            .for_each(|u| u.user.tokens_valid_after = Some(cutoff));
         Ok((count, cutoff))
     }
 

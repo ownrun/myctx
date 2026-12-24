@@ -88,11 +88,7 @@ impl HttpError for AppError {
                 let mut body = serde_json::Map::new();
                 body.insert("code".to_string(), code);
                 if let Some(Value::Object(map)) = details {
-                    for (k, v) in map {
-                        if k != "code" && k != "error" {
-                            body.insert(k, v);
-                        }
-                    }
+                    body.extend(map.into_iter().filter(|(k, _)| k != "code" && k != "error"));
                 }
                 body.insert("error".to_string(), Value::Object(err_obj));
                 (status, Json(Value::Object(body))).into_response()

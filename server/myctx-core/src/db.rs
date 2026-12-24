@@ -1900,8 +1900,7 @@ impl DbPools {
             .await
             .context("boot self-check failed querying pg_class.relrowsecurity")?;
 
-            let mut checked = 0usize;
-            for row in rls_rows {
+            rls_rows.iter().try_for_each(|row| {
                 let schema: String = row.get("schema_name");
                 let table: String = row.get("table_name");
                 let rls_enabled: bool = row.get("relrowsecurity");
@@ -1910,8 +1909,9 @@ impl DbPools {
                         "boot self-check failed: Row-Level Security is disabled on {schema}.{table}"
                     );
                 }
-                checked += 1;
-            }
+                Ok(())
+            })?;
+            let checked = rls_rows.len();
             if checked < 10 {
                 bail!(
                     "boot self-check failed: expected at least 10 RLS-protected tables in context/vault, found {checked}"

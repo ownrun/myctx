@@ -423,8 +423,7 @@ pub fn normalize_search_aliases(terms: &[String]) -> Result<Vec<String>, AppErro
             "Provide at most 32 search aliases.",
         ));
     }
-    let mut result = Vec::with_capacity(terms.len());
-    for term in terms {
+    let mut result = terms.iter().map(|term| {
         let term = term.trim().to_lowercase();
         if !term.chars().any(char::is_alphanumeric)
             || term.chars().any(char::is_control)
@@ -438,8 +437,8 @@ pub fn normalize_search_aliases(terms: &[String]) -> Result<Vec<String>, AppErro
                 "Use short search aliases with letters or digits (max 63 characters, 40 per word).",
             ));
         }
-        result.push(term);
-    }
+        Ok(term)
+    }).collect::<Result<Vec<_>, _>>()?;
     result.sort();
     result.dedup();
     Ok(result)

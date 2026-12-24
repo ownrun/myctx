@@ -1,3 +1,4 @@
+use std::collections::HashSet;
 use std::net::{Ipv4Addr, Ipv6Addr};
 use std::time::{Duration as StdDuration, Instant};
 
@@ -905,17 +906,15 @@ fn check_required_external_scopes(
     token_scope: &str,
     effective_scopes: &EffectiveScopes,
 ) -> std::result::Result<(), AccessTokenVerifyError> {
-    let mut missing = Vec::new();
-    for req in &ext.required_scopes {
-        let satisfied = if let Some(canonical) = AuthScope::parse_external(req) {
-            effective_scopes.has(canonical)
-        } else {
-            scope_contains(token_scope, req)
-        };
-        if !satisfied {
-            missing.push(req.as_str());
-        }
-    }
+    let missing: Vec<_> = ext
+        .required_scopes
+        .iter()
+        .filter(|req| match AuthScope::parse_external(req) {
+            Some(canonical) => !effective_scopes.has(canonical),
+            None => !scope_contains(token_scope, req),
+        })
+        .map(|req| req.as_str())
+        .collect();
     if !missing.is_empty() {
         return Err(AccessTokenVerifyError::InsufficientScope {
             required_scopes: ext.required_scopes_param(),
@@ -940,24 +939,14 @@ fn is_allowed_external_access_token_typ(typ: &str) -> bool {
 }
 
 fn extract_external_token_scope(scope: Option<&str>, scp: Option<&[String]>) -> String {
-    let mut out = Vec::new();
-    if let Some(raw) = scope {
-        for tok in raw.split_ascii_whitespace() {
-            if !out.iter().any(|existing: &String| existing == tok) {
-                out.push(tok.to_string());
-            }
-        }
-    }
-    if let Some(list) = scp {
-        for raw in list {
-            for tok in raw.split_ascii_whitespace() {
-                if !out.iter().any(|existing: &String| existing == tok) {
-                    out.push(tok.to_string());
-                }
-            }
-        }
-    }
-    out.join(" ")
+    let mut seen = HashSet::new();
+    scope
+        .into_iter()
+        .chain(scp.into_iter().flatten().map(String::as_str))
+        .flat_map(str::split_ascii_whitespace)
+        .filter(|tok| seen.insert(*tok))
+        .collect::<Vec<_>>()
+        .join(" ")
 }
 
 pub fn extract_groups_from_claims(
@@ -969,11 +958,9 @@ pub fn extract_groups_from_claims(
     } else if claim_path.contains('.') {
         let mut segments = claim_path.split('.');
         let first = segments.next();
-        let mut cur = first.and_then(|seg| extra.get(seg));
-        for seg in segments {
-            cur = cur.and_then(|v| v.get(seg));
-        }
-        cur
+        segments.fold(first.and_then(|seg| extra.get(seg)), |cur, seg| {
+            cur.and_then(|v| v.get(seg))
+        })
     } else {
         None
     };
@@ -992,19 +979,11 @@ pub fn extract_groups_from_claims(
 
 /// Normalize whitespace and strip non-printing characters from an OIDC name claim.
 fn clean_display_claim(raw: &str) -> Option<String> {
-    let mut out = String::new();
-    let mut space = false;
-    for ch in raw.chars() {
-        if ch.is_whitespace() {
-            space = !out.is_empty();
-        } else if !ch.is_control() {
-            if space {
-                out.push(' ');
-                space = false;
-            }
-            out.push(ch);
-        }
-    }
+    let printable: String = raw
+        .chars()
+        .filter(|ch| ch.is_whitespace() || !ch.is_control())
+        .collect();
+    let out = printable.split_whitespace().collect::<Vec<_>>().join(" ");
     (!out.is_empty()).then_some(out)
 }
 
@@ -1108,17 +1087,16 @@ pub fn find_matching_jwk_for_algorithm(
     header_alg: Algorithm,
 ) -> Option<Result<DecodingKey>> {
     let mut last_err: Option<anyhow::Error> = None;
-    for jwk in jwks
+    let key = jwks
         .keys
         .iter()
         .filter(|k| k.common.key_id.as_deref() == Some(kid))
-    {
-        match validate_jwk_for_algorithm(jwk, header_alg) {
-            Ok(key) => return Some(Ok(key)),
-            Err(err) => last_err = Some(err),
-        }
-    }
-    last_err.map(Err)
+        .find_map(|jwk| {
+            validate_jwk_for_algorithm(jwk, header_alg)
+                .map_err(|err| last_err = Some(err))
+                .ok()
+        });
+    key.map(Ok).or(last_err.map(Err))
 }
 
 fn jwk_supported_signature_alg(jwk: &Jwk) -> Option<Algorithm> {
@@ -1493,17 +1471,19 @@ pub async fn probe_oidc_provider_discovery_and_jwks(
         .context("failed to reach OIDC JWKS endpoint")?;
 
     let jwks: JwkSet = read_bounded_json(resp, "OIDC JWKS").await?;
-    let mut supported_sig_keys = 0usize;
-    let mut algorithms = Vec::new();
-    for key in &jwks.keys {
-        if let Some(alg) = jwk_supported_signature_alg(key) {
-            supported_sig_keys += 1;
-            let name = oidc_alg_name(alg).to_string();
-            if !algorithms.contains(&name) {
-                algorithms.push(name);
-            }
-        }
-    }
+    let supported: Vec<_> = jwks
+        .keys
+        .iter()
+        .filter_map(jwk_supported_signature_alg)
+        .map(oidc_alg_name)
+        .collect();
+    let supported_sig_keys = supported.len();
+    let mut seen = HashSet::new();
+    let algorithms: Vec<_> = supported
+        .into_iter()
+        .filter(|name| seen.insert(*name))
+        .map(String::from)
+        .collect();
     if supported_sig_keys == 0 {
         bail!(
             "OIDC JWKS returned zero supported signature keys (expected EdDSA, ES256, or RS256 with use='sig' or omitted)"
