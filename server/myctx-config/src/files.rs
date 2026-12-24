@@ -59,6 +59,9 @@ pub const DEFAULT_MAX_PROXIED_CHUNKS_PER_PART: u32 = 64;
 /// Minimum configurable resumable multipart session lifetime (`1m`, backwards-compatible with Phase 1).
 pub const MIN_MULTIPART_SESSION_TTL_SECS: u64 = 60;
 
+/// Anyone holding a download token can use it, so it must not live long.
+const MAX_DOWNLOAD_TTL_SECS: u64 = 3600;
+
 /// Maximum configurable resumable multipart session lifetime (`7d`).
 pub const MAX_MULTIPART_SESSION_TTL_SECS: u64 = 604_800;
 
@@ -1035,6 +1038,12 @@ pub fn resolve_raw_files(raw: RawFilesConfig, mode: FilesValidationMode) -> Resu
     {
         bail!(
             "files.multipart_session_ttl_secs must be between {MIN_MULTIPART_SESSION_TTL_SECS} and {MAX_MULTIPART_SESSION_TTL_SECS}"
+        );
+    }
+    if !(1..=MAX_DOWNLOAD_TTL_SECS).contains(&raw.download_ttl_secs) {
+        bail!(
+            "files.download_ttl_secs ({}) must be between 1 and {MAX_DOWNLOAD_TTL_SECS}",
+            raw.download_ttl_secs
         );
     }
     if raw.max_open_uploads_per_user == 0 || raw.max_open_uploads_per_user > 100 {

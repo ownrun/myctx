@@ -695,20 +695,13 @@ max_initial_messages = 25
         let gf = self
             .tool_ok(jwt, "get_file", json!({ "file_id": file_id.to_string() }))
             .await?;
-        let dl_url = json_str(&gf, "download_url")?;
-        let p = self
-            .http
-            .post(dl_url)
-            .header(header::ORIGIN, &self.base_url)
-            .send()
-            .await?;
-        assert_eq!(p.status(), StatusCode::SEE_OTHER);
-        let loc = header_str(&p, &header::LOCATION)?.to_string();
-        let ck = extract_set_cookie_pair(&p, "lc_dl")?;
+        let (name, value) = json_str(&gf, "raw_download_header")?
+            .split_once(": ")
+            .context("download header")?;
         Ok(self
             .http
-            .get(self.url(&loc))
-            .header(header::COOKIE, ck)
+            .get(json_str(&gf, "raw_download_url")?)
+            .header(name, value)
             .send()
             .await?)
     }

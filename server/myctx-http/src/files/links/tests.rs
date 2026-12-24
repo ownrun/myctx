@@ -356,7 +356,6 @@ async fn managed_blob_head_ignores_range_with_zero_s3_calls_and_handles_zero_byt
         request,
         "doc.pdf",
         "application/pdf",
-        true,
         Uuid::now_v7(),
         "alice",
     )
@@ -384,7 +383,6 @@ async fn managed_blob_head_ignores_range_with_zero_s3_calls_and_handles_zero_byt
         Download::get(transfers, &range_headers, false).await?,
         "doc.pdf",
         "application/pdf",
-        true,
         Uuid::now_v7(),
         "alice",
     )
@@ -447,7 +445,6 @@ async fn managed_blob_head_ignores_range_with_zero_s3_calls_and_handles_zero_byt
         Download::get(transfers, &suffix_hdrs, false).await?,
         "empty.bin",
         "application/octet-stream",
-        false,
         Uuid::now_v7(),
         "alice",
     )
@@ -470,7 +467,6 @@ async fn managed_blob_head_ignores_range_with_zero_s3_calls_and_handles_zero_byt
         Download::get(transfers, &zero_explicit, false).await?,
         "empty.bin",
         "application/octet-stream",
-        false,
         Uuid::now_v7(),
         "alice",
     )

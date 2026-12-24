@@ -87,7 +87,7 @@ Confirm that `orient` shows your account. It can return titles and tags. Check `
 
 ## 3. Files and secrets
 
-Grant [vault access](sharing.md#vault-access-and-attachments) only to trusted clients. `vault:read` allows attachment searches and downloads. Uploading also requires `vault:write`. Treat a download link like a copy of the file. Anyone holding it can use it until it expires.
+Grant [vault access](sharing.md#vault-access-and-attachments) only to trusted clients. `vault:read` allows attachment searches and downloads. Uploading also requires `vault:write`. A download link opens only for someone who is signed in and can read the file. Assistants also get a private header for scripts. Treat it like a copy of the file until it expires, a few minutes later.
 
 If the operator enables `server.allow_secrets`, an assistant with ordinary note access can ask you to [approve one field or file](sharing.md#vault-access-and-attachments). There is no separate secret permission to grant at sign-in. You can [turn off file access](sharing.md#agent-access) independently.
 

@@ -822,7 +822,7 @@ async fn part_boundaries(env: &TestServer, fixture: UploadFixture) -> Result<()>
     let comp_5m: Value = comp_5m_resp.json().await?;
     let file_5m_id = Uuid::parse_str(comp_5m["file_id"].as_str().context("file_5m_id")?)?;
 
-    // Download via `/f/{tok}/raw` full GET + interior Range 206.
+    // Download via `/f/raw` full GET + interior Range 206.
     let (is_err, gf_5m) = mcp_call(
         &env.http,
         &srv.base_url,
@@ -832,30 +832,15 @@ async fn part_boundaries(env: &TestServer, fixture: UploadFixture) -> Result<()>
     )
     .await?;
     assert!(!is_err, "get_file failed: {gf_5m}");
-    let dl_url_5m = gf_5m["download_url"]
+    let raw_url_5m = format!("{}/f/raw", srv.base_url);
+    let auth_5m = gf_5m["raw_download_header"]
         .as_str()
-        .context("download_url")?
-        .to_string();
-    let act_5m = env
-        .http
-        .post(&dl_url_5m)
-        .header(header::ORIGIN, &srv.base_url)
-        .send()
-        .await?;
-    assert_eq!(act_5m.status(), StatusCode::SEE_OTHER);
-    let dl_cookie_5m = act_5m
-        .headers()
-        .get(header::SET_COOKIE)
-        .and_then(|v| v.to_str().ok())
-        .context("missing lc_dl Set-Cookie")?
-        .split(';')
-        .next()
-        .context("empty lc_dl cookie")?
-        .to_string();
+        .and_then(|header| header.strip_prefix("Authorization: "))
+        .context("raw_download_header")?;
     let raw_5m_resp = env
         .http
-        .get(format!("{dl_url_5m}/raw"))
-        .header(header::COOKIE, &dl_cookie_5m)
+        .get(&raw_url_5m)
+        .header(header::AUTHORIZATION, auth_5m)
         .send()
         .await?;
     assert_eq!(raw_5m_resp.status(), StatusCode::OK);
@@ -864,8 +849,8 @@ async fn part_boundaries(env: &TestServer, fixture: UploadFixture) -> Result<()>
 
     let raw_5m_range = env
         .http
-        .get(format!("{dl_url_5m}/raw"))
-        .header(header::COOKIE, &dl_cookie_5m)
+        .get(&raw_url_5m)
+        .header(header::AUTHORIZATION, auth_5m)
         .header(header::RANGE, "bytes=1048570-1048599")
         .send()
         .await?;

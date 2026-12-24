@@ -375,7 +375,6 @@ async fn cap_multipart_init_route_enforces_csrf_schema_and_reverts_cap_on_local_
 }
 
 async fn shared_state(env: &TestServer, peer: &Arc<FilesState>) -> anyhow::Result<()> {
-    use myctx::types::DownloadState;
     use myctx_test_support::fixtures::{json_str, json_uuid};
     use serde_json::json;
 
@@ -598,33 +597,13 @@ async fn shared_state(env: &TestServer, peer: &Arc<FilesState>) -> anyhow::Resul
         .await?
         .context("download permission")?;
     assert_eq!(stored.scopes.to_strings(), ["vault:read"]);
-    issuer
-        .links()
-        .activate_download(&download, "old")
-        .await?
-        .context("first activation")?;
-    peer.links()
-        .activate_download(&download, "new")
-        .await?
-        .context("second activation")?;
-    assert_eq!(
-        issuer
-            .links()
-            .get_download(&download)
-            .await?
-            .context("download")?
-            .state,
-        DownloadState::Activated {
-            nonce_digest: hash_capability_token("new").to_vec()
-        }
-    );
-    let fetch = |nonce: &str| {
-        Request::get(format!("/f/{download}/raw"))
-            .header(header::COOKIE, format!("lc_dl={nonce}"))
+    let fetch = || {
+        Request::get("/f/raw")
+            .header(header::AUTHORIZATION, format!("Bearer {download}"))
             .body(Body::empty())
     };
     let app = router(Arc::new(issuer));
-    let mut range = fetch("new")?;
+    let mut range = fetch()?;
     range
         .headers_mut()
         .insert(header::RANGE, "bytes=0-2".parse()?);
@@ -635,11 +614,7 @@ async fn shared_state(env: &TestServer, peer: &Arc<FilesState>) -> anyhow::Resul
         b"%PD"
     );
     assert_eq!(
-        app.clone().oneshot(fetch("old")?).await?.status(),
-        StatusCode::FORBIDDEN
-    );
-    assert_eq!(
-        app.clone().oneshot(fetch("new")?).await?.status(),
+        app.clone().oneshot(fetch()?).await?.status(),
         StatusCode::OK
     );
     peer.pools.close().await;
@@ -651,9 +626,6 @@ async fn shared_state(env: &TestServer, peer: &Arc<FilesState>) -> anyhow::Resul
         .bind(owner.as_uuid())
         .execute(&env.ephemeral_admin_pool)
         .await?;
-    assert_eq!(
-        app.oneshot(fetch("new")?).await?.status(),
-        StatusCode::NOT_FOUND
-    );
+    assert_eq!(app.oneshot(fetch()?).await?.status(), StatusCode::NOT_FOUND);
     Ok(())
 }

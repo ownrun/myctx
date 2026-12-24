@@ -9,6 +9,7 @@ mod upload;
 use std::sync::Arc;
 use std::time::Duration;
 
+use axum::routing::get;
 use myctx_store::{RawFileRow, format_ts};
 
 use self::dto::ContentFileView;
@@ -22,6 +23,11 @@ pub fn router(body_limit: usize) -> ConsoleRouter {
     document::router(body_limit)
         .merge(read::router())
         .merge(mutations::router())
+}
+
+/// Pages that handle a missing sign-in themselves instead of answering `401`.
+pub fn public_routes() -> ConsoleRouter {
+    ConsoleRouter::new().route("/f/{id}", get(files::open_file))
 }
 
 pub fn transfers(state: &Arc<ConsoleState>) -> ConsoleRouter {

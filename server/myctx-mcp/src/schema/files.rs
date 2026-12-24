@@ -92,9 +92,10 @@ pub struct GetFileOutput {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub document_title: Option<String>,
     pub document_archived: bool,
+    /// For a person. Holds no token, so it needs a sign-in and access to the file.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub download_url: Option<String>,
-    /// For programs. Holds no token, unlike `download_url`.
+    /// For programs, with `raw_download_header` until `download_expires_at`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub raw_download_url: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]

@@ -204,16 +204,8 @@ pub struct ApprovedDownload {
     pub client: secrecy::SecretString,
 }
 
-/// Activation state for a short-lived download capability (`/f/<tok>`).
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum DownloadState {
-    /// Minted and awaiting human `POST /f/<tok>` confirmation.
-    Pending,
-    /// Bound to a 128-bit browser cookie nonce (`lc_dl`).
-    Activated { nonce_digest: Vec<u8> },
-}
-
-/// Short-lived download capability bound to a specific file, user UUID, and scopes (`/f/<tok>`).
+/// Short-lived download capability bound to a specific file, user UUID, and scopes
+/// (`/f/raw` and `/f/<tok>/secret`).
 #[derive(Debug, Clone)]
 pub struct DownloadCap {
     pub approval: Option<ApprovedDownload>,
@@ -223,7 +215,6 @@ pub struct DownloadCap {
     pub actor: String,
     pub scopes: EffectiveScopes,
     pub issued_at: DateTime<Utc>,
-    pub state: DownloadState,
     pub expires_at: DateTime<Utc>,
 }
 

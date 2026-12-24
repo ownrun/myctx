@@ -62,7 +62,7 @@ pub fn build_content_disposition(filename: &str, inline: bool) -> String {
     format!("{disposition}; filename=\"{ascii_fallback}\"; filename*=UTF-8''{encoded}")
 }
 
-/// Verify same-origin for browser POST endpoints (`/f/{tok}`, `/u/{tok}`).
+/// Verify same-origin for browser POST endpoints such as `/u/{tok}`.
 /// Accepts if `Origin` matches `public_base_url` (exact trimmed match), OR if `Origin` is absent
 /// and `Sec-Fetch-Site: same-origin` is present. Rejects cross-origin, `Origin: null`, or missing both.
 pub fn verify_same_origin(headers: &HeaderMap, public_base_url: &str) -> bool {

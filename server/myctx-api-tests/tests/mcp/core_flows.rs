@@ -4,8 +4,7 @@ use myctx::types::parse_blob_sha256_uri;
 use myctx::validated::UserId;
 use myctx_postgres_tests::begin_role_tx;
 use myctx_test_support::fixtures::{
-    TestServer, build_multipart_body, count_disk_blobs, extract_set_cookie_pair, header_str,
-    json_arr, json_str,
+    TestServer, build_multipart_body, count_disk_blobs, header_str, json_arr, json_str,
 };
 use myctx_test_support::mocks::TINY_PNG;
 use serde_json::{Value, json};
@@ -1071,7 +1070,7 @@ pub async fn file_transfers(
     parse_blob_sha256_uri(json_str(&files_arr[0], "external_uri")?)
         .context("invalid blob sha256 external_uri")?;
 
-    // get_file -> unfurler-safe /f/<tok> flow + Range 206 + HEAD
+    // get_file -> a page link that needs a sign-in, and a header for programs
     let gf_out = env
         .tool_ok(
             alice_jwt,
@@ -1081,63 +1080,31 @@ pub async fn file_transfers(
         .await?;
     let dl_url = json_str(&gf_out, "download_url")?.to_string();
 
-    // Step 1: GET /f/<tok> returns interstitial HTML (NOT raw PDF bytes)
-    let f_get = env.http.get(&dl_url).send().await?;
-    assert_eq!(f_get.status(), StatusCode::OK);
-    assert!(header_str(&f_get, &header::CONTENT_TYPE)?.starts_with("text/html"));
-    let f_html = f_get.text().await?;
-    assert!(!f_html.contains("%PDF-1.4"));
-    assert!(f_html.contains(r#"<meta name="referrer" content="strict-origin">"#));
-    assert!(!f_html.contains("passport.pdf"));
-
-    // Step 2: POST /f/<tok> -> 303 See Other + lc_dl cookie
-    let f_post = env
-        .http
-        .post(&dl_url)
-        .header(header::ORIGIN, &env.base_url)
-        .send()
-        .await?;
-    assert_eq!(f_post.status(), StatusCode::SEE_OTHER);
-    let raw_loc = header_str(&f_post, &header::LOCATION)?.to_string();
-    let set_cookie = header_str(&f_post, &header::SET_COOKIE)?;
-    assert!(set_cookie.contains("HttpOnly"));
-    assert!(set_cookie.contains("SameSite=Strict"));
-    let cookie_pair = extract_set_cookie_pair(&f_post, "lc_dl")?;
-    let raw_url = env.url(&raw_loc);
-
-    // Step 3: GET /f/<tok>/raw with Range: bytes=0-7 -> 206 Partial Content
-    let range_resp = env
-        .http
-        .get(&raw_url)
-        .header(header::COOKIE, &cookie_pair)
-        .header(header::RANGE, "bytes=0-7")
-        .send()
-        .await?;
-    assert_eq!(range_resp.status(), StatusCode::PARTIAL_CONTENT);
-    assert_eq!(header_str(&range_resp, &header::ACCEPT_RANGES)?, "bytes");
+    // The page link holds no token. It opens only for a signed-in person with access.
+    assert_eq!(dl_url, env.url(&format!("/f/{uploaded_file_id}")));
+    let page = format!("/f/{uploaded_file_id}");
+    let content = format!("/api/content/files/{uploaded_file_id}?inline=1");
+    let signed_out = env.get(&page).await?;
+    assert_eq!(signed_out.status(), StatusCode::FOUND);
     assert_eq!(
-        header_str(&range_resp, &header::X_CONTENT_TYPE_OPTIONS)?,
-        "nosniff"
+        header_str(&signed_out, &header::LOCATION)?,
+        format!("/login?return_to={page}")
     );
-    assert!(
-        header_str(&range_resp, &header::CONTENT_SECURITY_POLICY)?.contains("default-src 'none'")
-    );
-    assert_eq!(range_resp.bytes().await?.as_ref(), &pdf_bytes[0..=7]);
+    // A failed sign-in must show its error, not start another sign-in.
+    let failed = env.get(&format!("{page}?err=Denied")).await?;
+    assert_eq!(header_str(&failed, &header::LOCATION)?, "/?err=Denied");
+    let alice = env.alice_web().await?;
+    let opened = alice.get_status(&page, StatusCode::FOUND).await?;
+    assert_eq!(header_str(&opened, &header::LOCATION)?, content);
+    let file = alice.get_status(&content, StatusCode::OK).await?;
+    assert_eq!(file.bytes().await?.as_ref(), pdf_bytes);
+    let bob = env.bob_web().await?;
+    for path in [page.as_str(), "/f/not-a-file"] {
+        let refused = bob.get_status(path, StatusCode::NOT_FOUND).await?;
+        assert!(!refused.text().await?.contains("passport.pdf"));
+    }
 
-    // Step 4: HEAD /f/<tok>/raw -> 200 OK with exact Content-Length
-    let head_resp = env
-        .http
-        .head(&raw_url)
-        .header(header::COOKIE, &cookie_pair)
-        .send()
-        .await?;
-    assert_eq!(head_resp.status(), StatusCode::OK);
-    assert_eq!(
-        header_str(&head_resp, &header::CONTENT_LENGTH)?,
-        pdf_bytes.len().to_string()
-    );
-
-    // Programs read the same link in chunks, with the token in a header instead of the URL.
+    // Programs read the file in chunks, with a token in a header instead of the URL.
     let program_url = json_str(&gf_out, "raw_download_url")?.to_string();
     assert_eq!(program_url, env.url("/f/raw"));
     let program_auth = json_str(&gf_out, "raw_download_header")?
@@ -1177,7 +1144,7 @@ pub async fn file_transfers(
         (
             env.http
                 .get(&program_url)
-                .header(header::COOKIE, &cookie_pair),
+                .header(header::COOKIE, &alice.cookie),
             StatusCode::FORBIDDEN,
         ),
         (
@@ -1188,18 +1155,22 @@ pub async fn file_transfers(
             env.http.get(&program_url).bearer_auth("wrong"),
             StatusCode::NOT_FOUND,
         ),
+        // Neither link opens with the other one's secret.
         (
             env.http
-                .get(&raw_url)
+                .get(&dl_url)
                 .header(header::AUTHORIZATION, &program_auth),
-            StatusCode::FORBIDDEN,
+            StatusCode::FOUND,
+        ),
+        (
+            env.http.get(&program_url).bearer_auth(&uploaded_file_id),
+            StatusCode::NOT_FOUND,
         ),
     ] {
         assert_eq!(request.send().await?.status(), status);
     }
 
     // A link created before a file restriction must obey it on the next read.
-    let alice = env.alice_web().await?;
     let directory = alice.get_json("/api/agents").await?;
     let app = directory
         .as_array()
@@ -1217,13 +1188,6 @@ pub async fn file_transfers(
     alice
         .put_status(&path, limits(revision, false), StatusCode::OK)
         .await?;
-    let blocked = env
-        .http
-        .get(&raw_url)
-        .header(header::COOKIE, &cookie_pair)
-        .send()
-        .await?;
-    assert_eq!(blocked.status(), StatusCode::NOT_FOUND);
     assert_eq!(
         program(Method::GET).send().await?.status(),
         StatusCode::NOT_FOUND
@@ -1240,18 +1204,11 @@ pub async fn file_transfers(
         .await?;
 
     // A protected file is discoverable by name, but ordinary download links
-    // (even ones already activated), previews and file search cannot open it.
+    // (even ones already issued), previews and file search cannot open it.
     let protection = format!("/api/content/files/{uploaded_file_id}/protection");
     alice
         .put_status(&protection, json!({"is_secret":true}), StatusCode::OK)
         .await?;
-    let blocked = env
-        .http
-        .get(&raw_url)
-        .header(header::COOKIE, &cookie_pair)
-        .send()
-        .await?;
-    assert_eq!(blocked.status(), StatusCode::NOT_FOUND);
     assert_eq!(
         program(Method::GET).send().await?.status(),
         StatusCode::NOT_FOUND
@@ -1443,7 +1400,7 @@ pub async fn inline_files_and_archive(
         ipdf_resp.headers().get(header::ACCEPT_RANGES).is_none(),
         "legacy inline BYTEA must NOT advertise Accept-Ranges"
     );
-    assert!(header_str(&ipdf_resp, &header::CONTENT_DISPOSITION)?.starts_with("inline"));
+    assert!(header_str(&ipdf_resp, &header::CONTENT_DISPOSITION)?.starts_with("attachment"));
     assert_eq!(ipdf_resp.bytes().await?.as_ref(), inline_pdf_bytes);
 
     // Inline HTML & SVG -> FORCED attachment + sandbox CSP!

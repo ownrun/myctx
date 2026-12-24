@@ -39,7 +39,7 @@ use uuid::Uuid;
 /// - `vault.files` / `vault.active_files` persist `store:myb2/v1/<uuidv7>` & exact `external_size_bytes`;
 ///   Console `GET /api/content/documents/{id}` hides both `blob:sha256/*` and `store:*`
 /// - Full `GET`, interior `Range 206`, full-span `206` (`bytes=0-`), Console `?inline=1`, and zero-call `HEAD`
-///   (`mock_s3.request_count()` delta == 0) on BOTH `/f/{tok}/raw` AND Console `/api/content/files/{id}`
+///   (`mock_s3.request_count()` delta == 0) on BOTH `/f/raw` AND Console `/api/content/files/{id}`
 /// - Permanent coexistence: downloading pre-existing `blob:sha256/...` + new `store:myb2/v1/...` from same document
 /// - `keys rewrap` PQ rotation (`id1` -> `id2`) with `If-Match` CAS; reopening with ONLY `id2` works & `id1` fails
 /// - `verify-blobs` passes intact, fails on 1-byte tamper, and streaming full `GET` aborts short of `Content-Length`
@@ -606,50 +606,31 @@ recipients = [{recipients_toml}]
     });
 
     // ------------------------------------------------------------------------
-    // 7. Downloads on `/f/{tok}/raw` AND Console `/api/content/files/{id}`:
+    // 7. Downloads on `/f/raw` AND Console `/api/content/files/{id}`:
     //    - Zero-call `HEAD` (ignoring `Range` per RFC 9110 Section 14.2 -> 200 OK)
     //    - Full `GET`, interior `Range 206` across chunk boundary, full-span `206` (`bytes=0-`)
     //    - Console `?inline=1` magic-byte verification
     //    - Permanent coexistence: pre-existing `blob:sha256/...` + new `store:myb2/v1/...`
     // ------------------------------------------------------------------------
-    let activate_dl_raw = |fid: Uuid| {
-        let http = env.http.clone();
-        let s3_base = s3_base_url.clone();
-        async move {
-            let (is_err, gf, _) =
-                mcp_call_s3("get_file", json!({ "file_id": fid.to_string() })).await?;
-            assert!(!is_err, "get_file failed: {gf}");
-            let dl_url = gf["download_url"]
-                .as_str()
-                .context("missing download_url")?
-                .to_string();
-            let act_resp = http
-                .post(&dl_url)
-                .header(header::ORIGIN, &s3_base)
-                .send()
-                .await?;
-            assert_eq!(act_resp.status(), StatusCode::SEE_OTHER);
-            let set_cookie = act_resp
-                .headers()
-                .get(header::SET_COOKIE)
-                .and_then(|v| v.to_str().ok())
-                .context("missing lc_dl Set-Cookie")?
-                .split(';')
-                .next()
-                .context("empty lc_dl cookie")?
-                .to_string();
-            Ok::<(String, String), anyhow::Error>((format!("{dl_url}/raw"), set_cookie))
-        }
+    let program_auth = |fid: Uuid| async move {
+        let (is_err, gf, _) =
+            mcp_call_s3("get_file", json!({ "file_id": fid.to_string() })).await?;
+        assert!(!is_err, "get_file failed: {gf}");
+        gf["raw_download_header"]
+            .as_str()
+            .and_then(|header| header.strip_prefix("Authorization: "))
+            .map(str::to_owned)
+            .context("missing raw_download_header")
     };
+    let raw_url = format!("{s3_base_url}/f/raw");
+    let large_auth = program_auth(large_file_id).await?;
 
-    let (large_raw_url, large_dl_cookie) = activate_dl_raw(large_file_id).await?;
-
-    // (a) Zero-call `HEAD` on `/f/{tok}/raw` (even with `Range: bytes=0-15` -> 200 OK per RFC 9110 Section 14.2!)
+    // (a) Zero-call `HEAD` on `/f/raw` (even with `Range: bytes=0-15` -> 200 OK per RFC 9110 Section 14.2!)
     let s3_before_head_f = mock_s3.request_count();
     let head_f = env
         .http
-        .head(&large_raw_url)
-        .header(header::COOKIE, &large_dl_cookie)
+        .head(&raw_url)
+        .header(header::AUTHORIZATION, &large_auth)
         .header(header::RANGE, "bytes=0-15")
         .send()
         .await?;
@@ -671,7 +652,7 @@ recipients = [{recipients_toml}]
     assert_eq!(
         mock_s3.request_count(),
         s3_before_head_f,
-        "HEAD /f/{{tok}}/raw must make ZERO S3 calls"
+        "HEAD /f/raw must make ZERO S3 calls"
     );
 
     // (b) Zero-call `HEAD` on Console `/api/content/files/{id}` (with `?inline=1` + `Range` -> 200 OK, conservative attachment, 0 S3 calls!)
@@ -706,11 +687,11 @@ recipients = [{recipients_toml}]
         "HEAD /api/content/files/{{id}} must make ZERO S3 calls"
     );
 
-    // (c) Full `GET` on `/f/{tok}/raw` & Console `/api/content/files/{id}?inline=1`
+    // (c) Full `GET` on `/f/raw` & Console `/api/content/files/{id}?inline=1`
     let get_f = env
         .http
-        .get(&large_raw_url)
-        .header(header::COOKIE, &large_dl_cookie)
+        .get(&raw_url)
+        .header(header::AUTHORIZATION, &large_auth)
         .send()
         .await?;
     assert_eq!(get_f.status(), StatusCode::OK);
@@ -795,22 +776,24 @@ recipients = [{recipients_toml}]
     let r_start = 1_048_570usize;
     let r_end = 1_048_590usize;
     let expected_cr = format!("bytes {r_start}-{r_end}/{large_len}");
-    for (label, url, cookie) in [
+    for (label, url, name, value) in [
         (
-            "/f/{tok}/raw",
-            large_raw_url.as_str(),
-            large_dl_cookie.as_str(),
+            "/f/raw",
+            raw_url.as_str(),
+            header::AUTHORIZATION,
+            large_auth.as_str(),
         ),
         (
             "Console /api/content/files/{id}",
             console_large_url.as_str(),
+            header::COOKIE,
             alice_cookie.as_str(),
         ),
     ] {
         let resp = env
             .http
             .get(url)
-            .header(header::COOKIE, cookie)
+            .header(name, value)
             .header(header::RANGE, format!("bytes={r_start}-{r_end}"))
             .send()
             .await?;
@@ -828,24 +811,26 @@ recipients = [{recipients_toml}]
         assert_eq!(resp.bytes().await?.as_ref(), &large_pdf[r_start..=r_end]);
     }
 
-    // (e) Full-span `206` (`bytes=0-`) on BOTH `/f/{tok}/raw` AND Console `/api/content/files/{id}`
+    // (e) Full-span `206` (`bytes=0-`) on BOTH `/f/raw` AND Console `/api/content/files/{id}`
     let full_cr = format!("bytes 0-{}/{large_len}", large_len - 1);
-    for (label, url, cookie) in [
+    for (label, url, name, value) in [
         (
-            "/f/{tok}/raw",
-            large_raw_url.as_str(),
-            large_dl_cookie.as_str(),
+            "/f/raw",
+            raw_url.as_str(),
+            header::AUTHORIZATION,
+            large_auth.as_str(),
         ),
         (
             "Console /api/content/files/{id}",
             console_large_url.as_str(),
+            header::COOKIE,
             alice_cookie.as_str(),
         ),
     ] {
         let resp = env
             .http
             .get(url)
-            .header(header::COOKIE, cookie)
+            .header(name, value)
             .header(header::RANGE, "bytes=0-")
             .send()
             .await?;
@@ -864,11 +849,11 @@ recipients = [{recipients_toml}]
     }
 
     // (f) Permanent coexistence: download pre-existing `blob:sha256/...` local file from SAME S3-default server!
-    let (local_raw_url, local_dl_cookie) = activate_dl_raw(local_file_id).await?;
+    let local_auth = program_auth(local_file_id).await?;
     let local_dl_resp = env
         .http
-        .get(&local_raw_url)
-        .header(header::COOKIE, &local_dl_cookie)
+        .get(&raw_url)
+        .header(header::AUTHORIZATION, &local_auth)
         .send()
         .await?;
     assert_eq!(local_dl_resp.status(), StatusCode::OK);
@@ -1032,8 +1017,8 @@ recipients = [{recipients_toml}]
 
     let tampered_get = env
         .http
-        .get(&large_raw_url)
-        .header(header::COOKIE, &large_dl_cookie)
+        .get(&raw_url)
+        .header(header::AUTHORIZATION, &large_auth)
         .send()
         .await?;
     if tampered_get.status() == StatusCode::OK {

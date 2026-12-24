@@ -550,7 +550,7 @@ pub async fn external_as(env: &TestServer) -> Result<()> {
     assert_eq!(pending["payload"]["status"], "pending");
     assert!(pending["payload"].get("value").is_none());
 
-    // Upload a PDF via `/u/{tok}/raw` and download via `/f/{tok}/raw`.
+    // Upload a PDF via `/u/{tok}/raw` and download via `/f/raw`.
     let up_link = srv
         .call_tool(
             &jit_vault,
@@ -588,32 +588,18 @@ pub async fn external_as(env: &TestServer) -> Result<()> {
     let dl_link = srv
         .call_tool(&jit_vault, "get_file", json!({ "file_id": file_id }))
         .await?;
-    let download_url = dl_link["payload"]["download_url"]
+    let program_auth = dl_link["payload"]["raw_download_header"]
         .as_str()
-        .context("download_url")?
+        .and_then(|header| header.strip_prefix("Authorization: "))
+        .context("raw_download_header")?
         .to_string();
-
-    // Unactivated `/raw` fails closed (link-preview safe).
-    let unact_raw = srv.http.get(format!("{download_url}/raw")).send().await?;
-    assert_eq!(unact_raw.status(), StatusCode::FORBIDDEN);
-
-    // Activate via same-origin `POST /f/{tok}`, then stream `/f/{tok}/raw` with `lc_dl` cookie.
-    let act_resp = srv
-        .http
-        .post(&download_url)
-        .header(header::ORIGIN, &srv.server_url)
-        .body("")
-        .send()
-        .await?;
-    assert_eq!(act_resp.status(), StatusCode::SEE_OTHER);
-    let dl_cookie = extract_set_cookie_pair(&act_resp, "lc_dl")?;
-
-    let raw_resp = srv
-        .http
-        .get(format!("{download_url}/raw"))
-        .header(header::COOKIE, &dl_cookie)
-        .send()
-        .await?;
+    let program = || {
+        srv.http
+            .get(format!("{}/f/raw", srv.server_url))
+            .header(header::AUTHORIZATION, &program_auth)
+            .send()
+    };
+    let raw_resp = program().await?;
     assert_eq!(raw_resp.status(), StatusCode::OK);
     let raw_bytes = raw_resp.bytes().await?;
     assert!(raw_bytes.starts_with(b"%PDF-1.7"));
@@ -622,12 +608,7 @@ pub async fn external_as(env: &TestServer) -> Result<()> {
     let revoked = revoke_user_sessions(&env.ephemeral_admin_pool, Some(&jit_username)).await?;
     assert_eq!(revoked.users_updated, 1);
 
-    let after_revoke_cap = srv
-        .http
-        .get(format!("{download_url}/raw"))
-        .header(header::COOKIE, &dl_cookie)
-        .send()
-        .await?;
+    let after_revoke_cap = program().await?;
     assert_eq!(after_revoke_cap.status(), StatusCode::NOT_FOUND);
 
     let after_revoke_mcp = srv

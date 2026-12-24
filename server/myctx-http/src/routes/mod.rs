@@ -19,6 +19,7 @@ pub fn router(state: Arc<ConsoleState>) -> Router {
     let timeout = Duration::from_secs(30);
     let public = assets::router()
         .merge(auth::public_routes())
+        .merge(content::public_routes())
         .layer(DefaultBodyLimit::max(16 * 1024));
     let api = auth::router()
         .merge(circles::router())

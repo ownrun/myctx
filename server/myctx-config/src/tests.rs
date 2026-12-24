@@ -2498,3 +2498,14 @@ required_scopes = ["openid"]
 
     Ok(())
 }
+
+#[test]
+fn download_links_last_at_most_an_hour() {
+    let resolve = |ttl: u64| {
+        let raw = toml::from_str::<RawFilesConfig>(&format!("download_ttl_secs = {ttl}"))?;
+        resolve_raw_files(raw, FilesValidationMode::Strict)
+    };
+    assert!(resolve(3600).is_ok());
+    assert!(resolve(3601).is_err());
+    assert!(resolve(0).is_err());
+}
