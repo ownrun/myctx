@@ -9,8 +9,8 @@ use myctx_browser_tests::fixtures::{
     tag_summary, vault_overview,
 };
 use myctx_browser_tests::{NameMatch, Page, RouteAction, WasmTestEnv};
-use myctx_wire::content::{ContentBulkArchiveResponse, ListingMode};
-use serde_json::{Value, json};
+use myctx_wire::content::{ContentBulkArchiveRequest, ContentBulkArchiveResponse, ListingMode};
+use serde_json::json;
 use tokio::sync::Mutex;
 use url::Url;
 use uuid::Uuid;
@@ -210,6 +210,7 @@ async fn inline_keyword_filter_responds_to_slash_shortcut_ignores_whitespace_and
     })
     .await?;
 
+    page.clock().install(None).await?;
     page.goto(&env.url("/")).await?;
     page.get_by_text("No documents saved yet")
         .wait_for()
@@ -236,19 +237,21 @@ async fn inline_keyword_filter_responds_to_slash_shortcut_ignores_whitespace_and
 
     // First query fails with 503.
     inline.fill("warranty").await?;
+    page.clock().run_for(250).await?;
     page.get_by_text("Search unavailable").wait_for().await?;
     let recorded = queries.lock().await.clone();
     assert_eq!(recorded, vec!["warranty"]);
 
     // Typing surrounding whitespace after an error retries the same normalized query.
     inline.fill(" warranty ").await?;
+    page.clock().run_for(250).await?;
     page.get_by_text("Recovered Search Hit").wait_for().await?;
     let recorded = queries.lock().await.clone();
     assert_eq!(recorded, vec!["warranty", "warranty"]);
 
     // Typing more surrounding whitespace after success does NOT trigger another request.
     inline.fill("  warranty  ").await?;
-    page.wait_for_timeout(Duration::from_millis(250)).await;
+    page.clock().run_for(250).await?;
     let recorded = queries.lock().await.clone();
     assert_eq!(recorded, vec!["warranty", "warranty"]);
 
@@ -480,7 +483,8 @@ async fn documents_list_owner_only_select_mode_and_confirmed_bulk_archive_with_r
     let page = env.new_page().await?;
     let owned_id = Uuid::parse_str("01950000-0000-7000-8000-000000000911")?;
     let read_only_id = Uuid::parse_str("01950000-0000-7000-8000-000000000912")?;
-    let bulk_payloads: Arc<Mutex<Vec<Value>>> = Arc::new(Mutex::new(Vec::new()));
+    let bulk_payloads: Arc<Mutex<Vec<ContentBulkArchiveRequest>>> =
+        Arc::new(Mutex::new(Vec::new()));
 
     // Register the general documents route before the specific bulk-archive route (LIFO).
     setup_owned_and_readonly_documents(&page, owned_id, read_only_id).await?;
@@ -489,10 +493,22 @@ async fn documents_list_owner_only_select_mode_and_confirmed_bulk_archive_with_r
     page.route("**/api/content/documents/bulk-archive", move |req| {
         let bulk_payloads_route = Arc::clone(&bulk_payloads_route);
         async move {
-            bulk_payloads_route
-                .lock()
-                .await
-                .push(req.post_data_json().unwrap_or(Value::Null));
+            if req.method != "POST" {
+                return RouteAction::method_not_allowed(&req.method);
+            }
+            if !req.has_csrf("fixture") {
+                return RouteAction::json_status(403, api_error("Missing CSRF token"));
+            }
+            let payload = match req.post_data_as::<ContentBulkArchiveRequest>() {
+                Ok(payload) => payload,
+                Err(err) => {
+                    return RouteAction::json_status(
+                        400,
+                        api_error(format!("Invalid bulk archive payload: {err}")),
+                    );
+                }
+            };
+            bulk_payloads_route.lock().await.push(payload);
             RouteAction::json(ContentBulkArchiveResponse {
                 archived_ids: vec![owned_id],
                 already_archived_ids: Vec::new(),
@@ -541,7 +557,10 @@ async fn documents_list_owner_only_select_mode_and_confirmed_bulk_archive_with_r
     let recorded_after = bulk_payloads.lock().await.clone();
     assert_eq!(
         recorded_after,
-        vec![json!({ "ids": [owned_id.to_string()], "reason": "Expired policy" })]
+        vec![ContentBulkArchiveRequest {
+            ids: vec![owned_id],
+            reason: Some("Expired policy".to_string()),
+        }]
     );
 
     page.close().await

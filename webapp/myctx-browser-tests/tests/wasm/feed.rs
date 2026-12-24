@@ -3,16 +3,18 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 use anyhow::{Context, Result};
 use myctx_browser_tests::fixtures::{
-    circle_summary, empty_overview, signed_in_me_builder, space_summary,
+    api_error, circle_summary, empty_overview, imap_source_view, paperless_source_view,
+    signed_in_me_builder, space_summary,
 };
 use myctx_browser_tests::{NameMatch, Page, RouteAction, WasmTestEnv};
 use myctx_wire::sources::{
     EmailAttachmentMetaView, EmailFeedCountsView, EmailFeedHitView, EmailFeedResponse,
-    EmailFeedSourceStatusView, EmailImportStatusWire, EmailTriageResponse, GetEmailOutcomeView,
-    ImapTlsModeWire, ImportEmailOutcomeView, ImportEmailStatusWire, PaperlessPreviewOutcomeView,
-    PaperlessTriageResponse, SourceDefaultsView, SourceKindWire, SourceView, SyncModeWire,
+    EmailFeedSourceStatusView, EmailImportPayload, EmailImportStatusWire, EmailPreviewPayload,
+    EmailTriagePayload, EmailTriageResponse, GetEmailOutcomeView, ImportEmailOutcomeView,
+    ImportEmailStatusWire, PaperlessImportPayload, PaperlessPreviewOutcomeView,
+    PaperlessTriagePayload, PaperlessTriageResponse, SourceDefaultsView, SourceKindWire,
 };
-use serde_json::{Value, json};
+use serde_json::json;
 use tokio::sync::Mutex;
 use uuid::{Uuid, uuid};
 
@@ -20,66 +22,6 @@ fn default_source_defaults() -> SourceDefaultsView {
     SourceDefaultsView {
         max_initial_messages: 50,
         poll_interval_secs: 300,
-    }
-}
-
-fn imap_source_view(id: Uuid, name: &str, folders: Vec<&str>) -> SourceView {
-    SourceView {
-        id,
-        kind: SourceKindWire::Imap.as_str().to_string(),
-        name: name.to_string(),
-        host: "imap.example.com".to_string(),
-        port: 993,
-        tls_mode: ImapTlsModeWire::Implicit,
-        username: "alice@example.com".to_string(),
-        folders: folders.into_iter().map(str::to_string).collect(),
-        default_tags: vec!["email".to_string()],
-        sender_rules_text: String::new(),
-        only_matching_rules: false,
-        save_attachments: true,
-        max_initial_messages: 50,
-        poll_interval_secs: 300,
-        sync_mode: SyncModeWire::Manual,
-        base_url: None,
-        include_tags: None,
-        save_pdf: None,
-        enabled: true,
-        last_sync_at: None,
-        last_success_at: None,
-        next_sync_at: None,
-        last_sync_count: 0,
-        consecutive_errors: 0,
-        last_error: None,
-    }
-}
-
-fn paperless_source_view(id: Uuid, name: &str, save_pdf: bool) -> SourceView {
-    SourceView {
-        id,
-        kind: SourceKindWire::Paperless.as_str().to_string(),
-        name: name.to_string(),
-        host: String::new(),
-        port: 0,
-        tls_mode: ImapTlsModeWire::Implicit,
-        username: String::new(),
-        folders: Vec::new(),
-        default_tags: vec!["paperless".to_string()],
-        sender_rules_text: String::new(),
-        only_matching_rules: false,
-        save_attachments: save_pdf,
-        max_initial_messages: 50,
-        poll_interval_secs: 300,
-        sync_mode: SyncModeWire::Manual,
-        base_url: Some("https://paperless.example.com".to_string()),
-        include_tags: Some(Vec::new()),
-        save_pdf: Some(save_pdf),
-        enabled: true,
-        last_sync_at: None,
-        last_success_at: None,
-        next_sync_at: None,
-        last_sync_count: 0,
-        consecutive_errors: 0,
-        last_error: None,
     }
 }
 
@@ -251,8 +193,9 @@ async fn assert_mobile_viewport_no_overflow(
 async fn setup_paperless_clinic_routes(
     page: &Page,
     src_pl: Uuid,
-) -> Result<Arc<Mutex<Vec<Value>>>> {
-    let imported_payloads: Arc<Mutex<Vec<Value>>> = Arc::new(Mutex::new(Vec::new()));
+) -> Result<Arc<Mutex<Vec<PaperlessImportPayload>>>> {
+    let imported_payloads: Arc<Mutex<Vec<PaperlessImportPayload>>> =
+        Arc::new(Mutex::new(Vec::new()));
 
     let mut pl_source = paperless_source_view(src_pl, "Home Paperless", true);
     pl_source.last_sync_at = Some("2026-12-22T09:00:00Z".to_string());
@@ -341,9 +284,16 @@ async fn setup_paperless_clinic_routes(
         move |req| {
             let imported_payloads_route = Arc::clone(&imported_payloads_route);
             async move {
-                if let Ok(payload) = req.post_data_json() {
-                    imported_payloads_route.lock().await.push(payload);
+                if !req.has_csrf("fixture") {
+                    return RouteAction::json_status(403, api_error("Missing CSRF token"));
                 }
+                let Ok(payload) = req.post_data_as::<PaperlessImportPayload>() else {
+                    return RouteAction::json_status(
+                        400,
+                        api_error("Invalid PaperlessImportPayload"),
+                    );
+                };
+                imported_payloads_route.lock().await.push(payload);
                 RouteAction::json(ImportEmailOutcomeView {
                     outcome: ImportEmailStatusWire::Created,
                     document_id: uuid!("01950000-0000-7000-8000-00000000f699"),
@@ -364,16 +314,13 @@ async fn setup_paperless_clinic_routes(
     Ok(imported_payloads)
 }
 
-#[tokio::test]
-async fn sources_feed_previews_imap_email_imports_with_attachments_and_auto_advances() -> Result<()>
-{
-    let env = WasmTestEnv::shared().await?;
-    let page = env.new_page().await?;
-
+async fn setup_imap_and_paperless_feed_routes(
+    page: &Page,
+) -> Result<Arc<Mutex<Option<EmailImportPayload>>>> {
     let imap_id = uuid!("01950000-0000-7000-8000-00000000c010");
     let pl_id = uuid!("01950000-0000-7000-8000-00000000c011");
     let imported_doc_id = uuid!("01950000-0000-7000-8000-00000000d099");
-    let import_req_body: Arc<Mutex<Option<Value>>> = Arc::new(Mutex::new(None));
+    let import_req_body: Arc<Mutex<Option<EmailImportPayload>>> = Arc::new(Mutex::new(None));
 
     let me = signed_in_me_builder()
         .with_defaults(default_source_defaults())
@@ -471,7 +418,13 @@ async fn sources_feed_previews_imap_email_imports_with_attachments_and_auto_adva
         move |req| {
             let import_req_body_route = Arc::clone(&import_req_body_route);
             async move {
-                *import_req_body_route.lock().await = req.post_data_json().ok();
+                if !req.has_csrf("fixture") {
+                    return RouteAction::json_status(403, api_error("Missing CSRF token"));
+                }
+                let Ok(payload) = req.post_data_as::<EmailImportPayload>() else {
+                    return RouteAction::json_status(400, api_error("Invalid EmailImportPayload"));
+                };
+                *import_req_body_route.lock().await = Some(payload);
                 RouteAction::json(ImportEmailOutcomeView {
                     outcome: ImportEmailStatusWire::Created,
                     document_id: imported_doc_id,
@@ -515,6 +468,15 @@ async fn sources_feed_previews_imap_email_imports_with_attachments_and_auto_adva
     )
     .await?;
 
+    Ok(import_req_body)
+}
+
+#[tokio::test]
+async fn sources_feed_previews_imap_email_and_imports_selected_attachments() -> Result<()> {
+    let env = WasmTestEnv::shared().await?;
+    let page = env.new_page().await?;
+    let import_req_body = setup_imap_and_paperless_feed_routes(&page).await?;
+
     page.goto(&env.url("/?tab=feed")).await?;
     page.locator(".feed-split-row")
         .filter_has_text("Quarterly dental receipt")
@@ -537,15 +499,30 @@ async fn sources_feed_previews_imap_email_imports_with_attachments_and_auto_adva
     assert_eq!(
         recorded_import
             .as_ref()
-            .and_then(|v| v.get("attachment_indices")),
-        Some(&json!([0]))
+            .and_then(|p| p.attachment_indices.as_deref()),
+        Some([0].as_slice())
     );
     assert_eq!(
-        recorded_import
-            .as_ref()
-            .and_then(|v| v.get("save_attachments")),
-        Some(&json!(true))
+        recorded_import.as_ref().and_then(|p| p.save_attachments),
+        Some(true)
     );
+
+    page.close().await
+}
+
+#[tokio::test]
+async fn sources_feed_auto_advances_after_imap_import_to_paperless_ocr_preview() -> Result<()> {
+    let env = WasmTestEnv::shared().await?;
+    let page = env.new_page().await?;
+    let _import_req_body = setup_imap_and_paperless_feed_routes(&page).await?;
+
+    page.goto(&env.url("/?tab=feed")).await?;
+    page.get_by_text("Attached is the Q4 dental receipt.")
+        .wait_for()
+        .await?;
+
+    page.locator(".split-btn-main").click().await?;
+    page.get_by_text("Imported into alice").wait_for().await?;
 
     // Importing auto-advances to the next Paperless item and previews its OCR text.
     page.get_by_text("Routine panel: all markers within normal range.")
@@ -629,14 +606,23 @@ async fn sources_feed_previews_paperless_doc_and_skips_with_undo() -> Result<()>
     let dismissed_pl_route = Arc::clone(&dismissed_pl);
     page.route(
         format!("**/api/sources/{pl_id}/paperless/dismiss"),
-        move |_| {
+        move |req| {
             let dismissed_pl_route = Arc::clone(&dismissed_pl_route);
             async move {
+                if !req.has_csrf("fixture") {
+                    return RouteAction::json_status(403, api_error("Missing CSRF token"));
+                }
+                let Ok(payload) = req.post_data_as::<PaperlessTriagePayload>() else {
+                    return RouteAction::json_status(
+                        400,
+                        api_error("Invalid PaperlessTriagePayload"),
+                    );
+                };
                 dismissed_pl_route.store(true, Ordering::Release);
                 RouteAction::json(PaperlessTriageResponse {
                     source_id: pl_id,
-                    doc_id: 99,
-                    external_key: "paperless:99".to_string(),
+                    doc_id: payload.doc_id,
+                    external_key: format!("paperless:{}", payload.doc_id),
                     import_status: EmailImportStatusWire::Dismissed,
                 })
             }
@@ -647,14 +633,23 @@ async fn sources_feed_previews_paperless_doc_and_skips_with_undo() -> Result<()>
     let undismissed_pl_route = Arc::clone(&undismissed_pl);
     page.route(
         format!("**/api/sources/{pl_id}/paperless/undismiss"),
-        move |_| {
+        move |req| {
             let undismissed_pl_route = Arc::clone(&undismissed_pl_route);
             async move {
+                if !req.has_csrf("fixture") {
+                    return RouteAction::json_status(403, api_error("Missing CSRF token"));
+                }
+                let Ok(payload) = req.post_data_as::<PaperlessTriagePayload>() else {
+                    return RouteAction::json_status(
+                        400,
+                        api_error("Invalid PaperlessTriagePayload"),
+                    );
+                };
                 undismissed_pl_route.store(true, Ordering::Release);
                 RouteAction::json(PaperlessTriageResponse {
                     source_id: pl_id,
-                    doc_id: 99,
-                    external_key: "paperless:99".to_string(),
+                    doc_id: payload.doc_id,
+                    external_key: format!("paperless:{}", payload.doc_id),
                     import_status: EmailImportStatusWire::New,
                 })
             }
@@ -759,20 +754,18 @@ async fn sources_feed_isolates_identical_imap_uids_across_folders_and_resolves_m
         move |req| {
             let preview_folders_route = Arc::clone(&preview_folders_route);
             async move {
-                let body = req.post_data_json().unwrap_or_else(|_| json!({}));
-                let folder = body
-                    .get("folder")
-                    .and_then(Value::as_str)
-                    .unwrap_or_default()
-                    .to_string();
+                let Ok(body) = req.post_data_as::<EmailPreviewPayload>() else {
+                    return RouteAction::json_status(400, api_error("Invalid EmailPreviewPayload"));
+                };
+                let folder = body.folder;
                 preview_folders_route.lock().await.push(folder.clone());
                 let is_archive = folder == "Archive";
                 RouteAction::json(GetEmailOutcomeView {
                     source_id: imap_id,
                     source_name: "Personal Mail".to_string(),
                     folder,
-                    uid: 42,
-                    uidvalidity: 7,
+                    uid: body.uid,
+                    uidvalidity: body.uidvalidity,
                     from: if is_archive {
                         "Harvey <harvey@example.com>".to_string()
                     } else {
@@ -816,12 +809,13 @@ async fn sources_feed_isolates_identical_imap_uids_across_folders_and_resolves_m
         move |req| {
             let dismissed_keys_route = Arc::clone(&dismissed_keys_route);
             async move {
-                let body = req.post_data_json().unwrap_or_else(|_| json!({}));
-                let key = body
-                    .get("external_key")
-                    .and_then(Value::as_str)
-                    .unwrap_or_default()
-                    .to_string();
+                if !req.has_csrf("fixture") {
+                    return RouteAction::json_status(403, api_error("Missing CSRF token"));
+                }
+                let Ok(body) = req.post_data_as::<EmailTriagePayload>() else {
+                    return RouteAction::json_status(400, api_error("Invalid EmailTriagePayload"));
+                };
+                let key = body.external_key.as_str().to_string();
                 dismissed_keys_route.lock().await.push(key.clone());
                 RouteAction::json(EmailTriageResponse {
                     source_id: imap_id,
@@ -1125,12 +1119,10 @@ async fn feed_renders_markdown_skips_inline_attachments_by_default_and_advances_
     page.route(
         format!("**/api/sources/{src_id}/emails/preview"),
         move |req| async move {
-            let uid = req
-                .post_data_json()
-                .ok()
-                .and_then(|v| v.get("uid").and_then(Value::as_u64))
-                .and_then(|v| u32::try_from(v).ok())
-                .unwrap_or(0);
+            let Ok(payload) = req.post_data_as::<EmailPreviewPayload>() else {
+                return RouteAction::json_status(400, api_error("Invalid EmailPreviewPayload"));
+            };
+            let uid = payload.uid;
             let subject = if uid == 10 {
                 "Invoice Alpha"
             } else {
@@ -1159,9 +1151,9 @@ async fn feed_renders_markdown_skips_inline_attachments_by_default_and_advances_
             RouteAction::json(GetEmailOutcomeView {
                 source_id: src_id,
                 source_name: "Personal Mail".to_string(),
-                folder: "INBOX".to_string(),
+                folder: payload.folder,
                 uid,
-                uidvalidity: 1,
+                uidvalidity: payload.uidvalidity,
                 from: "Lee <lee@example.com>".to_string(),
                 to: Some("alice@example.com".to_string()),
                 cc: None,
@@ -1181,12 +1173,20 @@ async fn feed_renders_markdown_skips_inline_attachments_by_default_and_advances_
         },
     )
     .await?;
-    page.route_json(
+    page.route(
         format!("**/api/sources/{src_id}/emails/dismiss"),
-        EmailTriageResponse {
-            source_id: src_id,
-            external_key: "email:10".to_string(),
-            import_status: EmailImportStatusWire::Dismissed,
+        move |req| async move {
+            if !req.has_csrf("fixture") {
+                return RouteAction::json_status(403, api_error("Missing CSRF token"));
+            }
+            let Ok(payload) = req.post_data_as::<EmailTriagePayload>() else {
+                return RouteAction::json_status(400, api_error("Invalid EmailTriagePayload"));
+            };
+            RouteAction::json(EmailTriageResponse {
+                source_id: src_id,
+                external_key: payload.external_key.as_str().to_string(),
+                import_status: EmailImportStatusWire::Dismissed,
+            })
         },
     )
     .await?;
@@ -1512,7 +1512,7 @@ async fn narrow_paperless_feed_reader_uses_single_topbar_2_radio_attachment_mode
         .await?;
     let payloads = imported_payloads.lock().await.clone();
     assert_eq!(payloads.len(), 1);
-    assert_eq!(payloads[0].get("save_pdf"), Some(&json!(false)));
+    assert_eq!(payloads[0].save_pdf, Some(false));
 
     page.close().await
 }

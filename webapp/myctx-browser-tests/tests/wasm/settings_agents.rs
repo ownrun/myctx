@@ -4,32 +4,38 @@ use std::time::Duration;
 
 use anyhow::Result;
 use myctx_browser_tests::fixtures::{
-    AGENT_1, AGENT_2, CONN_1, FIELD_1, empty_overview, future_expiry_iso, signed_in_me_builder,
-    signed_in_secrets_me,
+    AGENT_1, AGENT_2, api_error, empty_overview, empty_secret_approvals, future_expiry_iso,
+    secret_approval_view, signed_in_me_builder, signed_in_secrets_me,
 };
-use myctx_browser_tests::{NameMatch, RouteAction, WasmTestEnv};
-use myctx_types::{AgentId, CircleName, ConnectionId, SecretFieldId};
+use myctx_browser_tests::{NameMatch, Page, RouteAction, WasmTestEnv};
+use myctx_types::{AgentId, CircleName};
 use myctx_wire::OkResponse;
 use myctx_wire::agents::{
     AgentDocumentView, AgentDocumentsPage, AgentLimitsRequest, AgentTokenView, AgentView,
-    ApprovalDecision, InactiveAgentView, SecretApprovalView,
+    ApprovalDecision, InactiveAgentView,
 };
 use tokio::sync::{Mutex, watch};
 use url::Url;
-use uuid::uuid;
+use uuid::{Uuid, uuid};
 
-#[tokio::test]
-async fn settings_agents_tab_edits_access_limits_enforces_optimistic_revision_and_keeps_direct_vs_circle_inclusion_independent()
--> Result<()> {
-    let env = WasmTestEnv::shared().await?;
-    let page = env.new_page().await?;
+const DOC_IN_CIRCLE: Uuid = uuid!("44444444-4444-4444-8444-444444444444");
+const DOC_EXCLUDED: Uuid = uuid!("77777777-7777-4777-8777-777777777777");
+
+type PutChecks = Arc<Mutex<Vec<(String, bool, Option<i64>, i64)>>>;
+
+struct AgentLimitsRoutes {
+    family_circle: CircleName,
+    saved_payload: Arc<Mutex<Option<AgentLimitsRequest>>>,
+    put_checks: PutChecks,
+    force_browse_mismatch: Arc<AtomicBool>,
+}
+
+async fn setup_agent_limits_routes(page: &Page) -> Result<AgentLimitsRoutes> {
     page.route_json("**/api/me", signed_in_secrets_me()?)
         .await?;
     page.route_json("**/api/content/overview*", empty_overview())
         .await?;
 
-    let doc_in_circle = uuid!("44444444-4444-4444-8444-444444444444");
-    let doc_excluded = uuid!("77777777-7777-4777-8777-777777777777");
     let agent_1 = AgentId::try_new(AGENT_1)?;
     let family_circle = CircleName::try_new("family")?;
     let future_expiry = future_expiry_iso(3_600);
@@ -51,9 +57,7 @@ async fn settings_agents_tab_edits_access_limits_enforces_optimistic_revision_an
         }],
     }));
     let saved_payload: Arc<Mutex<Option<AgentLimitsRequest>>> = Arc::new(Mutex::new(None));
-    let put_checks = Arc::new(Mutex::new(
-        Vec::<(String, Option<String>, Option<i64>, i64)>::new(),
-    ));
+    let put_checks = Arc::new(Mutex::new(Vec::<(String, bool, Option<i64>, i64)>::new()));
     let force_browse_mismatch = Arc::new(AtomicBool::new(false));
 
     page.route_json(
@@ -61,7 +65,7 @@ async fn settings_agents_tab_edits_access_limits_enforces_optimistic_revision_an
         Vec::<InactiveAgentView>::new(),
     )
     .await?;
-    page.route_json("**/api/secret-approvals*", Vec::<SecretApprovalView>::new())
+    page.route_json("**/api/secret-approvals*", empty_secret_approvals())
         .await?;
 
     let agent_list = Arc::clone(&agent);
@@ -89,7 +93,7 @@ async fn settings_agents_tab_edits_access_limits_enforces_optimistic_revision_an
             if req.method == "GET" {
                 let edit_mode = req.query_param("edit").as_deref() == Some("true");
                 let mut docs = vec![AgentDocumentView {
-                    id: doc_in_circle,
+                    id: DOC_IN_CIRCLE,
                     title: "Tax Return".to_string(),
                     space: "alice".to_string(),
                     role: "owner".to_string(),
@@ -100,7 +104,7 @@ async fn settings_agents_tab_edits_access_limits_enforces_optimistic_revision_an
                 }];
                 if edit_mode {
                     docs.push(AgentDocumentView {
-                        id: doc_excluded,
+                        id: DOC_EXCLUDED,
                         title: "Private Diary".to_string(),
                         space: "alice".to_string(),
                         role: "owner".to_string(),
@@ -123,18 +127,21 @@ async fn settings_agents_tab_edits_access_limits_enforces_optimistic_revision_an
                 });
             }
 
-            let csrf = req.header("x-csrf-token").map(str::to_string);
-            let payload = req
-                .post_data_json()
-                .ok()
-                .and_then(|val| serde_json::from_value::<AgentLimitsRequest>(val).ok());
+            if req.method != "PUT" {
+                return RouteAction::method_not_allowed(&req.method);
+            }
+            let csrf_ok = req.has_csrf("fixture");
+            if !csrf_ok {
+                return RouteAction::json_status(403, api_error("Missing CSRF token"));
+            }
+            let payload = req.post_data_as::<AgentLimitsRequest>().ok();
             let payload_rev = payload.as_ref().map(|p| p.revision);
             let mut current = agent_detail.lock().await;
             let expected_rev = current.revision;
             put_checks_route
                 .lock()
                 .await
-                .push((req.method, csrf, payload_rev, expected_rev));
+                .push((req.method, csrf_ok, payload_rev, expected_rev));
             *saved_payload_route.lock().await = payload.clone();
             current.revision = expected_rev + 1;
             if let Some(limits) = payload {
@@ -148,110 +155,22 @@ async fn settings_agents_tab_edits_access_limits_enforces_optimistic_revision_an
     })
     .await?;
 
-    page.goto(&env.url("/?tab=agents")).await?;
-    page.get_by_role("heading", Some(NameMatch::exact("Agents")))
-        .wait_for()
-        .await?;
-    page.get_by_role("link", Some(NameMatch::contains("Research Bot")))
-        .click()
-        .await?;
-    // Canonical permalink uses `agent=<digest>`.
-    let detail_url = Url::parse(&page.url().await?)?;
-    let agent_param = detail_url
-        .query_pairs()
-        .find_map(|(k, v)| (k == "agent").then(|| v.into_owned()));
-    assert_eq!(agent_param.as_deref(), Some(AGENT_1));
-    page.get_by_role("link", Some(NameMatch::contains("Tax Return")))
-        .wait_for()
-        .await?;
-    assert_eq!(
-        page.get_by_role("link", Some(NameMatch::contains("Private Diary")))
-            .count()
-            .await?,
-        0
-    );
-
-    page.get_by_role("button", Some(NameMatch::contains("Edit access")))
-        .click()
-        .await?;
-    // Under "All documents", the selection table stays hidden until "Only selected documents and circles" is chosen.
-    assert_eq!(
-        page.get_by_role("link", Some(NameMatch::contains("Private Diary")))
-            .count()
-            .await?,
-        0
-    );
-    page.get_by_label("Only selected documents and circles")
-        .check()
-        .await?;
-    let private_diary_link = page.get_by_role("link", Some(NameMatch::contains("Private Diary")));
-    private_diary_link.wait_for().await?;
-    assert_eq!(
-        private_diary_link.get_attribute("target").await?.as_deref(),
-        Some("_blank")
-    );
-
-    // Circle selection must NOT disable or auto-check the direct document checkbox.
-    page.get_by_label("family").check().await?;
-    let tax_checkbox = page.get_by_label("Include Tax Return");
-    assert!(!tax_checkbox.is_disabled().await?);
-    assert!(!tax_checkbox.is_checked().await?);
-    page.locator("tr")
-        .filter_has_text("Tax Return")
-        .get_by_text("family")
-        .wait_for()
-        .await?;
-
-    tax_checkbox.check().await?;
-    page.locator("tr")
-        .filter_has_text("Tax Return")
-        .get_by_text("family, Direct")
-        .wait_for()
-        .await?;
-    page.get_by_role("button", Some(NameMatch::contains("Save access")))
-        .click()
-        .await?;
-
-    page.get_by_text("Agent access updated.").wait_for().await?;
-    let recorded_puts = put_checks.lock().await.clone();
-    assert_eq!(
-        recorded_puts,
-        vec![("PUT".to_string(), Some("fixture".to_string()), Some(3), 3)]
-    );
-    let recorded_payload = saved_payload.lock().await.clone();
-    assert_eq!(
-        recorded_payload,
-        Some(AgentLimitsRequest {
-            revision: 3,
-            selected: true,
-            files: true,
-            documents: vec![doc_in_circle],
-            circles: vec![family_circle],
-        })
-    );
-
-    // Browse revision mismatch must discard the `edit=true` page and never leak `Private Diary`.
-    force_browse_mismatch.store(true, Ordering::Release);
-    page.get_by_role("button", Some(NameMatch::contains("Edit access")))
-        .click()
-        .await?;
-    page.get_by_text(NameMatch::regex("Access changed in another session"))
-        .wait_for()
-        .await?;
-    assert_eq!(
-        page.get_by_role("button", Some(NameMatch::contains("Private Diary")))
-            .count()
-            .await?,
-        0
-    );
-    page.close().await
+    Ok(AgentLimitsRoutes {
+        family_circle,
+        saved_payload,
+        put_checks,
+        force_browse_mismatch,
+    })
 }
 
-#[tokio::test]
-async fn settings_agents_tab_disables_edit_during_delayed_refresh_clears_browse_loading_on_disconnected_switch_and_shares_approvals_without_duplicate_gets()
--> Result<()> {
-    let env = WasmTestEnv::shared().await?;
-    let page = env.new_page().await?;
+struct TwoAgentsRoutes {
+    approvals_get_count: Arc<AtomicUsize>,
+    revoke_checks: Arc<Mutex<Vec<(String, bool)>>>,
+    release_stalled_browse: watch::Sender<bool>,
+    release_delayed_refresh: watch::Sender<bool>,
+}
+
+async fn setup_two_agents_routes(page: &Page) -> Result<TwoAgentsRoutes> {
     page.route_json("**/api/me", signed_in_secrets_me()?)
         .await?;
     page.route_json("**/api/content/overview*", empty_overview())
@@ -261,37 +180,22 @@ async fn settings_agents_tab_disables_edit_during_delayed_refresh_clears_browse_
     let doc_id = uuid!("99999999-9999-4999-8999-999999999999");
     let agent_1 = AgentId::try_new(AGENT_1)?;
     let agent_2 = AgentId::try_new(AGENT_2)?;
-    let conn_1 = ConnectionId::try_new(CONN_1)?;
-    let field_1 = SecretFieldId::try_new(FIELD_1)?;
     let future_expiry = future_expiry_iso(3_600);
 
     let approvals_get_count = Arc::new(AtomicUsize::new(0));
     let agents_get_count = Arc::new(AtomicUsize::new(0));
-    let revoke_checks = Arc::new(Mutex::new(Vec::<(String, Option<String>)>::new()));
-    let approvals_list = Arc::new(Mutex::new(vec![SecretApprovalView {
-        id: approval_id,
-        document_id: doc_id,
-        title: Some("Vault Key".to_string()),
-        space: Some("alice".to_string()),
-        key: "secret.api_key".to_string(),
-        file_id: None,
-        issuer: "https://idp.example.com".to_string(),
-        client_id: "dyn$bot".to_string(),
-        connection_id: conn_1,
-        agent_id: agent_1.clone(),
-        access_agent_id: Some(agent_1.clone()),
-        default_name: Some("Connected Bot".to_string()),
-        custom_name: None,
-        reported_name: None,
-        field_id: field_1,
-        can_remember: true,
-        decision: ApprovalDecision::Always,
-        requested_at: "2026-12-20T12:00:00Z".to_string(),
-        granted_at: Some("2026-12-20T12:01:00Z".to_string()),
-        expires_at: None,
-        available: true,
-        nested: Some(false),
-    }]));
+    let revoke_checks = Arc::new(Mutex::new(Vec::<(String, bool)>::new()));
+    let mut initial_approval = secret_approval_view(
+        approval_id,
+        doc_id,
+        "Vault Key",
+        "secret.api_key",
+        ApprovalDecision::Always,
+    )?;
+    initial_approval.default_name = Some("Connected Bot".to_string());
+    initial_approval.reported_name = None;
+    initial_approval.nested = Some(false);
+    let approvals_list = Arc::new(Mutex::new(vec![initial_approval]));
 
     let (release_stalled_browse, stalled_browse_rx) = watch::channel(false);
     let (release_delayed_refresh, delayed_refresh_rx) = watch::channel(false);
@@ -325,8 +229,11 @@ async fn settings_agents_tab_disables_edit_during_delayed_refresh_clears_browse_
             let approvals_list_revoke = Arc::clone(&approvals_list_revoke);
             let revoke_checks_route = Arc::clone(&revoke_checks_route);
             async move {
-                let csrf = req.header("x-csrf-token").map(str::to_string);
-                revoke_checks_route.lock().await.push((req.method, csrf));
+                let csrf_ok = req.has_csrf("fixture");
+                if !csrf_ok {
+                    return RouteAction::json_status(403, api_error("Missing CSRF token"));
+                }
+                revoke_checks_route.lock().await.push((req.method, csrf_ok));
                 approvals_list_revoke.lock().await.clear();
                 RouteAction::json(OkResponse::OK)
             }
@@ -396,6 +303,152 @@ async fn settings_agents_tab_disables_edit_during_delayed_refresh_clears_browse_
     })
     .await?;
 
+    Ok(TwoAgentsRoutes {
+        approvals_get_count,
+        revoke_checks,
+        release_stalled_browse,
+        release_delayed_refresh,
+    })
+}
+
+#[tokio::test]
+async fn settings_agents_tab_uses_canonical_permalink_and_keeps_circle_and_direct_selection_independent()
+-> Result<()> {
+    let env = WasmTestEnv::shared().await?;
+    let page = env.new_page().await?;
+    let _routes = setup_agent_limits_routes(&page).await?;
+
+    page.goto(&env.url("/?tab=agents")).await?;
+    page.get_by_role("heading", Some(NameMatch::exact("Agents")))
+        .wait_for()
+        .await?;
+    page.get_by_role("link", Some(NameMatch::contains("Research Bot")))
+        .click()
+        .await?;
+    // Canonical permalink uses `agent=<digest>`.
+    let detail_url = Url::parse(&page.url().await?)?;
+    let agent_param = detail_url
+        .query_pairs()
+        .find_map(|(k, v)| (k == "agent").then(|| v.into_owned()));
+    assert_eq!(agent_param.as_deref(), Some(AGENT_1));
+    page.get_by_role("link", Some(NameMatch::contains("Tax Return")))
+        .wait_for()
+        .await?;
+    assert_eq!(
+        page.get_by_role("link", Some(NameMatch::contains("Private Diary")))
+            .count()
+            .await?,
+        0
+    );
+
+    page.get_by_role("button", Some(NameMatch::contains("Edit access")))
+        .click()
+        .await?;
+    // Under "All documents", the selection table stays hidden until "Only selected documents and circles" is chosen.
+    assert_eq!(
+        page.get_by_role("link", Some(NameMatch::contains("Private Diary")))
+            .count()
+            .await?,
+        0
+    );
+    page.get_by_label("Only selected documents and circles")
+        .check()
+        .await?;
+    let private_diary_link = page.get_by_role("link", Some(NameMatch::contains("Private Diary")));
+    private_diary_link.wait_for().await?;
+    assert_eq!(
+        private_diary_link.get_attribute("target").await?.as_deref(),
+        Some("_blank")
+    );
+
+    // Circle selection must NOT disable or auto-check the direct document checkbox.
+    page.get_by_label("family").check().await?;
+    let tax_checkbox = page.get_by_label("Include Tax Return");
+    assert!(!tax_checkbox.is_disabled().await?);
+    assert!(!tax_checkbox.is_checked().await?);
+    page.locator("tr")
+        .filter_has_text("Tax Return")
+        .get_by_text("family")
+        .wait_for()
+        .await?;
+
+    tax_checkbox.check().await?;
+    page.locator("tr")
+        .filter_has_text("Tax Return")
+        .get_by_text("family, Direct")
+        .wait_for()
+        .await?;
+
+    page.close().await
+}
+
+#[tokio::test]
+async fn settings_agents_tab_saves_optimistic_revision_and_discards_edit_page_on_browse_mismatch()
+-> Result<()> {
+    let env = WasmTestEnv::shared().await?;
+    let page = env.new_page().await?;
+    let routes = setup_agent_limits_routes(&page).await?;
+
+    page.goto(&env.url(&format!("/?tab=agents&agent={AGENT_1}")))
+        .await?;
+    page.get_by_role("button", Some(NameMatch::contains("Edit access")))
+        .click()
+        .await?;
+    page.get_by_label("Only selected documents and circles")
+        .check()
+        .await?;
+    page.get_by_label("family").check().await?;
+    page.get_by_label("Include Tax Return").check().await?;
+    page.get_by_role("button", Some(NameMatch::contains("Save access")))
+        .click()
+        .await?;
+
+    page.get_by_text("Agent access updated.").wait_for().await?;
+    let recorded_puts = routes.put_checks.lock().await.clone();
+    assert_eq!(recorded_puts, vec![("PUT".to_string(), true, Some(3), 3)]);
+    let recorded_payload = routes.saved_payload.lock().await.clone();
+    assert_eq!(
+        recorded_payload,
+        Some(AgentLimitsRequest {
+            revision: 3,
+            selected: true,
+            files: true,
+            documents: vec![DOC_IN_CIRCLE],
+            circles: vec![routes.family_circle],
+        })
+    );
+
+    // Browse revision mismatch must discard the `edit=true` page and never leak `Private Diary`.
+    routes.force_browse_mismatch.store(true, Ordering::Release);
+    page.get_by_role("button", Some(NameMatch::contains("Edit access")))
+        .click()
+        .await?;
+    page.get_by_text(NameMatch::regex("Access changed in another session"))
+        .wait_for()
+        .await?;
+    assert_eq!(
+        page.get_by_role("button", Some(NameMatch::contains("Private Diary")))
+            .count()
+            .await?,
+        0
+    );
+    assert_eq!(
+        page.get_by_role("link", Some(NameMatch::contains("Private Diary")))
+            .count()
+            .await?,
+        0
+    );
+
+    page.close().await
+}
+
+#[tokio::test]
+async fn settings_agents_tab_shares_approvals_state_and_revokes_without_duplicate_gets()
+-> Result<()> {
+    let env = WasmTestEnv::shared().await?;
+    let page = env.new_page().await?;
+    let routes = setup_two_agents_routes(&page).await?;
+
     // Load Connected Bot directly (browse GET is stalled).
     page.goto(&env.url(&format!("/?tab=agents&agent={AGENT_1}")))
         .await?;
@@ -406,7 +459,7 @@ async fn settings_agents_tab_disables_edit_during_delayed_refresh_clears_browse_
         .wait_for()
         .await?;
     // Embedded SecretApprovalsView shares parent state: only ONE GET /api/secret-approvals!
-    assert_eq!(approvals_get_count.load(Ordering::Acquire), 1);
+    assert_eq!(routes.approvals_get_count.load(Ordering::Acquire), 1);
 
     // Revoke inside embedded view triggers exactly 1 shared refresh and clears approved secrets.
     page.get_by_role("button", Some(NameMatch::regex("Revoke")))
@@ -415,12 +468,28 @@ async fn settings_agents_tab_disables_edit_during_delayed_refresh_clears_browse_
     page.get_by_text("No secret approvals or pending requests.")
         .wait_for()
         .await?;
-    let recorded_revokes = revoke_checks.lock().await.clone();
-    assert_eq!(
-        recorded_revokes,
-        vec![("POST".to_string(), Some("fixture".to_string()))]
-    );
-    assert_eq!(approvals_get_count.load(Ordering::Acquire), 2);
+    let recorded_revokes = routes.revoke_checks.lock().await.clone();
+    assert_eq!(recorded_revokes, vec![("POST".to_string(), true)]);
+    assert_eq!(routes.approvals_get_count.load(Ordering::Acquire), 2);
+
+    routes
+        .release_stalled_browse
+        .send_modify(|released| *released = true);
+    page.close().await
+}
+
+#[tokio::test]
+async fn settings_agents_tab_clears_browse_loading_on_disconnected_switch_and_disables_edit_during_refresh()
+-> Result<()> {
+    let env = WasmTestEnv::shared().await?;
+    let page = env.new_page().await?;
+    let routes = setup_two_agents_routes(&page).await?;
+
+    page.goto(&env.url(&format!("/?tab=agents&agent={AGENT_1}")))
+        .await?;
+    page.get_by_role("heading", Some(NameMatch::contains("Connected Bot")))
+        .wait_for()
+        .await?;
 
     // Switch while Connected Bot's browse GET is STILL stalled to disconnected Offline Bot:
     // `Edit access` on Offline Bot must NOT stay stranded disabled!
@@ -439,7 +508,9 @@ async fn settings_agents_tab_disables_edit_during_delayed_refresh_clears_browse_
         .click()
         .await?;
     assert!(edit_btn.is_disabled().await?);
-    release_delayed_refresh.send_modify(|released| *released = true);
+    routes
+        .release_delayed_refresh
+        .send_modify(|released| *released = true);
     let _ = page
         .wait_for_function(
             r#"() => {
@@ -452,7 +523,9 @@ async fn settings_agents_tab_disables_edit_during_delayed_refresh_clears_browse_
         )
         .await?;
 
-    release_stalled_browse.send_modify(|released| *released = true);
+    routes
+        .release_stalled_browse
+        .send_modify(|released| *released = true);
     page.close().await
 }
 
@@ -463,8 +536,6 @@ async fn settings_agents_tab_renders_capability_summary_and_connected_sources_no
     let page = env.new_page().await?;
     let doc_id = uuid!("01950000-0000-7000-8000-00000000e201");
     let agent_1 = AgentId::try_new(AGENT_1)?;
-    let conn_1 = ConnectionId::try_new(CONN_1)?;
-    let field_1 = SecretFieldId::try_new(FIELD_1)?;
     let future_expiry = future_expiry_iso(3_600);
 
     let me = signed_in_me_builder()
@@ -474,60 +545,34 @@ async fn settings_agents_tab_renders_capability_summary_and_connected_sources_no
     page.route_json("**/api/me", me).await?;
     page.route_json("**/api/content/overview*", empty_overview())
         .await?;
-    page.route_json(
-        "**/api/secret-approvals*",
-        vec![
-            SecretApprovalView {
-                id: uuid!("01950000-0000-7000-8000-00000000e301"),
-                document_id: doc_id,
-                title: Some("Policy".to_string()),
-                space: Some("family".to_string()),
-                key: "policy_number".to_string(),
-                file_id: None,
-                issuer: "https://idp.example.com".to_string(),
-                client_id: "dyn$bot".to_string(),
-                connection_id: conn_1.clone(),
-                agent_id: agent_1.clone(),
-                access_agent_id: Some(agent_1.clone()),
-                default_name: Some("Research Bot".to_string()),
-                custom_name: None,
-                reported_name: Some("codex-mcp-client".to_string()),
-                field_id: field_1.clone(),
-                can_remember: true,
-                decision: ApprovalDecision::Pending,
-                requested_at: "2026-12-20T12:00:00Z".to_string(),
-                granted_at: None,
-                expires_at: Some(future_expiry.clone()),
-                available: true,
-                nested: Some(false),
-            },
-            SecretApprovalView {
-                id: uuid!("01950000-0000-7000-8000-00000000e302"),
-                document_id: doc_id,
-                title: Some("Policy".to_string()),
-                space: Some("family".to_string()),
-                key: "agent_pin".to_string(),
-                file_id: None,
-                issuer: "https://idp.example.com".to_string(),
-                client_id: "dyn$bot".to_string(),
-                connection_id: conn_1,
-                agent_id: agent_1.clone(),
-                access_agent_id: Some(agent_1.clone()),
-                default_name: Some("Research Bot".to_string()),
-                custom_name: None,
-                reported_name: None,
-                field_id: field_1,
-                can_remember: true,
-                decision: ApprovalDecision::Always,
-                requested_at: "2026-12-20T11:00:00Z".to_string(),
-                granted_at: Some("2026-12-20T11:01:00Z".to_string()),
-                expires_at: None,
-                available: true,
-                nested: Some(false),
-            },
-        ],
-    )
-    .await?;
+
+    let mut pending = secret_approval_view(
+        uuid!("01950000-0000-7000-8000-00000000e301"),
+        doc_id,
+        "Policy",
+        "policy_number",
+        ApprovalDecision::Pending,
+    )?;
+    pending.space = Some("family".to_string());
+    pending.reported_name = Some("codex-mcp-client".to_string());
+    pending.expires_at = Some(future_expiry.clone());
+    pending.nested = Some(false);
+
+    let mut granted = secret_approval_view(
+        uuid!("01950000-0000-7000-8000-00000000e302"),
+        doc_id,
+        "Policy",
+        "agent_pin",
+        ApprovalDecision::Always,
+    )?;
+    granted.space = Some("family".to_string());
+    granted.reported_name = None;
+    granted.requested_at = "2026-12-20T11:00:00Z".to_string();
+    granted.granted_at = Some("2026-12-20T11:01:00Z".to_string());
+    granted.nested = Some(false);
+
+    page.route_json("**/api/secret-approvals*", vec![pending, granted])
+        .await?;
     page.route_json(
         "**/api/agents",
         vec![AgentView {

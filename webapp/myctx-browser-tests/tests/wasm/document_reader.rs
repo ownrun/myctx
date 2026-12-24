@@ -4,16 +4,17 @@ use std::time::Duration;
 
 use anyhow::Result;
 use myctx_browser_tests::fixtures::{
-    ALICE_USER_UUID, api_error_with_code, content_file_view, document_detail,
-    empty_documents_response, empty_overview, empty_relations_response, signed_in_me,
+    ALICE_USER_UUID, api_error, api_error_with_code, content_file_view, document_detail,
+    empty_circles_response, empty_documents_response, empty_overview, empty_relations_response,
+    empty_secret_approvals, owner_member, secret_reveal_response, signed_in_me,
     signed_in_secrets_me, vault_overview,
 };
-use myctx_browser_tests::{NameMatch, RouteAction, WasmTestEnv};
+use myctx_browser_tests::{NameMatch, Page, RouteAction, WasmTestEnv};
 use myctx_wire::DocumentMemberView;
-use myctx_wire::circles::{CirclesListResponse, DocumentAclMutationResponse};
+use myctx_wire::circles::DocumentAclMutationResponse;
 use myctx_wire::content::{
-    ContentDocumentDetailResponse, ContentDocumentMutationResponse, ContentFileTextResponse,
-    SecretRevealResponse,
+    ContentDocumentDetailResponse, ContentDocumentMutationRequest, ContentDocumentMutationResponse,
+    ContentFileTextResponse, UpdateContentDocumentRequest,
 };
 use serde_json::{Map, Value, json};
 use tokio::sync::{Mutex, Notify, watch};
@@ -244,7 +245,8 @@ async fn document_reader_inline_secret_bar_reveals_hides_and_owner_only_archive_
     let env = WasmTestEnv::shared().await?;
     let page = env.new_page().await?;
     let doc_id = Uuid::parse_str("01950000-0000-7000-8000-000000000921")?;
-    let archive_payloads: Arc<Mutex<Vec<Value>>> = Arc::new(Mutex::new(Vec::new()));
+    let archive_payloads: Arc<Mutex<Vec<ContentDocumentMutationRequest>>> =
+        Arc::new(Mutex::new(Vec::new()));
 
     page.route_json("**/api/me", signed_in_secrets_me()?)
         .await?;
@@ -260,16 +262,7 @@ async fn document_reader_inline_secret_bar_reveals_hides_and_owner_only_archive_
 
     page.route_json(
         format!("**/api/content/documents/{doc_id}/secret/reveal"),
-        SecretRevealResponse {
-            document_id: doc_id,
-            space: "alice".to_string(),
-            version: 1,
-            latest_version: 1,
-            is_historical: false,
-            updated_by: "alice".to_string(),
-            updated_at: "2026-12-20T10:00:00Z".to_string(),
-            data: json!({ "wifi_pin": "884422" }),
-        },
+        secret_reveal_response(doc_id, 1, json!({ "wifi_pin": "884422" })),
     )
     .await?;
 
@@ -279,10 +272,22 @@ async fn document_reader_inline_secret_bar_reveals_hides_and_owner_only_archive_
         move |req| {
             let archive_payloads_route = Arc::clone(&archive_payloads_route);
             async move {
-                archive_payloads_route
-                    .lock()
-                    .await
-                    .push(req.post_data_json().unwrap_or(Value::Null));
+                if req.method != "POST" {
+                    return RouteAction::method_not_allowed(&req.method);
+                }
+                if !req.has_csrf("fixture") {
+                    return RouteAction::json_status(403, api_error("Missing CSRF token"));
+                }
+                let payload = match req.post_data_as::<ContentDocumentMutationRequest>() {
+                    Ok(payload) => payload,
+                    Err(err) => {
+                        return RouteAction::json_status(
+                            400,
+                            api_error(format!("Invalid archive payload: {err}")),
+                        );
+                    }
+                };
+                archive_payloads_route.lock().await.push(payload);
                 RouteAction::json(ContentDocumentMutationResponse {
                     id: doc_id,
                     version: 3,
@@ -335,46 +340,43 @@ async fn document_reader_inline_secret_bar_reveals_hides_and_owner_only_archive_
     let payloads_after = archive_payloads.lock().await.clone();
     assert_eq!(
         payloads_after,
-        vec![json!({ "expected_version": 2, "reason": "Replaced router" })]
+        vec![ContentDocumentMutationRequest {
+            expected_version: 2,
+            reason: Some("Replaced router".to_string()),
+        }]
     );
 
     page.close().await
 }
 
-#[tokio::test]
-async fn document_editor_normalizes_tags_formats_409_conflicts_and_enforces_local_draft_version_check()
--> Result<()> {
-    let env = WasmTestEnv::shared().await?;
-    let page = env.new_page().await?;
-    let doc_id = Uuid::parse_str("01950000-0000-7000-8000-00000000f101")?;
+struct PolicyNotesEditorFixture {
+    server_doc: Arc<Mutex<ContentDocumentDetailResponse>>,
+    patches: Arc<Mutex<Vec<UpdateContentDocumentRequest>>>,
+}
 
+async fn setup_policy_notes_editor(
+    page: &Page,
+    doc_id: Uuid,
+    simulate_conflicts: bool,
+) -> Result<PolicyNotesEditorFixture> {
     let mut initial_doc = document_detail(doc_id, "alice", "Policy Notes", "Initial line");
     initial_doc.tags = vec!["home".to_string()];
     initial_doc.version = 2;
     initial_doc.created_at = "2026-12-20T00:00:00Z".to_string();
     initial_doc.updated_at = "2026-12-21T00:00:00Z".to_string();
-    initial_doc.members = vec![DocumentMemberView {
-        member: "alice".to_string(),
-        role: "owner".to_string(),
-        from_version: 1,
-    }];
+    initial_doc.members = vec![owner_member("alice")];
 
     let server_doc = Arc::new(Mutex::new(initial_doc));
-    let patches: Arc<Mutex<Vec<Value>>> = Arc::new(Mutex::new(Vec::new()));
+    let patches: Arc<Mutex<Vec<UpdateContentDocumentRequest>>> = Arc::new(Mutex::new(Vec::new()));
     let patch_attempt = Arc::new(AtomicUsize::new(0));
 
     page.route_json("**/api/me", signed_in_me()?).await?;
     page.route_json("**/api/content/overview*", empty_overview())
         .await?;
-    page.route_json(
-        "**/api/circles",
-        CirclesListResponse {
-            circles: Vec::new(),
-            known_users: vec!["alice".to_string(), "bob".to_string()],
-        },
-    )
-    .await?;
-    page.route_json("**/api/secret-approvals*", json!([]))
+    let mut circles = empty_circles_response();
+    circles.known_users.push("bob".to_string());
+    page.route_json("**/api/circles", circles).await?;
+    page.route_json("**/api/secret-approvals*", empty_secret_approvals())
         .await?;
 
     // Register general document route before specific relations sub-route (LIFO).
@@ -385,30 +387,47 @@ async fn document_editor_normalizes_tags_formats_409_conflicts_and_enforces_loca
         let patches_route = Arc::clone(&patches_route);
         let patch_attempt_route = Arc::clone(&patch_attempt);
         async move {
-            if req.method == "PATCH" {
-                let body = req.post_data_json().unwrap_or(Value::Null);
-                patches_route.lock().await.push(body.clone());
-                let attempt = patch_attempt_route.fetch_add(1, Ordering::AcqRel) + 1;
-                if attempt == 1 {
-                    let mut err = api_error_with_code("Stale version", "version_conflict");
-                    err.error.details = Some(json!({ "current_version": 7, "updated_by": "bob" }));
-                    return RouteAction::json_status(409, err);
+            match req.method.as_str() {
+                "GET" => RouteAction::json(server_doc_route.lock().await.clone()),
+                "PATCH" => {
+                    if !req.has_csrf("fixture") {
+                        return RouteAction::json_status(403, api_error("Missing CSRF token"));
+                    }
+                    let body = match req.post_data_as::<UpdateContentDocumentRequest>() {
+                        Ok(body) => body,
+                        Err(err) => {
+                            return RouteAction::json_status(
+                                400,
+                                api_error(format!("Invalid document update payload: {err}")),
+                            );
+                        }
+                    };
+                    patches_route.lock().await.push(body.clone());
+                    let attempt = patch_attempt_route.fetch_add(1, Ordering::AcqRel) + 1;
+                    if simulate_conflicts && attempt == 1 {
+                        let mut err = api_error_with_code("Stale version", "version_conflict");
+                        err.error.details =
+                            Some(json!({ "current_version": 7, "updated_by": "bob" }));
+                        return RouteAction::json_status(409, err);
+                    }
+                    if simulate_conflicts && attempt == 2 {
+                        return RouteAction::json_status(
+                            409,
+                            api_error_with_code("Item archived", "item_archived"),
+                        );
+                    }
+                    let mut doc = server_doc_route.lock().await;
+                    doc.version += 1;
+                    if let Some(title) = body.title {
+                        doc.title = title;
+                    }
+                    if let Some(tags) = body.tags {
+                        doc.tags = tags;
+                    }
+                    RouteAction::json(doc.clone())
                 }
-                if attempt == 2 {
-                    return RouteAction::json_status(
-                        409,
-                        api_error_with_code("Item archived", "item_archived"),
-                    );
-                }
-                let mut doc = server_doc_route.lock().await;
-                doc.version = 8;
-                if let Some(title) = body.get("title").and_then(Value::as_str) {
-                    doc.title = title.to_string();
-                }
-                return RouteAction::json(doc.clone());
+                _ => RouteAction::method_not_allowed(&req.method),
             }
-            let doc = server_doc_route.lock().await.clone();
-            RouteAction::json(doc)
         }
     })
     .await?;
@@ -427,6 +446,20 @@ async fn document_editor_normalizes_tags_formats_409_conflicts_and_enforces_loca
         },
     )
     .await?;
+
+    Ok(PolicyNotesEditorFixture {
+        server_doc,
+        patches,
+    })
+}
+
+#[tokio::test]
+async fn document_editor_enforces_local_draft_version_and_user_scope_and_normalizes_tags()
+-> Result<()> {
+    let env = WasmTestEnv::shared().await?;
+    let page = env.new_page().await?;
+    let doc_id = Uuid::parse_str("01950000-0000-7000-8000-00000000f101")?;
+    let fixture = setup_policy_notes_editor(&page, doc_id, false).await?;
 
     // 1. Stale v1 draft (same user) and v2 draft belonging to another user must NOT be offered.
     page.add_init_script(&format!(
@@ -510,7 +543,41 @@ async fn document_editor_normalizes_tags_formats_409_conflicts_and_enforces_loca
         .await?;
     assert_eq!(page.get_by_text("##taxes").count().await?, 0);
 
-    // 4. First Done -> 409 version_conflict formats current_version + updated_by with Copy draft & Reload latest.
+    page.get_by_role("button", Some(NameMatch::exact("Done")))
+        .click()
+        .await?;
+    page.get_by_role("heading", Some(NameMatch::exact("Recovered v2 title")))
+        .wait_for()
+        .await?;
+    let recorded_patches = fixture.patches.lock().await.clone();
+    assert_eq!(recorded_patches.len(), 1);
+    assert_eq!(recorded_patches[0].expected_version, 2);
+    assert_eq!(
+        recorded_patches[0].tags,
+        Some(vec!["home".to_string(), "taxes".to_string()])
+    );
+
+    page.close().await
+}
+
+#[tokio::test]
+async fn document_editor_formats_409_conflicts_and_reloads_latest_via_confirm_modal() -> Result<()>
+{
+    let env = WasmTestEnv::shared().await?;
+    let page = env.new_page().await?;
+    let doc_id = Uuid::parse_str("01950000-0000-7000-8000-00000000f101")?;
+    let fixture = setup_policy_notes_editor(&page, doc_id, true).await?;
+
+    page.goto(&env.url(&format!("/?document={doc_id}"))).await?;
+    page.get_by_role("heading", Some(NameMatch::exact("Policy Notes")))
+        .wait_for()
+        .await?;
+    page.keyboard().press("e").await?;
+    let title_input = page.get_by_label("Document title");
+    title_input.wait_for().await?;
+    title_input.fill("Local draft edit").await?;
+
+    // 1. First Done -> 409 version_conflict formats current_version + updated_by with Copy draft & Reload latest.
     page.get_by_role("button", Some(NameMatch::exact("Done")))
         .click()
         .await?;
@@ -523,13 +590,8 @@ async fn document_editor_normalizes_tags_formats_409_conflicts_and_enforces_loca
     page.get_by_role("button", Some(NameMatch::exact("Reload latest")))
         .wait_for()
         .await?;
-    let recorded_patches = patches.lock().await.clone();
-    assert_eq!(
-        recorded_patches.first().and_then(|p| p.get("tags")),
-        Some(&json!(["home", "taxes"]))
-    );
 
-    // 5. Second Done -> 409 item_archived renders conflict banner without generic Retry button.
+    // 2. Second Done -> 409 item_archived renders conflict banner without generic Retry button.
     title_input.fill("Edited again").await?;
     page.get_by_role("button", Some(NameMatch::exact("Done")))
         .click()
@@ -544,9 +606,9 @@ async fn document_editor_normalizes_tags_formats_409_conflicts_and_enforces_loca
         0
     );
 
-    // 6. Reload latest opens confirm modal and reloads authoritative v7 document.
+    // 3. Reload latest opens confirm modal and reloads authoritative v7 document.
     {
-        let mut doc = server_doc.lock().await;
+        let mut doc = fixture.server_doc.lock().await;
         doc.version = 7;
         doc.title = "Server v7 Title".to_string();
     }
@@ -559,6 +621,7 @@ async fn document_editor_normalizes_tags_formats_409_conflicts_and_enforces_loca
     page.get_by_role("heading", Some(NameMatch::exact("Server v7 Title")))
         .wait_for()
         .await?;
+    assert_eq!(fixture.patches.lock().await.len(), 2);
 
     page.close().await
 }
@@ -570,11 +633,7 @@ async fn reader_expands_parent_h2_on_h3_toc_click_copies_link_and_handles_narrow
     let page = env.new_page().await?;
     let doc_id = Uuid::parse_str("01950000-0000-7000-8000-00000000f401")?;
     let file_id = Uuid::parse_str("01950000-0000-7000-8000-00000000f402")?;
-    let members = vec![DocumentMemberView {
-        member: "alice".to_string(),
-        role: "owner".to_string(),
-        from_version: 1,
-    }];
+    let members = vec![owner_member("alice")];
 
     page.add_init_script(
         r#"
@@ -595,15 +654,9 @@ async fn reader_expands_parent_h2_on_h3_toc_click_copies_link_and_handles_narrow
         .await?;
     page.route_json("**/api/content/overview*", vault_overview())
         .await?;
-    page.route_json(
-        "**/api/circles",
-        CirclesListResponse {
-            circles: Vec::new(),
-            known_users: vec!["alice".to_string()],
-        },
-    )
-    .await?;
-    page.route_json("**/api/secret-approvals*", json!([]))
+    page.route_json("**/api/circles", empty_circles_response())
+        .await?;
+    page.route_json("**/api/secret-approvals*", empty_secret_approvals())
         .await?;
     page.route_json(
         format!("**/api/content/documents/{doc_id}*"),
@@ -675,11 +728,7 @@ async fn reader_caps_inline_secret_fields_and_filters_synced_email_hex_prefix() 
     let page = env.new_page().await?;
     let doc_id = Uuid::parse_str("01950000-0000-7000-8000-00000000f401")?;
     let file_id = Uuid::parse_str("01950000-0000-7000-8000-00000000f402")?;
-    let members = vec![DocumentMemberView {
-        member: "alice".to_string(),
-        role: "owner".to_string(),
-        from_version: 1,
-    }];
+    let members = vec![owner_member("alice")];
     let doc_list_requests: Arc<Mutex<Vec<Option<String>>>> = Arc::new(Mutex::new(Vec::new()));
 
     let secret_map: Map<String, Value> = (1..=10u32)
@@ -699,15 +748,9 @@ async fn reader_caps_inline_secret_fields_and_filters_synced_email_hex_prefix() 
         .await?;
     page.route_json("**/api/content/overview*", vault_overview())
         .await?;
-    page.route_json(
-        "**/api/circles",
-        CirclesListResponse {
-            circles: Vec::new(),
-            known_users: vec!["alice".to_string()],
-        },
-    )
-    .await?;
-    page.route_json("**/api/secret-approvals*", json!([]))
+    page.route_json("**/api/circles", empty_circles_response())
+        .await?;
+    page.route_json("**/api/secret-approvals*", empty_secret_approvals())
         .await?;
 
     // Register general documents route before specific sub-routes (LIFO).
@@ -747,16 +790,7 @@ async fn reader_caps_inline_secret_fields_and_filters_synced_email_hex_prefix() 
 
     page.route_json(
         format!("**/api/content/documents/{doc_id}/secret/reveal"),
-        SecretRevealResponse {
-            document_id: doc_id,
-            space: "alice".to_string(),
-            version: 1,
-            latest_version: 1,
-            is_historical: false,
-            updated_by: "alice".to_string(),
-            updated_at: "2026-12-20T00:00:00Z".to_string(),
-            data: secret_data,
-        },
+        secret_reveal_response(doc_id, 1, secret_data),
     )
     .await?;
 
@@ -808,25 +842,16 @@ async fn reader_matches_demo_browser_selectors_for_access_share_and_attachments(
     let page = env.new_page().await?;
     let doc_id = Uuid::parse_str("01950000-0000-7000-8000-00000000f401")?;
     let file_id = Uuid::parse_str("01950000-0000-7000-8000-00000000f402")?;
-    let members = Arc::new(Mutex::new(vec![DocumentMemberView {
-        member: "alice".to_string(),
-        role: "owner".to_string(),
-        from_version: 1,
-    }]));
+    let members = Arc::new(Mutex::new(vec![owner_member("alice")]));
 
     page.route_json("**/api/me", signed_in_secrets_me()?)
         .await?;
     page.route_json("**/api/content/overview*", vault_overview())
         .await?;
-    page.route_json(
-        "**/api/circles",
-        CirclesListResponse {
-            circles: Vec::new(),
-            known_users: vec!["alice".to_string(), "demo_dad".to_string()],
-        },
-    )
-    .await?;
-    page.route_json("**/api/secret-approvals*", json!([]))
+    let mut circles = empty_circles_response();
+    circles.known_users.push("demo_dad".to_string());
+    page.route_json("**/api/circles", circles).await?;
+    page.route_json("**/api/secret-approvals*", empty_secret_approvals())
         .await?;
 
     // Register general document route before specific sub-routes (LIFO).
@@ -859,14 +884,18 @@ async fn reader_matches_demo_browser_selectors_for_access_share_and_attachments(
         move |req| {
             let members_route = Arc::clone(&members);
             async move {
-                let mut current = members_route.lock().await;
-                if req.method == "POST" {
-                    current.push(DocumentMemberView {
-                        member: "demo_dad".to_string(),
-                        role: "read".to_string(),
-                        from_version: 1,
-                    });
+                if req.method != "POST" {
+                    return RouteAction::method_not_allowed(&req.method);
                 }
+                if !req.has_csrf("fixture") {
+                    return RouteAction::json_status(403, api_error("Missing CSRF token"));
+                }
+                let mut current = members_route.lock().await;
+                current.push(DocumentMemberView {
+                    member: "demo_dad".to_string(),
+                    role: "read".to_string(),
+                    from_version: 1,
+                });
                 RouteAction::json(DocumentAclMutationResponse {
                     document_id: doc_id,
                     my_access: Some("owner".to_string()),

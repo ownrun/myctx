@@ -3,19 +3,18 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 use anyhow::Result;
 use myctx_browser_tests::fixtures::{
-    api_error_with_code, content_file_view, document_detail, empty_relations_response,
+    api_error, api_error_with_code, content_file_view, document_detail, empty_circles_response,
+    empty_relations_response, empty_secret_approvals, household_vault_doc, owner_member,
     signed_in_me_builder, signed_in_secrets_me, vault_overview,
 };
 use myctx_browser_tests::{FilePayload, NameMatch, RouteAction, WasmTestEnv};
+use myctx_wire::OkResponse;
 use myctx_wire::auth::UploadCapabilitiesView;
-use myctx_wire::circles::CirclesListResponse;
 use myctx_wire::content::{
-    ContentDocumentDetailResponse, ContentFileTextResponse, ContentFileView, FileStorageKind,
-    FileVersionsResponse, MultipartInitResponse, MultipartPartResponse, RestoreFileVersionResponse,
-    UploadedFileView,
+    ContentDocumentDetailResponse, ContentFileTextResponse, ContentFileView, FileProtectionRequest,
+    FileStorageKind, FileVersionsResponse, MultipartInitResponse, MultipartPartResponse,
+    RestoreFileVersionResponse, UploadedFileView,
 };
-use myctx_wire::{DocumentCircleView, DocumentMemberView, OkResponse};
-use serde_json::{Value, json};
 use tokio::sync::{Mutex, Notify, watch};
 use uuid::Uuid;
 
@@ -46,11 +45,7 @@ fn receipts_doc(doc_id: Uuid, files: Vec<ContentFileView>) -> ContentDocumentDet
     let mut doc = document_detail(doc_id, "alice", "Receipts", "Bundle");
     doc.created_at = "2026-12-20T00:00:00Z".to_string();
     doc.updated_at = "2026-12-20T00:00:00Z".to_string();
-    doc.members = vec![DocumentMemberView {
-        member: "alice".to_string(),
-        role: "owner".to_string(),
-        from_version: 1,
-    }];
+    doc.members = vec![owner_member("alice")];
     doc.files = files;
     doc
 }
@@ -91,6 +86,9 @@ async fn delayed_attachment_upload_guards_panel_switches_until_upload_persists_a
             let path = parsed.path();
             if path == format!("/api/content/documents/{doc_id}/files") {
                 if req.method == "POST" {
+                    if !req.has_csrf("fixture") {
+                        return RouteAction::json_status(403, api_error("Missing CSRF token"));
+                    }
                     upload_started_route.notify_one();
                     drop(upload_gate_rx.wait_for(|&released| released).await);
                     let mut file_meta =
@@ -118,7 +116,7 @@ async fn delayed_attachment_upload_guards_panel_switches_until_upload_persists_a
                         },
                     );
                 }
-                return RouteAction::Continue;
+                return RouteAction::method_not_allowed(&req.method);
             }
             if path == format!("/api/content/documents/{doc_id}") {
                 let current_files: Vec<ContentFileView> = uploaded_file_route
@@ -215,15 +213,9 @@ async fn attachments_panel_supports_6_plus_file_type_pills_and_inspector_5_file_
         .await?;
     page.route_json("**/api/content/overview*", vault_overview())
         .await?;
-    page.route_json(
-        "**/api/circles",
-        CirclesListResponse {
-            circles: Vec::new(),
-            known_users: vec!["alice".to_string()],
-        },
-    )
-    .await?;
-    page.route_json("**/api/secret-approvals*", json!([]))
+    page.route_json("**/api/circles", empty_circles_response())
+        .await?;
+    page.route_json("**/api/secret-approvals*", empty_secret_approvals())
         .await?;
 
     // Register general document route before relations sub-route (LIFO).
@@ -233,11 +225,7 @@ async fn attachments_panel_supports_6_plus_file_type_pills_and_inspector_5_file_
     )
     .await?;
     let mut relations = empty_relations_response(doc_id);
-    relations.access.members = vec![DocumentMemberView {
-        member: "alice".to_string(),
-        role: "owner".to_string(),
-        from_version: 1,
-    }];
+    relations.access.members = vec![owner_member("alice")];
     page.route_json(
         format!("**/api/content/documents/{doc_id}/relations*"),
         relations,
@@ -287,22 +275,16 @@ async fn attachments_panel_supports_unprotect_and_file_revision_history_restore(
     let initial_files: Vec<ContentFileView> = (1..=7).map(make_file).collect::<Result<_>>()?;
     let fallback_file = make_file(1)?;
     let files = Arc::new(Mutex::new(initial_files));
-    let patched_secret: Arc<Mutex<Option<Value>>> = Arc::new(Mutex::new(None));
+    let patched_secret: Arc<Mutex<Option<FileProtectionRequest>>> = Arc::new(Mutex::new(None));
     let restored_rev = Arc::new(AtomicBool::new(false));
 
     page.route_json("**/api/me", signed_in_secrets_me()?)
         .await?;
     page.route_json("**/api/content/overview*", vault_overview())
         .await?;
-    page.route_json(
-        "**/api/circles",
-        CirclesListResponse {
-            circles: Vec::new(),
-            known_users: vec!["alice".to_string()],
-        },
-    )
-    .await?;
-    page.route_json("**/api/secret-approvals*", json!([]))
+    page.route_json("**/api/circles", empty_circles_response())
+        .await?;
+    page.route_json("**/api/secret-approvals*", empty_secret_approvals())
         .await?;
 
     let files_doc_route = Arc::clone(&files);
@@ -315,11 +297,7 @@ async fn attachments_panel_supports_unprotect_and_file_revision_history_restore(
             let path = parsed.path();
             if path == format!("/api/content/documents/{doc_id}/relations") {
                 let mut relations = empty_relations_response(doc_id);
-                relations.access.members = vec![DocumentMemberView {
-                    member: "alice".to_string(),
-                    role: "owner".to_string(),
-                    from_version: 1,
-                }];
+                relations.access.members = vec![owner_member("alice")];
                 return RouteAction::json(relations);
             }
             if path == format!("/api/content/documents/{doc_id}") {
@@ -345,10 +323,19 @@ async fn attachments_panel_supports_unprotect_and_file_revision_history_restore(
             };
             let path = parsed.path();
             if path == format!("/api/content/files/{file0_id}/versions/{rev1_id}/restore") {
+                if req.method != "POST" {
+                    return RouteAction::method_not_allowed(&req.method);
+                }
+                if !req.has_csrf("fixture") {
+                    return RouteAction::json_status(403, api_error("Missing CSRF token"));
+                }
                 restored_rev_route.store(true, Ordering::Release);
                 return RouteAction::json(RestoreFileVersionResponse { file_id: file0_id });
             }
             if path == format!("/api/content/files/{file0_id}/versions") {
+                if req.method != "GET" {
+                    return RouteAction::method_not_allowed(&req.method);
+                }
                 let first = files_meta_route
                     .lock()
                     .await
@@ -370,14 +357,27 @@ async fn attachments_panel_supports_unprotect_and_file_revision_history_restore(
                 });
             }
             if path == format!("/api/content/files/{file0_id}/protection") {
-                if req.method == "PUT" {
-                    *patched_secret_route.lock().await = req.post_data_json().ok();
-                    let mut guard = files_meta_route.lock().await;
-                    if let Some(first) = guard.first_mut() {
-                        first.is_secret = false;
-                    }
-                    drop(guard);
+                if req.method != "PUT" {
+                    return RouteAction::method_not_allowed(&req.method);
                 }
+                if !req.has_csrf("fixture") {
+                    return RouteAction::json_status(403, api_error("Missing CSRF token"));
+                }
+                let payload = match req.post_data_as::<FileProtectionRequest>() {
+                    Ok(payload) => payload,
+                    Err(err) => {
+                        return RouteAction::json_status(
+                            400,
+                            api_error(format!("Invalid file protection payload: {err}")),
+                        );
+                    }
+                };
+                *patched_secret_route.lock().await = Some(payload.clone());
+                let mut guard = files_meta_route.lock().await;
+                if let Some(first) = guard.first_mut() {
+                    first.is_secret = payload.is_secret;
+                }
+                drop(guard);
                 return RouteAction::json(OkResponse::OK);
             }
             RouteAction::Continue
@@ -402,7 +402,10 @@ async fn attachments_panel_supports_unprotect_and_file_revision_history_restore(
         .wait_for()
         .await?;
     let recorded_secret = patched_secret.lock().await.clone();
-    assert_eq!(recorded_secret, Some(json!({ "is_secret": false })));
+    assert_eq!(
+        recorded_secret,
+        Some(FileProtectionRequest { is_secret: false })
+    );
 
     // 2. File revision history + restore rev 1 via ConfirmModal.
     page.get_by_role("button", Some(NameMatch::exact("History (v2)")))
@@ -446,15 +449,9 @@ async fn attachments_panel_multipart_upload_retries_409_completion_in_progress()
     page.route_json("**/api/me", me_multipart).await?;
     page.route_json("**/api/content/overview*", vault_overview())
         .await?;
-    page.route_json(
-        "**/api/circles",
-        CirclesListResponse {
-            circles: Vec::new(),
-            known_users: vec!["alice".to_string()],
-        },
-    )
-    .await?;
-    page.route_json("**/api/secret-approvals*", json!([]))
+    page.route_json("**/api/circles", empty_circles_response())
+        .await?;
+    page.route_json("**/api/secret-approvals*", empty_secret_approvals())
         .await?;
 
     let files_doc_route = Arc::clone(&files);
@@ -469,11 +466,7 @@ async fn attachments_panel_multipart_upload_retries_409_completion_in_progress()
             let path = parsed.path();
             if path == format!("/api/content/documents/{doc_id}/relations") {
                 let mut relations = empty_relations_response(doc_id);
-                relations.access.members = vec![DocumentMemberView {
-                    member: "alice".to_string(),
-                    role: "owner".to_string(),
-                    from_version: 1,
-                }];
+                relations.access.members = vec![owner_member("alice")];
                 return RouteAction::json(relations);
             }
             if path == format!("/api/content/documents/{doc_id}") {
@@ -481,6 +474,12 @@ async fn attachments_panel_multipart_upload_retries_409_completion_in_progress()
                 return RouteAction::json(receipts_doc(doc_id, current_files));
             }
             if path == format!("/api/content/documents/{doc_id}/files/multipart/init") {
+                if req.method != "POST" {
+                    return RouteAction::method_not_allowed(&req.method);
+                }
+                if !req.has_csrf("fixture") {
+                    return RouteAction::json_status(403, api_error("Missing CSRF token"));
+                }
                 return RouteAction::json(MultipartInitResponse {
                     upload_id: session_id,
                     file_id: uploaded_file_id,
@@ -498,6 +497,12 @@ async fn attachments_panel_multipart_upload_retries_409_completion_in_progress()
             if path.starts_with(&format!(
                 "/api/content/documents/{doc_id}/files/multipart/{session_id}/parts/"
             )) {
+                if req.method != "PUT" {
+                    return RouteAction::method_not_allowed(&req.method);
+                }
+                if !req.has_csrf("fixture") {
+                    return RouteAction::json_status(403, api_error("Missing CSRF token"));
+                }
                 let part = path
                     .rsplit('/')
                     .next()
@@ -519,6 +524,12 @@ async fn attachments_panel_multipart_upload_retries_409_completion_in_progress()
             if path
                 == format!("/api/content/documents/{doc_id}/files/multipart/{session_id}/complete")
             {
+                if req.method != "POST" {
+                    return RouteAction::method_not_allowed(&req.method);
+                }
+                if !req.has_csrf("fixture") {
+                    return RouteAction::json_status(403, api_error("Missing CSRF token"));
+                }
                 let attempt = complete_attempts_route.fetch_add(1, Ordering::AcqRel) + 1;
                 if attempt == 1 {
                     return RouteAction::json_status(
@@ -583,49 +594,7 @@ async fn attachments_preview_gallery_steps_between_files_with_arrow_keys() -> Re
     let file1 = Uuid::parse_str("01950000-0000-7000-8000-000000000932")?;
     let file2 = Uuid::parse_str("01950000-0000-7000-8000-000000000933")?;
 
-    let mut f1 = content_file_view(file1, "one.txt", "text/plain");
-    f1.size_bytes = Some(23);
-    f1.description = "First note".to_string();
-    f1.preview_kind = Some("text".to_string());
-    f1.created_at = "2026-12-20T10:00:00Z".to_string();
-
-    let mut f2 = content_file_view(file2, "two.txt", "text/plain");
-    f2.size_bytes = Some(24);
-    f2.description = "Second note".to_string();
-    f2.preview_kind = Some("text".to_string());
-    f2.created_at = "2026-12-20T10:01:00Z".to_string();
-
-    let mut doc = document_detail(
-        doc_id,
-        "family",
-        "Shared Household Vault",
-        "Household notes",
-    );
-    doc.version = 2;
-    doc.created_at = "2026-12-19T10:00:00Z".to_string();
-    doc.updated_at = "2026-12-20T10:00:00Z".to_string();
-    doc.has_secret = true;
-    doc.secret_version = Some(2);
-    doc.can_reveal_secret = true;
-    doc.can_manage_secret = true;
-    doc.members = vec![
-        DocumentMemberView {
-            member: "alice".to_string(),
-            role: "owner".to_string(),
-            from_version: 1,
-        },
-        DocumentMemberView {
-            member: "bob".to_string(),
-            role: "read".to_string(),
-            from_version: 1,
-        },
-    ];
-    doc.circles = vec![DocumentCircleView {
-        circle: "family".to_string(),
-        access: "write".to_string(),
-        from_version: 1,
-    }];
-    doc.files = vec![f1, f2];
+    let doc = household_vault_doc(doc_id, file1, file2);
 
     page.route_json("**/api/me", signed_in_secrets_me()?)
         .await?;

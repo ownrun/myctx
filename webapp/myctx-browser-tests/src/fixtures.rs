@@ -5,15 +5,23 @@
 
 use anyhow::{Context, Result};
 use chrono::{Duration, SecondsFormat, Utc};
-use myctx_types::{UserId, Username};
-use myctx_wire::auth::{AuthInfoResponse, MeResponse, UploadCapabilitiesView};
+use myctx_types::{AgentId, ConnectionId, OidcProviderId, SecretFieldId, UserId, Username};
+use myctx_wire::agents::{ApprovalDecision, SecretApprovalView};
+use myctx_wire::auth::{
+    AuthInfoResponse, AuthProviderView, AuthProvidersResponse, MeResponse, UploadCapabilitiesView,
+};
+use myctx_wire::circles::{CircleMemberView, CircleView, CirclesListResponse};
 use myctx_wire::content::{
     CircleSummary, ContentDocumentDetailResponse, ContentDocumentRelationsResponse,
     ContentDocumentSummary, ContentDocumentsResponse, ContentFileView, ContentOverviewResponse,
-    DocumentAccessSummary, FileListEntry, FilesResponse, ListingMode, SpaceSummary, TagSummary,
+    DocumentAccessSummary, FileListEntry, FilesResponse, ListingMode, SecretRevealResponse,
+    SpaceSummary, TagSummary,
 };
-use myctx_wire::sources::{SourceDefaultsView, SourceView};
-use myctx_wire::{ApiErrorBody, ApiErrorEnvelope};
+use myctx_wire::sources::{
+    ImapTlsModeWire, SourceDefaultsView, SourceKindWire, SourceView, SyncModeWire,
+};
+use myctx_wire::{ApiErrorBody, ApiErrorEnvelope, DocumentCircleView, DocumentMemberView};
+use serde_json::Value;
 use uuid::{Uuid, uuid};
 
 pub const ALICE_USER_UUID: Uuid = uuid!("22222222-2222-4222-8222-222222222222");
@@ -376,6 +384,241 @@ pub fn api_error_with_code(
     }
 }
 
+pub fn fresh_auth_required_error(
+    message: impl Into<String>,
+    reauth_url: impl Into<String>,
+) -> ApiErrorEnvelope {
+    ApiErrorEnvelope {
+        error: ApiErrorBody {
+            message: message.into(),
+            code: Some("fresh_auth_required".to_string()),
+            reauth_url: Some(reauth_url.into()),
+            details: None,
+        },
+        code: Some("fresh_auth_required".to_string()),
+    }
+}
+
+pub fn empty_secret_approvals() -> Vec<SecretApprovalView> {
+    Vec::new()
+}
+
+pub fn secret_approval_view(
+    id: Uuid,
+    document_id: Uuid,
+    title: impl Into<String>,
+    key: impl Into<String>,
+    decision: ApprovalDecision,
+) -> Result<SecretApprovalView> {
+    let agent_1 = AgentId::try_new(AGENT_1).context("build fixture AgentId")?;
+    let conn_1 = ConnectionId::try_new(CONN_1).context("build fixture ConnectionId")?;
+    let field_1 = SecretFieldId::try_new(FIELD_1).context("build fixture SecretFieldId")?;
+    let granted_at = (!decision.is_pending()).then(|| "2026-12-20T12:01:00Z".to_string());
+    Ok(SecretApprovalView {
+        id,
+        document_id,
+        title: Some(title.into()),
+        space: Some("alice".to_string()),
+        key: key.into(),
+        file_id: None,
+        issuer: "https://idp.example.com".to_string(),
+        client_id: "dyn$bot".to_string(),
+        connection_id: conn_1,
+        agent_id: agent_1.clone(),
+        access_agent_id: Some(agent_1),
+        default_name: Some("Research Bot".to_string()),
+        custom_name: None,
+        reported_name: Some("Desktop Client".to_string()),
+        field_id: field_1,
+        can_remember: true,
+        decision,
+        requested_at: DEFAULT_TIMESTAMP.to_string(),
+        granted_at,
+        expires_at: None,
+        available: true,
+        nested: None,
+    })
+}
+
+pub fn empty_circles_response() -> CirclesListResponse {
+    CirclesListResponse {
+        circles: Vec::new(),
+        known_users: vec!["alice".to_string()],
+    }
+}
+
+pub fn circle_member_view(member: impl Into<String>, role: impl Into<String>) -> CircleMemberView {
+    CircleMemberView {
+        member: member.into(),
+        role: role.into(),
+        joined_at: "2026-12-20T00:00:00Z".to_string(),
+    }
+}
+
+pub fn circle_view(
+    name: impl Into<String>,
+    description: impl Into<String>,
+    members: Vec<CircleMemberView>,
+) -> CircleView {
+    CircleView {
+        name: name.into(),
+        description: description.into(),
+        auto_co_own: false,
+        my_role: "owner".to_string(),
+        document_count: 1,
+        members,
+        created_at: "2026-12-20T00:00:00Z".to_string(),
+        archived_at: None,
+    }
+}
+
+pub fn owner_member(member: impl Into<String>) -> DocumentMemberView {
+    DocumentMemberView {
+        member: member.into(),
+        role: "owner".to_string(),
+        from_version: 1,
+    }
+}
+
+pub fn auth_provider_view(
+    id: impl Into<String>,
+    display_name: impl Into<String>,
+) -> Result<AuthProviderView> {
+    Ok(AuthProviderView {
+        id: OidcProviderId::try_new(id.into()).context("build fixture OidcProviderId")?,
+        display_name: display_name.into(),
+        registration: "open".to_string(),
+    })
+}
+
+pub fn auth_providers_response(providers: Vec<AuthProviderView>) -> AuthProvidersResponse {
+    AuthProvidersResponse { providers }
+}
+
+pub fn secret_reveal_response(
+    document_id: Uuid,
+    version: i32,
+    data: Value,
+) -> SecretRevealResponse {
+    SecretRevealResponse {
+        document_id,
+        space: "alice".to_string(),
+        version,
+        latest_version: version,
+        is_historical: false,
+        updated_by: "alice".to_string(),
+        updated_at: DEFAULT_TIMESTAMP.to_string(),
+        data,
+    }
+}
+
+pub fn household_vault_doc(
+    doc_id: Uuid,
+    file1: Uuid,
+    file2: Uuid,
+) -> ContentDocumentDetailResponse {
+    let mut f1 = content_file_view(file1, "one.txt", "text/plain");
+    f1.size_bytes = Some(23);
+    f1.description = "First note".to_string();
+    f1.preview_kind = Some("text".to_string());
+    f1.created_at = "2026-12-20T10:00:00Z".to_string();
+
+    let mut f2 = content_file_view(file2, "two.txt", "text/plain");
+    f2.size_bytes = Some(24);
+    f2.description = "Second note".to_string();
+    f2.preview_kind = Some("text".to_string());
+    f2.created_at = "2026-12-20T10:01:00Z".to_string();
+
+    let mut doc = document_detail(
+        doc_id,
+        "family",
+        "Shared Household Vault",
+        "Household notes",
+    );
+    doc.version = 2;
+    doc.created_at = "2026-12-19T10:00:00Z".to_string();
+    doc.updated_at = "2026-12-20T10:00:00Z".to_string();
+    doc.has_secret = true;
+    doc.secret_version = Some(2);
+    doc.can_reveal_secret = true;
+    doc.can_manage_secret = true;
+    doc.members = vec![
+        owner_member("alice"),
+        DocumentMemberView {
+            member: "bob".to_string(),
+            role: "read".to_string(),
+            from_version: 1,
+        },
+    ];
+    doc.circles = vec![DocumentCircleView {
+        circle: "family".to_string(),
+        access: "write".to_string(),
+        from_version: 1,
+    }];
+    doc.files = vec![f1, f2];
+    doc
+}
+
+pub fn imap_source_view(id: Uuid, name: impl Into<String>, folders: Vec<&str>) -> SourceView {
+    SourceView {
+        id,
+        kind: SourceKindWire::Imap.as_str().to_string(),
+        name: name.into(),
+        host: "imap.example.com".to_string(),
+        port: 993,
+        tls_mode: ImapTlsModeWire::Implicit,
+        username: "alice@example.com".to_string(),
+        folders: folders.into_iter().map(str::to_string).collect(),
+        default_tags: vec!["email".to_string()],
+        sender_rules_text: String::new(),
+        only_matching_rules: false,
+        save_attachments: true,
+        max_initial_messages: 50,
+        poll_interval_secs: 300,
+        sync_mode: SyncModeWire::Manual,
+        base_url: None,
+        include_tags: None,
+        save_pdf: None,
+        enabled: true,
+        last_sync_at: None,
+        last_success_at: None,
+        next_sync_at: None,
+        last_sync_count: 0,
+        consecutive_errors: 0,
+        last_error: None,
+    }
+}
+
+pub fn paperless_source_view(id: Uuid, name: impl Into<String>, save_pdf: bool) -> SourceView {
+    SourceView {
+        id,
+        kind: SourceKindWire::Paperless.as_str().to_string(),
+        name: name.into(),
+        host: String::new(),
+        port: 0,
+        tls_mode: ImapTlsModeWire::Implicit,
+        username: String::new(),
+        folders: Vec::new(),
+        default_tags: vec!["paperless".to_string()],
+        sender_rules_text: String::new(),
+        only_matching_rules: false,
+        save_attachments: save_pdf,
+        max_initial_messages: 50,
+        poll_interval_secs: 300,
+        sync_mode: SyncModeWire::Manual,
+        base_url: Some("https://paperless.example.com".to_string()),
+        include_tags: Some(Vec::new()),
+        save_pdf: Some(save_pdf),
+        enabled: true,
+        last_sync_at: None,
+        last_success_at: None,
+        next_sync_at: None,
+        last_sync_count: 0,
+        consecutive_errors: 0,
+        last_error: None,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use anyhow::Result;
@@ -445,6 +688,64 @@ mod tests {
 
         let rel_json = serde_json::to_string(&empty_relations_response(Uuid::from_u128(2)))?;
         let _: ContentDocumentRelationsResponse = serde_json::from_str(&rel_json)?;
+
+        let approval_json = serde_json::to_string(&secret_approval_view(
+            Uuid::from_u128(3),
+            Uuid::from_u128(2),
+            "Router",
+            "wifi",
+            ApprovalDecision::Pending,
+        )?)?;
+        let _: SecretApprovalView = serde_json::from_str(&approval_json)?;
+        assert!(empty_secret_approvals().is_empty());
+
+        let circles_json = serde_json::to_string(&empty_circles_response())?;
+        let _: CirclesListResponse = serde_json::from_str(&circles_json)?;
+        let circle_json = serde_json::to_string(&circle_view(
+            "family",
+            "Shared",
+            vec![circle_member_view("alice", "owner")],
+        ))?;
+        let _: CircleView = serde_json::from_str(&circle_json)?;
+
+        let providers_json =
+            serde_json::to_string(&auth_providers_response(vec![auth_provider_view(
+                "dex", "Demo",
+            )?]))?;
+        let _: AuthProvidersResponse = serde_json::from_str(&providers_json)?;
+
+        let reveal_json = serde_json::to_string(&secret_reveal_response(
+            Uuid::from_u128(2),
+            1,
+            serde_json::json!({ "pin": "1234" }),
+        ))?;
+        let _: SecretRevealResponse = serde_json::from_str(&reveal_json)?;
+
+        let vault_doc = household_vault_doc(
+            Uuid::from_u128(10),
+            Uuid::from_u128(11),
+            Uuid::from_u128(12),
+        );
+        assert_eq!(vault_doc.files.len(), 2);
+        assert_eq!(vault_doc.members.len(), 2);
+
+        let imap_json = serde_json::to_string(&imap_source_view(
+            Uuid::from_u128(20),
+            "Personal Mail",
+            vec!["INBOX"],
+        ))?;
+        let _: SourceView = serde_json::from_str(&imap_json)?;
+        let pl_json = serde_json::to_string(&paperless_source_view(
+            Uuid::from_u128(21),
+            "Home Paperless",
+            true,
+        ))?;
+        let _: SourceView = serde_json::from_str(&pl_json)?;
+        let fresh_json = serde_json::to_string(&fresh_auth_required_error(
+            "Reauth required",
+            "/login?fresh=1",
+        ))?;
+        let _: ApiErrorEnvelope = serde_json::from_str(&fresh_json)?;
         Ok(())
     }
 }

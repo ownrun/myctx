@@ -2,26 +2,22 @@ use std::time::Duration;
 
 use anyhow::{Context, Result};
 use myctx_browser_tests::fixtures::{
-    AGENT_1, CONN_1, FIELD_1, auth_info_response, circle_summary, document_detail,
-    empty_documents_response, empty_overview, empty_relations_response, future_expiry_iso,
-    signed_in_me, signed_in_secrets_me, space_summary, tag_summary,
+    auth_info_response, auth_provider_view, auth_providers_response, circle_summary,
+    document_detail, empty_documents_response, empty_overview, empty_relations_response,
+    future_expiry_iso, secret_approval_view, signed_in_me, signed_in_secrets_me, space_summary,
+    tag_summary,
 };
 use myctx_browser_tests::{NameMatch, RouteAction, WasmTestEnv};
-use myctx_types::{AgentId, ConnectionId, OidcProviderId, SecretFieldId};
-use myctx_wire::agents::{ApprovalDecision, SecretApprovalView};
-use myctx_wire::auth::{AuthAuditEntryView, AuthProviderView, AuthProvidersResponse};
+use myctx_wire::agents::ApprovalDecision;
+use myctx_wire::auth::{AuthAuditEntryView, AuthProvidersResponse};
 use myctx_wire::content::ContentDocumentVersionsResponse;
 use serde_json::{Value, json};
 use uuid::{Uuid, uuid};
 
 fn demo_auth_providers() -> Result<AuthProvidersResponse> {
-    Ok(AuthProvidersResponse {
-        providers: vec![AuthProviderView {
-            id: OidcProviderId::try_new("dex")?,
-            display_name: "Demo".to_string(),
-            registration: "open".to_string(),
-        }],
-    })
+    Ok(auth_providers_response(vec![auth_provider_view(
+        "dex", "Demo",
+    )?]))
 }
 
 fn demo_auth_info(session_id: Uuid) -> Result<myctx_wire::auth::AuthInfoResponse> {
@@ -300,37 +296,22 @@ async fn rail_expands_space_tags_switches_to_settings_rail_with_back_return_and_
     page.route_json("**/api/content/documents*", empty_documents_response())
         .await?;
 
-    let agent_id = AgentId::try_new(AGENT_1)?;
-    let connection_id = ConnectionId::try_new(CONN_1)?;
-    let field_id = SecretFieldId::try_new(FIELD_1)?;
-    page.route_json(
-        "**/api/secret-approvals",
-        vec![SecretApprovalView {
-            id: approval_id,
-            document_id: doc_id,
-            title: Some("Router Config".to_string()),
-            space: Some("family".to_string()),
-            key: "wifi_password".to_string(),
-            file_id: None,
-            issuer: "https://idp.example.com".to_string(),
-            client_id: "dyn$claude".to_string(),
-            connection_id,
-            agent_id: agent_id.clone(),
-            access_agent_id: Some(agent_id),
-            default_name: Some("Claude".to_string()),
-            custom_name: None,
-            reported_name: None,
-            field_id,
-            can_remember: true,
-            decision: ApprovalDecision::Pending,
-            requested_at: "2026-12-20T10:00:00Z".to_string(),
-            granted_at: None,
-            expires_at: Some(future_expiry),
-            available: true,
-            nested: Some(false),
-        }],
-    )
-    .await?;
+    let mut approval = secret_approval_view(
+        approval_id,
+        doc_id,
+        "Router Config",
+        "wifi_password",
+        ApprovalDecision::Pending,
+    )?;
+    approval.space = Some("family".to_string());
+    approval.client_id = "dyn$claude".to_string();
+    approval.default_name = Some("Claude".to_string());
+    approval.reported_name = None;
+    approval.requested_at = "2026-12-20T10:00:00Z".to_string();
+    approval.expires_at = Some(future_expiry);
+    approval.nested = Some(false);
+    page.route_json("**/api/secret-approvals", vec![approval])
+        .await?;
     page.route_json("**/api/auth", demo_auth_info(session_id)?)
         .await?;
     page.route_json("**/api/auth/providers", demo_auth_providers()?)
