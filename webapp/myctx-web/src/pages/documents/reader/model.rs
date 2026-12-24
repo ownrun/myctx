@@ -106,7 +106,7 @@ pub(super) fn save_inspector_open_pref(open: bool) {
 pub(super) const SECRET_VISIBLE_CAP: usize = 6;
 
 /// Extract the 8..=32 lowercase hex source prefix from an `email:<hex>:<rest>` external key
-/// (matching Svelte's `extractSourcePrefix` and server-side `/api/content/documents?source_prefix=`).
+/// (matching server-side `/api/content/documents?source_prefix=`).
 pub fn source_prefix_from_external_key(key: &str) -> Option<SourcePrefix> {
     SourcePrefix::from_email_external_key(key)
 }

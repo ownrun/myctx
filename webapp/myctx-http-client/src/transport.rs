@@ -303,7 +303,7 @@ fn classify_end(cause: Option<StopCause>, fallback: End) -> End {
     }
 }
 
-pub async fn execute<T>(
+pub(crate) async fn execute<T>(
     csrf_token: &str,
     policy: &TimeoutPolicy,
     req: ApiRequest<T>,

@@ -737,7 +737,7 @@ impl ConsoleRoute {
             Some("secrets") => {
                 let field_sel = parse_field(field.or(selected));
                 let agent_sel = parse_agent(agent);
-                // Legacy Svelte secret-directory agent links (`?tab=secrets&agent=<digest>`) open the Agents tab.
+                // Legacy secret-directory agent links (`?tab=secrets&agent=<digest>`) open the Agents tab.
                 if focus_approval.is_none()
                     && shared_grant.is_none()
                     && agent_sel.is_some()
@@ -1230,8 +1230,7 @@ mod tests {
     }
 
     #[test]
-    fn route_matches_svelte_canonical_and_legacy_permalinks()
-    -> Result<(), Box<dyn std::error::Error>> {
+    fn route_matches_canonical_and_legacy_permalinks() -> Result<(), Box<dyn std::error::Error>> {
         let id = Uuid::from_u128(0x5555_5555_5555_4555_8555_5555_5555_5555);
         let agent = AgentId::try_new(AGENT_DIGEST)?;
         let conn = ConnectionId::try_new(CONN_DIGEST)?;

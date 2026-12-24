@@ -14,6 +14,7 @@ use crate::hooks::{
     AliveGuard, GenCounter, capture_active_element, restore_focus_deferred, trap_dialog_tab,
 };
 use crate::icon::{Icon, IconName, IconSize};
+use crate::modal::ModalShell;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PreviewTarget {
@@ -184,37 +185,24 @@ pub fn FilePreviewModal(
         }
     });
 
+    let dialog_class = Signal::derive(move || {
+        if current_target.get().file.preview_kind.as_deref() == Some("pdf") {
+            "lightbox-dialog file-preview-dialog file-preview-dialog-pdf".to_string()
+        } else {
+            "lightbox-dialog file-preview-dialog".to_string()
+        }
+    });
+    let dialog_aria_label = Signal::derive(move || current_target.get().file.filename);
+
     view! {
-        <div class="modal-layer lightbox-layer">
-            <button
-                type="button"
-                class="scrim"
-                tabindex="-1"
-                aria-label="Close file preview"
-                on:click=move |_| {
-                    let _ = on_close.try_run(());
-                }
-            ></button>
-            <div
-                node_ref=dialog_ref
-                class=move || {
-                    let is_pdf = current_target
-                        .get()
-                        .file
-                        .preview_kind
-                        .as_deref()
-                        == Some("pdf");
-                    if is_pdf {
-                        "lightbox-dialog file-preview-dialog file-preview-dialog-pdf"
-                    } else {
-                        "lightbox-dialog file-preview-dialog"
-                    }
-                }
-                role="dialog"
-                aria-modal="true"
-                aria-label=move || current_target.get().file.filename
-                on:click=move |ev: ev::MouseEvent| ev.stop_propagation()
-            >
+        <ModalShell
+            layer_class="modal-layer lightbox-layer"
+            dialog_class=dialog_class
+            scrim_label="Close file preview"
+            aria_label=dialog_aria_label
+            dialog_ref=dialog_ref
+            on_close=on_close
+        >
                 {move || {
                     let cur = current_target.get();
                     let file = cur.file;
@@ -373,7 +361,6 @@ pub fn FilePreviewModal(
                         </>
                     }
                 }}
-            </div>
-        </div>
+        </ModalShell>
     }
 }

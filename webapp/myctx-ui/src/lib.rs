@@ -1,5 +1,7 @@
 //! Reusable Leptos CSR components and browser lifecycle hooks for the myctx web console.
 
+#![warn(unreachable_pub)]
+
 pub mod confirm_modal;
 pub mod copy_button;
 pub mod dest_split_button;
@@ -13,6 +15,7 @@ pub mod hooks;
 pub mod icon;
 pub mod markdown_view;
 pub mod mascot;
+pub mod modal;
 pub mod quiet_controls;
 pub mod section;
 
@@ -26,18 +29,18 @@ pub use filter_bar::ActiveFilterChip;
 pub use flash_alert::FlashError;
 pub use format::{
     SHORT_MONTHS, clean_browse_snippet, format_bytes, format_email_date, format_file_type_label,
-    format_relative_future, format_relative_past, format_short_date, format_short_date_with_year,
+    format_relative_future, format_relative_past, format_short_date_with_year,
     middle_truncate_filename, start_of_today_ms,
 };
 pub use hooks::{
-    AliveGuard, FileDropTracker, GenCounter, JsTimeoutHandle, TimerSlot, capture_active_element,
-    consume_spa_click, drag_has_files, focus_inline_filter_input, has_blocking_dialog,
-    is_plain_primary_click, is_typing_target, restore_focus_deferred, set_js_timeout,
-    trap_dialog_tab, try_blur, try_focus,
+    AliveGuard, FileDropTracker, GenCounter, TimerSlot, capture_active_element, consume_spa_click,
+    focus_inline_filter_input, has_blocking_dialog, is_typing_target, restore_focus_deferred,
+    trap_dialog_tab, try_focus,
 };
 pub use icon::{Icon, IconName, IconSize};
 pub use markdown_view::MarkdownBodyView;
 pub use mascot::{FolderMascot, MascotScene};
+pub use modal::ModalShell;
 pub use quiet_controls::{FlushRadioRow, QuietCheckbox, SecretFileOption, ToggleSwitch};
 pub use section::{EmptyState, LoadingBox, SectionHead};
 

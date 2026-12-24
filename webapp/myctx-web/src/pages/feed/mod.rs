@@ -4,7 +4,6 @@ mod tests;
 
 use std::collections::{HashMap, HashSet};
 use std::sync::atomic::Ordering;
-use std::time::Duration;
 
 use leptos::ev;
 use leptos::prelude::*;
@@ -13,9 +12,9 @@ use myctx_http_client::{ApiClientError, ConsoleApi};
 use myctx_types::{ExternalKey, SpaceName};
 use myctx_ui::{
     ActiveFilterChip, AliveGuard, DestSplitButton, DropdownAlign, DropdownMenu, DropdownOption,
-    DropdownVariant, FlushRadioRow, GenCounter, Icon, IconName, IconSize, MarkdownBodyView,
-    QuietCheckbox, SectionHead, format_bytes, format_email_date, format_relative_past,
-    has_blocking_dialog, is_typing_target,
+    DropdownVariant, FlashError, FlushRadioRow, GenCounter, Icon, IconName, IconSize, LoadingBox,
+    MarkdownBodyView, QuietCheckbox, SectionHead, TimerSlot, format_bytes, format_email_date,
+    format_relative_past, has_blocking_dialog, is_typing_target,
 };
 use myctx_wire::content::{ContentDocumentSummary, DocumentsQuery};
 use myctx_wire::sources::{
@@ -30,8 +29,8 @@ use uuid::Uuid;
 use wasm_bindgen::JsCast;
 
 pub use self::model::*;
-use crate::app::{AppOverlayState, ShellContext};
-use crate::components::TopbarSearchButton;
+use crate::app::AppOverlayState;
+use crate::components::{ResolvedShellTopbar, SidebarExpandButton, TopbarSearchButton};
 use crate::routes::{FeedStatusFilter, is_auth_redirect_error};
 
 #[component]
@@ -118,38 +117,18 @@ pub fn FeedView(
     let (action_error, set_action_error) = signal(Option::<String>::None);
     let (toast, set_toast_raw) = signal(Option::<FeedToast>::None);
     let (toast_undoing, set_toast_undoing) = signal(false);
-    let toast_timer = StoredValue::new_local(Option::<TimeoutHandle>::None);
-    let doc_search_timer = StoredValue::new_local(Option::<TimeoutHandle>::None);
-    let clear_toast_timer = move || {
-        toast_timer.update_value(|slot| {
-            if let Some(h) = slot.take() {
-                h.clear();
-            }
-        });
-    };
+    let toast_timer = TimerSlot::new();
+    let doc_search_timer = TimerSlot::new();
     let set_toast = move |next: Option<FeedToast>| {
-        clear_toast_timer();
+        toast_timer.clear();
         let has_toast = next.is_some();
         let _ = set_toast_raw.try_set(next);
-        if has_toast
-            && let Ok(h) = set_timeout_with_handle(
-                move || {
-                    let _ = set_toast_raw.try_set(None);
-                },
-                Duration::from_millis(6500),
-            )
-        {
-            toast_timer.set_value(Some(h));
+        if has_toast {
+            toast_timer.schedule(6500, move || {
+                let _ = set_toast_raw.try_set(None);
+            });
         }
     };
-    on_cleanup(move || {
-        clear_toast_timer();
-        doc_search_timer.update_value(|slot| {
-            if let Some(h) = slot.take() {
-                h.clear();
-            }
-        });
-    });
 
     // Sync route query / link_id into local inputs when those specific Memo signals change.
     Effect::new(move || {
@@ -1583,24 +1562,12 @@ pub fn FeedView(
         });
     };
 
-    let shell = use_context::<ShellContext>();
-    let is_desktop_rail = Signal::derive(move || shell.is_none_or(|s| s.is_desktop_rail.get()));
-    let show_rail_expand = Signal::derive(move || shell.is_some_and(|s| s.show_rail_expand.get()));
-    let on_expand_rail = Callback::new(move |()| {
-        if let Some(s) = shell {
-            s.on_expand_rail.run(());
-        }
-    });
-    let on_open_mobile_menu = Callback::new(move |()| {
-        if let Some(s) = shell {
-            s.on_open_mobile_menu.run(());
-        }
-    });
-    let on_open_palette = Callback::new(move |()| {
-        if let Some(s) = shell {
-            s.on_open_command_palette.run(());
-        }
-    });
+    let shell = ResolvedShellTopbar::from_context();
+    let is_desktop_rail = shell.is_desktop_rail;
+    let show_rail_expand = shell.show_rail_expand;
+    let on_expand_rail = shell.on_expand_rail;
+    let on_open_mobile_menu = shell.on_open_mobile_menu;
+    let on_open_palette = shell.on_open_palette;
 
     let check_wide_split = || {
         web_sys::window()
@@ -2178,12 +2145,7 @@ pub fn FeedView(
                 }}
                 {move || feed_error.get().map(|err| view! {
                     <div class="flush-error-block">
-                        <div class="flash flash-err" role="alert">
-                            <span class="flash-content">
-                                <span class="flash-icon"><Icon name=IconName::Alert size=IconSize::Sm /></span>
-                                <span>{err}</span>
-                            </span>
-                        </div>
+                        <FlashError message=err />
                         <button type="button" class="btn btn-sm" on:click=move |_| fetch_feed(true, false)>
                             <Icon name=IconName::Refresh size=IconSize::Sm />
                             <span>"Retry"</span>
@@ -2268,17 +2230,7 @@ pub fn FeedView(
                     <header class="canvas-topbar">
                         <div class="canvas-topbar-inner">
                             <div class="canvas-topbar-left">
-                                <Show when=move || show_rail_expand.get()>
-                                    <button
-                                        type="button"
-                                        class="rail-icon-btn"
-                                        aria-label="Show navigation sidebar"
-                                        title="Show sidebar ([)"
-                                        on:click=move |_| on_expand_rail.run(())
-                                    >
-                                        <Icon name=IconName::Sidebar size=IconSize::Sm />
-                                    </button>
-                                </Show>
+                                <SidebarExpandButton show=show_rail_expand on_expand=on_expand_rail />
 
                                 {move || link_target_id.get().map(|lid| {
                                     let label = link_target_label.get().unwrap_or_else(|| lid.to_string());
@@ -2731,7 +2683,7 @@ pub fn FeedView(
                         </Show>
                         {move || {
                             if loading.get() && visible_messages.get().is_empty() {
-                                return view! { <div class="loading-box" role="status">"Loading live mailboxes..."</div> }.into_any();
+                                return view! { <LoadingBox message="Loading live mailboxes..." /> }.into_any();
                             }
                             let rows = visible_messages.get();
                             if rows.is_empty() {
@@ -3536,17 +3488,10 @@ pub fn FeedView(
                                             <header class="canvas-topbar">
                                                 <div class="canvas-topbar-inner">
                                                     <div class="canvas-topbar-left">
-                                                        <Show when=move || is_desktop_rail.get() && show_rail_expand.get()>
-                                                            <button
-                                                                type="button"
-                                                                class="rail-icon-btn"
-                                                                aria-label="Show navigation sidebar"
-                                                                title="Show sidebar ([)"
-                                                                on:click=move |_| on_expand_rail.run(())
-                                                            >
-                                                                <Icon name=IconName::Sidebar size=IconSize::Sm />
-                                                            </button>
-                                                        </Show>
+                                                        <SidebarExpandButton
+                                                            show=Signal::derive(move || is_desktop_rail.get() && show_rail_expand.get())
+                                                            on_expand=on_expand_rail
+                                                        />
                                                         <button
                                                             type="button"
                                                             class="btn btn-ghost btn-sm topbar-back-btn"
@@ -3583,12 +3528,7 @@ pub fn FeedView(
                                     <div class=move || if is_focused_reader.get() { "u-contents" } else { "feed-split-preview-scroll" }>
                                         <div class=move || if is_focused_reader.get() { "feed-reader-frame" } else { "feed-reader-frame feed-reader-frame-split" }>
                                             {move || action_error.get().map(|err| view! {
-                                                <div class="flash flash-err feed-reader-alert" role="alert">
-                                                    <span class="flash-content">
-                                                        <span class="flash-icon"><Icon name=IconName::Alert size=IconSize::Sm /></span>
-                                                        <span>{err}</span>
-                                                    </span>
-                                                </div>
+                                                <FlashError message=err extra_class="feed-reader-alert" />
                                             })}
 
                                             <h1 class="feed-reader-title">{hit_subject}</h1>
@@ -3723,20 +3663,13 @@ pub fn FeedView(
                                                                             on:input=move |ev| {
                                                                                 let next_q = event_target_value(&ev);
                                                                                 set_doc_search_q.set(next_q.clone());
-                                                                                doc_search_timer.update_value(|slot| {
-                                                                                    if let Some(h) = slot.take() {
-                                                                                        h.clear();
-                                                                                    }
-                                                                                    if next_q.trim().is_empty() {
-                                                                                        set_doc_search_results.set(Vec::new());
-                                                                                        return;
-                                                                                    }
-                                                                                    if let Ok(h) = set_timeout_with_handle(
-                                                                                        move || run_doc_search(next_q.clone()),
-                                                                                        Duration::from_millis(220),
-                                                                                    ) {
-                                                                                        *slot = Some(h);
-                                                                                    }
+                                                                                doc_search_timer.clear();
+                                                                                if next_q.trim().is_empty() {
+                                                                                    set_doc_search_results.set(Vec::new());
+                                                                                    return;
+                                                                                }
+                                                                                doc_search_timer.schedule(220, move || {
+                                                                                    run_doc_search(next_q);
                                                                                 });
                                                                             }
                                                                         />
@@ -3784,18 +3717,13 @@ pub fn FeedView(
 
                                             {move || {
                                                 if preview_loading.get() {
-                                                    return view! { <div class="loading-box" role="status">"Loading preview..."</div> }.into_any();
+                                                    return view! { <LoadingBox message="Loading preview..." /> }.into_any();
                                                 }
                                                 if let Some(err) = preview_error.get() {
                                                     let h_retry = hit_for_retry.clone();
                                                     return view! {
                                                         <div class="flush-error-block">
-                                                            <div class="flash flash-err" role="alert">
-                                                                <span class="flash-content">
-                                                                    <span class="flash-icon"><Icon name=IconName::Alert size=IconSize::Sm /></span>
-                                                                    <span>{err}</span>
-                                                                </span>
-                                                            </div>
+                                                            <FlashError message=err />
                                                             <button type="button" class="btn btn-sm" on:click=move |_| select_hit(h_retry.clone())>"Retry"</button>
                                                         </div>
                                                     }.into_any();
@@ -4198,14 +4126,13 @@ pub fn FeedView(
 
                                                         {(total_atts > 0).then(|| view! {
                                                             <section class="section-block" aria-label="Email attachments">
-                                                                <div class="section-head">
-                                                                    <h2>"Attachments"</h2>
+                                                                <SectionHead title="Attachments">
                                                                     {(!is_already_saved).then(|| view! {
                                                                         <span class="section-head-state tabular">
                                                                             {move || format!("{} of {total_atts} selected", selected_attachments.get().len())}
                                                                         </span>
                                                                     })}
-                                                                </div>
+                                                                </SectionHead>
                                                                 <div class="flush-list">
                                                                     {prev.attachments.into_iter().enumerate().map(|(idx, att)| {
                                                                         let importable = att.importable;

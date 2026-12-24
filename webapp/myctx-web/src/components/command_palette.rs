@@ -5,12 +5,11 @@ use leptos::prelude::*;
 use myctx_http_client::{ApiClientError, ConsoleApi};
 use myctx_types::SpaceName;
 use myctx_ui::{
-    AliveGuard, Icon, IconName, IconSize, JsTimeoutHandle, clean_browse_snippet,
-    format_relative_past, restore_focus_deferred, set_js_timeout, trap_dialog_tab,
+    AliveGuard, Icon, IconName, IconSize, ModalShell, TimerSlot, capture_active_element,
+    clean_browse_snippet, format_relative_past, restore_focus_deferred, trap_dialog_tab,
 };
 use myctx_wire::content::{ContentDocumentSummary, ContentOverviewResponse, SearchMatch};
 use uuid::Uuid;
-use wasm_bindgen::JsCast;
 
 use crate::routes::{
     ConsoleRoute, FeedStatusFilter, FileKindFilter, SettingsRoute, SettingsTab,
@@ -398,17 +397,12 @@ pub fn CommandPalette(
 ) -> impl IntoView {
     let alive = AliveGuard::new();
     let api_store = StoredValue::new(api);
-    let debounce_timer = StoredValue::new_local(Option::<JsTimeoutHandle>::None);
+    let debounce_timer = TimerSlot::new();
     let active_preview = StoredValue::new_local(Option::<SearchPreviewHandle>::None);
     let last_trimmed = StoredValue::new(String::new());
     let dialog_ref = NodeRef::<leptos::html::Div>::new();
     let input_ref = NodeRef::<leptos::html::Input>::new();
-    let previous_focus = StoredValue::new_local(
-        web_sys::window()
-            .and_then(|w| w.document())
-            .and_then(|d| d.active_element())
-            .and_then(|el| el.dyn_into::<web_sys::HtmlElement>().ok()),
-    );
+    let previous_focus = StoredValue::new_local(capture_active_element());
 
     let (query, set_query) = signal(String::new());
     let (results, set_results) = signal(Vec::<ContentDocumentSummary>::new());
@@ -419,11 +413,7 @@ pub fn CommandPalette(
     let (preview_tick, set_preview_tick) = signal(0u64);
 
     let cancel_debounce = move || {
-        debounce_timer.update_value(|slot| {
-            if let Some(handle) = slot.take() {
-                handle.clear();
-            }
-        });
+        debounce_timer.clear();
     };
 
     let abort_active_preview = move || {
@@ -536,23 +526,17 @@ pub fn CommandPalette(
         }
         set_searching.set(true);
         let alive_tok = alive.token();
-        if let Some(timer) = set_js_timeout(
-            move || {
-                if alive_tok
-                    .as_ref()
-                    .is_some_and(|t| !t.load(std::sync::atomic::Ordering::Acquire))
-                {
-                    return;
-                }
-                let _ = debounce_timer.try_set_value(None);
-                if last_trimmed.try_get_value().as_deref() == Some(trimmed.as_str()) {
-                    start_live_search(trimmed);
-                }
-            },
-            DEBOUNCE_MS as u32,
-        ) {
-            debounce_timer.set_value(Some(timer));
-        }
+        debounce_timer.schedule(DEBOUNCE_MS as u32, move || {
+            if alive_tok
+                .as_ref()
+                .is_some_and(|t| !t.load(std::sync::atomic::Ordering::Acquire))
+            {
+                return;
+            }
+            if last_trimmed.try_get_value().as_deref() == Some(trimmed.as_str()) {
+                start_live_search(trimmed);
+            }
+        });
     };
 
     let entries = Memo::new(move |_| {
@@ -700,27 +684,19 @@ pub fn CommandPalette(
 
     on_cleanup(move || {
         keydown_handle.remove();
-        cancel_debounce();
         abort_active_preview();
         restore_focus_deferred(previous_focus.try_get_value().flatten());
     });
 
     view! {
-        <div class="modal-layer palette-layer">
-            <button
-                type="button"
-                class="scrim"
-                tabindex="-1"
-                aria-label="Close quick jump"
-                on:click=move |_| { let _ = on_close.try_run(()); }
-            ></button>
-            <div
-                node_ref=dialog_ref
-                class="palette-dialog"
-                role="dialog"
-                aria-modal="true"
-                aria-label="Quick jump and search"
-            >
+        <ModalShell
+            layer_class="modal-layer palette-layer"
+            dialog_class="palette-dialog"
+            scrim_label="Close quick jump"
+            aria_label="Quick jump and search"
+            dialog_ref=dialog_ref
+            on_close=on_close
+        >
                 <div class="palette-input-bar">
                     <span class="palette-search-icon" aria-hidden="true">
                         <Icon name=IconName::Search size=IconSize::Sm />
@@ -1061,8 +1037,7 @@ pub fn CommandPalette(
                     <span class="palette-hint">"\u{21B5} open"</span>
                     <span class="palette-hint">"Esc close"</span>
                 </div>
-            </div>
-        </div>
+        </ModalShell>
     }
 }
 

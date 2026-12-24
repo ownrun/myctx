@@ -9,8 +9,8 @@ use myctx_types::{SpaceName, UploadFilename};
 use myctx_ui::{
     ActiveFilterChip, AliveGuard, DropdownAlign, DropdownMenu, DropdownOption, DropdownVariant,
     EmptyState, FileDropTracker, FilePreviewModal, FlashError, GenCounter, Icon, IconName,
-    IconSize, JsTimeoutHandle, LoadingBox, MascotScene, PreviewTarget, SecretFileOption,
-    format_bytes, format_file_type_label, format_relative_past, set_js_timeout,
+    IconSize, LoadingBox, MascotScene, PreviewTarget, SecretFileOption, TimerSlot, format_bytes,
+    format_file_type_label, format_relative_past,
 };
 use myctx_wire::auth::UploadCapabilitiesView;
 use myctx_wire::content::{ContentDocumentSummary, DocumentsQuery, FileListEntry, FilesQuery};
@@ -75,8 +75,8 @@ pub fn FilesView(
     let file_input_ref = NodeRef::<leptos::html::Input>::new();
     let fetch_abort = StoredValue::new_local(Option::<web_sys::AbortController>::None);
     let append_abort = StoredValue::new_local(Option::<web_sys::AbortController>::None);
-    let inline_debounce = StoredValue::new_local(Option::<JsTimeoutHandle>::None);
-    let doc_picker_timer = StoredValue::new_local(Option::<JsTimeoutHandle>::None);
+    let inline_debounce = TimerSlot::new();
+    let doc_picker_timer = TimerSlot::new();
     let last_committed_trimmed = StoredValue::new(
         query
             .get_untracked()
@@ -113,11 +113,7 @@ pub fn FilesView(
     let api_store = StoredValue::new(api);
 
     let cancel_debounce = move || {
-        inline_debounce.update_value(|slot| {
-            if let Some(handle) = slot.take() {
-                handle.clear();
-            }
-        });
+        inline_debounce.clear();
     };
 
     let abort_append = move || {
@@ -210,7 +206,7 @@ pub fn FilesView(
                         return;
                     }
                     last_failed.set_value(true);
-                    if err.is_unauthorized() || err.reauth_url.is_some() {
+                    if err.requires_auth_redirect() {
                         on_auth_err(err);
                     } else {
                         let _ = set_error.try_set(Some(err.message));
@@ -232,12 +228,6 @@ pub fn FilesView(
     });
 
     on_cleanup(move || {
-        cancel_debounce();
-        doc_picker_timer.update_value(|slot| {
-            if let Some(h) = slot.take() {
-                h.clear();
-            }
-        });
         fetch_abort.update_value(|slot| {
             if let Some(ctrl) = slot.take() {
                 ctrl.abort();
@@ -253,67 +243,56 @@ pub fn FilesView(
     });
 
     let schedule_attach_doc_search = move |raw: String| {
-        doc_picker_timer.update_value(|slot| {
-            if let Some(h) = slot.take() {
-                h.clear();
-            }
-        });
+        doc_picker_timer.clear();
         let trimmed = raw.trim().to_string();
         let delay = if trimmed.is_empty() { 0 } else { 250 };
         set_attach_doc_loading.set(true);
         let alive_tok = alive.token();
-        if let Some(handle) = set_js_timeout(
-            move || {
-                if alive_tok
-                    .as_ref()
-                    .is_some_and(|t| !t.load(Ordering::Acquire))
+        doc_picker_timer.schedule(delay, move || {
+            if alive_tok
+                .as_ref()
+                .is_some_and(|t| !t.load(Ordering::Acquire))
+            {
+                return;
+            }
+            let Some(client) = api_store.try_get_value() else {
+                return;
+            };
+            let Some(alive_tok) = alive.token() else {
+                return;
+            };
+            let Some((req_gen, gen_arc)) = doc_search_gen.next_token() else {
+                return;
+            };
+            spawn_local(async move {
+                let res = client
+                    .documents(&DocumentsQuery {
+                        q: (!trimmed.is_empty()).then_some(trimmed),
+                        limit: Some("8".to_string()),
+                        sort: Some("updated".to_string()),
+                        ..DocumentsQuery::default()
+                    })
+                    .await;
+                if !alive_tok.load(Ordering::Acquire) || gen_arc.load(Ordering::Acquire) != req_gen
                 {
                     return;
                 }
-                let _ = doc_picker_timer.try_set_value(None);
-                let Some(client) = api_store.try_get_value() else {
-                    return;
-                };
-                let Some(alive_tok) = alive.token() else {
-                    return;
-                };
-                let Some((req_gen, gen_arc)) = doc_search_gen.next_token() else {
-                    return;
-                };
-                spawn_local(async move {
-                    let res = client
-                        .documents(&DocumentsQuery {
-                            q: (!trimmed.is_empty()).then_some(trimmed),
-                            limit: Some("8".to_string()),
-                            sort: Some("updated".to_string()),
-                            ..DocumentsQuery::default()
-                        })
-                        .await;
-                    if !alive_tok.load(Ordering::Acquire)
-                        || gen_arc.load(Ordering::Acquire) != req_gen
-                    {
-                        return;
+                let _ = set_attach_doc_loading.try_set(false);
+                match res {
+                    Ok(resp) => {
+                        let _ = set_attach_doc_results.try_set(resp.documents);
                     }
-                    let _ = set_attach_doc_loading.try_set(false);
-                    match res {
-                        Ok(resp) => {
-                            let _ = set_attach_doc_results.try_set(resp.documents);
-                        }
-                        Err(err) => {
-                            let _ = set_attach_doc_results.try_set(Vec::new());
-                            if err.is_unauthorized() || err.reauth_url.is_some() {
-                                on_auth_err(err);
-                            } else {
-                                on_flash(err.message);
-                            }
+                    Err(err) => {
+                        let _ = set_attach_doc_results.try_set(Vec::new());
+                        if err.requires_auth_redirect() {
+                            on_auth_err(err);
+                        } else {
+                            on_flash(err.message);
                         }
                     }
-                });
-            },
-            delay,
-        ) {
-            doc_picker_timer.set_value(Some(handle));
-        }
+                }
+            });
+        });
     };
 
     let accept_staged_file = move |file: web_sys::File| {
@@ -418,7 +397,7 @@ pub fn FilesView(
                         on_flash(SINGLE_SHOT_CANCEL_WARNING.to_string());
                         return;
                     }
-                    if err.is_unauthorized() || err.reauth_url.is_some() {
+                    if err.requires_auth_redirect() {
                         on_auth_err(err);
                         return;
                     }
@@ -451,45 +430,39 @@ pub fn FilesView(
             return;
         }
         let alive_tok = alive.token();
-        if let Some(handle) = set_js_timeout(
-            move || {
-                if alive_tok
-                    .as_ref()
-                    .is_some_and(|t| !t.load(Ordering::Acquire))
-                {
-                    return;
+        inline_debounce.schedule(180, move || {
+            if alive_tok
+                .as_ref()
+                .is_some_and(|t| !t.load(Ordering::Acquire))
+            {
+                return;
+            }
+            let Some(cur_input) = filter_input.try_get_untracked() else {
+                return;
+            };
+            if cur_input.trim() != trimmed {
+                return;
+            }
+            let Some(prev_now) = last_committed_trimmed.try_get_value() else {
+                return;
+            };
+            if trimmed == prev_now {
+                if last_failed.try_get_value().unwrap_or(false) {
+                    let _ = set_retry_nonce.try_update(|n| *n = n.saturating_add(1));
                 }
-                let _ = inline_debounce.try_set_value(None);
-                let Some(cur_input) = filter_input.try_get_untracked() else {
-                    return;
-                };
-                if cur_input.trim() != trimmed {
-                    return;
-                }
-                let Some(prev_now) = last_committed_trimmed.try_get_value() else {
-                    return;
-                };
-                if trimmed == prev_now {
-                    if last_failed.try_get_value().unwrap_or(false) {
-                        let _ = set_retry_nonce.try_update(|n| *n = n.saturating_add(1));
-                    }
-                    return;
-                }
-                let _ = last_committed_trimmed.try_set_value(trimmed.clone());
-                let _ = internal_commit.try_set_value(true);
-                let _ = on_update_route.try_run((
-                    ConsoleRoute::Files {
-                        kind: kind.get_untracked(),
-                        space: space.get_untracked(),
-                        query: (!trimmed.is_empty()).then_some(trimmed),
-                    },
-                    true,
-                ));
-            },
-            180,
-        ) {
-            inline_debounce.set_value(Some(handle));
-        }
+                return;
+            }
+            let _ = last_committed_trimmed.try_set_value(trimmed.clone());
+            let _ = internal_commit.try_set_value(true);
+            let _ = on_update_route.try_run((
+                ConsoleRoute::Files {
+                    kind: kind.get_untracked(),
+                    space: space.get_untracked(),
+                    query: (!trimmed.is_empty()).then_some(trimmed),
+                },
+                true,
+            ));
+        });
     };
 
     let clear_inline_filter = move || {

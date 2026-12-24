@@ -115,35 +115,6 @@ pub enum LeasePollErrorClass {
     Transient,
 }
 
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct PrivateBatchOutcome {
-    pub uploaded_count: usize,
-    pub cancelled: bool,
-    pub ambiguous_failure: bool,
-    pub failures: Vec<String>,
-}
-
-impl PrivateBatchOutcome {
-    /// Produce a single consolidated flash banner so a partial success never overwrites
-    /// cancellation or ambiguous-outcome warnings.
-    pub fn summary_message(&self) -> Option<String> {
-        let mut parts = Vec::new();
-        if self.uploaded_count > 0 {
-            parts.push(format!("Uploaded {} private file(s).", self.uploaded_count));
-        }
-        if self.cancelled {
-            parts.push(SINGLE_SHOT_CANCEL_WARNING.to_string());
-        }
-        if !self.failures.is_empty() {
-            parts.push(self.failures.join(" "));
-        }
-        if self.ambiguous_failure {
-            parts.push("Reload files before retrying to avoid duplicates.".to_string());
-        }
-        (!parts.is_empty()).then(|| parts.join(" "))
-    }
-}
-
 pub fn resolve_attachment_upload_mode(
     uploads: Option<&UploadCapabilitiesView>,
 ) -> AttachmentUploadMode {
@@ -461,12 +432,6 @@ pub fn list_stored_sessions_for_document(
     filter_sessions_for_user_document(load_stored_sessions(), user_id, document_id)
 }
 
-pub fn find_stored_session_for_file(
-    identity: &SessionIdentity<'_>,
-) -> Option<StoredMultipartSession> {
-    find_matching_session(&load_stored_sessions(), identity)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -726,21 +691,6 @@ mod tests {
         assert!(is_terminal_upload_http_status(413, None));
         assert!(is_terminal_upload_http_status(403, None));
         assert!(!is_terminal_upload_http_status(500, None));
-    }
-
-    #[test]
-    fn private_batch_summary_preserves_cancel_and_ambiguous_warnings_after_partial_success() {
-        let outcome = PrivateBatchOutcome {
-            uploaded_count: 1,
-            cancelled: true,
-            ambiguous_failure: true,
-            failures: vec!["Upload failed for 'b.pdf': Network error.".to_string()],
-        };
-        let msg = outcome.summary_message().unwrap_or_default();
-        assert!(msg.contains("Uploaded 1 private file(s)."));
-        assert!(msg.contains(SINGLE_SHOT_CANCEL_WARNING));
-        assert!(msg.contains("Upload failed for 'b.pdf'"));
-        assert!(msg.contains("Reload files before retrying"));
     }
 
     #[test]

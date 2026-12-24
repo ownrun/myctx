@@ -1,7 +1,9 @@
 use leptos::ev;
 use leptos::prelude::*;
-use myctx_ui::{Icon, IconName, IconSize, restore_focus_deferred, trap_dialog_tab};
-use wasm_bindgen::JsCast;
+use myctx_ui::{
+    Icon, IconName, IconSize, ModalShell, capture_active_element, restore_focus_deferred,
+    trap_dialog_tab,
+};
 
 struct ShortcutRow {
     keys: &'static [&'static str],
@@ -59,12 +61,7 @@ const SHORTCUTS: &[ShortcutRow] = &[
 pub fn ShortcutsModal(on_close: Callback<()>) -> impl IntoView {
     let dialog_ref = NodeRef::<leptos::html::Div>::new();
     let close_btn_ref = NodeRef::<leptos::html::Button>::new();
-    let previous_focus = StoredValue::new_local(
-        web_sys::window()
-            .and_then(|w| w.document())
-            .and_then(|d| d.active_element())
-            .and_then(|el| el.dyn_into::<web_sys::HtmlElement>().ok()),
-    );
+    let previous_focus = StoredValue::new_local(capture_active_element());
 
     Effect::new(move || {
         if let Some(btn) = close_btn_ref.get() {
@@ -93,55 +90,45 @@ pub fn ShortcutsModal(on_close: Callback<()>) -> impl IntoView {
     });
 
     view! {
-        <div class="modal-layer">
-            <button
-                type="button"
-                class="scrim"
-                tabindex="-1"
-                aria-label="Close keyboard shortcuts"
-                on:click=move |_| { let _ = on_close.try_run(()); }
-            ></button>
-            <div
-                node_ref=dialog_ref
-                class="modal-dialog shortcuts-dialog"
-                role="dialog"
-                aria-modal="true"
-                aria-label="Keyboard shortcuts"
-                on:click=|ev| ev.stop_propagation()
-            >
-                <div class="shortcuts-head">
-                    <h2 class="modal-title">"Keyboard shortcuts"</h2>
-                    <button
-                        node_ref=close_btn_ref
-                        type="button"
-                        class="icon-btn"
-                        aria-label="Close"
-                        on:click=move |_| { let _ = on_close.try_run(()); }
-                    >
-                        <Icon name=IconName::Close size=IconSize::Sm />
-                    </button>
-                </div>
-
-                <div class="shortcuts-list">
-                    {SHORTCUTS
-                        .iter()
-                        .map(|row| {
-                            view! {
-                                <div class="shortcut-row">
-                                    <span class="shortcut-desc">{row.desc}</span>
-                                    <span class="shortcut-keys">
-                                        {row
-                                            .keys
-                                            .iter()
-                                            .map(|k| view! { <kbd class="kbd-key">{*k}</kbd> })
-                                            .collect_view()}
-                                    </span>
-                                </div>
-                            }
-                        })
-                        .collect_view()}
-                </div>
+        <ModalShell
+            dialog_class="modal-dialog shortcuts-dialog"
+            scrim_label="Close keyboard shortcuts"
+            aria_label="Keyboard shortcuts"
+            dialog_ref=dialog_ref
+            on_close=on_close
+        >
+            <div class="shortcuts-head">
+                <h2 class="modal-title">"Keyboard shortcuts"</h2>
+                <button
+                    node_ref=close_btn_ref
+                    type="button"
+                    class="icon-btn"
+                    aria-label="Close"
+                    on:click=move |_| { let _ = on_close.try_run(()); }
+                >
+                    <Icon name=IconName::Close size=IconSize::Sm />
+                </button>
             </div>
-        </div>
+
+            <div class="shortcuts-list">
+                {SHORTCUTS
+                    .iter()
+                    .map(|row| {
+                        view! {
+                            <div class="shortcut-row">
+                                <span class="shortcut-desc">{row.desc}</span>
+                                <span class="shortcut-keys">
+                                    {row
+                                        .keys
+                                        .iter()
+                                        .map(|k| view! { <kbd class="kbd-key">{*k}</kbd> })
+                                        .collect_view()}
+                                </span>
+                            </div>
+                        }
+                    })
+                    .collect_view()}
+            </div>
+        </ModalShell>
     }
 }

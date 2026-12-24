@@ -776,15 +776,9 @@ pub fn AgentsSettingsView(
                             <a
                                 href="/?tab=agents"
                                 on:click=move |ev: ev::MouseEvent| {
-                                    if ev.button() != 0
-                                        || ev.meta_key()
-                                        || ev.ctrl_key()
-                                        || ev.shift_key()
-                                        || ev.alt_key()
-                                    {
+                                    if !myctx_ui::consume_spa_click(&ev) {
                                         return;
                                     }
-                                    ev.prevent_default();
                                     let _ = on_select_route.try_run(SettingsRoute::agents(None));
                                 }
                             >
@@ -1446,15 +1440,9 @@ pub fn AgentsSettingsView(
                                                                                         <a
                                                                                             href=doc_href
                                                                                             on:click=move |ev: ev::MouseEvent| {
-                                                                                                if ev.button() != 0
-                                                                                                    || ev.meta_key()
-                                                                                                    || ev.ctrl_key()
-                                                                                                    || ev.shift_key()
-                                                                                                    || ev.alt_key()
-                                                                                                {
+                                                                                                if !myctx_ui::consume_spa_click(&ev) {
                                                                                                     return;
                                                                                                 }
-                                                                                                ev.prevent_default();
                                                                                                 let _ = on_open_doc.try_run(doc_id);
                                                                                             }
                                                                                         >
@@ -1674,15 +1662,9 @@ pub fn AgentsSettingsView(
                                                                 <a
                                                                     href=href
                                                                     on:click=move |ev: ev::MouseEvent| {
-                                                                        if ev.button() != 0
-                                                                            || ev.meta_key()
-                                                                            || ev.ctrl_key()
-                                                                            || ev.shift_key()
-                                                                            || ev.alt_key()
-                                                                        {
+                                                                        if !myctx_ui::consume_spa_click(&ev) {
                                                                             return;
                                                                         }
-                                                                        ev.prevent_default();
                                                                         let _ = on_select_route.try_run(SettingsRoute::agents(Some(aid_open.clone())));
                                                                     }
                                                                 >
@@ -1716,15 +1698,9 @@ pub fn AgentsSettingsView(
                                                                             <a
                                                                                 href=href_sec.clone()
                                                                                 on:click=move |ev: ev::MouseEvent| {
-                                                                                    if ev.button() != 0
-                                                                                        || ev.meta_key()
-                                                                                        || ev.ctrl_key()
-                                                                                        || ev.shift_key()
-                                                                                        || ev.alt_key()
-                                                                                    {
+                                                                                    if !myctx_ui::consume_spa_click(&ev) {
                                                                                         return;
                                                                                     }
-                                                                                    ev.prevent_default();
                                                                                     let _ = on_select_route.try_run(SettingsRoute::agents(Some(aid_c.clone())));
                                                                                 }
                                                                             >
@@ -1737,15 +1713,9 @@ pub fn AgentsSettingsView(
                                                                             <a
                                                                                 href=href_sec.clone()
                                                                                 on:click=move |ev: ev::MouseEvent| {
-                                                                                    if ev.button() != 0
-                                                                                        || ev.meta_key()
-                                                                                        || ev.ctrl_key()
-                                                                                        || ev.shift_key()
-                                                                                        || ev.alt_key()
-                                                                                    {
+                                                                                    if !myctx_ui::consume_spa_click(&ev) {
                                                                                         return;
                                                                                     }
-                                                                                    ev.prevent_default();
                                                                                     let _ = on_select_route.try_run(SettingsRoute::agents(Some(aid_c.clone())));
                                                                                 }
                                                                             >
