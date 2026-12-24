@@ -95,28 +95,26 @@ pub async fn load(
     // Explicit typed directional links (`context.document_links` two-sided RLS).
     let (outgoing_links, incoming_links) =
         load_document_links_by_dir(tx, document_id, true).await?;
-    let mut links: Vec<DocumentLink> =
-        Vec::with_capacity(outgoing_links.len() + incoming_links.len());
-    for (direction, rows) in [("outgoing", outgoing_links), ("incoming", incoming_links)] {
-        for l in rows {
-            links.push(DocumentLink {
-                direction,
-                relation: l.relation,
-                note: l.note,
-                created_by: l.created_by,
-                created_at: format_ts(l.created_at),
-                document: LinkTarget {
-                    id: l.document_id,
-                    space: l.space,
-                    title: l.title,
-                    external_key: l.external_key,
-                    version: l.version,
-                    updated_at: format_ts(l.updated_at),
-                    archived_at: format_opt_ts(l.archived_at),
-                },
-            });
-        }
-    }
+    let links: Vec<DocumentLink> = [("outgoing", outgoing_links), ("incoming", incoming_links)]
+        .into_iter()
+        .flat_map(|(direction, rows)| rows.into_iter().map(move |l| (direction, l)))
+        .map(|(direction, l)| DocumentLink {
+            direction,
+            relation: l.relation,
+            note: l.note,
+            created_by: l.created_by,
+            created_at: format_ts(l.created_at),
+            document: LinkTarget {
+                id: l.document_id,
+                space: l.space,
+                title: l.title,
+                external_key: l.external_key,
+                version: l.version,
+                updated_at: format_ts(l.updated_at),
+                archived_at: format_opt_ts(l.archived_at),
+            },
+        })
+        .collect();
 
     let mut seen: HashSet<Uuid> = HashSet::new();
     seen.insert(document_id);
@@ -128,14 +126,13 @@ pub async fn load(
                         relation_kind: &'static str,
                         direction: Option<&'static str>,
                         has_shared_tags: bool| {
-        for r in rows {
-            let id: Uuid = r.get("id");
-            if related.len() >= MAX_RELATED_DOCUMENTS {
-                break;
-            }
-            if seen.insert(id) {
-                related.push(RelatedDocument {
-                    id,
+        let room = MAX_RELATED_DOCUMENTS.saturating_sub(related.len());
+        related.extend(
+            rows.into_iter()
+                .filter(|r| seen.insert(r.get("id")))
+                .take(room)
+                .map(|r| RelatedDocument {
+                    id: r.get("id"),
                     space: r.get("space"),
                     title: r.get("title"),
                     tags: r.get("tags"),
@@ -150,9 +147,8 @@ pub async fn load(
                     } else {
                         Vec::new()
                     },
-                });
-            }
-        }
+                }),
+        );
     };
 
     // Priority 1: Predecessor / replacement siblings sharing `external_key` (active + archived).
@@ -294,41 +290,26 @@ fn extract_body_uuids(body: &str, exclude: Uuid, max_count: usize) -> Vec<Uuid> 
     if bytes.len() < 36 || max_count == 0 {
         return Vec::new();
     }
-    let mut found = Vec::new();
-    let mut seen = HashSet::new();
-    seen.insert(exclude);
-
-    let mut i = 8usize;
-    while i + 28 <= bytes.len() {
-        if bytes[i] == b'-' {
-            let start = i - 8;
-            let end = start + 36;
-            if end <= bytes.len()
-                && bytes[start + 13] == b'-'
-                && bytes[start + 18] == b'-'
-                && bytes[start + 23] == b'-'
-            {
-                let left_ok = start == 0 || !bytes[start - 1].is_ascii_hexdigit();
-                let right_ok = end == bytes.len() || !bytes[end].is_ascii_hexdigit();
-                if left_ok
-                    && right_ok
-                    && let Ok(uuid) = Uuid::try_parse_ascii(&bytes[start..end])
-                {
-                    if seen.insert(uuid) {
-                        found.push(uuid);
-                        if found.len() >= max_count {
-                            break;
-                        }
-                    }
-                    i = end + 8;
-                    continue;
-                }
-            }
-        }
-        i += 1;
-    }
-
-    found
+    let uuid_at = |start: usize| {
+        let end = start + 36;
+        let hyphens = [8, 13, 18, 23].iter().all(|at| bytes[start + at] == b'-');
+        let left_ok = start == 0 || !bytes[start - 1].is_ascii_hexdigit();
+        let right_ok = end == bytes.len() || !bytes[end].is_ascii_hexdigit();
+        (hyphens && left_ok && right_ok)
+            .then(|| Uuid::try_parse_ascii(&bytes[start..end]).ok())
+            .flatten()
+    };
+    let mut next = 0usize;
+    let mut seen = HashSet::from([exclude]);
+    std::iter::from_fn(|| {
+        let last = bytes.len().checked_sub(36)?;
+        let (start, uuid) = (next..=last).find_map(|at| Some((at, uuid_at(at)?)))?;
+        next = start + 36;
+        Some(uuid)
+    })
+    .filter(|uuid| seen.insert(*uuid))
+    .take(max_count)
+    .collect()
 }
 
 #[cfg(test)]

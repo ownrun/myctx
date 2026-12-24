@@ -392,7 +392,7 @@ pub async fn run_indexer(
     shutdown: watch::Receiver<bool>,
 ) {
     let mut workers = tokio::task::JoinSet::new();
-    for (name, provider) in profiles {
+    profiles.into_iter().for_each(|(name, provider)| {
         workers.spawn(run_profile(
             name,
             provider,
@@ -400,7 +400,7 @@ pub async fn run_indexer(
             pools.clone(),
             shutdown.clone(),
         ));
-    }
+    });
     while let Some(result) = workers.join_next().await {
         if result.is_err() {
             tracing::error!("embedding worker stopped unexpectedly");

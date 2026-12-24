@@ -515,39 +515,48 @@ impl FileTransfers {
 
             // Helper closure to feed incoming plaintext slices and flush full non-last chunks.
             let mut process_slice = |mut slice: &[u8]| -> Result<Vec<Bytes>, AppError> {
-                let mut ready = Vec::new();
-                while !slice.is_empty() {
-                    let next_total = total_read.saturating_add(slice.len() as u64);
-                    if next_total > expected_pt_len {
-                        return Err(AppError::upload(
-                            UploadErrorCode::InvalidPartLength,
-                            format!("Part {part_number} exceeds expected {expected_pt_len} bytes."),
-                        ));
+                std::iter::from_fn(|| {
+                    if slice.is_empty() {
+                        return None;
                     }
-                    let room = (LCB2_CHUNK_BYTES as usize).saturating_sub(pending.len());
-                    let take = slice.len().min(room);
-                    pending.extend_from_slice(&slice[..take]);
-                    total_read += take as u64;
-                    slice = &slice[take..];
+                    let mut next_record = || -> Result<Option<Bytes>, AppError> {
+                        let next_total = total_read.saturating_add(slice.len() as u64);
+                        if next_total > expected_pt_len {
+                            return Err(AppError::upload(
+                                UploadErrorCode::InvalidPartLength,
+                                format!(
+                                    "Part {part_number} exceeds expected {expected_pt_len} bytes."
+                                ),
+                            ));
+                        }
+                        let room = (LCB2_CHUNK_BYTES as usize).saturating_sub(pending.len());
+                        let take = slice.len().min(room);
+                        pending.extend_from_slice(&slice[..take]);
+                        total_read += take as u64;
+                        slice = &slice[take..];
 
-                    // Flush immediately only when strictly more plaintext bytes remain in this part.
-                    // The final record of the part stays in `pending` until EOF is confirmed!
-                    if pending.len() == LCB2_CHUNK_BYTES as usize
-                        && total_emitted_pt + LCB2_CHUNK_BYTES < expected_pt_len
-                    {
-                        hasher.update(&pending);
-                        let aad = build_record_aad(store_id, gen_id, blob_id, chunk_idx, false);
-                        let rec = encrypt_lcb2_record(&stream_key, &aad, &pending)
-                            .map_err(AppError::Internal)?;
-                        ready.push(Bytes::from(rec));
-                        chunk_idx = chunk_idx.checked_add(1).ok_or_else(|| {
-                            AppError::Internal(anyhow::anyhow!("LCB2 chunk_idx overflow"))
-                        })?;
-                        total_emitted_pt += LCB2_CHUNK_BYTES;
-                        pending.clear();
-                    }
-                }
-                Ok(ready)
+                        // Flush immediately only when strictly more plaintext bytes remain in this part.
+                        // The final record of the part stays in `pending` until EOF is confirmed!
+                        if pending.len() == LCB2_CHUNK_BYTES as usize
+                            && total_emitted_pt + LCB2_CHUNK_BYTES < expected_pt_len
+                        {
+                            hasher.update(&pending);
+                            let aad = build_record_aad(store_id, gen_id, blob_id, chunk_idx, false);
+                            let rec = encrypt_lcb2_record(&stream_key, &aad, &pending)
+                                .map_err(AppError::Internal)?;
+                            chunk_idx = chunk_idx.checked_add(1).ok_or_else(|| {
+                                AppError::Internal(anyhow::anyhow!("LCB2 chunk_idx overflow"))
+                            })?;
+                            total_emitted_pt += LCB2_CHUNK_BYTES;
+                            pending.clear();
+                            return Ok(Some(Bytes::from(rec)));
+                        }
+                        Ok(None)
+                    };
+                    Some(next_record())
+                })
+                .filter_map(Result::transpose)
+                .collect()
             };
 
             if !prefix.is_empty() {

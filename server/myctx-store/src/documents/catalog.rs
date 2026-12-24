@@ -132,14 +132,12 @@ pub async fn overview(
 
     let mut space_stats: HashMap<String, (i64, Option<DateTime<Utc>>)> =
         HashMap::with_capacity(space_rows.len());
-    let mut candidate_spaces: HashSet<String> = HashSet::new();
-    for sp in &allowed_spaces {
-        candidate_spaces.insert(sp.clone());
-    }
-    for c in &circles {
-        candidate_spaces.insert(c.circle.clone());
-    }
-    for r in space_rows {
+    let mut candidate_spaces: HashSet<String> = allowed_spaces
+        .iter()
+        .chain(circles.iter().map(|c| &c.circle))
+        .cloned()
+        .collect();
+    space_rows.into_iter().for_each(|r| {
         let sp: String = r.get("space");
         let cnt: i64 = r.get("document_count");
         let latest: Option<DateTime<Utc>> = r.get("latest_updated_at");
@@ -148,7 +146,7 @@ pub async fn overview(
             candidate_spaces.insert(sp.clone());
         }
         space_stats.insert(sp, (cnt, latest));
-    }
+    });
 
     let mut spaces: Vec<SpaceSummary> = candidate_spaces
         .into_iter()
@@ -346,13 +344,10 @@ pub struct DocumentPage {
 fn search_facets(rows: &[DocumentListRow], selected: &[String]) -> Vec<TagSummary> {
     let selected_set: HashSet<&str> = selected.iter().map(String::as_str).collect();
     let mut tag_counts: HashMap<String, i64> = HashMap::new();
-    for r in rows {
-        for t in &r.tags {
-            if t != "(untagged)" && !selected_set.contains(t.as_str()) {
-                *tag_counts.entry(t.clone()).or_insert(0) += 1;
-            }
-        }
-    }
+    rows.iter()
+        .flat_map(|r| &r.tags)
+        .filter(|t| *t != "(untagged)" && !selected_set.contains(t.as_str()))
+        .for_each(|t| *tag_counts.entry(t.clone()).or_insert(0) += 1);
     let mut related: Vec<TagSummary> = tag_counts
         .into_iter()
         .map(|(tag, document_count)| TagSummary {

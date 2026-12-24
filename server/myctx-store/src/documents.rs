@@ -495,7 +495,7 @@ pub async fn load_search_previews(
         .into_iter()
         .map(|r| (r.get("id"), r))
         .collect();
-    for row in rows {
+    rows.iter_mut().for_each(|row| {
         if let Some(preview) = previews.remove(&row.id) {
             row.snippet = preview.get("snippet");
             if let Some(matches) = preview.get::<Option<serde_json::Value>, _>("matches") {
@@ -505,7 +505,7 @@ pub async fn load_search_previews(
             // Preserve keyword order and let semantic hits fill missing pages.
             crate::embeddings::merge_targets(row, preview.get("semantic_matches"));
         }
-    }
+    });
     Ok(())
 }
 
@@ -1389,16 +1389,12 @@ pub async fn bulk_archive_documents(
                 .await
                 .map_err(AppError::from_sqlx)?;
 
-                let mut to_archive = Vec::with_capacity(owned_rows.len());
-                let mut already_archived_set = HashSet::new();
-                for row in owned_rows {
-                    let id: Uuid = row.get("id");
-                    if row.get::<bool, _>("is_archived") {
-                        already_archived_set.insert(id);
-                    } else {
-                        to_archive.push(id);
-                    }
-                }
+                let (archived_rows, active_rows): (Vec<_>, Vec<_>) = owned_rows
+                    .iter()
+                    .partition(|row| row.get::<bool, _>("is_archived"));
+                let to_archive: Vec<Uuid> = active_rows.iter().map(|row| row.get("id")).collect();
+                let mut already_archived_set: HashSet<Uuid> =
+                    archived_rows.iter().map(|row| row.get("id")).collect();
 
                 let archived_set: HashSet<Uuid> = if !to_archive.is_empty() {
                     // Lock and archive strictly active caller-owned candidates in canonical `id ASC` order.
@@ -1453,7 +1449,7 @@ pub async fn bulk_archive_documents(
                 let mut archived_ids = Vec::with_capacity(archived_set.len());
                 let mut already_archived_ids = Vec::with_capacity(already_archived_set.len());
                 let mut skipped_ids = Vec::new();
-                for id in dedup_ids {
+                dedup_ids.into_iter().for_each(|id| {
                     if archived_set.contains(&id) {
                         archived_ids.push(id);
                     } else if already_archived_set.contains(&id) {
@@ -1461,7 +1457,7 @@ pub async fn bulk_archive_documents(
                     } else {
                         skipped_ids.push(id);
                     }
-                }
+                });
                 if sort_output {
                     archived_ids.sort();
                     already_archived_ids.sort();

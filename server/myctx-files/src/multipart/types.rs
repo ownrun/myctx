@@ -604,20 +604,20 @@ pub async fn load_completed_parts<'e>(
 pub fn parse_completed_parts(
     rows: &[sqlx::postgres::PgRow],
 ) -> Result<Vec<CompletedPart>, AppError> {
-    let mut parts = Vec::with_capacity(rows.len());
-    for row in rows {
-        let part_num_i32: i32 = row.get("part_number");
-        let part_number = u32::try_from(part_num_i32).map_err(|_| {
-            AppError::Internal(anyhow::anyhow!(
-                "invalid part_number {part_num_i32} in mcp.blob_upload_parts"
-            ))
-        })?;
-        parts.push(CompletedPart {
-            part_number,
-            etag: row.get("etag"),
-        });
-    }
-    Ok(parts)
+    rows.iter()
+        .map(|row| {
+            let part_num_i32: i32 = row.get("part_number");
+            let part_number = u32::try_from(part_num_i32).map_err(|_| {
+                AppError::Internal(anyhow::anyhow!(
+                    "invalid part_number {part_num_i32} in mcp.blob_upload_parts"
+                ))
+            })?;
+            Ok(CompletedPart {
+                part_number,
+                etag: row.get("etag"),
+            })
+        })
+        .collect()
 }
 
 pub fn map_s3_upload_part_error(err: S3Error) -> AppError {
