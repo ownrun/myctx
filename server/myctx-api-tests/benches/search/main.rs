@@ -18,6 +18,7 @@ use myctx_test_support::fixtures::{TestServer, WebClient, json_str};
 use serde_json::{Value, json};
 use sqlx::{Executor as _, PgPool};
 use tokio::net::TcpListener;
+use tracing::{info, warn};
 use uuid::Uuid;
 
 use self::Client::*;
@@ -99,6 +100,16 @@ async fn main() -> Result<()> {
         return Ok(());
     }
     let args = Args::parse();
+    // Plain lines let GitHub read ::warning:: commands. Stdout is only for the
+    // report, and server logs stay off so they cannot affect the timings.
+    tracing_subscriber::fmt()
+        .with_env_filter("off,search=info")
+        .with_writer(std::io::stderr)
+        .without_time()
+        .with_level(false)
+        .with_target(false)
+        .with_ansi(false)
+        .init();
     let baseline: Results = match &args.baseline {
         Some(path) => serde_json::from_slice(&fs::read(path)?)?,
         None => Results::new(),
@@ -114,7 +125,7 @@ async fn main() -> Result<()> {
                 load(env, &model, args.docs).await?;
                 for case in cases {
                     let name = format!("{mode} / {:?} / {}", case.0, case.1);
-                    eprintln!("Measuring {name}");
+                    info!("Measuring {name}");
                     let row = measure(env, mode, case, args.samples)
                         .await
                         .with_context(|| name.clone())?;
@@ -154,7 +165,7 @@ fn report(baseline: &Results, results: &Results, args: &Args) {
             new[2]
         );
         if slower(old[0], new[0]) {
-            eprintln!(
+            warn!(
                 "::warning::Search {name} went from {:.1} to {:.1} ms",
                 old[0], new[0]
             );

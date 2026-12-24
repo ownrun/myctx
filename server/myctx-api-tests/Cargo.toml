@@ -29,6 +29,8 @@ serde_json = { workspace = true }
 sqlx = { workspace = true, features = ["chrono", "uuid", "json"] }
 tokio = { workspace = true, features = ["io-util", "net", "sync", "time"] }
 tower = { workspace = true }
+tracing = { workspace = true }
+tracing-subscriber = { workspace = true }
 url = { workspace = true }
 uuid = { workspace = true }
 
