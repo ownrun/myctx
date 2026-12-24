@@ -350,8 +350,14 @@ async fn wasm_sri_mismatch_renders_boot_error_fallback() -> Result<()> {
         async move { RouteAction::text(200, "text/javascript; charset=utf-8", bytes) }
     })
     .await?;
-    page.route(env.url(&assets.wasm_bg.path), |_| async {
-        RouteAction::text(200, "application/wasm", b"tampered-wasm-bytes".to_vec())
+    // Append a valid 3-byte empty WebAssembly custom section (id=0, size=1, name_len=0) so the
+    // payload remains an executable Wasm module whose SHA-384 differs from the declared SRI hash.
+    // Without SRI enforcement, the app would boot cleanly instead of showing the fallback card.
+    let mut tampered_valid_wasm = assets.wasm_bg.bytes.clone();
+    tampered_valid_wasm.extend_from_slice(&[0x00, 0x01, 0x00]);
+    page.route(env.url(&assets.wasm_bg.path), move |_| {
+        let bytes = tampered_valid_wasm.clone();
+        async move { RouteAction::text(200, "application/wasm", bytes) }
     })
     .await?;
 
