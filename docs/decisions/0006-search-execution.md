@@ -32,14 +32,13 @@ and which permissions apply. Only document search uses embeddings.
 
 ### 1.2 How specialized searches differ
 
-**File search** requires `vault:read`. The file browser uses
-case-insensitive literal substrings in filenames and ordinary file
-descriptions. Page text matches by words, as in document search. Parent
-titles also match with `context:read`. Space and file kind narrow the
-list. For example,
-`repo review` can match `repo-review.pdf` in document search. In Files,
-the space must also match literally, so use `repo-review` to find that
-filename. The console can list protected files by name. Agents discover
+**File search** requires `vault:read`. The file browser matches
+filenames, ordinary file descriptions and page text by the same rules as
+document search. For example, `repo review` finds `repo-review.pdf`.
+Quoted phrases work in page text, but `OR` and `-word` count as plain
+words.
+Parent titles also match with `context:read`. Space and file kind narrow
+the list. The console can list protected files by name. Agents discover
 them through document search. The file browser never matches protected
 page text, even with standing approval.
 

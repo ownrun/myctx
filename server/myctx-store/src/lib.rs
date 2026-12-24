@@ -584,10 +584,17 @@ pub async fn browse_files(
             "Vault access required.",
         ));
     }
+    // Resolve the caller's documents once. Otherwise the page policy repeats the
+    // access check for every page. It has no effect without context:read.
+    sqlx::query("SELECT set_config('myctx.keyword_search','on',true)")
+        .execute(&mut **tx)
+        .await
+        .map_err(AppError::from_sqlx)?;
     let (created_at, id) = search.before.unzip();
     let mut rows = sqlx::query(active_files_sql!(
         "SELECT f.*, i.title, m.space, hit.page_no, context.page_excerpt(hit.body, $1) AS excerpt
          FROM active_files f
+         CROSS JOIN (SELECT nullif(context.search_norm($1), '') AS needle OFFSET 0) q
          CROSS JOIN LATERAL context.vault_parent_document_meta(f.document_id, false) m
          LEFT JOIN context.documents i ON i.id = f.document_id AND context.has_scope('context:read')
          LEFT JOIN LATERAL (
@@ -598,9 +605,9 @@ pub async fn browse_files(
              ORDER BY p.page_no LIMIT 1
          ) hit ON true
          WHERE m.archived_at IS NULL
-           AND ($1::text IS NULL OR strpos(lower(f.filename), lower($1)) > 0
-                OR (NOT f.is_secret AND strpos(lower(f.description), lower($1)) > 0)
-                OR strpos(lower(i.title), lower($1)) > 0 OR hit.body IS NOT NULL)
+           AND ($1::text IS NULL OR strpos(context.search_norm(f.filename), q.needle) > 0
+                OR (NOT f.is_secret AND strpos(context.search_norm(f.description), q.needle) > 0)
+                OR strpos(context.search_norm(i.title), q.needle) > 0 OR hit.body IS NOT NULL)
            AND ($2::text IS NULL OR $2 = CASE
                 WHEN lower(f.mime_type) = 'application/pdf' THEN 'pdf'
                 WHEN lower(f.mime_type) LIKE 'image/%' THEN 'image'
