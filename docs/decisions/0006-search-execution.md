@@ -542,6 +542,11 @@ The trigram index adds storage and write cost. Common terms can incur both the
 probe and the ordered lookup. The page budget limits the matches the
 helper collects. It cannot bound the work PostgreSQL does to find them.
 
+PostgreSQL stores long page text outside the table and ignores the cost
+of loading it, so a scan of every page looks cheaper than the index. The
+probe [declares a read cost](../../postgres/migrations/20261223000001_page_read_cost.up.sql)
+to correct the estimate.
+
 The physical index covers the whole page table, including protected text.
 PostgreSQL can build a bitmap and recheck rows outside the caller's
 readable set. Only authorized ordinary files can enter the candidate

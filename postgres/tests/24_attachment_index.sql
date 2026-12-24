@@ -149,3 +149,50 @@ BEGIN
 END;
 $$;
 ROLLBACK;
+
+-- Long pages live outside the table, which makes a full scan look cheap.
+-- The probe must still use the index instead of reading every page.
+BEGIN;
+SET LOCAL plan_cache_mode = force_generic_plan;
+INSERT INTO context.users(username) VALUES ('long_page_owner');
+DO $$
+DECLARE
+  text_index oid := (SELECT i.indexrelid FROM pg_index i JOIN pg_class c ON c.reltoastrelid=i.indrelid
+                     WHERE c.oid='vault.file_pages'::regclass);
+  scans bigint;
+  loaded bigint;
+BEGIN
+  -- Dead rows from other suites would make a full scan look expensive.
+  TRUNCATE vault.file_pages;
+  SET LOCAL ROLE myctx_vault;
+  PERFORM set_config('myctx.user_id',context.resolve_user_id('long_page_owner')::text,true);
+  PERFORM set_config('myctx.actor','embedding-worker',true);
+  PERFORM set_config('myctx.scopes','console:full',true);
+  INSERT INTO context.documents(space,title)
+    SELECT 'long_page_owner','Scan '||n FROM generate_series(1,256) n;
+  INSERT INTO vault.files(document_id,filename,mime_type,data)
+    SELECT id,title||'.pdf','application/pdf','sample' FROM context.documents;
+  INSERT INTO vault.file_pages(file_id,checksum,extractor,page_no,body)
+    SELECT f.id,f.checksum,2,1,CASE WHEN f.filename='Scan 1.pdf' THEN 'LongNeedle ' ELSE '' END
+      ||(SELECT string_agg(md5(f.filename||n),' ') FROM generate_series(1,150) n)
+    FROM vault.files f;
+  RESET ROLE;
+  PERFORM gin_clean_pending_list('vault.file_pages_body_trgm'::regclass);
+  ANALYZE vault.file_pages, vault.files, context.documents;
+  PERFORM set_config('myctx.scopes','context:read,vault:read',true);
+  scans := pg_stat_get_xact_numscans('vault.file_pages_body_trgm'::regclass);
+  loaded := pg_stat_get_xact_numscans(text_index);
+  SET LOCAL ROLE myctx_vault;
+  IF (SELECT count(*) FROM context.keyword_window('longneedle',NULL,NULL,false,10,NULL,true,false,
+                                                 NULL,NULL,true,1,true,'relevance'))<>1 THEN
+    RAISE EXCEPTION 'wrong long page match';
+  END IF;
+  RESET ROLE;
+  scans := pg_stat_get_xact_numscans('vault.file_pages_body_trgm'::regclass)-scans;
+  loaded := pg_stat_get_xact_numscans(text_index)-loaded;
+  IF scans<1 OR loaded>32 THEN
+    RAISE EXCEPTION 'long pages used % trigram scans and loaded % page texts',scans,loaded;
+  END IF;
+END;
+$$;
+ROLLBACK;
