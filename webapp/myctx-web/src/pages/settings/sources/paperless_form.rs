@@ -1,6 +1,6 @@
 use leptos::ev;
 use leptos::prelude::*;
-use myctx_ui::{Icon, IconName, IconSize};
+use myctx_ui::{FlushRadioRow, Icon, IconName, IconSize, SectionHead};
 use myctx_wire::sources::{SourceDraftView, SourcePayload, SourceView};
 use uuid::Uuid;
 
@@ -332,47 +332,25 @@ pub(super) fn PaperlessSourceEditor(
                     }}
 
                     <section class="section-block" aria-label="Attachment storage mode">
-                        <div class="section-head">
-                            <h2>"Attachment storage"</h2>
-                        </div>
+                        <SectionHead title="Attachment storage" />
                         <div class="flush-list" role="radiogroup" aria-label="Default attachment storage">
-                            <button
-                                type="button"
-                                role="radio"
-                                aria-checked=move || if !save_pdf.get() { "true" } else { "false" }
-                                class="flush-row flush-radio-row"
+                            <FlushRadioRow
+                                selected=Signal::derive(move || !save_pdf.get())
+                                subtitle="Keep the PDF in Paperless. Search its text in myctx with file access."
                                 disabled=is_busy
-                                on:click=move |_| set_save_pdf.set(false)
+                                on_select=Callback::new(move |()| set_save_pdf.set(false))
                             >
-                                <span class="flush-radio-left">
-                                    <span class="quiet-radio" class:quiet-radio-checked=move || !save_pdf.get() aria-hidden="true"></span>
-                                    <span class="row-main">
-                                        <span class="row-title">"Reference only ("<code>"paperless:doc/<id>"</code>")"</span>
-                                        <span class="row-sub">
-                                            "Keep the PDF in Paperless. Search its text in myctx with file access."
-                                        </span>
-                                    </span>
-                                </span>
-                            </button>
+                                "Reference only ("<code>"paperless:doc/<id>"</code>")"
+                            </FlushRadioRow>
 
-                            <button
-                                type="button"
-                                role="radio"
-                                aria-checked=move || if save_pdf.get() { "true" } else { "false" }
-                                class="flush-row flush-radio-row"
+                            <FlushRadioRow
+                                selected=save_pdf
+                                subtitle="Downloads and stores an encrypted copy of the PDF (up to 25 MB) inside myctx vault."
                                 disabled=is_busy
-                                on:click=move |_| set_save_pdf.set(true)
+                                on_select=Callback::new(move |()| set_save_pdf.set(true))
                             >
-                                <span class="flush-radio-left">
-                                    <span class="quiet-radio" class:quiet-radio-checked=move || save_pdf.get() aria-hidden="true"></span>
-                                    <span class="row-main">
-                                        <span class="row-title">"Also save PDF copy to vault"</span>
-                                        <span class="row-sub">
-                                            "Downloads and stores an encrypted copy of the PDF (up to 25 MB) inside myctx vault."
-                                        </span>
-                                    </span>
-                                </span>
-                            </button>
+                                "Also save PDF copy to vault"
+                            </FlushRadioRow>
                         </div>
                     </section>
 
@@ -406,9 +384,7 @@ pub(super) fn PaperlessSourceEditor(
                     let is_enabled = src.enabled;
                     view! {
                         <section class="section-block" aria-label="Connector actions">
-                            <div class="section-head">
-                                <h2>"Manage connector"</h2>
-                            </div>
+                            <SectionHead title="Manage connector" />
                             <div class="flush-list">
                                 <div class="flush-row">
                                     <div class="row-main">

@@ -4,20 +4,18 @@ mod tests;
 
 use std::collections::HashSet;
 use std::sync::atomic::Ordering;
-use std::time::Duration;
 
 use leptos::prelude::*;
 use leptos::task::spawn_local;
 use myctx_http_client::{ApiClientError, ConsoleApi};
 use myctx_types::OidcProviderId;
 use myctx_ui::{
-    AliveGuard, ConfirmDialogSpec, ConfirmModal, GenCounter, Icon, IconName, IconSize,
-    format_relative_future, format_relative_past,
+    AliveGuard, ConfirmDialogSpec, ConfirmModal, CopyButton, CopyFeedback, GenCounter, Icon,
+    IconName, IconSize, format_relative_future, format_relative_past,
 };
 use myctx_wire::auth::{AuthAuditEntryView, AuthInfoResponse, AuthProviderView, WebSessionView};
 use strum::VariantArray;
 use uuid::Uuid;
-use wasm_bindgen_futures::JsFuture;
 
 use self::model::*;
 use crate::app::AppOverlayState;
@@ -49,15 +47,7 @@ pub fn AccountSettingsView(
     let target_space_store = StoredValue::new_local(target_space);
     let _ = on_select_route;
     let overlay_state = use_context::<AppOverlayState>();
-    let copy_timer = StoredValue::new_local(Option::<TimeoutHandle>::None);
-    let (copied_mcp, set_copied_mcp) = signal(false);
-    on_cleanup(move || {
-        copy_timer.update_value(|slot| {
-            if let Some(h) = slot.take() {
-                h.clear();
-            }
-        });
-    });
+    let mcp_copy = CopyFeedback::new();
 
     let (auth_info, set_auth_info) = signal(Option::<AuthInfoResponse>::None);
     let (providers, set_providers) = signal(Vec::<AuthProviderView>::new());
@@ -443,56 +433,14 @@ pub fn AccountSettingsView(
                                         {info.mcp_url}
                                     </code>
                                 </div>
-                                <button
-                                    type="button"
-                                    class="btn btn-sm"
-                                    class:btn-active-subtle=move || copied_mcp.get()
-                                    on:click=move |_| {
-                                        let url = mcp_url_copy.clone();
-                                        let Some(alive_tok) = alive.token() else {
-                                            return;
-                                        };
-                                        let Some(window) = web_sys::window() else {
-                                            on_flash("Clipboard is unavailable in this browser.".to_string());
-                                            return;
-                                        };
-                                        let promise = window.navigator().clipboard().write_text(&url);
-                                        spawn_local(async move {
-                                            let result = JsFuture::from(promise).await;
-                                            if !alive_tok.load(Ordering::Acquire) {
-                                                return;
-                                            }
-                                            match result {
-                                                Ok(_) => {
-                                                    let _ = set_copied_mcp.try_set(true);
-                                                    copy_timer.update_value(|slot| {
-                                                        if let Some(h) = slot.take() {
-                                                            h.clear();
-                                                        }
-                                                        if let Ok(h) = set_timeout_with_handle(
-                                                            move || {
-                                                                let _ = set_copied_mcp.try_set(false);
-                                                            },
-                                                            Duration::from_millis(1500),
-                                                        ) {
-                                                            *slot = Some(h);
-                                                        }
-                                                    });
-                                                }
-                                                Err(_) => on_flash("Unable to copy to clipboard.".to_string()),
-                                            }
+                                <CopyButton
+                                    copied=mcp_copy.signal()
+                                    on_click=Callback::new(move |()| {
+                                        mcp_copy.copy(&mcp_url_copy, move || {
+                                            on_flash("Unable to copy to clipboard.".to_string());
                                         });
-                                    }
-                                >
-                                    {move || {
-                                        if copied_mcp.get() {
-                                            view! { <Icon name=IconName::Check size=IconSize::Sm /> }.into_any()
-                                        } else {
-                                            view! { <Icon name=IconName::Copy size=IconSize::Sm /> }.into_any()
-                                        }
-                                    }}
-                                    <span>{move || if copied_mcp.get() { "Copied" } else { "Copy" }}</span>
-                                </button>
+                                    })
+                                />
                             </div>
                                 }
                             })}

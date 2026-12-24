@@ -12,9 +12,10 @@ use leptos::task::spawn_local;
 use myctx_http_client::{ApiClientError, ConsoleApi};
 use myctx_types::{ExternalKey, SpaceName};
 use myctx_ui::{
-    AliveGuard, DestSplitButton, DropdownAlign, DropdownMenu, DropdownOption, DropdownVariant,
-    GenCounter, Icon, IconName, IconSize, MarkdownBodyView, QuietCheckbox, format_bytes,
-    format_email_date, format_relative_past, has_blocking_dialog, is_typing_target,
+    ActiveFilterChip, AliveGuard, DestSplitButton, DropdownAlign, DropdownMenu, DropdownOption,
+    DropdownVariant, FlushRadioRow, GenCounter, Icon, IconName, IconSize, MarkdownBodyView,
+    QuietCheckbox, SectionHead, format_bytes, format_email_date, format_relative_past,
+    has_blocking_dialog, is_typing_target,
 };
 use myctx_wire::content::{ContentDocumentSummary, DocumentsQuery};
 use myctx_wire::sources::{
@@ -29,7 +30,8 @@ use uuid::Uuid;
 use wasm_bindgen::JsCast;
 
 pub use self::model::*;
-use crate::app::{AppOverlayState, ShellContext, render_topbar_search_button};
+use crate::app::{AppOverlayState, ShellContext};
+use crate::components::TopbarSearchButton;
 use crate::routes::{FeedStatusFilter, is_auth_redirect_error};
 
 #[component]
@@ -2091,45 +2093,33 @@ pub fn FeedView(
                     {move || (status_filter.get() != FeedStatusFilter::New).then(|| {
                         let lbl = status_filter.get().label();
                         view! {
-                            <button
-                                type="button"
-                                class="active-filter-pill"
-                                on:click=move |_| {
+                            <ActiveFilterChip
+                                label=lbl
+                                on_remove=Callback::new(move |_| {
                                     let _ = on_update_route.try_run(FeedRouteParams {
                                         source: selected_source_id.get_untracked(),
                                         status: FeedStatusFilter::New,
                                         query: route_query.get_untracked(),
                                         link: route_link_id.get_untracked(),
                                     });
-                                }
-                            >
-                                <span>{lbl}</span>
-                                <Icon name=IconName::Close size=IconSize::Sm />
-                            </button>
+                                })
+                            />
                         }
                     })}
                     {move || has_non_default_folder.get().then(|| {
                         let f = selected_folder.get();
                         view! {
-                            <button
-                                type="button"
-                                class="active-filter-pill"
-                                on:click=move |_| set_selected_folder.set(String::new())
-                            >
-                                <span>{format!("Folder: {f}")}</span>
-                                <Icon name=IconName::Close size=IconSize::Sm />
-                            </button>
+                            <ActiveFilterChip
+                                label=format!("Folder: {f}")
+                                on_remove=Callback::new(move |_| set_selected_folder.set(String::new()))
+                            />
                         }
                     })}
                     {move || has_attachments_only.get().then(|| view! {
-                        <button
-                            type="button"
-                            class="active-filter-pill"
-                            on:click=move |_| set_has_attachments_only.set(false)
-                        >
-                            <span>"Has attachments"</span>
-                            <Icon name=IconName::Close size=IconSize::Sm />
-                        </button>
+                        <ActiveFilterChip
+                            label="Has attachments"
+                            on_remove=Callback::new(move |_| set_has_attachments_only.set(false))
+                        />
                     })}
                     <button
                         type="button"
@@ -2339,7 +2329,7 @@ pub fn FeedView(
                                 </div>
                             </div>
 
-                            {render_topbar_search_button(on_open_palette)}
+                            <TopbarSearchButton on_open=on_open_palette />
 
                             <div class="canvas-topbar-right">
                                 <Show when=move || show_keyword_input.get()>
@@ -3568,7 +3558,7 @@ pub fn FeedView(
                                                         <span class="feed-topbar-sep" aria-hidden="true"></span>
                                                         {nav_view}
                                                     </div>
-                                                    {render_topbar_search_button(on_open_palette)}
+                                                    <TopbarSearchButton on_open=on_open_palette />
                                                     <div class="canvas-topbar-right">
                                                         {acts_view}
                                                     </div>
@@ -3892,48 +3882,24 @@ pub fn FeedView(
                                                             </article>
                                                             {(!is_already_saved).then(|| view! {
                                                                 <section class="section-block" aria-label="Attachment mode">
-                                                                    <div class="section-head"><h2>"Attachment mode"</h2></div>
+                                                                    <SectionHead title="Attachment mode" />
                                                                     <div class="flush-list" role="radiogroup" aria-label="Paperless PDF storage">
-                                                                        <button
-                                                                            type="button"
-                                                                            role="radio"
-                                                                            aria-checked=move || if !paperless_save_pdf.get() { "true" } else { "false" }
-                                                                            class="flush-row flush-radio-row"
-                                                                            disabled=move || mutating.get()
-                                                                            on:click=move |_| set_paperless_save_pdf.set(false)
+                                                                        <FlushRadioRow
+                                                                            selected=Signal::derive(move || !paperless_save_pdf.get())
+                                                                            subtitle="Zero-copy link to Paperless-ngx without duplicating PDF bytes."
+                                                                            disabled=mutating
+                                                                            on_select=Callback::new(move |()| set_paperless_save_pdf.set(false))
                                                                         >
-                                                                            <span class="flush-radio-left">
-                                                                                <span
-                                                                                    class="quiet-radio"
-                                                                                    class:quiet-radio-checked=move || !paperless_save_pdf.get()
-                                                                                    aria-hidden="true"
-                                                                                ></span>
-                                                                                <span class="row-main">
-                                                                                    <span class="row-title">"Reference only ("<code>{pl_uri_radio}</code>")"</span>
-                                                                                    <span class="row-sub">"Zero-copy link to Paperless-ngx without duplicating PDF bytes."</span>
-                                                                                </span>
-                                                                            </span>
-                                                                        </button>
-                                                                        <button
-                                                                            type="button"
-                                                                            role="radio"
-                                                                            aria-checked=move || if paperless_save_pdf.get() { "true" } else { "false" }
-                                                                            class="flush-row flush-radio-row"
-                                                                            disabled=move || mutating.get()
-                                                                            on:click=move |_| set_paperless_save_pdf.set(true)
+                                                                            "Reference only ("<code>{pl_uri_radio}</code>")"
+                                                                        </FlushRadioRow>
+                                                                        <FlushRadioRow
+                                                                            selected=paperless_save_pdf
+                                                                            subtitle="Downloads and stores an inline copy of the PDF inside myctx vault."
+                                                                            disabled=mutating
+                                                                            on_select=Callback::new(move |()| set_paperless_save_pdf.set(true))
                                                                         >
-                                                                            <span class="flush-radio-left">
-                                                                                <span
-                                                                                    class="quiet-radio"
-                                                                                    class:quiet-radio-checked=move || paperless_save_pdf.get()
-                                                                                    aria-hidden="true"
-                                                                                ></span>
-                                                                                <span class="row-main">
-                                                                                    <span class="row-title">"Also save PDF copy to vault"</span>
-                                                                                    <span class="row-sub">"Downloads and stores an inline copy of the PDF inside myctx vault."</span>
-                                                                                </span>
-                                                                            </span>
-                                                                        </button>
+                                                                            "Also save PDF copy to vault"
+                                                                        </FlushRadioRow>
                                                                     </div>
                                                                 </section>
                                                             })}
@@ -4257,26 +4223,18 @@ pub fn FeedView(
                                                                                 <div class="feed-attach-left">
                                                                                     {if !is_already_saved {
                                                                                         view! {
-                                                                                            <button
-                                                                                                type="button"
-                                                                                                role="checkbox"
-                                                                                                class="quiet-checkbox"
-                                                                                                class:quiet-checkbox-checked=move || importable && selected_attachments.get().contains(&idx)
-                                                                                                aria-checked=move || if importable && selected_attachments.get().contains(&idx) { "true" } else { "false" }
-                                                                                                aria-label=format!("Include {fname_aria}")
-                                                                                                disabled=move || !importable || mutating.get()
-                                                                                                on:click=move |_| {
+                                                                                            <QuietCheckbox
+                                                                                                checked=Signal::derive(move || importable && selected_attachments.get().contains(&idx))
+                                                                                                aria_label=format!("Include {fname_aria}")
+                                                                                                disabled=Signal::derive(move || !importable || mutating.get())
+                                                                                                on_toggle=Callback::new(move |()| {
                                                                                                     set_selected_attachments.update(|set| {
                                                                                                         if !set.remove(&idx) {
                                                                                                             set.insert(idx);
                                                                                                         }
                                                                                                     });
-                                                                                                }
-                                                                                            >
-                                                                                                <Show when=move || importable && selected_attachments.get().contains(&idx)>
-                                                                                                    <Icon name=IconName::Check size=IconSize::Sm />
-                                                                                                </Show>
-                                                                                            </button>
+                                                                                                })
+                                                                                            />
                                                                                         }.into_any()
                                                                                     } else {
                                                                                         view! {

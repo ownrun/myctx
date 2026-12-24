@@ -33,7 +33,7 @@ Follow the [project rules](AGENTS.md#hard-rules) and run the [verification comma
 
 - **Docs** - Keep each topic in [one guide](AGENTS.md#docs-ssot-ownership-map). Preserve anchors and run `python3 scripts/docs.py --write` before checking links.
 - **Dependencies** - Run `cargo machete --with-metadata`.
-- **Console** - Use the Node.js version in [CI](.github/workflows/ci.yml), run `npm ci` in `server/myctx-http/ui` and commit the rebuilt assets.
+- **Console** - Build the Leptos WebAssembly bundle with `./scripts/build-web.sh` and commit the updated `webapp/myctx-web/dist/`. Run browser tests with `cargo test --locked -p myctx-browser-tests --test wasm`.
 - **Database** - [Prepare a disposable PostgreSQL cluster](docs/setup.md#prepare-postgresql). Tests create databases and change cluster roles. Run SQL tests as a cluster administrator.
 - **Live tests** - Use a disposable PostgreSQL cluster. See [verification commands](AGENTS.md#verification-commands) for the baseline and pgvector suites.
 - **Search performance** - [Compare search revisions](server/myctx-api-tests/benches/README.md) using synthetic data and a local encoder.

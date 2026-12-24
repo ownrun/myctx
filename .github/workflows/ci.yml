@@ -31,7 +31,6 @@ jobs:
       rust: ${{ steps.changes.outputs.rust }}
       dependencies: ${{ steps.changes.outputs.dependencies }}
       webapp: ${{ steps.changes.outputs.webapp }}
-      console: ${{ steps.changes.outputs.console }}
       sql: ${{ steps.changes.outputs.sql }}
       api: ${{ steps.changes.outputs.api }}
       operations: ${{ steps.changes.outputs.operations }}
@@ -104,7 +103,7 @@ jobs:
           echo "8aca8db96f1b94770f1b0d72b6dddcb1ebb8123cb3712530b08cc387b349a3d8  $RUNNER_TEMP/actionlint.tar.gz" | sha256sum -c -
           tar xzf "$RUNNER_TEMP/actionlint.tar.gz" -C "$RUNNER_TEMP" actionlint
           "$RUNNER_TEMP/actionlint"
-          shellcheck .github/ci/*.sh .github/docker/*.sh examples/demo/compose.sh scripts/fmt.sh
+          shellcheck .github/ci/*.sh .github/docker/*.sh examples/demo/compose.sh scripts/fmt.sh scripts/build-web.sh
           shellcheck one-click-deploy/tests/*.sh
 
       - name: Check deployment templates, installer and catalog exports
@@ -112,7 +111,7 @@ jobs:
           python3 one-click-deploy/templates/render.py --check
           python3 -B -m unittest discover -s one-click-deploy/tests
 
-      - name: Check printable characters
+      - name: Check printable characters, Wasm bundle, and tool pins
         run: python3 scripts/check.py
 
       - name: Check documentation structure and offline links
@@ -137,9 +136,6 @@ jobs:
         with:
           toolchain: stable
 
-      - name: Check all licenses in the UI lockfile
-        run: python3 scripts/check.py --npm
-
       - name: Check isolated host and Wasm dependency trees
         run: bash .github/ci/dependencies.sh
 
@@ -153,42 +149,6 @@ jobs:
 
       - name: Check workspace dependencies, licenses, sources and advisories
         run: cargo deny check bans licenses sources advisories
-
-      - name: Check UI dependencies for known vulnerabilities
-        working-directory: server/myctx-http/ui
-        run: npm audit --package-lock-only --include=dev --audit-level=high
-
-  console:
-    needs: checks
-    if: needs.checks.outputs.console == 'true'
-    runs-on: blacksmith-4vcpu-ubuntu-2604
-    steps:
-      - name: Checkout
-        uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1.8.3
-        with:
-          persist-credentials: false
-
-      - uses: ./.github/actions/browser
-
-      - name: Check, test, and build Console UI
-        working-directory: server/myctx-http/ui
-        run: |
-          set -euo pipefail
-          npm run check
-          npm test
-          npm run build
-
-      - name: Check search requests in the built console
-        working-directory: server/myctx-http/ui
-        run: npm run test:browser
-
-      - name: Verify committed UI dist matches build output
-        run: |
-          set -euo pipefail
-          if [[ -n "$(git status --porcelain --untracked-files=all -- server/myctx-http/ui/dist)" ]]; then
-            echo "::error::server/myctx-http/ui/dist is out of date; run 'npm run build' in server/myctx-http/ui and commit the result."
-            exit 1
-          fi
 
   format:
     needs: checks
@@ -233,7 +193,7 @@ jobs:
       - name: Run Clippy
         run: |
           set -euo pipefail
-          cargo clippy --workspace --exclude myctx-http-client --exclude myctx-text --exclude myctx-ui --exclude myctx-web --all-targets --locked -- -D warnings
+          cargo clippy --workspace --exclude myctx-browser-tests --exclude myctx-http-client --exclude myctx-text --exclude myctx-ui --exclude myctx-web --all-targets --locked -- -D warnings
           cargo clippy -p myctx-types --no-default-features --all-targets --locked -- -D warnings
           cargo clippy -p myctx-wire --all-targets --locked -- -D warnings
           cargo clippy -p myctx-config --all-targets --locked -- -D warnings
@@ -244,7 +204,7 @@ jobs:
       - name: Run Rust workspace and no-default-features tests
         run: |
           set -euo pipefail
-          cargo test --workspace --exclude myctx-http-client --exclude myctx-text --exclude myctx-ui --exclude myctx-web --exclude myctx-api-tests --exclude myctx-postgres-tests --locked -- --nocapture
+          cargo test --workspace --exclude myctx-http-client --exclude myctx-text --exclude myctx-ui --exclude myctx-web --exclude myctx-browser-tests --exclude myctx-api-tests --exclude myctx-postgres-tests --locked -- --nocapture
           cargo test --locked -p myctx-postgres-tests -p myctx-api-tests --lib
           cargo test -p myctx-types --no-default-features --locked
 
@@ -275,27 +235,34 @@ jobs:
         run: |
           set -euo pipefail
           cargo clippy -p myctx-text --all-targets --locked -- -D warnings
+          cargo clippy -p myctx-browser-tests --all-targets --locked -- -D warnings
           cargo clippy -p myctx-text -p myctx-http-client -p myctx-ui -p myctx-web --target wasm32-unknown-unknown --locked -- -D warnings
           cargo clippy -p myctx-text -p myctx-http-client -p myctx-ui -p myctx-web --tests --locked -- -D warnings
           cargo test -p myctx-text -p myctx-http-client -p myctx-ui -p myctx-web --locked
-      - uses: taiki-e/install-action@8ec25d6ca4de8cb6c8261af8377a9b9bab4fa112 # v2.91.5
-        with:
-          tool: trunk@0.22.2
-      - uses: ./.github/actions/browser
-      - name: Build and boot the optimized Wasm bundle in Chrome
-        working-directory: webapp/myctx-web
+          cargo test -p myctx-browser-tests --lib --locked
+      - name: Install verified Trunk, wasm-bindgen, and Binaryen binaries
         run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/web-tools"
+          curl -fsSL --retry 3 "https://github.com/trunk-rs/trunk/releases/download/v0.22.2/trunk-x86_64-unknown-linux-musl.tar.gz" -o "$RUNNER_TEMP/trunk.tar.gz"
+          echo "4a90216d93c553f3d8b7401fce0dee588e0fb1eb1c6a379ebac81fabe820f25b  $RUNNER_TEMP/trunk.tar.gz" | sha256sum -c -
+          tar xzf "$RUNNER_TEMP/trunk.tar.gz" -C "$RUNNER_TEMP/web-tools" trunk
+          curl -fsSL --retry 3 "https://github.com/wasm-bindgen/wasm-bindgen/releases/download/0.2.130/wasm-bindgen-0.2.130-x86_64-unknown-linux-musl.tar.gz" -o "$RUNNER_TEMP/wbg.tar.gz"
+          echo "9687f3bb551b9f66f37ed32a40d7913a00f7962db653054e56857bc306c3227f  $RUNNER_TEMP/wbg.tar.gz" | sha256sum -c -
+          tar xzf "$RUNNER_TEMP/wbg.tar.gz" -C "$RUNNER_TEMP/web-tools" --strip-components=1 "wasm-bindgen-0.2.130-x86_64-unknown-linux-musl/wasm-bindgen"
+          curl -fsSL --retry 3 "https://github.com/WebAssembly/binaryen/releases/download/version_131/binaryen-version_131-x86_64-linux.tar.gz" -o "$RUNNER_TEMP/binaryen.tar.gz"
+          echo "b5bf1f0eaf17c63ee588ff7a5954dc8f6ce2c26989051c66f24dfe9ece3e46db  $RUNNER_TEMP/binaryen.tar.gz" | sha256sum -c -
+          tar xzf "$RUNNER_TEMP/binaryen.tar.gz" -C "$RUNNER_TEMP/web-tools" --strip-components=2 "binaryen-version_131/bin/wasm-opt"
+          echo "$RUNNER_TEMP/web-tools" >> "$GITHUB_PATH"
+      - name: Build and run pure-Rust Chrome E2E suite on the Wasm bundle
+        run: |
+          set -euo pipefail
           if [[ "$GITHUB_EVENT_NAME" == pull_request ]]; then
             export CARGO_PROFILE_WEB_RELEASE_LTO=thin
             export CARGO_PROFILE_WEB_RELEASE_CODEGEN_UNITS=8
           fi
-          trunk build --locked --release
-          test -s dist/index.html
-          python3 -m http.server 4175 --bind 127.0.0.1 --directory dist &
-          server=$!
-          trap 'kill "$server"' EXIT
-          curl -fsS --retry 5 --retry-delay 1 --retry-connrefused http://127.0.0.1:4175/ >/dev/null
-          node --test "$GITHUB_WORKSPACE/server/myctx-http/ui/tests/wasm.browser.mjs"
+          ./scripts/build-web.sh --no-manifest
+          cargo test --locked -p myctx-browser-tests --test wasm -- --test-threads=4
 
   postgres:
     name: PostgreSQL
@@ -398,8 +365,17 @@ jobs:
           docker compose down
           docker compose up -d --no-build --wait --wait-timeout 120
           curl -fsS http://127.0.0.1:8090/healthz
-      - uses: ./.github/actions/browser
+      - name: Setup Rust toolchain for browser demo tests
         if: needs.checks.outputs.demo == 'true'
+        uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
+        with:
+          toolchain: stable
+      - name: Cache Cargo artifacts for browser demo tests
+        if: needs.checks.outputs.demo == 'true'
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          shared-key: ci-debug-demo
+          cache-on-failure: true
       - name: Test the browser demo
         if: needs.checks.outputs.demo == 'true'
         working-directory: examples/demo
@@ -411,7 +387,7 @@ jobs:
             exit 1
           }
           curl -fsS http://127.0.0.1:8091/healthz
-          node --test ../../server/myctx-http/ui/tests/demo.browser.mjs
+          cargo test --locked -p myctx-browser-tests --test demo -- --ignored
       - name: Render the offline demo
         if: needs.checks.outputs.preview == 'true' && needs.checks.outputs.package != 'true'
         run: bash examples/demo/preview/render.sh > "$RUNNER_TEMP/myctx-demo.html"
@@ -445,7 +421,7 @@ jobs:
           jq -e 'type == "array" and any(.[]; contains("Home insurance renewal"))' "$RUNNER_TEMP/pages.json"
 
   ci:
-    needs: [checks, dependencies, console, format, rust, webapp, postgres, mcp, package, demo, pdf]
+    needs: [checks, dependencies, format, rust, webapp, postgres, mcp, package, demo, pdf]
     if: always()
     runs-on: blacksmith-2vcpu-ubuntu-2604
     steps:

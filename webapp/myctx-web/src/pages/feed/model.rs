@@ -66,10 +66,10 @@ pub(super) fn format_thread_member_date(iso: Option<&str>) -> String {
         return raw.to_string();
     }
     let d = js_sys::Date::new(&wasm_bindgen::JsValue::from_f64(ts_ms));
-    const MONTHS: [&str; 12] = [
-        "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
-    ];
-    let mon = MONTHS.get(d.get_month() as usize).copied().unwrap_or("");
+    let mon = myctx_ui::SHORT_MONTHS
+        .get(d.get_month() as usize)
+        .copied()
+        .unwrap_or("");
     let day = d.get_date();
     let hour24 = d.get_hours();
     let min = d.get_minutes();
@@ -95,14 +95,7 @@ pub(super) fn feed_date_group_label(iso: Option<&str>) -> &'static str {
         return "EARLIER";
     };
     let ts_ms = js_sys::Date::parse(raw);
-    let now_date = js_sys::Date::new_0();
-    let start_of_today = js_sys::Date::new_with_year_month_day(
-        now_date.get_full_year(),
-        now_date.get_month() as i32,
-        now_date.get_date() as i32,
-    )
-    .get_time();
-    feed_date_group_label_from_ms(ts_ms, start_of_today)
+    feed_date_group_label_from_ms(ts_ms, myctx_ui::start_of_today_ms())
 }
 
 #[cfg(not(target_arch = "wasm32"))]

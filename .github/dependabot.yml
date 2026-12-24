@@ -12,17 +12,6 @@ updates:
           - "minor"
           - "patch"
 
-  - package-ecosystem: "npm"
-    directory: "/server/myctx-http/ui"
-    schedule:
-      interval: "weekly"
-      day: "monday"
-    open-pull-requests-limit: 3
-    groups:
-      ui-dependencies:
-        patterns:
-          - "*"
-
   - package-ecosystem: "github-actions"
     directory: "/"
     schedule:
@@ -38,9 +27,6 @@ updates:
     directory: "/examples/integrations/docker"
     schedule:
       interval: "weekly"
-    ignore:
-      - dependency-name: "node"
-        versions: [">= 25, < 26"]
     groups:
       runtime-images:
         patterns: ["*"]

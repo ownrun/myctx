@@ -1,0 +1,30 @@
+#[path = "wasm/circles.rs"]
+mod circles;
+#[path = "wasm/command_palette.rs"]
+mod command_palette;
+#[path = "wasm/document_access_secret.rs"]
+mod document_access_secret;
+#[path = "wasm/document_attachments.rs"]
+mod document_attachments;
+#[path = "wasm/document_history_relations.rs"]
+mod document_history_relations;
+#[path = "wasm/document_reader.rs"]
+mod document_reader;
+#[path = "wasm/documents_list.rs"]
+mod documents_list;
+#[path = "wasm/feed.rs"]
+mod feed;
+#[path = "wasm/files.rs"]
+mod files;
+#[path = "wasm/navigation_rail.rs"]
+mod navigation_rail;
+#[path = "wasm/settings_account.rs"]
+mod settings_account;
+#[path = "wasm/settings_agents.rs"]
+mod settings_agents;
+#[path = "wasm/settings_secrets.rs"]
+mod settings_secrets;
+#[path = "wasm/settings_sources.rs"]
+mod settings_sources;
+#[path = "wasm/sign_in.rs"]
+mod sign_in;

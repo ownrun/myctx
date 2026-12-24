@@ -1,0 +1,1199 @@
+use std::collections::HashMap;
+use std::future::Future;
+use std::path::PathBuf;
+use std::pin::Pin;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::Duration;
+
+use anyhow::{Context, Result, bail};
+use base64::Engine as _;
+use base64::engine::general_purpose::STANDARD as BASE64;
+use futures_util::{StreamExt, TryStreamExt};
+use serde_json::{Value, json};
+use tempfile::TempDir;
+use tokio::sync::{Mutex, broadcast};
+use url::Url;
+
+use crate::cdp::{CdpConnection, CdpEvent};
+use crate::js_helpers::FAKE_CLOCK_INIT_JS;
+use crate::locator::{Locator, NameMatch, QueryStep};
+
+/// Incoming intercepted browser HTTP request delivered to `page.route(...)` handlers.
+#[derive(Debug, Clone)]
+pub struct RouteRequest {
+    pub url: String,
+    pub method: String,
+    pub headers: HashMap<String, String>,
+    pub post_data: Option<String>,
+}
+
+impl RouteRequest {
+    pub fn parsed_url(&self) -> Result<Url> {
+        Url::parse(&self.url).with_context(|| format!("parse route URL {}", self.url))
+    }
+
+    pub fn post_data_json(&self) -> Result<Value> {
+        let raw = self.post_data.as_deref().unwrap_or("");
+        serde_json::from_str(raw).with_context(|| format!("parse JSON body from {}", self.url))
+    }
+
+    pub fn header(&self, name: &str) -> Option<&str> {
+        self.headers
+            .iter()
+            .find(|(k, _)| k.eq_ignore_ascii_case(name))
+            .map(|(_, v)| v.as_str())
+    }
+}
+
+/// Response returned by a `page.route(...)` handler.
+#[derive(Debug, Clone)]
+pub enum RouteAction {
+    Fulfill {
+        status: u16,
+        content_type: String,
+        headers: Vec<(String, String)>,
+        body: Vec<u8>,
+    },
+    Abort,
+    Continue,
+}
+
+impl RouteAction {
+    pub fn json(value: Value) -> Self {
+        Self::json_status(200, value)
+    }
+
+    pub fn json_status(status: u16, value: Value) -> Self {
+        let body = serde_json::to_vec(&value).unwrap_or_default();
+        Self::Fulfill {
+            status,
+            content_type: "application/json".to_string(),
+            headers: Vec::new(),
+            body,
+        }
+    }
+
+    pub fn text(status: u16, content_type: impl Into<String>, body: impl Into<Vec<u8>>) -> Self {
+        Self::Fulfill {
+            status,
+            content_type: content_type.into(),
+            headers: Vec::new(),
+            body: body.into(),
+        }
+    }
+
+    pub fn with_header(mut self, name: impl Into<String>, value: impl Into<String>) -> Self {
+        if let Self::Fulfill { headers, .. } = &mut self {
+            headers.push((name.into(), value.into()));
+        }
+        self
+    }
+}
+
+type RouteFuture = Pin<Box<dyn Future<Output = RouteAction> + Send + 'static>>;
+type RouteHandler = Arc<dyn Fn(RouteRequest) -> RouteFuture + Send + Sync>;
+
+struct RegisteredRoute {
+    pattern: String,
+    handler: RouteHandler,
+}
+
+/// Observed browser HTTP response for `page.wait_for_response(...)`.
+#[derive(Debug, Clone)]
+pub struct WaitResponse {
+    pub url: String,
+    pub status: u16,
+    pub body: Vec<u8>,
+}
+
+impl WaitResponse {
+    pub fn json(&self) -> Result<Value> {
+        serde_json::from_slice(&self.body)
+            .with_context(|| format!("decode JSON response from {}", self.url))
+    }
+}
+
+/// Completed browser file download captured via CDP `Browser.setDownloadBehavior`.
+#[derive(Debug, Clone)]
+pub struct Download {
+    pub path: PathBuf,
+    pub suggested_filename: String,
+}
+
+impl Download {
+    pub async fn read_to_string(&self) -> Result<String> {
+        tokio::fs::read_to_string(&self.path)
+            .await
+            .with_context(|| format!("read downloaded file {}", self.path.display()))
+    }
+}
+
+struct PageInner {
+    conn: Arc<CdpConnection>,
+    browser_context_id: String,
+    target_id: String,
+    session_id: String,
+    default_timeout_ms: AtomicU64,
+    routes: Arc<Mutex<Vec<RegisteredRoute>>>,
+    fetch_enabled: Mutex<bool>,
+    page_errors: Arc<Mutex<Vec<String>>>,
+    downloads_dir: TempDir,
+    uploads_dir: TempDir,
+    upload_seq: AtomicU64,
+    closed: Mutex<bool>,
+    _event_task: tokio::task::JoinHandle<()>,
+}
+
+/// Isolated browser page inside its own Chrome incognito `BrowserContext`.
+#[derive(Clone)]
+pub struct Page {
+    inner: Arc<PageInner>,
+}
+
+/// RAII wrapper around [`Page`] that enforces zero uncaught `pageerror` exceptions on close.
+pub struct PageGuard {
+    page: Page,
+    verified: bool,
+}
+
+impl PageGuard {
+    pub fn new(page: Page) -> Self {
+        Self {
+            page,
+            verified: false,
+        }
+    }
+
+    /// Close the browser page/context and assert zero uncaught `pageerror` exceptions occurred.
+    pub async fn close(mut self) -> Result<()> {
+        self.verified = true;
+        self.page.close_and_check_errors().await
+    }
+}
+
+impl std::ops::Deref for PageGuard {
+    type Target = Page;
+
+    fn deref(&self) -> &Self::Target {
+        &self.page
+    }
+}
+
+impl Drop for PageGuard {
+    fn drop(&mut self) {
+        if !self.verified {
+            let page = self.page.clone();
+            if let Ok(rt) = crate::cdp::shared_runtime() {
+                rt.spawn(async move {
+                    drop(page.close_raw().await);
+                });
+            }
+        }
+    }
+}
+
+impl Page {
+    pub(crate) async fn init(
+        conn: Arc<CdpConnection>,
+        browser_context_id: String,
+        target_id: String,
+        session_id: String,
+        width: u32,
+        height: u32,
+    ) -> Result<Self> {
+        let downloads_dir = tempfile::tempdir().context("create downloads temp dir")?;
+        let uploads_dir = tempfile::tempdir().context("create uploads temp dir")?;
+
+        conn.send(Some(&session_id), "Page.enable", json!({}))
+            .await?;
+        conn.send(Some(&session_id), "Runtime.enable", json!({}))
+            .await?;
+        conn.send(Some(&session_id), "DOM.enable", json!({}))
+            .await?;
+        conn.send(Some(&session_id), "Network.enable", json!({}))
+            .await?;
+        conn.send(
+            Some(&session_id),
+            "Emulation.setDeviceMetricsOverride",
+            json!({
+                "width": width,
+                "height": height,
+                "deviceScaleFactor": 1,
+                "mobile": false,
+            }),
+        )
+        .await?;
+        conn.send(
+            None,
+            "Browser.setDownloadBehavior",
+            json!({
+                "behavior": "allowAndName",
+                "browserContextId": browser_context_id,
+                "downloadPath": downloads_dir.path().to_string_lossy(),
+                "eventsEnabled": true,
+            }),
+        )
+        .await?;
+
+        let routes: Arc<Mutex<Vec<RegisteredRoute>>> = Arc::new(Mutex::new(Vec::new()));
+        let page_errors: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
+
+        let mut evt_rx = conn.subscribe();
+        let conn_bg = Arc::clone(&conn);
+        let sid_bg = session_id.clone();
+        let routes_bg = Arc::clone(&routes);
+        let errors_bg = Arc::clone(&page_errors);
+
+        let rt = crate::cdp::shared_runtime()?;
+        let event_task = rt.spawn(async move {
+            loop {
+                let evt = match evt_rx.recv().await {
+                    Ok(evt) => evt,
+                    Err(broadcast::error::RecvError::Lagged(_)) => continue,
+                    Err(broadcast::error::RecvError::Closed) => break,
+                };
+                if evt.session_id.as_deref() != Some(sid_bg.as_str()) {
+                    continue;
+                }
+                match evt.method.as_str() {
+                    "Runtime.exceptionThrown" => {
+                        let msg = evt
+                            .params
+                            .pointer("/exceptionDetails/exception/description")
+                            .or_else(|| evt.params.pointer("/exceptionDetails/text"))
+                            .and_then(Value::as_str)
+                            .unwrap_or("Uncaught page exception")
+                            .to_string();
+                        errors_bg.lock().await.push(msg);
+                    }
+                    "Fetch.requestPaused" => {
+                        let conn_req = Arc::clone(&conn_bg);
+                        let sid_req = sid_bg.clone();
+                        let routes_req = Arc::clone(&routes_bg);
+                        let params = evt.params;
+                        tokio::spawn(async move {
+                            handle_paused_request(conn_req, sid_req, routes_req, params).await;
+                        });
+                    }
+                    _ => {}
+                }
+            }
+        });
+
+        Ok(Self {
+            inner: Arc::new(PageInner {
+                conn,
+                browser_context_id,
+                target_id,
+                session_id,
+                default_timeout_ms: AtomicU64::new(10_000),
+                routes,
+                fetch_enabled: Mutex::new(false),
+                page_errors,
+                downloads_dir,
+                uploads_dir,
+                upload_seq: AtomicU64::new(1),
+                closed: Mutex::new(false),
+                _event_task: event_task,
+            }),
+        })
+    }
+
+    pub fn set_default_timeout(&self, timeout: Duration) {
+        self.inner
+            .default_timeout_ms
+            .store(timeout.as_millis() as u64, Ordering::Relaxed);
+    }
+
+    pub fn default_timeout(&self) -> Duration {
+        Duration::from_millis(self.inner.default_timeout_ms.load(Ordering::Relaxed))
+    }
+
+    pub(crate) async fn cdp_send(&self, method: &str, params: Value) -> Result<Value> {
+        self.inner
+            .conn
+            .send(Some(&self.inner.session_id), method, params)
+            .await
+    }
+
+    pub async fn add_init_script(&self, script: &str) -> Result<()> {
+        self.cdp_send(
+            "Page.addScriptToEvaluateOnNewDocument",
+            json!({ "source": script }),
+        )
+        .await?;
+        Ok(())
+    }
+
+    pub async fn set_viewport_size(&self, width: u32, height: u32) -> Result<()> {
+        self.cdp_send(
+            "Emulation.setDeviceMetricsOverride",
+            json!({
+                "width": width,
+                "height": height,
+                "deviceScaleFactor": 1,
+                "mobile": false,
+            }),
+        )
+        .await?;
+        Ok(())
+    }
+
+    pub async fn emulate_color_scheme(&self, scheme: &str) -> Result<()> {
+        self.cdp_send(
+            "Emulation.setEmulatedMedia",
+            json!({
+                "features": [{ "name": "prefers-color-scheme", "value": scheme }],
+            }),
+        )
+        .await?;
+        Ok(())
+    }
+
+    /// Intercept matching browser requests (LIFO precedence, matching Playwright `page.route`).
+    pub async fn route<F, Fut>(&self, pattern: impl Into<String>, handler: F) -> Result<()>
+    where
+        F: Fn(RouteRequest) -> Fut + Send + Sync + 'static,
+        Fut: Future<Output = RouteAction> + Send + 'static,
+    {
+        let wrapped: RouteHandler = Arc::new(move |req| Box::pin(handler(req)));
+        self.inner.routes.lock().await.push(RegisteredRoute {
+            pattern: pattern.into(),
+            handler: wrapped,
+        });
+
+        let mut enabled = self.inner.fetch_enabled.lock().await;
+        if !*enabled {
+            self.cdp_send(
+                "Fetch.enable",
+                json!({
+                    "patterns": [{ "urlPattern": "*", "requestStage": "Request" }],
+                }),
+            )
+            .await?;
+            *enabled = true;
+        }
+        Ok(())
+    }
+
+    /// Remove previously registered route handlers matching `pattern`.
+    pub async fn unroute(&self, pattern: &str) -> Result<()> {
+        let mut routes = self.inner.routes.lock().await;
+        routes.retain(|r| r.pattern != pattern);
+        Ok(())
+    }
+
+    pub async fn goto(&self, url: &str) -> Result<()> {
+        let mut rx = self.inner.conn.subscribe();
+        let res = self
+            .cdp_send("Page.navigate", json!({ "url": url }))
+            .await?;
+        if let Some(err) = res.get("errorText").and_then(Value::as_str) {
+            bail!("Page.navigate to {url} failed: {err}");
+        }
+        wait_for_dom_content_loaded(&self.inner.session_id, &mut rx, self.default_timeout()).await
+    }
+
+    pub async fn reload(&self) -> Result<()> {
+        let mut rx = self.inner.conn.subscribe();
+        self.cdp_send("Page.reload", json!({})).await?;
+        wait_for_dom_content_loaded(&self.inner.session_id, &mut rx, self.default_timeout()).await
+    }
+
+    pub async fn url(&self) -> Result<String> {
+        let val = self.eval_json("window.location.href").await?;
+        Ok(val.as_str().unwrap_or_default().to_string())
+    }
+
+    pub async fn wait_for_url<F>(&self, predicate: F) -> Result<String>
+    where
+        F: Fn(&Url) -> bool,
+    {
+        let limit = self.default_timeout();
+        let deadline = tokio::time::Instant::now() + limit;
+        let mut last_url = String::new();
+        loop {
+            match self.url().await {
+                Ok(current) => {
+                    if let Ok(parsed) = Url::parse(&current)
+                        && predicate(&parsed)
+                    {
+                        return Ok(current);
+                    }
+                    last_url = current;
+                }
+                Err(err) if is_transient_nav_error(&err) => {}
+                Err(err) => return Err(err),
+            }
+            if tokio::time::Instant::now() >= deadline {
+                bail!(
+                    "Timed out after {}ms waiting for URL predicate (last URL: {last_url})",
+                    limit.as_millis()
+                );
+            }
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+    }
+
+    pub async fn eval_json(&self, expression: &str) -> Result<Value> {
+        let res = self
+            .cdp_send(
+                "Runtime.evaluate",
+                json!({
+                    "expression": expression,
+                    "returnByValue": true,
+                    "awaitPromise": true,
+                }),
+            )
+            .await?;
+        if let Some(exc) = res.get("exceptionDetails") {
+            let text = exc
+                .pointer("/exception/description")
+                .or_else(|| exc.get("text"))
+                .and_then(Value::as_str)
+                .unwrap_or("Runtime.evaluate exception");
+            bail!("JS exception in Runtime.evaluate: {text}");
+        }
+        Ok(res.pointer("/result/value").cloned().unwrap_or(Value::Null))
+    }
+
+    pub(crate) async fn call_function_on(&self, object_id: &str, fn_source: &str) -> Result<Value> {
+        let res = self
+            .cdp_send(
+                "Runtime.callFunctionOn",
+                json!({
+                    "objectId": object_id,
+                    "functionDeclaration": format!("function() {{ return ({fn_source})(this); }}"),
+                    "returnByValue": true,
+                    "awaitPromise": true,
+                }),
+            )
+            .await?;
+        if let Some(exc) = res.get("exceptionDetails") {
+            let text = exc
+                .pointer("/exception/description")
+                .or_else(|| exc.get("text"))
+                .and_then(Value::as_str)
+                .unwrap_or("Runtime.callFunctionOn exception");
+            bail!("JS exception in locator.evaluate: {text}");
+        }
+        Ok(res.pointer("/result/value").cloned().unwrap_or(Value::Null))
+    }
+
+    /// Poll a JS expression/async function until it returns a truthy value.
+    pub async fn wait_for_function(
+        &self,
+        fn_expr: &str,
+        polling: Duration,
+        timeout: Option<Duration>,
+    ) -> Result<Value> {
+        let limit = timeout.unwrap_or_else(|| self.default_timeout());
+        let deadline = tokio::time::Instant::now() + limit;
+        let wrapped = format!("(async () => await ({fn_expr})())()");
+        loop {
+            match self.eval_json(&wrapped).await {
+                Ok(val) => {
+                    let truthy = match &val {
+                        Value::Null => false,
+                        Value::Bool(b) => *b,
+                        Value::Number(n) => n.as_f64().is_some_and(|x| x != 0.0),
+                        Value::String(s) => !s.is_empty(),
+                        _ => true,
+                    };
+                    if truthy {
+                        return Ok(val);
+                    }
+                }
+                Err(err) if is_transient_nav_error(&err) => {}
+                Err(err) => return Err(err),
+            }
+            if tokio::time::Instant::now() >= deadline {
+                bail!("Timed out waiting for JS function condition: {fn_expr}");
+            }
+            tokio::time::sleep(polling).await;
+        }
+    }
+
+    pub async fn wait_for_timeout(&self, duration: Duration) {
+        tokio::time::sleep(duration).await;
+    }
+
+    /// Wait for the next matching browser HTTP request URL (using CDP `Network.requestWillBeSent`).
+    pub fn watch_request<F>(&self, predicate: F) -> impl Future<Output = Result<String>> + use<F>
+    where
+        F: Fn(&Url, &str) -> bool + Send + 'static,
+    {
+        let mut rx = self.inner.conn.subscribe();
+        let session_id = self.inner.session_id.clone();
+        let timeout = self.default_timeout();
+
+        async move {
+            let deadline = tokio::time::Instant::now() + timeout;
+            loop {
+                let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
+                if remaining.is_zero() {
+                    bail!("Timed out waiting for matching HTTP request");
+                }
+                match tokio::time::timeout(remaining, rx.recv()).await {
+                    Ok(Ok(evt)) => {
+                        if evt.session_id.as_deref() != Some(session_id.as_str()) {
+                            continue;
+                        }
+                        if evt.method == "Network.requestWillBeSent" {
+                            let url_str = evt
+                                .params
+                                .pointer("/request/url")
+                                .and_then(Value::as_str)
+                                .unwrap_or_default();
+                            let method = evt
+                                .params
+                                .pointer("/request/method")
+                                .and_then(Value::as_str)
+                                .unwrap_or("GET");
+                            if let Ok(parsed) = Url::parse(url_str)
+                                && predicate(&parsed, method)
+                            {
+                                return Ok(url_str.to_string());
+                            }
+                        }
+                    }
+                    Ok(Err(broadcast::error::RecvError::Lagged(_))) => continue,
+                    Ok(Err(broadcast::error::RecvError::Closed)) => {
+                        bail!("CDP event channel closed while waiting for request");
+                    }
+                    Err(_) => bail!("Timed out waiting for matching HTTP request"),
+                }
+            }
+        }
+    }
+
+    /// Capture the next matching network response body (using CDP `Network.responseReceived` + `Network.getResponseBody`).
+    pub fn watch_response<F>(
+        &self,
+        predicate: F,
+    ) -> impl Future<Output = Result<WaitResponse>> + use<F>
+    where
+        F: Fn(&Url, u16) -> bool + Send + 'static,
+    {
+        let mut rx = self.inner.conn.subscribe();
+        let conn = Arc::clone(&self.inner.conn);
+        let session_id = self.inner.session_id.clone();
+        let timeout = self.default_timeout();
+
+        async move {
+            let deadline = tokio::time::Instant::now() + timeout;
+            let mut matched: Option<(String, String, u16)> = None;
+            loop {
+                let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
+                if remaining.is_zero() {
+                    bail!("Timed out waiting for matching HTTP response");
+                }
+                match tokio::time::timeout(remaining, rx.recv()).await {
+                    Ok(Ok(evt)) => {
+                        if evt.session_id.as_deref() != Some(session_id.as_str()) {
+                            continue;
+                        }
+                        if matched.is_none() && evt.method == "Network.responseReceived" {
+                            let url_str = evt
+                                .params
+                                .pointer("/response/url")
+                                .and_then(Value::as_str)
+                                .unwrap_or_default();
+                            let status = evt
+                                .params
+                                .pointer("/response/status")
+                                .and_then(Value::as_u64)
+                                .unwrap_or(0) as u16;
+                            if let Ok(parsed) = Url::parse(url_str)
+                                && predicate(&parsed, status)
+                                && let Some(req_id) =
+                                    evt.params.get("requestId").and_then(Value::as_str)
+                            {
+                                matched = Some((req_id.to_string(), url_str.to_string(), status));
+                            }
+                        } else if let Some((ref req_id, ref url_str, status)) = matched
+                            && evt.params.get("requestId").and_then(Value::as_str)
+                                == Some(req_id.as_str())
+                        {
+                            if evt.method == "Network.loadingFailed" {
+                                let err_text = evt
+                                    .params
+                                    .get("errorText")
+                                    .and_then(Value::as_str)
+                                    .unwrap_or("request failed");
+                                bail!("Matched HTTP response failed for {url_str}: {err_text}");
+                            }
+                            if evt.method != "Network.loadingFinished" {
+                                continue;
+                            }
+                            let body_res = conn
+                                .send(
+                                    Some(&session_id),
+                                    "Network.getResponseBody",
+                                    json!({ "requestId": req_id }),
+                                )
+                                .await?;
+                            let raw = body_res
+                                .get("body")
+                                .and_then(Value::as_str)
+                                .unwrap_or_default();
+                            let bytes = if body_res.get("base64Encoded").and_then(Value::as_bool)
+                                == Some(true)
+                            {
+                                BASE64.decode(raw).unwrap_or_default()
+                            } else {
+                                raw.as_bytes().to_vec()
+                            };
+                            return Ok(WaitResponse {
+                                url: url_str.clone(),
+                                status,
+                                body: bytes,
+                            });
+                        }
+                    }
+                    Ok(Err(broadcast::error::RecvError::Lagged(_))) => continue,
+                    Ok(Err(broadcast::error::RecvError::Closed)) => {
+                        bail!("CDP event channel closed while waiting for response");
+                    }
+                    Err(_) => bail!("Timed out waiting for matching HTTP response"),
+                }
+            }
+        }
+    }
+
+    /// Wait for the next completed browser download started while the returned future is live.
+    pub fn watch_download(&self) -> impl Future<Output = Result<Download>> {
+        let mut rx = self.inner.conn.subscribe();
+        let downloads_root = self.inner.downloads_dir.path().to_path_buf();
+        let timeout = self.default_timeout();
+
+        async move {
+            let deadline = tokio::time::Instant::now() + timeout;
+            let mut guid_to_name: HashMap<String, String> = HashMap::new();
+            loop {
+                let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
+                if remaining.is_zero() {
+                    bail!("Timed out waiting for browser download");
+                }
+                match tokio::time::timeout(remaining, rx.recv()).await {
+                    Ok(Ok(evt)) => match evt.method.as_str() {
+                        "Browser.downloadWillBegin" => {
+                            if let (Some(guid), Some(name)) = (
+                                evt.params.get("guid").and_then(Value::as_str),
+                                evt.params.get("suggestedFilename").and_then(Value::as_str),
+                            ) {
+                                guid_to_name.insert(guid.to_string(), name.to_string());
+                            }
+                        }
+                        "Browser.downloadProgress" => {
+                            if evt.params.get("state").and_then(Value::as_str) == Some("completed")
+                                && let Some(guid) = evt.params.get("guid").and_then(Value::as_str)
+                            {
+                                let path = downloads_root.join(guid);
+                                if !tokio::fs::try_exists(&path).await.unwrap_or(false) {
+                                    continue;
+                                }
+                                let suggested = guid_to_name
+                                    .remove(guid)
+                                    .unwrap_or_else(|| guid.to_string());
+                                return Ok(Download {
+                                    path,
+                                    suggested_filename: suggested,
+                                });
+                            }
+                        }
+                        _ => {}
+                    },
+                    Ok(Err(broadcast::error::RecvError::Lagged(_))) => continue,
+                    Ok(Err(broadcast::error::RecvError::Closed)) => {
+                        bail!("CDP event channel closed while waiting for download");
+                    }
+                    Err(_) => bail!("Timed out waiting for browser download"),
+                }
+            }
+        }
+    }
+
+    pub(crate) async fn mouse_click(&self, x: f64, y: f64) -> Result<()> {
+        futures_util::stream::iter(["mouseMoved", "mousePressed", "mouseReleased"])
+            .map(Ok::<_, anyhow::Error>)
+            .try_for_each(|evt_type| async move {
+                let mut params = json!({
+                    "type": evt_type,
+                    "x": x,
+                    "y": y,
+                    "button": "left",
+                    "clickCount": 1,
+                });
+                if evt_type == "mouseMoved"
+                    && let Some(obj) = params.as_object_mut()
+                {
+                    obj.insert("button".to_string(), Value::String("none".to_string()));
+                    obj.insert("clickCount".to_string(), json!(0));
+                }
+                self.cdp_send("Input.dispatchMouseEvent", params).await?;
+                Ok(())
+            })
+            .await
+    }
+
+    pub(crate) async fn write_temp_upload_files(
+        &self,
+        files: &[crate::locator::FilePayload],
+    ) -> Result<Vec<PathBuf>> {
+        let seq = self.inner.upload_seq.fetch_add(1, Ordering::Relaxed);
+        let dir = self.inner.uploads_dir.path().join(format!("batch-{seq}"));
+        tokio::fs::create_dir_all(&dir).await?;
+        let dir_ref = &dir;
+        futures_util::stream::iter(files.iter())
+            .map(Ok::<_, anyhow::Error>)
+            .try_fold(Vec::with_capacity(files.len()), |mut paths, f| async move {
+                let safe_name = PathBuf::from(&f.name)
+                    .file_name()
+                    .map(|n| n.to_string_lossy().into_owned())
+                    .unwrap_or_else(|| "upload.bin".to_string());
+                let path = dir_ref.join(safe_name);
+                tokio::fs::write(&path, &f.bytes).await?;
+                paths.push(path);
+                Ok(paths)
+            })
+            .await
+    }
+
+    pub fn keyboard(&self) -> Keyboard {
+        Keyboard { page: self.clone() }
+    }
+
+    pub fn clock(&self) -> Clock {
+        Clock { page: self.clone() }
+    }
+
+    pub fn locator(&self, selector: impl Into<String>) -> Locator {
+        Locator::new(self.clone(), QueryStep::Css(selector.into()))
+    }
+
+    pub fn get_by_role(&self, role: impl Into<String>, name: Option<NameMatch>) -> Locator {
+        Locator::new(
+            self.clone(),
+            QueryStep::Role {
+                role: role.into(),
+                name,
+            },
+        )
+    }
+
+    pub fn get_by_label(&self, label: impl Into<NameMatch>) -> Locator {
+        Locator::new(self.clone(), QueryStep::Label(label.into()))
+    }
+
+    pub fn get_by_placeholder(&self, placeholder: impl Into<NameMatch>) -> Locator {
+        Locator::new(self.clone(), QueryStep::Placeholder(placeholder.into()))
+    }
+
+    pub fn get_by_text(&self, text: impl Into<NameMatch>) -> Locator {
+        Locator::new(self.clone(), QueryStep::Text(text.into()))
+    }
+
+    pub async fn page_errors(&self) -> Vec<String> {
+        self.inner.page_errors.lock().await.clone()
+    }
+
+    async fn close_raw(&self) -> Result<()> {
+        let mut closed = self.inner.closed.lock().await;
+        if *closed {
+            return Ok(());
+        }
+        *closed = true;
+        drop(
+            self.inner
+                .conn
+                .send(
+                    None,
+                    "Target.closeTarget",
+                    json!({ "targetId": self.inner.target_id }),
+                )
+                .await,
+        );
+        self.inner._event_task.abort();
+        drop(
+            self.inner
+                .conn
+                .send(
+                    None,
+                    "Target.disposeBrowserContext",
+                    json!({ "browserContextId": self.inner.browser_context_id }),
+                )
+                .await,
+        );
+        Ok(())
+    }
+
+    async fn close_and_check_errors(&self) -> Result<()> {
+        self.close_raw().await?;
+        let errors = self.page_errors().await;
+        anyhow::ensure!(
+            errors.is_empty(),
+            "Uncaught browser page errors: {errors:?}"
+        );
+        Ok(())
+    }
+}
+
+/// Keyboard input dispatcher backed by CDP `Input.dispatchKeyEvent`.
+#[derive(Clone)]
+pub struct Keyboard {
+    page: Page,
+}
+
+impl Keyboard {
+    pub async fn press(&self, combo: &str) -> Result<()> {
+        let parts: Vec<&str> = combo.split('+').collect();
+        let key_token = parts.last().copied().unwrap_or(combo);
+        let modifiers: u32 =
+            parts[..parts.len().saturating_sub(1)]
+                .iter()
+                .fold(0, |acc, &m| match m {
+                    "Alt" => acc | 1,
+                    "Control" => acc | 2,
+                    "Meta" => acc | 4,
+                    "Shift" => acc | 8,
+                    _ => acc,
+                });
+        let (key, code, vk, text) = resolve_key_spec(key_token, modifiers);
+        let mut down = json!({
+            "type": if text.is_some() { "keyDown" } else { "rawKeyDown" },
+            "modifiers": modifiers,
+            "key": key,
+            "code": code,
+            "windowsVirtualKeyCode": vk,
+            "nativeVirtualKeyCode": vk,
+        });
+        if let Some(ref t) = text
+            && let Some(obj) = down.as_object_mut()
+        {
+            obj.insert("text".to_string(), Value::String(t.clone()));
+            obj.insert("unmodifiedText".to_string(), Value::String(t.clone()));
+        }
+        self.page.cdp_send("Input.dispatchKeyEvent", down).await?;
+        self.page
+            .cdp_send(
+                "Input.dispatchKeyEvent",
+                json!({
+                    "type": "keyUp",
+                    "modifiers": modifiers,
+                    "key": key,
+                    "code": code,
+                    "windowsVirtualKeyCode": vk,
+                    "nativeVirtualKeyCode": vk,
+                }),
+            )
+            .await?;
+        Ok(())
+    }
+}
+
+/// Synthetic browser clock controller matching Playwright's `page.clock`.
+#[derive(Clone)]
+pub struct Clock {
+    page: Page,
+}
+
+impl Clock {
+    /// Install the fake clock on new documents (must be called before `page.goto(...)`).
+    pub async fn install(&self, initial_epoch_ms: Option<f64>) -> Result<()> {
+        let init_call = match initial_epoch_ms {
+            Some(ms) => format!("{FAKE_CLOCK_INIT_JS}\nwindow.__myctxClock.install({ms});"),
+            None => format!("{FAKE_CLOCK_INIT_JS}\nwindow.__myctxClock.install();"),
+        };
+        self.page.add_init_script(&init_call).await?;
+        // Also install on the currently loaded document if already navigated.
+        drop(self.page.eval_json(&init_call).await);
+        Ok(())
+    }
+
+    pub async fn pause_at(&self, epoch_ms: f64) -> Result<()> {
+        let script = format!("{FAKE_CLOCK_INIT_JS}\nwindow.__myctxClock.pauseAt({epoch_ms});");
+        self.page.add_init_script(&script).await?;
+        drop(self.page.eval_json(&script).await);
+        Ok(())
+    }
+
+    pub async fn run_for(&self, ms: u64) -> Result<()> {
+        let _ = self
+            .page
+            .eval_json(&format!("window.__myctxClock.runFor({ms})"))
+            .await?;
+        Ok(())
+    }
+
+    pub async fn fast_forward(&self, ms: u64) -> Result<()> {
+        let _ = self
+            .page
+            .eval_json(&format!("window.__myctxClock.fastForward({ms})"))
+            .await?;
+        Ok(())
+    }
+}
+
+fn resolve_key_spec(token: &str, modifiers: u32) -> (String, String, u32, Option<String>) {
+    let has_ctrl_or_meta = (modifiers & (2 | 4)) != 0;
+    match token {
+        "Escape" => ("Escape".into(), "Escape".into(), 27, None),
+        "Enter" => ("Enter".into(), "Enter".into(), 13, Some("\r".into())),
+        "Tab" => ("Tab".into(), "Tab".into(), 9, None),
+        "Backspace" => ("Backspace".into(), "Backspace".into(), 8, None),
+        "ArrowDown" => ("ArrowDown".into(), "ArrowDown".into(), 40, None),
+        "ArrowUp" => ("ArrowUp".into(), "ArrowUp".into(), 38, None),
+        "ArrowLeft" => ("ArrowLeft".into(), "ArrowLeft".into(), 37, None),
+        "ArrowRight" => ("ArrowRight".into(), "ArrowRight".into(), 39, None),
+        "Home" => ("Home".into(), "Home".into(), 36, None),
+        "End" => ("End".into(), "End".into(), 35, None),
+        " " | "Space" => (" ".into(), "Space".into(), 32, Some(" ".into())),
+        "[" => ("[".into(), "BracketLeft".into(), 219, Some("[".into())),
+        "]" => ("]".into(), "BracketRight".into(), 221, Some("]".into())),
+        "/" => ("/".into(), "Slash".into(), 191, Some("/".into())),
+        "?" => ("?".into(), "Slash".into(), 191, Some("?".into())),
+        single if single.chars().count() == 1 => {
+            let ch = single.chars().next().unwrap_or(' ');
+            let upper = ch.to_ascii_uppercase();
+            let code = if ch.is_ascii_alphabetic() {
+                format!("Key{upper}")
+            } else if ch.is_ascii_digit() {
+                format!("Digit{ch}")
+            } else {
+                String::new()
+            };
+            let vk = if ch.is_ascii_alphanumeric() {
+                u32::from(upper as u8)
+            } else {
+                0
+            };
+            let text = (!has_ctrl_or_meta).then(|| single.to_string());
+            (single.to_string(), code, vk, text)
+        }
+        other => (other.to_string(), other.to_string(), 0, None),
+    }
+}
+
+async fn wait_for_dom_content_loaded(
+    session_id: &str,
+    rx: &mut broadcast::Receiver<CdpEvent>,
+    timeout: Duration,
+) -> Result<()> {
+    let deadline = tokio::time::Instant::now() + timeout;
+    loop {
+        let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
+        if remaining.is_zero() {
+            bail!("Timed out waiting for Page.domContentEventFired");
+        }
+        match tokio::time::timeout(remaining, rx.recv()).await {
+            Ok(Ok(evt)) => {
+                if evt.session_id.as_deref() == Some(session_id)
+                    && (evt.method == "Page.domContentEventFired"
+                        || evt.method == "Page.loadEventFired")
+                {
+                    return Ok(());
+                }
+            }
+            Ok(Err(broadcast::error::RecvError::Lagged(_))) => continue,
+            Ok(Err(broadcast::error::RecvError::Closed)) => {
+                bail!("CDP event channel closed during navigation");
+            }
+            Err(_) => bail!("Timed out waiting for Page.domContentEventFired"),
+        }
+    }
+}
+
+async fn handle_paused_request(
+    conn: Arc<CdpConnection>,
+    session_id: String,
+    routes: Arc<Mutex<Vec<RegisteredRoute>>>,
+    params: Value,
+) {
+    let Some(request_id) = params.get("requestId").and_then(Value::as_str) else {
+        return;
+    };
+    let url = params
+        .pointer("/request/url")
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+        .to_string();
+    let method = params
+        .pointer("/request/method")
+        .and_then(Value::as_str)
+        .unwrap_or("GET")
+        .to_string();
+    let headers = params
+        .pointer("/request/headers")
+        .and_then(Value::as_object)
+        .map(|m| {
+            m.iter()
+                .filter_map(|(k, v)| v.as_str().map(|s| (k.clone(), s.to_string())))
+                .collect::<HashMap<_, _>>()
+        })
+        .unwrap_or_default();
+    let post_data = params
+        .pointer("/request/postData")
+        .and_then(Value::as_str)
+        .map(str::to_string);
+
+    // Match routes in LIFO order (most recently registered wins, matching Playwright).
+    let matched_handler = {
+        let guard = routes.lock().await;
+        guard
+            .iter()
+            .rev()
+            .find(|r| url_matches_glob(&r.pattern, &url))
+            .map(|r| Arc::clone(&r.handler))
+    };
+
+    let Some(handler) = matched_handler else {
+        drop(
+            conn.send(
+                Some(&session_id),
+                "Fetch.continueRequest",
+                json!({ "requestId": request_id }),
+            )
+            .await,
+        );
+        return;
+    };
+
+    let req = RouteRequest {
+        url,
+        method,
+        headers,
+        post_data,
+    };
+    let action = handler(req).await;
+    match action {
+        RouteAction::Fulfill {
+            status,
+            content_type,
+            headers,
+            body,
+        } => {
+            let has_ct = headers
+                .iter()
+                .any(|(name, _)| name.eq_ignore_ascii_case("content-type"));
+            let mut resp_headers = Vec::with_capacity(headers.len() + usize::from(!has_ct));
+            if !has_ct {
+                resp_headers.push(json!({ "name": "content-type", "value": content_type }));
+            }
+            resp_headers.extend(
+                headers
+                    .into_iter()
+                    .map(|(name, value)| json!({ "name": name, "value": value })),
+            );
+            drop(
+                conn.send(
+                    Some(&session_id),
+                    "Fetch.fulfillRequest",
+                    json!({
+                        "requestId": request_id,
+                        "responseCode": status,
+                        "responseHeaders": resp_headers,
+                        "body": BASE64.encode(body),
+                    }),
+                )
+                .await,
+            );
+        }
+        RouteAction::Abort => {
+            drop(
+                conn.send(
+                    Some(&session_id),
+                    "Fetch.failRequest",
+                    json!({
+                        "requestId": request_id,
+                        "errorReason": "Aborted",
+                    }),
+                )
+                .await,
+            );
+        }
+        RouteAction::Continue => {
+            drop(
+                conn.send(
+                    Some(&session_id),
+                    "Fetch.continueRequest",
+                    json!({ "requestId": request_id }),
+                )
+                .await,
+            );
+        }
+    }
+}
+
+/// Return `true` when a CDP error was caused by a concurrent page navigation/redirect
+/// tearing down the execution context mid-poll (retryable until the locator/page deadline).
+pub(crate) fn is_transient_nav_error(err: &anyhow::Error) -> bool {
+    let msg = err.to_string();
+    msg.contains("Execution context was destroyed")
+        || msg.contains("Cannot find context with specified id")
+        || msg.contains("Inspected target navigated or closed")
+        || msg.contains("Execution context with given id not found")
+}
+
+/// Glob matcher where `*` and `**` match any sequence of characters (including `/` and query
+/// parameters) so route patterns like `**/api/content/documents/{id}*` and `**/api/circles*`
+/// can intercept both base endpoints and nested sub-paths.
+pub fn url_matches_glob(pattern: &str, url: &str) -> bool {
+    let p: Vec<char> = pattern.chars().collect();
+    let s: Vec<char> = url.chars().collect();
+    let (mut pi, mut si) = (0usize, 0usize);
+    let mut star_pi: Option<usize> = None;
+    let mut star_si = 0usize;
+
+    loop {
+        if si >= s.len() {
+            break;
+        }
+        if pi < p.len() && p[pi] == '*' {
+            pi += p[pi..].iter().take_while(|&&ch| ch == '*').count();
+            star_pi = Some(pi);
+            star_si = si;
+        } else if pi < p.len() && (p[pi] == '?' || p[pi] == s[si]) {
+            pi += 1;
+            si += 1;
+        } else if let Some(sp) = star_pi {
+            star_si += 1;
+            si = star_si;
+            pi = sp;
+        } else {
+            return false;
+        }
+    }
+    pi += p[pi..].iter().take_while(|&&ch| ch == '*').count();
+    pi == p.len()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::url_matches_glob;
+
+    #[test]
+    fn glob_matches_playwright_api_patterns() {
+        assert!(url_matches_glob(
+            "**/api/me",
+            "http://127.0.0.1:4175/api/me"
+        ));
+        assert!(!url_matches_glob(
+            "**/api/me",
+            "http://127.0.0.1:4175/api/me/extra"
+        ));
+        assert!(url_matches_glob(
+            "**/api/**",
+            "http://127.0.0.1:4175/api/content/documents?limit=20"
+        ));
+        assert!(url_matches_glob(
+            "**/api/content/overview*",
+            "http://127.0.0.1:4175/api/content/overview"
+        ));
+        assert!(url_matches_glob(
+            "**/api/content/overview*",
+            "http://127.0.0.1:4175/api/content/overview?space=alice"
+        ));
+    }
+}

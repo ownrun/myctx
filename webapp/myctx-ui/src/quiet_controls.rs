@@ -82,3 +82,38 @@ pub fn SecretFileOption(
         </>
     }
 }
+
+/// Quiet radio option rendered inside a `.flush-list[role="radiogroup"]`.
+#[component]
+pub fn FlushRadioRow(
+    #[prop(into)] selected: Signal<bool>,
+    #[prop(into)] subtitle: String,
+    #[prop(optional, into)] disabled: Signal<bool>,
+    on_select: Callback<()>,
+    children: Children,
+) -> impl IntoView {
+    view! {
+        <button
+            type="button"
+            role="radio"
+            class="flush-row flush-radio-row"
+            aria-checked=move || if selected.get() { "true" } else { "false" }
+            disabled=move || disabled.get()
+            on:click=move |_| {
+                let _ = on_select.try_run(());
+            }
+        >
+            <span class="flush-radio-left">
+                <span
+                    class="quiet-radio"
+                    class:quiet-radio-checked=move || selected.get()
+                    aria-hidden="true"
+                ></span>
+                <span class="row-main">
+                    <span class="row-title">{children()}</span>
+                    <span class="row-sub">{subtitle}</span>
+                </span>
+            </span>
+        </button>
+    }
+}

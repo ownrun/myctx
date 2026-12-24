@@ -36,7 +36,7 @@ fn imap_source_payload(name: &str, host: &str, password: &str) -> Value {
     })
 }
 
-/// Per-User Self-Service IMAP Email Sources (Embedded Svelte UI + JSON API + Sync)
+/// Per-User Self-Service IMAP Email Sources (Embedded WebAssembly UI + JSON API + Sync)
 /// plus the DB Content Preview API suite.
 pub async fn sources_ui_and_sync(
     env: &TestServer,
@@ -48,7 +48,7 @@ pub async fn sources_ui_and_sync(
         .await
         .context("Flow 9: verify_ingest_schema failed")?;
 
-    // Embedded Svelte UI shell at root `/` + strict CSP (zero unsafe-inline) + static JS/CSS assets
+    // Embedded WebAssembly console shell at root `/` + strict CSP (zero unsafe-inline) + static assets
     let index_resp = env.get("/").await?;
     assert_eq!(index_resp.status(), StatusCode::OK);
     assert_eq!(
@@ -62,15 +62,45 @@ pub async fn sources_ui_and_sync(
     );
     let csp = header_str(&index_resp, &header::CONTENT_SECURITY_POLICY)?;
     assert!(csp.contains("default-src 'none'"), "unexpected CSP: {csp}");
-    assert!(csp.contains("script-src 'self'"), "unexpected CSP: {csp}");
+    assert!(
+        csp.contains("script-src 'self' 'wasm-unsafe-eval'"),
+        "unexpected CSP: {csp}"
+    );
     assert!(csp.contains("style-src 'self'"), "unexpected CSP: {csp}");
     assert!(
         !csp.contains("unsafe-inline"),
         "CSP must not allow unsafe-inline: {csp}"
     );
     let index_html = index_resp.text().await?;
-    assert!(index_html.contains("/assets/app.js"));
-    assert!(index_html.contains("/assets/app.css"));
+    let extract_asset = |haystack: &str, prefix: &str| -> Result<String> {
+        let start = haystack
+            .find(prefix)
+            .with_context(|| format!("missing {prefix} in embedded asset"))?;
+        let rest = &haystack[start..];
+        let end = rest
+            .find('"')
+            .with_context(|| format!("unterminated {prefix} in embedded asset"))?;
+        Ok(rest[..end].to_string())
+    };
+    let app_css_path = extract_asset(&index_html, "/assets/app.")?;
+    assert!(
+        app_css_path.ends_with(".css"),
+        "expected css path, got {app_css_path}"
+    );
+    let app_js_prefix = "src=\"/assets/app.";
+    let app_js_start = index_html
+        .find(app_js_prefix)
+        .context("missing versioned app.js script tag")?
+        + "src=\"".len();
+    let app_js_end = index_html[app_js_start..]
+        .find('"')
+        .context("unterminated app.js src")?;
+    let app_js_path = index_html[app_js_start..app_js_start + app_js_end].to_string();
+    assert!(
+        app_js_path.ends_with(".js"),
+        "expected app js path, got {app_js_path}"
+    );
+    assert!(index_html.contains("integrity=\"sha384-"));
 
     // Legacy `/sources` redirects cleanly to `/?tab=sources` (and preserves `?draft=...`)
     for (path, expected_loc) in [
@@ -82,9 +112,19 @@ pub async fn sources_ui_and_sync(
         assert_eq!(header_str(&redir, &header::LOCATION)?, expected_loc);
     }
 
+    let app_js_resp = env.get(&app_js_path).await?;
+    assert_eq!(app_js_resp.status(), StatusCode::OK);
+    let app_js_body = app_js_resp.text().await?;
+    let wasm_bg_path = extract_asset(&app_js_body, "/assets/myctx-web_bg.")?;
+    assert!(
+        wasm_bg_path.ends_with(".wasm"),
+        "expected wasm path, got {wasm_bg_path}"
+    );
+
     for (path, expected_ct) in [
-        ("/assets/app.js", "text/javascript; charset=utf-8"),
-        ("/assets/app.css", "text/css; charset=utf-8"),
+        (app_js_path.as_str(), "text/javascript; charset=utf-8"),
+        (app_css_path.as_str(), "text/css; charset=utf-8"),
+        (wasm_bg_path.as_str(), "application/wasm"),
     ] {
         let resp = env.get(path).await?;
         assert_eq!(resp.status(), StatusCode::OK);
@@ -95,9 +135,16 @@ pub async fn sources_ui_and_sync(
         );
         assert_eq!(header_str(&resp, &header::REFERRER_POLICY)?, "no-referrer");
         assert!(!resp.headers().contains_key("cross-origin-resource-policy"));
-        assert_eq!(header_str(&resp, &header::CACHE_CONTROL)?, "no-cache");
-        assert!(!resp.text().await?.is_empty());
+        assert_eq!(
+            header_str(&resp, &header::CACHE_CONTROL)?,
+            "public, max-age=31536000, immutable"
+        );
+        assert!(resp.headers().contains_key(header::ETAG));
+        assert!(!resp.bytes().await?.is_empty());
     }
+
+    let stale_resp = env.get("/assets/app.js").await?;
+    assert_eq!(stale_resp.status(), StatusCode::NOT_FOUND);
 
     // Unauthenticated GET /api/me
     let anon_me_resp = env.get("/api/me").await?;

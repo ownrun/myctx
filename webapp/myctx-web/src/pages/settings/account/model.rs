@@ -1,6 +1,6 @@
 use std::collections::HashSet;
 
-use myctx_ui::ConfirmDialogSpec;
+use myctx_ui::PendingConfirm;
 use myctx_wire::auth::{AuthAuditEntryView, AuthProviderView, UserIdentityView};
 use uuid::Uuid;
 
@@ -13,11 +13,7 @@ pub(super) enum PendingAccountAction {
     UnlinkIdentity { id: String, label: String },
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(super) struct PendingAccountConfirm {
-    pub(super) spec: ConfirmDialogSpec,
-    pub(super) action: PendingAccountAction,
-}
+pub(super) type PendingAccountConfirm = PendingConfirm<PendingAccountAction>;
 
 #[cfg(test)]
 pub(super) fn format_audit_details(details: &serde_json::Value) -> String {

@@ -16,7 +16,7 @@ use myctx_types::{DocumentTitle, SpaceName, Tag};
 use myctx_ui::{
     AliveGuard, ConfirmDialogSpec, ConfirmModal, FilePreviewModal, GenCounter, Icon, IconName,
     IconSize, MarkdownBodyView, PreviewTarget, format_bytes, format_email_date,
-    format_relative_past, has_blocking_dialog, is_typing_target,
+    format_relative_past, format_short_date_with_year, has_blocking_dialog, is_typing_target,
 };
 use myctx_wire::agents::ApprovalDecision;
 use myctx_wire::auth::UploadCapabilitiesView;
@@ -35,7 +35,8 @@ use super::attachments::AttachmentsPanel;
 use super::history::{HistoryMode, HistoryPanel};
 use super::relations::RelationsPanel;
 use super::secret::SecretPanel;
-use crate::app::{AppOverlayState, ShellContext, render_topbar_search_button};
+use crate::app::AppOverlayState;
+use crate::components::{ResolvedShellTopbar, SidebarExpandButton, TopbarSearchButton};
 use crate::editor::{EditorState, LocalDraftBackup, SaveBanner};
 use crate::routes::{ConsoleRoute, FeedStatusFilter};
 use crate::search_preview::DocumentFocusTarget;
@@ -1144,24 +1145,12 @@ pub fn DocumentReaderView(
         })
     });
 
-    let shell = use_context::<ShellContext>();
-    let is_desktop_rail = Signal::derive(move || shell.is_none_or(|s| s.is_desktop_rail.get()));
-    let show_rail_expand = Signal::derive(move || shell.is_some_and(|s| s.show_rail_expand.get()));
-    let on_expand_rail = Callback::new(move |()| {
-        if let Some(s) = shell {
-            s.on_expand_rail.run(());
-        }
-    });
-    let on_open_mobile_menu = Callback::new(move |()| {
-        if let Some(s) = shell {
-            s.on_open_mobile_menu.run(());
-        }
-    });
-    let on_open_palette = Callback::new(move |()| {
-        if let Some(s) = shell {
-            s.on_open_command_palette.run(());
-        }
-    });
+    let shell = ResolvedShellTopbar::from_context();
+    let is_desktop_rail = shell.is_desktop_rail;
+    let show_rail_expand = shell.show_rail_expand;
+    let on_expand_rail = shell.on_expand_rail;
+    let on_open_mobile_menu = shell.on_open_mobile_menu;
+    let on_open_palette = shell.on_open_palette;
 
     // Background fetch for inspector links and shared agent chips so the right-hand
     // Details Inspector matches Svelte on initial load.
@@ -1247,23 +1236,7 @@ pub fn DocumentReaderView(
         }
     });
 
-    let format_iso_date = |iso: &str| -> String {
-        let parts: Vec<&str> = iso.split('-').collect();
-        if parts.len() == 3
-            && let (Ok(y), Ok(m), Ok(d)) = (
-                parts[0].parse::<i32>(),
-                parts[1].parse::<usize>(),
-                parts[2].parse::<u32>(),
-            )
-            && (1..=12).contains(&m)
-        {
-            const MONTHS: [&str; 12] = [
-                "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
-            ];
-            return format!("{} {d}, {y}", MONTHS[m - 1]);
-        }
-        iso.to_string()
-    };
+    let format_iso_date = |iso: &str| -> String { format_short_date_with_year(iso, None) };
 
     let doc_load_phase = Memo::new(move |_| match doc_state.get() {
         None => DocLoadPhase::Loading,
@@ -1290,17 +1263,7 @@ pub fn DocumentReaderView(
                                 </button>
                             }
                         >
-                            <Show when=move || show_rail_expand.get()>
-                                <button
-                                    type="button"
-                                    class="rail-icon-btn"
-                                    aria-label="Show navigation sidebar"
-                                    title="Show sidebar ([)"
-                                    on:click=move |_| on_expand_rail.run(())
-                                >
-                                    <Icon name=IconName::Sidebar size=IconSize::Sm />
-                                </button>
-                            </Show>
+                            <SidebarExpandButton show=show_rail_expand on_expand=on_expand_rail />
                         </Show>
                         <Show when=move || !is_loaded_ok.get()>
                             <button type="button" class="toolbar-btn" on:click=move |_| on_back(None)>
@@ -1310,7 +1273,7 @@ pub fn DocumentReaderView(
                         </Show>
                     </div>
 
-                    {render_topbar_search_button(on_open_palette)}
+                    <TopbarSearchButton on_open=on_open_palette />
 
                     <div class="canvas-topbar-right">
                         <Show when=move || is_loaded_ok.get()>

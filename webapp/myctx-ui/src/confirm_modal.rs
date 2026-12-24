@@ -10,6 +10,13 @@ pub struct ConfirmDialogSpec {
     pub danger: bool,
 }
 
+/// Pairs an application-specific action payload with its confirmation dialog copy.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PendingConfirm<A> {
+    pub action: A,
+    pub spec: ConfirmDialogSpec,
+}
+
 #[component]
 pub fn ConfirmModal(
     spec: ConfirmDialogSpec,
@@ -19,12 +26,7 @@ pub fn ConfirmModal(
 ) -> impl IntoView {
     let cancel_ref = NodeRef::<leptos::html::Button>::new();
     let confirm_ref = NodeRef::<leptos::html::Button>::new();
-    let previous_focus = StoredValue::new_local(
-        web_sys::window()
-            .and_then(|w| w.document())
-            .and_then(|d| d.active_element())
-            .and_then(|el| el.dyn_into::<web_sys::HtmlElement>().ok()),
-    );
+    let previous_focus = StoredValue::new_local(crate::hooks::capture_active_element());
 
     Effect::new(move || {
         if let Some(btn) = cancel_ref.get() {

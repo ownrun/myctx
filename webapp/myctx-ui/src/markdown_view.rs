@@ -1,10 +1,11 @@
 use std::collections::BTreeSet;
-use std::time::Duration;
 
 use leptos::ev;
 use leptos::prelude::*;
 use myctx_text::markdown::{BlockNode, InlineNode, InternalLinkCanonicalizer, parse_markdown_with};
 
+use crate::copy_button::CopyFeedback;
+use crate::hooks::consume_spa_click;
 use crate::icon::{Icon, IconName, IconSize};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -453,16 +454,7 @@ fn render_block(
 
 #[component]
 fn MarkdownCodeBlock(lang: String, code: String) -> impl IntoView {
-    let alive = crate::hooks::AliveGuard::new();
-    let (copied, set_copied) = signal(false);
-    let timer = StoredValue::new_local(Option::<TimeoutHandle>::None);
-    on_cleanup(move || {
-        let _ = timer.try_update_value(|slot| {
-            if let Some(h) = slot.take() {
-                h.clear();
-            }
-        });
-    });
+    let copy_feedback = CopyFeedback::new();
     let code_copy = code.clone();
     let lang_label = (!lang.is_empty()).then_some(lang);
     view! {
@@ -474,46 +466,20 @@ fn MarkdownCodeBlock(lang: String, code: String) -> impl IntoView {
                 <button
                     type="button"
                     class="md-code-copy"
-                    class:md-code-copy-done=move || copied.get()
+                    class:md-code-copy-done=move || copy_feedback.is_copied()
                     aria-label="Copy code block"
                     on:click=move |_| {
-                        if let Some(window) = web_sys::window() {
-                            let clipboard = window.navigator().clipboard();
-                            let alive_tok = alive.token();
-                            crate::copy_to_clipboard(clipboard.write_text(&code_copy), move |copied| {
-                                if !copied
-                                    || alive_tok.as_ref().is_some_and(|t| {
-                                        !t.load(std::sync::atomic::Ordering::Acquire)
-                                    })
-                                {
-                                    return;
-                                }
-                                let _ = set_copied.try_set(true);
-                                let _ = timer.try_update_value(|slot| {
-                                    if let Some(h) = slot.take() {
-                                        h.clear();
-                                    }
-                                    if let Ok(h) = set_timeout_with_handle(
-                                        move || {
-                                            let _ = set_copied.try_set(false);
-                                        },
-                                        Duration::from_millis(1500),
-                                    ) {
-                                        *slot = Some(h);
-                                    }
-                                });
-                            });
-                        }
+                        copy_feedback.copy(&code_copy, || {});
                     }
                 >
                     {move || {
-                        if copied.get() {
+                        if copy_feedback.is_copied() {
                             view! { <Icon name=IconName::Check size=IconSize::Sm /> }.into_any()
                         } else {
                             view! { <Icon name=IconName::Copy size=IconSize::Sm /> }.into_any()
                         }
                     }}
-                    <span>{move || if copied.get() { "Copied" } else { "Copy" }}</span>
+                    <span>{move || if copy_feedback.is_copied() { "Copied" } else { "Copy" }}</span>
                 </button>
             </div>
             <pre><code>{code}</code></pre>
@@ -558,16 +524,9 @@ fn render_inlines(
                                 href=canon_href
                                 class="md-doc-link"
                                 on:click=move |ev: ev::MouseEvent| {
-                                    if ev.button() != 0
-                                        || ev.default_prevented()
-                                        || ev.meta_key()
-                                        || ev.ctrl_key()
-                                        || ev.shift_key()
-                                        || ev.alt_key()
-                                    {
+                                    if ev.default_prevented() || !consume_spa_click(&ev) {
                                         return;
                                     }
-                                    ev.prevent_default();
                                     let _ = on_navigate_href.try_run(click_href.clone());
                                 }
                             >

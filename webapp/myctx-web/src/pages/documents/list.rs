@@ -7,9 +7,10 @@ use leptos::task::spawn_local;
 use myctx_http_client::{ApiClientError, ConsoleApi};
 use myctx_types::{SourcePrefix, SpaceName};
 use myctx_ui::{
-    AliveGuard, DropdownAlign, DropdownMenu, DropdownOption, DropdownVariant, FolderMascot,
-    GenCounter, Icon, IconName, IconSize, JsTimeoutHandle, MascotScene, clean_browse_snippet,
-    format_relative_past, has_blocking_dialog, is_typing_target, set_js_timeout,
+    ActiveFilterChip, AliveGuard, DropdownAlign, DropdownMenu, DropdownOption, DropdownVariant,
+    EmptyState, FlashError, GenCounter, Icon, IconName, IconSize, JsTimeoutHandle, LoadingBox,
+    MascotScene, clean_browse_snippet, format_relative_past, has_blocking_dialog, is_typing_target,
+    set_js_timeout,
 };
 use myctx_wire::content::{
     ContentBulkArchiveRequest, ContentDocumentSummary, ContentOverviewResponse, DocumentsQuery,
@@ -18,7 +19,8 @@ use myctx_wire::content::{
 use uuid::Uuid;
 use wasm_bindgen::JsCast;
 
-use crate::app::{AppOverlayState, ShellContext, render_topbar_search_button};
+use crate::app::AppOverlayState;
+use crate::components::{ResolvedShellTopbar, SidebarExpandButton, TopbarSearchButton};
 use crate::routes::{ConsoleRoute, SettingsRoute};
 use crate::search_preview::{PreviewFetchState, PreviewHandoffSlot, SearchPreviewHandle};
 
@@ -754,19 +756,11 @@ pub fn DocumentsView(
         }
     });
 
-    let shell = use_context::<ShellContext>();
-    let is_desktop_rail = Signal::derive(move || shell.is_none_or(|s| s.is_desktop_rail.get()));
-    let show_rail_expand = Signal::derive(move || shell.is_some_and(|s| s.show_rail_expand.get()));
-    let on_expand_rail = Callback::new(move |()| {
-        if let Some(s) = shell {
-            s.on_expand_rail.run(());
-        }
-    });
-    let on_open_palette = Callback::new(move |()| {
-        if let Some(s) = shell {
-            s.on_open_command_palette.run(());
-        }
-    });
+    let shell = ResolvedShellTopbar::from_context();
+    let is_desktop_rail = shell.is_desktop_rail;
+    let show_rail_expand = shell.show_rail_expand;
+    let on_expand_rail = shell.on_expand_rail;
+    let on_open_palette = shell.on_open_palette;
 
     let (keyword_filter_open, set_keyword_filter_open) = signal(false);
     let show_keyword_input = Signal::derive(move || {
@@ -1053,17 +1047,7 @@ pub fn DocumentsView(
                 <div class="canvas-topbar">
                     <div class="canvas-topbar-inner">
                         <div class="canvas-topbar-left">
-                            <Show when=move || show_rail_expand.get()>
-                                <button
-                                    type="button"
-                                    class="rail-icon-btn"
-                                    aria-label="Show navigation sidebar"
-                                    title="Show sidebar ([)"
-                                    on:click=move |_| on_expand_rail.run(())
-                                >
-                                    <Icon name=IconName::Sidebar size=IconSize::Sm />
-                                </button>
-                            </Show>
+                            <SidebarExpandButton show=show_rail_expand on_expand=on_expand_rail />
 
                             <nav class="topbar-breadcrumbs topbar-breadcrumbs-primary" aria-label="Collection scope">
                                 <div
@@ -1124,7 +1108,7 @@ pub fn DocumentsView(
                             </nav>
                         </div>
 
-                        {render_topbar_search_button(on_open_palette)}
+                        <TopbarSearchButton on_open=on_open_palette />
 
                         <div class="canvas-topbar-right">
                             <Show when=move || show_keyword_input.get()>
@@ -1415,10 +1399,9 @@ pub fn DocumentsView(
                         {move || origin.get().map(|orig| {
                             let label = if orig == "email" { "From connectors" } else { "Notes & docs" };
                             view! {
-                                <button
-                                    type="button"
-                                    class="active-filter-pill"
-                                    on:click=move |_| emit_route(
+                                <ActiveFilterChip
+                                    label=label
+                                    on_remove=Callback::new(move |_| emit_route(
                                         build_current_route(
                                             space.get_untracked(),
                                             query.get_untracked(),
@@ -1430,18 +1413,14 @@ pub fn DocumentsView(
                                             archived.get_untracked(),
                                         ),
                                         false,
-                                    )
-                                >
-                                    <span>{label}</span>
-                                    <Icon name=IconName::Close size=IconSize::Sm />
-                                </button>
+                                    ))
+                                />
                             }
                         })}
                         {move || expiring.get().then(|| view! {
-                            <button
-                                type="button"
-                                class="active-filter-pill"
-                                on:click=move |_| emit_route(
+                            <ActiveFilterChip
+                                label="Expiring soon"
+                                on_remove=Callback::new(move |_| emit_route(
                                     build_current_route(
                                         space.get_untracked(),
                                         query.get_untracked(),
@@ -1453,17 +1432,13 @@ pub fn DocumentsView(
                                         archived.get_untracked(),
                                     ),
                                     false,
-                                )
-                            >
-                                <span>"Expiring soon"</span>
-                                <Icon name=IconName::Close size=IconSize::Sm />
-                            </button>
+                                ))
+                            />
                         })}
                         {move || archived.get().then(|| view! {
-                            <button
-                                type="button"
-                                class="active-filter-pill"
-                                on:click=move |_| emit_route(
+                            <ActiveFilterChip
+                                label="Archived"
+                                on_remove=Callback::new(move |_| emit_route(
                                     build_current_route(
                                         space.get_untracked(),
                                         query.get_untracked(),
@@ -1475,19 +1450,15 @@ pub fn DocumentsView(
                                         false,
                                     ),
                                     false,
-                                )
-                            >
-                                <span>"Archived"</span>
-                                <Icon name=IconName::Close size=IconSize::Sm />
-                            </button>
+                                ))
+                            />
                         })}
                         {move || source_prefix.get().map(|src| {
                             let label = format!("Source: {src}");
                             view! {
-                                <button
-                                    type="button"
-                                    class="active-filter-pill"
-                                    on:click=move |_| emit_route(
+                                <ActiveFilterChip
+                                    label=label
+                                    on_remove=Callback::new(move |_| emit_route(
                                         build_current_route(
                                             space.get_untracked(),
                                             query.get_untracked(),
@@ -1499,11 +1470,8 @@ pub fn DocumentsView(
                                             archived.get_untracked(),
                                         ),
                                         false,
-                                    )
-                                >
-                                    <span>{label}</span>
-                                    <Icon name=IconName::Close size=IconSize::Sm />
-                                </button>
+                                    ))
+                                />
                             }
                         })}
                         {move || tags.get().into_iter().map(|t| {
@@ -1511,15 +1479,11 @@ pub fn DocumentsView(
                             let aria_lbl = format!("Remove tag filter #{t}");
                             let remove_t = t;
                             view! {
-                                <button
-                                    type="button"
-                                    class="active-filter-pill"
-                                    aria-label=aria_lbl
-                                    on:click=move |_| toggle_tag(remove_t.clone())
-                                >
-                                    <span>{label}</span>
-                                    <Icon name=IconName::Close size=IconSize::Sm />
-                                </button>
+                                <ActiveFilterChip
+                                    label=label
+                                    aria_label=aria_lbl
+                                    on_remove=Callback::new(move |_| toggle_tag(remove_t.clone()))
+                                />
                             }
                         }).collect_view()}
                         <button
@@ -1586,24 +1550,15 @@ pub fn DocumentsView(
                 </Show>
 
                 {move || error.get().map(|msg| view! {
-                    <div class="flash flash-err" role="alert">
-                        <span class="flash-content">
-                            <span class="flash-icon"><Icon name=IconName::Alert size=IconSize::Sm /></span>
-                            <span>{msg}</span>
-                        </span>
-                        <button
-                            type="button"
-                            class="btn btn-sm"
-                            on:click=move |_| set_retry_nonce.update(|n| *n = n.saturating_add(1))
-                        >
-                            "Retry"
-                        </button>
-                    </div>
+                    <FlashError
+                        message=msg
+                        on_retry=Callback::new(move |()| set_retry_nonce.update(|n| *n = n.saturating_add(1)))
+                    />
                 })}
 
                 <Show
                     when=move || !loading.get() || !items.get().is_empty()
-                    fallback=|| view! { <div class="loading-box" role="status">"Loading documents..."</div> }
+                    fallback=|| view! { <LoadingBox message="Loading documents..." /> }
                 >
                     <Show
                         when=move || !items.get().is_empty()
@@ -1613,18 +1568,17 @@ pub fn DocumentsView(
                             }
                             let filtered = has_any_filter();
                             view! {
-                                <section class="surface-box empty-state">
-                                    <FolderMascot scene=if filtered { MascotScene::Search } else { MascotScene::Empty } />
-                                    <h2>{if filtered { "No matching documents" } else { "No documents saved yet" }}</h2>
-                                    <p>
-                                        {if filtered {
-                                            "Try a different search or clear your filters."
-                                        } else if sources_enabled {
-                                            "Connect a source or ask your AI assistant to save a note."
-                                        } else {
-                                            "Connect your AI assistant and ask it to save a note."
-                                        }}
-                                    </p>
+                                <EmptyState
+                                    scene=if filtered { MascotScene::Search } else { MascotScene::Empty }
+                                    title=if filtered { "No matching documents" } else { "No documents saved yet" }
+                                    description=if filtered {
+                                        "Try a different search or clear your filters."
+                                    } else if sources_enabled {
+                                        "Connect a source or ask your AI assistant to save a note."
+                                    } else {
+                                        "Connect your AI assistant and ask it to save a note."
+                                    }
+                                >
                                     {if filtered {
                                         view! {
                                             <button
@@ -1657,7 +1611,7 @@ pub fn DocumentsView(
                                             </div>
                                         }.into_any()
                                     }}
-                                </section>
+                                </EmptyState>
                             }.into_any()
                         }
                     >

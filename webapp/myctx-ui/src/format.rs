@@ -13,28 +13,45 @@ pub fn format_bytes(bytes: u64) -> String {
     }
 }
 
-const MONTHS: [&str; 12] = [
+pub const SHORT_MONTHS: [&str; 12] = [
     "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
 ];
+
+/// Local midnight (00:00:00.000) of today in milliseconds since the Unix epoch.
+#[cfg(target_arch = "wasm32")]
+pub fn start_of_today_ms() -> f64 {
+    let now = js_sys::Date::new_0();
+    js_sys::Date::new_with_year_month_day(
+        now.get_full_year(),
+        now.get_month() as i32,
+        now.get_date() as i32,
+    )
+    .get_time()
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+pub fn start_of_today_ms() -> f64 {
+    0.0
+}
 
 /// Format an ISO-8601 date prefix (`YYYY-MM-DD...`) as `"Jan 5"` or `"Jan 5, 2025"` when in a different year.
 pub fn format_short_date_with_year(iso: &str, current_year: Option<i32>) -> String {
     let trimmed = iso.trim();
-    if trimmed.len() < 10 {
+    let Some(prefix) = trimmed.get(..10) else {
         return trimmed.to_string();
-    }
-    let bytes = trimmed.as_bytes();
-    if bytes[4] != b'-' || bytes[7] != b'-' {
+    };
+    let bytes = prefix.as_bytes();
+    if !prefix.is_ascii() || bytes[4] != b'-' || bytes[7] != b'-' {
         return trimmed.to_string();
     }
     let (Ok(year), Ok(month), Ok(day)) = (
-        trimmed[0..4].parse::<i32>(),
-        trimmed[5..7].parse::<usize>(),
-        trimmed[8..10].parse::<u32>(),
+        prefix[0..4].parse::<i32>(),
+        prefix[5..7].parse::<usize>(),
+        prefix[8..10].parse::<u32>(),
     ) else {
         return trimmed.to_string();
     };
-    let Some(month_name) = month.checked_sub(1).and_then(|idx| MONTHS.get(idx)) else {
+    let Some(month_name) = month.checked_sub(1).and_then(|idx| SHORT_MONTHS.get(idx)) else {
         return trimmed.to_string();
     };
     if current_year == Some(year) {

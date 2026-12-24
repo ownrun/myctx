@@ -42,11 +42,9 @@ def path_cases():
         ("examples/demo/stories.sql", {"demo", "preview"}),
         ("examples/demo/home-policy.pdf", {"demo", "pdf", "preview"}),
         ("postgres/tests/example file.sql", {"sql"}),
-        ("server/myctx-http/ui/package.json", {"console", "dependencies", "package", "webapp", "demo"}),
         ("server/myctx/assets/icon.svg", server),
-        ("server/myctx-http/ui/src/App.svelte", {"console"}),
-        ("server/myctx-http/ui/dist/index.html", server | {"console", "demo"}),
-        ("server/myctx-http/ui/package-lock.json", {"console", "dependencies", "package", "webapp", "demo"}),
+        ("webapp/myctx-web/dist/index.html", server | {"webapp", "demo"}),
+        ("scripts/build-web.sh", {"webapp"}),
         ("examples/demo/compose.yaml", {"demo"}),
         ("examples/demo/demo.toml", {"demo", "rust"}),
         ("examples/integrations/rauthy-external-as/myctx.toml", {"agent", "rust"}),
@@ -73,14 +71,14 @@ def path_cases():
         (".github/docker/restore_pg.sh", {"rust", "operations", "package"}),
         (".github/release.py", {"mcp", "package"}),
         ("server/myctx/src/pdf.rs", server | {"format", "package"}),
-        (".github/actions/browser/action.yml", {"console", "demo", "webapp"}),
-        ("server/myctx-http/ui/tests/browser.mjs", {"console", "demo", "webapp"}),
+        ("webapp/myctx-browser-tests/Cargo.toml", server | {"format", "dependencies", "package", "webapp", "demo"}),
+        ("webapp/myctx-browser-tests/src/lib.rs", {"format", "demo", "webapp"}),
         (".github/docker/verify_registry.sh", {"package"}),
         (".github/docker/fixtures/persistence.sql", {"package"}),
         ("examples/demo/records.sql", {"preview"}),
-        ("server/myctx-http/ui/tests/demo.browser.mjs", {"demo"}),
-        ("server/myctx-http/ui/tests/wasm.browser.mjs", {"webapp"}),
-        ("server/myctx-http/ui/tests/wasm/feed.mjs", {"webapp"}),
+        ("webapp/myctx-browser-tests/tests/demo.rs", {"format", "demo"}),
+        ("webapp/myctx-browser-tests/tests/wasm.rs", {"format", "webapp"}),
+        ("webapp/myctx-browser-tests/tests/wasm/feed.rs", {"format", "webapp"}),
         ("postgres/migrations/invalid.md", {"sql"}),
         ("postgres/tests/permissions.sql", {"sql"}),
         ("postgres/benchmarks/search_previews.sql", set()),
@@ -93,7 +91,6 @@ def path_cases():
         ("server/myctx-store/tests/indexing/main.rs", {"format", "rust", "components"}),
         ("server/myctx-files/tests/links.rs", {"format", "rust", "components"}),
         ("server/myctx-sources/tests/drafts.rs", {"format", "rust", "components"}),
-        ("server/myctx-http/ui/tests/browser.ts", {"console"}),
         ("webapp/myctx-web/style.css", {"webapp"}),
         ("webapp/myctx-web/src/app.rs", {"format", "webapp"}),
         ("webapp/myctx-web/Trunk.toml", {"webapp"}),
@@ -256,13 +253,6 @@ class RepositoryChecks(unittest.TestCase):
             (root / "postgres/migrations/invalid.sql").touch()
             with self.assertRaisesRegex(SystemExit, "Invalid migration path"):
                 history.migrations(snapshot(), cwd=root)
-
-    def test_license_check_covers_uninstalled_platform_packages(self):
-        for license_id in ("MIT", "GPL-3.0-only", "MPL-2.0", None):
-            with self.subTest(license_id=license_id):
-                info = {"os": ["win32"], "optional": True, "license": license_id}
-                errors = check.check_licenses({"node_modules/sample": info})
-                self.assertEqual(bool(errors), license_id != "MIT")
 
     def test_character_rule(self):
         errors = []

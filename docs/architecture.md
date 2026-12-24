@@ -12,7 +12,7 @@
 
 One Rust binary serves:
 
-- **HTTP API & Web console** ([`server/myctx-http/`](../server/myctx-http/)): console API, authentication routes, file links and embedded Svelte UI.
+- **HTTP API & Web console** ([`server/myctx-http/`](../server/myctx-http/)): console API, authentication routes, file links and embedded Leptos WebAssembly UI ([`webapp/`](../webapp/)).
 - **MCP endpoint** ([`server/myctx-mcp/`](../server/myctx-mcp/)): stateless Streamable HTTP `/mcp` tools.
 - **File services** ([`server/myctx-files/`](../server/myctx-files/)): file storage, transfer limits and redemption of short-lived capabilities.
 

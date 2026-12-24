@@ -29,3 +29,4 @@ check_tree myctx-ui "$webapp"
 check_tree myctx-ui "$webapp" wasm32-unknown-unknown
 check_tree myctx-web "$webapp"
 check_tree myctx-web "$webapp" wasm32-unknown-unknown
+check_tree myctx-browser-tests 'sqlx(-| )|myctx-(core|store|sources|http|mcp|oauth|files|blobs|config) '

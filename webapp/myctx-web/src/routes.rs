@@ -951,10 +951,7 @@ pub fn extract_url_flash(search: &str) -> Option<(FlashKind, String)> {
 /// (401 Unauthorized / `eligibility_recheck_required`, or 403 `fresh_auth_required` with a
 /// reauthentication URL). Ordinary 403 errors (such as CSRF or permission failures) return `false`.
 pub fn is_auth_redirect_error(err: &ApiClientError) -> bool {
-    err.is_unauthorized()
-        || (err.status == 403
-            && err.code.as_deref() == Some("fresh_auth_required")
-            && err.reauth_url.is_some())
+    err.requires_auth_redirect()
 }
 
 /// Extract a one-time agent source setup draft token (`?draft=<tok>`) from `window.location.search`.

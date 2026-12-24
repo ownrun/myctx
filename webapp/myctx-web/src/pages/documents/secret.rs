@@ -7,15 +7,14 @@ use leptos::prelude::*;
 use leptos::task::spawn_local;
 use myctx_http_client::{ApiClientError, ConsoleApi};
 use myctx_ui::{
-    AliveGuard, ConfirmDialogSpec, ConfirmModal, GenCounter, Icon, IconName, IconSize,
-    format_relative_past,
+    AliveGuard, ConfirmDialogSpec, ConfirmModal, CopyButton, GenCounter, Icon, IconName, IconSize,
+    KeyedCopyFeedback, format_relative_past,
 };
 use myctx_wire::agents::{ApprovalDecision, SecretApprovalView};
 use myctx_wire::content::{
     ContentDocumentDetailResponse, PutSecretRequest, SecretRevealRequest, SecretRevealResponse,
     SecretVersionsResponse,
 };
-use wasm_bindgen_futures::JsFuture;
 
 const MAX_SECRET_FIELDS: usize = 64;
 const MAX_KEY_CHARS: usize = 128;
@@ -159,14 +158,13 @@ pub fn SecretPanel(
     let api_store = StoredValue::new(api);
     let next_row_id = StoredValue::new(1u64);
     let tick_timer = StoredValue::new_local(Option::<IntervalHandle>::None);
-    let copy_timer = StoredValue::new_local(Option::<TimeoutHandle>::None);
+    let secret_copy = KeyedCopyFeedback::new();
 
     let (own_revealed, set_own_revealed) = signal(Option::<SecretRevealResponse>::None);
     let (own_countdown_secs, set_own_countdown_secs) = signal(0u32);
     let revealed = shared_revealed.unwrap_or(own_revealed);
     let countdown_secs = shared_countdown.unwrap_or(own_countdown_secs);
     let (_unmasked_keys, set_unmasked_keys) = signal(BTreeSet::<String>::new());
-    let (copied_key, set_copied_key) = signal(Option::<String>::None);
 
     let (versions, set_versions) =
         signal(Option::<Result<SecretVersionsResponse, ApiClientError>>::None);
@@ -253,11 +251,6 @@ pub fn SecretPanel(
         if on_clear_shared_revealed.is_none() {
             clear_revealed();
         }
-        copy_timer.update_value(|slot| {
-            if let Some(h) = slot.take() {
-                h.clear();
-            }
-        });
         let _ = on_dirty_change.try_run(false);
     });
 
@@ -885,8 +878,6 @@ pub fn SecretPanel(
                                         let granted_to = agents_map.get(&k).cloned().unwrap_or_default();
                                         let k_copy = k.clone();
                                         let k_copied_cls = k.clone();
-                                        let k_copied_icon = k.clone();
-                                        let k_copied_lbl = k.clone();
                                         let v_copy = v.clone();
                                         view! {
                                             <div class="vault-kv-row" class:row-highlight=is_hl>
@@ -904,62 +895,15 @@ pub fn SecretPanel(
                                                     })}
                                                 </div>
                                                 <code class="vault-kv-val">{v}</code>
-                                                <button
-                                                    type="button"
+                                                <CopyButton
                                                     class="btn btn-sm secret-copy-btn"
-                                                    class:btn-active-subtle=move || copied_key.get().as_deref() == Some(k_copied_cls.as_str())
-                                                    on:click=move |_| {
-                                                        let Some(alive_tok) = alive.token() else {
-                                                            return;
-                                                        };
-                                                        if let Some(w) = web_sys::window() {
-                                                            let p = w.navigator().clipboard().write_text(&v_copy);
-                                                            let key_mark = k_copy.clone();
-                                                            spawn_local(async move {
-                                                                let res = JsFuture::from(p).await;
-                                                                if !alive_tok.load(Ordering::Acquire) {
-                                                                    return;
-                                                                }
-                                                                match res {
-                                                                    Ok(_) => {
-                                                                        let _ = set_copied_key.try_set(Some(key_mark));
-                                                                        copy_timer.update_value(|slot| {
-                                                                            if let Some(h) = slot.take() {
-                                                                                h.clear();
-                                                                            }
-                                                                            if let Ok(h) = set_timeout_with_handle(
-                                                                                move || {
-                                                                                    let _ = set_copied_key.try_set(None);
-                                                                                },
-                                                                                Duration::from_millis(1500),
-                                                                            ) {
-                                                                                *slot = Some(h);
-                                                                            }
-                                                                        });
-                                                                    }
-                                                                    Err(_) => {
-                                                                        let _ = on_flash.try_run("Clipboard permission denied.".to_string());
-                                                                    }
-                                                                }
-                                                            });
-                                                        }
-                                                    }
-                                                >
-                                                    {move || {
-                                                        if copied_key.get().as_deref() == Some(k_copied_icon.as_str()) {
-                                                            view! { <Icon name=IconName::Check size=IconSize::Sm /> }.into_any()
-                                                        } else {
-                                                            view! { <Icon name=IconName::Copy size=IconSize::Sm /> }.into_any()
-                                                        }
-                                                    }}
-                                                    <span>
-                                                        {move || if copied_key.get().as_deref() == Some(k_copied_lbl.as_str()) {
-                                                            "Copied"
-                                                        } else {
-                                                            "Copy"
-                                                        }}
-                                                    </span>
-                                                </button>
+                                                    copied=Signal::derive(move || secret_copy.is_copied(&k_copied_cls))
+                                                    on_click=Callback::new(move |()| {
+                                                        secret_copy.copy(k_copy.clone(), &v_copy, move || {
+                                                            let _ = on_flash.try_run("Clipboard permission denied.".to_string());
+                                                        });
+                                                    })
+                                                />
                                             </div>
                                         }
                                     }).collect_view()}
