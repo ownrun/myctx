@@ -71,7 +71,9 @@ impl PgAdvisoryLockGuard {
                     .unwrap_or(false);
             if !unlocked {
                 // Never return a connection with a potentially held advisory lock to the pool.
-                let _ = conn.close().await;
+                if let Err(err) = conn.close().await {
+                    tracing::warn!(error = %err, "failed to close advisory lock connection");
+                }
             }
         }
     }
@@ -85,7 +87,9 @@ impl Drop for PgAdvisoryLockGuard {
             let detached = conn.detach();
             if let Ok(handle) = tokio::runtime::Handle::try_current() {
                 handle.spawn(async move {
-                    let _ = detached.close().await;
+                    if let Err(err) = detached.close().await {
+                        tracing::warn!(error = %err, "failed to close detached advisory lock connection");
+                    }
                 });
             }
         }

@@ -247,6 +247,8 @@ pub fn app_error_response(err: AppError) -> Response {
     let payload = err.mcp_error_payload();
     if matches!(err, AppError::BadGateway(_)) {
         tracing::warn!(error = %err, "upstream connector request failed");
+    } else if matches!(err, AppError::Io(_) | AppError::Internal(_)) {
+        err.log_hidden_cause();
     } else if status.is_server_error() {
         tracing::error!(error = %err, "console API internal error");
     }

@@ -144,11 +144,18 @@ pub fn AccessPanel(
             return;
         };
         spawn_local(async move {
-            if let Ok(resp) = client.circles(false).await
-                && alive_tok.load(Ordering::Acquire)
-            {
-                let _ = set_known_users.try_set(resp.known_users);
-                let _ = set_all_circles.try_set(resp.circles);
+            match client.circles(false).await {
+                Ok(resp) if alive_tok.load(Ordering::Acquire) => {
+                    let _ = set_known_users.try_set(resp.known_users);
+                    let _ = set_all_circles.try_set(resp.circles);
+                }
+                Ok(_) => {}
+                Err(_) => {
+                    let _ = on_flash.try_run(
+                        "Could not load circles. People with access through circles may be missing."
+                            .to_string(),
+                    );
+                }
             }
         });
     });
@@ -232,6 +239,7 @@ pub fn AccessPanel(
         spawn_local(async move {
             let res = client.move_document_space(doc_now.id, &req).await;
             if !alive_tok.load(Ordering::Acquire) {
+                myctx_ui::report_browser_error(res, "change document access");
                 return;
             }
             match res {
@@ -290,6 +298,7 @@ pub fn AccessPanel(
         spawn_local(async move {
             let res = client.add_document_member(doc_now.id, &req).await;
             if !alive_tok.load(Ordering::Acquire) {
+                myctx_ui::report_browser_error(res, "change document access");
                 return;
             }
             match res {
@@ -349,6 +358,7 @@ pub fn AccessPanel(
         spawn_local(async move {
             let res = client.link_document_circle(doc_now.id, &req).await;
             if !alive_tok.load(Ordering::Acquire) {
+                myctx_ui::report_browser_error(res, "change document access");
                 return;
             }
             match res {
@@ -399,6 +409,7 @@ pub fn AccessPanel(
                 )
                 .await;
             if !alive_tok.load(Ordering::Acquire) {
+                myctx_ui::report_browser_error(res, "change document access");
                 return;
             }
             let _ = set_busy_row.try_set(None);
@@ -446,6 +457,7 @@ pub fn AccessPanel(
                         .remove_document_member(doc_id, &uname, &OptionalReasonRequest::default())
                         .await;
                     if !alive_tok.load(Ordering::Acquire) {
+                        myctx_ui::report_browser_error(res, "change document access");
                         return;
                     }
                     let _ = set_busy_row.try_set(None);
@@ -485,6 +497,7 @@ pub fn AccessPanel(
                         .unlink_document_circle(doc_id, &cname, &OptionalReasonRequest::default())
                         .await;
                     if !alive_tok.load(Ordering::Acquire) {
+                        myctx_ui::report_browser_error(res, "change document access");
                         return;
                     }
                     let _ = set_busy_row.try_set(None);
@@ -948,6 +961,7 @@ pub fn AccessPanel(
                                                                     &SetCircleAccessRequest { access: new_acc, reason: None },
                                                                 ).await;
                                                                 if !alive_tok.load(Ordering::Acquire) {
+                                                                    myctx_ui::report_browser_error(res, "change document access");
                                                                     return;
                                                                 }
                                                                 let _ = set_busy_row.try_set(None);

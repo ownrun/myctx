@@ -481,7 +481,9 @@ pub async fn cmd_check(pool: &PgPool) -> Result<()> {
                 }
             }
         }
-        let _ = probe_tx.rollback().await;
+        if let Err(err) = probe_tx.rollback().await {
+            tracing::warn!(error = %err, "probe transaction rollback failed");
+        }
     } else {
         identity_issues.push("missing table context.users".to_string());
     }

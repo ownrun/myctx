@@ -3027,6 +3027,7 @@ dependencies = [
  "tower",
  "tower-http 0.7.1",
  "tracing",
+ "tracing-subscriber",
  "url",
  "uuid",
 ]
@@ -3238,6 +3239,7 @@ dependencies = [
  "myctx-wire",
  "uuid",
  "wasm-bindgen",
+ "wasm-bindgen-futures",
  "web-sys",
 ]
 

@@ -237,15 +237,26 @@ async fn sleep_abortable(ms: u32, signal: &web_sys::AbortSignal) -> bool {
             move || {
                 *timer_slot_for_timer.borrow_mut() = None;
                 if let Some(cb) = abort_cb_for_timer.borrow_mut().take() {
-                    let _ = sig_for_timer
-                        .remove_event_listener_with_callback("abort", cb.as_ref().unchecked_ref());
+                    myctx_ui::report_browser_error(
+                        sig_for_timer.remove_event_listener_with_callback(
+                            "abort",
+                            cb.as_ref().unchecked_ref(),
+                        ),
+                        "remove abort listener",
+                    );
                 }
-                let _ = resolve_timer.call0(&wasm_bindgen::JsValue::NULL);
+                myctx_ui::report_browser_error(
+                    resolve_timer.call0(&wasm_bindgen::JsValue::NULL),
+                    "finish upload delay",
+                );
             },
             Duration::from_millis(u64::from(ms)),
         ) else {
             // Never leave the promise unsettled if timer registration fails.
-            let _ = resolve.call0(&wasm_bindgen::JsValue::NULL);
+            myctx_ui::report_browser_error(
+                resolve.call0(&wasm_bindgen::JsValue::NULL),
+                "finish upload delay",
+            );
             return;
         };
         *timer_slot.borrow_mut() = Some(handle);
@@ -258,10 +269,16 @@ async fn sleep_abortable(ms: u32, signal: &web_sys::AbortSignal) -> bool {
                 h.clear();
             }
             if let Some(cb) = abort_cb_for_abort.borrow_mut().take() {
-                let _ = sig_for_abort
-                    .remove_event_listener_with_callback("abort", cb.as_ref().unchecked_ref());
+                myctx_ui::report_browser_error(
+                    sig_for_abort
+                        .remove_event_listener_with_callback("abort", cb.as_ref().unchecked_ref()),
+                    "remove abort listener",
+                );
             }
-            let _ = resolve_abort.call0(&wasm_bindgen::JsValue::NULL);
+            myctx_ui::report_browser_error(
+                resolve_abort.call0(&wasm_bindgen::JsValue::NULL),
+                "finish upload delay",
+            );
         });
         if signal
             .add_event_listener_with_callback("abort", on_abort.as_ref().unchecked_ref())
@@ -272,10 +289,13 @@ async fn sleep_abortable(ms: u32, signal: &web_sys::AbortSignal) -> bool {
             if let Some(h) = timer_slot.borrow_mut().take() {
                 h.clear();
             }
-            let _ = resolve.call0(&wasm_bindgen::JsValue::NULL);
+            myctx_ui::report_browser_error(
+                resolve.call0(&wasm_bindgen::JsValue::NULL),
+                "finish upload delay",
+            );
         }
     });
-    let _ = JsFuture::from(promise).await;
+    myctx_ui::report_browser_error(JsFuture::from(promise).await, "finish upload delay");
     !signal.aborted()
 }
 
@@ -376,17 +396,7 @@ pub fn AttachmentsPanel(
         };
         let _ = files.get();
         let dom_id = format!("attachment-row-{target_id}");
-        let _ = set_timeout_with_handle(
-            move || {
-                if let Some(el) = web_sys::window()
-                    .and_then(|w| w.document())
-                    .and_then(|d| d.get_element_by_id(&dom_id))
-                {
-                    el.scroll_into_view();
-                }
-            },
-            Duration::ZERO,
-        );
+        myctx_ui::hooks::scroll_into_view_deferred(dom_id);
     });
     let user_id_store = StoredValue::new(user_id.clone());
     let uploads_store = StoredValue::new(uploads.clone());
@@ -822,7 +832,10 @@ pub fn AttachmentsPanel(
                         PendingInitAction::Cancel => {
                             if let Some(sess) = session.take() {
                                 remove_stored_session(sess.upload_id);
-                                let _ = client.multipart_abort(document_id, sess.upload_id).await;
+                                myctx_ui::report_browser_error(
+                                    client.multipart_abort(document_id, sess.upload_id).await,
+                                    "abort multipart upload",
+                                );
                             }
                             active_file_handle.set_value(None);
                             let saved =
@@ -895,9 +908,12 @@ pub fn AttachmentsPanel(
                                     || deferred == PendingInitAction::Cancel
                                 {
                                     run.finish();
-                                    let _ = client
-                                        .multipart_abort(document_id, init_resp.upload_id)
-                                        .await;
+                                    myctx_ui::report_browser_error(
+                                        client
+                                            .multipart_abort(document_id, init_resp.upload_id)
+                                            .await,
+                                        "abort multipart upload",
+                                    );
                                     if alive_tok.load(Ordering::Acquire)
                                         && deferred == PendingInitAction::Cancel
                                     {
@@ -1599,10 +1615,11 @@ pub fn AttachmentsPanel(
             return;
         };
         spawn_local(async move {
-            if let Ok(list) = client.secret_approvals(Some(document_id)).await
-                && alive_tok.load(Ordering::Acquire)
-            {
-                let _ = set_file_approvals.try_set(list);
+            match client.secret_approvals(Some(document_id)).await {
+                Ok(list) if alive_tok.load(Ordering::Acquire) => {
+                    let _ = set_file_approvals.try_set(list);
+                }
+                res => myctx_ui::report_browser_error(res, "load secret approvals"),
             }
         });
     });
@@ -1654,6 +1671,7 @@ pub fn AttachmentsPanel(
         spawn_local(async move {
             let res = client.set_file_protection(fid, !was_secret).await;
             if !alive_tok.load(Ordering::Acquire) {
+                myctx_ui::report_browser_error(res, "change file protection");
                 return;
             }
             match res {
@@ -2260,8 +2278,10 @@ pub fn AttachmentsPanel(
                                                                             aria-label="Copy external URI"
                                                                             on:click=move |_| {
                                                                                 if let Some(w) = web_sys::window() {
-                                                                                    let _ = w.navigator().clipboard().write_text(&uri_copy);
-                                                                                    let _ = on_flash.try_run("External URI copied.".to_string());
+                                                                                    myctx_ui::copy_to_clipboard(w.navigator().clipboard().write_text(&uri_copy), move |copied| {
+                                                                                        let message = if copied { "External URI copied." } else { "Could not copy external URI." };
+                                                                                        let _ = on_flash.try_run(message.to_string());
+                                                                                    });
                                                                                 }
                                                                             }
                                                                         >

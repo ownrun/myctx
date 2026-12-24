@@ -317,10 +317,14 @@ pub async fn run_s3_provider_qualification(
 
     if res.is_err() {
         // Best-effort cleanup so failed probes never strand billable MPUs or stray objects.
-        if let Some((k, uid)) = open_mpu {
-            let _ = client.abort_multipart_upload(&k, &uid).await;
+        if let Some((k, uid)) = open_mpu
+            && let Err(err) = client.abort_multipart_upload(&k, &uid).await
+        {
+            tracing::warn!(key = %k, upload_id = %uid, error = %err, "failed to abort probe multipart upload");
         }
-        let _ = client.delete_objects(&[cas_key, mpu_key, abort_key]).await;
+        if let Err(err) = client.delete_objects(&[cas_key, mpu_key, abort_key]).await {
+            tracing::warn!(error = %err, "failed to delete probe objects");
+        }
     }
 
     res

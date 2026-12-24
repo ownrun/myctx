@@ -1508,7 +1508,11 @@ fn restic_backup_script_smoke_and_sanity_guards() -> Result<()> {
         std::env::var("PATH").unwrap_or_default()
     );
     let run_script = || -> Result<std::process::Output> {
-        let _ = fs::remove_file(&restic_log);
+        if let Err(err) = fs::remove_file(&restic_log)
+            && err.kind() != std::io::ErrorKind::NotFound
+        {
+            tracing::warn!(error = %err, "failed to clean up temporary path");
+        }
         Ok(Command::new("/bin/bash")
             .arg(&script_path)
             .env("PATH", &base_path_env)

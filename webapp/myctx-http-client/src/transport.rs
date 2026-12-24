@@ -91,8 +91,9 @@ impl Drop for BrowserTimer {
         if let Some(window) = web_sys::window()
             && let Ok(clear_fn) = js_sys::Reflect::get(&window, &JsValue::from_str("clearTimeout"))
             && let Ok(func) = clear_fn.dyn_into::<js_sys::Function>()
+            && func.call1(&window, &self.handle).is_err()
         {
-            let _ = func.call1(&window, &self.handle);
+            web_sys::console::warn_1(&"Failed to clear request timer.".into());
         }
     }
 }
@@ -123,9 +124,13 @@ impl CallerAbortListener {
 
 impl Drop for CallerAbortListener {
     fn drop(&mut self) {
-        let _ = self
+        if self
             .signal
-            .remove_event_listener_with_callback("abort", self.closure.as_ref().unchecked_ref());
+            .remove_event_listener_with_callback("abort", self.closure.as_ref().unchecked_ref())
+            .is_err()
+        {
+            web_sys::console::warn_1(&"Failed to remove abort listener.".into());
+        }
     }
 }
 
@@ -270,7 +275,9 @@ fn build_gloo_request(
             let form = FormData::new()
                 .map_err(|_| ApiClientError::local("Failed to construct upload form."))?;
             if let Some(desc) = description {
-                let _ = form.append_with_str("description", &desc);
+                form.append_with_str("description", &desc).map_err(|_| {
+                    ApiClientError::local("Failed to attach description to upload request.")
+                })?;
             }
             form.append_with_blob_and_filename("file", &file, &file.name())
                 .map_err(|_| ApiClientError::local("Failed to attach file to upload request."))?;

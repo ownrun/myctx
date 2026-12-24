@@ -96,7 +96,11 @@ impl AtomicNoClobberFile {
                 self.output_path.display()
             )
         })?;
-        let _ = fs::remove_file(&self.tmp_path);
+        if let Err(err) = fs::remove_file(&self.tmp_path)
+            && err.kind() != std::io::ErrorKind::NotFound
+        {
+            tracing::warn!(error = %err, "failed to clean up temporary path");
+        }
         self.committed = true;
         Ok(())
     }
@@ -106,7 +110,11 @@ impl Drop for AtomicNoClobberFile {
     fn drop(&mut self) {
         if !self.committed {
             let _ = self.file.take();
-            let _ = fs::remove_file(&self.tmp_path);
+            if let Err(err) = fs::remove_file(&self.tmp_path)
+                && err.kind() != std::io::ErrorKind::NotFound
+            {
+                tracing::warn!(error = %err, "failed to clean up temporary path");
+            }
         }
     }
 }

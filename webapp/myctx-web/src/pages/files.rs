@@ -631,7 +631,7 @@ pub fn FilesView(
                                         if !filter_input.get_untracked().is_empty() {
                                             clear_inline_filter();
                                         } else if let Some(el) = filter_input_ref.get_untracked() {
-                                            let _ = el.blur();
+                                            myctx_ui::report_browser_error(el.blur(), "blur element");
                                         }
                                     }
                                 }
@@ -644,7 +644,7 @@ pub fn FilesView(
                                     on:click=move |_| {
                                         clear_inline_filter();
                                         if let Some(el) = filter_input_ref.get_untracked() {
-                                            let _ = el.focus();
+                                            myctx_ui::hooks::try_focus(&el);
                                         }
                                     }
                                 >

@@ -365,7 +365,9 @@ recipients = [{recipients_toml}]
         sources: None,
     })?;
     let s3_server_task = tokio::spawn(async move {
-        let _ = axum::serve(s3_listener, s3_app).await;
+        if let Err(err) = axum::serve(s3_listener, s3_app).await {
+            eprintln!("mock server failed: {err}");
+        }
     });
 
     let alice_jwt = env.rauthy.sign_access_token(

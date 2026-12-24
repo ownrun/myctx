@@ -325,6 +325,8 @@ fn ensure_private_dir(path: &Path) -> Result<()> {
     let probe = path.join(format!(".probe-{}", uuid::Uuid::now_v7()));
     fs::write(&probe, b"")
         .with_context(|| format!("directory {} is not writable", path.display()))?;
-    let _ = fs::remove_file(&probe);
+    if let Err(err) = fs::remove_file(&probe) {
+        tracing::warn!(path = %probe.display(), error = %err, "failed to remove write probe");
+    }
     Ok(())
 }

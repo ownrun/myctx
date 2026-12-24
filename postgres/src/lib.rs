@@ -55,7 +55,8 @@ async fn with_database(
             owner_url,
         };
         if ready.send(db.clone()).is_ok() {
-            let _ = released.await;
+            // Both release and caller cancellation finish the fixture.
+            released.await.unwrap_or_default();
         }
         db.admin.close().await;
         Ok(())

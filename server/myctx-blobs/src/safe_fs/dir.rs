@@ -446,7 +446,12 @@ impl SafeDir {
         .map_err(io::Error::from)?;
         if let Err(err) = post_create(&fd) {
             drop(fd);
-            let _ = unlinkat(&*self.fd, name, AtFlags::empty());
+            if let Err(err) =
+                unlinkat(&*self.fd, name, AtFlags::empty()).map_err(std::io::Error::from)
+                && err.kind() != std::io::ErrorKind::NotFound
+            {
+                tracing::warn!(error = %err, "failed to clean up temporary path");
+            }
             return Err(err);
         }
         Ok(File::from(fd))
@@ -801,10 +806,13 @@ impl SafeEntryGuard {
 impl Drop for SafeEntryGuard {
     fn drop(&mut self) {
         if let Some(name) = self.name.take() {
-            if self.is_dir {
-                let _ = self.dir.rmdir_child(&name);
+            let result = if self.is_dir {
+                self.dir.rmdir_child(&name)
             } else {
-                let _ = self.dir.unlink_child(&name);
+                self.dir.unlink_child(&name)
+            };
+            if let Err(err) = result {
+                tracing::warn!(error = %err, "failed to clean up temporary entry");
             }
         }
     }
@@ -837,7 +845,9 @@ impl OpenedOrCreatedRootDir {
         };
         match unlinkat(&parent_fd, leaf_name.as_os_str(), AtFlags::REMOVEDIR) {
             Ok(()) => {
-                let _ = sync_fd(&parent_fd);
+                if let Err(err) = sync_fd(&parent_fd) {
+                    tracing::warn!(error = %err, "failed to sync parent after removing directory");
+                }
                 Ok(true)
             }
             Err(Errno::NOENT) => Ok(false),

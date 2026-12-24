@@ -428,8 +428,8 @@ async fn run_profile(
             _ = shutdown.changed() => return,
             result = process_next(&worker, &pools, protected) => result,
         };
-        if pass.is_err() {
-            tracing::warn!(profile = %worker.name, "embedding worker pass failed");
+        if let Err(err) = &pass {
+            tracing::warn!(profile = %worker.name, error = %err, "embedding worker pass failed");
             if sqlx::query("SELECT mcp.embedding_worker_failed($1)")
                 .bind(&worker.model)
                 .execute(pools.main_pool())

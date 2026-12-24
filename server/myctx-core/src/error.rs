@@ -257,6 +257,7 @@ impl AppError {
 
                 match code.as_ref() {
                     "57P01" | "57P02" | "57P03" | "53300" | "08006" | "08001" => {
+                        tracing::error!(sqlstate = %code, "database unavailable");
                         Self::ServiceUnavailable("Database unavailable. Please retry.".into())
                     }
                     "LC429" => Self::quota_exceeded(detail),
@@ -461,6 +462,7 @@ impl AppError {
                 }
             }
             sqlx::Error::Io(_) | sqlx::Error::PoolClosed | sqlx::Error::Tls(_) => {
+                tracing::error!(error = %err, "database unavailable");
                 Self::ServiceUnavailable("Database unavailable. Please retry.".into())
             }
             sqlx::Error::PoolTimedOut => {
@@ -471,6 +473,17 @@ impl AppError {
                 tracing::error!(error_kind = "sqlx", "unexpected database error");
                 Self::Database(err)
             }
+        }
+    }
+
+    /// Log the cause that the generic client message hides. `from_sqlx` logs database errors.
+    pub fn log_hidden_cause(&self) {
+        match self {
+            Self::Io(err) => tracing::error!(error = %err, "request failed on file I/O"),
+            Self::Internal(err) => {
+                tracing::error!(error = %format!("{err:#}"), "request failed internally");
+            }
+            _ => {}
         }
     }
 

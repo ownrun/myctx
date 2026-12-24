@@ -106,8 +106,11 @@ pub async fn init_local_encrypted_store(
         &opened_root.dir,
         sibling_local_roots,
     ) {
-        if opened_root.leaf_created {
-            let _ = opened_root.remove_created_leaf();
+        if opened_root.leaf_created
+            && let Err(err) = opened_root.remove_created_leaf()
+            && err.kind() != std::io::ErrorKind::NotFound
+        {
+            tracing::warn!(error = %err, "failed to clean up temporary path");
         }
         return Err(err).with_context(|| {
             format!(
@@ -697,8 +700,11 @@ pub fn run_local_filesystem_qualification(
             passed: false,
             detail: format!("{err:#}"),
         });
-    } else if !root_existed {
-        let _ = std::fs::remove_dir(root);
+    } else if !root_existed
+        && let Err(err) = std::fs::remove_dir(root)
+        && err.kind() != std::io::ErrorKind::NotFound
+    {
+        tracing::warn!(error = %err, "failed to clean up temporary path");
     }
 
     let passed = checks.iter().all(|c| c.passed);

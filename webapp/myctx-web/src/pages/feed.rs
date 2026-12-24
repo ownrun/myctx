@@ -3466,8 +3466,8 @@ pub fn FeedView(
                                                                                                         on_navigate_href=Callback::new(move |href: String| {
                                                                                                             if let crate::routes::ConsoleRoute::Document { id, .. } = crate::routes::ConsoleRoute::from_search(href.trim_start_matches('/')) {
                                                                                                                 let _ = on_open_doc.try_run(id);
-                                                                                                            } else if let Some(w) = web_sys::window() {
-                                                                                                                let _ = w.location().assign(&href);
+                                                                                                            } else if !web_sys::window().is_some_and(|w| w.location().assign(&href).is_ok()) {
+                                                                                                                on_flash("Could not open the link.".to_string());
                                                                                                             }
                                                                                                         })
                                                                                                     />
@@ -3570,8 +3570,8 @@ pub fn FeedView(
                                                                 on_navigate_href=Callback::new(move |href: String| {
                                                                     if let crate::routes::ConsoleRoute::Document { id, .. } = crate::routes::ConsoleRoute::from_search(href.trim_start_matches('/')) {
                                                                         let _ = on_open_doc.try_run(id);
-                                                                    } else if let Some(w) = web_sys::window() {
-                                                                        let _ = w.location().assign(&href);
+                                                                    } else if !web_sys::window().is_some_and(|w| w.location().assign(&href).is_ok()) {
+                                                                        on_flash("Could not open the link.".to_string());
                                                                     }
                                                                 })
                                                             />

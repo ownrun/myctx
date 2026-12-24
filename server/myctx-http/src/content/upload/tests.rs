@@ -815,7 +815,10 @@ async fn single_shot_streaming_pump_aborts_immediately_when_blob_store_fails() -
             Box::pin(async move {
                 if read_before_fail {
                     let mut buf = [0u8; 64];
-                    let _ = reader.read(&mut buf).await;
+                    reader
+                        .read(&mut buf)
+                        .await
+                        .map_err(|err| BlobError::Internal(err.into()))?;
                 }
                 drop(reader);
                 Err(BlobError::Internal(anyhow::anyhow!(
@@ -1026,13 +1029,17 @@ async fn single_shot_commit_timeout_retains_write_lock_until_inner_commit_comple
                     else {
                         return StatusCode::INTERNAL_SERVER_ERROR.into_response();
                     };
-                    let _ = run_commit_holding_write_lock(write_lock, async move {
-                        let _ = started_tx.send(());
-                        let _ = release_rx.await;
-                        let _ = done_tx.send(());
+                    if run_commit_holding_write_lock(write_lock, async move {
+                        assert!(started_tx.send(()).is_ok());
+                        assert!(release_rx.await.is_ok());
+                        assert!(done_tx.send(()).is_ok());
                         Ok(())
                     })
-                    .await;
+                    .await
+                    .is_err()
+                    {
+                        return StatusCode::INTERNAL_SERVER_ERROR.into_response();
+                    }
                     StatusCode::CREATED.into_response()
                 }
             }),

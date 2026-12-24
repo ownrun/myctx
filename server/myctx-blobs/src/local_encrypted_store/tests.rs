@@ -946,8 +946,10 @@ async fn put_cancellation_unlinks_staging_and_holds_shared_lock_until_blocking_p
         struct NotifyDone(Option<tokio::sync::oneshot::Sender<()>>);
         impl Drop for NotifyDone {
             fn drop(&mut self) {
-                if let Some(tx) = self.0.take() {
-                    let _ = tx.send(());
+                if let Some(tx) = self.0.take()
+                    && tx.send(()).is_err()
+                {
+                    tracing::debug!("test completion receiver dropped");
                 }
             }
         }
@@ -955,8 +957,8 @@ async fn put_cancellation_unlinks_staging_and_holds_shared_lock_until_blocking_p
         let hooks = PutPublishTestHooks {
             after_lock_before_publish: Some(Box::new(move || {
                 let _done_guard = done_guard;
-                let _ = entered_tx.send(());
-                let _ = release_rx.recv();
+                assert!(entered_tx.send(()).is_ok());
+                assert!(release_rx.recv().is_ok());
             })),
             after_publish_before_unlock: None,
         };
@@ -977,7 +979,7 @@ async fn put_cancellation_unlinks_staging_and_holds_shared_lock_until_blocking_p
 
     // Simulate request timeout/cancellation: abort outer future + drop caller's write lock.
     task.abort();
-    let _ = task.await;
+    assert!(matches!(task.await, Err(err) if err.is_cancelled()));
     drop(caller_write_lock);
 
     // Outer `tmp_guard` must have unlinked `.part` upon cancellation.
@@ -1032,8 +1034,8 @@ async fn put_cancellation_unlinks_staging_and_holds_shared_lock_until_blocking_p
         let hooks = PutPublishTestHooks {
             after_lock_before_publish: None,
             after_publish_before_unlock: Some(Box::new(move || {
-                let _ = entered2_tx.send(());
-                let _ = release2_rx.recv();
+                assert!(entered2_tx.send(()).is_ok());
+                assert!(release2_rx.recv().is_ok());
             })),
         };
         put_with_resolved_gen_for_test(
@@ -1052,7 +1054,7 @@ async fn put_cancellation_unlinks_staging_and_holds_shared_lock_until_blocking_p
         .context("blocking publish task did not reach post-publish barrier")?;
 
     task2.abort();
-    let _ = task2.await;
+    assert!(matches!(task2.await, Err(err) if err.is_cancelled()));
     drop(caller_write_lock2);
 
     assert!(

@@ -94,7 +94,8 @@ impl Extractor {
             );
             body.extend_from_slice(&chunk);
         }
-        let pages: Vec<String> = serde_json::from_slice(&body)?;
+        let pages: Vec<String> =
+            serde_json::from_slice(&body).context("Invalid extracted pages")?;
         ensure!(
             (1..=100).contains(&pages.len())
                 && pages.iter().map(String::len).sum::<usize>() <= MAX_TEXT,
@@ -251,19 +252,20 @@ impl Extractor {
                             _ = shutdown.changed() => return,
                             result = self.index_one(&pools, blobs.as_ref(), u.user_id, &mut cursor) => match result {
                                 Ok(processed) => busy |= processed,
-                                Err(_) => failed = true,
+                                Err(err) => {
+                                    failed = true;
+                                    tracing::warn!(user_id = %u.user_id, file_id = ?cursor, error = %err, "file indexing failed");
+                                }
                             }
                         }
                         current.insert(u.user_id, cursor);
                     }
                     cursors = current;
                 }
-                Err(_) => failed = true,
-            }
-            if failed {
-                tracing::warn!(
-                    "File indexing incomplete. Check the extractor, supported limits and file availability."
-                );
+                Err(err) => {
+                    failed = true;
+                    tracing::warn!(error = %err, "could not list users for file indexing");
+                }
             }
             let delay = if busy {
                 1

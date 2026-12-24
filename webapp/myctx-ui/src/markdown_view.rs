@@ -389,20 +389,24 @@ fn MarkdownCodeBlock(lang: String, code: String) -> impl IntoView {
                     on:click=move |_| {
                         if let Some(window) = web_sys::window() {
                             let clipboard = window.navigator().clipboard();
-                            let _ = clipboard.write_text(&code_copy);
-                            set_copied.set(true);
-                            timer.update_value(|slot| {
-                                if let Some(h) = slot.take() {
-                                    h.clear();
+                            crate::copy_to_clipboard(clipboard.write_text(&code_copy), move |copied| {
+                                if !copied {
+                                    return;
                                 }
-                                if let Ok(h) = set_timeout_with_handle(
-                                    move || {
-                                        let _ = set_copied.try_set(false);
-                                    },
-                                    Duration::from_millis(1800),
-                                ) {
-                                    *slot = Some(h);
-                                }
+                                let _ = set_copied.try_set(true);
+                                let _ = timer.try_update_value(|slot| {
+                                    if let Some(h) = slot.take() {
+                                        h.clear();
+                                    }
+                                    if let Ok(h) = set_timeout_with_handle(
+                                        move || {
+                                            let _ = set_copied.try_set(false);
+                                        },
+                                        Duration::from_millis(1800),
+                                    ) {
+                                        *slot = Some(h);
+                                    }
+                                });
                             });
                         }
                     }

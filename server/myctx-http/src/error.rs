@@ -69,6 +69,7 @@ impl HttpError for AppError {
     }
 
     fn into_response(self) -> Response {
+        self.log_hidden_cause();
         let status = self.status_code();
         let mut resp = match self {
             Self::Upload {
@@ -113,6 +114,37 @@ mod tests {
     use myctx_core::validated::UsernameError;
 
     use super::*;
+
+    #[tokio::test]
+    async fn internal_causes_reach_the_log_but_not_the_response() -> anyhow::Result<()> {
+        use std::io::Read as _;
+
+        for respond in [
+            HttpError::into_response as fn(AppError) -> Response,
+            crate::http::app_error_response,
+        ] {
+            let (mut logs, writer) = std::io::pipe()?;
+            let subscriber = tracing_subscriber::fmt()
+                .with_ansi(false)
+                .with_writer(std::sync::Arc::new(writer))
+                .finish();
+            let err = AppError::Internal(anyhow::anyhow!("disk 7 offline").context("blob write"));
+            let resp = tracing::subscriber::with_default(subscriber, || respond(err));
+            let mut logged = String::new();
+            logs.read_to_string(&mut logged)?;
+            assert_eq!(
+                logged.matches("blob write: disk 7 offline").count(),
+                1,
+                "{logged}"
+            );
+
+            let body = axum::body::to_bytes(resp.into_body(), 4096).await?;
+            let body = std::str::from_utf8(&body)?;
+            assert!(!body.contains("disk 7"), "{body}");
+            assert!(!body.contains("blob write"), "{body}");
+        }
+        Ok(())
+    }
 
     #[tokio::test]
     async fn upload_codes_preserve_the_wire_contract() -> anyhow::Result<()> {

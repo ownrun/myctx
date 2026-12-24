@@ -675,7 +675,15 @@ pub async fn discover_oidc_provider(
         cache.last_refresh_attempt = Some(Instant::now());
     }
 
-    let fetched = fetch_oidc_discovery(&state.http_client, &provider.config).await?;
+    let fetched = fetch_oidc_discovery(&state.http_client, &provider.config)
+        .await
+        .inspect_err(|err| {
+            tracing::warn!(
+                provider_id = %provider.config.id,
+                error = %format!("{err:#}"),
+                "OIDC discovery failed"
+            );
+        })?;
     {
         let mut cache = provider.discovery.write().await;
         cache.doc = Some(fetched.clone());

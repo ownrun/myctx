@@ -5,6 +5,7 @@ use std::time::Duration;
 use leptos::ev;
 use leptos::prelude::*;
 use leptos::task::spawn_local;
+use myctx_http_client::upload::clear_stored_sessions;
 use myctx_http_client::{ApiClientError, ConsoleApi};
 use myctx_types::SpaceName;
 use myctx_ui::{
@@ -131,10 +132,13 @@ fn push_browser_route_indexed(route: &ConsoleRoute, next_idx: i32) {
     if let Some(window) = web_sys::window()
         && let Ok(history) = window.history()
     {
-        let _ = history.push_state_with_url(
-            &wasm_bindgen::JsValue::from_f64(f64::from(next_idx)),
-            "",
-            Some(&route.to_href()),
+        myctx_ui::report_browser_error(
+            history.push_state_with_url(
+                &wasm_bindgen::JsValue::from_f64(f64::from(next_idx)),
+                "",
+                Some(&route.to_href()),
+            ),
+            "update browser history",
         );
     }
 }
@@ -143,10 +147,13 @@ fn replace_browser_route_indexed(route: &ConsoleRoute, idx: i32) {
     if let Some(window) = web_sys::window()
         && let Ok(history) = window.history()
     {
-        let _ = history.replace_state_with_url(
-            &wasm_bindgen::JsValue::from_f64(f64::from(idx)),
-            "",
-            Some(&route.to_href()),
+        myctx_ui::report_browser_error(
+            history.replace_state_with_url(
+                &wasm_bindgen::JsValue::from_f64(f64::from(idx)),
+                "",
+                Some(&route.to_href()),
+            ),
+            "update browser history",
         );
     }
 }
@@ -163,15 +170,21 @@ fn load_saved_theme() -> ThemeMode {
     }
     if let Some(legacy) = storage.get_item(LEGACY_THEME_STORAGE_KEY).ok().flatten() {
         let mode = ThemeMode::from_str_lossy(&legacy);
-        if mode == ThemeMode::System {
-            let _ = storage.remove_item(THEME_STORAGE_KEY);
-        } else {
-            let _ = storage.set_item(THEME_STORAGE_KEY, mode.as_str());
-        }
-        let _ = storage.remove_item(LEGACY_THEME_STORAGE_KEY);
+        persist_theme(&storage, mode);
         return mode;
     }
     ThemeMode::System
+}
+
+fn persist_theme(storage: &web_sys::Storage, mode: ThemeMode) {
+    let saved = match mode {
+        ThemeMode::System => storage.remove_item(THEME_STORAGE_KEY),
+        _ => storage.set_item(THEME_STORAGE_KEY, mode.as_str()),
+    };
+    myctx_ui::report_browser_error(
+        saved.and_then(|()| storage.remove_item(LEGACY_THEME_STORAGE_KEY)),
+        "persist theme preference",
+    );
 }
 
 fn apply_theme(mode: ThemeMode) {
@@ -179,27 +192,16 @@ fn apply_theme(mode: ThemeMode) {
         return;
     };
     if let Ok(Some(storage)) = window.local_storage() {
-        if mode == ThemeMode::System {
-            let _ = storage.remove_item(THEME_STORAGE_KEY);
-        } else {
-            let _ = storage.set_item(THEME_STORAGE_KEY, mode.as_str());
-        }
-        let _ = storage.remove_item(LEGACY_THEME_STORAGE_KEY);
+        persist_theme(&storage, mode);
     }
     if let Some(doc) = window.document()
         && let Some(root) = doc.document_element()
     {
-        match mode {
-            ThemeMode::Dark => {
-                let _ = root.set_attribute("data-theme", "dark");
-            }
-            ThemeMode::Light => {
-                let _ = root.set_attribute("data-theme", "light");
-            }
-            ThemeMode::System => {
-                let _ = root.remove_attribute("data-theme");
-            }
-        }
+        let applied = match mode {
+            ThemeMode::System => root.remove_attribute("data-theme"),
+            _ => root.set_attribute("data-theme", mode.as_str()),
+        };
+        myctx_ui::report_browser_error(applied, "apply theme");
     }
 }
 
@@ -217,8 +219,9 @@ fn focus_inline_filter_input() -> bool {
     else {
         return false;
     };
-    if let Ok(input) = el.dyn_into::<web_sys::HtmlInputElement>() {
-        let _ = input.focus();
+    if let Ok(input) = el.dyn_into::<web_sys::HtmlInputElement>()
+        && myctx_ui::hooks::try_focus(&input)
+    {
         input.select();
         return true;
     }
@@ -324,7 +327,7 @@ pub fn App() -> impl IntoView {
         drawer_was_open.set_value(open);
         if open && !prev {
             if let Some(btn) = drawer_close_ref.get_untracked() {
-                let _ = btn.focus();
+                myctx_ui::hooks::try_focus(&btn);
             }
         } else if !open
             && prev
@@ -382,18 +385,21 @@ pub fn App() -> impl IntoView {
     let load_pending_approvals = move |csrf_token: String| {
         spawn_local(async move {
             let client = ConsoleApi::new(csrf_token);
-            if let Ok(list) = client.secret_approvals(None).await {
-                let now = js_sys::Date::now();
-                let count = list
-                    .iter()
-                    .filter(|a| {
-                        a.decision == ApprovalDecision::Pending
-                            && a.expires_at
-                                .as_deref()
-                                .is_none_or(|iso| js_sys::Date::parse(iso) > now)
-                    })
-                    .count();
-                let _ = set_secret_pending_count.try_set(count);
+            match client.secret_approvals(None).await {
+                Ok(list) => {
+                    let now = js_sys::Date::now();
+                    let count = list
+                        .iter()
+                        .filter(|a| {
+                            a.decision == ApprovalDecision::Pending
+                                && a.expires_at
+                                    .as_deref()
+                                    .is_none_or(|iso| js_sys::Date::parse(iso) > now)
+                        })
+                        .count();
+                    let _ = set_secret_pending_count.try_set(count);
+                }
+                res => myctx_ui::report_browser_error(res, "load pending secret approvals"),
             }
         });
     };
@@ -424,8 +430,11 @@ pub fn App() -> impl IntoView {
                 Ok(MeResponse::SignedOut { .. }) => {
                     set_document_title("myctx");
                     spawn_local(async move {
-                        if let Ok(resp) = ConsoleApi::default().auth_providers().await {
-                            let _ = set_auth_providers.try_set(resp.providers);
+                        match ConsoleApi::default().auth_providers().await {
+                            Ok(resp) => {
+                                let _ = set_auth_providers.try_set(resp.providers);
+                            }
+                            res => myctx_ui::report_browser_error(res, "load sign-in providers"),
                         }
                     });
                     None
@@ -526,7 +535,7 @@ pub fn App() -> impl IntoView {
         if mobile_drawer_open.get_untracked() {
             set_mobile_drawer_open.set(false);
             if let Some(btn) = mobile_menu_btn_ref.get_untracked() {
-                let _ = btn.focus();
+                myctx_ui::hooks::try_focus(&btn);
             }
         }
         if recent_documents.get_untracked().is_empty()
@@ -556,7 +565,7 @@ pub fn App() -> impl IntoView {
         if mobile_drawer_open.get_untracked() {
             set_mobile_drawer_open.set(false);
             if let Some(btn) = mobile_menu_btn_ref.get_untracked() {
-                let _ = btn.focus();
+                myctx_ui::hooks::try_focus(&btn);
             }
         }
         set_shortcuts_open.set(true);
@@ -633,7 +642,10 @@ pub fn App() -> impl IntoView {
             if let Some(window) = web_sys::window()
                 && let Ok(history) = window.history()
             {
-                let _ = history.go_with_delta(delta);
+                myctx_ui::report_browser_error(
+                    history.go_with_delta(delta),
+                    "update browser history",
+                );
             }
             show_flash(
                 FlashKind::Err,
@@ -1116,7 +1128,8 @@ pub fn App() -> impl IntoView {
                 });
                 let on_signed_out = Callback::new({
                     let oidc_name = oidc_display_name;
-                    move |()| {
+                    move |logout_url: Option<String>| {
+                        clear_stored_sessions();
                         set_editor_unsaved.set(false);
                         set_overview.set(None);
                         set_recent_documents.set(Vec::new());
@@ -1129,9 +1142,21 @@ pub fn App() -> impl IntoView {
                             allow_secrets,
                             oidc_display_name: oidc_name.clone(),
                         })));
+                        // Provider navigation can fail or leave this document loaded.
+                        if let Some(url) = logout_url {
+                            if is_safe_external_nav_url(&url)
+                                && web_sys::window().is_some_and(|w| w.location().assign(url.trim()).is_ok())
+                            {
+                                return;
+                            }
+                            show_flash(FlashKind::Err, "Signed out here. Could not open the provider sign-out page.".to_string());
+                        }
                         spawn_local(async move {
-                            if let Ok(resp) = ConsoleApi::default().auth_providers().await {
-                                let _ = set_auth_providers.try_set(resp.providers);
+                            match ConsoleApi::default().auth_providers().await {
+                                Ok(resp) => {
+                                    let _ = set_auth_providers.try_set(resp.providers);
+                                }
+                                res => myctx_ui::report_browser_error(res, "load sign-in providers"),
                             }
                         });
                     }
@@ -1149,14 +1174,10 @@ pub fn App() -> impl IntoView {
                         let _ = set_signing_out.try_set(false);
                         match res {
                             Ok(resp) => {
-                                if let Some(url) = resp.logout_url.filter(|u| is_safe_external_nav_url(u))
-                                    && let Some(window) = web_sys::window()
-                                {
-                                    let _ = window.location().set_href(&url);
-                                    return;
+                                if resp.logout_url.is_none() {
+                                    show_flash(FlashKind::Ok, "Signed out.".to_string());
                                 }
-                                show_flash(FlashKind::Ok, "Signed out.".to_string());
-                                let _ = on_signed_out.try_run(());
+                                let _ = on_signed_out.try_run(resp.logout_url);
                             }
                             Err(err) => {
                                 show_flash(FlashKind::Err, err.message);
@@ -1187,10 +1208,15 @@ pub fn App() -> impl IntoView {
                             let _ = set_loading_space_tags.try_update(|s| {
                                 s.remove(&space_name);
                             });
-                            if let Ok(ov) = res {
-                                let _ = set_space_tags.try_update(|m| {
-                                    m.insert(space_name, ov.tags);
-                                });
+                            match res {
+                                Ok(ov) => {
+                                    let _ = set_space_tags.try_update(|m| {
+                                        m.insert(space_name, ov.tags);
+                                    });
+                                }
+                                Err(err) => {
+                                    show_flash(FlashKind::Err, format!("Could not load topics: {}", err.message));
+                                }
                             }
                         });
                     }

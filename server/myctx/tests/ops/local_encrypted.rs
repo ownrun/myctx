@@ -545,7 +545,11 @@ async fn phase_migrate_local_to_enc_and_recover(
     .await?;
     assert_eq!(rec_info.plaintext_sha256_hex, sha256_hex(&pt_cas));
     assert_eq!(fs::read(&rec_out)?, pt_cas);
-    let _ = fs::remove_file(&rec_out);
+    if let Err(err) = fs::remove_file(&rec_out)
+        && err.kind() != std::io::ErrorKind::NotFound
+    {
+        tracing::warn!(error = %err, "failed to clean up temporary path");
+    }
 
     Ok((f_cas, pt_cas))
 }

@@ -102,7 +102,7 @@ pub fn FilePreviewModal(
 
     Effect::new(move || {
         if let Some(btn) = close_btn_ref.get() {
-            let _ = btn.focus();
+            crate::hooks::try_focus(&btn);
         }
     });
 
@@ -194,21 +194,28 @@ pub fn FilePreviewModal(
         if let Some(Ok(resp)) = text_data.get_untracked()
             && let Some(window) = web_sys::window()
         {
-            let _ = window.navigator().clipboard().write_text(&resp.text);
-            set_copied.set(true);
-            copy_timer.update_value(|slot| {
-                if let Some(h) = slot.take() {
-                    h.clear();
-                }
-                if let Ok(h) = set_timeout_with_handle(
-                    move || {
-                        let _ = set_copied.try_set(false);
-                    },
-                    Duration::from_millis(1600),
-                ) {
-                    *slot = Some(h);
-                }
-            });
+            crate::copy_to_clipboard(
+                window.navigator().clipboard().write_text(&resp.text),
+                move |copied| {
+                    if !copied {
+                        return;
+                    }
+                    let _ = set_copied.try_set(true);
+                    let _ = copy_timer.try_update_value(|slot| {
+                        if let Some(h) = slot.take() {
+                            h.clear();
+                        }
+                        if let Ok(h) = set_timeout_with_handle(
+                            move || {
+                                let _ = set_copied.try_set(false);
+                            },
+                            Duration::from_millis(1600),
+                        ) {
+                            *slot = Some(h);
+                        }
+                    });
+                },
+            );
         }
     };
 

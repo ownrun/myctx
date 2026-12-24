@@ -50,7 +50,8 @@ struct IndexedEmbedding {
 }
 
 fn decode_compatible(bytes: &[u8], expected: usize, dimensions: usize) -> Result<Vec<Embedding>> {
-    let mut reply: IndexedReply = serde_json::from_slice(bytes)?;
+    let mut reply: IndexedReply =
+        serde_json::from_slice(bytes).context("invalid embedding response")?;
     ensure!(
         reply.data.len() == expected,
         "incomplete embedding response"
@@ -156,7 +157,13 @@ impl EmbeddingProvider for EmbeddingBackend {
             ensure!(!token.trim().is_empty(), "empty embedding token");
             request = request.bearer_auth(token.trim());
         }
-        let mut response = request.timeout(deadline).send().await?.error_for_status()?;
+        // The URL can hold an account ID, and this error is logged.
+        let mut response = request
+            .timeout(deadline)
+            .send()
+            .await
+            .and_then(reqwest::Response::error_for_status)
+            .map_err(reqwest::Error::without_url)?;
         ensure!(response.status().is_success(), "embedding request failed");
         let mut bytes = Vec::new();
         while let Some(part) = response.chunk().await? {

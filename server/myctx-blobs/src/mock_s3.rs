@@ -131,7 +131,9 @@ impl MockS3Server {
             .with_state(state.clone());
 
         let task = tokio::spawn(async move {
-            let _ = axum::serve(listener, app).await;
+            if let Err(err) = axum::serve(listener, app).await {
+                eprintln!("mock server failed: {err}");
+            }
         });
 
         Ok(Self { addr, state, task })

@@ -7,7 +7,7 @@ use myctx_blobs::crypto::{
     build_record_aad, derive_lcb2_stream_key, deserialize_sha256_checkpoint, encrypt_lcb2_record,
     seal_lcb2_footer, serialize_sha256_checkpoint, unwrap_session_dek,
 };
-use myctx_blobs::s3::CompletedPart;
+use myctx_blobs::s3::{CompletedPart, S3Error};
 use myctx_blobs::s3_store::S3BlobStore;
 use myctx_core::error::{AppError, UploadErrorCode};
 use myctx_core::types::{
@@ -354,7 +354,7 @@ impl FileTransfers {
                     && matches!(err, AppError::UnsupportedMediaType(_))
                 {
                     // Fenced transition: open -> abort_requested (clearing nullable lease columns).
-                    let _ = sqlx::query(
+                    if let Err(err) = sqlx::query(
                         "UPDATE mcp.blob_uploads
                          SET status = 'abort_requested',
                              in_flight_part = NULL,
@@ -370,7 +370,10 @@ impl FileTransfers {
                     .bind(claimed.attempt_id)
                     .bind(claimed.lease_epoch)
                     .execute(self.pools.main_pool())
-                    .await;
+                    .await
+                    {
+                        tracing::warn!(upload_id = %upload_id, error = %err, "failed to record upload state; sweeper will reconcile");
+                    }
                 } else {
                     self.release_fenced_lease(upload_id, claimed.attempt_id, claimed.lease_epoch)
                         .await;
@@ -551,12 +554,11 @@ impl FileTransfers {
                 let ready = match process_slice(&prefix) {
                     Ok(r) => r,
                     Err(e) => {
-                        let _ = tx_ct
-                            .send(Err(std::io::Error::new(
-                                std::io::ErrorKind::InvalidInput,
-                                e.to_string(),
-                            )))
-                            .await;
+                        send_stream_error(
+                            &tx_ct,
+                            std::io::Error::new(std::io::ErrorKind::InvalidInput, e.to_string()),
+                        )
+                        .await;
                         return Err(ProducerError::Client(e));
                     }
                 };
@@ -572,12 +574,11 @@ impl FileTransfers {
                     let chunk = match part {
                         Ok(c) => c,
                         Err(e) => {
-                            let _ = tx_ct
-                                .send(Err(std::io::Error::new(
-                                    std::io::ErrorKind::BrokenPipe,
-                                    e.to_string(),
-                                )))
-                                .await;
+                            send_stream_error(
+                                &tx_ct,
+                                std::io::Error::new(std::io::ErrorKind::BrokenPipe, e.to_string()),
+                            )
+                            .await;
                             return Err(ProducerError::Client(e));
                         }
                     };
@@ -587,12 +588,14 @@ impl FileTransfers {
                     let ready = match process_slice(&chunk) {
                         Ok(r) => r,
                         Err(e) => {
-                            let _ = tx_ct
-                                .send(Err(std::io::Error::new(
+                            send_stream_error(
+                                &tx_ct,
+                                std::io::Error::new(
                                     std::io::ErrorKind::InvalidInput,
                                     e.to_string(),
-                                )))
-                                .await;
+                                ),
+                            )
+                            .await;
                             return Err(ProducerError::Client(e));
                         }
                     };
@@ -617,12 +620,14 @@ impl FileTransfers {
                                         UploadErrorCode::LeaseExpired,
                                         "Part upload lease expired or was superseded during streaming; check upload status and retry.",
                                     );
-                                    let _ = tx_ct
-                                        .send(Err(std::io::Error::new(
+                                    send_stream_error(
+                                        &tx_ct,
+                                        std::io::Error::new(
                                             std::io::ErrorKind::Interrupted,
                                             err.to_string(),
-                                        )))
-                                        .await;
+                                        ),
+                                    )
+                                    .await;
                                     return Err(ProducerError::Client(err));
                                 }
                                 Err(db_err) => {
@@ -646,21 +651,18 @@ impl FileTransfers {
                         "Part {part_number} truncated: received {total_read} bytes, expected {expected_pt_len} bytes."
                     ),
                 );
-                let _ = tx_ct
-                    .send(Err(std::io::Error::new(
-                        std::io::ErrorKind::UnexpectedEof,
-                        err.to_string(),
-                    )))
-                    .await;
+                send_stream_error(
+                    &tx_ct,
+                    std::io::Error::new(std::io::ErrorKind::UnexpectedEof, err.to_string()),
+                )
+                .await;
                 return Err(ProducerError::Client(err));
             }
             if pending.is_empty() || total_emitted_pt + (pending.len() as u64) != expected_pt_len {
                 let err = AppError::Internal(anyhow::anyhow!(
                     "internal LCB2 part framing invariant violation"
                 ));
-                let _ = tx_ct
-                    .send(Err(std::io::Error::other(err.to_string())))
-                    .await;
+                send_stream_error(&tx_ct, std::io::Error::other(err.to_string())).await;
                 return Err(ProducerError::Client(err));
             }
 
@@ -669,7 +671,7 @@ impl FileTransfers {
             let final_rec = match encrypt_lcb2_record(&stream_key, &aad, &pending) {
                 Ok(r) => r,
                 Err(e) => {
-                    let _ = tx_ct.send(Err(std::io::Error::other(e.to_string()))).await;
+                    send_stream_error(&tx_ct, std::io::Error::other(e.to_string())).await;
                     return Err(ProducerError::Client(AppError::Internal(e)));
                 }
             };
@@ -690,7 +692,7 @@ impl FileTransfers {
                 ) {
                     Ok(f) => f,
                     Err(e) => {
-                        let _ = tx_ct.send(Err(std::io::Error::other(e.to_string()))).await;
+                        send_stream_error(&tx_ct, std::io::Error::other(e.to_string())).await;
                         return Err(ProducerError::Client(AppError::Internal(e)));
                     }
                 };
@@ -726,7 +728,20 @@ impl FileTransfers {
                     .await;
                 lease_guard.disarm();
                 return match s3_res {
-                    Err(s3_err) => Err(map_s3_upload_part_error(s3_err)),
+                    Err(s3_err) => {
+                        let http_status = match &s3_err {
+                            S3Error::HttpStatus { status, .. } => Some(*status),
+                            _ => None,
+                        };
+                        tracing::warn!(
+                            upload_id = %upload_id,
+                            part_number,
+                            http_status,
+                            retryable = s3_err.is_retryable(),
+                            "S3 UploadPart failed mid-stream; client must retry"
+                        );
+                        Err(map_s3_upload_part_error(s3_err))
+                    }
                     Ok(_) => Err(AppError::ServiceUnavailable(
                         "Object storage closed connection during part upload; please retry."
                             .to_string(),
@@ -915,4 +930,13 @@ fn compute_part_framing_spec(
         blob_id,
         s3_upload_id: s3_upload_id.clone(),
     })
+}
+
+async fn send_stream_error(
+    tx: &tokio::sync::mpsc::Sender<std::io::Result<Bytes>>,
+    err: std::io::Error,
+) {
+    if tx.send(Err(err)).await.is_err() {
+        tracing::debug!("stream receiver closed before error delivery");
+    }
 }

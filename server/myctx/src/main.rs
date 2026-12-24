@@ -495,8 +495,17 @@ struct SyncSourcesArgs {
 
 #[tokio::main]
 async fn main() -> Result<()> {
-    let _ = dotenvy::dotenv();
+    // Clap reads environment defaults, but help must work even with a broken .env.
+    let dotenv = dotenvy::dotenv();
     let cli = Cli::parse();
+    if let Err(err) = dotenv
+        && !err.not_found()
+    {
+        anyhow::bail!("could not load .env file");
+    }
+    if !matches!(cli.command, Command::Serve(_) | Command::SyncSources(_)) {
+        init_command_tracing();
+    }
     match cli.command {
         Command::Serve(startup) => cmd_serve(startup).await,
         Command::Db(command) | Command::LegacyDb(command) => command.run().await,
@@ -529,6 +538,17 @@ async fn main() -> Result<()> {
         Command::SyncSources(args) => cmd_sync_sources(args).await,
         Command::UpsertSource(args) => cmd_upsert_source(args).await,
     }
+}
+
+/// One-shot commands print results on stdout, so their warnings go to stderr.
+fn init_command_tracing() {
+    let env_filter =
+        EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("warn,sqlx=error"));
+    tracing_subscriber::fmt()
+        .with_env_filter(env_filter)
+        .with_writer(std::io::stderr)
+        .compact()
+        .init();
 }
 
 fn init_tracing() {
@@ -569,12 +589,21 @@ impl StartupArgs {
             return check().await;
         }
         let limit = Duration::from_secs(self.wait_for_db_secs.into());
-        let mut last_error = None;
+        let mut last_error: Option<anyhow::Error> = None;
         let attempt = async {
             loop {
                 match check().await {
                     Ok(value) => return value,
-                    Err(error) => last_error = Some(error),
+                    Err(error) => {
+                        let text = format!("{error:#}");
+                        if last_error
+                            .as_ref()
+                            .is_none_or(|last| format!("{last:#}") != text)
+                        {
+                            tracing::warn!(error = %text, "database not ready; retrying");
+                        }
+                        last_error = Some(error);
+                    }
                 }
                 tokio::time::sleep(Duration::from_secs(2)).await;
             }
@@ -699,15 +728,19 @@ async fn cmd_serve(startup: StartupArgs) -> Result<()> {
         .await
         .context("HTTP server exited with error")?;
 
-    let _ = shutdown_tx.send(true);
-    if let Some(handle) = pdf_handle {
-        let _ = handle.await;
-    }
-    let _ = embeddings_handle.await;
-    let _ = auth_prune_handle.await;
-    let _ = sweeper_handle.await;
-    if let Some(handle) = sync_handle {
-        let _ = handle.await;
+    shutdown_tx.send_replace(true);
+    for (name, task) in [
+        ("PDF extractor", pdf_handle),
+        ("embeddings", Some(embeddings_handle)),
+        ("auth pruning", Some(auth_prune_handle)),
+        ("sweeper", Some(sweeper_handle)),
+        ("source sync", sync_handle),
+    ] {
+        if let Some(handle) = task
+            && let Err(err) = handle.await
+        {
+            tracing::error!(name, error = %err, "background task failed during shutdown");
+        }
     }
 
     tracing::info!("draining database pools");
@@ -1644,15 +1677,18 @@ async fn cmd_upsert_source(args: UpsertSourceArgs) -> Result<()> {
 
 async fn shutdown_signal() {
     let ctrl_c = async {
-        let _ = tokio::signal::ctrl_c().await;
+        if let Err(err) = tokio::signal::ctrl_c().await {
+            tracing::error!(error = %err, "cannot listen for Ctrl-C");
+        }
     };
 
     #[cfg(unix)]
     let terminate = async {
-        if let Ok(mut sig) =
-            tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())
-        {
-            sig.recv().await;
+        match tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate()) {
+            Ok(mut sig) => {
+                sig.recv().await;
+            }
+            Err(err) => tracing::error!(error = %err, "cannot listen for SIGTERM"),
         }
     };
 

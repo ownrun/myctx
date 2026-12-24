@@ -365,14 +365,16 @@ async fn create_exclusive_temp_file_0600_cleans_up_when_spawn_blocking_cancelled
     let tmp_clone = tmp.clone();
     let handle = tokio::task::spawn_blocking(move || {
         let pair = tmp_clone.create_exclusive_temp_file_0600("cancelled.part");
-        let _ = created_tx.send(());
-        let _ = release_rx.recv();
+        assert!(created_tx.send(()).is_ok());
+        assert!(release_rx.recv().is_ok());
         // Dropping `JoinHandle` drops `pair` inside the runtime once this closure returns.
         struct NotifyDone(Option<tokio::sync::oneshot::Sender<()>>);
         impl Drop for NotifyDone {
             fn drop(&mut self) {
-                if let Some(tx) = self.0.take() {
-                    let _ = tx.send(());
+                if let Some(tx) = self.0.take()
+                    && tx.send(()).is_err()
+                {
+                    tracing::debug!("test completion receiver dropped");
                 }
             }
         }
@@ -387,7 +389,7 @@ async fn create_exclusive_temp_file_0600_cleans_up_when_spawn_blocking_cancelled
 
     // Cancel/drop the outer JoinHandle BEFORE the blocking task returns its tuple.
     drop(handle);
-    let _ = release_tx.send(());
+    assert!(release_tx.send(()).is_ok());
     done_rx
         .await
         .context("blocking task did not finish after cancellation")?;
@@ -523,8 +525,8 @@ async fn lock_handle_retains_exclusive_flock_across_outer_guard_drop() -> Result
     let (release_tx, release_rx) = std::sync::mpsc::channel::<()>();
     let blocking = tokio::task::spawn_blocking(move || {
         let _lock = handle;
-        let _ = entered_tx.send(());
-        let _ = release_rx.recv();
+        assert!(entered_tx.send(()).is_ok());
+        assert!(release_rx.recv().is_ok());
     });
 
     entered_rx.await.context("blocking task did not enter")?;
@@ -545,7 +547,7 @@ async fn lock_handle_retains_exclusive_flock_across_outer_guard_drop() -> Result
         "second exclusive acquisition must remain blocked while StoreLockHandle is alive"
     );
 
-    let _ = release_tx.send(());
+    assert!(release_tx.send(()).is_ok());
     blocking.await.context("blocking task failed")?;
     assert!(
         weak.upgrade().is_none(),

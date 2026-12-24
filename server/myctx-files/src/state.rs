@@ -248,11 +248,19 @@ impl ReservedUpload<'_> {
                     | AppError::UnsupportedMediaType(_)
                     | AppError::UnprocessableEntity(_)
             );
-            sqlx::query("SELECT mcp.release_upload($1,$2)")
+            // Return the upload error, not the cleanup error.
+            if let Err(release_err) = sqlx::query("SELECT mcp.release_upload($1,$2)")
                 .bind(self.attempt)
                 .bind(charge)
                 .execute(pool)
-                .await?;
+                .await
+            {
+                tracing::warn!(
+                    document_id = %self.cap.document_id,
+                    error = %release_err,
+                    "failed to release upload link claim; its lease will expire"
+                );
+            }
         }
         result
     }

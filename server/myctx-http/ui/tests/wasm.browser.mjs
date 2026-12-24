@@ -248,6 +248,34 @@ const AGENT_2 = '111111111111111111111111111111111111111111111111111111111111111
 const FIELD_1 = 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa';
 const CONN_1 = 'fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210';
 
+const ACCOUNT_URL = 'http://127.0.0.1:4175/?tab=auth';
+
+for (const [source, selector] of [['sidebar', '.rail-nav-item'], ['account', '.sheet-header button']]) {
+  test(`signing out from the ${source} clears local state before provider navigation`, async (t) => {
+    const page = await browserPage(t);
+    await page.route('**/api/me', route => route.fulfill({ json: SIGNED_IN_ME }));
+    await page.route('**/api/content/overview*', route => route.fulfill({ json: EMPTY_OVERVIEW }));
+    await page.route('**/api/auth', route => route.fulfill({ json: {
+      ...SIGNED_IN_ME, mcp_url: 'https://myctx.example.com/mcp', external_as_issuer: 'https://idp.example.com',
+      current_session_id: SIGNED_IN_ME.user_id, authenticated_at: '2026-12-20T00:00:00Z',
+      fresh_auth_until: '2026-12-20T01:00:00Z', sessions: [], identities: [], audit_log: [],
+    } }));
+    await page.route('**/api/auth/providers', route => route.fulfill({ json: { providers: [] } }));
+    // A fragment redirect keeps the same document alive so a reload cannot hide stale state.
+    await page.route('**/api/auth/logout', route => route.fulfill({ json: {
+      ok: true, logout_url: page.url() + '#provider-logout',
+    } }));
+    await page.goto(ACCOUNT_URL);
+    await page.getByRole('heading', { name: 'Account & Security' }).waitFor();
+    const uploads = 'myctx.multipart.uploads.v1';
+    await page.evaluate(key => sessionStorage.setItem(key, '[]'), uploads);
+    await page.locator(selector).filter({ hasText: /^Sign out$/ }).click();
+    await page.waitForURL(url => url.hash === '#provider-logout');
+    await page.getByRole('heading', { name: 'Sign in', exact: true }).waitFor();
+    assert.equal(await page.evaluate(key => sessionStorage.getItem(key), uploads), null);
+  });
+}
+
 test('settings account tab filters linked providers, handles ordinary 403 vs fresh_auth_required, and revokes sessions', async (t) => {
   const page = await browserPage(t);
   await page.route('**/api/me', (route) => route.fulfill({ json: SIGNED_IN_SECRETS_ME }));
@@ -373,7 +401,7 @@ test('settings account tab filters linked providers, handles ordinary 403 vs fre
     });
   });
 
-  await page.goto('http://127.0.0.1:4175/?tab=auth');
+  await page.goto(ACCOUNT_URL);
   await page.getByRole('heading', { name: 'Account & Security' }).waitFor();
   await page.getByText('Mobile Browser').waitFor();
   await page.getByText('alice@example.com').waitFor();

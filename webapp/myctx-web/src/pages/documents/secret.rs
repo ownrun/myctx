@@ -270,10 +270,11 @@ pub fn SecretPanel(
                 && let Some(alive_tok) = alive.token()
             {
                 spawn_local(async move {
-                    if let Ok(list) = client.secret_approvals(Some(d.id)).await
-                        && alive_tok.load(Ordering::Acquire)
-                    {
-                        let _ = set_approvals.try_set(list);
+                    match client.secret_approvals(Some(d.id)).await {
+                        Ok(list) if alive_tok.load(Ordering::Acquire) => {
+                            let _ = set_approvals.try_set(list);
+                        }
+                        res => myctx_ui::report_browser_error(res, "load secret approvals"),
                     }
                 });
             }
@@ -495,6 +496,7 @@ pub fn SecretPanel(
             };
             let res = client.put_document_secret(d.id, &req).await;
             if !alive_tok.load(Ordering::Acquire) {
+                myctx_ui::report_browser_error(res, "restore document secret");
                 return;
             }
             let _ = set_busy.try_set(false);

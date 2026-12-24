@@ -81,12 +81,40 @@ pub fn trap_dialog_tab(dialog: &web_sys::Element, ev: &web_sys::KeyboardEvent) {
     if ev.shift_key() {
         if matches!(active_in_list, None | Some(0)) {
             ev.prevent_default();
-            let _ = last.focus();
+            crate::hooks::try_focus(last);
         }
     } else if active_in_list.is_none() || active_in_list == Some(focusables.len() - 1) {
         ev.prevent_default();
-        let _ = first.focus();
+        crate::hooks::try_focus(first);
     }
+}
+
+/// A delayed focus request can outlive its target.
+pub fn try_focus(el: &web_sys::HtmlElement) -> bool {
+    if !el.is_connected() {
+        return false;
+    }
+    let result = el.focus();
+    let focused = result.is_ok();
+    crate::report_browser_error(result, "focus element");
+    focused
+}
+
+pub fn scroll_into_view_deferred(id: String) {
+    crate::report_browser_error(
+        set_timeout_with_handle(
+            move || {
+                if let Some(el) = web_sys::window()
+                    .and_then(|w| w.document())
+                    .and_then(|d| d.get_element_by_id(&id))
+                {
+                    el.scroll_into_view();
+                }
+            },
+            std::time::Duration::ZERO,
+        ),
+        "schedule scroll",
+    );
 }
 
 /// Restore focus to a previously focused element on the next macrotask turn so any `inert`
@@ -95,13 +123,14 @@ pub fn restore_focus_deferred(target: Option<web_sys::HtmlElement>) {
     let Some(el) = target else {
         return;
     };
-    let _ = set_timeout_with_handle(
-        move || {
-            if el.is_connected() {
-                let _ = el.focus();
-            }
-        },
-        std::time::Duration::ZERO,
+    crate::report_browser_error(
+        set_timeout_with_handle(
+            move || {
+                try_focus(&el);
+            },
+            std::time::Duration::ZERO,
+        ),
+        "schedule focus",
     );
 }
 

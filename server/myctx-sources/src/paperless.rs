@@ -239,8 +239,8 @@ impl PaperlessTransport for LivePaperlessTransport {
                 fetch_named_map(&client, &base, "document_types", &auth),
             );
             let raw_bytes = raw_bytes?;
-            let corr_map = corr_res.unwrap_or_default();
-            let types_map = types_res.unwrap_or_default();
+            let corr_map = names_or_empty("correspondents", corr_res);
+            let types_map = names_or_empty("document_types", types_res);
             let page: PaperlessPage<RawPaperlessDoc> =
                 serde_json::from_slice(&raw_bytes).map_err(|_| {
                     AppError::BadGateway(
@@ -310,8 +310,8 @@ impl PaperlessTransport for LivePaperlessTransport {
 
             let ids = raw.tags.iter().copied().collect();
             let tags_map = fetch_tags(&client, &base, &auth, Some(ids)).await?;
-            let corr_map = corr_res.unwrap_or_default();
-            let types_map = types_res.unwrap_or_default();
+            let corr_map = names_or_empty("correspondents", corr_res);
+            let types_map = names_or_empty("document_types", types_res);
 
             Ok(map_raw_detail(raw, &corr_map, &types_map, &tags_map))
         })
@@ -497,6 +497,17 @@ async fn build_pinned_client(
         AppError::Internal(anyhow::anyhow!(
             "Failed initializing Paperless HTTP client."
         ))
+    })
+}
+
+/// Names only decorate a document, so a failed lookup must not fail the request.
+fn names_or_empty(
+    resource: &str,
+    names: Result<HashMap<u64, String>, AppError>,
+) -> HashMap<u64, String> {
+    names.unwrap_or_else(|error| {
+        tracing::warn!(resource, %error, "Paperless names unavailable; continuing without them");
+        HashMap::new()
     })
 }
 
@@ -1129,8 +1140,12 @@ mod tests {
                         "HTTP/1.1 {status} {reason}\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\n{extra}Connection: close\r\n\r\n",
                         body.len()
                     );
-                    let _ = stream.write_all(header.as_bytes()).await;
-                    let _ = stream.write_all(&body).await;
+                    if stream.write_all(header.as_bytes()).await.is_err() {
+                        return;
+                    }
+                    if let Err(err) = stream.write_all(&body).await {
+                        tracing::debug!(error = %err, "mock response failed");
+                    }
                 });
             }
         });

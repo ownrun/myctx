@@ -25,3 +25,20 @@ pub use hooks::{
 pub use icon::{Icon, IconName, IconSize};
 pub use markdown_view::MarkdownBodyView;
 pub use mascot::{FolderMascot, MascotScene};
+
+/// Best-effort browser effects must not log user data or JavaScript exceptions.
+pub fn report_browser_error<T, E>(result: Result<T, E>, action: &'static str) {
+    if result.is_err() {
+        leptos::logging::warn!("Could not {action}");
+    }
+}
+
+/// Start the write inside the user gesture and wait for browser confirmation.
+pub fn copy_to_clipboard(write: js_sys::Promise, done: impl FnOnce(bool) + 'static) {
+    leptos::task::spawn_local(async move {
+        let result = wasm_bindgen_futures::JsFuture::from(write).await;
+        let copied = result.is_ok();
+        report_browser_error(result, "copy to clipboard");
+        done(copied);
+    });
+}
