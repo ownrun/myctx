@@ -109,7 +109,7 @@ fn update_document_request_validation_and_normalization() -> anyhow::Result<()> 
     );
 
     // Invalid expected_version (< 1).
-    for bad_ver in [0, -1, i32::MIN] {
+    [0, -1, i32::MIN].into_iter().for_each(|bad_ver| {
         assert!(
             validate_update_document_request(UpdateContentDocumentRequest {
                 expected_version: bad_ver,
@@ -120,7 +120,7 @@ fn update_document_request_validation_and_normalization() -> anyhow::Result<()> 
             })
             .is_err()
         );
-    }
+    });
 
     // No editable fields provided.
     assert!(
@@ -145,14 +145,16 @@ fn update_document_request_validation_and_normalization() -> anyhow::Result<()> 
         })
         .is_ok()
     );
-    for bad_title in [
+    [
         "".to_string(),
         "   \t ".to_string(),
         "a".repeat(DocumentTitle::MAX_CHARS + 1),
         "Line 1\nLine 2".to_string(),
         "Tab\there".to_string(),
         "Null\0byte".to_string(),
-    ] {
+    ]
+    .into_iter()
+    .for_each(|bad_title| {
         assert!(
             validate_update_document_request(UpdateContentDocumentRequest {
                 expected_version: 1,
@@ -163,7 +165,7 @@ fn update_document_request_validation_and_normalization() -> anyhow::Result<()> 
             })
             .is_err()
         );
-    }
+    });
 
     // Body bounds and NUL byte rejection: 0..=250_000 chars, no NUL bytes.
     assert!(
@@ -453,7 +455,7 @@ async fn file_sizes_skip_known_lengths_and_bound_ordered_legacy_lookups() {
     assert_eq!(calls.into_inner(), 8);
     assert_eq!(peak.load(Ordering::SeqCst), 4);
     assert_eq!(files.len(), 10);
-    for (idx, file) in files.iter().enumerate() {
+    files.iter().enumerate().for_each(|(idx, file)| {
         assert_eq!(file.filename, idx.to_string());
         assert_eq!(
             file.size_bytes,
@@ -463,5 +465,5 @@ async fn file_sizes_skip_known_lengths_and_bound_ordered_legacy_lookups() {
                 idx as u64 - 2
             })
         );
-    }
+    });
 }

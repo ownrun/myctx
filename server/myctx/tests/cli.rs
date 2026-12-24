@@ -8,14 +8,17 @@ use myctx_blobs::test_helpers::TestTempDir;
 fn malformed_dotenv_allows_help_but_blocks_execution() -> Result<()> {
     let dir = TestTempDir::new("cli-help")?;
     fs::write(dir.join(".env"), "INVALID=\"unterminated\n")?;
-    for args in [vec!["--help"], vec!["db", "migrate", "--help"]] {
-        let help = Command::new(env!("CARGO_BIN_EXE_myctx"))
-            .current_dir(dir.path())
-            .args(args)
-            .output()?;
-        assert!(help.status.success(), "{help:?}");
-        assert!(String::from_utf8(help.stdout)?.contains("Usage:"));
-    }
+    [vec!["--help"], vec!["db", "migrate", "--help"]]
+        .into_iter()
+        .try_for_each(|args| {
+            let help = Command::new(env!("CARGO_BIN_EXE_myctx"))
+                .current_dir(dir.path())
+                .args(args)
+                .output()?;
+            assert!(help.status.success(), "{help:?}");
+            assert!(String::from_utf8(help.stdout)?.contains("Usage:"));
+            anyhow::Ok(())
+        })?;
     let doctor = Command::new(env!("CARGO_BIN_EXE_myctx"))
         .current_dir(dir.path())
         .arg("doctor")

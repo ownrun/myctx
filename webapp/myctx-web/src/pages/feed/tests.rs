@@ -103,9 +103,8 @@ fn bounded_thread_import_updates_only_submitted_members_and_preserves_existing_d
     let src_id = Uuid::from_u128(1);
 
     // 26-member thread where member #1 was already independently imported.
-    let mut members = Vec::new();
-    for i in 1..=26u32 {
-        members.push(EmailThreadMemberView {
+    let members: Vec<_> = (1..=26u32)
+        .map(|i| EmailThreadMemberView {
             uid: i,
             uidvalidity: 7,
             folder: "INBOX".to_string(),
@@ -122,8 +121,8 @@ fn bounded_thread_import_updates_only_submitted_members_and_preserves_existing_d
             existing_document_id: (i == 1).then_some(existing_doc),
             existing_space: (i == 1).then(|| "family".to_string()),
             matched: true,
-        });
-    }
+        })
+        .collect();
     let mut hit = sample_hit(
         SourceKindWire::Imap,
         "INBOX",

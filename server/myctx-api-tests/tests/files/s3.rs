@@ -521,9 +521,9 @@ recipients = [{recipients_toml}]
         .to_string();
     let large_len: usize = 10 * 1_048_576 + 524_288; // 10.5 MiB
     let mut large_pdf = vec![0u8; large_len];
-    for (i, b) in large_pdf.iter_mut().enumerate() {
+    large_pdf.iter_mut().enumerate().for_each(|(i, b)| {
         *b = ((i.wrapping_mul(31).wrapping_add(7)) & 0xFF) as u8;
-    }
+    });
     large_pdf[..9].copy_from_slice(b"%PDF-1.4\n");
     large_pdf[large_len - 6..].copy_from_slice(b"\n%%EOF");
 
@@ -596,14 +596,14 @@ recipients = [{recipients_toml}]
         .as_array()
         .context("missing files array in Console document detail")?;
     assert_eq!(console_files.len(), 4);
-    for f in console_files {
+    console_files.iter().for_each(|f| {
         assert!(
             f["external_uri"].is_null(),
             "Console JSON must hide both blob:sha256/* and store:* URIs, got: {f}"
         );
         assert_eq!(f["downloadable"], true);
         assert!(f["size_bytes"].as_u64().is_some());
-    }
+    });
 
     // ------------------------------------------------------------------------
     // 7. Downloads on `/f/{tok}/raw` AND Console `/api/content/files/{id}`:

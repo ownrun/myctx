@@ -767,16 +767,18 @@ mod tests {
         let scopes = background_sync_scopes()?;
         assert!(!scopes.is_console_full());
         assert!(!scopes.has(AuthScope::SharingWrite));
-        for grant in [
+        [
             AuthScope::ContextRead,
             AuthScope::ContextWrite,
             AuthScope::VaultRead,
             AuthScope::VaultWrite,
             AuthScope::SourcesRead,
             AuthScope::SourcesWrite,
-        ] {
+        ]
+        .into_iter()
+        .for_each(|grant| {
             assert!(scopes.has(grant), "missing {grant:?}");
-        }
+        });
         Ok(())
     }
 }

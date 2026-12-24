@@ -323,12 +323,15 @@ mod tests {
             ),
         ];
 
-        for (code, wire_name, expected_status) in cases {
-            let err = AppError::tool(code, "test");
-            assert_eq!(err.status_code(), expected_status);
-            let json = serde_json::to_value(err.mcp_error_payload())?;
-            assert_eq!(json["error"]["code"].as_str(), Some(wire_name));
-        }
+        cases
+            .into_iter()
+            .try_for_each(|(code, wire_name, expected_status)| {
+                let err = AppError::tool(code, "test");
+                assert_eq!(err.status_code(), expected_status);
+                let json = serde_json::to_value(err.mcp_error_payload())?;
+                assert_eq!(json["error"]["code"].as_str(), Some(wire_name));
+                anyhow::Ok(())
+            })?;
         Ok(())
     }
 

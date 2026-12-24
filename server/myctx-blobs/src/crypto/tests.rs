@@ -406,7 +406,7 @@ fn session_dek_wrap_unwrap_and_tamper_aad_rejection() -> Result<()> {
     assert_ne!(wrapped[0..24], wrapped2[0..24]);
 
     // Tamper in nonce, ciphertext, and tag all rejected
-    for idx in [0usize, 23, 24, 55, 56, 71] {
+    [0usize, 23, 24, 55, 56, 71].into_iter().for_each(|idx| {
         let mut tampered = wrapped;
         tampered[idx] ^= 0x01;
         assert!(
@@ -421,7 +421,7 @@ fn session_dek_wrap_unwrap_and_tamper_aad_rejection() -> Result<()> {
             .is_err(),
             "tampered byte at index {idx} must fail"
         );
-    }
+    });
 
     // Wrong gen_kek or any AAD component rejected
     let mut wrong_kek = gen_kek;
@@ -531,22 +531,20 @@ fn sha256_checkpoint_matches_oneshot_across_boundaries(#[case] split_at: usize) 
     let mut oneshot = Sha256::new();
     let mut first_part = Sha256::new();
     let mut buf = [0u8; 4096];
-    let mut offset = 0usize;
 
-    while offset < total_len {
+    (0..total_len).step_by(buf.len()).for_each(|offset| {
         let chunk_len = (total_len - offset).min(buf.len());
-        for (i, b) in buf[..chunk_len].iter_mut().enumerate() {
+        (buf[..chunk_len].iter_mut().enumerate()).for_each(|(i, b)| {
             let pos = offset + i;
             *b = ((pos.wrapping_mul(131) ^ (pos >> 7) ^ 0x5A) & 0xFF) as u8;
-        }
+        });
         oneshot.update(&buf[..chunk_len]);
 
         if offset < split_at {
             let first_take = (split_at - offset).min(chunk_len);
             first_part.update(&buf[..first_take]);
         }
-        offset += chunk_len;
-    }
+    });
 
     let checkpoint = serialize_sha256_checkpoint(&first_part);
     assert_eq!(checkpoint.len(), 106);
@@ -555,10 +553,10 @@ fn sha256_checkpoint_matches_oneshot_across_boundaries(#[case] split_at: usize) 
     let mut resumed = deserialize_sha256_checkpoint(&checkpoint)?;
     // Feed the remaining suffix bytes [split_at..total_len]
     let mut tail = vec![0u8; suffix_len];
-    for (i, b) in tail.iter_mut().enumerate() {
+    tail.iter_mut().enumerate().for_each(|(i, b)| {
         let pos = split_at + i;
         *b = ((pos.wrapping_mul(131) ^ (pos >> 7) ^ 0x5A) & 0xFF) as u8;
-    }
+    });
     resumed.update(&tail);
 
     let expected: [u8; 32] = oneshot.finalize().into();

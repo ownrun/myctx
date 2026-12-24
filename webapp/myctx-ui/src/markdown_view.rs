@@ -604,14 +604,14 @@ mod tests {
 
     fn mock_canonicalizer(query: &str) -> Option<String> {
         let mut kept = Vec::new();
-        for pair in query.split('&') {
+        query.split('&').for_each(|pair| {
             if pair.is_empty() || pair.starts_with("draft=") {
-                continue;
+                return;
             }
             if pair.starts_with("tab=") || pair.starts_with("q=") {
                 kept.push(pair);
             }
-        }
+        });
         if kept.is_empty() {
             None
         } else {

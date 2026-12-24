@@ -146,11 +146,13 @@ fn xml_serde_handles_error_root_interleaved_delete_result_and_httpdate() -> Resu
     );
 
     // parse_last_modified supports all RFC 9110 HTTP-date formats via httpdate
-    for date_str in [
+    [
         "Sun, 06 Nov 1994 08:49:37 GMT",
         "Sunday, 06-Nov-94 08:49:37 GMT",
         "Sun Nov  6 08:49:37 1994",
-    ] {
+    ]
+    .into_iter()
+    .try_for_each(|date_str| {
         let mut headers = HeaderMap::new();
         headers.insert(
             http::header::LAST_MODIFIED,
@@ -160,7 +162,8 @@ fn xml_serde_handles_error_root_interleaved_delete_result_and_httpdate() -> Resu
             parse_last_modified(&headers).is_some(),
             "failed on {date_str}"
         );
-    }
+        anyhow::Ok(())
+    })?;
     Ok(())
 }
 

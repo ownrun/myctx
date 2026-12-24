@@ -1092,12 +1092,14 @@ blob_dir = "{}"
                 .context("Access-Control-Allow-Methods")?
                 .to_str()?
                 .to_ascii_uppercase();
-            for m in ["GET", "POST", "DELETE", "OPTIONS"] {
-                assert!(
-                    allow_methods.contains(m),
-                    "expected {m} in Access-Control-Allow-Methods: {allow_methods}"
-                );
-            }
+            ["GET", "POST", "DELETE", "OPTIONS"]
+                .into_iter()
+                .for_each(|m| {
+                    assert!(
+                        allow_methods.contains(m),
+                        "expected {m} in Access-Control-Allow-Methods: {allow_methods}"
+                    );
+                });
             let allow_headers = resp
                 .headers()
                 .get(header::ACCESS_CONTROL_ALLOW_HEADERS)

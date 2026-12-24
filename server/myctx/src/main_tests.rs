@@ -4,7 +4,7 @@ use super::*;
 
 #[test]
 fn unified_cli_parses_all_server_users_and_ownership_subcommands() -> anyhow::Result<()> {
-    for argv in [
+    [
         vec!["myctx", "serve"],
         vec!["myctx", "doctor"],
         vec!["myctx", "healthcheck"],
@@ -107,15 +107,17 @@ fn unified_cli_parses_all_server_users_and_ownership_subcommands() -> anyhow::Re
             "bob",
             "--dry-run",
         ],
-    ] {
+    ]
+    .into_iter()
+    .for_each(|argv| {
         assert!(
             Cli::try_parse_from(&argv).is_ok(),
             "expected CLI to parse {argv:?}"
         );
-    }
+    });
 
     // Removed legacy commands & flags MUST be rejected.
-    for bad_argv in [
+    [
         vec!["myctx", "bootstrap", "--username", "alice"],
         vec!["myctx", "revoke", "--all"],
         vec!["myctx", "users", "add", "bob", "--vault"],
@@ -130,12 +132,14 @@ fn unified_cli_parses_all_server_users_and_ownership_subcommands() -> anyhow::Re
             "--oidc-issuer",
             "https://id.example.com",
         ],
-    ] {
+    ]
+    .into_iter()
+    .for_each(|bad_argv| {
         assert!(
             Cli::try_parse_from(&bad_argv).is_err(),
             "expected removed/invalid CLI args to fail: {bad_argv:?}"
         );
-    }
+    });
 
     let parsed_inv = Cli::try_parse_from([
         "myctx",
@@ -331,14 +335,16 @@ fn database_commands_are_grouped_and_legacy_forms_still_parse() -> Result<()> {
             .any(|line| line.split_whitespace().next() == Some(name))
     };
     assert!(listed(&help, "db"));
-    for name in [
+    [
         "bootstrap",
         "migrate",
         "revert",
         "roles-sql",
         "status",
         "check",
-    ] {
+    ]
+    .into_iter()
+    .try_for_each(|name| {
         assert!(!listed(&help, name), "{name} leaked into root help");
         assert!(listed(&db_help, name), "{name} missing from db help");
         let mut args = vec![name];
@@ -353,7 +359,8 @@ fn database_commands_are_grouped_and_legacy_forms_still_parse() -> Result<()> {
             bail!("unexpected command for {name}");
         };
         assert_eq!(std::mem::discriminant(&new), std::mem::discriminant(&old));
-    }
+        anyhow::Ok(())
+    })?;
     assert!(Cli::try_parse_from(["myctx", "db"]).is_err());
     assert!(Cli::try_parse_from(["myctx", "db", "serve"]).is_err());
     Ok(())
@@ -404,7 +411,7 @@ fn roles_sql_and_revert_cli_parsing() -> Result<()> {
 
 #[test]
 fn phase1_s3_blob_cli_subcommands_parse_and_validate_flags() -> anyhow::Result<()> {
-    for argv in [
+    [
         vec!["myctx", "keys", "--store", "myb2", "init"],
         vec![
             "myctx",
@@ -471,12 +478,14 @@ fn phase1_s3_blob_cli_subcommands_parse_and_validate_flags() -> anyhow::Result<(
             "--output",
             "/tmp/out.bin",
         ],
-    ] {
+    ]
+    .into_iter()
+    .for_each(|argv| {
         assert!(
             Cli::try_parse_from(&argv).is_ok(),
             "expected CLI to parse {argv:?}"
         );
-    }
+    });
 
     // `keys rewrap` requires exactly one of `--gen` or `--all`
     assert!(Cli::try_parse_from(["myctx", "keys", "--store", "myb2", "rewrap"]).is_err());
@@ -504,7 +513,7 @@ fn phase1_s3_blob_cli_subcommands_parse_and_validate_flags() -> anyhow::Result<(
 
 #[test]
 fn phase3_s3_ops_cli_subcommands_parse_and_enforce_mutual_exclusion() -> anyhow::Result<()> {
-    for argv in [
+    [
         // keys rotate-gen
         vec![
             "myctx",
@@ -628,15 +637,17 @@ fn phase3_s3_ops_cli_subcommands_parse_and_enforce_mutual_exclusion() -> anyhow:
             "--output",
             "/tmp/out.bin",
         ],
-    ] {
+    ]
+    .into_iter()
+    .for_each(|argv| {
         assert!(
             Cli::try_parse_from(&argv).is_ok(),
             "expected CLI to parse {argv:?}"
         );
-    }
+    });
 
     // Invalid / conflicting combinations MUST fail
-    for bad in [
+    [
         // rotate-gen requires either --init-only or --from+--to
         vec!["myctx", "keys", "--store", "myb2", "rotate-gen"],
         vec![
@@ -752,18 +763,20 @@ fn phase3_s3_ops_cli_subcommands_parse_and_enforce_mutual_exclusion() -> anyhow:
             "--output",
             "/tmp/out.bin",
         ],
-    ] {
+    ]
+    .into_iter()
+    .for_each(|bad| {
         assert!(
             Cli::try_parse_from(&bad).is_err(),
             "expected CLI to reject invalid flags {bad:?}"
         );
-    }
+    });
     Ok(())
 }
 
 #[test]
 fn rfc0008_local_encrypted_cli_subcommands_parse_and_enforce_conflicts() -> anyhow::Result<()> {
-    for argv in [
+    [
         vec![
             "myctx",
             "keys",
@@ -837,14 +850,16 @@ fn rfc0008_local_encrypted_cli_subcommands_parse_and_enforce_conflicts() -> anyh
             "/etc/myctx/config.toml",
             "--restic-excludes-null",
         ],
-    ] {
+    ]
+    .into_iter()
+    .for_each(|argv| {
         assert!(
             Cli::try_parse_from(&argv).is_ok(),
             "expected CLI to parse {argv:?}"
         );
-    }
+    });
 
-    for bad in [
+    [
         vec![
             "myctx",
             "backup-manifest",
@@ -904,12 +919,14 @@ fn rfc0008_local_encrypted_cli_subcommands_parse_and_enforce_conflicts() -> anyh
             "--verify",
             "--no-verify",
         ],
-    ] {
+    ]
+    .into_iter()
+    .for_each(|bad| {
         assert!(
             Cli::try_parse_from(&bad).is_err(),
             "expected CLI to reject invalid flags {bad:?}"
         );
-    }
+    });
     Ok(())
 }
 

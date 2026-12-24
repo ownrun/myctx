@@ -1314,7 +1314,7 @@ mod tests {
             offset: Some("100".to_string()),
         };
         let path = build_documents_path(&docs);
-        for key in [
+        [
             "q=tax",
             "space=family",
             "tag=2026",
@@ -1326,9 +1326,11 @@ mod tests {
             "sort=updated_desc",
             "limit=50",
             "offset=100",
-        ] {
+        ]
+        .into_iter()
+        .for_each(|key| {
             assert!(path.contains(key), "missing {key} in {path}");
-        }
+        });
 
         let files = FilesQuery {
             q: Some("invoice".to_string()),
@@ -1338,15 +1340,17 @@ mod tests {
             limit: Some(25),
         };
         let files_path = build_files_path(&files);
-        for key in [
+        [
             "q=invoice",
             "kind=pdf",
             "space=home",
             "before=cursor-1",
             "limit=25",
-        ] {
+        ]
+        .into_iter()
+        .for_each(|key| {
             assert!(files_path.contains(key), "missing {key} in {files_path}");
-        }
+        });
 
         let id = Uuid::now_v7();
         let detail_path = build_document_detail_path(

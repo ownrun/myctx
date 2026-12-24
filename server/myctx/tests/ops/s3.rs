@@ -1669,7 +1669,7 @@ recipients = ["{pub_srv}"]
         let gc_expired_key = gc_s3.store_config().blob_object_key(gc_expired_id);
         let now = SystemTime::now();
         // Backdate every referenced object too to prove references (not mtime) protect them!
-        for key in [
+        [
             gc_s3
                 .store_config()
                 .blob_object_key(match put_gc_active.blob_ref {
@@ -1688,9 +1688,9 @@ recipients = ["{pub_srv}"]
         ]
         .into_iter()
         .chain(extra_upload_keys.iter().cloned())
-        {
+        .for_each(|key| {
             assert!(mock_gc.set_object_last_modified(&key, now - Duration::from_secs(36 * 3600)));
-        }
+        });
         assert!(mock_gc.set_object_last_modified(&gc_fresh_key, now - Duration::from_secs(300)));
 
         // 3a. Fail-closed on unconfigured store name in `vault.files`:
@@ -1983,15 +1983,15 @@ default_store = "my_gc"
             mock_gc.get_raw_object(&gc_fresh_key).is_some(),
             "fresh orphan within grace period must be preserved"
         );
-        for protected_key in [&gc_open_key, &gc_comm_key]
+        [&gc_open_key, &gc_comm_key]
             .into_iter()
             .chain(extra_upload_keys.iter())
-        {
-            assert!(
-                mock_gc.get_raw_object(protected_key).is_some(),
-                "non-terminal upload blob {protected_key} must be preserved by gc-blobs"
-            );
-        }
+            .for_each(|protected_key| {
+                assert!(
+                    mock_gc.get_raw_object(protected_key).is_some(),
+                    "non-terminal upload blob {protected_key} must be preserved by gc-blobs"
+                );
+            });
         assert!(
             mock_gc.get_raw_object("gcprod/keys/gen-1.age").is_some(),
             "keys/gen-1.age must NEVER be deleted by gc-blobs"

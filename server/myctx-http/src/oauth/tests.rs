@@ -1422,13 +1422,17 @@ fresh_auth_ttl_secs = 300
         });
         let valid = sign_jwt(Algorithm::EdDSA, "web-ed-1", Some("JWT"), &ed_enc, &claims)?;
         let obj = claims.as_object_mut().context("claims object")?;
-        for (k, v) in patch.as_object().context("patch object")? {
-            if v.is_null() {
-                obj.remove(k);
-            } else {
-                obj.insert(k.clone(), v.clone());
-            }
-        }
+        patch
+            .as_object()
+            .context("patch object")?
+            .into_iter()
+            .for_each(|(k, v)| {
+                if v.is_null() {
+                    obj.remove(k);
+                } else {
+                    obj.insert(k.clone(), v.clone());
+                }
+            });
         *next_id_token.lock().await = sign_jwt(Algorithm::EdDSA, kid, Some("JWT"), enc, &claims)?;
 
         let before = state.test_store_snapshot().await;
@@ -1484,9 +1488,9 @@ fresh_auth_ttl_secs = 300
     // 3. Eligibility recheck TTL triggers ConsoleSessionError::EligibilityRecheckRequired.
     state
         .mutate_test_store(|s| {
-            for (_, rec) in &mut s.sessions {
+            s.sessions.iter_mut().for_each(|(_, rec)| {
                 rec.eligibility_checked_at = Utc::now() - Duration::seconds(700);
-            }
+            });
         })
         .await;
     assert!(matches!(
@@ -1495,9 +1499,9 @@ fresh_auth_ttl_secs = 300
     ));
     state
         .mutate_test_store(|s| {
-            for (_, rec) in &mut s.sessions {
+            s.sessions.iter_mut().for_each(|(_, rec)| {
                 rec.eligibility_checked_at = Utc::now();
-            }
+            });
         })
         .await;
 
@@ -1586,11 +1590,11 @@ fresh_auth_ttl_secs = 300
     let cutoff = Utc::now() - Duration::seconds(5);
     state
         .mutate_test_store(|s| {
-            for u in &mut s.users {
+            s.users.iter_mut().for_each(|u| {
                 if u.subject == "sub-demo" {
                     u.tokens_valid_after = Some(cutoff);
                 }
-            }
+            });
         })
         .await;
     let (sso_url, sso_tx) = state.begin_web_login("/", false).await?;
@@ -1636,12 +1640,12 @@ fresh_auth_ttl_secs = 300
     // Created before the cutoff: dead even with no revoked_at and a newer auth_time.
     state
         .mutate_test_store(|s| {
-            for (_, rec) in &mut s.sessions {
+            s.sessions.iter_mut().for_each(|(_, rec)| {
                 if rec.id == reused.session_id {
                     rec.created_at = cutoff - Duration::seconds(1);
                     rec.authenticated_at = Utc::now();
                 }
-            }
+            });
         })
         .await;
     assert!(matches!(
@@ -1657,11 +1661,11 @@ fresh_auth_ttl_secs = 300
         .collect();
     state
         .mutate_test_store(|s| {
-            for u in &mut s.users {
+            s.users.iter_mut().for_each(|u| {
                 if u.subject == "sub-demo" {
                     u.tokens_valid_after = Some(Utc::now());
                 }
-            }
+            });
         })
         .await;
     *next_id_token.lock().await = sign_jwt(

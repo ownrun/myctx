@@ -383,13 +383,13 @@ async fn admin_store_sorted_pagination_and_tmp_orphan_sweep() -> Result<()> {
     let mut seen_keys = Vec::new();
     loop {
         let page = admin.list_page(cursor.as_deref(), 2).await?;
-        for e in page.entries {
+        page.entries.into_iter().for_each(|e| {
             assert!(
                 expected_refs.remove(&e.blob_ref),
                 "unexpected or duplicate blob"
             );
             seen_keys.push(e.key);
-        }
+        });
         match page.next_cursor {
             Some(next) => cursor = Some(next),
             None => break,
@@ -647,13 +647,15 @@ async fn local_qualify_probes_tmp_to_blobs_shard_and_cleans_up_artifacts() -> Re
     );
 
     // Zero leftover qualification artifacts in root, .tmp/, blobs/, or keys/.
-    for dir in [
+    [
         &fx.root,
         &fx.root.join(".tmp"),
         &fx.root.join("blobs"),
         &fx.root.join("keys"),
-    ] {
-        for entry in fs::read_dir(dir)? {
+    ]
+    .into_iter()
+    .try_for_each(|dir| {
+        fs::read_dir(dir)?.into_iter().try_for_each(|entry| {
             let entry = entry?;
             let name = entry.file_name().to_string_lossy().to_string();
             assert!(
@@ -661,8 +663,10 @@ async fn local_qualify_probes_tmp_to_blobs_shard_and_cleans_up_artifacts() -> Re
                 "leftover qualification artifact {name:?} in {}",
                 dir.display()
             );
-        }
-    }
+            anyhow::Ok(())
+        })?;
+        anyhow::Ok(())
+    })?;
 
     // Non-root: read-only blobs/ fails atomic_publish_blobs_and_fsync while still cleaning up.
     {
@@ -680,13 +684,14 @@ async fn local_qualify_probes_tmp_to_blobs_shard_and_cleans_up_artifacts() -> Re
                 .context("missing blobs check")?;
             assert!(!failed_blobs.passed);
             assert!(fs::read_dir(fx.root.join(".tmp"))?.next().is_none());
-            for entry in fs::read_dir(&fx.root)? {
+            fs::read_dir(&fx.root)?.into_iter().try_for_each(|entry| {
                 let name = entry?.file_name().to_string_lossy().to_string();
                 assert!(
                     !name.starts_with(".qualify-probe-"),
                     "leftover probe dir {name:?} after failed blobs check"
                 );
-            }
+                anyhow::Ok(())
+            })?;
         }
     }
 

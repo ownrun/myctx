@@ -656,11 +656,11 @@ fn filters_oversized_disallowed_and_excess_attachments_and_truncates_80k_body() 
     let mut many = String::from(
         "From: a@example.com\r\nSubject: Many\r\nMIME-Version: 1.0\r\nContent-Type: multipart/mixed; boundary=\"M\"\r\n\r\n",
     );
-    for idx in 0..12 {
+    (0..12).for_each(|idx| {
         many.push_str(&format!(
             "--M\r\nContent-Type: application/pdf; name=\"doc{idx}.pdf\"\r\nContent-Disposition: attachment; filename=\"doc{idx}.pdf\"\r\nContent-Transfer-Encoding: base64\r\n\r\nJVBERi0xLjQKJSB0ZXN0Cg==\r\n"
         ));
-    }
+    });
     many.push_str("--M--\r\n");
     let parsed_many = parse_rfc5322(many.as_bytes(), true, 1024)
         .context("expected parsed email with many attachments")?;
@@ -932,12 +932,12 @@ fn detects_inline_vs_regular_attachments_and_aligns_preview_and_selection_indice
 #[test]
 fn header_preview_extracts_in_reply_to_and_capped_normalized_references() {
     let mut refs_header = String::new();
-    for i in 0..40 {
+    (0..40).for_each(|i| {
         if i > 0 {
             refs_header.push(' ');
         }
         refs_header.push_str(&format!("<Ref-{i:02}@Clinic.Example>"));
-    }
+    });
     // Duplicate an earlier reference to verify dedup before capping.
     refs_header.push_str(" <ref-00@clinic.example>");
 
@@ -1162,41 +1162,42 @@ fn prepare_email_thread_composes_chronological_markdown_and_deduplicates_attachm
 
     let parsed_keys = parse_thread_message_keys_from_header(&prepared.document.body);
     assert_eq!(parsed_keys.len(), 3);
-    for key in &prepared.member_external_keys {
+    prepared.member_external_keys.iter().for_each(|key| {
         assert!(parsed_keys.contains(key));
-    }
+    });
 
     // Attachment cap across replies: > 20 distinct attachments cap cleanly at <= 20.
-    let mut many_msgs = Vec::new();
-    for i in 0u8..25 {
-        let raw_pdf = format!("%PDF-1.4\n% unique doc {i}\n");
-        let att = EmailAttachment {
-            filename: format!("doc-{i:02}.pdf"),
-            mime_type: "application/pdf",
-            bytes: raw_pdf.into_bytes(),
-            is_inline: false,
-        };
-        many_msgs.push((
-            "INBOX".to_string(),
-            u32::from(i) + 1,
-            ParsedEmail {
-                message_id: Some(format!("cap-{i}@example.com")),
-                in_reply_to: vec![],
-                references: vec![],
-                subject: "Many files".to_string(),
-                from_display: "Alice <alice@example.com>".to_string(),
-                from_address_haystack: "alice@example.com".to_string(),
-                from_display_haystack: "alice".to_string(),
-                reply_to_display: None,
-                to_display: "bob@example.com".to_string(),
-                cc_display: None,
-                list_id: None,
-                date: None,
-                body_text: format!("Part {i}"),
-                attachments: vec![att],
-            },
-        ));
-    }
+    let many_msgs: Vec<_> = (0u8..25)
+        .map(|i| {
+            let raw_pdf = format!("%PDF-1.4\n% unique doc {i}\n");
+            let att = EmailAttachment {
+                filename: format!("doc-{i:02}.pdf"),
+                mime_type: "application/pdf",
+                bytes: raw_pdf.into_bytes(),
+                is_inline: false,
+            };
+            (
+                "INBOX".to_string(),
+                u32::from(i) + 1,
+                ParsedEmail {
+                    message_id: Some(format!("cap-{i}@example.com")),
+                    in_reply_to: vec![],
+                    references: vec![],
+                    subject: "Many files".to_string(),
+                    from_display: "Alice <alice@example.com>".to_string(),
+                    from_address_haystack: "alice@example.com".to_string(),
+                    from_display_haystack: "alice".to_string(),
+                    reply_to_display: None,
+                    to_display: "bob@example.com".to_string(),
+                    cc_display: None,
+                    list_id: None,
+                    date: None,
+                    body_text: format!("Part {i}"),
+                    attachments: vec![att],
+                },
+            )
+        })
+        .collect();
     let capped = prepare_email_thread_document_for_import(
         EmailSource {
             id: src_id,

@@ -411,7 +411,7 @@ async fn exercise_hybrid(env: &TestServer, inputs: &Mutex<Vec<String>>) -> Resul
             .await?;
         let hits = result["documents"].as_array().context("MCP hits")?;
         assert_eq!(hits.len(), limit);
-        for (pos, hit) in hits.iter().enumerate() {
+        hits.iter().enumerate().try_for_each(|(pos, hit)| {
             assert_eq!(hit["id"], console["documents"][pos]["id"]);
             if hit["id"] == article.to_string() {
                 assert_eq!(hit["match_type"], "semantic");
@@ -419,7 +419,8 @@ async fn exercise_hybrid(env: &TestServer, inputs: &Mutex<Vec<String>>) -> Resul
             } else {
                 assert_eq!(hit["snippet"], "Please review repo **changes**");
             }
-        }
+            anyhow::Ok(())
+        })?;
         assert_eq!(result["has_more"], true);
     }
     assert_eq!(take_inputs(inputs).await, ["changes"; 4]);
@@ -475,11 +476,11 @@ async fn exercise_hybrid(env: &TestServer, inputs: &Mutex<Vec<String>>) -> Resul
     let web = alice
         .get_json("/api/content/documents?q=REVIEW%20repo&limit=1")
         .await?;
-    for results in [mcp, web] {
+    [mcp, web].into_iter().for_each(|results| {
         let first = &results["documents"][0];
         assert_eq!(first["id"], fresh["id"]);
         assert_eq!(first["match_type"], "title+fts");
-    }
+    });
     Ok(())
 }
 

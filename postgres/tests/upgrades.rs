@@ -425,12 +425,14 @@ async fn verify_renamed_access(admin: &sqlx::PgPool, id: Uuid, noun: &str) -> Re
     )
     .fetch_all(&mut *tx)
     .await?;
-    for suffix in ["s", "_members", "_circles", "_links"] {
-        assert!(
-            events.contains(&format!("context.{noun}{suffix}")),
-            "{events:?}"
-        );
-    }
+    ["s", "_members", "_circles", "_links"]
+        .into_iter()
+        .for_each(|suffix| {
+            assert!(
+                events.contains(&format!("context.{noun}{suffix}")),
+                "{events:?}"
+            );
+        });
     tx.execute("SET LOCAL myctx.scopes = 'context:read'")
         .await?;
     tx.execute(

@@ -986,12 +986,12 @@ mod tests {
             "https://paperless.example.com/with space",
             "paperless.example.com",
         ];
-        for bad in bad_urls {
+        bad_urls.into_iter().for_each(|bad| {
             assert!(
                 validate_and_normalize_base_url(bad).is_err(),
                 "expected invalid base_url to be rejected: {bad:?}"
             );
-        }
+        });
         Ok(())
     }
 

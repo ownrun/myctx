@@ -99,14 +99,14 @@ fn migrator_has_exact_one_to_one_up_and_down_pairs() {
         down.len(),
         "every forward migration must have a paired down migration"
     );
-    for pair in up.windows(2) {
+    up.windows(2).for_each(|pair| {
         assert!(
             pair[0].0 < pair[1].0,
             "migration versions must be strictly increasing and unique: {} vs {}",
             pair[0].0,
             pair[1].0
         );
-    }
+    });
     assert_eq!(
         up, down,
         "every .up.sql migration must have a matching .down.sql with identical version and description"

@@ -385,12 +385,16 @@ mod tests {
 
     #[test]
     fn optional_boolean_flags_accept_existing_spellings_across_routes() {
-        for value in ["1", "true", "TrUe", " yes "] {
-            assert_eq!(parse_opt_bool(Some(value), "flag"), Ok(true));
-        }
-        for value in [None, Some(""), Some("0"), Some("FaLsE"), Some(" NO ")] {
-            assert_eq!(parse_opt_bool(value, "flag"), Ok(false));
-        }
+        ["1", "true", "TrUe", " yes "]
+            .into_iter()
+            .for_each(|value| {
+                assert_eq!(parse_opt_bool(Some(value), "flag"), Ok(true));
+            });
+        [None, Some(""), Some("0"), Some("FaLsE"), Some(" NO ")]
+            .into_iter()
+            .for_each(|value| {
+                assert_eq!(parse_opt_bool(value, "flag"), Ok(false));
+            });
         assert!(parse_opt_bool(Some("maybe"), "flag").is_err());
     }
 

@@ -136,12 +136,17 @@ pub async fn sources_ui_and_sync(
         StatusCode::BAD_REQUEST,
         "callback without lc_tx cookie MUST be rejected with 400"
     );
-    for sc in rejected_cb.headers().get_all(header::SET_COOKIE) {
-        assert!(
-            !sc.to_str()?.starts_with("lc_session="),
-            "rejected callback must never issue lc_session"
-        );
-    }
+    rejected_cb
+        .headers()
+        .get_all(header::SET_COOKIE)
+        .into_iter()
+        .try_for_each(|sc| {
+            assert!(
+                !sc.to_str()?.starts_with("lc_session="),
+                "rejected callback must never issue lc_session"
+            );
+            anyhow::Ok(())
+        })?;
 
     // Agent-assisted setup: Alice creates single-use, owner-bound /?draft=<tok> link via MCP
     let draft_out = env
@@ -776,7 +781,7 @@ pub async fn sources_ui_and_sync(
         .iter()
         .map(|r| sqlx::Row::get::<String, _>(r, "action"))
         .collect();
-    for expected_action in [
+    [
         "source.draft_created",
         "source.created",
         "source.tested",
@@ -784,14 +789,16 @@ pub async fn sources_ui_and_sync(
         "source.updated",
         "source.toggled",
         "source.deleted",
-    ] {
+    ]
+    .into_iter()
+    .for_each(|expected_action| {
         assert!(
             actions.iter().any(|a| a == expected_action),
             "expected {expected_action:?} in ingest.audit_log, got {actions:?}"
         );
-    }
+    });
 
-    for row in &audit_rows {
+    audit_rows.iter().for_each(|row| {
         let action: String = sqlx::Row::get(row, "action");
         let actor: String = sqlx::Row::get(row, "actor");
         let auth_key_id: Option<String> = sqlx::Row::get(row, "auth_key_id");
@@ -831,7 +838,7 @@ pub async fn sources_ui_and_sync(
             !details_text.contains(&alice_session_jwt),
             "session token must NEVER appear in ingest.audit_log details ({action})"
         );
-    }
+    });
 
     // Verify auth lifecycle events were recorded in mcp.auth_audit_log
     let auth_audit_actions: Vec<String> = sqlx::query_scalar(
@@ -840,17 +847,19 @@ pub async fn sources_ui_and_sync(
     .bind(env.alice_id.as_uuid())
     .fetch_all(&env.ephemeral_admin_pool)
     .await?;
-    for expected_auth_action in [
+    [
         "session.login",
         "session.revoked",
         "session.revoked_all",
         "session.logout",
-    ] {
+    ]
+    .into_iter()
+    .for_each(|expected_auth_action| {
         assert!(
             auth_audit_actions.iter().any(|a| a == expected_auth_action),
             "expected {expected_auth_action:?} in mcp.auth_audit_log, got {auth_audit_actions:?}"
         );
-    }
+    });
 
     Ok(())
 }
@@ -916,7 +925,7 @@ async fn verify_content_preview_api(
                 json!({"query":query,"tags":["preview-test"]}),
             )
             .await?;
-        for result in [web, mcp] {
+        [web, mcp].into_iter().try_for_each(|result| {
             let documents = json_arr(&result, "documents")?;
             let hits: Vec<_> = documents
                 .iter()
@@ -934,7 +943,8 @@ async fn verify_content_preview_api(
                 assert_eq!(hits[0]["matches"][0]["key"], fx.secret_key_name);
             }
             assert!(!result.to_string().contains(fx.secret_value));
-        }
+            anyhow::Ok(())
+        })?;
     }
     // Both files match. The parent and its tags still count once.
     let both = alice
@@ -1050,7 +1060,7 @@ async fn verify_content_preview_api(
         .bind(file_id).bind(myctx::store::FILE_EXTRACTOR_VERSION).execute(&mut *tx).await?;
     tx.commit().await?;
     let page_query = "/api/content/documents?q=verificationphrase";
-    for result in [
+    [
         alice.get_json(page_query).await?,
         env.tool_ok(
             alice_jwt,
@@ -1058,12 +1068,14 @@ async fn verify_content_preview_api(
             json!({"query":"verificationphrase"}),
         )
         .await?,
-    ] {
+    ]
+    .into_iter()
+    .for_each(|result| {
         let hit = &result["documents"][0]["matches"][0];
         assert_eq!(hit["file_id"], file_id.to_string());
         assert_eq!(hit["page"], 2);
         assert_eq!(hit["excerpt"], "A rare verificationphrase here");
-    }
+    });
     assert!(json_arr(&bob.get_json(page_query).await?, "documents")?.is_empty());
     let url = "/api/content/files?q=verificationphrase+RARE";
     let hits = alice.get_json(url).await?;
@@ -1898,13 +1910,15 @@ async fn verify_preview_overview_documents_and_detail(
     let encoded: String = url::form_urlencoded::byte_serialize(cursor.as_bytes()).collect();
     let second = kid.get_json(&format!("{filter}&before={encoded}")).await?;
     assert!(second["next_cursor"].is_null());
-    let mut ids = Vec::new();
-    for page in [&first, &second] {
-        let entries = json_arr(page, "files")?;
-        assert_eq!(entries.len(), 1);
-        assert_eq!(entries[0]["document_id"], fx.fam_document_id.to_string());
-        ids.push(json_uuid(&entries[0], "id")?);
-    }
+    let ids = [&first, &second]
+        .into_iter()
+        .map(|page| {
+            let entries = json_arr(page, "files")?;
+            assert_eq!(entries.len(), 1);
+            assert_eq!(entries[0]["document_id"], fx.fam_document_id.to_string());
+            json_uuid(&entries[0], "id")
+        })
+        .collect::<Result<Vec<_>>>()?;
     assert!(ids.contains(&fx.inline_file_id) && ids.contains(&fx.paperless_file_id));
     let private = "/api/content/files?q=PERMISSION.pdf";
     let visible = alice.get_json(private).await?;
@@ -2856,13 +2870,14 @@ async fn verify_preview_sorting(
     let version_documents = json_arr(&sort_version, "documents")?;
     assert!(version_documents.len() >= 3);
     assert!(version_documents[0]["version"].as_i64().context("v0")? >= 3);
-    for pair in version_documents.windows(2) {
+    version_documents.windows(2).try_for_each(|pair| {
         assert!(
             pair[0]["version"].as_i64().context("pair[0]")?
                 >= pair[1]["version"].as_i64().context("pair[1]")?,
             "?sort=version must return versions in non-increasing order"
         );
-    }
+        anyhow::Ok(())
+    })?;
 
     let sort_version_scoped = alice
         .get_json("/api/content/documents?tags=rel-test&sort=version")
@@ -2894,7 +2909,7 @@ async fn verify_preview_sorting(
     );
     let mut prev_ends: Option<&str> = None;
     let mut seen_null_ends = false;
-    for document in expiring_documents {
+    expiring_documents.iter().for_each(|document| {
         if let Some(ends) = document["ends_on"].as_str() {
             assert!(
                 !seen_null_ends,
@@ -2910,7 +2925,7 @@ async fn verify_preview_sorting(
         } else {
             seen_null_ends = true;
         }
-    }
+    });
     assert!(
         seen_null_ends,
         "expected at least one NULL ends_on document to exercise NULLS LAST"
@@ -3044,12 +3059,16 @@ async fn verify_preview_disabled_sources_and_triage_check(
 
     let dummy_source_id = Uuid::now_v7();
     let mut disabled_post_paths = vec!["/api/sources".to_string(), "/api/sources/feed".to_string()];
-    for sub in ["search", "preview", "import", "dismiss", "undismiss"] {
-        disabled_post_paths.push(format!("/api/sources/{dummy_source_id}/emails/{sub}"));
-    }
-    for sub in ["preview", "import", "dismiss", "undismiss"] {
-        disabled_post_paths.push(format!("/api/sources/{dummy_source_id}/paperless/{sub}"));
-    }
+    ["search", "preview", "import", "dismiss", "undismiss"]
+        .into_iter()
+        .for_each(|sub| {
+            disabled_post_paths.push(format!("/api/sources/{dummy_source_id}/emails/{sub}"));
+        });
+    ["preview", "import", "dismiss", "undismiss"]
+        .into_iter()
+        .for_each(|sub| {
+            disabled_post_paths.push(format!("/api/sources/{dummy_source_id}/paperless/{sub}"));
+        });
     for uri in disabled_post_paths {
         let resp = disabled_app
             .clone()

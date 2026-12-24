@@ -1647,13 +1647,15 @@ mod tests {
         assert!(build_imap_search_query(&ru_req, false).is_err());
 
         // 4. IMAP command injection attempts (CR, LF, NUL, ESC) are strictly rejected
-        for bad in [
+        [
             "foo\r\nA002 DELETE INBOX",
             "foo\nLOGOUT",
             "foo\rbar",
             "foo\0bar",
             "foo\x1bbar",
-        ] {
+        ]
+        .into_iter()
+        .for_each(|bad| {
             let inj = ImapSearchRequest {
                 query: Some(bad.to_string()),
                 ..Default::default()
@@ -1665,7 +1667,7 @@ mod tests {
                 ),
                 "injection payload must be rejected: {bad:?}"
             );
-        }
+        });
 
         // 5. Folder normalization & injection guard
         assert_eq!(normalize_imap_folder("")?, "INBOX");
