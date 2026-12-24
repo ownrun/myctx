@@ -1,6 +1,7 @@
 -- Measure database work inside the transaction. A larger attachment must
 -- not cause an access lookup per page, even when there are no hits.
 BEGIN;
+\ir helpers/search_targets.sql
 SET LOCAL plan_cache_mode = force_generic_plan;
 SET LOCAL track_functions = 'none';
 INSERT INTO context.users(username) VALUES ('keyword_owner');
@@ -40,48 +41,48 @@ BEGIN
   SET LOCAL myctx.keyword_search = 'on';
 
   -- A term on almost every page should stop at the first page of each file.
+  -- Allow the 64-page probe on top of one page per file.
   SELECT pg_stat_get_xact_tuples_fetched('vault.file_pages_pkey'::regclass)
        + pg_stat_get_xact_tuples_fetched('vault.file_pages'::regclass)
        + pg_stat_get_xact_tuples_returned('vault.file_pages'::regclass) INTO fetched;
-  SELECT count(*) INTO hits FROM context.search_targets('other',true,1,NULL)
-    WHERE page=1 AND excerpt='other';
+  SELECT count(*) INTO hits FROM context.keyword_window('other',NULL,NULL,false,100,NULL,true,false,
+    NULL,NULL,true,1,true,'relevance') WHERE evidence->0->>'page'='1';
   SELECT pg_stat_get_xact_tuples_fetched('vault.file_pages_pkey'::regclass)
        + pg_stat_get_xact_tuples_fetched('vault.file_pages'::regclass)
        + pg_stat_get_xact_tuples_returned('vault.file_pages'::regclass) - fetched INTO fetched;
-  IF hits<>128 OR fetched>2*hits THEN
+  IF hits<>100 OR fetched>128+64 THEN
     RAISE EXCEPTION 'common keyword fetched % pages for % first-page hits',fetched,hits;
   END IF;
 
+  RESET ROLE;
+  SELECT coalesce(pg_stat_get_xact_function_calls('context._document_access_for_user(uuid,uuid)'::regprocedure),0),
+         coalesce(pg_stat_get_xact_function_calls('context._search_access()'::regprocedure),0),
+         coalesce(pg_stat_get_xact_function_calls('context.vault_parent_document_meta(uuid,boolean)'::regprocedure),0)
+    INTO checks,batches,parents;
+  IF checks<>0 OR parents<>0 OR batches<>1 THEN
+    RAISE EXCEPTION 'unexpected keyword work: % scalar checks, % parent lookups, % batches',checks,parents,batches;
+  END IF;
+  SET LOCAL ROLE myctx_vault;
+
   -- No enrollment. The earliest matching physical page wins.
-  SELECT * INTO STRICT found FROM context.search_targets('needle',true,1,NULL);
+  SELECT * INTO STRICT found FROM pg_temp.search_targets('needle',true,1);
   IF found.file_id IS DISTINCT FROM own_file OR found.page IS DISTINCT FROM 7
      OR found.excerpt IS DISTINCT FROM 'Needle 7'
      OR EXISTS (SELECT FROM vault.file_pages WHERE file_id=own_file AND checksum='old-checksum')
-     OR EXISTS (SELECT FROM context.search_targets('missing',true,1,NULL))
-     OR EXISTS (SELECT FROM context.search_targets('needle',true,1,ARRAY[uuidv7()])) THEN
+     OR EXISTS (SELECT FROM pg_temp.search_targets('missing',true,1)) THEN
     RAISE EXCEPTION 'incorrect keyword matches: %',found;
   END IF;
-  RESET ROLE;
-  SELECT coalesce(pg_stat_get_xact_function_calls('context._document_access_for_user(uuid,uuid)'::regprocedure),0),
-         coalesce(pg_stat_get_xact_function_calls('context.search_readable_documents()'::regprocedure),0),
-         coalesce(pg_stat_get_xact_function_calls('context.vault_parent_document_meta(uuid,boolean)'::regprocedure),0)
-    INTO checks,batches,parents;
-  IF checks<>0 OR parents<>0 OR batches NOT BETWEEN 1 AND 24 THEN
-    RAISE EXCEPTION 'unexpected keyword work: % scalar checks, % parent lookups, % batches',checks,parents,batches;
-  END IF;
-
   -- Reuse the same plan across changes in agent, archive and account state.
-  SET LOCAL ROLE myctx_vault;
   PERFORM set_config('myctx.agent_id','unknown',true);
   IF EXISTS (SELECT FROM context.search_readable_documents())
-     OR EXISTS (SELECT FROM context.search_targets('needle',true,1,NULL)) THEN
+     OR EXISTS (SELECT FROM pg_temp.search_targets('needle',true,1)) THEN
     RAISE EXCEPTION 'unregistered agent retained keyword access';
   END IF;
   PERFORM set_config('myctx.agent_id','',true);
   PERFORM set_config('myctx.scopes','console:full',true);
   UPDATE context.documents SET archived_at=now() WHERE id=doc;
   IF EXISTS (SELECT FROM vault.file_pages WHERE file_id=own_file)
-     OR EXISTS (SELECT FROM context.search_targets('needle',true,1,NULL)) THEN
+     OR EXISTS (SELECT FROM pg_temp.search_targets('needle',true,1)) THEN
     RAISE EXCEPTION 'archived parent retained searchable pages';
   END IF;
   RESET ROLE;

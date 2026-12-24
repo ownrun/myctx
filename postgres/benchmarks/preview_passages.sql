@@ -43,7 +43,8 @@ BEGIN
                count(*) FILTER (WHERE w IS NULL)
         INTO windows,misses,wide FROM (
             SELECT context.preview_window(d.body,c.terms,s.languages,m) AS w
-            FROM context.search_candidates(q,NULL,NULL,false,100) c
+            FROM (SELECT doc_id AS id,query_terms::tsquery AS terms FROM context.keyword_window(
+                q,NULL,NULL,false,100,NULL,true,false,NULL,NULL,false,1,false,'relevance')) c
             JOIN context.documents d USING (id)
             JOIN context.preview_passages m ON m.document_id=d.id
             CROSS JOIN context.search_settings s
@@ -53,7 +54,8 @@ BEGIN
             started := clock_timestamp();
             SELECT array_agg(context.search_headline(d.body,c.terms,
                 (SELECT languages FROM context.search_settings)) ORDER BY c.ordinality)
-            INTO baseline FROM context.search_candidates(q,NULL,NULL,false,10) WITH ORDINALITY c
+            INTO baseline FROM (SELECT doc_id AS id,query_terms::tsquery AS terms,ordinality FROM context.keyword_window(
+                q,NULL,NULL,false,10,NULL,true,false,NULL,NULL,false,1,true,'relevance') WITH ORDINALITY) c
             JOIN context.documents d USING (id);
             elapsed := extract(epoch FROM clock_timestamp()-started)*1000;
             started := clock_timestamp();

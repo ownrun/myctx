@@ -34,4 +34,4 @@
 
 **Operators** &nbsp; [Operations](operations.md) | [Backups](operations/backup-and-restore.md) | [Security](../SECURITY.md)
 
-**Contributors** &nbsp; [Contributing](../CONTRIBUTING.md) | [Design decisions](decisions/) | [Search research](research/search-quality.md) | [Security review](research/security-review.md)
+**Contributors** &nbsp; [Contributing](../CONTRIBUTING.md) | [Design decisions](decisions/) | [Search research](research/search-quality.md) | [Search review](research/search-review.md) | [Security review](research/security-review.md)

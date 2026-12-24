@@ -1,5 +1,6 @@
 -- Derived terms must follow edits, grants and file protection in the same transaction.
 BEGIN;
+\ir helpers/search_targets.sql
 INSERT INTO context.users(username) VALUES ('term_owner'),('term_reader');
 DO $$
 DECLARE
@@ -16,16 +17,16 @@ BEGIN
         VALUES (doc,'Résumé.txt','Café notes','text/plain','test') RETURNING id INTO attachment;
     IF NOT EXISTS (SELECT FROM context.title_terms WHERE document_id=doc
                    AND normalized='cafe notes' AND words @@ to_tsquery('simple','cafe & notes'))
-       OR NOT EXISTS (SELECT FROM context.search_targets('resume',false,1,NULL) WHERE file_id=attachment)
-       OR NOT EXISTS (SELECT FROM context.search_targets('cafe',false,1,NULL) WHERE file_id=attachment) THEN
+       OR NOT EXISTS (SELECT FROM pg_temp.search_targets('resume',false,1) WHERE file_id=attachment)
+       OR NOT EXISTS (SELECT FROM pg_temp.search_targets('cafe',false,1) WHERE file_id=attachment) THEN
         RAISE EXCEPTION 'missing normalized terms';
     END IF;
     UPDATE context.documents SET title='Other title' WHERE id=doc;
     UPDATE vault.files SET filename='other.txt',description='Revised summary' WHERE id=attachment;
     IF NOT EXISTS (SELECT FROM context.title_terms WHERE document_id=doc AND normalized='other title')
-       OR EXISTS (SELECT FROM context.search_targets('resume',false,1,NULL))
-       OR EXISTS (SELECT FROM context.search_targets('cafe',false,1,NULL))
-       OR NOT EXISTS (SELECT FROM context.search_targets('summary',false,1,NULL)) THEN
+       OR EXISTS (SELECT FROM pg_temp.search_targets('resume',false,1))
+       OR EXISTS (SELECT FROM pg_temp.search_targets('cafe',false,1))
+       OR NOT EXISTS (SELECT FROM pg_temp.search_targets('summary',false,1)) THEN
         RAISE EXCEPTION 'stale terms after edit';
     END IF;
     INSERT INTO context.document_members(document_id,user_id,role) VALUES(doc,reader_id,'read');
@@ -44,8 +45,8 @@ BEGIN
     PERFORM set_config('myctx.user_id',owner_id::text,true);
     UPDATE vault.files SET is_secret=true WHERE id=attachment;
     IF EXISTS (SELECT FROM vault.file_terms WHERE file_id=attachment)
-       OR EXISTS (SELECT FROM context.search_targets('summary',true,1,NULL))
-       OR NOT EXISTS (SELECT FROM context.search_targets('other',true,1,NULL)
+       OR EXISTS (SELECT FROM pg_temp.search_targets('summary',true,1))
+       OR NOT EXISTS (SELECT FROM pg_temp.search_targets('other',true,1)
                       WHERE file_id=attachment AND kind='secret_file') THEN
         RAISE EXCEPTION 'protected file search must use only allowed sources';
     END IF;

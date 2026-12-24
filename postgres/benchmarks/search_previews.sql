@@ -48,8 +48,8 @@ BEGIN
     LOOP
       started := clock_timestamp();
       WITH ranked AS MATERIALIZED (
-        SELECT * FROM context.search_candidates('repo review',NULL,NULL,false,100)
-        WITH ORDINALITY
+        SELECT doc_id AS id,query_terms::tsquery AS terms,ordinality FROM context.keyword_window(
+          'repo review',NULL,NULL,false,100,NULL,true,false,NULL,NULL,false,1,false,'relevance') WITH ORDINALITY
       ), page AS MATERIALIZED (
         SELECT * FROM ranked ORDER BY ordinality LIMIT page_size
       )

@@ -1,6 +1,7 @@
 -- OCR is searchable without inventing a physical page. Extracted PDF
 -- pages replace the import together with any vectors made from it.
 BEGIN;
+\ir helpers/search_targets.sql
 INSERT INTO context.users(username) VALUES ('coverage_user');
 INSERT INTO context.embedding_users(user_id) VALUES(context.resolve_user_id('coverage_user'));
 DO $$
@@ -23,10 +24,9 @@ BEGIN
     VALUES(doc,'report.pdf','application/pdf','sample') RETURNING id,checksum INTO file,digest;
   INSERT INTO vault.file_pages(file_id,checksum,extractor,page_no,body)
     VALUES(file,digest,2,1,'frompaperless');
-  IF NOT EXISTS (SELECT FROM context.search_targets('frompaperless',true,1,ARRAY[doc])
-      WHERE file_id=file AND page IS NULL AND excerpt='frompaperless')
-    OR EXISTS (SELECT FROM context.search_targets('frompaperless',true,1,ARRAY[uuidv7()])) THEN
-    RAISE EXCEPTION 'incorrect OCR label or filter';
+  IF NOT EXISTS (SELECT FROM pg_temp.search_targets('frompaperless',true,1)
+      WHERE file_id=file AND page IS NULL AND excerpt='frompaperless') THEN
+    RAISE EXCEPTION 'incorrect OCR label';
   END IF;
   BEGIN
     INSERT INTO context.target_embeddings
@@ -42,15 +42,15 @@ BEGIN
     (document_id,model,file_id,label,page_no,extractor,chunk_no,start_char,end_char,embedding)
     VALUES(doc,'compatible/v1/3/test',file,'report.pdf',1,2,0,0,3,ARRAY[1,0,0]::real[]);
   UPDATE vault.files SET is_secret=true WHERE id=file;
-  IF NOT EXISTS (SELECT FROM context.search_targets('frompaperless',true,1,ARRAY[doc])
+  IF NOT EXISTS (SELECT FROM pg_temp.search_targets('frompaperless',true,1)
       WHERE kind='secret_file' AND page IS NULL AND excerpt IS NULL) THEN
     RAISE EXCEPTION 'incorrect protected OCR result';
   END IF;
   INSERT INTO vault.file_pages(file_id,checksum,extractor,page_no,body)
     VALUES(file,digest,1,1,'first'),(file,digest,1,2,'second');
-  IF EXISTS (SELECT FROM context.search_targets('frompaperless',true,1))
+  IF EXISTS (SELECT FROM pg_temp.search_targets('frompaperless',true,1))
      OR EXISTS (SELECT FROM context.target_embeddings WHERE file_id=file)
-     OR NOT EXISTS (SELECT FROM context.search_targets('second',true,1) WHERE page=2) THEN
+     OR NOT EXISTS (SELECT FROM pg_temp.search_targets('second',true,1) WHERE page=2) THEN
     RAISE EXCEPTION 'physical pages did not replace fallback';
   END IF;
 END;
@@ -60,6 +60,7 @@ ROLLBACK;
 -- File embeddings require both sides of a shared enrollment. Losing
 -- enrollment leaves keyword search available while losing membership does not.
 BEGIN;
+\ir helpers/search_targets.sql
 INSERT INTO context.users(username) VALUES ('coverage_owner'), ('coverage_reader');
 INSERT INTO context.embedding_users(user_id,include_files)
   SELECT id,username='coverage_owner' FROM context.users WHERE username IN ('coverage_owner','coverage_reader');
@@ -108,7 +109,7 @@ BEGIN
   -- Use the same keyword policies before and after membership revocation.
   SET LOCAL myctx.keyword_search = 'on';
   IF EXISTS (SELECT FROM context.target_embeddings WHERE file_id=file)
-     OR NOT EXISTS (SELECT FROM context.search_targets('receipts',true,1) WHERE file_id=file) THEN
+     OR NOT EXISTS (SELECT FROM pg_temp.search_targets('receipts',true,1) WHERE file_id=file) THEN
     RAISE EXCEPTION 'circle withdrawal should affect semantic search only';
   END IF;
   RESET ROLE;
@@ -120,7 +121,7 @@ BEGIN
   PERFORM set_config('myctx.user_id',reader_id::text,true);
   PERFORM set_config('myctx.scopes','context:read,vault:read',true);
   IF EXISTS (SELECT FROM context.target_embeddings WHERE file_id=file)
-     OR EXISTS (SELECT FROM context.search_targets('receipts',true,1) WHERE file_id=file) THEN
+     OR EXISTS (SELECT FROM pg_temp.search_targets('receipts',true,1) WHERE file_id=file) THEN
     RAISE EXCEPTION 'former member retained shared file matches';
   END IF;
 END;

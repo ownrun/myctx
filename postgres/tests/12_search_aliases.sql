@@ -36,7 +36,7 @@ BEGIN
 
   PERFORM set_config('myctx.user_id', bob::TEXT, TRUE);
   IF EXISTS (SELECT 1 FROM context.search('брекеты') WHERE id = doc)
-     OR EXISTS (SELECT 1 FROM context.my_search_expansions('брекетты') WHERE word = 'брекеты') THEN
+     OR EXISTS (SELECT 1 FROM context.search('брекетты') WHERE id = doc) THEN
     RAISE EXCEPTION 'Another reader found a private alias';
   END IF;
 
@@ -46,14 +46,14 @@ BEGIN
   SET LOCAL ROLE myctx_user;
   UPDATE context.documents SET ends_on = now() WHERE id = doc;
   IF NOT EXISTS (SELECT 1 FROM context.search('брекеты') WHERE id = doc)
-     OR NOT EXISTS (SELECT 1 FROM context.my_search_expansions('брекетты') WHERE word = 'брекеты')
+     OR NOT EXISTS (SELECT 1 FROM context.search('брекетты') WHERE id = doc)
      OR EXISTS (SELECT 1 FROM context.audit_log
                 WHERE document_id = doc AND (new_data ? 'search_aliases' OR old_data ? 'search_aliases')) THEN
     RAISE EXCEPTION 'Reindex and metadata edits must preserve aliases outside the audit payload';
   END IF;
   UPDATE context.documents SET title = 'Vision plan' WHERE id = doc;
   IF EXISTS (SELECT 1 FROM context.search('брекеты') WHERE id = doc)
-     OR EXISTS (SELECT 1 FROM context.my_search_expansions('брекетты') WHERE word = 'брекеты') THEN
+     OR EXISTS (SELECT 1 FROM context.search('брекетты') WHERE id = doc) THEN
     RAISE EXCEPTION 'Stale alias survived title change';
   END IF;
 END $$;

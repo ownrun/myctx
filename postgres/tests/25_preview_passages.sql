@@ -44,7 +44,8 @@ BEGIN
     SELECT ctid INTO STRICT tuple_id FROM context.preview_passages WHERE document_id=doc;
     IF m.starts[2] <> 1601 THEN RAISE EXCEPTION 'fixture lost phrase boundary'; END IF;
     FOREACH q IN ARRAY ARRAY['"repo review"','running','книга','cafe','wheelbarow','thunderstorm'] LOOP
-        SELECT c.terms INTO STRICT terms FROM context.search_candidates(q,NULL,NULL,false,100) c WHERE id=doc;
+        SELECT c.terms INTO STRICT terms FROM (SELECT doc_id AS id,query_terms::tsquery AS terms FROM context.keyword_window(
+            q,NULL,NULL,false,100,NULL,true,false,NULL,NULL,false,1,false,'relevance')) c WHERE id=doc;
         expected := context.search_headline(original,terms,langs);
         SELECT snippet INTO STRICT actual FROM context.search(q) WHERE id=doc;
         IF actual IS DISTINCT FROM expected THEN

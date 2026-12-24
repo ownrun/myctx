@@ -415,9 +415,8 @@ cannot supply the grant list or reuse it on a later request.
 Spelling checks use the same readable set before applying result filters.
 A word in a readable document outside the selected tags still counts
 as correctly spelled. A word found only outside the agent's selection
-cannot suppress a correction or appear as a suggestion. Direct SQL
-ranking also batches spelling checks across the query's words and skips
-the grant lookup for spelling when no word qualifies.
+cannot suppress a correction or appear as a suggestion. `context.search`
+gives SQL users the same ranking.
 
 **Score matching text only.** PostgreSQL can use the document full-text
 GIN index to find matches. Word rarity still depends on the entire
