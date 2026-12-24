@@ -17,25 +17,43 @@ pub struct Sample {
 pub type Samples = BTreeMap<String, Vec<Sample>>;
 type Summary = BTreeMap<String, BTreeMap<String, f64>>;
 
+// Discard all base measurements on a failed comparison, including earlier
+// cases. Head failures always fail the benchmark, even during warmup.
+pub fn each(
+    sides: &mut Vec<Samples>,
+    first: usize,
+    mut run: impl FnMut(usize, &mut Samples) -> Result<()>,
+) -> Result<()> {
+    for side in [first, 1 - first] {
+        if let Some(samples) = sides.get_mut(side)
+            && let Err(error) = run(side, samples)
+        {
+            if side == 0 {
+                return Err(error.context("head failed"));
+            }
+            eprintln!("Base failed: {error:#}");
+            sides.truncate(1);
+        }
+    }
+    Ok(())
+}
+
 // Alternate which revision runs first. Always exercise the same checks during warmup.
 pub fn sample(
-    results: &mut [Samples],
+    results: &mut Vec<Samples>,
     case: &str,
     warmups: usize,
     count: usize,
     mut request: impl FnMut(usize) -> Result<Sample>,
 ) -> Result<()> {
     for i in 0..warmups + count {
-        for j in 0..results.len() {
-            let side = (i + j) % results.len();
-            let result = request(side)?;
+        each(results, i % 2, |side, rows| {
+            let row = request(side).with_context(|| format!("measuring {case}"))?;
             if i >= warmups {
-                results[side]
-                    .entry(case.to_owned())
-                    .or_default()
-                    .push(result);
+                rows.entry(case.to_owned()).or_default().push(row);
             }
-        }
+            Ok(())
+        })?;
     }
     Ok(())
 }
@@ -47,37 +65,28 @@ fn median(values: &mut [f64]) -> f64 {
 }
 
 pub fn summarize(samples: &Samples) -> Summary {
-    samples
-        .iter()
-        .map(|(case, rows)| {
-            let mut ms = rows.iter().map(|r| r.ms).collect::<Vec<_>>();
-            let mid = median(&mut ms);
-            let p95 = ms[(95 * ms.len()).div_ceil(100) - 1];
-            let metrics = [
-                ("median", mid),
-                ("p95", p95),
+    let mut summary = Summary::new();
+    for (case, rows) in samples {
+        let mut ms: Vec<_> = rows.iter().map(|r| r.ms).collect();
+        let latency = median(&mut ms);
+        let blocks = |get: fn(&Sample) -> i64| {
+            median(&mut rows.iter().map(|r| get(r) as f64).collect::<Vec<_>>())
+        };
+        summary.insert(
+            case.clone(),
+            BTreeMap::from([
+                ("median".into(), latency),
+                ("p95".into(), ms[(95 * ms.len()).div_ceil(100) - 1]),
+                ("hits".into(), blocks(|r| r.hits)),
+                ("reads".into(), blocks(|r| r.reads)),
                 (
-                    "hits",
-                    median(&mut rows.iter().map(|r| r.hits as f64).collect::<Vec<_>>()),
-                ),
-                (
-                    "reads",
-                    median(&mut rows.iter().map(|r| r.reads as f64).collect::<Vec<_>>()),
-                ),
-                (
-                    "temp",
+                    "temp".into(),
                     rows.iter().map(|r| r.temp).max().unwrap_or_default() as f64,
                 ),
-            ];
-            (
-                case.clone(),
-                metrics
-                    .into_iter()
-                    .map(|(k, v)| (k.to_owned(), v))
-                    .collect(),
-            )
-        })
-        .collect()
+            ]),
+        );
+    }
+    summary
 }
 
 #[derive(Serialize, Deserialize)]
@@ -128,9 +137,10 @@ fn render(
     Ok((text, alerts))
 }
 
+#[derive(Default, Serialize)]
 pub struct Metadata<'a> {
     pub workload: &'a str,
-    pub stats: &'a Value,
+    pub stats: Value,
     pub head: &'a str,
     pub base: Option<&'a str>,
     pub profile: &'a str,
@@ -144,34 +154,29 @@ pub fn write(
     meta: Metadata<'_>,
     samples: Vec<Samples>,
 ) -> Result<Vec<String>> {
-    let Metadata {
-        workload,
-        stats,
-        head,
-        base,
-        profile,
-        image,
-        fingerprint,
-    } = meta;
+    let head = meta.head;
+    let mut data = serde_json::to_value(&meta)?;
     let mut runs: Vec<Run> = Vec::new();
     if let Some(path) = history
         && path.try_exists()?
     {
-        let mut data: Value = serde_json::from_slice(&fs::read(path)?)?;
-        if data["fingerprint"] == fingerprint {
-            runs = serde_json::from_value(data["runs"].take())?;
+        let mut history: Value = serde_json::from_slice(&fs::read(path)?)?;
+        if history["fingerprint"] == meta.fingerprint {
+            runs = serde_json::from_value(history["runs"].take())?;
         }
     }
     let current = summarize(&samples[0]);
     let mut raw = BTreeMap::from([("head", &samples[0])]);
     let mut reference = Summary::new();
-    let description = if let Some(rev) = base {
+    let description = if let Some(rev) = meta.base {
         if let Some(other) = samples.get(1) {
             raw.insert("base", other);
             reference = summarize(other);
             format!("Alternating `{rev:.12}` and `{head:.12}` on one runner.")
         } else {
-            format!("Head only at `{head:.12}`. Base `{rev:.12}` failed to build. No comparison.")
+            format!(
+                "Head only at `{head:.12}`. Base `{rev:.12}` failed. See the benchmark log. No comparison."
+            )
         }
     } else if runs.is_empty() {
         format!("Baseline for `{head:.12}`.")
@@ -194,12 +199,19 @@ pub fn write(
         )
     };
     let count = samples[0].values().next().map_or(0, Vec::len);
-    let (mut text, alerts) = render(
+    let (mut text, mut alerts) = render(
         &current,
         &reference,
-        &format!("{description} Cargo profile `{profile}`. {count} measurements per case."),
+        &format!(
+            "{description} Cargo profile `{}`. {count} measurements per case.",
+            meta.profile
+        ),
     )?;
-    writeln!(text, "\n### Generated workload ({workload})\n")?;
+    if meta.base.is_some() && samples.len() == 1 {
+        alerts.push(description);
+    }
+    writeln!(text, "\n### Generated workload ({})\n", meta.workload)?;
+    let stats = meta.stats;
     writeln!(
         text,
         "| Fixture | Off | Fallback | Hybrid |\n|---|---:|---:|---:|"
@@ -221,13 +233,10 @@ pub fn write(
     let time = chrono::Utc::now().to_rfc3339();
     fs::create_dir_all(out)?;
     fs::write(out.join("summary.md"), &text)?;
-    fs::write(
-        out.join("samples.json"),
-        serde_json::to_vec(&json!({
-            "workload":workload,"stats":stats,"head":head,"base":base,"time":time,"profile":profile,"image":image,
-            "fingerprint":fingerprint,"samples":raw,"reference":reference
-        }))?,
-    )?;
+    data["time"] = json!(time);
+    data["samples"] = json!(raw);
+    data["reference"] = json!(reference);
+    fs::write(out.join("samples.json"), serde_json::to_vec(&data)?)?;
     runs.push(Run {
         commit: head.to_owned(),
         time,
@@ -236,7 +245,7 @@ pub fn write(
     let runs = &runs[runs.len().saturating_sub(30)..];
     fs::write(
         out.join("history.json"),
-        serde_json::to_vec(&json!({"fingerprint":fingerprint,"runs":runs}))?,
+        serde_json::to_vec(&json!({"fingerprint":meta.fingerprint,"runs":runs}))?,
     )?;
     print!("{text}");
     Ok(alerts)

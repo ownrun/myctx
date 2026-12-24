@@ -7,19 +7,21 @@ RETURNS real[] LANGUAGE sql STABLE AS $$
     FROM (SELECT CASE WHEN clustered THEN 0.74 ELSE 0 END::real AS y) q
 $$;
 
--- The highest scores belong to another owner. Later chunks and most
--- documents fall below the cutoff. Keep a few near the decision boundary.
+-- The highest scores belong to another owner. Additional blocks add hits
+-- above the cutoff but below the first block's top 40, preserving page mix.
 INSERT INTO context.document_embeddings(document_id,model,chunk_no,start_char,end_char,embedding)
 SELECT id,current_setting('bench.model'),k,k*1440,least(k*1440+1600,chars),
        pg_temp.embedding((CASE WHEN k>0 THEN -0.1 WHEN other_owner THEN 0.99
-            WHEN slot<=40 THEN 0.94-slot*0.005 WHEN slot%17=0 THEN 0.501
+            WHEN n<=40 THEN 0.94-slot*0.005 WHEN slot<=40 THEN 0.73-slot*0.005
+            WHEN slot%17=0 THEN 0.501
             ELSE 0.499 END)::real)
 FROM batch CROSS JOIN LATERAL generate_series(0,chunks-1) k WHERE NOT archived;
 
 INSERT INTO context.target_embeddings
     (document_id,model,file_id,label,page_no,extractor,chunk_no,start_char,end_char,embedding)
 SELECT b.id,current_setting('bench.model'),f.id,f.filename,0,0,0,0,length(f.filename),
-       pg_temp.embedding(CASE WHEN b.slot<=32 AND j=1 THEN 0.85 ELSE 0.05 END::real)
+       pg_temp.embedding(CASE WHEN b.slot>32 OR j>1 THEN 0.05
+                              WHEN b.n<=32 THEN 0.85 ELSE 0.70 END::real)
 FROM batch b CROSS JOIN LATERAL generate_series(1,b.files) j
 JOIN vault.files f ON f.id=md5(b.n||':'||j)::uuid;
 

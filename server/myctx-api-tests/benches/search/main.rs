@@ -6,14 +6,14 @@ use std::env;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use anyhow::{Context, Result, bail, ensure};
+use anyhow::{Context, Result};
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use clap::Parser;
 use sha2::{Digest, Sha256};
 
 use crate::report::Samples;
 use crate::runtime::{Cluster, WORKLOAD, output};
-use crate::scenarios::corpus::BLOCK;
+use crate::scenarios::{cases::MODES, corpus::BLOCK};
 
 #[derive(Parser)]
 struct Options {
@@ -45,31 +45,21 @@ fn main() -> Result<()> {
     }
     let options = Options::parse();
     env::set_current_dir(Path::new(env!("CARGO_MANIFEST_DIR")).join("../.."))?;
-    let head = output(Command::new("git").args(["rev-parse", "HEAD"]))?;
-    let base = options
-        .base
-        .map(|rev| {
-            output(Command::new("git").args([
-                "rev-parse",
-                "--verify",
-                "--end-of-options",
-                &format!("{rev}^{{commit}}"),
-            ]))
-        })
-        .transpose()?;
+    let head = revision("HEAD")?;
+    let base = options.base.as_deref().map(revision).transpose()?;
     let exe = env::current_exe()?;
-    let profile = profile(&exe)?;
+    let profile = match exe
+        .ancestors()
+        .find(|p| p.ends_with("deps") || p.ends_with("build"))
+        .and_then(Path::parent)
+        .and_then(Path::file_name)
+        .and_then(|p| p.to_str())
+    {
+        Some("release") => "bench",
+        Some("debug") => "dev",
+        _ => anyhow::bail!("use the standard bench or dev profile"),
+    };
     let export = tempfile::tempdir()?;
-    let mut binaries = vec![exe];
-    if let Some(rev) = &base {
-        if let Some(executable) = runtime::build_base(export.path(), rev, profile)? {
-            binaries.push(executable);
-        } else {
-            println!(
-                "::warning::Base build failed with the current benchmark. Reporting head only."
-            );
-        }
-    }
     let engine = options.engine.unwrap_or_else(|| {
         if Command::new("docker").arg("--version").output().is_ok() {
             "docker".into()
@@ -89,14 +79,29 @@ fn main() -> Result<()> {
             _ => 1,
         };
     let key = fingerprint(profile, &image, options.quick, size)?;
-    let (samples, stats) = measure(&binaries, &engine, &image, options.quick, size)?;
+    let mut samples = vec![Samples::new(); 1 + usize::from(base.is_some())];
+    let mut revisions = Vec::new();
+    report::each(&mut samples, 0, |side, _| {
+        let bin = if side == 0 {
+            exe.clone()
+        } else {
+            let rev = base.as_deref().context("missing base")?;
+            runtime::build_base(export.path(), rev, profile).context("building comparison")?
+        };
+        revisions.push((
+            Cluster::start(&engine, &image).context("starting database")?,
+            bin,
+        ));
+        Ok(())
+    })?;
+    let stats = measure(&mut samples, &revisions, options.quick, size)?;
     let alerts = report::write(
         Path::new("target/search-results"),
         options.history.as_deref(),
         report::Metadata {
             fingerprint: &key,
             workload: &options.workload,
-            stats: &stats,
+            stats,
             head: &head,
             base: base.as_deref(),
             profile,
@@ -110,103 +115,48 @@ fn main() -> Result<()> {
     Ok(())
 }
 
-// Only compare standard Cargo profiles. Never infer optimization from debug assertions.
-fn profile(exe: &Path) -> Result<&'static str> {
-    let dir = exe
-        .ancestors()
-        .find(|p| p.ends_with("deps") || p.ends_with("build"))
-        .and_then(Path::parent)
-        .context("unknown Cargo output layout")?;
-    if dir.ends_with("release") {
-        Ok("bench")
-    } else if dir.ends_with("debug") {
-        Ok("dev")
-    } else {
-        bail!("use the standard bench or dev profile")
-    }
+fn revision(rev: &str) -> Result<String> {
+    let mut git = Command::new("git");
+    git.args(["rev-parse", "--verify", "--end-of-options"]);
+    output(git.arg(format!("{rev}^{{commit}}")))
 }
 
 fn measure(
-    binaries: &[PathBuf],
-    engine: &str,
-    image: &str,
+    results: &mut Vec<Samples>,
+    revisions: &[(Cluster, PathBuf)],
     quick: bool,
     size: i32,
-) -> Result<(Vec<Samples>, serde_json::Value)> {
+) -> Result<serde_json::Value> {
     let mut stats = serde_json::json!({});
-    let clusters = binaries
-        .iter()
-        .map(|_| Cluster::start(engine, image))
-        .collect::<Result<Vec<_>>>()?;
-    let mut results = vec![Samples::new(); binaries.len()];
     let (warmups, count) = if quick { (1, 2) } else { (3, 20) };
-    let modes: &[(&str, &[&str])] = &[
-        (
-            "off",
-            &[
-                "console repo review",
-                "mcp repo review",
-                "selected repo review",
-                "console project",
-                "mcp cobaltfinch",
-                "selected cobaltfinch",
-                "shared cobaltfinch",
-                "console lunarledger",
-                "shared lunarledger",
-                "mcp moonquartz",
-                "shared moonquartz",
-                "console xylophonicvoid",
-            ],
-        ),
-        (
-            "fallback",
-            &[
-                "console nebula",
-                "mcp nebula",
-                "selected nebula",
-                "mcp repo review",
-                "mcp quasar",
-            ],
-        ),
-        (
-            "hybrid",
-            &[
-                "console repo review",
-                "mcp repo review",
-                "selected repo review",
-                "shared repo review",
-                "text repo review",
-            ],
-        ),
-    ];
-    for &(mode, cases) in modes {
-        let mut workers = clusters
-            .iter()
-            .zip(binaries)
-            .map(|(db, exe)| db.worker(exe, mode))
-            .collect::<Result<Vec<_>>>()?;
-        for worker in &mut workers {
-            let counts = worker.request(&format!("seed {size}"))?;
-            ensure!(counts["active"] == size, "fixture not loaded");
-            ensure!(
-                stats[mode].is_null() || stats[mode] == counts,
-                "base and head fixture counts differ"
-            );
-            stats[mode] = counts;
-        }
-        println!("Loaded {mode} {}", stats[mode]);
-        for &command in cases {
-            let case = format!("{size} / {command} / {mode}");
+    for &(mode, cases) in MODES {
+        let mut workers = Vec::new();
+        report::each(results, 0, |side, _| {
+            let (db, exe) = &revisions[side];
+            let mut worker = db.worker(exe, mode, size).context("starting worker")?;
+            let counts = worker
+                .read::<serde_json::Value>()
+                .with_context(|| format!("seeding {mode}"))?;
+            if side == 0 {
+                stats[mode] = counts;
+            }
+            workers.push(worker);
+            Ok(())
+        })?;
+        for (index, command) in cases.iter().enumerate() {
+            let client = format!("{:?}", command.0).to_ascii_lowercase();
+            let case = format!("{size} / {client} {} / {mode}", command.1);
             println!("Measuring {case}");
-            report::sample(&mut results, &case, warmups, count, |side| {
-                Ok(serde_json::from_value(workers[side].request(command)?)?)
+            report::sample(results, &case, warmups, count, |side| {
+                workers[side].request(index)
             })?;
         }
-        for worker in workers {
-            worker.finish()?;
-        }
+        let mut workers = workers.into_iter();
+        report::each(results, 0, |_, _| {
+            workers.next().context("missing worker")?.finish()
+        })?;
     }
-    Ok((results, stats))
+    Ok(stats)
 }
 
 fn fingerprint(profile: &str, image: &str, quick: bool, size: i32) -> Result<String> {

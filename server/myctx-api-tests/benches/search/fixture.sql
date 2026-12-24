@@ -31,9 +31,10 @@ SELECT md5(n||':'||j)::uuid,id,
 FROM batch CROSS JOIN LATERAL generate_series(1,files) j;
 
 SELECT set_config('myctx.user_id',current_setting('bench.other'),true);
-INSERT INTO context.documents(id,space,title,body,tags)
+INSERT INTO context.documents(id,space,title,body,tags,created_at,updated_at)
 SELECT id,context.acting_user(),'Archive journal '||n,
-       left(repeat('project notes from another expedition. ',chars/30+1),chars),ARRAY['expedition']
+       left(repeat('project notes from another expedition. ',chars/30+1),chars),ARRAY['expedition'],
+       DATE '2025-01-01',TIMESTAMPTZ '2025-01-01 00:00:00+00'+n*interval '1 second'
 FROM batch WHERE other_owner;
 
 RESET ROLE;

@@ -12,7 +12,7 @@ cargo bench --locked -p myctx-api-tests --bench search -- --base origin/main
 
 Omit `--base origin/main` for a single run. Use `--engine podman` to select
 Podman when Docker is also installed. These commands run a smoke test and
-the generator and reporting tests, respectively.
+the fixture, case and reporting tests, respectively.
 
 ```sh
 cargo bench --locked --profile dev -p myctx-api-tests --bench search -- --quick
@@ -48,14 +48,18 @@ a reader can gain access and check that private content stays private.
 | `lunarledger` | Filename | One parent through a direct grant alone |
 | `cobaltfinch` | Private note and archived copies | No results, while the owner sees one active note |
 
-Other documents have both grants. Each parent can appear only once.
+The corpus also includes documents with both grants and documents with
+neither. Each parent can appear only once.
 
 The worker [loads the blocks](search/fixture.sql) in bounded transactions
-and checks the [database counts](search/stats.sql) before measuring.
+and runs `VACUUM (ANALYZE)` on the search tables. It checks the
+[database counts](search/stats.sql) before measuring.
 The report includes the actual distribution by mode. Only fallback and
 hybrid runs enroll users and load [synthetic vectors](search/vectors.sql)
 into pgvector for document passages, filenames and extracted pages.
 The highest ordinary similarity scores belong to a different owner.
+Extra blocks add qualifying candidates below the first block's best hits.
+The same documents must win in the same order for `nebula` at every size.
 A second query direction isolates many passages of a single document.
 
 ## What is measured
@@ -67,10 +71,12 @@ read scopes. The owner has a full client and a client limited through the
 Console to selected documents. Another user has circle and direct access.
 A third owns only text documents.
 
-The [case list](search/main.rs) covers these paths.
+The [cases and expected results](search/cases.rs) cover these paths.
 
 - With embeddings off, `repo review` matches both terms without an exact
   phrase. The worker also checks the unique lookups, a common word and a miss.
+  A broad `log` query checks extracted pages, parent deduplication and
+  the Console tag count.
 - In fallback mode, a keyword hit skips the encoder. A keyword miss triggers
   semantic search and counts toward latency. The `quasar` query must yield
   a single parent even when hundreds of its passages qualify.
@@ -93,9 +99,9 @@ PR checks compare the merge commit with its base. The coordinator builds the
 same Rust worker and SQL dataset against each revision's application, test
 helpers and migrations with the same Cargo profile. The base comparison also
 requires tar. The base uses a temporary source tree and separate build
-directory. If the base fails to compile with the current benchmark, the
-report warns and shows head measurements alone. Head build errors, setup
-failures and incorrect results fail the run.
+directory. If the base fails during build, setup, measurement or cleanup,
+the coordinator logs the failure, discards all base samples and warns that
+the report covers only the head revision. A head failure fails the run.
 
 After warmup, the coordinator alternates which revision runs first. It
 reports median and nearest-rank p95 latency, median PostgreSQL shared buffer

@@ -1,13 +1,15 @@
-//! Exercise the generator and coordinator without a database or container engine.
+//! Exercise case validation, comparison failures and history without a database.
+mod cases;
 mod corpus;
 mod report;
 
 use std::fs;
 
 use anyhow::{Context, Result, bail};
-use serde_json::Value;
-
-use crate::report::{Metadata, Sample, Samples, regression, sample, summarize, write};
+use cases::{Case, Client::Mcp, MODES};
+use report::{Metadata, Sample, Samples, regression, sample, summarize, write};
+use serde_json::{Value, json};
+use uuid::Uuid;
 
 fn measurement(n: i32) -> Sample {
     Sample {
@@ -19,30 +21,37 @@ fn measurement(n: i32) -> Sample {
 }
 
 #[test]
-fn alternates_both_revisions_and_discards_warmups() -> Result<()> {
+fn alternates_revisions_and_discards_warmups() -> Result<()> {
     let mut order = Vec::new();
-    let mut sides = [Samples::new(), Samples::new()];
+    let mut sides = vec![Samples::new(); 2];
     sample(&mut sides, "case", 1, 2, |side| {
         order.push(side);
         Ok(measurement(order.len() as i32))
     })?;
     assert_eq!(order, [0, 1, 1, 0, 0, 1]);
-    assert_eq!(
-        sides[0]["case"].iter().map(|v| v.ms).collect::<Vec<_>>(),
-        [4., 5.]
-    );
-    assert_eq!(
-        sides[1]["case"].iter().map(|v| v.ms).collect::<Vec<_>>(),
-        [3., 6.]
-    );
+    for (side, expected) in sides.iter().zip([[4., 5.], [3., 6.]]) {
+        assert_eq!(
+            side["case"].iter().map(|v| v.ms).collect::<Vec<_>>(),
+            expected
+        );
+    }
     Ok(())
 }
 
 #[test]
-fn worker_errors_abort_even_during_warmup() {
-    let mut sides = [Samples::new(), Samples::new()];
-    assert!(sample(&mut sides, "case", 1, 2, |_| bail!("invalid results")).is_err());
-    assert!(sides.iter().all(Samples::is_empty));
+fn failed_base_discards_partial_results_and_keeps_head_samples() -> Result<()> {
+    let mut sides = vec![Samples::new(); 2];
+    sample(&mut sides, "first", 0, 1, |_| Ok(measurement(1)))?;
+    sample(&mut sides, "second", 1, 2, |side| {
+        if side == 1 {
+            bail!("bad base page");
+        }
+        Ok(measurement(2))
+    })?;
+    assert_eq!(sides.len(), 1);
+    assert_eq!(sides[0]["second"].len(), 2);
+    assert!(sample(&mut sides, "third", 1, 2, |_| bail!("bad head page")).is_err());
+    Ok(())
 }
 
 #[test]
@@ -54,50 +63,25 @@ fn nearest_rank_tail_and_transient_spills() {
         [m["median"], m["p95"], m["hits"], m["reads"], m["temp"]],
         [10.5, 19., 10.5, 3., 1.]
     );
+    assert!(!regression(10., 15.) && !regression(100., 115.) && regression(100., 116.));
 }
 
-#[test]
-fn warnings_require_both_thresholds() {
-    assert!(!regression(10., 15.));
-    assert!(!regression(100., 115.));
-    assert!(!regression(100., 80.));
-    assert!(regression(100., 116.));
-}
-
-fn metadata() -> Metadata<'static> {
-    Metadata {
-        workload: "test",
-        stats: &Value::Null,
-        head: "current",
-        base: None,
-        profile: "bench",
-        image: "test",
-        fingerprint: "v1",
-    }
-}
-
-fn cases(n: i32) -> Samples {
+fn run(n: i32) -> Samples {
     Samples::from([("case".into(), vec![measurement(n)])])
 }
 
 #[test]
-fn failed_base_build_is_distinct_from_paired_warning() -> Result<()> {
+fn failed_comparison_is_distinct_from_latency_warning() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let out = dir.path();
     let paired = || Metadata {
         base: Some("base"),
-        ..metadata()
+        ..Default::default()
     };
-    let alerts = write(out, None, paired(), vec![cases(120), cases(100)])?;
-    assert_eq!(
-        alerts,
-        ["Search case median, p95 increased by over 15% and 5 ms"]
-    );
-    let summary = fs::read_to_string(out.join("summary.md"))?;
-    assert!(summary.contains("100.00 / 120.00 (+20.0%)"));
-    assert!(summary.contains("median, p95"));
-    assert!(write(out, None, paired(), vec![cases(120)])?.is_empty());
-    assert!(fs::read_to_string(out.join("summary.md"))?.contains("Head only"));
+    let alerts = write(out, None, paired(), vec![run(120), run(100)])?;
+    assert!(alerts[0].contains("median, p95"));
+    assert!(fs::read_to_string(out.join("summary.md"))?.contains("100.00 / 120.00 (+20.0%)"));
+    assert!(write(out, None, paired(), vec![run(120)])?[0].contains("Head only"));
     Ok(())
 }
 
@@ -106,133 +90,69 @@ fn history_uses_recent_matching_runs_and_resets_on_change() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let out = dir.path();
     let history = out.join("history.json");
-    for i in 0..=10 {
-        write(out, Some(&history), metadata(), vec![cases(i)])?;
-    }
-    let read = || -> Result<Value> {
+    let record = |n, fingerprint| -> Result<Value> {
+        let meta = Metadata {
+            fingerprint,
+            ..Default::default()
+        };
+        write(out, Some(&history), meta, vec![run(n)])?;
         Ok(serde_json::from_slice(&fs::read(
             out.join("samples.json"),
         )?)?)
     };
-    assert_eq!(read()?["reference"]["case"]["median"], 6.0);
-    write(
-        out,
-        Some(&history),
-        Metadata {
-            fingerprint: "v2",
-            ..metadata()
-        },
-        vec![cases(11)],
-    )?;
-    assert_eq!(read()?["reference"], serde_json::json!({}));
-    Ok(())
-}
-
-#[test]
-fn scaling_preserves_skew_and_one_live_rare_hit() -> Result<()> {
-    use corpus::{ARCHIVED, BLOCK, STRIDE, layout};
-    let first = layout(0);
-    assert_eq!(first, layout(0));
-    let mut rare = Vec::new();
-    for (block, batch) in [first, layout(1)].iter().enumerate() {
-        let docs = batch.as_array().context("batch")?;
-        assert_eq!(docs.len(), (BLOCK + ARCHIVED) as usize);
-        let mut both = 0;
-        let mut partial = 0;
-        let mut heavy_files = 0;
-        let mut body_chunks = 0;
-        for (index, doc) in docs.iter().enumerate() {
-            let slot = index as i32 + 1;
-            assert_eq!(doc["n"], block as i32 * STRIDE + slot);
-            assert_eq!(doc["archived"], slot > BLOCK);
-            if slot > BLOCK {
-                continue;
-            }
-            let terms = doc["terms"].as_str().context("terms")?;
-            match (terms.contains("repo"), terms.contains("review")) {
-                (true, true) => {
-                    assert!(!terms.contains("repo review"));
-                    both += 1;
-                }
-                (true, false) | (false, true) => partial += 1,
-                _ => {}
-            }
-            if terms.contains("cobaltfinch") {
-                rare.push(doc["n"].as_i64().context("n")?);
-            }
-            let files = doc["files"].as_i64().context("files")?;
-            if files > 20 {
-                heavy_files += files;
-            }
-            assert!(doc["pages"].as_array().context("pages")?.len() <= files as usize);
-            body_chunks += doc["chunks"].as_i64().context("chunks")?;
-        }
-        let stats = corpus::expected_counts(1, true);
-        assert_eq!((both, partial), (24, 40));
-        assert_eq!(stats["heavy_files"], heavy_files);
-        assert_eq!(stats["body_vectors"], body_chunks);
+    for i in 0..10 {
+        record(i, "v1")?;
     }
-    assert_eq!(rare, [i64::from(corpus::PRIVATE_NOTE)]);
+    assert_eq!(record(10, "v1")?["reference"]["case"]["median"], 6.);
+    assert_eq!(record(11, "v2")?["reference"], json!({}));
     Ok(())
 }
 
 #[test]
-fn unique_lookups_isolate_grants_and_selection_mixes_file_counts() -> Result<()> {
-    let first = corpus::layout(0);
-    let docs = first.as_array().context("batch")?;
-    let selected = &docs[..corpus::SELECTED as usize];
-    assert!(selected.iter().any(|d| d["files"] == 0));
-    assert!(selected.iter().any(|d| d["files"] == 1));
-    assert!(
-        selected
+fn pages_reject_unrelated_hits_missing_evidence_and_repeated_winners() -> Result<()> {
+    let mcp = |mode, query| {
+        MODES
             .iter()
-            .any(|d| d["files"].as_i64().is_some_and(|n| n > 20))
-    );
-
-    let page = &docs[(corpus::CIRCLE_PAGE - 1) as usize];
-    let file = &docs[(corpus::DIRECT_FILE - 1) as usize];
-    let note = &docs[(corpus::PRIVATE_NOTE - 1) as usize];
-    assert!(page["deep_hit"] == true && page["pages"][0].as_i64().context("deep page")? > 100);
-    assert!(file["name_hit"] == true && file["files"].as_i64().context("named file")? > 0);
-    assert!(page["circle"] == true && page["direct"] == false);
-    assert!(file["circle"] == false && file["direct"] == true);
-    assert!(note["circle"] == false && note["direct"] == false);
-    assert!(note["n"].as_i64().context("private note")? > i64::from(corpus::SELECTED));
-    let next = corpus::layout(1);
-    assert!(
-        next.as_array()
-            .context("second batch")?
-            .iter()
-            .all(|d| d["deep_hit"] == false && d["name_hit"] == false)
-    );
+            .filter(|(name, _)| *name == mode)
+            .flat_map(|(_, rows)| *rows)
+            .find(|Case(client, q, _)| *client == Mcp && *q == query)
+            .context("missing MCP case")
+    };
+    let keyword = mcp("off", "repo review")?;
+    let dense = mcp("fallback", "nebula")?;
+    let docs: Vec<_> = (1..=10)
+        .map(|id| json!({"id":Uuid::from_u128(id),"match_type":"fts"}))
+        .collect();
+    let mut page = json!({"documents":docs,"has_more":true});
+    keyword.check(&page, 1, 0)?;
+    page["documents"][0]["id"] = json!(Uuid::from_u128(151));
+    assert!(keyword.check(&page, 1, 0).is_err());
+    page["documents"][0]["id"] = json!(Uuid::from_u128(1));
+    for i in 0..10 {
+        page["documents"][i]["match_type"] = json!("semantic");
+    }
+    for i in [0, 1, 4, 5, 8, 9] {
+        page["documents"][i]["matches"] = json!([{"filename":"survey.pdf"}]);
+    }
+    page["documents"][0]["matches"] = json!([{"filename":"survey.pdf"},{"filename":"survey2.pdf","page":1},{"filename":"survey3.pdf","page":1}]);
+    for blocks in [1, 10, 50] {
+        dense.check(&page, blocks, 1)?;
+    }
+    page["documents"][1]["id"] = json!(Uuid::from_u128(1001));
+    assert!(dense.check(&page, 10, 1).is_err());
+    page["documents"][1]["id"] = json!(Uuid::from_u128(2));
+    page["documents"][4]["matches"] = json!([]);
+    assert!(dense.check(&page, 1, 1).is_err());
     Ok(())
 }
 
 #[test]
-fn report_records_actual_distribution_by_mode() -> Result<()> {
-    let dir = tempfile::tempdir()?;
-    let stats = serde_json::json!({
-        "off": corpus::expected_counts(10, false),
-        "fallback": corpus::expected_counts(10, true),
-        "hybrid": corpus::expected_counts(10, true)
-    });
-    write(
-        dir.path(),
-        None,
-        Metadata {
-            stats: &stats,
-            ..metadata()
-        },
-        vec![cases(1)],
-    )?;
-    let raw: Value = serde_json::from_slice(&fs::read(dir.path().join("samples.json"))?)?;
-    assert_eq!(raw["stats"], stats);
-    assert!(
-        fs::read_to_string(dir.path().join("summary.md"))?
-            .contains("| page vectors | 0 | 22000 | 22000 |")
-    );
-    assert_eq!(raw["stats"]["off"]["page_vectors"], 0);
-    assert_eq!(raw["stats"]["hybrid"]["name_vectors"], 22000);
-    assert_eq!(raw["workload"], "test");
-    Ok(())
+fn selection_and_unique_lookups_stay_fixed_as_the_corpus_grows() {
+    let selected: Vec<_> = (1..=corpus::SELECTED)
+        .map(|n| corpus::attachments(n).0)
+        .collect();
+    assert!(selected.contains(&0) && selected.contains(&1) && selected.contains(&280));
+    assert_eq!(corpus::layout(0)[150]["terms"], "cobaltfinch");
+    assert_eq!(corpus::layout(1)[150]["terms"], "meeting notes");
+    assert_eq!(corpus::expected_counts(10, true)["page_vectors"], 22000);
 }

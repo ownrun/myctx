@@ -24,13 +24,14 @@ pub fn output(cmd: &mut Command) -> Result<String> {
 // revision's CLI, reporting code or lockfile.
 pub const WORKLOAD: &[(&str, &str)] = &[
     ("scenarios.rs", include_str!("scenarios.rs")),
+    ("cases.rs", include_str!("cases.rs")),
     ("corpus.rs", include_str!("corpus.rs")),
     ("fixture.sql", include_str!("fixture.sql")),
     ("stats.sql", include_str!("stats.sql")),
     ("vectors.sql", include_str!("vectors.sql")),
 ];
 
-pub fn build_base(tree: &Path, revision: &str, profile: &str) -> Result<Option<PathBuf>> {
+pub fn build_base(tree: &Path, revision: &str, profile: &str) -> Result<PathBuf> {
     let archive = tree.join("base.tar");
     output(
         Command::new("git")
@@ -39,10 +40,8 @@ pub fn build_base(tree: &Path, revision: &str, profile: &str) -> Result<Option<P
     )?;
     output(
         Command::new("tar")
-            .args(["-xm", "-C"])
-            .arg(tree)
-            .arg("-f")
-            .arg(&archive),
+            .current_dir(tree)
+            .args(["-xmf", "base.tar"]),
     )?;
     let package = tree.join("server/myctx-api-tests");
     let driver = package.join("comparison");
@@ -51,9 +50,6 @@ pub fn build_base(tree: &Path, revision: &str, profile: &str) -> Result<Option<P
         fs::write(driver.join(name), source)?;
     }
     let manifest = package.join("Cargo.toml");
-    if !manifest.exists() {
-        return Ok(None);
-    }
     fs::OpenOptions::new().append(true).open(manifest)?.write_all(
         b"\n[[bench]]\nname = \"comparison\"\npath = \"comparison/scenarios.rs\"\nharness = false\n"
     )?;
@@ -65,15 +61,13 @@ pub fn build_base(tree: &Path, revision: &str, profile: &str) -> Result<Option<P
         .arg(std::env::current_dir()?.join("target/search-base"))
         .stderr(Stdio::inherit())
         .output()?;
-    if !build.status.success() {
-        return Ok(None);
-    }
+    ensure!(build.status.success(), "base build failed");
     for line in build.stdout.as_slice().lines() {
         let artifact: Value = serde_json::from_str(&line?)?;
         if artifact["target"]["name"] == "comparison"
             && let Some(path) = artifact["executable"].as_str()
         {
-            return Ok(Some(path.into()));
+            return Ok(path.into());
         }
     }
     bail!("Cargo produced no baseline executable")
@@ -90,21 +84,9 @@ impl Cluster {
         let password = Uuid::now_v7().simple().to_string();
         let id = output(
             Command::new(engine)
-                .args([
-                    "run",
-                    "-d",
-                    "--rm",
-                    "-p",
-                    "127.0.0.1::5432",
-                    "-e",
-                    "POSTGRES_PASSWORD",
-                ])
-                .args([
-                    image,
-                    "postgres",
-                    "-c",
-                    "shared_preload_libraries=pg_stat_statements",
-                ])
+                .args(["run", "-d", "--rm", "-p", "127.0.0.1::5432"])
+                .args(["-e", "POSTGRES_PASSWORD", image, "postgres", "-c"])
+                .arg("shared_preload_libraries=pg_stat_statements")
                 .env("POSTGRES_PASSWORD", &password),
         )?;
         let mut db = Self {
@@ -119,21 +101,16 @@ impl Cluster {
             .1
             .parse()?;
         db.url = format!("postgresql://postgres:{password}@127.0.0.1:{port}/postgres");
+        let mut ready = Command::new(engine);
+        ready.args(["exec", &db.id, "pg_isready"]).args([
+            "-q",
+            "-h",
+            "127.0.0.1",
+            "-U",
+            "postgres",
+        ]);
         for _ in 0..60 {
-            if Command::new(engine)
-                .args([
-                    "exec",
-                    &db.id,
-                    "pg_isready",
-                    "-q",
-                    "-h",
-                    "127.0.0.1",
-                    "-U",
-                    "postgres",
-                ])
-                .status()?
-                .success()
-            {
+            if ready.status()?.success() {
                 return Ok(db);
             }
             std::thread::sleep(Duration::from_millis(500));
@@ -141,9 +118,9 @@ impl Cluster {
         bail!("benchmark database failed to start")
     }
 
-    pub fn worker(&self, executable: &Path, mode: &str) -> Result<Worker> {
+    pub fn worker(&self, executable: &Path, mode: &str, size: i32) -> Result<Worker> {
         let mut child = Command::new(executable)
-            .args(["--worker", mode])
+            .args(["--worker", mode, &size.to_string()])
             .env("MYCTX_TEST_ADMIN_URL", &self.url)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
@@ -167,16 +144,19 @@ pub struct Worker {
 }
 
 impl Worker {
-    pub fn request(&mut self, command: &str) -> Result<Value> {
+    pub fn request(&mut self, index: usize) -> Result<crate::report::Sample> {
         writeln!(
             self.child.stdin.as_mut().context("worker stdin")?,
-            "{command}"
+            "{index}"
         )?;
-        let mut reply = String::new();
-        ensure!(
-            self.reader.read_line(&mut reply)? > 0,
-            "worker exited during {command}"
-        );
+        self.read()
+    }
+
+    pub fn read<T: serde::de::DeserializeOwned>(&mut self) -> Result<T> {
+        let reply = (&mut self.reader)
+            .lines()
+            .next()
+            .context("worker exited")??;
         Ok(serde_json::from_str(&reply)?)
     }
 
