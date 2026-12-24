@@ -2,14 +2,13 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use anyhow::{Context, Result};
-use myctx_browser_tests::fixtures::{empty_overview, signed_in_secrets_me};
+use myctx_browser_tests::fixtures::{
+    AGENT_1, CONN_1, FIELD_1, empty_overview, future_expiry_iso, signed_in_secrets_me,
+};
 use myctx_browser_tests::{NameMatch, RouteAction, WasmTestEnv};
+use myctx_wire::OkResponse;
 use serde_json::{Value, json};
 use tokio::sync::Mutex;
-
-const AGENT_1: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
-const FIELD_1: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
-const CONN_1: &str = "fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210";
 
 #[tokio::test]
 async fn settings_secrets_tab_resolves_approval_hash_deep_link_details_reactive_expiry_and_shared_redirect()
@@ -23,14 +22,10 @@ async fn settings_secrets_tab_resolves_approval_hash_deep_link_details_reactive_
         .context("Date.now() must return a number")?;
     page.clock().install(Some(now_ms)).await?;
 
-    page.route("**/api/me", |_| async {
-        RouteAction::json(signed_in_secrets_me())
-    })
-    .await?;
-    page.route("**/api/content/overview*", |_| async {
-        RouteAction::json(empty_overview())
-    })
-    .await?;
+    page.route_json("**/api/me", signed_in_secrets_me()?)
+        .await?;
+    page.route_json("**/api/content/overview*", empty_overview())
+        .await?;
 
     let approval_id = "55555555-5555-4555-8555-555555555555";
     let shared_grant_id = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
@@ -128,7 +123,7 @@ async fn settings_secrets_tab_resolves_approval_hash_deep_link_details_reactive_
                     *decision_post.lock().await = action.to_string();
                 }
                 *posted_body_route.lock().await = Some(body);
-                RouteAction::json(json!({ "ok": true }))
+                RouteAction::json(OkResponse::OK)
             }
         },
     )
@@ -195,5 +190,87 @@ async fn settings_secrets_tab_resolves_approval_hash_deep_link_details_reactive_
             None,
         )
         .await?;
+    page.close().await
+}
+
+#[tokio::test]
+async fn settings_secrets_shared_table_shows_granted_key_and_excludes_pending_key() -> Result<()> {
+    let env = WasmTestEnv::shared().await?;
+    let page = env.new_page().await?;
+    let doc_id = "01950000-0000-7000-8000-00000000e201";
+    let future_expiry = future_expiry_iso(3_600);
+
+    page.route_json("**/api/me", signed_in_secrets_me()?)
+        .await?;
+    page.route_json("**/api/content/overview*", empty_overview())
+        .await?;
+    page.route_json(
+        "**/api/secret-approvals*",
+        json!([
+            {
+                "id": "01950000-0000-7000-8000-00000000e301",
+                "document_id": doc_id,
+                "title": "Policy",
+                "space": "family",
+                "key": "policy_number",
+                "file_id": null,
+                "issuer": "https://idp.example.com",
+                "client_id": "dyn$bot",
+                "connection_id": CONN_1,
+                "agent_id": AGENT_1,
+                "access_agent_id": AGENT_1,
+                "default_name": "Research Bot",
+                "custom_name": null,
+                "reported_name": "codex-mcp-client",
+                "field_id": FIELD_1,
+                "can_remember": true,
+                "decision": "pending",
+                "requested_at": "2026-12-20T12:00:00Z",
+                "granted_at": null,
+                "expires_at": future_expiry,
+                "available": true,
+                "nested": false,
+            },
+            {
+                "id": "01950000-0000-7000-8000-00000000e302",
+                "document_id": doc_id,
+                "title": "Policy",
+                "space": "family",
+                "key": "agent_pin",
+                "file_id": null,
+                "issuer": "https://idp.example.com",
+                "client_id": "dyn$bot",
+                "connection_id": CONN_1,
+                "agent_id": AGENT_1,
+                "access_agent_id": AGENT_1,
+                "default_name": "Research Bot",
+                "custom_name": null,
+                "reported_name": null,
+                "field_id": FIELD_1,
+                "can_remember": true,
+                "decision": "always",
+                "requested_at": "2026-12-20T11:00:00Z",
+                "granted_at": "2026-12-20T11:01:00Z",
+                "expires_at": null,
+                "available": true,
+                "nested": false,
+            },
+        ]),
+    )
+    .await?;
+
+    // Shared-secrets table picks granted `agent_pin`, NOT pending `policy_number`.
+    page.goto(&env.url("/?tab=secrets")).await?;
+    let shared_table = page.locator("table.directory");
+    shared_table
+        .get_by_text(NameMatch::exact("agent_pin"))
+        .wait_for()
+        .await?;
+    assert_eq!(shared_table.get_by_text("policy_number").count().await?, 0);
+    shared_table
+        .get_by_role("link", Some(NameMatch::contains("Research Bot")))
+        .wait_for()
+        .await?;
+
     page.close().await
 }

@@ -4,25 +4,16 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use anyhow::Result;
-use myctx_browser_tests::fixtures::{empty_overview, signed_in_me};
+use myctx_browser_tests::fixtures::{
+    api_error, document_summary, empty_documents_response, empty_overview, signed_in_me,
+    tag_summary, vault_overview,
+};
 use myctx_browser_tests::{NameMatch, Page, RouteAction, WasmTestEnv};
+use myctx_wire::content::{ContentBulkArchiveResponse, ListingMode};
 use serde_json::{Value, json};
 use tokio::sync::Mutex;
 use url::Url;
-
-fn query_param(url: &Url, key: &str) -> Option<String> {
-    url.query_pairs()
-        .find(|(k, _)| k == key)
-        .map(|(_, v)| v.into_owned())
-}
-
-fn vault_overview() -> Value {
-    let mut val = empty_overview();
-    if let Some(obj) = val.as_object_mut() {
-        obj.insert("can_access_vault".to_string(), json!(true));
-    }
-    val
-}
+use uuid::Uuid;
 
 async fn check_documents_request<F, Fut>(
     page: &Page,
@@ -43,65 +34,89 @@ where
     Ok(())
 }
 
+async fn setup_owned_and_readonly_documents(
+    page: &Page,
+    owned_id: Uuid,
+    read_only_id: Uuid,
+) -> Result<()> {
+    page.route_json("**/api/me", signed_in_me()?).await?;
+
+    let mut overview = empty_overview();
+    overview.total_documents = 2;
+    overview.expiring_soon_count = 1;
+    page.route_json("**/api/content/overview*", overview)
+        .await?;
+
+    page.route("**/api/content/documents*", move |req| async move {
+        let sort = req
+            .query_param("sort")
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| "updated".to_string());
+
+        let mut owned = document_summary(owned_id, "alice", "Owned Policy");
+        owned.snippet = "Coverage overview text".to_string();
+        owned.tags = vec!["home".to_string(), "insurance".to_string()];
+        owned.ends_on = Some("2026-12-31".to_string());
+        owned.days_left = Some(11);
+        owned.version = 3;
+        owned.updated_at = "2026-12-20T10:00:00Z".to_string();
+        owned.my_access = "owner".to_string();
+
+        let mut read_only = document_summary(read_only_id, "family", "Shared Read-Only Note");
+        read_only.snippet = "Read only notes".to_string();
+        read_only.tags = vec!["home".to_string()];
+        read_only.version = 1;
+        read_only.updated_at = "2026-12-19T10:00:00Z".to_string();
+        read_only.my_access = "read".to_string();
+
+        let mut resp = empty_documents_response();
+        resp.sort = sort;
+        resp.documents = vec![owned, read_only];
+        resp.related_tags = vec![tag_summary("home", 2), tag_summary("insurance", 1)];
+        RouteAction::json(resp)
+    })
+    .await
+}
+
 #[tokio::test]
 async fn text_searches_request_relevance_and_browsing_keeps_the_updated_sort() -> Result<()> {
     let env = WasmTestEnv::shared().await?;
     let page = env.new_page().await?;
+    let doc_id = Uuid::parse_str("33333333-3333-4333-8333-333333333333")?;
     let requests = Arc::new(Mutex::new(Vec::<(Option<String>, Option<String>)>::new()));
 
-    page.route("**/api/me", |_| async { RouteAction::json(signed_in_me()) })
+    page.route_json("**/api/me", signed_in_me()?).await?;
+    let mut overview = empty_overview();
+    overview.allowed_spaces = vec!["alice".to_string()];
+    page.route_json("**/api/content/overview*", overview)
         .await?;
-    page.route("**/api/content/overview*", |_| async {
-        RouteAction::json(json!({
-            "allowed_spaces": ["alice"],
-            "can_access_vault": false,
-            "total_documents": 0,
-            "email_count": 0,
-            "archived_count": 0,
-            "expiring_soon_count": 0,
-            "circles": [],
-            "spaces": [],
-            "tags": [],
-        }))
-    })
-    .await?;
 
     let requests_route = Arc::clone(&requests);
     page.route("**/api/content/documents*", move |req| {
         let requests_route = Arc::clone(&requests_route);
         async move {
-            let parsed = req.parsed_url().ok();
-            let q = parsed.as_ref().and_then(|u| query_param(u, "q"));
-            let sort = parsed.as_ref().and_then(|u| query_param(u, "sort"));
+            let q = req.query_param("q");
+            let sort = req.query_param("sort");
             let has_q = q.as_deref().is_some_and(|s| !s.is_empty());
             requests_route.lock().await.push((q, sort.clone()));
-            RouteAction::json(json!({
-                "mode": if has_q { "search" } else { "browse" },
-                "sort": sort,
-                "documents": [{
-                    "id": "33333333-3333-4333-8333-333333333333",
-                    "space": "alice",
-                    "title": "Repo Review Notes",
-                    "snippet": "Review summary",
-                    "snippet_segments": null,
-                    "tags": [],
-                    "external_key": null,
-                    "starts_on": null,
-                    "ends_on": null,
-                    "days_left": null,
-                    "version": 1,
-                    "updated_at": "2026-12-20T00:00:00Z",
-                    "archived_at": null,
-                    "file_count": 0,
-                    "has_secret": false,
-                    "my_access": "owner",
-                    "score": if has_q { json!(0.9) } else { Value::Null },
-                    "match_type": if has_q { json!("keyword") } else { Value::Null },
-                }],
-                "related_tags": [],
-                "has_more": false,
-                "next_offset": null,
-            }))
+
+            let mut doc = document_summary(doc_id, "alice", "Repo Review Notes");
+            doc.snippet = "Review summary".to_string();
+            doc.updated_at = "2026-12-20T00:00:00Z".to_string();
+            if has_q {
+                doc.score = Some(0.9);
+                doc.match_type = Some("keyword".to_string());
+            }
+
+            let mut resp = empty_documents_response();
+            resp.mode = if has_q {
+                ListingMode::Search
+            } else {
+                ListingMode::Browse
+            };
+            resp.sort = sort.unwrap_or_else(|| "updated".to_string());
+            resp.documents = vec![doc];
+            RouteAction::json(resp)
         }
     })
     .await?;
@@ -158,13 +173,11 @@ async fn inline_keyword_filter_responds_to_slash_shortcut_ignores_whitespace_and
 -> Result<()> {
     let env = WasmTestEnv::shared().await?;
     let page = env.new_page().await?;
+    let doc_id = Uuid::parse_str("66666666-6666-4666-8666-666666666666")?;
 
-    page.route("**/api/me", |_| async { RouteAction::json(signed_in_me()) })
+    page.route_json("**/api/me", signed_in_me()?).await?;
+    page.route_json("**/api/content/overview*", empty_overview())
         .await?;
-    page.route("**/api/content/overview*", |_| async {
-        RouteAction::json(empty_overview())
-    })
-    .await?;
 
     let queries: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
     let fail_next = Arc::new(AtomicBool::new(true));
@@ -174,55 +187,25 @@ async fn inline_keyword_filter_responds_to_slash_shortcut_ignores_whitespace_and
         let queries_route = Arc::clone(&queries_route);
         let fail_next_route = Arc::clone(&fail_next);
         async move {
-            let q = req
-                .parsed_url()
-                .ok()
-                .and_then(|u| query_param(&u, "q"))
-                .filter(|s| !s.is_empty());
-            let Some(q) = q else {
-                return RouteAction::json(json!({
-                    "mode": "browse",
-                    "sort": "updated",
-                    "documents": [],
-                    "related_tags": [],
-                    "has_more": false,
-                    "next_offset": null,
-                }));
+            let Some(q) = req.query_param("q").filter(|s| !s.is_empty()) else {
+                return RouteAction::json(empty_documents_response());
             };
             queries_route.lock().await.push(q);
             if fail_next_route.swap(false, Ordering::AcqRel) {
-                return RouteAction::json_status(
-                    503,
-                    json!({ "error": { "message": "Search unavailable" } }),
-                );
+                return RouteAction::json_status(503, api_error("Search unavailable"));
             }
-            RouteAction::json(json!({
-                "mode": "search",
-                "sort": "relevance",
-                "documents": [{
-                    "id": "66666666-6666-4666-8666-666666666666",
-                    "space": "alice",
-                    "title": "Recovered Search Hit",
-                    "snippet": "Matched text",
-                    "snippet_segments": null,
-                    "tags": [],
-                    "external_key": null,
-                    "starts_on": null,
-                    "ends_on": null,
-                    "days_left": null,
-                    "version": 1,
-                    "updated_at": "2026-12-20T00:00:00Z",
-                    "archived_at": null,
-                    "file_count": 0,
-                    "has_secret": false,
-                    "my_access": "owner",
-                    "score": 1.0,
-                    "match_type": "keyword",
-                }],
-                "related_tags": [],
-                "has_more": false,
-                "next_offset": null,
-            }))
+
+            let mut doc = document_summary(doc_id, "alice", "Recovered Search Hit");
+            doc.snippet = "Matched text".to_string();
+            doc.updated_at = "2026-12-20T00:00:00Z".to_string();
+            doc.score = Some(1.0);
+            doc.match_type = Some("keyword".to_string());
+
+            let mut resp = empty_documents_response();
+            resp.mode = ListingMode::Search;
+            resp.sort = "relevance".to_string();
+            resp.documents = vec![doc];
+            RouteAction::json(resp)
         }
     })
     .await?;
@@ -281,54 +264,33 @@ async fn inline_debounce_type_and_revert_cancels_cleanly_and_failed_replacement_
 -> Result<()> {
     let env = WasmTestEnv::shared().await?;
     let page = env.new_page().await?;
+    let doc_id = Uuid::parse_str("11111111-1111-4111-8111-111111111111")?;
 
-    page.route("**/api/me", |_| async { RouteAction::json(signed_in_me()) })
+    page.route_json("**/api/me", signed_in_me()?).await?;
+    page.route_json("**/api/content/overview*", vault_overview())
         .await?;
-    page.route("**/api/content/overview*", |_| async {
-        RouteAction::json(vault_overview())
-    })
-    .await?;
 
     let doc_queries: Arc<Mutex<Vec<Option<String>>>> = Arc::new(Mutex::new(Vec::new()));
     let doc_queries_route = Arc::clone(&doc_queries);
     page.route("**/api/content/documents*", move |req| {
         let doc_queries_route = Arc::clone(&doc_queries_route);
         async move {
-            let q = req.parsed_url().ok().and_then(|u| query_param(&u, "q"));
+            let q = req.query_param("q");
             doc_queries_route.lock().await.push(q.clone());
             if q.as_deref() == Some("failme") {
-                return RouteAction::json_status(
-                    503,
-                    json!({ "error": { "message": "Search backend down" } }),
-                );
+                return RouteAction::json_status(503, api_error("Search backend down"));
             }
-            RouteAction::json(json!({
-                "mode": "browse",
-                "sort": "updated",
-                "documents": [{
-                    "id": "11111111-1111-4111-8111-111111111111",
-                    "space": "alice",
-                    "title": "Initial Cached Row",
-                    "snippet": "Row body",
-                    "snippet_segments": null,
-                    "tags": [],
-                    "external_key": null,
-                    "starts_on": null,
-                    "ends_on": null,
-                    "days_left": null,
-                    "version": 1,
-                    "updated_at": "2026-12-20T00:00:00Z",
-                    "archived_at": null,
-                    "file_count": 0,
-                    "has_secret": false,
-                    "my_access": "owner",
-                    "score": null,
-                    "match_type": null,
-                }],
-                "related_tags": [{ "tag": "oldtopic", "document_count": 1 }],
-                "has_more": true,
-                "next_offset": 20,
-            }))
+
+            let mut doc = document_summary(doc_id, "alice", "Initial Cached Row");
+            doc.snippet = "Row body".to_string();
+            doc.updated_at = "2026-12-20T00:00:00Z".to_string();
+
+            let mut resp = empty_documents_response();
+            resp.documents = vec![doc];
+            resp.related_tags = vec![tag_summary("oldtopic", 1)];
+            resp.has_more = true;
+            resp.next_offset = Some(20);
+            RouteAction::json(resp)
         }
     })
     .await?;
@@ -373,107 +335,39 @@ async fn inline_debounce_type_and_revert_cancels_cleanly_and_failed_replacement_
 }
 
 #[tokio::test]
-async fn palette_search_resets_origin_filter_reuses_preview_in_one_request_and_files_retry_recovers_cleanly()
--> Result<()> {
+async fn palette_search_resets_origin_filter_and_reuses_preview_in_one_request() -> Result<()> {
     let env = WasmTestEnv::shared().await?;
     let page = env.new_page().await?;
+    let doc_id = Uuid::parse_str("cccccccc-cccc-4ccc-8ccc-cccccccccccc")?;
 
-    page.route("**/api/me", |_| async { RouteAction::json(signed_in_me()) })
+    page.route_json("**/api/me", signed_in_me()?).await?;
+    page.route_json("**/api/content/overview*", vault_overview())
         .await?;
-    page.route("**/api/content/overview*", |_| async {
-        RouteAction::json(vault_overview())
-    })
-    .await?;
 
     let doc_calls = Arc::new(Mutex::new(Vec::<(Option<String>, Option<String>)>::new()));
     let doc_calls_route = Arc::clone(&doc_calls);
     page.route("**/api/content/documents*", move |req| {
         let doc_calls_route = Arc::clone(&doc_calls_route);
         async move {
-            let parsed = req.parsed_url().ok();
-            let q = parsed.as_ref().and_then(|u| query_param(u, "q"));
-            let origin = parsed.as_ref().and_then(|u| query_param(u, "origin"));
+            let q = req.query_param("q");
+            let origin = req.query_param("origin");
             let has_q = q.as_deref().is_some_and(|s| !s.is_empty());
             doc_calls_route.lock().await.push((q, origin));
-            let documents = if has_q {
-                json!([{
-                    "id": "cccccccc-cccc-4ccc-8ccc-cccccccccccc",
-                    "space": "alice",
-                    "title": "Global Email Hit",
-                    "snippet": "From connector",
-                    "snippet_segments": null,
-                    "tags": [],
-                    "external_key": "email:1",
-                    "starts_on": null,
-                    "ends_on": null,
-                    "days_left": null,
-                    "version": 1,
-                    "updated_at": "2026-12-20T00:00:00Z",
-                    "archived_at": null,
-                    "file_count": 0,
-                    "has_secret": false,
-                    "my_access": "owner",
-                    "score": 0.95,
-                    "match_type": "keyword",
-                }])
-            } else {
-                json!([])
-            };
-            RouteAction::json(json!({
-                "mode": if has_q { "search" } else { "browse" },
-                "sort": if has_q { "relevance" } else { "updated" },
-                "documents": documents,
-                "related_tags": [],
-                "has_more": false,
-                "next_offset": null,
-            }))
-        }
-    })
-    .await?;
 
-    let files_fail_once = Arc::new(AtomicBool::new(true));
-    let file_queries: Arc<Mutex<Vec<Option<String>>>> = Arc::new(Mutex::new(Vec::new()));
-    let file_queries_route = Arc::clone(&file_queries);
-    page.route("**/api/content/files*", move |req| {
-        let file_queries_route = Arc::clone(&file_queries_route);
-        let files_fail_once_route = Arc::clone(&files_fail_once);
-        async move {
-            let q = req.parsed_url().ok().and_then(|u| query_param(&u, "q"));
-            file_queries_route.lock().await.push(q.clone());
-            if q.as_deref() == Some("invoice")
-                && files_fail_once_route.swap(false, Ordering::AcqRel)
-            {
-                return RouteAction::json_status(
-                    503,
-                    json!({ "error": { "message": "Files index busy" } }),
-                );
+            let mut resp = empty_documents_response();
+            if has_q {
+                let mut doc = document_summary(doc_id, "alice", "Global Email Hit");
+                doc.snippet = "From connector".to_string();
+                doc.external_key = Some("email:1".to_string());
+                doc.updated_at = "2026-12-20T00:00:00Z".to_string();
+                doc.score = Some(0.95);
+                doc.match_type = Some("keyword".to_string());
+
+                resp.mode = ListingMode::Search;
+                resp.sort = "relevance".to_string();
+                resp.documents = vec![doc];
             }
-            let files = if q.as_deref() == Some("invoice") {
-                json!([{
-                    "id": "dddddddd-dddd-4ddd-8ddd-dddddddddddd",
-                    "document_id": "cccccccc-cccc-4ccc-8ccc-cccccccccccc",
-                    "title": "Invoice Doc",
-                    "space": "alice",
-                    "page": null,
-                    "excerpt": null,
-                    "revision": 1,
-                    "is_secret": false,
-                    "filename": "invoice-2026.pdf",
-                    "description": "",
-                    "mime_type": "application/pdf",
-                    "external_uri": null,
-                    "size_bytes": 1024,
-                    "downloadable": true,
-                    "preview_kind": "pdf",
-                    "created_at": "2026-12-20T00:00:00Z",
-                }])
-            } else {
-                json!([])
-            };
-            RouteAction::json(json!({
-                "files": files,
-                "next_cursor": null,
-            }))
+            RouteAction::json(resp)
         }
     })
     .await?;
@@ -519,140 +413,28 @@ async fn palette_search_resets_origin_filter_reuses_preview_in_one_request_and_f
         .wait_for()
         .await?;
     let current_url = Url::parse(&page.url().await?)?;
-    assert_eq!(query_param(&current_url, "origin"), None);
+    let origin_param = current_url
+        .query_pairs()
+        .find(|(k, _)| k == "origin")
+        .map(|(_, v)| v.into_owned());
+    assert_eq!(origin_param, None);
     let recorded_doc_calls = doc_calls.lock().await.clone();
     assert_eq!(
         recorded_doc_calls,
         vec![(Some("connector".to_string()), None)]
     );
 
-    // Navigate to Files: verify type-and-revert debounce cancellation, failure hides empty card, Retry recovers!
-    page.get_by_role("button", Some(NameMatch::exact("Files")))
-        .click()
-        .await?;
-    page.get_by_text("No files attached yet").wait_for().await?;
-    file_queries.lock().await.clear();
-
-    let files_filter = page.locator(r#"input[data-inline-filter="true"]"#);
-    files_filter.fill("tmp").await?;
-    files_filter.fill("").await?;
-    page.wait_for_timeout(Duration::from_millis(260)).await;
-    let recorded_file_queries = file_queries.lock().await.clone();
-    assert!(recorded_file_queries.is_empty());
-
-    files_filter.fill("invoice").await?;
-    page.get_by_text("Files index busy").wait_for().await?;
-    assert_eq!(page.get_by_text("No matching files").count().await?, 0);
-    page.get_by_role("button", Some(NameMatch::exact("Retry")))
-        .click()
-        .await?;
-    page.get_by_text(NameMatch::exact("invoice-2026.pdf"))
-        .wait_for()
-        .await?;
-
     page.close().await
 }
 
 #[tokio::test]
-async fn documents_list_shows_expiry_banner_multi_tag_filters_owner_only_select_mode_and_confirmed_bulk_archive_with_reason()
--> Result<()> {
+async fn documents_list_shows_expiry_banner_and_multi_tag_filters() -> Result<()> {
     let env = WasmTestEnv::shared().await?;
     let page = env.new_page().await?;
-    let owned_id = "01950000-0000-7000-8000-000000000911";
-    let read_only_id = "01950000-0000-7000-8000-000000000912";
-    let bulk_payloads: Arc<Mutex<Vec<Value>>> = Arc::new(Mutex::new(Vec::new()));
+    let owned_id = Uuid::parse_str("01950000-0000-7000-8000-000000000911")?;
+    let read_only_id = Uuid::parse_str("01950000-0000-7000-8000-000000000912")?;
 
-    page.route("**/api/me", |_| async { RouteAction::json(signed_in_me()) })
-        .await?;
-    page.route("**/api/content/overview*", |_| async {
-        let mut overview = empty_overview();
-        if let Some(obj) = overview.as_object_mut() {
-            obj.insert("total_documents".to_string(), json!(2));
-            obj.insert("expiring_soon_count".to_string(), json!(1));
-        }
-        RouteAction::json(overview)
-    })
-    .await?;
-
-    // Register the general documents route before the specific bulk-archive route (LIFO).
-    page.route("**/api/content/documents*", move |req| async move {
-        let sort = req
-            .parsed_url()
-            .ok()
-            .and_then(|u| query_param(&u, "sort"))
-            .filter(|s| !s.is_empty())
-            .unwrap_or_else(|| "updated".to_string());
-        RouteAction::json(json!({
-            "mode": "browse",
-            "sort": sort,
-            "documents": [
-                {
-                    "id": owned_id,
-                    "space": "alice",
-                    "title": "Owned Policy",
-                    "snippet": "Coverage overview text",
-                    "snippet_segments": null,
-                    "tags": ["home", "insurance"],
-                    "external_key": null,
-                    "starts_on": null,
-                    "ends_on": "2026-12-31",
-                    "days_left": 11,
-                    "version": 3,
-                    "updated_at": "2026-12-20T10:00:00Z",
-                    "archived_at": null,
-                    "has_secret": false,
-                    "file_count": 0,
-                    "my_access": "owner",
-                    "match_type": null,
-                    "score": null,
-                },
-                {
-                    "id": read_only_id,
-                    "space": "family",
-                    "title": "Shared Read-Only Note",
-                    "snippet": "Read only notes",
-                    "snippet_segments": null,
-                    "tags": ["home"],
-                    "external_key": null,
-                    "starts_on": null,
-                    "ends_on": null,
-                    "days_left": null,
-                    "version": 1,
-                    "updated_at": "2026-12-19T10:00:00Z",
-                    "archived_at": null,
-                    "has_secret": false,
-                    "file_count": 0,
-                    "my_access": "read",
-                    "match_type": null,
-                    "score": null,
-                },
-            ],
-            "related_tags": [
-                { "tag": "home", "document_count": 2 },
-                { "tag": "insurance", "document_count": 1 },
-            ],
-            "has_more": false,
-            "next_offset": null,
-        }))
-    })
-    .await?;
-
-    let bulk_payloads_route = Arc::clone(&bulk_payloads);
-    page.route("**/api/content/documents/bulk-archive", move |req| {
-        let bulk_payloads_route = Arc::clone(&bulk_payloads_route);
-        async move {
-            bulk_payloads_route
-                .lock()
-                .await
-                .push(req.post_data_json().unwrap_or(Value::Null));
-            RouteAction::json(json!({
-                "archived_ids": [owned_id],
-                "already_archived_ids": [],
-                "skipped_ids": [],
-            }))
-        }
-    })
-    .await?;
+    setup_owned_and_readonly_documents(&page, owned_id, read_only_id).await?;
 
     page.goto(&env.url("/")).await?;
     page.get_by_text("1 document expiring within 30 days")
@@ -681,6 +463,41 @@ async fn documents_list_shows_expiry_banner_multi_tag_filters_owner_only_select_
         current_url.contains("tags=home%2Cinsurance"),
         "expected tags=home%2Cinsurance in URL, got {current_url}"
     );
+
+    page.close().await
+}
+
+#[tokio::test]
+async fn documents_list_owner_only_select_mode_and_confirmed_bulk_archive_with_reason() -> Result<()>
+{
+    let env = WasmTestEnv::shared().await?;
+    let page = env.new_page().await?;
+    let owned_id = Uuid::parse_str("01950000-0000-7000-8000-000000000911")?;
+    let read_only_id = Uuid::parse_str("01950000-0000-7000-8000-000000000912")?;
+    let bulk_payloads: Arc<Mutex<Vec<Value>>> = Arc::new(Mutex::new(Vec::new()));
+
+    // Register the general documents route before the specific bulk-archive route (LIFO).
+    setup_owned_and_readonly_documents(&page, owned_id, read_only_id).await?;
+
+    let bulk_payloads_route = Arc::clone(&bulk_payloads);
+    page.route("**/api/content/documents/bulk-archive", move |req| {
+        let bulk_payloads_route = Arc::clone(&bulk_payloads_route);
+        async move {
+            bulk_payloads_route
+                .lock()
+                .await
+                .push(req.post_data_json().unwrap_or(Value::Null));
+            RouteAction::json(ContentBulkArchiveResponse {
+                archived_ids: vec![owned_id],
+                already_archived_ids: Vec::new(),
+                skipped_ids: Vec::new(),
+            })
+        }
+    })
+    .await?;
+
+    page.goto(&env.url("/")).await?;
+    page.get_by_text("Showing 2 of 2").wait_for().await?;
 
     // Enter Select mode: only the owner row gets a checkbox; bulk archive requires confirmation and sends reason.
     page.get_by_role("button", Some(NameMatch::exact("Select")))
@@ -718,7 +535,7 @@ async fn documents_list_shows_expiry_banner_multi_tag_filters_owner_only_select_
     let recorded_after = bulk_payloads.lock().await.clone();
     assert_eq!(
         recorded_after,
-        vec![json!({ "ids": [owned_id], "reason": "Expired policy" })]
+        vec![json!({ "ids": [owned_id.to_string()], "reason": "Expired policy" })]
     );
 
     page.close().await

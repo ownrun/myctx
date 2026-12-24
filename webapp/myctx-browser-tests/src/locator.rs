@@ -671,3 +671,101 @@ impl Locator {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use super::{NameMatch, QueryStep};
+
+    #[test]
+    fn name_match_variants_serialize_expected_match_spec() {
+        assert_eq!(
+            NameMatch::contains("Save").to_json(),
+            json!({ "text": "Save", "exact": false, "regex": null, "flags": null })
+        );
+        assert_eq!(
+            NameMatch::exact("Save").to_json(),
+            json!({ "text": "Save", "exact": true, "regex": null, "flags": null })
+        );
+        assert_eq!(
+            NameMatch::regex("^Save$").to_json(),
+            json!({ "text": null, "exact": false, "regex": "^Save$", "flags": null })
+        );
+        assert_eq!(
+            NameMatch::regex_icase("save").to_json(),
+            json!({ "text": null, "exact": false, "regex": "save", "flags": "i" })
+        );
+        assert_eq!(
+            NameMatch::from("Filter").to_json(),
+            NameMatch::contains("Filter").to_json()
+        );
+    }
+
+    #[test]
+    fn query_step_serializes_all_ten_protocol_variants() {
+        let steps = [
+            (
+                QueryStep::Css(".row".to_string()),
+                json!({ "kind": "css", "selector": ".row" }),
+            ),
+            (
+                QueryStep::Role {
+                    role: "button".to_string(),
+                    name: Some(NameMatch::exact("Delete")),
+                },
+                json!({
+                    "kind": "role",
+                    "role": "button",
+                    "name": { "text": "Delete", "exact": true, "regex": null, "flags": null }
+                }),
+            ),
+            (
+                QueryStep::Label(NameMatch::contains("Title")),
+                json!({
+                    "kind": "label",
+                    "matcher": { "text": "Title", "exact": false, "regex": null, "flags": null }
+                }),
+            ),
+            (
+                QueryStep::Placeholder(NameMatch::contains("Search")),
+                json!({
+                    "kind": "placeholder",
+                    "matcher": { "text": "Search", "exact": false, "regex": null, "flags": null }
+                }),
+            ),
+            (
+                QueryStep::Text(NameMatch::exact("Done")),
+                json!({
+                    "kind": "text",
+                    "matcher": { "text": "Done", "exact": true, "regex": null, "flags": null }
+                }),
+            ),
+            (
+                QueryStep::FilterHasText(NameMatch::contains("active")),
+                json!({
+                    "kind": "filter_has_text",
+                    "matcher": { "text": "active", "exact": false, "regex": null, "flags": null }
+                }),
+            ),
+            (QueryStep::First, json!({ "kind": "first" })),
+            (QueryStep::Last, json!({ "kind": "last" })),
+            (QueryStep::Nth(2), json!({ "kind": "nth", "index": 2 })),
+            (
+                QueryStep::Or {
+                    left: vec![QueryStep::Css("a".to_string())],
+                    right: vec![QueryStep::Css("button".to_string())],
+                },
+                json!({
+                    "kind": "or",
+                    "left": [{ "kind": "css", "selector": "a" }],
+                    "right": [{ "kind": "css", "selector": "button" }],
+                }),
+            ),
+        ];
+
+        steps.iter().for_each(|(step, expected)| {
+            assert_eq!(&step.to_json(), expected);
+        });
+    }
+}

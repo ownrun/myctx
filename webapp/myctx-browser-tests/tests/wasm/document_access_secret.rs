@@ -2,24 +2,66 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use anyhow::Result;
-use myctx_browser_tests::fixtures::{empty_overview, signed_in_secrets_me};
+use myctx_browser_tests::fixtures::{
+    content_file_view, document_detail, empty_documents_response, empty_overview,
+    signed_in_secrets_me, vault_overview,
+};
 use myctx_browser_tests::{NameMatch, RouteAction, WasmTestEnv};
+use myctx_wire::circles::{CircleMemberView, CircleView, CirclesListResponse};
+use myctx_wire::content::{
+    ContentDocumentDetailResponse, ContentFileTextResponse, PutSecretResponse,
+    SecretRevealResponse, SecretVersionSummary, SecretVersionsResponse,
+};
+use myctx_wire::{DocumentCircleView, DocumentMemberView};
 use serde_json::{Value, json};
 use tokio::sync::{Mutex, watch};
-use url::Url;
+use uuid::Uuid;
 
-fn query_param(url: &Url, key: &str) -> Option<String> {
-    url.query_pairs()
-        .find(|(k, _)| k == key)
-        .map(|(_, v)| v.into_owned())
-}
+fn household_vault_doc(doc_id: Uuid, file1: Uuid, file2: Uuid) -> ContentDocumentDetailResponse {
+    let mut f1 = content_file_view(file1, "one.txt", "text/plain");
+    f1.size_bytes = Some(23);
+    f1.description = "First note".to_string();
+    f1.preview_kind = Some("text".to_string());
+    f1.created_at = "2026-12-20T10:00:00Z".to_string();
 
-fn vault_overview() -> Value {
-    let mut val = empty_overview();
-    if let Some(obj) = val.as_object_mut() {
-        obj.insert("can_access_vault".to_string(), json!(true));
-    }
-    val
+    let mut f2 = content_file_view(file2, "two.txt", "text/plain");
+    f2.size_bytes = Some(24);
+    f2.description = "Second note".to_string();
+    f2.preview_kind = Some("text".to_string());
+    f2.created_at = "2026-12-20T10:01:00Z".to_string();
+
+    let mut doc = document_detail(
+        doc_id,
+        "family",
+        "Shared Household Vault",
+        "Household notes",
+    );
+    doc.version = 2;
+    doc.created_at = "2026-12-19T10:00:00Z".to_string();
+    doc.updated_at = "2026-12-20T10:00:00Z".to_string();
+    doc.has_secret = true;
+    doc.secret_version = Some(2);
+    doc.can_reveal_secret = true;
+    doc.can_manage_secret = true;
+    doc.members = vec![
+        DocumentMemberView {
+            member: "alice".to_string(),
+            role: "owner".to_string(),
+            from_version: 1,
+        },
+        DocumentMemberView {
+            member: "bob".to_string(),
+            role: "read".to_string(),
+            from_version: 1,
+        },
+    ];
+    doc.circles = vec![DocumentCircleView {
+        circle: "family".to_string(),
+        access: "write".to_string(),
+        from_version: 1,
+    }];
+    doc.files = vec![f1, f2];
+    doc
 }
 
 #[tokio::test]
@@ -27,129 +69,74 @@ async fn delayed_full_body_load_does_not_wipe_unsaved_secret_edits_archive_disab
 -> Result<()> {
     let env = WasmTestEnv::shared().await?;
     let page = env.new_page().await?;
-    let doc_id = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb";
+    let doc_id = Uuid::parse_str("bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb")?;
     let (release_tx, release_rx) = watch::channel(false);
 
-    page.route("**/api/me", |_| async {
-        RouteAction::json(signed_in_secrets_me())
-    })
-    .await?;
-    page.route("**/api/content/overview*", |_| async {
-        RouteAction::json(empty_overview())
-    })
-    .await?;
-    page.route("**/api/secret-approvals*", |_| async {
-        RouteAction::json(json!([]))
-    })
-    .await?;
+    page.route_json("**/api/me", signed_in_secrets_me()?)
+        .await?;
+    page.route_json("**/api/content/overview*", empty_overview())
+        .await?;
+    page.route_json("**/api/secret-approvals*", json!([]))
+        .await?;
 
     // Register routes from general to specific (LIFO).
-    page.route("**/api/content/documents*", |_| async {
-        RouteAction::json(json!({
-            "mode": "browse",
-            "sort": "updated",
-            "documents": [],
-            "related_tags": [],
-            "has_more": false,
-            "next_offset": null,
-        }))
-    })
-    .await?;
+    page.route_json("**/api/content/documents*", empty_documents_response())
+        .await?;
 
     page.route(format!("**/api/content/documents/{doc_id}*"), move |req| {
         let mut rx = release_rx.clone();
         async move {
-            let offset = req
-                .parsed_url()
-                .ok()
-                .and_then(|u| query_param(&u, "body_offset"))
-                .filter(|s| !s.is_empty());
+            let offset = req.query_param("body_offset").filter(|s| !s.is_empty());
             if offset.is_some() {
                 drop(rx.wait_for(|released| *released).await);
-                return RouteAction::json(json!({
-                    "id": doc_id,
-                    "space": "alice",
-                    "title": "Vault Truncated Doc",
-                    "body": " + tail",
-                    "body_total_chars": 19,
-                    "body_offset": 12,
-                    "body_truncated": false,
-                    "next_body_offset": null,
-                    "tags": [],
-                    "external_key": null,
-                    "starts_on": null,
-                    "ends_on": null,
-                    "days_left": null,
-                    "version": 1,
-                    "created_at": "2026-12-20T00:00:00Z",
-                    "updated_at": "2026-12-20T00:00:00Z",
-                    "archived_at": null,
-                    "has_secret": true,
-                    "secret_version": 1,
-                    "can_reveal_secret": true,
-                    "can_manage_secret": true,
-                    "my_access": "owner",
-                    "members": [],
-                    "circles": [],
-                    "files": [],
-                }));
+                let mut tail = document_detail(doc_id, "alice", "Vault Truncated Doc", " + tail");
+                tail.body_total_chars = 19;
+                tail.body_offset = 12;
+                tail.created_at = "2026-12-20T00:00:00Z".to_string();
+                tail.updated_at = "2026-12-20T00:00:00Z".to_string();
+                tail.has_secret = true;
+                tail.secret_version = Some(1);
+                tail.can_reveal_secret = true;
+                tail.can_manage_secret = true;
+                return RouteAction::json(tail);
             }
-            RouteAction::json(json!({
-                "id": doc_id,
-                "space": "alice",
-                "title": "Vault Truncated Doc",
-                "body": "Initial head",
-                "body_total_chars": 19,
-                "body_offset": 0,
-                "body_truncated": true,
-                "next_body_offset": 12,
-                "tags": [],
-                "external_key": null,
-                "starts_on": null,
-                "ends_on": null,
-                "days_left": null,
-                "version": 1,
-                "created_at": "2026-12-20T00:00:00Z",
-                "updated_at": "2026-12-20T00:00:00Z",
-                "archived_at": null,
-                "has_secret": true,
-                "secret_version": 1,
-                "can_reveal_secret": true,
-                "can_manage_secret": true,
-                "my_access": "owner",
-                "members": [],
-                "circles": [],
-                "files": [],
-            }))
+
+            let mut head = document_detail(doc_id, "alice", "Vault Truncated Doc", "Initial head");
+            head.body_total_chars = 19;
+            head.body_truncated = true;
+            head.next_body_offset = Some(12);
+            head.created_at = "2026-12-20T00:00:00Z".to_string();
+            head.updated_at = "2026-12-20T00:00:00Z".to_string();
+            head.has_secret = true;
+            head.secret_version = Some(1);
+            head.can_reveal_secret = true;
+            head.can_manage_secret = true;
+            RouteAction::json(head)
         }
     })
     .await?;
 
-    page.route(
+    page.route_json(
         format!("**/api/content/documents/{doc_id}/secret/versions"),
-        move |_| async move {
-            RouteAction::json(json!({
-                "document_id": doc_id,
-                "latest_version": 1,
-                "versions": [],
-            }))
+        SecretVersionsResponse {
+            document_id: doc_id,
+            latest_version: Some(1),
+            versions: Vec::new(),
         },
     )
     .await?;
 
-    page.route(
+    page.route_json(
         format!("**/api/content/documents/{doc_id}/secret/reveal"),
-        move |_| async move {
-            RouteAction::json(json!({
-                "document_id": doc_id,
-                "space": "alice",
-                "version": 1,
-                "latest_version": 1,
-                "is_historical": false,
-                "updated_by": "alice",
-                "updated_at": "2026-12-20T10:00:00Z",
-                "data": { "api_key": "old-value" },
-            }))
+        SecretRevealResponse {
+            document_id: doc_id,
+            space: "alice".to_string(),
+            version: 1,
+            latest_version: 1,
+            is_historical: false,
+            updated_by: "alice".to_string(),
+            updated_at: "2026-12-20T10:00:00Z".to_string(),
+            data: json!({ "api_key": "old-value" }),
         },
     )
     .await?;
@@ -194,209 +181,50 @@ async fn delayed_full_body_load_does_not_wipe_unsaved_secret_edits_archive_disab
 }
 
 #[tokio::test]
-async fn access_panel_merges_circle_inherited_people_with_confirm_modal_secret_panel_restores_versions_and_preview_gallery_steps_with_arrows()
--> Result<()> {
+async fn access_panel_merges_circle_inherited_people_and_confirms_circle_unlink() -> Result<()> {
     let env = WasmTestEnv::shared().await?;
     let page = env.new_page().await?;
-    let doc_id = "01950000-0000-7000-8000-000000000931";
-    let file1 = "01950000-0000-7000-8000-000000000932";
-    let file2 = "01950000-0000-7000-8000-000000000933";
-    let secret_puts: Arc<Mutex<Vec<Value>>> = Arc::new(Mutex::new(Vec::new()));
+    let doc_id = Uuid::parse_str("01950000-0000-7000-8000-000000000931")?;
+    let file1 = Uuid::parse_str("01950000-0000-7000-8000-000000000932")?;
+    let file2 = Uuid::parse_str("01950000-0000-7000-8000-000000000933")?;
 
-    page.route("**/api/me", |_| async {
-        RouteAction::json(signed_in_secrets_me())
-    })
-    .await?;
-    page.route("**/api/content/overview*", |_| async {
-        RouteAction::json(vault_overview())
-    })
-    .await?;
-    page.route("**/api/circles*", |_| async {
-        RouteAction::json(json!({
-            "circles": [
-                {
-                    "name": "family",
-                    "description": "Household",
-                    "auto_co_own": false,
-                    "my_role": "owner",
-                    "document_count": 1,
-                    "members": [
-                        { "member": "alice", "role": "owner", "joined_at": "2026-12-20T00:00:00Z" },
-                        { "member": "lee", "role": "write", "joined_at": "2026-12-20T00:00:00Z" },
-                    ],
-                    "created_at": "2026-12-20T00:00:00Z",
-                    "archived_at": null,
-                },
-            ],
-            "known_users": ["alice", "bob", "lee"],
-        }))
-    })
-    .await?;
-    page.route("**/api/secret-approvals*", |_| async {
-        RouteAction::json(json!([]))
-    })
-    .await?;
-    page.route(
-        format!("**/api/content/files/{file1}/text*"),
-        move |_| async move {
-            RouteAction::json(json!({
-                "id": file1,
-                "filename": "one.txt",
-                "mime_type": "text/plain",
-                "text": "First file text content",
-                "truncated": false,
-                "total_bytes": 23,
-            }))
+    page.route_json("**/api/me", signed_in_secrets_me()?)
+        .await?;
+    page.route_json("**/api/content/overview*", vault_overview())
+        .await?;
+    page.route_json(
+        "**/api/circles*",
+        CirclesListResponse {
+            circles: vec![CircleView {
+                name: "family".to_string(),
+                description: "Household".to_string(),
+                auto_co_own: false,
+                my_role: "owner".to_string(),
+                document_count: 1,
+                members: vec![
+                    CircleMemberView {
+                        member: "alice".to_string(),
+                        role: "owner".to_string(),
+                        joined_at: "2026-12-20T00:00:00Z".to_string(),
+                    },
+                    CircleMemberView {
+                        member: "lee".to_string(),
+                        role: "write".to_string(),
+                        joined_at: "2026-12-20T00:00:00Z".to_string(),
+                    },
+                ],
+                created_at: "2026-12-20T00:00:00Z".to_string(),
+                archived_at: None,
+            }],
+            known_users: vec!["alice".to_string(), "bob".to_string(), "lee".to_string()],
         },
     )
     .await?;
-    page.route(
-        format!("**/api/content/files/{file2}/text*"),
-        move |_| async move {
-            RouteAction::json(json!({
-                "id": file2,
-                "filename": "two.txt",
-                "mime_type": "text/plain",
-                "text": "Second file text content",
-                "truncated": false,
-                "total_bytes": 24,
-            }))
-        },
-    )
-    .await?;
-
-    // Register general document route before specific secret sub-routes (LIFO).
-    page.route(
+    page.route_json("**/api/secret-approvals*", json!([]))
+        .await?;
+    page.route_json(
         format!("**/api/content/documents/{doc_id}*"),
-        move |_| async move {
-            RouteAction::json(json!({
-                "id": doc_id,
-                "space": "family",
-                "title": "Shared Household Vault",
-                "body": "Household notes",
-                "body_total_chars": 15,
-                "body_offset": 0,
-                "body_truncated": false,
-                "next_body_offset": null,
-                "tags": [],
-                "external_key": null,
-                "starts_on": null,
-                "ends_on": null,
-                "days_left": null,
-                "version": 2,
-                "created_at": "2026-12-19T10:00:00Z",
-                "updated_at": "2026-12-20T10:00:00Z",
-                "archived_at": null,
-                "has_secret": true,
-                "secret_version": 2,
-                "can_reveal_secret": true,
-                "can_manage_secret": true,
-                "my_access": "owner",
-                "members": [
-                    { "member": "alice", "role": "owner", "from_version": 1 },
-                    { "member": "bob", "role": "read", "from_version": 1 },
-                ],
-                "circles": [
-                    { "circle": "family", "access": "write", "from_version": 1 },
-                ],
-                "files": [
-                    {
-                        "id": file1,
-                        "filename": "one.txt",
-                        "mime_type": "text/plain",
-                        "size_bytes": 23,
-                        "description": "First note",
-                        "is_secret": false,
-                        "storage_kind": "managed",
-                        "external_uri": null,
-                        "downloadable": true,
-                        "preview_kind": "text",
-                        "revision": 1,
-                        "has_previous_versions": false,
-                        "created_at": "2026-12-20T10:00:00Z",
-                    },
-                    {
-                        "id": file2,
-                        "filename": "two.txt",
-                        "mime_type": "text/plain",
-                        "size_bytes": 24,
-                        "description": "Second note",
-                        "is_secret": false,
-                        "storage_kind": "managed",
-                        "external_uri": null,
-                        "downloadable": true,
-                        "preview_kind": "text",
-                        "revision": 1,
-                        "has_previous_versions": false,
-                        "created_at": "2026-12-20T10:01:00Z",
-                    },
-                ],
-            }))
-        },
-    )
-    .await?;
-
-    let secret_puts_route = Arc::clone(&secret_puts);
-    page.route(
-        format!("**/api/content/documents/{doc_id}/secret"),
-        move |req| {
-            let secret_puts_route = Arc::clone(&secret_puts_route);
-            async move {
-                secret_puts_route
-                    .lock()
-                    .await
-                    .push(req.post_data_json().unwrap_or(Value::Null));
-                RouteAction::json(json!({
-                    "document_id": doc_id,
-                    "version": 3,
-                    "updated_by": "alice",
-                    "updated_at": "2026-12-20T11:00:00Z",
-                }))
-            }
-        },
-    )
-    .await?;
-
-    page.route(
-        format!("**/api/content/documents/{doc_id}/secret/versions"),
-        move |_| async move {
-            RouteAction::json(json!({
-                "document_id": doc_id,
-                "latest_version": 2,
-                "versions": [
-                    { "version": 2, "changed_at": "2026-12-20T10:00:00Z", "changed_by": "alice" },
-                    { "version": 1, "changed_at": "2026-12-19T10:00:00Z", "changed_by": "alice" },
-                ],
-            }))
-        },
-    )
-    .await?;
-
-    page.route(
-        format!("**/api/content/documents/{doc_id}/secret/reveal"),
-        move |req| async move {
-            let ver = req
-                .post_data_json()
-                .ok()
-                .and_then(|v| v.get("version").and_then(Value::as_u64))
-                .filter(|&v| v != 0)
-                .unwrap_or(2);
-            let data = if ver == 1 {
-                json!({ "pin": "1111" })
-            } else {
-                json!({ "pin": "2222" })
-            };
-            RouteAction::json(json!({
-                "document_id": doc_id,
-                "space": "family",
-                "version": ver,
-                "latest_version": 2,
-                "is_historical": ver != 2,
-                "updated_by": "alice",
-                "updated_at": "2026-12-20T10:00:00Z",
-                "data": data,
-            }))
-        },
+        household_vault_doc(doc_id, file1, file2),
     )
     .await?;
 
@@ -408,7 +236,7 @@ async fn access_panel_merges_circle_inherited_people_with_confirm_modal_secret_p
     .wait_for()
     .await?;
 
-    // 1. Access panel merges circle-inherited member `lee` and shows Home circle badge + ConfirmModal on unlink.
+    // Access panel merges circle-inherited member `lee` and shows Home circle badge + ConfirmModal on unlink.
     page.get_by_role("button", Some(NameMatch::exact("Access and sharing")))
         .click()
         .await?;
@@ -433,7 +261,112 @@ async fn access_panel_merges_circle_inherited_people_with_confirm_modal_secret_p
         .click()
         .await?;
 
-    // 2. Secret panel auto-loads version history and restores v1 behind ConfirmModal.
+    page.close().await
+}
+
+#[tokio::test]
+async fn secret_panel_auto_loads_versions_and_restores_v1_behind_confirm_modal() -> Result<()> {
+    let env = WasmTestEnv::shared().await?;
+    let page = env.new_page().await?;
+    let doc_id = Uuid::parse_str("01950000-0000-7000-8000-000000000931")?;
+    let file1 = Uuid::parse_str("01950000-0000-7000-8000-000000000932")?;
+    let file2 = Uuid::parse_str("01950000-0000-7000-8000-000000000933")?;
+    let secret_puts: Arc<Mutex<Vec<Value>>> = Arc::new(Mutex::new(Vec::new()));
+
+    page.route_json("**/api/me", signed_in_secrets_me()?)
+        .await?;
+    page.route_json("**/api/content/overview*", vault_overview())
+        .await?;
+    page.route_json("**/api/secret-approvals*", json!([]))
+        .await?;
+
+    // Register general document route before specific secret sub-routes (LIFO).
+    page.route_json(
+        format!("**/api/content/documents/{doc_id}*"),
+        household_vault_doc(doc_id, file1, file2),
+    )
+    .await?;
+
+    let secret_puts_route = Arc::clone(&secret_puts);
+    page.route(
+        format!("**/api/content/documents/{doc_id}/secret"),
+        move |req| {
+            let secret_puts_route = Arc::clone(&secret_puts_route);
+            async move {
+                secret_puts_route
+                    .lock()
+                    .await
+                    .push(req.post_data_json().unwrap_or(Value::Null));
+                RouteAction::json(PutSecretResponse {
+                    document_id: doc_id,
+                    version: 3,
+                    updated_by: "alice".to_string(),
+                    updated_at: "2026-12-20T11:00:00Z".to_string(),
+                })
+            }
+        },
+    )
+    .await?;
+
+    page.route_json(
+        format!("**/api/content/documents/{doc_id}/secret/versions"),
+        SecretVersionsResponse {
+            document_id: doc_id,
+            latest_version: Some(2),
+            versions: vec![
+                SecretVersionSummary {
+                    version: 2,
+                    changed_at: "2026-12-20T10:00:00Z".to_string(),
+                    changed_by: "alice".to_string(),
+                },
+                SecretVersionSummary {
+                    version: 1,
+                    changed_at: "2026-12-19T10:00:00Z".to_string(),
+                    changed_by: "alice".to_string(),
+                },
+            ],
+        },
+    )
+    .await?;
+
+    page.route(
+        format!("**/api/content/documents/{doc_id}/secret/reveal"),
+        move |req| async move {
+            let ver = req
+                .post_data_json()
+                .ok()
+                .and_then(|v| v.get("version").and_then(Value::as_i64))
+                .and_then(|v| i32::try_from(v).ok())
+                .filter(|&v| v != 0)
+                .unwrap_or(2);
+            let data = if ver == 1 {
+                json!({ "pin": "1111" })
+            } else {
+                json!({ "pin": "2222" })
+            };
+            RouteAction::json(SecretRevealResponse {
+                document_id: doc_id,
+                space: "family".to_string(),
+                version: ver,
+                latest_version: 2,
+                is_historical: ver != 2,
+                updated_by: "alice".to_string(),
+                updated_at: "2026-12-20T10:00:00Z".to_string(),
+                data,
+            })
+        },
+    )
+    .await?;
+
+    page.goto(&env.url(&format!("/?document={doc_id}"))).await?;
+    page.get_by_role(
+        "heading",
+        Some(NameMatch::contains("Shared Household Vault")),
+    )
+    .wait_for()
+    .await?;
+
+    // Secret panel auto-loads version history and restores v1 behind ConfirmModal.
     page.get_by_role("button", Some(NameMatch::regex_icase("Vault secret")))
         .click()
         .await?;
@@ -463,7 +396,60 @@ async fn access_panel_merges_circle_inherited_people_with_confirm_modal_secret_p
         })]
     );
 
-    // 3. Attachments gallery preview steps from 1/2 -> 2/2 with ArrowRight.
+    page.close().await
+}
+
+#[tokio::test]
+async fn attachments_preview_gallery_steps_between_files_with_arrow_keys() -> Result<()> {
+    let env = WasmTestEnv::shared().await?;
+    let page = env.new_page().await?;
+    let doc_id = Uuid::parse_str("01950000-0000-7000-8000-000000000931")?;
+    let file1 = Uuid::parse_str("01950000-0000-7000-8000-000000000932")?;
+    let file2 = Uuid::parse_str("01950000-0000-7000-8000-000000000933")?;
+
+    page.route_json("**/api/me", signed_in_secrets_me()?)
+        .await?;
+    page.route_json("**/api/content/overview*", vault_overview())
+        .await?;
+    page.route_json(
+        format!("**/api/content/files/{file1}/text*"),
+        ContentFileTextResponse {
+            id: file1,
+            filename: "one.txt".to_string(),
+            mime_type: "text/plain".to_string(),
+            text: "First file text content".to_string(),
+            truncated: false,
+            total_bytes: 23,
+        },
+    )
+    .await?;
+    page.route_json(
+        format!("**/api/content/files/{file2}/text*"),
+        ContentFileTextResponse {
+            id: file2,
+            filename: "two.txt".to_string(),
+            mime_type: "text/plain".to_string(),
+            text: "Second file text content".to_string(),
+            truncated: false,
+            total_bytes: 24,
+        },
+    )
+    .await?;
+    page.route_json(
+        format!("**/api/content/documents/{doc_id}*"),
+        household_vault_doc(doc_id, file1, file2),
+    )
+    .await?;
+
+    page.goto(&env.url(&format!("/?document={doc_id}"))).await?;
+    page.get_by_role(
+        "heading",
+        Some(NameMatch::contains("Shared Household Vault")),
+    )
+    .wait_for()
+    .await?;
+
+    // Attachments gallery preview steps from 1/2 -> 2/2 with ArrowRight.
     page.get_by_role("button", Some(NameMatch::exact("Attached files")))
         .click()
         .await?;

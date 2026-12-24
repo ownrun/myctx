@@ -2,72 +2,36 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use anyhow::{Context, Result};
-use myctx_browser_tests::fixtures::{empty_overview, signed_in_me, signed_in_secrets_me};
+use myctx_browser_tests::fixtures::{
+    ALICE_USER_UUID, api_error_with_code, auth_info_response, empty_documents_response,
+    empty_overview, future_expiry_iso, signed_in_me, signed_in_secrets_me,
+};
 use myctx_browser_tests::{NameMatch, Page, RouteAction, WasmTestEnv};
+use myctx_types::OidcProviderId;
+use myctx_wire::auth::{
+    AuthAuditEntryView, AuthProviderView, AuthProvidersResponse, LogoutResponse, UserIdentityView,
+    WebSessionView,
+};
+use myctx_wire::{ApiErrorBody, ApiErrorEnvelope, OkResponse};
 use serde_json::{Value, json};
 use tokio::sync::Mutex;
 use url::Url;
-
-fn query_param(url: &Url, key: &str) -> Option<String> {
-    url.query_pairs()
-        .find(|(k, _)| k == key)
-        .map(|(_, v)| v.into_owned())
-}
-
-fn auth_payload_from_signed_in_me() -> Value {
-    let mut auth = signed_in_me();
-    let user_id = auth
-        .get("user_id")
-        .cloned()
-        .unwrap_or_else(|| json!("22222222-2222-4222-8222-222222222222"));
-    if let Some(obj) = auth.as_object_mut() {
-        obj.insert(
-            "mcp_url".to_string(),
-            json!("https://myctx.example.com/mcp"),
-        );
-        obj.insert(
-            "external_as_issuer".to_string(),
-            json!("https://idp.example.com"),
-        );
-        obj.insert("current_session_id".to_string(), user_id);
-        obj.insert(
-            "authenticated_at".to_string(),
-            json!("2026-12-20T00:00:00Z"),
-        );
-        obj.insert(
-            "fresh_auth_until".to_string(),
-            json!("2026-12-20T01:00:00Z"),
-        );
-        obj.insert("sessions".to_string(), json!([]));
-        obj.insert("identities".to_string(), json!([]));
-        obj.insert("audit_log".to_string(), json!([]));
-    }
-    auth
-}
+use uuid::{Uuid, uuid};
 
 async fn setup_sign_out_routes(page: &Page) -> Result<()> {
-    page.route("**/api/me", |_| async { RouteAction::json(signed_in_me()) })
+    page.route_json("**/api/me", signed_in_me()?).await?;
+    page.route_json("**/api/content/overview*", empty_overview())
         .await?;
-    page.route("**/api/content/overview*", |_| async {
-        RouteAction::json(empty_overview())
-    })
-    .await?;
-    page.route("**/api/content/documents*", |_| async {
-        RouteAction::json(json!({
-            "documents": [],
-            "total": 0,
-            "limit": 20,
-            "offset": 0,
-        }))
-    })
-    .await?;
-    page.route("**/api/auth", |_| async {
-        RouteAction::json(auth_payload_from_signed_in_me())
-    })
-    .await?;
-    page.route("**/api/auth/providers", |_| async {
-        RouteAction::json(json!({ "providers": [] }))
-    })
+    page.route_json("**/api/content/documents*", empty_documents_response())
+        .await?;
+    page.route_json("**/api/auth", auth_info_response(ALICE_USER_UUID)?)
+        .await?;
+    page.route_json(
+        "**/api/auth/providers",
+        AuthProvidersResponse {
+            providers: Vec::new(),
+        },
+    )
     .await?;
     // A fragment redirect keeps the same document alive so a reload cannot hide stale state.
     let page_for_logout = page.clone();
@@ -75,10 +39,10 @@ async fn setup_sign_out_routes(page: &Page) -> Result<()> {
         let page_for_logout = page_for_logout.clone();
         async move {
             let current = page_for_logout.url().await.unwrap_or_default();
-            RouteAction::json(json!({
-                "ok": true,
-                "logout_url": format!("{current}#provider-logout"),
-            }))
+            RouteAction::json(LogoutResponse {
+                ok: true,
+                logout_url: Some(format!("{current}#provider-logout")),
+            })
         }
     })
     .await?;
@@ -146,30 +110,30 @@ async fn signing_out_from_mobile_settings_directory_clears_local_state_before_pr
     page.close().await
 }
 
-fn two_sessions(current_session_id: &str, other_session_id: &str) -> Vec<Value> {
+fn two_sessions(current_session_id: Uuid, other_session_id: Uuid) -> Vec<WebSessionView> {
     vec![
-        json!({
-            "id": current_session_id,
-            "provider_id": "dex",
-            "issuer": "https://idp.example.com",
-            "user_agent": "Chrome Desktop",
-            "created_at": "2026-12-20T00:00:00Z",
-            "last_seen_at": "2026-12-20T12:00:00Z",
-            "idle_expires_at": "2026-12-21T12:00:00Z",
-            "absolute_expires_at": "2026-12-27T00:00:00Z",
-            "is_current": true,
-        }),
-        json!({
-            "id": other_session_id,
-            "provider_id": "dex",
-            "issuer": "https://idp.example.com",
-            "user_agent": "Mobile Browser",
-            "created_at": "2026-12-19T00:00:00Z",
-            "last_seen_at": "2026-12-20T10:00:00Z",
-            "idle_expires_at": "2026-12-21T10:00:00Z",
-            "absolute_expires_at": "2026-12-26T00:00:00Z",
-            "is_current": false,
-        }),
+        WebSessionView {
+            id: current_session_id,
+            provider_id: "dex".to_string(),
+            issuer: "https://idp.example.com".to_string(),
+            user_agent: "Chrome Desktop".to_string(),
+            created_at: "2026-12-20T00:00:00Z".to_string(),
+            last_seen_at: "2026-12-20T12:00:00Z".to_string(),
+            idle_expires_at: "2026-12-21T12:00:00Z".to_string(),
+            absolute_expires_at: "2026-12-27T00:00:00Z".to_string(),
+            is_current: true,
+        },
+        WebSessionView {
+            id: other_session_id,
+            provider_id: "dex".to_string(),
+            issuer: "https://idp.example.com".to_string(),
+            user_agent: "Mobile Browser".to_string(),
+            created_at: "2026-12-19T00:00:00Z".to_string(),
+            last_seen_at: "2026-12-20T10:00:00Z".to_string(),
+            idle_expires_at: "2026-12-21T10:00:00Z".to_string(),
+            absolute_expires_at: "2026-12-26T00:00:00Z".to_string(),
+            is_current: false,
+        },
     ]
 }
 
@@ -178,17 +142,13 @@ async fn settings_account_tab_filters_linked_providers_handles_ordinary_403_vs_f
 -> Result<()> {
     let env = WasmTestEnv::shared().await?;
     let page = env.new_page().await?;
-    page.route("**/api/me", |_| async {
-        RouteAction::json(signed_in_secrets_me())
-    })
-    .await?;
-    page.route("**/api/content/overview*", |_| async {
-        RouteAction::json(empty_overview())
-    })
-    .await?;
+    page.route_json("**/api/me", signed_in_secrets_me()?)
+        .await?;
+    page.route_json("**/api/content/overview*", empty_overview())
+        .await?;
 
-    let current_session_id = "11111111-1111-4111-8111-111111111111";
-    let other_session_id = "33333333-3333-4333-8333-333333333333";
+    let current_session_id = uuid!("11111111-1111-4111-8111-111111111111");
+    let other_session_id = uuid!("33333333-3333-4333-8333-333333333333");
     let sessions = Arc::new(Mutex::new(two_sessions(
         current_session_id,
         other_session_id,
@@ -197,107 +157,110 @@ async fn settings_account_tab_filters_linked_providers_handles_ordinary_403_vs_f
     let revoke_requests = Arc::new(Mutex::new(Vec::<(String, Option<String>)>::new()));
     let logout_all_requests = Arc::new(Mutex::new(Vec::<(String, Option<String>)>::new()));
 
-    let user_id = signed_in_secrets_me()
-        .get("user_id")
-        .cloned()
-        .unwrap_or_else(|| json!("22222222-2222-4222-8222-222222222222"));
+    let mut base_auth = auth_info_response(current_session_id)?;
+    base_auth.mcp_url = "https://myctx.example.com/mcp".to_string();
+    base_auth.external_as_issuer = "https://idp.example.com".to_string();
+    base_auth.authenticated_at = "2026-12-20T00:00:00Z".to_string();
+    base_auth.fresh_auth_until = "2026-12-20T13:00:00Z".to_string();
+    base_auth.identities = vec![
+        UserIdentityView {
+            id: "id-1".to_string(),
+            provider_id: Some("dex".to_string()),
+            issuer: "https://idp.example.com".to_string(),
+            subject: "sub-alice".to_string(),
+            email: "alice@example.com".to_string(),
+            email_verified: true,
+            created_at: "2026-12-01T00:00:00Z".to_string(),
+            last_login_at: Some("2026-12-20T00:00:00Z".to_string()),
+        },
+        UserIdentityView {
+            id: "id-2".to_string(),
+            provider_id: Some("backup".to_string()),
+            issuer: "https://backup.example.com".to_string(),
+            subject: "sub-alice-2".to_string(),
+            email: "alice+backup@example.com".to_string(),
+            email_verified: true,
+            created_at: "2026-12-02T00:00:00Z".to_string(),
+            last_login_at: None,
+        },
+    ];
+    base_auth.audit_log = vec![
+        AuthAuditEntryView {
+            id: 42,
+            occurred_at: "2026-12-20T12:00:00Z".to_string(),
+            action: "login".to_string(),
+            actor: "alice".to_string(),
+            provider_id: Some("dex".to_string()),
+            session_id: Some(current_session_id),
+            details: json!({ "provider": "dex" }),
+        },
+        AuthAuditEntryView {
+            id: 43,
+            occurred_at: "2026-12-20T12:05:00Z".to_string(),
+            action: "identity_linked".to_string(),
+            actor: "alice".to_string(),
+            provider_id: Some("backup".to_string()),
+            session_id: None,
+            details: json!({ "provider": "backup" }),
+        },
+    ];
 
     let sessions_auth = Arc::clone(&sessions);
     page.route("**/api/auth", move |_| {
         let sessions_auth = Arc::clone(&sessions_auth);
-        let user_id = user_id.clone();
+        let mut auth = base_auth.clone();
         async move {
-            let current_sessions = sessions_auth.lock().await.clone();
-            RouteAction::json(json!({
-                "user": "alice",
-                "user_id": user_id,
-                "target_space": "alice",
-                "mcp_url": "https://myctx.example.com/mcp",
-                "external_as_issuer": "https://idp.example.com",
-                "current_session_id": current_session_id,
-                "authenticated_at": "2026-12-20T00:00:00Z",
-                "fresh_auth_until": "2026-12-20T13:00:00Z",
-                "sessions": current_sessions,
-                "identities": [
-                    {
-                        "id": "id-1",
-                        "provider_id": "dex",
-                        "issuer": "https://idp.example.com",
-                        "subject": "sub-alice",
-                        "email": "alice@example.com",
-                        "email_verified": true,
-                        "created_at": "2026-12-01T00:00:00Z",
-                        "last_login_at": "2026-12-20T00:00:00Z",
-                    },
-                    {
-                        "id": "id-2",
-                        "provider_id": "backup",
-                        "issuer": "https://backup.example.com",
-                        "subject": "sub-alice-2",
-                        "email": "alice+backup@example.com",
-                        "email_verified": true,
-                        "created_at": "2026-12-02T00:00:00Z",
-                        "last_login_at": null,
-                    },
-                ],
-                "audit_log": [
-                    {
-                        "id": 42,
-                        "occurred_at": "2026-12-20T12:00:00Z",
-                        "action": "login",
-                        "actor": "alice",
-                        "provider_id": "dex",
-                        "session_id": current_session_id,
-                        "details": { "provider": "dex" },
-                    },
-                    {
-                        "id": 43,
-                        "occurred_at": "2026-12-20T12:05:00Z",
-                        "action": "identity_linked",
-                        "actor": "alice",
-                        "provider_id": "backup",
-                        "session_id": null,
-                        "details": { "provider": "backup" },
-                    },
-                ],
-            }))
+            auth.sessions = sessions_auth.lock().await.clone();
+            RouteAction::json(auth)
         }
     })
     .await?;
 
-    page.route("**/api/auth/providers", |_| async {
-        RouteAction::json(json!({
-            "providers": [
-                { "id": "dex", "display_name": "Demo", "registration": "open" },
-                { "id": "github", "display_name": "GitHub", "registration": "open" },
+    page.route_json(
+        "**/api/auth/providers",
+        AuthProvidersResponse {
+            providers: vec![
+                AuthProviderView {
+                    id: OidcProviderId::try_new("dex")?,
+                    display_name: "Demo".to_string(),
+                    registration: "open".to_string(),
+                },
+                AuthProviderView {
+                    id: OidcProviderId::try_new("github")?,
+                    display_name: "GitHub".to_string(),
+                    registration: "open".to_string(),
+                },
             ],
-        }))
-    })
+        },
+    )
     .await?;
 
     let sessions_revoke = Arc::clone(&sessions);
     let revoke_attempts_route = Arc::clone(&revoke_attempts);
     let revoke_requests_route = Arc::clone(&revoke_requests);
-    page.route(format!("**/api/auth/sessions/{other_session_id}"), move |req| {
-        let sessions_revoke = Arc::clone(&sessions_revoke);
-        let revoke_attempts_route = Arc::clone(&revoke_attempts_route);
-        let revoke_requests_route = Arc::clone(&revoke_requests_route);
-        async move {
-            let csrf = req.header("x-csrf-token").map(str::to_string);
-            revoke_requests_route.lock().await.push((req.method, csrf));
-            let attempt = revoke_attempts_route.fetch_add(1, Ordering::AcqRel) + 1;
-            if attempt == 1 {
-                // Ordinary 403 (e.g. CSRF error) must NOT kick user out to sign-in screen.
-                return RouteAction::json_status(
-                    403,
-                    json!({ "error": { "message": "CSRF token mismatch", "code": "csrf_invalid" } }),
-                );
+    page.route(
+        format!("**/api/auth/sessions/{other_session_id}"),
+        move |req| {
+            let sessions_revoke = Arc::clone(&sessions_revoke);
+            let revoke_attempts_route = Arc::clone(&revoke_attempts_route);
+            let revoke_requests_route = Arc::clone(&revoke_requests_route);
+            async move {
+                let csrf = req.header("x-csrf-token").map(str::to_string);
+                revoke_requests_route.lock().await.push((req.method, csrf));
+                let attempt = revoke_attempts_route.fetch_add(1, Ordering::AcqRel) + 1;
+                if attempt == 1 {
+                    // Ordinary 403 (e.g. CSRF error) must NOT kick user out to sign-in screen.
+                    return RouteAction::json_status(
+                        403,
+                        api_error_with_code("CSRF token mismatch", "csrf_invalid"),
+                    );
+                }
+                let mut list = sessions_revoke.lock().await;
+                list.retain(|s| s.id != other_session_id);
+                RouteAction::json(OkResponse::OK)
             }
-            let mut list = sessions_revoke.lock().await;
-            list.retain(|s| s.get("id").and_then(Value::as_str) != Some(other_session_id));
-            RouteAction::json(json!({ "ok": true }))
-        }
-    })
+        },
+    )
     .await?;
 
     let logout_all_requests_route = Arc::clone(&logout_all_requests);
@@ -311,13 +274,15 @@ async fn settings_account_tab_filters_linked_providers_handles_ordinary_403_vs_f
                 .push((req.method, csrf));
             RouteAction::json_status(
                 403,
-                json!({
-                    "error": {
-                        "message": "Please re-verify your sign-in.",
-                        "code": "fresh_auth_required",
-                        "reauth_url": "/login?provider=dex&fresh=1",
+                ApiErrorEnvelope {
+                    error: ApiErrorBody {
+                        message: "Please re-verify your sign-in.".to_string(),
+                        code: Some("fresh_auth_required".to_string()),
+                        reauth_url: Some("/login?provider=dex&fresh=1".to_string()),
+                        details: None,
                     },
-                }),
+                    code: Some("fresh_auth_required".to_string()),
+                },
             )
         }
     })
@@ -347,10 +312,10 @@ async fn settings_account_tab_filters_linked_providers_handles_ordinary_403_vs_f
         .wait_for()
         .await?;
     let filtered_url = Url::parse(&page.url().await?)?;
-    assert_eq!(
-        query_param(&filtered_url, "audit").as_deref(),
-        Some("identities")
-    );
+    let audit_param = filtered_url
+        .query_pairs()
+        .find_map(|(k, v)| (k == "audit").then(|| v.into_owned()));
+    assert_eq!(audit_param.as_deref(), Some("identities"));
 
     // Ordinary 403 stays in-page with a flash banner; retry succeeds (both behind ConfirmModal).
     let other_row = page.locator(".list-row").filter_has_text("Mobile Browser");
@@ -418,11 +383,72 @@ async fn settings_account_tab_filters_linked_providers_handles_ordinary_403_vs_f
         "unexpected reauth href: {reauth_href}"
     );
     let reauth_url = Url::parse(&format!("http://localhost{reauth_href}"))?;
-    let return_to =
-        query_param(&reauth_url, "return_to").context("missing return_to in reauth href")?;
+    let return_to = reauth_url
+        .query_pairs()
+        .find_map(|(k, v)| (k == "return_to").then(|| v.into_owned()))
+        .context("missing return_to in reauth href")?;
     assert!(
         return_to.contains("/?tab=auth&audit=identities"),
         "unexpected decoded return_to: {return_to}"
     );
+    page.close().await
+}
+
+#[tokio::test]
+async fn settings_account_identities_audit_filter_renders_invite_and_provisioned_sentences()
+-> Result<()> {
+    let env = WasmTestEnv::shared().await?;
+    let page = env.new_page().await?;
+
+    let mut auth = auth_info_response(uuid!("11111111-1111-4111-8111-111111111111"))?;
+    auth.mcp_url = "https://myctx.example.com/mcp".to_string();
+    auth.external_as_issuer = "https://idp.example.com".to_string();
+    auth.authenticated_at = "2026-12-20T00:00:00Z".to_string();
+    auth.fresh_auth_until = future_expiry_iso(3_600);
+    auth.audit_log = vec![
+        AuthAuditEntryView {
+            id: 1,
+            occurred_at: "2026-12-20T12:00:00Z".to_string(),
+            action: "invite.redeemed".to_string(),
+            actor: "alice".to_string(),
+            provider_id: None,
+            session_id: None,
+            details: json!({}),
+        },
+        AuthAuditEntryView {
+            id: 2,
+            occurred_at: "2026-12-20T11:00:00Z".to_string(),
+            action: "user.provisioned".to_string(),
+            actor: "alice".to_string(),
+            provider_id: Some("dex".to_string()),
+            session_id: None,
+            details: json!({}),
+        },
+    ];
+
+    page.route_json("**/api/me", signed_in_me()?).await?;
+    page.route_json("**/api/content/overview*", empty_overview())
+        .await?;
+    page.route_json(
+        "**/api/auth/providers",
+        AuthProvidersResponse {
+            providers: Vec::new(),
+        },
+    )
+    .await?;
+    page.route_json("**/api/auth", auth).await?;
+
+    // Identities filter matches invite.redeemed and user.provisioned with human sentences.
+    page.goto(&env.url("/?tab=auth&audit=identities")).await?;
+    page.get_by_role("button", Some(NameMatch::regex("Recent activity")))
+        .click()
+        .await?;
+    page.get_by_text("Redeemed account invite")
+        .wait_for()
+        .await?;
+    page.get_by_text("Provisioned account via dex")
+        .wait_for()
+        .await?;
+
     page.close().await
 }

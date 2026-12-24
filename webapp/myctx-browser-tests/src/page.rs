@@ -44,6 +44,15 @@ impl RouteRequest {
             .find(|(k, _)| k.eq_ignore_ascii_case(name))
             .map(|(_, v)| v.as_str())
     }
+
+    /// Return the first decoded query parameter value matching `key`, if present.
+    pub fn query_param(&self, key: &str) -> Option<String> {
+        let parsed = Url::parse(&self.url).ok()?;
+        parsed
+            .query_pairs()
+            .find(|(k, _)| k == key)
+            .map(|(_, v)| v.into_owned())
+    }
 }
 
 /// Response returned by a `page.route(...)` handler.
@@ -60,11 +69,11 @@ pub enum RouteAction {
 }
 
 impl RouteAction {
-    pub fn json(value: Value) -> Self {
+    pub fn json(value: impl serde::Serialize) -> Self {
         Self::json_status(200, value)
     }
 
-    pub fn json_status(status: u16, value: Value) -> Self {
+    pub fn json_status(status: u16, value: impl serde::Serialize) -> Self {
         let body = serde_json::to_vec(&value).unwrap_or_default();
         Self::Fulfill {
             status,
@@ -375,6 +384,27 @@ impl Page {
             *enabled = true;
         }
         Ok(())
+    }
+
+    /// Intercept matching browser requests and fulfill with a pre-serialized JSON response.
+    pub async fn route_json(
+        &self,
+        pattern: impl Into<String>,
+        value: impl serde::Serialize,
+    ) -> Result<()> {
+        let body = serde_json::to_vec(&value).context("serialize static route JSON body")?;
+        self.route(pattern, move |_| {
+            let body = body.clone();
+            async move {
+                RouteAction::Fulfill {
+                    status: 200,
+                    content_type: "application/json".to_string(),
+                    headers: Vec::new(),
+                    body,
+                }
+            }
+        })
+        .await
     }
 
     /// Remove previously registered route handlers matching `pattern`.
@@ -848,18 +878,7 @@ pub struct Keyboard {
 
 impl Keyboard {
     pub async fn press(&self, combo: &str) -> Result<()> {
-        let parts: Vec<&str> = combo.split('+').collect();
-        let key_token = parts.last().copied().unwrap_or(combo);
-        let modifiers: u32 =
-            parts[..parts.len().saturating_sub(1)]
-                .iter()
-                .fold(0, |acc, &m| match m {
-                    "Alt" => acc | 1,
-                    "Control" => acc | 2,
-                    "Meta" => acc | 4,
-                    "Shift" => acc | 8,
-                    _ => acc,
-                });
+        let (key_token, modifiers) = parse_key_combo(combo);
         let (key, code, vk, text) = resolve_key_spec(key_token, modifiers);
         let mut down = json!({
             "type": if text.is_some() { "keyDown" } else { "rawKeyDown" },
@@ -934,6 +953,21 @@ impl Clock {
             .await?;
         Ok(())
     }
+}
+
+fn parse_key_combo(combo: &str) -> (&str, u32) {
+    let parts: Vec<&str> = combo.split('+').collect();
+    let key_token = parts.last().copied().unwrap_or(combo);
+    let modifiers = parts[..parts.len().saturating_sub(1)]
+        .iter()
+        .fold(0u32, |acc, &m| match m {
+            "Alt" => acc | 1,
+            "Control" => acc | 2,
+            "Meta" => acc | 4,
+            "Shift" => acc | 8,
+            _ => acc,
+        });
+    (key_token, modifiers)
 }
 
 fn resolve_key_spec(token: &str, modifiers: u32) -> (String, String, u32, Option<String>) {
@@ -1171,7 +1205,15 @@ pub fn url_matches_glob(pattern: &str, url: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::url_matches_glob;
+    use std::collections::HashMap;
+
+    use anyhow::{Result, anyhow};
+    use serde_json::json;
+
+    use super::{
+        RouteAction, RouteRequest, WaitResponse, is_transient_nav_error, parse_key_combo,
+        resolve_key_spec, url_matches_glob,
+    };
 
     #[test]
     fn glob_matches_playwright_api_patterns() {
@@ -1195,5 +1237,88 @@ mod tests {
             "**/api/content/overview*",
             "http://127.0.0.1:4175/api/content/overview?space=alice"
         ));
+        assert!(url_matches_glob("a?c", "abc"));
+        assert!(!url_matches_glob("a?c", "ac"));
+    }
+
+    #[test]
+    fn parses_key_combos_and_resolves_key_specs() {
+        assert_eq!(parse_key_combo("Control+Shift+k"), ("k", 2 | 8));
+        assert_eq!(parse_key_combo("Meta+Alt+Escape"), ("Escape", 4 | 1));
+        assert_eq!(parse_key_combo("?"), ("?", 0));
+
+        assert_eq!(
+            resolve_key_spec("Escape", 0),
+            ("Escape".into(), "Escape".into(), 27, None)
+        );
+        assert_eq!(
+            resolve_key_spec("Enter", 0),
+            ("Enter".into(), "Enter".into(), 13, Some("\r".into()))
+        );
+        // Plain letter emits text; Ctrl+k suppresses text so shortcuts do not insert text.
+        assert_eq!(
+            resolve_key_spec("k", 0),
+            ("k".into(), "KeyK".into(), u32::from(b'K'), Some("k".into()))
+        );
+        assert_eq!(
+            resolve_key_spec("k", 2),
+            ("k".into(), "KeyK".into(), u32::from(b'K'), None)
+        );
+    }
+
+    #[test]
+    fn detects_transient_navigation_errors() {
+        assert!(is_transient_nav_error(&anyhow!(
+            "CDP error: Execution context was destroyed."
+        )));
+        assert!(is_transient_nav_error(&anyhow!(
+            "Cannot find context with specified id"
+        )));
+        assert!(is_transient_nav_error(&anyhow!(
+            "Inspected target navigated or closed"
+        )));
+        assert!(is_transient_nav_error(&anyhow!(
+            "Execution context with given id not found"
+        )));
+        assert!(!is_transient_nav_error(&anyhow!("Timed out waiting")));
+    }
+
+    #[test]
+    fn route_request_and_action_helpers_handle_query_headers_and_json() -> Result<()> {
+        let mut headers = HashMap::new();
+        headers.insert("X-CSRF-Token".to_string(), "tok123".to_string());
+        let req = RouteRequest {
+            url: "http://127.0.0.1:4175/api/content/documents?q=home+insurance&limit=20"
+                .to_string(),
+            method: "POST".to_string(),
+            headers,
+            post_data: Some(r#"{"title":"Home"}"#.to_string()),
+        };
+        assert_eq!(req.query_param("q").as_deref(), Some("home insurance"));
+        assert_eq!(req.query_param("limit").as_deref(), Some("20"));
+        assert_eq!(req.query_param("missing"), None);
+        assert_eq!(req.header("x-csrf-token"), Some("tok123"));
+        assert_eq!(req.post_data_json()?, json!({ "title": "Home" }));
+
+        let action = RouteAction::json(json!({ "ok": true })).with_header("x-test", "1");
+        let RouteAction::Fulfill {
+            status,
+            content_type,
+            headers: resp_headers,
+            body,
+        } = action
+        else {
+            anyhow::bail!("expected Fulfill variant");
+        };
+        assert_eq!(status, 200);
+        assert_eq!(content_type, "application/json");
+        assert_eq!(resp_headers, vec![("x-test".to_string(), "1".to_string())]);
+        let wait_resp = WaitResponse {
+            url: req.url,
+            status,
+            body,
+        };
+        assert_eq!(wait_resp.json()?, json!({ "ok": true }));
+        Ok(())
     }
 }

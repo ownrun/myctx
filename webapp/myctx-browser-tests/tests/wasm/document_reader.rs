@@ -3,24 +3,83 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
 use anyhow::Result;
-use myctx_browser_tests::fixtures::{empty_overview, signed_in_me, signed_in_secrets_me};
+use myctx_browser_tests::fixtures::{
+    api_error_with_code, content_file_view, document_detail, empty_documents_response,
+    empty_overview, empty_relations_response, signed_in_me, signed_in_secrets_me, vault_overview,
+};
 use myctx_browser_tests::{NameMatch, RouteAction, WasmTestEnv};
+use myctx_wire::DocumentMemberView;
+use myctx_wire::circles::{CirclesListResponse, DocumentAclMutationResponse};
+use myctx_wire::content::{
+    ContentDocumentDetailResponse, ContentDocumentMutationResponse, ContentFileTextResponse,
+    SecretRevealResponse,
+};
 use serde_json::{Map, Value, json};
 use tokio::sync::{Mutex, watch};
 use url::Url;
+use uuid::Uuid;
 
-fn query_param(url: &Url, key: &str) -> Option<String> {
-    url.query_pairs()
-        .find(|(k, _)| k == key)
-        .map(|(_, v)| v.into_owned())
+fn router_setup_email_doc(doc_id: Uuid) -> ContentDocumentDetailResponse {
+    let body = [
+        "Email from Lee <lee@example.com> - Router Setup",
+        "",
+        "- **From:** Lee <lee@example.com>",
+        "- **To:** alice@example.com",
+        "- **Date:** 2026-12-20T09:00:00Z",
+        "",
+        "---",
+        "",
+        "## Setup Steps",
+        "",
+        "See ![Wiring diagram](https://example.com/wire.png) for details.",
+        "",
+        "## Troubleshooting",
+        "",
+        "Reboot the modem if needed.",
+    ]
+    .join("\n");
+
+    let mut doc = document_detail(doc_id, "alice", "Router Setup Email", body);
+    doc.body_total_chars = 210;
+    doc.tags = vec!["network".to_string()];
+    doc.external_key = Some("email:abc:42".to_string());
+    doc.version = 2;
+    doc.created_at = "2026-12-20T09:00:00Z".to_string();
+    doc.updated_at = "2026-12-20T10:00:00Z".to_string();
+    doc.has_secret = true;
+    doc.secret_version = Some(1);
+    doc.can_reveal_secret = true;
+    doc.can_manage_secret = true;
+    doc
 }
 
-fn vault_overview() -> Value {
-    let mut val = empty_overview();
-    if let Some(obj) = val.as_object_mut() {
-        obj.insert("can_access_vault".to_string(), json!(true));
-    }
-    val
+fn travel_dossier_doc(
+    doc_id: Uuid,
+    file_id: Uuid,
+    members: Vec<DocumentMemberView>,
+) -> ContentDocumentDetailResponse {
+    let mut file = content_file_view(file_id, "camping-list.txt", "text/plain");
+    file.size_bytes = Some(21);
+    file.preview_kind = Some("text".to_string());
+    file.created_at = "2026-12-20T00:00:00Z".to_string();
+
+    let mut doc = document_detail(
+        doc_id,
+        "alice",
+        "Travel Dossier",
+        "## Section A\n\nIntro A.\n\n### Sub A1\n\nDeep detail text.\n\n## Section B\n\nIntro B.\n",
+    );
+    doc.tags = vec!["travel".to_string()];
+    doc.external_key = Some("email:0194F0A01111:42".to_string());
+    doc.created_at = "2026-12-20T00:00:00Z".to_string();
+    doc.updated_at = "2026-12-20T00:00:00Z".to_string();
+    doc.has_secret = true;
+    doc.secret_version = Some(1);
+    doc.can_reveal_secret = true;
+    doc.can_manage_secret = true;
+    doc.members = members;
+    doc.files = vec![file];
+    doc
 }
 
 #[tokio::test]
@@ -28,28 +87,23 @@ async fn repeated_e_on_truncated_document_triggers_one_full_load_and_file_previe
 -> Result<()> {
     let env = WasmTestEnv::shared().await?;
     let page = env.new_page().await?;
-    let doc_id = "88888888-8888-4888-8888-888888888888";
-    let file_id = "99999999-9999-4999-8999-999999999999";
+    let doc_id = Uuid::parse_str("88888888-8888-4888-8888-888888888888")?;
+    let file_id = Uuid::parse_str("99999999-9999-4999-8999-999999999999")?;
     let chunk_calls = Arc::new(AtomicUsize::new(0));
     let (release_tx, release_rx) = watch::channel(false);
 
-    page.route("**/api/me", |_| async { RouteAction::json(signed_in_me()) })
+    page.route_json("**/api/me", signed_in_me()?).await?;
+    page.route_json("**/api/content/overview*", empty_overview())
         .await?;
-    page.route("**/api/content/overview*", |_| async {
-        RouteAction::json(empty_overview())
-    })
-    .await?;
-    page.route(
+    page.route_json(
         format!("**/api/content/files/{file_id}/text*"),
-        move |_| async move {
-            RouteAction::json(json!({
-                "id": file_id,
-                "filename": "notes.txt",
-                "mime_type": "text/plain",
-                "text": "Previewable text file body",
-                "truncated": false,
-                "total_bytes": 26,
-            }))
+        ContentFileTextResponse {
+            id: file_id,
+            filename: "notes.txt".to_string(),
+            mime_type: "text/plain".to_string(),
+            text: "Previewable text file body".to_string(),
+            truncated: false,
+            total_bytes: 26,
         },
     )
     .await?;
@@ -59,83 +113,31 @@ async fn repeated_e_on_truncated_document_triggers_one_full_load_and_file_previe
         let chunk_calls_route = Arc::clone(&chunk_calls_route);
         let mut rx = release_rx.clone();
         async move {
-            let offset = req
-                .parsed_url()
-                .ok()
-                .and_then(|u| query_param(&u, "body_offset"))
-                .filter(|s| !s.is_empty());
+            let offset = req.query_param("body_offset").filter(|s| !s.is_empty());
             if offset.is_some() {
                 chunk_calls_route.fetch_add(1, Ordering::AcqRel);
                 drop(rx.wait_for(|released| *released).await);
-                return RouteAction::json(json!({
-                    "id": doc_id,
-                    "space": "alice",
-                    "title": "Truncated Doc",
-                    "body": " + full tail",
-                    "body_total_chars": 24,
-                    "body_offset": 12,
-                    "body_truncated": false,
-                    "next_body_offset": null,
-                    "tags": [],
-                    "external_key": null,
-                    "starts_on": null,
-                    "ends_on": null,
-                    "days_left": null,
-                    "version": 1,
-                    "created_at": "2026-12-20T00:00:00Z",
-                    "updated_at": "2026-12-20T00:00:00Z",
-                    "archived_at": null,
-                    "has_secret": false,
-                    "secret_version": null,
-                    "can_reveal_secret": false,
-                    "can_manage_secret": false,
-                    "my_access": "owner",
-                    "members": [],
-                    "circles": [],
-                    "files": [],
-                }));
+                let mut tail = document_detail(doc_id, "alice", "Truncated Doc", " + full tail");
+                tail.body_total_chars = 24;
+                tail.body_offset = 12;
+                tail.created_at = "2026-12-20T00:00:00Z".to_string();
+                tail.updated_at = "2026-12-20T00:00:00Z".to_string();
+                return RouteAction::json(tail);
             }
-            RouteAction::json(json!({
-                "id": doc_id,
-                "space": "alice",
-                "title": "Truncated Doc",
-                "body": "Initial head",
-                "body_total_chars": 24,
-                "body_offset": 0,
-                "body_truncated": true,
-                "next_body_offset": 12,
-                "tags": [],
-                "external_key": null,
-                "starts_on": null,
-                "ends_on": null,
-                "days_left": null,
-                "version": 1,
-                "created_at": "2026-12-20T00:00:00Z",
-                "updated_at": "2026-12-20T00:00:00Z",
-                "archived_at": null,
-                "has_secret": false,
-                "secret_version": null,
-                "can_reveal_secret": false,
-                "can_manage_secret": false,
-                "my_access": "owner",
-                "members": [],
-                "circles": [],
-                "files": [{
-                    "id": file_id,
-                    "filename": "notes.txt",
-                    "mime_type": "text/plain",
-                    "size_bytes": 26,
-                    "description": "",
-                    "is_secret": false,
-                    "storage_kind": "managed",
-                    "external_uri": null,
-                    "downloadable": true,
-                    "preview_kind": "text",
-                    "revision": 1,
-                    "has_previous_versions": false,
-                    "created_at": "2026-12-20T00:00:00Z",
-                }],
-            }))
+
+            let mut file = content_file_view(file_id, "notes.txt", "text/plain");
+            file.size_bytes = Some(26);
+            file.preview_kind = Some("text".to_string());
+            file.created_at = "2026-12-20T00:00:00Z".to_string();
+
+            let mut head = document_detail(doc_id, "alice", "Truncated Doc", "Initial head");
+            head.body_total_chars = 24;
+            head.body_truncated = true;
+            head.next_body_offset = Some(12);
+            head.created_at = "2026-12-20T00:00:00Z".to_string();
+            head.updated_at = "2026-12-20T00:00:00Z".to_string();
+            head.files = vec![file];
+            RouteAction::json(head)
         }
     })
     .await?;
@@ -160,10 +162,11 @@ async fn repeated_e_on_truncated_document_triggers_one_full_load_and_file_previe
     page.keyboard().press("Escape").await?;
     preview_dialog.wait_for_detached().await?;
     let current_url = Url::parse(&page.url().await?)?;
-    assert_eq!(
-        query_param(&current_url, "document").as_deref(),
-        Some(doc_id)
-    );
+    let doc_param = current_url
+        .query_pairs()
+        .find(|(k, _)| k == "document")
+        .map(|(_, v)| v.into_owned());
+    assert_eq!(doc_param, Some(doc_id.to_string()));
 
     // Switch back to Document (`1`) and press `e` twice while full-body load is in flight:
     // only ONE chunk request must run!
@@ -181,110 +184,19 @@ async fn repeated_e_on_truncated_document_triggers_one_full_load_and_file_previe
 }
 
 #[tokio::test]
-async fn document_reader_renders_csp_safe_image_text_email_envelope_details_inspector_inline_secret_bar_and_owner_only_archive_confirm()
+async fn document_reader_renders_csp_safe_image_text_email_envelope_and_toggles_details_inspector()
 -> Result<()> {
     let env = WasmTestEnv::shared().await?;
     let page = env.new_page().await?;
-    let doc_id = "01950000-0000-7000-8000-000000000921";
-    let archive_payloads: Arc<Mutex<Vec<Value>>> = Arc::new(Mutex::new(Vec::new()));
+    let doc_id = Uuid::parse_str("01950000-0000-7000-8000-000000000921")?;
 
-    page.route("**/api/me", |_| async {
-        RouteAction::json(signed_in_secrets_me())
-    })
-    .await?;
-    page.route("**/api/content/overview*", |_| async {
-        RouteAction::json(vault_overview())
-    })
-    .await?;
-
-    // Register general document route before specific sub-routes (LIFO).
-    page.route(
+    page.route_json("**/api/me", signed_in_secrets_me()?)
+        .await?;
+    page.route_json("**/api/content/overview*", vault_overview())
+        .await?;
+    page.route_json(
         format!("**/api/content/documents/{doc_id}*"),
-        move |_| async move {
-            let body = [
-                "Email from Lee <lee@example.com> - Router Setup",
-                "",
-                "- **From:** Lee <lee@example.com>",
-                "- **To:** alice@example.com",
-                "- **Date:** 2026-12-20T09:00:00Z",
-                "",
-                "---",
-                "",
-                "## Setup Steps",
-                "",
-                "See ![Wiring diagram](https://example.com/wire.png) for details.",
-                "",
-                "## Troubleshooting",
-                "",
-                "Reboot the modem if needed.",
-            ]
-            .join("\n");
-            RouteAction::json(json!({
-                "id": doc_id,
-                "space": "alice",
-                "title": "Router Setup Email",
-                "body": body,
-                "body_total_chars": 210,
-                "body_offset": 0,
-                "body_truncated": false,
-                "next_body_offset": null,
-                "tags": ["network"],
-                "external_key": "email:abc:42",
-                "starts_on": null,
-                "ends_on": null,
-                "days_left": null,
-                "version": 2,
-                "created_at": "2026-12-20T09:00:00Z",
-                "updated_at": "2026-12-20T10:00:00Z",
-                "archived_at": null,
-                "has_secret": true,
-                "secret_version": 1,
-                "can_reveal_secret": true,
-                "can_manage_secret": true,
-                "my_access": "owner",
-                "members": [],
-                "circles": [],
-                "files": [],
-            }))
-        },
-    )
-    .await?;
-
-    page.route(
-        format!("**/api/content/documents/{doc_id}/secret/reveal"),
-        move |_| async move {
-            RouteAction::json(json!({
-                "document_id": doc_id,
-                "space": "alice",
-                "version": 1,
-                "latest_version": 1,
-                "is_historical": false,
-                "updated_by": "alice",
-                "updated_at": "2026-12-20T10:00:00Z",
-                "data": { "wifi_pin": "884422" },
-            }))
-        },
-    )
-    .await?;
-
-    let archive_payloads_route = Arc::clone(&archive_payloads);
-    page.route(
-        format!("**/api/content/documents/{doc_id}/archive"),
-        move |req| {
-            let archive_payloads_route = Arc::clone(&archive_payloads_route);
-            async move {
-                archive_payloads_route
-                    .lock()
-                    .await
-                    .push(req.post_data_json().unwrap_or(Value::Null));
-                RouteAction::json(json!({
-                    "id": doc_id,
-                    "version": 3,
-                    "archived_at": "2026-12-20T11:00:00Z",
-                    "changed": true,
-                }))
-            }
-        },
+        router_setup_email_doc(doc_id),
     )
     .await?;
 
@@ -318,6 +230,70 @@ async fn document_reader_renders_csp_safe_image_text_email_envelope_details_insp
     inspector.wait_for_detached().await?;
     page.keyboard().press("]").await?;
     inspector.wait_for().await?;
+
+    page.close().await
+}
+
+#[tokio::test]
+async fn document_reader_inline_secret_bar_reveals_hides_and_owner_only_archive_confirms_with_reason()
+-> Result<()> {
+    let env = WasmTestEnv::shared().await?;
+    let page = env.new_page().await?;
+    let doc_id = Uuid::parse_str("01950000-0000-7000-8000-000000000921")?;
+    let archive_payloads: Arc<Mutex<Vec<Value>>> = Arc::new(Mutex::new(Vec::new()));
+
+    page.route_json("**/api/me", signed_in_secrets_me()?)
+        .await?;
+    page.route_json("**/api/content/overview*", vault_overview())
+        .await?;
+
+    // Register general document route before specific sub-routes (LIFO).
+    page.route_json(
+        format!("**/api/content/documents/{doc_id}*"),
+        router_setup_email_doc(doc_id),
+    )
+    .await?;
+
+    page.route_json(
+        format!("**/api/content/documents/{doc_id}/secret/reveal"),
+        SecretRevealResponse {
+            document_id: doc_id,
+            space: "alice".to_string(),
+            version: 1,
+            latest_version: 1,
+            is_historical: false,
+            updated_by: "alice".to_string(),
+            updated_at: "2026-12-20T10:00:00Z".to_string(),
+            data: json!({ "wifi_pin": "884422" }),
+        },
+    )
+    .await?;
+
+    let archive_payloads_route = Arc::clone(&archive_payloads);
+    page.route(
+        format!("**/api/content/documents/{doc_id}/archive"),
+        move |req| {
+            let archive_payloads_route = Arc::clone(&archive_payloads_route);
+            async move {
+                archive_payloads_route
+                    .lock()
+                    .await
+                    .push(req.post_data_json().unwrap_or(Value::Null));
+                RouteAction::json(ContentDocumentMutationResponse {
+                    id: doc_id,
+                    version: 3,
+                    archived_at: Some("2026-12-20T11:00:00Z".to_string()),
+                    changed: true,
+                })
+            }
+        },
+    )
+    .await?;
+
+    page.goto(&env.url(&format!("/?document={doc_id}"))).await?;
+    page.get_by_role("heading", Some(NameMatch::contains("Router Setup Email")))
+        .wait_for()
+        .await?;
 
     // Inline Vault secret bar reveals fields with countdown and hides cleanly.
     page.get_by_role("button", Some(NameMatch::exact("Reveal")))
@@ -366,52 +342,36 @@ async fn document_editor_normalizes_tags_formats_409_conflicts_and_enforces_loca
 -> Result<()> {
     let env = WasmTestEnv::shared().await?;
     let page = env.new_page().await?;
-    let doc_id = "01950000-0000-7000-8000-00000000f101";
+    let doc_id = Uuid::parse_str("01950000-0000-7000-8000-00000000f101")?;
 
-    let server_doc = Arc::new(Mutex::new(json!({
-        "id": doc_id,
-        "space": "alice",
-        "title": "Policy Notes",
-        "body": "Initial line",
-        "body_total_chars": 12,
-        "body_offset": 0,
-        "body_truncated": false,
-        "next_body_offset": null,
-        "tags": ["home"],
-        "external_key": null,
-        "starts_on": null,
-        "ends_on": null,
-        "days_left": null,
-        "version": 2,
-        "created_at": "2026-12-20T00:00:00Z",
-        "updated_at": "2026-12-21T00:00:00Z",
-        "archived_at": null,
-        "has_secret": false,
-        "secret_version": null,
-        "can_reveal_secret": false,
-        "can_manage_secret": false,
-        "my_access": "owner",
-        "members": [{ "member": "alice", "role": "owner", "from_version": 1 }],
-        "circles": [],
-        "files": [],
-    })));
+    let mut initial_doc = document_detail(doc_id, "alice", "Policy Notes", "Initial line");
+    initial_doc.tags = vec!["home".to_string()];
+    initial_doc.version = 2;
+    initial_doc.created_at = "2026-12-20T00:00:00Z".to_string();
+    initial_doc.updated_at = "2026-12-21T00:00:00Z".to_string();
+    initial_doc.members = vec![DocumentMemberView {
+        member: "alice".to_string(),
+        role: "owner".to_string(),
+        from_version: 1,
+    }];
+
+    let server_doc = Arc::new(Mutex::new(initial_doc));
     let patches: Arc<Mutex<Vec<Value>>> = Arc::new(Mutex::new(Vec::new()));
     let patch_attempt = Arc::new(AtomicUsize::new(0));
 
-    page.route("**/api/me", |_| async { RouteAction::json(signed_in_me()) })
+    page.route_json("**/api/me", signed_in_me()?).await?;
+    page.route_json("**/api/content/overview*", empty_overview())
         .await?;
-    page.route("**/api/content/overview*", |_| async {
-        RouteAction::json(empty_overview())
-    })
+    page.route_json(
+        "**/api/circles",
+        CirclesListResponse {
+            circles: Vec::new(),
+            known_users: vec!["alice".to_string(), "bob".to_string()],
+        },
+    )
     .await?;
-    page.route("**/api/circles", |_| async {
-        RouteAction::json(json!({ "circles": [], "known_users": ["alice", "bob"] }))
-    })
-    .await?;
-    page.route("**/api/secret-approvals*", |_| async {
-        RouteAction::json(json!([]))
-    })
-    .await?;
+    page.route_json("**/api/secret-approvals*", json!([]))
+        .await?;
 
     // Register general document route before specific relations sub-route (LIFO).
     let server_doc_route = Arc::clone(&server_doc);
@@ -426,29 +386,20 @@ async fn document_editor_normalizes_tags_formats_409_conflicts_and_enforces_loca
                 patches_route.lock().await.push(body.clone());
                 let attempt = patch_attempt_route.fetch_add(1, Ordering::AcqRel) + 1;
                 if attempt == 1 {
-                    return RouteAction::json_status(
-                        409,
-                        json!({
-                            "error": {
-                                "code": "version_conflict",
-                                "message": "Stale version",
-                                "details": { "current_version": 7, "updated_by": "bob" },
-                            },
-                        }),
-                    );
+                    let mut err = api_error_with_code("Stale version", "version_conflict");
+                    err.error.details = Some(json!({ "current_version": 7, "updated_by": "bob" }));
+                    return RouteAction::json_status(409, err);
                 }
                 if attempt == 2 {
                     return RouteAction::json_status(
                         409,
-                        json!({ "error": { "code": "item_archived", "message": "Item archived" } }),
+                        api_error_with_code("Item archived", "item_archived"),
                     );
                 }
                 let mut doc = server_doc_route.lock().await;
-                if let Some(obj) = doc.as_object_mut() {
-                    obj.insert("version".to_string(), json!(8));
-                    if let Some(title) = body.get("title").filter(|v| !v.is_null()) {
-                        obj.insert("title".to_string(), title.clone());
-                    }
+                doc.version = 8;
+                if let Some(title) = body.get("title").and_then(Value::as_str) {
+                    doc.title = title.to_string();
                 }
                 return RouteAction::json(doc.clone());
             }
@@ -464,18 +415,10 @@ async fn document_editor_normalizes_tags_formats_409_conflicts_and_enforces_loca
         move |_| {
             let server_doc_rel = Arc::clone(&server_doc_rel);
             async move {
-                let members = server_doc_rel
-                    .lock()
-                    .await
-                    .get("members")
-                    .cloned()
-                    .unwrap_or_else(|| json!([]));
-                RouteAction::json(json!({
-                    "document_id": doc_id,
-                    "access": { "members": members, "circles": [] },
-                    "links": [],
-                    "related": [],
-                }))
+                let members = server_doc_rel.lock().await.members.clone();
+                let mut resp = empty_relations_response(doc_id);
+                resp.access.members = members;
+                RouteAction::json(resp)
             }
         },
     )
@@ -589,10 +532,8 @@ async fn document_editor_normalizes_tags_formats_409_conflicts_and_enforces_loca
     // 6. Reload latest opens confirm modal and reloads authoritative v7 document.
     {
         let mut doc = server_doc.lock().await;
-        if let Some(obj) = doc.as_object_mut() {
-            obj.insert("version".to_string(), json!(7));
-            obj.insert("title".to_string(), json!("Server v7 Title"));
-        }
+        doc.version = 7;
+        doc.title = "Server v7 Title".to_string();
     }
     page.get_by_role("button", Some(NameMatch::exact("Reload latest")))
         .click()
@@ -608,16 +549,17 @@ async fn document_editor_normalizes_tags_formats_409_conflicts_and_enforces_loca
 }
 
 #[tokio::test]
-async fn reader_expands_parent_h2_on_h3_toc_click_caps_secret_fields_copies_link_handles_narrow_escape_filters_synced_email_hex_prefix_and_matches_demo_browser_selectors()
+async fn reader_expands_parent_h2_on_h3_toc_click_copies_link_and_handles_narrow_drawer_escape()
 -> Result<()> {
     let env = WasmTestEnv::shared().await?;
     let page = env.new_page().await?;
-    let doc_id = "01950000-0000-7000-8000-00000000f401";
-    let file_id = "01950000-0000-7000-8000-00000000f402";
-    let members: Arc<Mutex<Vec<Value>>> = Arc::new(Mutex::new(vec![
-        json!({ "member": "alice", "role": "owner", "from_version": 1 }),
-    ]));
-    let doc_list_requests: Arc<Mutex<Vec<Option<String>>>> = Arc::new(Mutex::new(Vec::new()));
+    let doc_id = Uuid::parse_str("01950000-0000-7000-8000-00000000f401")?;
+    let file_id = Uuid::parse_str("01950000-0000-7000-8000-00000000f402")?;
+    let members = vec![DocumentMemberView {
+        member: "alice".to_string(),
+        role: "owner".to_string(),
+        from_version: 1,
+    }];
 
     page.add_init_script(
         r#"
@@ -634,176 +576,31 @@ async fn reader_expands_parent_h2_on_h3_toc_click_caps_secret_fields_copies_link
     )
     .await?;
 
-    let secret_map: Map<String, Value> = (1..=10u32)
-        .map(|i| {
-            let key = format!("field_{i:02}");
-            let val = if i == 1 {
-                "line-a\nline-b".to_string()
-            } else {
-                format!("val-{i}")
-            };
-            (key, Value::String(val))
-        })
-        .collect();
-    let secret_data = Value::Object(secret_map);
-
-    let make_doc = move |current_members: &[Value]| -> Value {
-        json!({
-            "id": doc_id,
-            "space": "alice",
-            "title": "Travel Dossier",
-            "body": "## Section A\n\nIntro A.\n\n### Sub A1\n\nDeep detail text.\n\n## Section B\n\nIntro B.\n",
-            "body_total_chars": 78,
-            "body_offset": 0,
-            "body_truncated": false,
-            "next_body_offset": null,
-            "tags": ["travel"],
-            "external_key": "email:0194F0A01111:42",
-            "starts_on": null,
-            "ends_on": null,
-            "days_left": null,
-            "version": 1,
-            "created_at": "2026-12-20T00:00:00Z",
-            "updated_at": "2026-12-20T00:00:00Z",
-            "archived_at": null,
-            "has_secret": true,
-            "secret_version": 1,
-            "can_reveal_secret": true,
-            "can_manage_secret": true,
-            "my_access": "owner",
-            "members": current_members,
-            "circles": [],
-            "files": [{
-                "id": file_id,
-                "filename": "camping-list.txt",
-                "mime_type": "text/plain",
-                "size_bytes": 21,
-                "description": "",
-                "is_secret": false,
-                "storage_kind": "blob",
-                "external_uri": null,
-                "downloadable": true,
-                "preview_kind": "text",
-                "revision": 1,
-                "has_previous_versions": false,
-                "created_at": "2026-12-20T00:00:00Z",
-            }],
-        })
-    };
-
-    page.route("**/api/me", |_| async {
-        RouteAction::json(signed_in_secrets_me())
-    })
+    page.route_json("**/api/me", signed_in_secrets_me()?)
+        .await?;
+    page.route_json("**/api/content/overview*", vault_overview())
+        .await?;
+    page.route_json(
+        "**/api/circles",
+        CirclesListResponse {
+            circles: Vec::new(),
+            known_users: vec!["alice".to_string()],
+        },
+    )
     .await?;
-    page.route("**/api/content/overview*", |_| async {
-        RouteAction::json(vault_overview())
-    })
-    .await?;
-    page.route("**/api/circles", |_| async {
-        RouteAction::json(json!({ "circles": [], "known_users": ["alice", "demo_dad"] }))
-    })
-    .await?;
-    page.route("**/api/secret-approvals*", |_| async {
-        RouteAction::json(json!([]))
-    })
+    page.route_json("**/api/secret-approvals*", json!([]))
+        .await?;
+    page.route_json(
+        format!("**/api/content/documents/{doc_id}*"),
+        travel_dossier_doc(doc_id, file_id, members.clone()),
+    )
     .await?;
 
-    // Register general documents route first (handles both exact doc GET and list queries)
-    // before specific sub-routes (LIFO).
-    let members_doc = Arc::clone(&members);
-    let doc_list_requests_route = Arc::clone(&doc_list_requests);
-    let doc_path = format!("/api/content/documents/{doc_id}");
-    page.route("**/api/content/documents*", move |req| {
-        let members_doc = Arc::clone(&members_doc);
-        let doc_list_requests_route = Arc::clone(&doc_list_requests_route);
-        let doc_path = doc_path.clone();
-        async move {
-            let Ok(parsed) = req.parsed_url() else {
-                return RouteAction::Continue;
-            };
-            if parsed.path() == doc_path {
-                let current_members = members_doc.lock().await.clone();
-                return RouteAction::json(make_doc(&current_members));
-            }
-            if parsed.path() == "/api/content/documents" {
-                doc_list_requests_route
-                    .lock()
-                    .await
-                    .push(query_param(&parsed, "source_prefix"));
-                return RouteAction::json(json!({
-                    "mode": "browse",
-                    "sort": "updated",
-                    "has_more": false,
-                    "next_offset": null,
-                    "related_tags": [],
-                    "documents": [],
-                }));
-            }
-            RouteAction::Continue
-        }
-    })
-    .await?;
-
-    let members_rel = Arc::clone(&members);
-    page.route(
+    let mut relations = empty_relations_response(doc_id);
+    relations.access.members = members;
+    page.route_json(
         format!("**/api/content/documents/{doc_id}/relations*"),
-        move |_| {
-            let members_rel = Arc::clone(&members_rel);
-            async move {
-                let current_members = members_rel.lock().await.clone();
-                RouteAction::json(json!({
-                    "document_id": doc_id,
-                    "access": { "members": current_members, "circles": [] },
-                    "links": [],
-                    "related": [],
-                }))
-            }
-        },
-    )
-    .await?;
-
-    page.route(
-        format!("**/api/content/documents/{doc_id}/secret/reveal"),
-        move |_| {
-            let secret_data = secret_data.clone();
-            async move {
-                RouteAction::json(json!({
-                    "document_id": doc_id,
-                    "space": "alice",
-                    "version": 1,
-                    "latest_version": 1,
-                    "is_historical": false,
-                    "updated_by": "alice",
-                    "updated_at": "2026-12-20T00:00:00Z",
-                    "data": secret_data,
-                }))
-            }
-        },
-    )
-    .await?;
-
-    page.route(
-        format!("**/api/content/documents/{doc_id}/members"),
-        move |req| {
-            let members_route = Arc::clone(&members);
-            async move {
-                let mut current = members_route.lock().await;
-                if req.method == "POST" {
-                    current.push(json!({
-                        "member": "demo_dad",
-                        "role": "read",
-                        "from_version": 1,
-                    }));
-                }
-                RouteAction::json(json!({
-                    "document_id": doc_id,
-                    "my_access": "owner",
-                    "members": current.clone(),
-                    "circles": [],
-                    "has_secret": true,
-                }))
-            }
-        },
+        relations,
     )
     .await?;
 
@@ -826,7 +623,131 @@ async fn reader_expands_parent_h2_on_h3_toc_click_caps_secret_fields_copies_link
         .await?;
     page.get_by_text("Deep detail text.").wait_for().await?;
 
-    // 3. Inline revealed secret caps at 8 fields with Show all 10 fields + multiline class.
+    // 3. Copy link copies current permalink and flips inline aria-label without flash banner.
+    page.get_by_role("button", Some(NameMatch::exact("Copy link")))
+        .click()
+        .await?;
+    page.get_by_role("button", Some(NameMatch::exact("Link copied")))
+        .wait_for()
+        .await?;
+    assert_eq!(page.eval_json("window.__copiedText").await?, json!(doc_url));
+    assert_eq!(page.locator(".flash").count().await?, 0);
+
+    // 4. Narrow viewport (1000px): inspector drawer Escape closes ONLY the drawer, staying on document.
+    page.set_viewport_size(1000, 860).await?;
+    page.get_by_role(
+        "button",
+        Some(NameMatch::contains("Show details inspector")),
+    )
+    .click()
+    .await?;
+    page.locator(".reader-inspector-drawer").wait_for().await?;
+    page.keyboard().press("Escape").await?;
+    assert_eq!(page.locator(".reader-inspector-drawer").count().await?, 0);
+    let current_url = Url::parse(&page.url().await?)?;
+    let doc_param = current_url
+        .query_pairs()
+        .find(|(k, _)| k == "document")
+        .map(|(_, v)| v.into_owned());
+    assert_eq!(doc_param, Some(doc_id.to_string()));
+
+    page.close().await
+}
+
+#[tokio::test]
+async fn reader_caps_inline_secret_fields_and_filters_synced_email_hex_prefix() -> Result<()> {
+    let env = WasmTestEnv::shared().await?;
+    let page = env.new_page().await?;
+    let doc_id = Uuid::parse_str("01950000-0000-7000-8000-00000000f401")?;
+    let file_id = Uuid::parse_str("01950000-0000-7000-8000-00000000f402")?;
+    let members = vec![DocumentMemberView {
+        member: "alice".to_string(),
+        role: "owner".to_string(),
+        from_version: 1,
+    }];
+    let doc_list_requests: Arc<Mutex<Vec<Option<String>>>> = Arc::new(Mutex::new(Vec::new()));
+
+    let secret_map: Map<String, Value> = (1..=10u32)
+        .map(|i| {
+            let key = format!("field_{i:02}");
+            let val = if i == 1 {
+                "line-a\nline-b".to_string()
+            } else {
+                format!("val-{i}")
+            };
+            (key, Value::String(val))
+        })
+        .collect();
+    let secret_data = Value::Object(secret_map);
+
+    page.route_json("**/api/me", signed_in_secrets_me()?)
+        .await?;
+    page.route_json("**/api/content/overview*", vault_overview())
+        .await?;
+    page.route_json(
+        "**/api/circles",
+        CirclesListResponse {
+            circles: Vec::new(),
+            known_users: vec!["alice".to_string()],
+        },
+    )
+    .await?;
+    page.route_json("**/api/secret-approvals*", json!([]))
+        .await?;
+
+    // Register general documents route before specific sub-routes (LIFO).
+    let doc = travel_dossier_doc(doc_id, file_id, members.clone());
+    let doc_path = format!("/api/content/documents/{doc_id}");
+    let doc_list_requests_route = Arc::clone(&doc_list_requests);
+    page.route("**/api/content/documents*", move |req| {
+        let doc = doc.clone();
+        let doc_path = doc_path.clone();
+        let doc_list_requests_route = Arc::clone(&doc_list_requests_route);
+        async move {
+            let Ok(parsed) = req.parsed_url() else {
+                return RouteAction::Continue;
+            };
+            if parsed.path() == doc_path {
+                return RouteAction::json(doc);
+            }
+            if parsed.path() == "/api/content/documents" {
+                doc_list_requests_route
+                    .lock()
+                    .await
+                    .push(req.query_param("source_prefix"));
+                return RouteAction::json(empty_documents_response());
+            }
+            RouteAction::Continue
+        }
+    })
+    .await?;
+
+    let mut relations = empty_relations_response(doc_id);
+    relations.access.members = members;
+    page.route_json(
+        format!("**/api/content/documents/{doc_id}/relations*"),
+        relations,
+    )
+    .await?;
+
+    page.route_json(
+        format!("**/api/content/documents/{doc_id}/secret/reveal"),
+        SecretRevealResponse {
+            document_id: doc_id,
+            space: "alice".to_string(),
+            version: 1,
+            latest_version: 1,
+            is_historical: false,
+            updated_by: "alice".to_string(),
+            updated_at: "2026-12-20T00:00:00Z".to_string(),
+            data: secret_data,
+        },
+    )
+    .await?;
+
+    page.goto(&env.url(&format!("/?document={doc_id}"))).await?;
+
+    // 1. Inline revealed secret caps at 6 fields with Show all 10 fields + multiline class.
     page.get_by_role("button", Some(NameMatch::exact("Reveal")))
         .click()
         .await?;
@@ -843,17 +764,109 @@ async fn reader_expands_parent_h2_on_h3_toc_click_caps_secret_fields_copies_link
         .await?;
     page.locator(".vault-v2-val-multi").wait_for().await?;
 
-    // 4. Copy link copies current permalink and flips inline aria-label without flash banner.
-    page.get_by_role("button", Some(NameMatch::exact("Copy link")))
+    // 2. Clicking Synced email provenance navigates with normalized lowercase hex source_prefix.
+    let wait_filtered_docs = page.watch_response(|url, _| url.path() == "/api/content/documents");
+    page.get_by_role("button", Some(NameMatch::regex("Synced email")))
         .click()
         .await?;
-    page.get_by_role("button", Some(NameMatch::exact("Link copied")))
-        .wait_for()
-        .await?;
-    assert_eq!(page.eval_json("window.__copiedText").await?, json!(doc_url));
-    assert_eq!(page.locator(".flash").count().await?, 0);
+    drop(
+        page.wait_for_function(
+            "() => new URL(location.href).searchParams.get('src') === '0194f0a01111'",
+            Duration::from_millis(25),
+            None,
+        )
+        .await?,
+    );
+    drop(wait_filtered_docs.await?);
+    let recorded_prefixes = doc_list_requests.lock().await.clone();
+    assert_eq!(
+        recorded_prefixes.last().and_then(|v| v.as_deref()),
+        Some("0194f0a01111")
+    );
 
-    // 5. Demo selector contract: Access share + role + Files upload + download.
+    page.close().await
+}
+
+#[tokio::test]
+async fn reader_matches_demo_browser_selectors_for_access_share_and_attachments() -> Result<()> {
+    let env = WasmTestEnv::shared().await?;
+    let page = env.new_page().await?;
+    let doc_id = Uuid::parse_str("01950000-0000-7000-8000-00000000f401")?;
+    let file_id = Uuid::parse_str("01950000-0000-7000-8000-00000000f402")?;
+    let members = Arc::new(Mutex::new(vec![DocumentMemberView {
+        member: "alice".to_string(),
+        role: "owner".to_string(),
+        from_version: 1,
+    }]));
+
+    page.route_json("**/api/me", signed_in_secrets_me()?)
+        .await?;
+    page.route_json("**/api/content/overview*", vault_overview())
+        .await?;
+    page.route_json(
+        "**/api/circles",
+        CirclesListResponse {
+            circles: Vec::new(),
+            known_users: vec!["alice".to_string(), "demo_dad".to_string()],
+        },
+    )
+    .await?;
+    page.route_json("**/api/secret-approvals*", json!([]))
+        .await?;
+
+    // Register general document route before specific sub-routes (LIFO).
+    let members_doc = Arc::clone(&members);
+    page.route(format!("**/api/content/documents/{doc_id}*"), move |_| {
+        let members_doc = Arc::clone(&members_doc);
+        async move {
+            let current_members = members_doc.lock().await.clone();
+            RouteAction::json(travel_dossier_doc(doc_id, file_id, current_members))
+        }
+    })
+    .await?;
+
+    let members_rel = Arc::clone(&members);
+    page.route(
+        format!("**/api/content/documents/{doc_id}/relations*"),
+        move |_| {
+            let members_rel = Arc::clone(&members_rel);
+            async move {
+                let mut resp = empty_relations_response(doc_id);
+                resp.access.members = members_rel.lock().await.clone();
+                RouteAction::json(resp)
+            }
+        },
+    )
+    .await?;
+
+    page.route(
+        format!("**/api/content/documents/{doc_id}/members"),
+        move |req| {
+            let members_route = Arc::clone(&members);
+            async move {
+                let mut current = members_route.lock().await;
+                if req.method == "POST" {
+                    current.push(DocumentMemberView {
+                        member: "demo_dad".to_string(),
+                        role: "read".to_string(),
+                        from_version: 1,
+                    });
+                }
+                RouteAction::json(DocumentAclMutationResponse {
+                    document_id: doc_id,
+                    my_access: Some("owner".to_string()),
+                    members: current.clone(),
+                    circles: Vec::new(),
+                    has_secret: true,
+                })
+            }
+        },
+    )
+    .await?;
+
+    page.goto(&env.url(&format!("/?document={doc_id}"))).await?;
+
+    // Demo selector contract: Access share + role + Files download + Back to document.
     page.get_by_role("button", Some(NameMatch::exact("Access and sharing")))
         .click()
         .await?;
@@ -886,53 +899,13 @@ async fn reader_expands_parent_h2_on_h3_toc_click_caps_secret_fields_copies_link
     )
     .wait_for()
     .await?;
-
-    // 6. Narrow viewport (1000px): inspector drawer Escape closes ONLY the drawer, staying on document.
-    page.set_viewport_size(1000, 860).await?;
     page.locator(".reader-back-link")
         .filter_has_text("Back to document")
         .click()
         .await?;
-    page.get_by_role(
-        "button",
-        Some(NameMatch::contains("Show details inspector")),
-    )
-    .click()
-    .await?;
-    page.locator(".reader-inspector-drawer").wait_for().await?;
-    page.keyboard().press("Escape").await?;
-    assert_eq!(page.locator(".reader-inspector-drawer").count().await?, 0);
-    let current_url = Url::parse(&page.url().await?)?;
-    assert_eq!(
-        query_param(&current_url, "document").as_deref(),
-        Some(doc_id)
-    );
-
-    // 7. Clicking Synced email provenance navigates with normalized lowercase hex source_prefix.
-    let wait_filtered_docs = page.watch_response(|url, _| url.path() == "/api/content/documents");
-    page.get_by_role(
-        "button",
-        Some(NameMatch::contains("Show details inspector")),
-    )
-    .click()
-    .await?;
-    page.get_by_role("button", Some(NameMatch::regex("Synced email")))
-        .click()
+    page.get_by_role("heading", Some(NameMatch::contains("Travel Dossier")))
+        .wait_for()
         .await?;
-    drop(
-        page.wait_for_function(
-            "() => new URL(location.href).searchParams.get('src') === '0194f0a01111'",
-            Duration::from_millis(25),
-            None,
-        )
-        .await?,
-    );
-    drop(wait_filtered_docs.await?);
-    let recorded_prefixes = doc_list_requests.lock().await.clone();
-    assert_eq!(
-        recorded_prefixes.last().and_then(|v| v.as_deref()),
-        Some("0194f0a01111")
-    );
 
     page.close().await
 }

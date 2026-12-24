@@ -1,46 +1,45 @@
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::Duration;
 
 use anyhow::{Context, Result};
-use myctx_browser_tests::fixtures::{empty_overview, signed_in_me, signed_in_secrets_me};
+use myctx_browser_tests::fixtures::{
+    auth_info_response, circle_summary, document_detail, empty_documents_response, empty_overview,
+    empty_relations_response, future_expiry_iso, signed_in_me, signed_in_secrets_me, space_summary,
+    tag_summary,
+};
 use myctx_browser_tests::{NameMatch, RouteAction, WasmTestEnv};
+use myctx_types::{AgentId, ConnectionId, OidcProviderId, SecretFieldId};
+use myctx_wire::agents::{ApprovalDecision, SecretApprovalView};
+use myctx_wire::auth::{AuthAuditEntryView, AuthProviderView, AuthProvidersResponse};
+use myctx_wire::content::ContentDocumentVersionsResponse;
 use serde_json::{Value, json};
+use uuid::{Uuid, uuid};
 
 const AGENT_1: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
 const FIELD_1: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
 const CONN_1: &str = "fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210";
 
-fn merge_json(mut base: Value, overrides: Value) -> Value {
-    if let (Some(base_obj), Some(over_obj)) = (base.as_object_mut(), overrides.as_object()) {
-        over_obj.iter().for_each(|(k, v)| {
-            base_obj.insert(k.clone(), v.clone());
-        });
-    }
-    base
+fn demo_auth_providers() -> Result<AuthProvidersResponse> {
+    Ok(AuthProvidersResponse {
+        providers: vec![AuthProviderView {
+            id: OidcProviderId::try_new("dex")?,
+            display_name: "Demo".to_string(),
+            registration: "open".to_string(),
+        }],
+    })
 }
 
-fn future_expiry_iso(secs_ahead: u64) -> String {
-    let total_secs = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_secs()
-        .saturating_add(secs_ahead);
-    let days = i64::try_from(total_secs / 86_400).unwrap_or(0);
-    let secs_of_day = total_secs % 86_400;
-    let hour = secs_of_day / 3_600;
-    let minute = (secs_of_day % 3_600) / 60;
-    let second = secs_of_day % 60;
-
-    let z = days + 719_468;
-    let era = z.div_euclid(146_097);
-    let doe = z.rem_euclid(146_097);
-    let yoe = (doe - doe / 1_460 + doe / 36_524 - doe / 146_096) / 365;
-    let y = yoe + era * 400;
-    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
-    let mp = (5 * doy + 2) / 153;
-    let d = doy - (153 * mp + 2) / 5 + 1;
-    let m = if mp < 10 { mp + 3 } else { mp - 9 };
-    let year = y + i64::from(m <= 2);
-    format!("{year:04}-{m:02}-{d:02}T{hour:02}:{minute:02}:{second:02}Z")
+fn demo_auth_info(session_id: Uuid) -> Result<myctx_wire::auth::AuthInfoResponse> {
+    let mut info = auth_info_response(session_id)?;
+    info.audit_log.push(AuthAuditEntryView {
+        id: 1,
+        occurred_at: "2026-12-20T00:00:00Z".to_string(),
+        action: "session.login".to_string(),
+        actor: "alice".to_string(),
+        provider_id: Some("dex".to_string()),
+        session_id: Some(session_id),
+        details: json!({}),
+    });
+    Ok(info)
 }
 
 #[tokio::test]
@@ -48,79 +47,36 @@ async fn shortcuts_modal_sidebar_collapse_document_reader_shortcuts_and_mobile_n
 -> Result<()> {
     let env = WasmTestEnv::shared().await?;
     let page = env.new_page().await?;
-    let doc_id = "77777777-7777-4777-8777-777777777777";
+    let doc_id = uuid!("77777777-7777-4777-8777-777777777777");
 
-    page.route("**/api/me", |_| async { RouteAction::json(signed_in_me()) })
+    page.route_json("**/api/me", signed_in_me()?).await?;
+    page.route_json("**/api/content/overview*", empty_overview())
         .await?;
-    page.route("**/api/content/overview*", |_| async {
-        RouteAction::json(empty_overview())
-    })
-    .await?;
-    page.route("**/api/content/documents*", |_| async {
-        RouteAction::json(json!({
-            "mode": "browse",
-            "sort": "updated",
-            "documents": [],
-            "related_tags": [],
-            "has_more": false,
-            "next_offset": null,
-        }))
-    })
-    .await?;
-    page.route(
+    page.route_json("**/api/content/documents*", empty_documents_response())
+        .await?;
+    page.route_json(
         format!("**/api/content/documents/{doc_id}*"),
-        move |_| async move {
-            RouteAction::json(json!({
-                "id": doc_id,
-                "space": "alice",
-                "title": "Shortcut Test Doc",
-                "body": "Body text for shortcuts",
-                "body_total_chars": 23,
-                "body_offset": 0,
-                "body_truncated": false,
-                "next_body_offset": null,
-                "tags": [],
-                "external_key": null,
-                "starts_on": null,
-                "ends_on": null,
-                "days_left": null,
-                "version": 1,
-                "created_at": "2026-12-20T00:00:00Z",
-                "updated_at": "2026-12-20T00:00:00Z",
-                "archived_at": null,
-                "has_secret": false,
-                "secret_version": null,
-                "can_reveal_secret": false,
-                "can_manage_secret": false,
-                "my_access": "owner",
-                "members": [],
-                "circles": [],
-                "files": [],
-            }))
-        },
+        document_detail(
+            doc_id,
+            "alice",
+            "Shortcut Test Doc",
+            "Body text for shortcuts",
+        ),
     )
     .await?;
-    page.route(
+    page.route_json(
         format!("**/api/content/documents/{doc_id}/versions"),
-        move |_| async move {
-            RouteAction::json(json!({
-                "document_id": doc_id,
-                "current_version": 1,
-                "hidden_earlier_versions": false,
-                "versions": [],
-            }))
+        ContentDocumentVersionsResponse {
+            document_id: doc_id,
+            current_version: 1,
+            hidden_earlier_versions: false,
+            versions: Vec::new(),
         },
     )
     .await?;
-    page.route(
+    page.route_json(
         format!("**/api/content/documents/{doc_id}/relations"),
-        move |_| async move {
-            RouteAction::json(json!({
-                "document_id": doc_id,
-                "outgoing": [],
-                "incoming": [],
-            }))
-        },
+        empty_relations_response(doc_id),
     )
     .await?;
 
@@ -213,64 +169,17 @@ async fn theme_preserves_myctx_console_theme_tracks_os_prefers_color_scheme_in_s
 -> Result<()> {
     let env = WasmTestEnv::shared().await?;
     let page = env.new_page().await?;
-    let user_id = signed_in_me()
-        .get("user_id")
-        .and_then(Value::as_str)
-        .unwrap_or_default()
-        .to_string();
+    let session_id = uuid!("01950000-0000-7000-8000-000000000100");
 
-    page.route("**/api/me", |_| async { RouteAction::json(signed_in_me()) })
+    page.route_json("**/api/me", signed_in_me()?).await?;
+    page.route_json("**/api/content/overview*", empty_overview())
         .await?;
-    page.route("**/api/content/overview*", |_| async {
-        RouteAction::json(empty_overview())
-    })
-    .await?;
-    page.route("**/api/auth", move |_| {
-        let user_id = user_id.clone();
-        async move {
-            RouteAction::json(json!({
-                "user": "alice",
-                "user_id": user_id,
-                "target_space": "alice",
-                "mcp_url": "https://myctx.example.com/mcp",
-                "external_as_issuer": "https://idp.example.com",
-                "current_session_id": "01950000-0000-7000-8000-000000000100",
-                "authenticated_at": "2026-12-20T00:00:00Z",
-                "fresh_auth_until": "2026-12-20T13:00:00Z",
-                "sessions": [],
-                "identities": [],
-                "audit_log": [
-                    {
-                        "id": 1,
-                        "occurred_at": "2026-12-20T00:00:00Z",
-                        "action": "session.login",
-                        "actor": "alice",
-                        "provider_id": "dex",
-                        "session_id": "01950000-0000-7000-8000-000000000100",
-                        "details": {},
-                    },
-                ],
-            }))
-        }
-    })
-    .await?;
-    page.route("**/api/auth/providers", |_| async {
-        RouteAction::json(json!({
-            "providers": [{ "id": "dex", "display_name": "Demo", "registration": "open" }],
-        }))
-    })
-    .await?;
-    page.route("**/api/content/documents*", |_| async {
-        RouteAction::json(json!({
-            "mode": "browse",
-            "sort": "updated",
-            "documents": [],
-            "related_tags": [],
-            "has_more": false,
-            "next_offset": null,
-        }))
-    })
-    .await?;
+    page.route_json("**/api/auth", demo_auth_info(session_id)?)
+        .await?;
+    page.route_json("**/api/auth/providers", demo_auth_providers()?)
+        .await?;
+    page.route_json("**/api/content/documents*", empty_documents_response())
+        .await?;
 
     // 1. Existing myctx_console_theme="dark" preference is respected and dark .btn-primary has high contrast.
     page.add_init_script(
@@ -369,135 +278,61 @@ async fn rail_expands_space_tags_switches_to_settings_rail_with_back_return_and_
 -> Result<()> {
     let env = WasmTestEnv::shared().await?;
     let page = env.new_page().await?;
-    let approval_id = "01950000-0000-7000-8000-000000000777";
-    let user_id = signed_in_secrets_me()
-        .get("user_id")
-        .and_then(Value::as_str)
-        .unwrap_or_default()
-        .to_string();
+    let approval_id = uuid!("01950000-0000-7000-8000-000000000777");
+    let doc_id = uuid!("01950000-0000-7000-8000-000000000888");
+    let session_id = uuid!("01950000-0000-7000-8000-000000000100");
     let future_expiry = future_expiry_iso(3_600);
 
-    page.route("**/api/me", |_| async {
-        RouteAction::json(signed_in_secrets_me())
-    })
-    .await?;
+    page.route_json("**/api/me", signed_in_secrets_me()?)
+        .await?;
     page.route("**/api/content/overview*", |req| async move {
-        let space = req.parsed_url().ok().and_then(|u| {
-            u.query_pairs()
-                .find(|(k, _)| k == "space")
-                .map(|(_, v)| v.into_owned())
-        });
-        let shared_overview = merge_json(
-            empty_overview(),
-            json!({
-                "spaces": [
-                    { "space": "alice", "document_count": 1, "latest_updated_at": null },
-                    { "space": "family", "document_count": 2, "latest_updated_at": null },
-                ],
-                "circles": [
-                    {
-                        "circle": "family",
-                        "role": "owner",
-                        "auto_co_own": false,
-                        "description": "",
-                        "member_count": 2,
-                        "document_count": 2,
-                    },
-                ],
-            }),
-        );
-        if space.as_deref() == Some("family") {
-            return RouteAction::json(merge_json(
-                shared_overview,
-                json!({
-                    "tags": [
-                        { "tag": "insurance", "document_count": 2 },
-                        { "tag": "home", "document_count": 1 },
-                    ],
-                }),
-            ));
+        let mut overview = empty_overview();
+        overview.spaces = vec![space_summary("alice", 1), space_summary("family", 2)];
+        overview.circles = vec![circle_summary("family", "owner", false, "", 2, 2)];
+        if req.query_param("space").as_deref() == Some("family") {
+            overview.tags = vec![tag_summary("insurance", 2), tag_summary("home", 1)];
         }
-        RouteAction::json(merge_json(shared_overview, json!({ "tags": [] })))
+        RouteAction::json(overview)
     })
     .await?;
-    page.route("**/api/content/documents*", |_| async {
-        RouteAction::json(json!({
-            "mode": "browse",
-            "sort": "updated",
-            "documents": [],
-            "related_tags": [],
-            "has_more": false,
-            "next_offset": null,
-        }))
-    })
+    page.route_json("**/api/content/documents*", empty_documents_response())
+        .await?;
+
+    let agent_id = AgentId::try_new(AGENT_1)?;
+    let connection_id = ConnectionId::try_new(CONN_1)?;
+    let field_id = SecretFieldId::try_new(FIELD_1)?;
+    page.route_json(
+        "**/api/secret-approvals",
+        vec![SecretApprovalView {
+            id: approval_id,
+            document_id: doc_id,
+            title: Some("Router Config".to_string()),
+            space: Some("family".to_string()),
+            key: "wifi_password".to_string(),
+            file_id: None,
+            issuer: "https://idp.example.com".to_string(),
+            client_id: "dyn$claude".to_string(),
+            connection_id,
+            agent_id: agent_id.clone(),
+            access_agent_id: Some(agent_id),
+            default_name: Some("Claude".to_string()),
+            custom_name: None,
+            reported_name: None,
+            field_id,
+            can_remember: true,
+            decision: ApprovalDecision::Pending,
+            requested_at: "2026-12-20T10:00:00Z".to_string(),
+            granted_at: None,
+            expires_at: Some(future_expiry),
+            available: true,
+            nested: Some(false),
+        }],
+    )
     .await?;
-    page.route("**/api/secret-approvals", move |_| {
-        let future_expiry = future_expiry.clone();
-        async move {
-            RouteAction::json(json!([
-                {
-                    "id": approval_id,
-                    "document_id": "01950000-0000-7000-8000-000000000888",
-                    "title": "Router Config",
-                    "space": "family",
-                    "key": "wifi_password",
-                    "file_id": null,
-                    "issuer": "https://idp.example.com",
-                    "client_id": "dyn$claude",
-                    "connection_id": CONN_1,
-                    "agent_id": AGENT_1,
-                    "access_agent_id": AGENT_1,
-                    "default_name": "Claude",
-                    "custom_name": null,
-                    "reported_name": null,
-                    "field_id": FIELD_1,
-                    "can_remember": true,
-                    "decision": "pending",
-                    "requested_at": "2026-12-20T10:00:00Z",
-                    "granted_at": null,
-                    "expires_at": future_expiry,
-                    "available": true,
-                    "nested": false,
-                },
-            ]))
-        }
-    })
-    .await?;
-    page.route("**/api/auth", move |_| {
-        let user_id = user_id.clone();
-        async move {
-            RouteAction::json(json!({
-                "user": "alice",
-                "user_id": user_id,
-                "target_space": "alice",
-                "mcp_url": "https://myctx.example.com/mcp",
-                "external_as_issuer": "https://idp.example.com",
-                "current_session_id": "01950000-0000-7000-8000-000000000100",
-                "authenticated_at": "2026-12-20T00:00:00Z",
-                "fresh_auth_until": "2026-12-20T13:00:00Z",
-                "sessions": [],
-                "identities": [],
-                "audit_log": [
-                    {
-                        "id": 1,
-                        "occurred_at": "2026-12-20T00:00:00Z",
-                        "action": "session.login",
-                        "actor": "alice",
-                        "provider_id": "dex",
-                        "session_id": "01950000-0000-7000-8000-000000000100",
-                        "details": {},
-                    },
-                ],
-            }))
-        }
-    })
-    .await?;
-    page.route("**/api/auth/providers", |_| async {
-        RouteAction::json(json!({
-            "providers": [{ "id": "dex", "display_name": "Demo", "registration": "open" }],
-        }))
-    })
-    .await?;
+    page.route_json("**/api/auth", demo_auth_info(session_id)?)
+        .await?;
+    page.route_json("**/api/auth/providers", demo_auth_providers()?)
+        .await?;
 
     page.goto(&env.url("/")).await?;
     // Live pending approvals badge appears in the AI access rail section.

@@ -2,35 +2,56 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 use anyhow::Result;
-use myctx_browser_tests::fixtures::{empty_overview, signed_in_me, signed_in_secrets_me};
+use myctx_browser_tests::fixtures::{
+    api_error_with_code, content_file_view, document_detail, empty_relations_response,
+    signed_in_me_builder, signed_in_secrets_me, vault_overview,
+};
 use myctx_browser_tests::{FilePayload, NameMatch, RouteAction, WasmTestEnv};
+use myctx_wire::auth::UploadCapabilitiesView;
+use myctx_wire::circles::CirclesListResponse;
+use myctx_wire::content::{
+    ContentDocumentDetailResponse, ContentFileView, FileStorageKind, FileVersionsResponse,
+    MultipartInitResponse, MultipartPartResponse, RestoreFileVersionResponse, UploadedFileView,
+};
+use myctx_wire::{DocumentMemberView, OkResponse};
 use serde_json::{Value, json};
 use tokio::sync::{Mutex, Notify, watch};
+use uuid::Uuid;
 
-fn merge_json(mut base: Value, extra: Value) -> Value {
-    if let (Some(dst), Some(src)) = (base.as_object_mut(), extra.as_object()) {
-        dst.extend(src.iter().map(|(k, v)| (k.clone(), v.clone())));
-    }
-    base
+fn make_file(idx: usize) -> Result<ContentFileView> {
+    let is_pdf = idx % 2 == 1;
+    let id = Uuid::parse_str(&format!("01950000-0000-7000-8000-00000000f30{idx}"))?;
+    let filename = if is_pdf {
+        format!("doc-{idx}.pdf")
+    } else {
+        format!("photo-{idx}.png")
+    };
+    let mime_type = if is_pdf {
+        "application/pdf"
+    } else {
+        "image/png"
+    };
+    let mut file = content_file_view(id, filename, mime_type);
+    file.size_bytes = Some(10_240 * u64::try_from(idx)?);
+    file.description = format!("File {idx}");
+    file.is_secret = idx == 1;
+    file.preview_kind = Some(if is_pdf { "pdf" } else { "image" }.to_string());
+    file.revision = if idx == 1 { 2 } else { 1 };
+    file.created_at = "2026-12-20T10:00:00Z".to_string();
+    Ok(file)
 }
 
-fn make_file(idx: usize) -> Value {
-    let is_pdf = idx % 2 == 1;
-    json!({
-        "id": format!("01950000-0000-7000-8000-00000000f30{idx}"),
-        "filename": if is_pdf { format!("doc-{idx}.pdf") } else { format!("photo-{idx}.png") },
-        "mime_type": if is_pdf { "application/pdf" } else { "image/png" },
-        "size_bytes": 10240 * idx,
-        "description": format!("File {idx}"),
-        "is_secret": idx == 1,
-        "storage_kind": "blob",
-        "external_uri": null,
-        "downloadable": true,
-        "preview_kind": if is_pdf { "pdf" } else { "image" },
-        "revision": if idx == 1 { 2 } else { 1 },
-        "has_previous_versions": idx == 1,
-        "created_at": "2026-12-20T10:00:00Z",
-    })
+fn receipts_doc(doc_id: Uuid, files: Vec<ContentFileView>) -> ContentDocumentDetailResponse {
+    let mut doc = document_detail(doc_id, "alice", "Receipts", "Bundle");
+    doc.created_at = "2026-12-20T00:00:00Z".to_string();
+    doc.updated_at = "2026-12-20T00:00:00Z".to_string();
+    doc.members = vec![DocumentMemberView {
+        member: "alice".to_string(),
+        role: "owner".to_string(),
+        from_version: 1,
+    }];
+    doc.files = files;
+    doc
 }
 
 #[tokio::test]
@@ -38,33 +59,23 @@ async fn delayed_attachment_upload_guards_panel_switches_until_upload_persists_a
 -> Result<()> {
     let env = WasmTestEnv::shared().await?;
     let page = env.new_page().await?;
-    let doc_id = "01950000-0000-7000-8000-000000000901";
-    let file_id = "01950000-0000-7000-8000-000000000902";
-    let uploaded_file: Arc<Mutex<Option<Value>>> = Arc::new(Mutex::new(None));
+    let doc_id = Uuid::parse_str("01950000-0000-7000-8000-000000000901")?;
+    let file_id = Uuid::parse_str("01950000-0000-7000-8000-000000000902")?;
+    let uploaded_file: Arc<Mutex<Option<ContentFileView>>> = Arc::new(Mutex::new(None));
     let upload_started = Arc::new(Notify::new());
     let (upload_gate_tx, upload_gate_rx) = watch::channel(false);
 
-    page.route("**/api/me", |_| async {
-        RouteAction::json(merge_json(
-            signed_in_me(),
-            json!({
-                "uploads": {
-                    "multipart_enabled": false,
-                    "single_shot_enabled": true,
-                    "upload_cutoff_bytes": 5 * 1024 * 1024,
-                    "max_blob_bytes": 5 * 1024 * 1024,
-                },
-            }),
-        ))
-    })
-    .await?;
-    page.route("**/api/content/overview*", |_| async {
-        RouteAction::json(merge_json(
-            empty_overview(),
-            json!({ "can_access_vault": true }),
-        ))
-    })
-    .await?;
+    let me = signed_in_me_builder()
+        .with_uploads(UploadCapabilitiesView {
+            multipart_enabled: false,
+            single_shot_enabled: true,
+            upload_cutoff_bytes: 5 * 1024 * 1024,
+            max_blob_bytes: 5 * 1024 * 1024,
+        })
+        .build()?;
+    page.route_json("**/api/me", me).await?;
+    page.route_json("**/api/content/overview*", vault_overview())
+        .await?;
 
     let uploaded_file_route = Arc::clone(&uploaded_file);
     let upload_started_route = Arc::clone(&upload_started);
@@ -81,75 +92,45 @@ async fn delayed_attachment_upload_guards_panel_switches_until_upload_persists_a
                 if req.method == "POST" {
                     upload_started_route.notify_one();
                     drop(upload_gate_rx.wait_for(|&released| released).await);
-                    let file_meta = json!({
-                        "id": file_id,
-                        "filename": "delayed-note.txt",
-                        "mime_type": "text/plain",
-                        "size_bytes": 12,
-                        "description": "",
-                        "is_secret": false,
-                        "storage_kind": "managed",
-                        "external_uri": null,
-                        "downloadable": true,
-                        "preview_kind": "text",
-                        "revision": 1,
-                        "has_previous_versions": false,
-                        "created_at": "2026-12-20T10:00:00Z",
-                    });
+                    let mut file_meta =
+                        content_file_view(file_id, "delayed-note.txt", "text/plain");
+                    file_meta.size_bytes = Some(12);
+                    file_meta.preview_kind = Some("text".to_string());
+                    file_meta.created_at = "2026-12-20T10:00:00Z".to_string();
                     *uploaded_file_route.lock().await = Some(file_meta);
                     return RouteAction::json_status(
                         201,
-                        json!({
-                            "file_id": file_id,
-                            "document_id": doc_id,
-                            "space": "alice",
-                            "filename": "delayed-note.txt",
-                            "description": "",
-                            "mime_type": "text/plain",
-                            "size_bytes": 12,
-                            "checksum": "0".repeat(64),
-                            "storage": "blob",
-                            "created_by": "alice",
-                            "created_at": "2026-12-20T10:00:00Z",
-                        }),
+                        UploadedFileView {
+                            file_id,
+                            document_id: doc_id,
+                            space: "alice".to_string(),
+                            filename: "delayed-note.txt".to_string(),
+                            description: String::new(),
+                            mime_type: "text/plain".to_string(),
+                            size_bytes: 12,
+                            checksum: "0".repeat(64),
+                            storage: FileStorageKind::Blob,
+                            external_uri: None,
+                            replaced_file_id: None,
+                            created_by: "alice".to_string(),
+                            created_at: "2026-12-20T10:00:00Z".to_string(),
+                        },
                     );
                 }
                 return RouteAction::Continue;
             }
             if path == format!("/api/content/documents/{doc_id}") {
-                let current_files: Vec<Value> = uploaded_file_route
+                let current_files: Vec<ContentFileView> = uploaded_file_route
                     .lock()
                     .await
                     .clone()
                     .into_iter()
                     .collect();
-                return RouteAction::json(json!({
-                    "id": doc_id,
-                    "space": "alice",
-                    "title": "Delayed Upload Doc",
-                    "body": "Body text",
-                    "body_total_chars": 9,
-                    "body_offset": 0,
-                    "body_truncated": false,
-                    "next_body_offset": null,
-                    "tags": [],
-                    "external_key": null,
-                    "starts_on": null,
-                    "ends_on": null,
-                    "days_left": null,
-                    "version": 1,
-                    "created_at": "2026-12-20T10:00:00Z",
-                    "updated_at": "2026-12-20T10:00:00Z",
-                    "archived_at": null,
-                    "has_secret": false,
-                    "secret_version": null,
-                    "can_reveal_secret": false,
-                    "can_manage_secret": false,
-                    "my_access": "owner",
-                    "members": [],
-                    "circles": [],
-                    "files": current_files,
-                }));
+                let mut doc = document_detail(doc_id, "alice", "Delayed Upload Doc", "Body text");
+                doc.created_at = "2026-12-20T10:00:00Z".to_string();
+                doc.updated_at = "2026-12-20T10:00:00Z".to_string();
+                doc.files = current_files;
+                return RouteAction::json(doc);
             }
             RouteAction::Continue
         }
@@ -222,251 +203,49 @@ async fn delayed_attachment_upload_guards_panel_switches_until_upload_persists_a
 }
 
 #[tokio::test]
-async fn attachments_panel_supports_6_plus_file_type_pills_inspector_cap_protect_history_and_multipart_pause_resume_409_retry()
--> Result<()> {
+async fn attachments_panel_supports_6_plus_file_type_pills_and_inspector_5_file_cap() -> Result<()>
+{
     let env = WasmTestEnv::shared().await?;
     let page = env.new_page().await?;
-    let doc_id = "01950000-0000-7000-8000-00000000f301";
-    let session_id = "01950000-0000-7000-8000-00000000f399";
-    let rev1_id = "01950000-0000-7000-8000-00000000f381";
-    let uploaded_file_id = "01950000-0000-7000-8000-00000000f398";
-    let file0_id = "01950000-0000-7000-8000-00000000f301";
+    let doc_id = Uuid::parse_str("01950000-0000-7000-8000-00000000f301")?;
+    let initial_files: Vec<ContentFileView> = (1..=7).map(make_file).collect::<Result<_>>()?;
 
-    let initial_files: Vec<Value> = (1..=7).map(make_file).collect();
-    let files = Arc::new(Mutex::new(initial_files));
-    let patched_secret: Arc<Mutex<Option<Value>>> = Arc::new(Mutex::new(None));
-    let restored_rev = Arc::new(AtomicBool::new(false));
-    let complete_attempts = Arc::new(AtomicUsize::new(0));
+    page.route_json("**/api/me", signed_in_secrets_me()?)
+        .await?;
+    page.route_json("**/api/content/overview*", vault_overview())
+        .await?;
+    page.route_json(
+        "**/api/circles",
+        CirclesListResponse {
+            circles: Vec::new(),
+            known_users: vec!["alice".to_string()],
+        },
+    )
+    .await?;
+    page.route_json("**/api/secret-approvals*", json!([]))
+        .await?;
 
-    let me_multipart = merge_json(
-        signed_in_secrets_me(),
-        json!({
-            "uploads": {
-                "multipart_enabled": true,
-                "single_shot_enabled": false,
-                "upload_cutoff_bytes": 4,
-                "max_blob_bytes": 26_214_400,
-            },
-        }),
-    );
-    let overview_vault = merge_json(empty_overview(), json!({ "can_access_vault": true }));
-
-    page.route("**/api/me", move |_| {
-        let me_multipart = me_multipart.clone();
-        async move { RouteAction::json(me_multipart) }
-    })
+    // Register general document route before relations sub-route (LIFO).
+    page.route_json(
+        format!("**/api/content/documents/{doc_id}*"),
+        receipts_doc(doc_id, initial_files),
+    )
     .await?;
-    page.route("**/api/content/overview*", move |_| {
-        let overview_vault = overview_vault.clone();
-        async move { RouteAction::json(overview_vault) }
-    })
-    .await?;
-    page.route("**/api/circles", |_| async {
-        RouteAction::json(json!({ "circles": [], "known_users": ["alice"] }))
-    })
-    .await?;
-    page.route("**/api/secret-approvals*", |_| async {
-        RouteAction::json(json!([]))
-    })
-    .await?;
-
-    let files_doc_route = Arc::clone(&files);
-    let complete_attempts_route = Arc::clone(&complete_attempts);
-    page.route(format!("**/api/content/documents/{doc_id}*"), move |req| {
-        let files_doc_route = Arc::clone(&files_doc_route);
-        let complete_attempts_route = Arc::clone(&complete_attempts_route);
-        async move {
-            let Ok(parsed) = req.parsed_url() else {
-                return RouteAction::Continue;
-            };
-            let path = parsed.path();
-            if path == format!("/api/content/documents/{doc_id}/relations") {
-                return RouteAction::json(json!({
-                    "document_id": doc_id,
-                    "access": {
-                        "members": [{ "member": "alice", "role": "owner", "from_version": 1 }],
-                        "circles": [],
-                    },
-                    "links": [],
-                    "related": [],
-                }));
-            }
-            if path == format!("/api/content/documents/{doc_id}") {
-                let current_files = files_doc_route.lock().await.clone();
-                return RouteAction::json(json!({
-                    "id": doc_id,
-                    "space": "alice",
-                    "title": "Receipts",
-                    "body": "Bundle",
-                    "body_total_chars": 6,
-                    "body_offset": 0,
-                    "body_truncated": false,
-                    "next_body_offset": null,
-                    "tags": [],
-                    "external_key": null,
-                    "starts_on": null,
-                    "ends_on": null,
-                    "days_left": null,
-                    "version": 1,
-                    "created_at": "2026-12-20T00:00:00Z",
-                    "updated_at": "2026-12-20T00:00:00Z",
-                    "archived_at": null,
-                    "has_secret": false,
-                    "secret_version": null,
-                    "can_reveal_secret": false,
-                    "can_manage_secret": false,
-                    "my_access": "owner",
-                    "members": [{ "member": "alice", "role": "owner", "from_version": 1 }],
-                    "circles": [],
-                    "files": current_files,
-                }));
-            }
-            if path == format!("/api/content/documents/{doc_id}/files/multipart/init") {
-                return RouteAction::json(json!({
-                    "upload_id": session_id,
-                    "file_id": uploaded_file_id,
-                    "document_id": doc_id,
-                    "store_name": "primary",
-                    "filename": "chunked.txt",
-                    "total_size_bytes": 10,
-                    "part_size_bytes": 6,
-                    "total_parts": 2,
-                    "chunks_per_part": 1,
-                    "next_part_number": 1,
-                    "expires_at": "2099-01-01T00:00:00Z",
-                }));
-            }
-            if path.starts_with(&format!(
-                "/api/content/documents/{doc_id}/files/multipart/{session_id}/parts/"
-            )) {
-                let part = path
-                    .rsplit('/')
-                    .next()
-                    .and_then(|s| s.parse::<u64>().ok())
-                    .unwrap_or(1);
-                return RouteAction::json(json!({
-                    "upload_id": session_id,
-                    "part_number": part,
-                    "next_part_number": part + 1,
-                    "total_parts": 2,
-                    "plaintext_bytes": if part == 1 { 6 } else { 4 },
-                    "ciphertext_bytes": if part == 1 { 6 } else { 4 },
-                    "uploaded_bytes": if part == 1 { 6 } else { 10 },
-                    "total_size_bytes": 10,
-                    "complete_ready": part == 2,
-                }));
-            }
-            if path
-                == format!("/api/content/documents/{doc_id}/files/multipart/{session_id}/complete")
-            {
-                let attempt = complete_attempts_route.fetch_add(1, Ordering::AcqRel) + 1;
-                if attempt == 1 {
-                    return RouteAction::json_status(
-                        409,
-                        json!({
-                            "error": {
-                                "code": "COMPLETION_IN_PROGRESS",
-                                "message": "Finalizing",
-                            },
-                        }),
-                    )
-                    .with_header("Retry-After", "0");
-                }
-                let added = json!({
-                    "id": uploaded_file_id,
-                    "filename": "chunked.txt",
-                    "mime_type": "text/plain",
-                    "size_bytes": 10,
-                    "description": "",
-                    "is_secret": false,
-                    "storage_kind": "blob",
-                    "external_uri": null,
-                    "downloadable": true,
-                    "preview_kind": "text",
-                    "revision": 1,
-                    "has_previous_versions": false,
-                    "created_at": "2026-12-23T00:00:00Z",
-                });
-                files_doc_route.lock().await.push(added);
-                return RouteAction::json(json!({
-                    "file_id": uploaded_file_id,
-                    "document_id": doc_id,
-                    "space": "alice",
-                    "filename": "chunked.txt",
-                    "description": "",
-                    "mime_type": "text/plain",
-                    "size_bytes": 10,
-                    "checksum": "a".repeat(64),
-                    "storage": "blob",
-                    "external_uri": null,
-                    "replaced_file_id": null,
-                    "created_by": "alice",
-                    "created_at": "2026-12-23T00:00:00Z",
-                }));
-            }
-            RouteAction::Continue
-        }
-    })
-    .await?;
-
-    let files_meta_route = Arc::clone(&files);
-    let patched_secret_route = Arc::clone(&patched_secret);
-    let restored_rev_route = Arc::clone(&restored_rev);
-    page.route(format!("**/api/content/files/{file0_id}*"), move |req| {
-        let files_meta_route = Arc::clone(&files_meta_route);
-        let patched_secret_route = Arc::clone(&patched_secret_route);
-        let restored_rev_route = Arc::clone(&restored_rev_route);
-        async move {
-            let Ok(parsed) = req.parsed_url() else {
-                return RouteAction::Continue;
-            };
-            let path = parsed.path();
-            if path == format!("/api/content/files/{file0_id}/versions/{rev1_id}/restore") {
-                restored_rev_route.store(true, Ordering::Release);
-                return RouteAction::json(json!({ "file_id": file0_id }));
-            }
-            if path == format!("/api/content/files/{file0_id}/versions") {
-                let first = files_meta_route
-                    .lock()
-                    .await
-                    .first()
-                    .cloned()
-                    .unwrap_or_else(|| make_file(1));
-                let v2_entry = merge_json(first.clone(), json!({ "revision": 2 }));
-                let v1_entry = merge_json(
-                    first,
-                    json!({
-                        "id": rev1_id,
-                        "revision": 1,
-                        "size_bytes": 9000,
-                        "created_at": "2026-12-19T10:00:00Z",
-                    }),
-                );
-                return RouteAction::json(json!({
-                    "more": false,
-                    "versions": [v2_entry, v1_entry],
-                }));
-            }
-            if path == format!("/api/content/files/{file0_id}/protection") {
-                if req.method == "PUT" {
-                    *patched_secret_route.lock().await = req.post_data_json().ok();
-                    let mut guard = files_meta_route.lock().await;
-                    if let Some(first) = guard.first_mut()
-                        && let Some(obj) = first.as_object_mut()
-                    {
-                        obj.insert("is_secret".to_string(), json!(false));
-                    }
-                    drop(guard);
-                }
-                return RouteAction::json(json!({ "ok": true }));
-            }
-            RouteAction::Continue
-        }
-    })
+    let mut relations = empty_relations_response(doc_id);
+    relations.access.members = vec![DocumentMemberView {
+        member: "alice".to_string(),
+        role: "owner".to_string(),
+        from_version: 1,
+    }];
+    page.route_json(
+        format!("**/api/content/documents/{doc_id}/relations*"),
+        relations,
+    )
     .await?;
 
     page.goto(&env.url(&format!("/?document={doc_id}&view=files")))
         .await?;
+
     // 1. Inspector 5-file cap + Secret prefix + View all 7 files button.
     page.get_by_role("button", Some(NameMatch::regex(r"Secret .* doc-1\.pdf")))
         .wait_for()
@@ -493,7 +272,122 @@ async fn attachments_panel_supports_6_plus_file_type_pills_inspector_cap_protect
         .await?;
     assert_eq!(page.locator(".files-row").count().await?, 7);
 
-    // 3. Remove secret protection via ConfirmModal.
+    page.close().await
+}
+
+#[tokio::test]
+async fn attachments_panel_supports_unprotect_and_file_revision_history_restore() -> Result<()> {
+    let env = WasmTestEnv::shared().await?;
+    let page = env.new_page().await?;
+    let doc_id = Uuid::parse_str("01950000-0000-7000-8000-00000000f301")?;
+    let rev1_id = Uuid::parse_str("01950000-0000-7000-8000-00000000f381")?;
+    let file0_id = Uuid::parse_str("01950000-0000-7000-8000-00000000f301")?;
+
+    let initial_files: Vec<ContentFileView> = (1..=7).map(make_file).collect::<Result<_>>()?;
+    let fallback_file = make_file(1)?;
+    let files = Arc::new(Mutex::new(initial_files));
+    let patched_secret: Arc<Mutex<Option<Value>>> = Arc::new(Mutex::new(None));
+    let restored_rev = Arc::new(AtomicBool::new(false));
+
+    page.route_json("**/api/me", signed_in_secrets_me()?)
+        .await?;
+    page.route_json("**/api/content/overview*", vault_overview())
+        .await?;
+    page.route_json(
+        "**/api/circles",
+        CirclesListResponse {
+            circles: Vec::new(),
+            known_users: vec!["alice".to_string()],
+        },
+    )
+    .await?;
+    page.route_json("**/api/secret-approvals*", json!([]))
+        .await?;
+
+    let files_doc_route = Arc::clone(&files);
+    page.route(format!("**/api/content/documents/{doc_id}*"), move |req| {
+        let files_doc_route = Arc::clone(&files_doc_route);
+        async move {
+            let Ok(parsed) = req.parsed_url() else {
+                return RouteAction::Continue;
+            };
+            let path = parsed.path();
+            if path == format!("/api/content/documents/{doc_id}/relations") {
+                let mut relations = empty_relations_response(doc_id);
+                relations.access.members = vec![DocumentMemberView {
+                    member: "alice".to_string(),
+                    role: "owner".to_string(),
+                    from_version: 1,
+                }];
+                return RouteAction::json(relations);
+            }
+            if path == format!("/api/content/documents/{doc_id}") {
+                let current_files = files_doc_route.lock().await.clone();
+                return RouteAction::json(receipts_doc(doc_id, current_files));
+            }
+            RouteAction::Continue
+        }
+    })
+    .await?;
+
+    let files_meta_route = Arc::clone(&files);
+    let patched_secret_route = Arc::clone(&patched_secret);
+    let restored_rev_route = Arc::clone(&restored_rev);
+    page.route(format!("**/api/content/files/{file0_id}*"), move |req| {
+        let files_meta_route = Arc::clone(&files_meta_route);
+        let patched_secret_route = Arc::clone(&patched_secret_route);
+        let restored_rev_route = Arc::clone(&restored_rev_route);
+        let fallback_file = fallback_file.clone();
+        async move {
+            let Ok(parsed) = req.parsed_url() else {
+                return RouteAction::Continue;
+            };
+            let path = parsed.path();
+            if path == format!("/api/content/files/{file0_id}/versions/{rev1_id}/restore") {
+                restored_rev_route.store(true, Ordering::Release);
+                return RouteAction::json(RestoreFileVersionResponse { file_id: file0_id });
+            }
+            if path == format!("/api/content/files/{file0_id}/versions") {
+                let first = files_meta_route
+                    .lock()
+                    .await
+                    .first()
+                    .cloned()
+                    .unwrap_or(fallback_file);
+                let mut v2_entry = first.clone();
+                v2_entry.revision = 2;
+
+                let mut v1_entry = first;
+                v1_entry.id = rev1_id;
+                v1_entry.revision = 1;
+                v1_entry.size_bytes = Some(9000);
+                v1_entry.created_at = "2026-12-19T10:00:00Z".to_string();
+
+                return RouteAction::json(FileVersionsResponse {
+                    more: false,
+                    versions: vec![v2_entry, v1_entry],
+                });
+            }
+            if path == format!("/api/content/files/{file0_id}/protection") {
+                if req.method == "PUT" {
+                    *patched_secret_route.lock().await = req.post_data_json().ok();
+                    let mut guard = files_meta_route.lock().await;
+                    if let Some(first) = guard.first_mut() {
+                        first.is_secret = false;
+                    }
+                    drop(guard);
+                }
+                return RouteAction::json(OkResponse::OK);
+            }
+            RouteAction::Continue
+        }
+    })
+    .await?;
+
+    page.goto(&env.url(&format!("/?document={doc_id}&view=files")))
+        .await?;
+
+    // 1. Remove secret protection via ConfirmModal.
     page.get_by_role(
         "button",
         Some(NameMatch::contains("Remove protection from doc-1.pdf")),
@@ -509,7 +403,7 @@ async fn attachments_panel_supports_6_plus_file_type_pills_inspector_cap_protect
     let recorded_secret = patched_secret.lock().await.clone();
     assert_eq!(recorded_secret, Some(json!({ "is_secret": false })));
 
-    // 4. File revision history + restore rev 1 via ConfirmModal.
+    // 2. File revision history + restore rev 1 via ConfirmModal.
     page.get_by_role("button", Some(NameMatch::exact("History (v2)")))
         .click()
         .await?;
@@ -524,7 +418,144 @@ async fn attachments_panel_supports_6_plus_file_type_pills_inspector_cap_protect
         .await?;
     assert!(restored_rev.load(Ordering::Acquire));
 
-    // 5. Multipart chunked upload retries 409 COMPLETION_IN_PROGRESS and finishes.
+    page.close().await
+}
+
+#[tokio::test]
+async fn attachments_panel_multipart_upload_retries_409_completion_in_progress() -> Result<()> {
+    let env = WasmTestEnv::shared().await?;
+    let page = env.new_page().await?;
+    let doc_id = Uuid::parse_str("01950000-0000-7000-8000-00000000f301")?;
+    let session_id = Uuid::parse_str("01950000-0000-7000-8000-00000000f399")?;
+    let uploaded_file_id = Uuid::parse_str("01950000-0000-7000-8000-00000000f398")?;
+
+    let initial_files: Vec<ContentFileView> = (1..=7).map(make_file).collect::<Result<_>>()?;
+    let files = Arc::new(Mutex::new(initial_files));
+    let complete_attempts = Arc::new(AtomicUsize::new(0));
+
+    let me_multipart = signed_in_me_builder()
+        .with_secrets()
+        .with_uploads(UploadCapabilitiesView {
+            multipart_enabled: true,
+            single_shot_enabled: false,
+            upload_cutoff_bytes: 4,
+            max_blob_bytes: 26_214_400,
+        })
+        .build()?;
+    page.route_json("**/api/me", me_multipart).await?;
+    page.route_json("**/api/content/overview*", vault_overview())
+        .await?;
+    page.route_json(
+        "**/api/circles",
+        CirclesListResponse {
+            circles: Vec::new(),
+            known_users: vec!["alice".to_string()],
+        },
+    )
+    .await?;
+    page.route_json("**/api/secret-approvals*", json!([]))
+        .await?;
+
+    let files_doc_route = Arc::clone(&files);
+    let complete_attempts_route = Arc::clone(&complete_attempts);
+    page.route(format!("**/api/content/documents/{doc_id}*"), move |req| {
+        let files_doc_route = Arc::clone(&files_doc_route);
+        let complete_attempts_route = Arc::clone(&complete_attempts_route);
+        async move {
+            let Ok(parsed) = req.parsed_url() else {
+                return RouteAction::Continue;
+            };
+            let path = parsed.path();
+            if path == format!("/api/content/documents/{doc_id}/relations") {
+                let mut relations = empty_relations_response(doc_id);
+                relations.access.members = vec![DocumentMemberView {
+                    member: "alice".to_string(),
+                    role: "owner".to_string(),
+                    from_version: 1,
+                }];
+                return RouteAction::json(relations);
+            }
+            if path == format!("/api/content/documents/{doc_id}") {
+                let current_files = files_doc_route.lock().await.clone();
+                return RouteAction::json(receipts_doc(doc_id, current_files));
+            }
+            if path == format!("/api/content/documents/{doc_id}/files/multipart/init") {
+                return RouteAction::json(MultipartInitResponse {
+                    upload_id: session_id,
+                    file_id: uploaded_file_id,
+                    document_id: doc_id,
+                    store_name: "primary".to_string(),
+                    filename: "chunked.txt".to_string(),
+                    total_size_bytes: 10,
+                    part_size_bytes: 6,
+                    total_parts: 2,
+                    chunks_per_part: 1,
+                    next_part_number: 1,
+                    expires_at: "2099-01-01T00:00:00Z".to_string(),
+                });
+            }
+            if path.starts_with(&format!(
+                "/api/content/documents/{doc_id}/files/multipart/{session_id}/parts/"
+            )) {
+                let part = path
+                    .rsplit('/')
+                    .next()
+                    .and_then(|s| s.parse::<u32>().ok())
+                    .unwrap_or(1);
+                return RouteAction::json(MultipartPartResponse {
+                    upload_id: session_id,
+                    part_number: part,
+                    next_part_number: part + 1,
+                    total_parts: 2,
+                    plaintext_bytes: if part == 1 { 6 } else { 4 },
+                    ciphertext_bytes: if part == 1 { 6 } else { 4 },
+                    uploaded_bytes: if part == 1 { 6 } else { 10 },
+                    total_size_bytes: 10,
+                    complete_ready: part == 2,
+                    resolved_mime_type: None,
+                });
+            }
+            if path
+                == format!("/api/content/documents/{doc_id}/files/multipart/{session_id}/complete")
+            {
+                let attempt = complete_attempts_route.fetch_add(1, Ordering::AcqRel) + 1;
+                if attempt == 1 {
+                    return RouteAction::json_status(
+                        409,
+                        api_error_with_code("Finalizing", "COMPLETION_IN_PROGRESS"),
+                    )
+                    .with_header("Retry-After", "0");
+                }
+                let mut added = content_file_view(uploaded_file_id, "chunked.txt", "text/plain");
+                added.size_bytes = Some(10);
+                added.preview_kind = Some("text".to_string());
+                added.created_at = "2026-12-23T00:00:00Z".to_string();
+                files_doc_route.lock().await.push(added);
+                return RouteAction::json(UploadedFileView {
+                    file_id: uploaded_file_id,
+                    document_id: doc_id,
+                    space: "alice".to_string(),
+                    filename: "chunked.txt".to_string(),
+                    description: String::new(),
+                    mime_type: "text/plain".to_string(),
+                    size_bytes: 10,
+                    checksum: "a".repeat(64),
+                    storage: FileStorageKind::Blob,
+                    external_uri: None,
+                    replaced_file_id: None,
+                    created_by: "alice".to_string(),
+                    created_at: "2026-12-23T00:00:00Z".to_string(),
+                });
+            }
+            RouteAction::Continue
+        }
+    })
+    .await?;
+
+    page.goto(&env.url(&format!("/?document={doc_id}&view=files")))
+        .await?;
+
+    // Multipart chunked upload retries 409 COMPLETION_IN_PROGRESS and finishes.
     page.get_by_label("Choose file to attach")
         .set_input_files(&[FilePayload::new(
             "chunked.txt",

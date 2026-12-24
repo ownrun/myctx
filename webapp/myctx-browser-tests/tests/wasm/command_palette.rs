@@ -3,28 +3,16 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use anyhow::Result;
-use myctx_browser_tests::fixtures::{empty_overview, signed_in_me};
+use myctx_browser_tests::fixtures::{
+    api_error_with_code, content_file_view, document_detail, document_summary,
+    empty_documents_response, empty_overview, signed_in_me, space_summary,
+};
 use myctx_browser_tests::{NameMatch, RouteAction, WasmTestEnv};
-use serde_json::{Value, json};
+use myctx_wire::content::{ContentDocumentsResponse, ListingMode, SearchMatch, SnippetSegment};
+use serde_json::json;
 use tokio::sync::{Mutex, watch};
 use url::Url;
-
-fn merge_json(mut base: Value, overrides: Value) -> Value {
-    if let (Some(base_obj), Some(over_obj)) = (base.as_object_mut(), overrides.as_object()) {
-        over_obj.iter().for_each(|(k, v)| {
-            base_obj.insert(k.clone(), v.clone());
-        });
-    }
-    base
-}
-
-fn query_param(raw_url: &str, name: &str) -> Result<Option<String>> {
-    let parsed = Url::parse(raw_url)?;
-    Ok(parsed
-        .query_pairs()
-        .find(|(k, _)| k == name)
-        .map(|(_, v)| v.into_owned()))
-}
+use uuid::uuid;
 
 #[tokio::test]
 async fn command_palette_live_search_hands_off_in_flight_preview_on_enter_reuses_completed_preview_and_ignores_whitespace_edits()
@@ -32,24 +20,14 @@ async fn command_palette_live_search_hands_off_in_flight_preview_on_enter_reuses
     let env = WasmTestEnv::shared().await?;
     let page = env.new_page().await?;
 
-    page.route("**/api/me", |_| async { RouteAction::json(signed_in_me()) })
+    page.route_json("**/api/me", signed_in_me()?).await?;
+    let mut overview = empty_overview();
+    overview.total_documents = 1;
+    overview.expiring_soon_count = 1;
+    overview.archived_count = 1;
+    overview.spaces = vec![space_summary("alice", 1)];
+    page.route_json("**/api/content/overview*", overview)
         .await?;
-    page.route("**/api/content/overview*", |_| async {
-        RouteAction::json(merge_json(
-            empty_overview(),
-            json!({
-                "total_documents": 1,
-                "expiring_soon_count": 1,
-                "archived_count": 1,
-                "spaces": [{
-                    "space": "alice",
-                    "document_count": 1,
-                    "latest_updated_at": "2026-12-20T00:00:00Z",
-                }],
-            }),
-        ))
-    })
-    .await?;
 
     let search_calls = Arc::new(Mutex::new(Vec::<(String, Option<String>)>::new()));
     let (first_search_tx, first_search_rx) = watch::channel(false);
@@ -59,45 +37,20 @@ async fn command_palette_live_search_hands_off_in_flight_preview_on_enter_reuses
         let search_calls_route = Arc::clone(&search_calls_route);
         let mut gate_rx = first_search_rx.clone();
         async move {
-            let (q, origin) = req.parsed_url().ok().map_or((None, None), |u| {
-                let mut q = None;
-                let mut origin = None;
-                u.query_pairs().for_each(|(k, v)| match k.as_ref() {
-                    "q" => q = Some(v.into_owned()),
-                    "origin" => origin = Some(v.into_owned()),
-                    _ => {}
-                });
-                (q, origin)
-            });
+            let q = req.query_param("q");
+            let origin = req.query_param("origin");
 
             let Some(q) = q.filter(|s| !s.is_empty()) else {
-                return RouteAction::json(json!({
-                    "mode": "browse",
-                    "sort": "updated",
-                    "documents": [{
-                        "id": "22222222-2222-4222-8222-222222222222",
-                        "space": "alice",
-                        "title": "Recent Note",
-                        "snippet": "Initial note",
-                        "snippet_segments": null,
-                        "tags": ["home"],
-                        "external_key": null,
-                        "starts_on": null,
-                        "ends_on": null,
-                        "days_left": null,
-                        "version": 1,
-                        "updated_at": "2026-12-20T00:00:00Z",
-                        "archived_at": null,
-                        "file_count": 0,
-                        "has_secret": false,
-                        "my_access": "owner",
-                        "score": null,
-                        "match_type": null,
-                    }],
-                    "related_tags": [],
-                    "has_more": false,
-                    "next_offset": null,
-                }));
+                let mut recent = document_summary(
+                    uuid!("22222222-2222-4222-8222-222222222222"),
+                    "alice",
+                    "Recent Note",
+                );
+                recent.snippet = "Initial note".to_string();
+                recent.tags = vec!["home".to_string()];
+                let mut browse = empty_documents_response();
+                browse.documents = vec![recent];
+                return RouteAction::json(browse);
             };
 
             let call_num = {
@@ -109,36 +62,32 @@ async fn command_palette_live_search_hands_off_in_flight_preview_on_enter_reuses
                 drop(gate_rx.wait_for(|&released| released).await);
             }
 
-            RouteAction::json(json!({
-                "mode": "search",
-                "sort": "relevance",
-                "documents": [{
-                    "id": "33333333-3333-4333-8333-333333333333",
-                    "space": "alice",
-                    "title": format!("Result for {q}"),
-                    "snippet": format!("Matched {q}"),
-                    "snippet_segments": [
-                        { "text": "Matched ", "highlight": false },
-                        { "text": q, "highlight": true },
-                    ],
-                    "tags": [],
-                    "external_key": null,
-                    "starts_on": null,
-                    "ends_on": null,
-                    "days_left": null,
-                    "version": 1,
-                    "updated_at": "2026-12-20T00:00:00Z",
-                    "archived_at": null,
-                    "file_count": 0,
-                    "has_secret": false,
-                    "my_access": "owner",
-                    "score": 0.9,
-                    "match_type": "keyword",
-                }],
-                "related_tags": [],
-                "has_more": false,
-                "next_offset": null,
-            }))
+            let mut matched = document_summary(
+                uuid!("33333333-3333-4333-8333-333333333333"),
+                "alice",
+                format!("Result for {q}"),
+            );
+            matched.snippet = format!("Matched {q}");
+            matched.snippet_segments = Some(vec![
+                SnippetSegment {
+                    text: "Matched ".to_string(),
+                    highlight: false,
+                },
+                SnippetSegment {
+                    text: q,
+                    highlight: true,
+                },
+            ]);
+            matched.score = Some(0.9);
+            matched.match_type = Some("keyword".to_string());
+            RouteAction::json(ContentDocumentsResponse {
+                mode: ListingMode::Search,
+                sort: "relevance".to_string(),
+                documents: vec![matched],
+                related_tags: Vec::new(),
+                has_more: false,
+                next_offset: None,
+            })
         }
     })
     .await?;
@@ -173,10 +122,12 @@ async fn command_palette_live_search_hands_off_in_flight_preview_on_enter_reuses
     input.fill("repo review").await?;
     drop(first_req.await?);
     input.press("Enter").await?;
-    assert_eq!(
-        query_param(&page.url().await?, "q")?.as_deref(),
-        Some("repo review")
-    );
+    let after_enter_url = Url::parse(&page.url().await?)?;
+    let after_enter_q = after_enter_url
+        .query_pairs()
+        .find(|(k, _)| k == "q")
+        .map(|(_, v)| v.into_owned());
+    assert_eq!(after_enter_q.as_deref(), Some("repo review"));
     // Release the single in-flight request: DocumentsView must reuse it with ZERO duplicate search calls!
     let _ = first_search_tx.send_replace(true);
     page.get_by_text(NameMatch::exact("Result for repo review"))
@@ -243,114 +194,47 @@ async fn command_palette_invalidates_stale_results_on_query_extension_and_opens_
 -> Result<()> {
     let env = WasmTestEnv::shared().await?;
     let page = env.new_page().await?;
-    let doc_id = "44444444-4444-4444-8444-444444444444";
-    let file_id = "55555555-5555-4555-8555-555555555555";
+    let doc_id = uuid!("44444444-4444-4444-8444-444444444444");
+    let file_id = uuid!("55555555-5555-4555-8555-555555555555");
 
-    page.route("**/api/me", |_| async { RouteAction::json(signed_in_me()) })
+    page.route_json("**/api/me", signed_in_me()?).await?;
+    page.route_json("**/api/content/overview*", empty_overview())
         .await?;
-    page.route("**/api/content/overview*", |_| async {
-        RouteAction::json(empty_overview())
-    })
-    .await?;
     page.route("**/api/content/documents*", move |req| async move {
-        let q = req.parsed_url().ok().and_then(|u| {
-            u.query_pairs()
-                .find(|(k, _)| k == "q")
-                .map(|(_, v)| v.into_owned())
-        });
+        let q = req.query_param("q");
         if q.as_deref().is_none_or(str::is_empty) {
-            return RouteAction::json(json!({
-                "mode": "browse",
-                "sort": "updated",
-                "documents": [],
-                "related_tags": [],
-                "has_more": false,
-                "next_offset": null,
-            }));
+            return RouteAction::json(empty_documents_response());
         }
-        RouteAction::json(json!({
-            "mode": "search",
-            "sort": "relevance",
-            "documents": [{
-                "id": doc_id,
-                "space": "alice",
-                "title": "Home Insurance",
-                "snippet": "",
-                "snippet_segments": null,
-                "tags": [],
-                "external_key": null,
-                "starts_on": null,
-                "ends_on": null,
-                "days_left": null,
-                "version": 1,
-                "updated_at": "2026-12-20T00:00:00Z",
-                "archived_at": null,
-                "file_count": 1,
-                "has_secret": false,
-                "my_access": "owner",
-                "score": 0.95,
-                "match_type": "semantic",
-                "matches": [{
-                    "kind": "file",
-                    "file_id": file_id,
-                    "filename": "policy-2026.pdf",
-                    "page": 2,
-                    "excerpt": "Deductible schedule",
-                }],
-            }],
-            "related_tags": [],
-            "has_more": false,
-            "next_offset": null,
-        }))
+        let mut doc = document_summary(doc_id, "alice", "Home Insurance");
+        doc.file_count = 1;
+        doc.score = Some(0.95);
+        doc.match_type = Some("semantic".to_string());
+        doc.matches = serde_json::to_value(vec![SearchMatch::File {
+            file_id,
+            filename: "policy-2026.pdf".to_string(),
+            page: Some(2),
+            excerpt: Some("Deductible schedule".to_string()),
+        }])
+        .ok();
+        RouteAction::json(ContentDocumentsResponse {
+            mode: ListingMode::Search,
+            sort: "relevance".to_string(),
+            documents: vec![doc],
+            related_tags: Vec::new(),
+            has_more: false,
+            next_offset: None,
+        })
     })
     .await?;
-    page.route(
-        format!("**/api/content/documents/{doc_id}*"),
-        move |_| async move {
-            RouteAction::json(json!({
-                "id": doc_id,
-                "space": "alice",
-                "title": "Home Insurance",
-                "body": "Policy body text",
-                "body_total_chars": 16,
-                "body_offset": 0,
-                "body_truncated": false,
-                "next_body_offset": null,
-                "tags": ["insurance"],
-                "external_key": null,
-                "starts_on": null,
-                "ends_on": null,
-                "days_left": null,
-                "version": 1,
-                "created_at": "2026-12-20T00:00:00Z",
-                "updated_at": "2026-12-20T00:00:00Z",
-                "archived_at": null,
-                "has_secret": false,
-                "secret_version": null,
-                "can_reveal_secret": false,
-                "can_manage_secret": false,
-                "my_access": "owner",
-                "members": [],
-                "circles": [],
-                "files": [{
-                    "id": file_id,
-                    "filename": "policy-2026.pdf",
-                    "mime_type": "application/pdf",
-                    "size_bytes": 2048,
-                    "description": "",
-                    "is_secret": false,
-                    "storage_kind": "managed",
-                    "external_uri": null,
-                    "downloadable": true,
-                    "preview_kind": "pdf",
-                    "revision": 1,
-                    "has_previous_versions": false,
-                    "created_at": "2026-12-20T00:00:00Z",
-                }],
-            }))
-        },
-    )
-    .await?;
+
+    let mut policy_file = content_file_view(file_id, "policy-2026.pdf", "application/pdf");
+    policy_file.size_bytes = Some(2048);
+    policy_file.preview_kind = Some("pdf".to_string());
+    let mut detail = document_detail(doc_id, "alice", "Home Insurance", "Policy body text");
+    detail.tags = vec!["insurance".to_string()];
+    detail.files = vec![policy_file];
+    page.route_json(format!("**/api/content/documents/{doc_id}*"), detail)
+        .await?;
 
     page.goto(&env.url("/")).await?;
     page.get_by_text("No documents saved yet")
@@ -380,7 +264,12 @@ async fn command_palette_invalidates_stale_results_on_query_extension_and_opens_
         )
         .await?,
     );
-    assert_eq!(query_param(&page.url().await?, "document")?, None);
+    let after_extend_url = Url::parse(&page.url().await?)?;
+    let after_extend_doc = after_extend_url
+        .query_pairs()
+        .find(|(k, _)| k == "document")
+        .map(|(_, v)| v.into_owned());
+    assert_eq!(after_extend_doc, None);
 
     // Clicking a file match hit navigates to the document and opens its Files panel automatically.
     page.get_by_role(
@@ -393,10 +282,12 @@ async fn command_palette_invalidates_stale_results_on_query_extension_and_opens_
         .filter_has_text("policy-2026.pdf")
         .wait_for()
         .await?;
-    assert_eq!(
-        query_param(&page.url().await?, "document")?.as_deref(),
-        Some(doc_id)
-    );
+    let after_hit_url = Url::parse(&page.url().await?)?;
+    let after_hit_doc = after_hit_url
+        .query_pairs()
+        .find(|(k, _)| k == "document")
+        .map(|(_, v)| v.into_owned());
+    assert_eq!(after_hit_doc.as_deref(), Some(doc_id.to_string().as_str()));
 
     page.close().await
 }
@@ -407,12 +298,9 @@ async fn command_palette_transitions_to_sign_in_on_401_and_preserves_explicit_se
     let env = WasmTestEnv::shared().await?;
     let page = env.new_page().await?;
 
-    page.route("**/api/me", |_| async { RouteAction::json(signed_in_me()) })
+    page.route_json("**/api/me", signed_in_me()?).await?;
+    page.route_json("**/api/content/overview*", empty_overview())
         .await?;
-    page.route("**/api/content/overview*", |_| async {
-        RouteAction::json(empty_overview())
-    })
-    .await?;
 
     let unauth = Arc::new(AtomicBool::new(false));
     let (slow_tx, slow_rx) = watch::channel(false);
@@ -422,55 +310,33 @@ async fn command_palette_transitions_to_sign_in_on_401_and_preserves_explicit_se
         let unauth_route = Arc::clone(&unauth_route);
         let mut gate_rx = slow_rx.clone();
         async move {
-            let q = req.parsed_url().ok().and_then(|u| {
-                u.query_pairs()
-                    .find(|(k, _)| k == "q")
-                    .map(|(_, v)| v.into_owned())
-            });
+            let q = req.query_param("q");
             if q.as_deref().is_none_or(str::is_empty) {
-                return RouteAction::json(json!({
-                    "mode": "browse",
-                    "sort": "updated",
-                    "documents": [],
-                    "related_tags": [],
-                    "has_more": false,
-                    "next_offset": null,
-                }));
+                return RouteAction::json(empty_documents_response());
             }
             if unauth_route.load(Ordering::Acquire) {
                 return RouteAction::json_status(
                     401,
-                    json!({ "error": { "message": "Session expired", "code": "unauthorized" } }),
+                    api_error_with_code("Session expired", "unauthorized"),
                 );
             }
             drop(gate_rx.wait_for(|&released| released).await);
-            RouteAction::json(json!({
-                "mode": "search",
-                "sort": "relevance",
-                "documents": [{
-                    "id": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
-                    "space": "alice",
-                    "title": "Account Guide",
-                    "snippet": "Profile steps",
-                    "snippet_segments": null,
-                    "tags": [],
-                    "external_key": null,
-                    "starts_on": null,
-                    "ends_on": null,
-                    "days_left": null,
-                    "version": 1,
-                    "updated_at": "2026-12-20T00:00:00Z",
-                    "archived_at": null,
-                    "file_count": 0,
-                    "has_secret": false,
-                    "my_access": "owner",
-                    "score": 0.9,
-                    "match_type": "keyword",
-                }],
-                "related_tags": [],
-                "has_more": false,
-                "next_offset": null,
-            }))
+            let mut guide = document_summary(
+                uuid!("aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"),
+                "alice",
+                "Account Guide",
+            );
+            guide.snippet = "Profile steps".to_string();
+            guide.score = Some(0.9);
+            guide.match_type = Some("keyword".to_string());
+            RouteAction::json(ContentDocumentsResponse {
+                mode: ListingMode::Search,
+                sort: "relevance".to_string(),
+                documents: vec![guide],
+                related_tags: Vec::new(),
+                has_more: false,
+                next_offset: None,
+            })
         }
     })
     .await?;
@@ -653,10 +519,12 @@ async fn fake_clock_command_palette_and_inline_search_handle_gt_i32_timer_cancel
     palette_input.fill("repo review extended").await?;
     palette_input.press("Enter").await?;
     page.clock().fast_forward(1_000).await?;
-    assert_eq!(
-        query_param(&page.url().await?, "q")?.as_deref(),
-        Some("repo review extended")
-    );
+    let final_url = Url::parse(&page.url().await?)?;
+    let final_q = final_url
+        .query_pairs()
+        .find(|(k, _)| k == "q")
+        .map(|(_, v)| v.into_owned());
+    assert_eq!(final_q.as_deref(), Some("repo review extended"));
     drop(page.eval_json("window.searches.at(-1).finish()").await?);
     page.get_by_text(NameMatch::exact("Result for repo review extended"))
         .first()

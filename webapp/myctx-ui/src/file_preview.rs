@@ -56,13 +56,7 @@ pub fn FilePreviewModal(
     let close_btn_ref = NodeRef::<leptos::html::Button>::new();
     let previous_focus = StoredValue::new_local(capture_active_element());
 
-    let found_in_gallery = gallery
-        .iter()
-        .position(|t| t.file.id == target.file.id && t.history_of == target.history_of);
-    let (items, initial_idx): (Vec<PreviewTarget>, usize) = match found_in_gallery {
-        Some(idx) if gallery.len() > 1 => (gallery, idx),
-        _ => (vec![target.clone()], 0),
-    };
+    let (items, initial_idx) = resolve_gallery(target.clone(), gallery);
     let items_store = StoredValue::new_local(items);
     let total_items = items_store.try_with_value(Vec::len).unwrap_or(1);
 
@@ -79,19 +73,11 @@ pub fn FilePreviewModal(
     });
 
     let step_prev = move || {
-        if total_items > 1 {
-            set_active_idx.update(|i| {
-                *i = if *i == 0 { total_items - 1 } else { *i - 1 };
-            });
-        }
+        set_active_idx.update(|i| *i = wrap_gallery_index(*i, total_items, false));
     };
 
     let step_next = move || {
-        if total_items > 1 {
-            set_active_idx.update(|i| {
-                *i = (*i + 1) % total_items;
-            });
-        }
+        set_active_idx.update(|i| *i = wrap_gallery_index(*i, total_items, true));
     };
 
     Effect::new(move || {
@@ -362,5 +348,89 @@ pub fn FilePreviewModal(
                     }
                 }}
         </ModalShell>
+    }
+}
+
+fn resolve_gallery(
+    target: PreviewTarget,
+    gallery: Vec<PreviewTarget>,
+) -> (Vec<PreviewTarget>, usize) {
+    let found = gallery
+        .iter()
+        .position(|t| t.file.id == target.file.id && t.history_of == target.history_of);
+    match found {
+        Some(idx) if gallery.len() > 1 => (gallery, idx),
+        _ => (vec![target], 0),
+    }
+}
+
+fn wrap_gallery_index(current: usize, total: usize, forward: bool) -> usize {
+    if total <= 1 {
+        return 0;
+    }
+    if forward {
+        (current + 1) % total
+    } else if current == 0 {
+        total - 1
+    } else {
+        current - 1
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use myctx_wire::content::ContentFileView;
+    use uuid::Uuid;
+
+    use super::{PreviewTarget, resolve_gallery, wrap_gallery_index};
+
+    fn sample_target(id: u128, history_of: Option<Uuid>) -> PreviewTarget {
+        PreviewTarget::new(
+            ContentFileView {
+                revision: 1,
+                is_secret: false,
+                id: Uuid::from_u128(id),
+                filename: format!("file-{id}.pdf"),
+                description: String::new(),
+                mime_type: "application/pdf".to_string(),
+                external_uri: None,
+                size_bytes: Some(128),
+                downloadable: true,
+                preview_kind: Some("pdf".to_string()),
+                created_at: "2026-12-20T00:00:00Z".to_string(),
+            },
+            history_of,
+        )
+    }
+
+    #[test]
+    fn resolves_gallery_index_distinguishing_history_of_and_single_fallback() {
+        let root = Uuid::from_u128(99);
+        let a = sample_target(1, None);
+        let b = sample_target(1, Some(root));
+        let c = sample_target(2, None);
+
+        let (items, idx) = resolve_gallery(b.clone(), vec![a.clone(), b.clone(), c.clone()]);
+        assert_eq!(items.len(), 3);
+        assert_eq!(idx, 1);
+
+        // Target absent from gallery or singleton gallery collapses to target at index 0.
+        let (single, idx_missing) = resolve_gallery(c.clone(), vec![a.clone(), b]);
+        assert_eq!(single, vec![c]);
+        assert_eq!(idx_missing, 0);
+
+        let (one, idx_one) = resolve_gallery(a.clone(), vec![a.clone()]);
+        assert_eq!(one, vec![a]);
+        assert_eq!(idx_one, 0);
+    }
+
+    #[test]
+    fn wraps_gallery_index_in_both_directions() {
+        assert_eq!(wrap_gallery_index(0, 3, true), 1);
+        assert_eq!(wrap_gallery_index(2, 3, true), 0);
+        assert_eq!(wrap_gallery_index(0, 3, false), 2);
+        assert_eq!(wrap_gallery_index(2, 3, false), 1);
+        assert_eq!(wrap_gallery_index(0, 1, true), 0);
+        assert_eq!(wrap_gallery_index(0, 0, false), 0);
     }
 }
