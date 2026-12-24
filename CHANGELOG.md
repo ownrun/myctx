@@ -1,5 +1,11 @@
 # Changelog
 
+## v0.1.7
+
+Cut over the embedded Web Console to the Leptos WebAssembly frontend, unified shared UI widgets, and ported browser end-to-end tests to Rust.
+
+Added per-embedding-model semantic distance cutoffs (`max_distance`) and search relevance regression tests.
+
 ## v0.1.6
 
 Checked file access once per query when searching files.
