@@ -69,9 +69,11 @@ BEGIN
     -- Removing accents can lengthen text, such as one letter becoming two.
     -- Step back by the difference to find the same place in the original.
     pos := least(hit,length(body));
-    FOR i IN 1..3 LOOP
-        pos := greatest(0,pos-length(public.unaccent(left(body,pos)))+hit);
-    END LOOP;
+    IF length(flat)<>length(body) THEN
+        FOR i IN 1..3 LOOP
+            pos := greatest(0,pos-length(public.unaccent(left(body,pos)))+hit);
+        END LOOP;
+    END IF;
     RETURN btrim(regexp_replace(substr(body,greatest(1,pos-60),200),'\s+',' ','g'));
 END;
 $$;

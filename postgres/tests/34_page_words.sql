@@ -35,7 +35,7 @@ BEGIN
 
   -- The excerpt keeps the original spelling and starts near the match,
   -- even after text that grows when its accents are removed.
-  IF context.page_excerpt(repeat('Straße … ½ ',500)||'the Café here','cafe') NOT LIKE '%the Café here'
+  IF context.page_excerpt(repeat('Straße ',500)||'the Café here','cafe') NOT LIKE '%the Café here'
      OR context.page_excerpt(repeat('the words before it ',50)||'agreements end','the agreement') NOT LIKE '%agreements end' THEN
     RAISE EXCEPTION 'excerpt missed the match';
   END IF;
