@@ -804,15 +804,6 @@ input[type="text"].link-search-input {
   flex-wrap: wrap;
 }
 
-.flush-error-block {
-  display: flex;
-  flex-direction: column;
-  align-items: flex-start;
-  gap: 10px;
-  padding: 12px 0;
-  border-top: 1px solid var(--border);
-}
-
 /* Split Destination Button ([ + Import . space v ]) */
 .split-dest-wrap {
   position: relative;
@@ -943,11 +934,6 @@ input[type="text"].link-search-input {
   background: var(--surface-subtle);
   font-size: 13px;
   margin-bottom: 12px;
-}
-.banner-err {
-  border-color: color-mix(in srgb, var(--danger) 35%, var(--border));
-  background: var(--err-soft);
-  color: var(--danger);
 }
 .banner-warn {
   border-color: color-mix(in srgb, var(--warn) 35%, var(--border));

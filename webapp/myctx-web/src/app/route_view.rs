@@ -13,7 +13,7 @@ use crate::pages::feed::{FeedRouteParams, FeedView};
 use crate::pages::files::FilesView;
 use crate::pages::settings::SettingsView;
 use crate::routes::{
-    CircleRouteTarget, ConsoleRoute, FeedStatusFilter, FileKindFilter, SettingsRoute,
+    CircleRouteTarget, ConsoleRoute, FeedStatusFilter, FileKindFilter, FlashMessage, SettingsRoute,
 };
 
 #[component]
@@ -139,7 +139,7 @@ pub(super) fn SignedInRouteView(
             state.navigate(next);
         }
     });
-    let app_on_flash = Callback::new(move |msg: String| state.set_flash(Some(msg)));
+    let app_on_flash = Callback::new(move |msg: FlashMessage| state.show_flash_message(msg));
     let app_on_auth_err = Callback::new(move |err| state.handle_auth_error(err));
 
     view! {
@@ -267,7 +267,7 @@ pub(super) fn SignedInRouteView(
                         uploads=session.uploads.clone()
                         on_update_route=update_route_cb
                         on_open_doc=move |id| state.navigate(ConsoleRoute::document(id))
-                        on_flash=move |msg| state.set_flash(Some(msg))
+                        on_flash=app_on_flash
                         on_auth_err=move |err| state.handle_auth_error(err)
                     />
                 }
@@ -315,7 +315,7 @@ pub(super) fn SignedInRouteView(
                                 state.navigate(ConsoleRoute::Settings(SettingsRoute::sources(None)));
                             })
                             on_imported_doc=on_sources_mutated
-                            on_flash=move |msg| state.set_flash(Some(msg))
+                            on_flash=app_on_flash
                             on_auth_err=move |err| state.handle_auth_error(err)
                         />
                     }
@@ -339,7 +339,7 @@ pub(super) fn SignedInRouteView(
                             archived: false,
                         })
                         on_mutated=on_circles_mutated
-                        on_flash=move |msg| state.set_flash(Some(msg))
+                        on_flash=app_on_flash
                         on_auth_err=move |err| state.handle_auth_error(err)
                     />
                 }
@@ -376,7 +376,7 @@ pub(super) fn SignedInRouteView(
                         on_pending_count=Callback::new(move |count| state.set_secret_pending_count.set(count))
                         theme=state.theme
                         set_theme=state.set_theme
-                        on_flash=move |msg| state.set_flash(Some(msg))
+                        on_flash=app_on_flash
                         on_auth_err=move |err| state.handle_auth_error(err)
                     />
                 }

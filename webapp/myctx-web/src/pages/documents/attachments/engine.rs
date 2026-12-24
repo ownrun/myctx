@@ -27,6 +27,7 @@ use super::run_tracker::{
     LeasePollOutcome, RunTrackerInner, abort_run, defer_init_action, poll_status_until_idle,
     sleep_abortable, start_run,
 };
+use crate::routes::FlashMessage;
 
 #[derive(Clone, Copy)]
 pub(super) struct UploadController {
@@ -51,7 +52,7 @@ pub(super) struct UploadController {
     pub run_tracker: StoredValue<Rc<RefCell<RunTrackerInner>>, LocalStorage>,
     pub pending_replace_target: StoredValue<Option<(Uuid, String, bool)>>,
     pub on_reload_doc: Callback<()>,
-    pub on_flash: Callback<String>,
+    pub on_flash: Callback<FlashMessage>,
     pub on_auth_err: Callback<ApiClientError>,
 }
 
@@ -70,7 +71,7 @@ impl UploadController {
         uploads: UploadCapabilitiesView,
         on_upload_busy: Callback<bool>,
         on_reload_doc: Callback<()>,
-        on_flash: Callback<String>,
+        on_flash: Callback<FlashMessage>,
         on_auth_err: Callback<ApiClientError>,
     ) -> Self {
         let upload_mode = resolve_attachment_upload_mode(Some(&uploads));
@@ -101,7 +102,7 @@ impl UploadController {
                 .try_get_value()
                 .is_some_and(|t| abort_run(&t, UploadAbortReason::Cancel));
             if was_single_shot {
-                let _ = on_flash.try_run(SINGLE_SHOT_CANCEL_WARNING.to_string());
+                let _ = on_flash.try_run(FlashMessage::err(SINGLE_SHOT_CANCEL_WARNING));
             }
         });
 
@@ -177,9 +178,9 @@ impl UploadController {
         }
         let filename = file.name();
         if let Err(err) = UploadFilename::try_new(filename.clone()) {
-            let _ = self
-                .on_flash
-                .try_run(format!("Rejected filename '{filename}': {err}"));
+            let _ = self.on_flash.try_run(FlashMessage::err(format!(
+                "Rejected filename '{filename}': {err}"
+            )));
             return;
         }
         let size_bytes = file.size() as u64;
@@ -212,13 +213,13 @@ impl UploadController {
                 || saved.size != size_bytes
                 || saved.last_modified != last_modified
             {
-                let _ = self.on_flash.try_run(format!(
+                let _ = self.on_flash.try_run(FlashMessage::err(format!(
                     "Selected file '{}' ({}) does not match unfinished upload '{}' ({}). Choose the exact original file to resume, or dismiss the unfinished upload first.",
                     filename,
                     format_bytes(size_bytes),
                     saved.filename,
                     format_bytes(saved.size)
-                ));
+                )));
                 return;
             }
             self.pending_file_handle.set_value(Some(file));
@@ -271,9 +272,9 @@ impl UploadController {
             if !trimmed_desc.is_empty()
                 && let Err(err) = ShortDescription::try_truncated(trimmed_desc)
             {
-                let _ = self
-                    .on_flash
-                    .try_run(format!("Invalid file description: {err}"));
+                let _ = self.on_flash.try_run(FlashMessage::err(format!(
+                    "Invalid file description: {err}"
+                )));
                 return;
             }
         }
@@ -403,8 +404,8 @@ impl UploadController {
                                 remove_stored_session(session.upload_id);
                                 let saved = list_stored_sessions_for_document(&uid, document_id);
                                 let _ = set_upload_state.try_set(UploadUiState::idle(saved));
-                                let _ =
-                                    on_flash.try_run(COMPLETION_ABORT_CONFLICT_WARNING.to_string());
+                                let _ = on_flash
+                                    .try_run(FlashMessage::err(COMPLETION_ABORT_CONFLICT_WARNING));
                                 let _ = on_reload_doc.try_run(());
                                 return;
                             }
@@ -441,7 +442,7 @@ impl UploadController {
         if was_single_shot {
             let _ = self
                 .on_flash
-                .try_run(SINGLE_SHOT_CANCEL_WARNING.to_string());
+                .try_run(FlashMessage::err(SINGLE_SHOT_CANCEL_WARNING));
         }
     }
 
@@ -458,7 +459,7 @@ impl UploadController {
         let Some(run) = start_run(&tracker, ActiveUploadKind::SingleShot) else {
             let _ = self
                 .on_flash
-                .try_run("Failed to initialize upload controller.".to_string());
+                .try_run(FlashMessage::err("Failed to initialize upload controller."));
             return;
         };
 
@@ -505,7 +506,10 @@ impl UploadController {
                         let saved = s.saved_sessions.clone();
                         *s = UploadUiState::idle(saved);
                     });
-                    let _ = on_flash.try_run(format!("Attached {}.", completed.filename));
+                    let _ = on_flash.try_run(FlashMessage::ok(format!(
+                        "Attached {}.",
+                        completed.filename
+                    )));
                     let _ = on_reload_doc.try_run(());
                 }
                 Err(err) => {
@@ -554,7 +558,7 @@ impl UploadController {
         let Some(run) = start_run(&tracker, ActiveUploadKind::Multipart) else {
             let _ = self
                 .on_flash
-                .try_run("Failed to initialize upload controller.".to_string());
+                .try_run(FlashMessage::err("Failed to initialize upload controller."));
             return;
         };
 
@@ -636,7 +640,8 @@ impl UploadController {
                             let saved =
                                 list_stored_sessions_for_document(&current_uid, document_id);
                             let _ = set_upload_state.try_set(UploadUiState::idle(saved));
-                            let _ = on_flash.try_run(format!("Uploaded {}.", meta.filename));
+                            let _ = on_flash
+                                .try_run(FlashMessage::ok(format!("Uploaded {}.", meta.filename)));
                             let _ = on_reload_doc.try_run(());
                             return;
                         }
@@ -1214,7 +1219,10 @@ impl UploadController {
                         let _ = active_file_handle.try_set_value(None);
                         let saved = list_stored_sessions_for_document(&current_uid, document_id);
                         let _ = set_upload_state.try_set(UploadUiState::idle(saved));
-                        let _ = on_flash.try_run(format!("Attached {}.", completed.filename));
+                        let _ = on_flash.try_run(FlashMessage::ok(format!(
+                            "Attached {}.",
+                            completed.filename
+                        )));
                         let _ = on_reload_doc.try_run(());
                         return;
                     }

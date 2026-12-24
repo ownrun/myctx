@@ -12,7 +12,7 @@ use uuid::Uuid;
 use super::model::DocPanel;
 use crate::components::{ResolvedShellTopbar, SidebarExpandButton, TopbarSearchButton};
 use crate::pages::documents::history::HistoryMode;
-use crate::routes::ConsoleRoute;
+use crate::routes::{ConsoleRoute, FlashMessage};
 
 #[component]
 pub(super) fn ReaderTopbarAndConfirm(
@@ -43,7 +43,7 @@ pub(super) fn ReaderTopbarAndConfirm(
     on_toggle_inspector: Callback<()>,
     on_back: Callback<Option<SpaceName>>,
     on_reload_doc: Callback<()>,
-    on_flash: Callback<String>,
+    on_flash: Callback<FlashMessage>,
     on_auth_err: Callback<ApiClientError>,
 ) -> impl IntoView {
     let shell = ResolvedShellTopbar::from_context();
@@ -85,7 +85,7 @@ pub(super) fn ReaderTopbarAndConfirm(
         };
         let url = format!("{origin}{}", cur_route.to_href());
         link_copy.copy(&url, move || {
-            let _ = on_flash.try_run("Unable to copy link to clipboard.".to_string());
+            let _ = on_flash.try_run(FlashMessage::err("Unable to copy to clipboard."));
         });
     };
 
@@ -103,7 +103,9 @@ pub(super) fn ReaderTopbarAndConfirm(
             return;
         };
         if doc.my_access != "owner" {
-            let _ = on_flash.try_run("Only document owners can archive or restore.".to_string());
+            let _ = on_flash.try_run(FlashMessage::err(
+                "Only document owners can archive or restore.",
+            ));
             return;
         }
         let Some(client) = api_store.try_get_value() else {
@@ -129,10 +131,10 @@ pub(super) fn ReaderTopbarAndConfirm(
                     if err.requires_auth_redirect() {
                         let _ = on_auth_err.try_run(err);
                     } else {
-                        let _ = on_flash.try_run(format!(
+                        let _ = on_flash.try_run(FlashMessage::err(format!(
                             "Could not archive or restore the document: {}",
                             err.message
-                        ));
+                        )));
                     }
                 }
                 return;
@@ -141,18 +143,18 @@ pub(super) fn ReaderTopbarAndConfirm(
             let _ = set_archive_reason.try_set(String::new());
             match res {
                 Ok(_) => {
-                    let _ = on_flash.try_run(if is_archived {
-                        "Document restored.".to_string()
+                    let _ = on_flash.try_run(FlashMessage::ok(if is_archived {
+                        "Document restored."
                     } else {
-                        "Document archived.".to_string()
-                    });
+                        "Document archived."
+                    }));
                     let _ = on_reload_doc.try_run(());
                 }
                 Err(err) => {
                     if err.requires_auth_redirect() {
                         let _ = on_auth_err.try_run(err);
                     } else {
-                        let _ = on_flash.try_run(err.message);
+                        let _ = on_flash.try_run(FlashMessage::err(err.message));
                     }
                 }
             }

@@ -13,7 +13,7 @@ use self::account::AccountSettingsView;
 use self::agents::AgentsSettingsView;
 use self::approvals::SecretApprovalsView;
 use self::sources::{BoundSourceDraft, SourcesSettingsView};
-use crate::routes::{SettingsRoute, SettingsTab, ThemeMode};
+use crate::routes::{FlashMessage, SettingsRoute, SettingsTab, ThemeMode};
 
 #[component]
 pub fn SettingsView(
@@ -38,7 +38,7 @@ pub fn SettingsView(
     on_pending_count: Callback<usize>,
     theme: ReadSignal<ThemeMode>,
     set_theme: WriteSignal<ThemeMode>,
-    on_flash: impl Fn(String) + Copy + Send + Sync + 'static,
+    on_flash: Callback<FlashMessage>,
     on_auth_err: impl Fn(ApiClientError) + Copy + Send + Sync + 'static,
 ) -> impl IntoView {
     let active_tab = Memo::new(move |_| route.get().tab);

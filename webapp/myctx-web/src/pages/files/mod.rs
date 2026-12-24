@@ -26,7 +26,7 @@ use self::toolbar::{
 };
 use self::upload_picker::{FilesUploadPicker, UploadPickerState};
 use crate::components::ResolvedShellTopbar;
-use crate::routes::{ConsoleRoute, FileKindFilter};
+use crate::routes::{ConsoleRoute, FileKindFilter, FlashMessage};
 
 #[component]
 pub fn FilesView(
@@ -41,7 +41,7 @@ pub fn FilesView(
     uploads: UploadCapabilitiesView,
     on_update_route: Callback<(ConsoleRoute, bool)>,
     on_open_doc: impl Fn(Uuid) + Copy + Send + Sync + 'static,
-    on_flash: impl Fn(String) + Copy + Send + Sync + 'static,
+    on_flash: Callback<FlashMessage>,
     on_auth_err: impl Fn(ApiClientError) + Copy + Send + Sync + 'static,
 ) -> impl IntoView {
     let alive = AliveGuard::new();
@@ -195,7 +195,7 @@ pub fn FilesView(
         can_access_vault,
         uploads,
         Callback::new(move |()| fetch_page(None, false)),
-        Callback::new(on_flash),
+        on_flash,
         Callback::new(on_auth_err),
     );
 

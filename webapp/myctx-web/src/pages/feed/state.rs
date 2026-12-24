@@ -14,7 +14,7 @@ use super::model::{
     FeedItemKey, FeedRouteParams, FeedToast, compute_status_counts, filter_visible_hits, hit_key,
     is_batch_selectable,
 };
-use crate::routes::FeedStatusFilter;
+use crate::routes::{FeedStatusFilter, FlashMessage};
 
 pub(super) fn check_wide_split() -> bool {
     web_sys::window()
@@ -41,7 +41,7 @@ pub(super) struct FeedState {
     pub on_open_doc: Callback<Uuid>,
     pub on_open_sources_settings: Callback<()>,
     pub on_imported_doc: Callback<()>,
-    pub on_flash: Callback<String>,
+    pub on_flash: Callback<FlashMessage>,
     pub on_auth_err: Callback<ApiClientError>,
     pub selected_kind: ReadSignal<Option<SourceKindWire>>,
     pub set_selected_kind: WriteSignal<Option<SourceKindWire>>,
@@ -167,7 +167,7 @@ impl FeedState {
         on_open_doc: Callback<Uuid>,
         on_open_sources_settings: Callback<()>,
         on_imported_doc: Callback<()>,
-        on_flash: Callback<String>,
+        on_flash: Callback<FlashMessage>,
         on_auth_err: Callback<ApiClientError>,
     ) -> Self {
         let alive = AliveGuard::new();

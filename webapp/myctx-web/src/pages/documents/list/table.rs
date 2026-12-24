@@ -8,6 +8,7 @@ use wasm_bindgen::JsCast;
 
 use super::bulk::BulkSelectState;
 use super::model::{DocTableEntry, MAX_BULK_SELECT, build_doc_table_entries, is_archivable_row};
+use crate::routes::FlashMessage;
 
 #[component]
 pub(super) fn DocumentTable(
@@ -23,7 +24,7 @@ pub(super) fn DocumentTable(
     on_set_sort: Callback<String>,
     on_toggle_tag: Callback<String>,
     on_open: Callback<(Uuid, Option<SearchMatch>)>,
-    on_flash: Callback<String>,
+    on_flash: Callback<FlashMessage>,
 ) -> impl IntoView {
     let table_entries = Signal::derive(move || {
         let is_search = searching.get();
@@ -213,7 +214,7 @@ fn DocumentRow(
     set_expanded_hits: WriteSignal<BTreeSet<Uuid>>,
     on_toggle_tag: Callback<String>,
     on_open: Callback<(Uuid, Option<SearchMatch>)>,
-    on_flash: Callback<String>,
+    on_flash: Callback<FlashMessage>,
 ) -> impl IntoView {
     let id = doc.id;
     let ver = format!("v{}", doc.version);
@@ -317,9 +318,9 @@ fn DocumentRow(
                                                     set.insert(id);
                                                 } else {
                                                     input.set_checked(false);
-                                                    let _ = on_flash.try_run(format!(
+                                                    let _ = on_flash.try_run(FlashMessage::err(format!(
                                                         "You can select up to {MAX_BULK_SELECT} documents at once."
-                                                    ));
+                                                    )));
                                                 }
                                             } else {
                                                 set.remove(&id);

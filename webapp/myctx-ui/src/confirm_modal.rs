@@ -165,6 +165,31 @@ fn busy_label_for(confirm_label: &str) -> &'static str {
         "Signing out..."
     } else if lower.starts_with("unlink") {
         "Unlinking..."
+    } else if lower.starts_with("archive") {
+        "Archiving..."
+    } else if lower.starts_with("remove") {
+        "Removing..."
+    } else if lower.starts_with("revoke") {
+        "Revoking..."
+    } else if lower.starts_with("leave") {
+        "Leaving..."
+    } else if lower.starts_with("forget") {
+        "Forgetting..."
+    } else if lower.starts_with("restore") {
+        "Restoring..."
+    } else if lower.starts_with("make secret") || lower.starts_with("protect") {
+        "Protecting..."
+    } else if lower.starts_with("unprotect") {
+        "Unprotecting..."
+    } else if lower.starts_with("share") {
+        "Sharing..."
+    } else if lower.starts_with("reload") {
+        "Reloading..."
+    } else if lower.starts_with("step down")
+        || lower.starts_with("make owner")
+        || lower.starts_with("add owner")
+    {
+        "Updating..."
     } else {
         "Working..."
     }
@@ -179,6 +204,18 @@ mod tests {
         assert_eq!(busy_label_for("Delete document"), "Deleting...");
         assert_eq!(busy_label_for("SIGN OUT everywhere"), "Signing out...");
         assert_eq!(busy_label_for("Unlink circle"), "Unlinking...");
-        assert_eq!(busy_label_for("Archive"), "Working...");
+        assert_eq!(busy_label_for("Archive Circle"), "Archiving...");
+        assert_eq!(busy_label_for("Remove Member"), "Removing...");
+        assert_eq!(busy_label_for("Revoke all"), "Revoking...");
+        assert_eq!(busy_label_for("Leave Circle"), "Leaving...");
+        assert_eq!(busy_label_for("Forget"), "Forgetting...");
+        assert_eq!(busy_label_for("Restore v2"), "Restoring...");
+        assert_eq!(busy_label_for("Make secret"), "Protecting...");
+        assert_eq!(busy_label_for("Unprotect file"), "Unprotecting...");
+        assert_eq!(busy_label_for("Share secret"), "Sharing...");
+        assert_eq!(busy_label_for("Reload latest"), "Reloading...");
+        assert_eq!(busy_label_for("Step down"), "Updating...");
+        assert_eq!(busy_label_for("Make owner"), "Updating...");
+        assert_eq!(busy_label_for("Continue"), "Working...");
     }
 }

@@ -1,43 +1,12 @@
-use crate::routes::{ConsoleRoute, FlashKind, ThemeMode, extract_draft_token, extract_url_flash};
+use crate::routes::{
+    ConsoleRoute, FlashMessage, ThemeMode, extract_draft_token, extract_url_flash,
+};
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(super) struct FlashState {
-    pub kind: FlashKind,
-    pub text: String,
-}
-
-pub(super) fn classify_flash_kind(msg: &str) -> FlashKind {
-    let lower = msg.to_ascii_lowercase();
-    if lower.contains("failed")
-        || lower.contains("error")
-        || lower.contains("could not")
-        || lower.contains("unable")
-        || lower.contains("invalid")
-        || lower.contains("cannot")
-        || lower.contains("finish ")
-        || lower.contains("save or discard")
-        || lower.contains("wait for or cancel")
-        || lower.contains("not enabled")
-        || lower.contains("at most ")
-        || lower.contains("up to ")
-        || lower.contains("select a target")
-        || lower.contains("skipped ")
-        || lower.contains("rejected ")
-        || lower.contains("quota")
-        || lower.contains("conflict")
-        || lower.contains("warning")
-    {
-        FlashKind::Err
-    } else {
-        FlashKind::Ok
-    }
-}
-
-pub(super) fn read_initial_url_flash() -> Option<FlashState> {
+pub(super) fn read_initial_url_flash() -> Option<FlashMessage> {
     let search = web_sys::window()
         .and_then(|w| w.location().search().ok())
         .unwrap_or_default();
-    extract_url_flash(&search).map(|(kind, text)| FlashState { kind, text })
+    extract_url_flash(&search).map(|(kind, text)| FlashMessage { kind, text })
 }
 
 pub(super) fn set_document_title(title: &str) {
@@ -199,60 +168,4 @@ pub(super) fn is_mobile_viewport() -> bool {
     web_sys::window()
         .and_then(|w| w.match_media("(max-width: 959px)").ok().flatten())
         .is_some_and(|mql| mql.matches())
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn classify_flash_kind_identifies_error_and_warning_phrases() {
-        let error_messages = [
-            "Upload FAILED for report.pdf",
-            "Unexpected Error saving document",
-            "Could not reach server",
-            "Unable to open attachment",
-            "Invalid filename provided",
-            "Cannot delete archived record",
-            "Finish editing before navigating away",
-            "Save or discard your draft first",
-            "Wait for or cancel the active upload",
-            "Vault secrets are not enabled on this server",
-            "At most 20 tags are allowed",
-            "Choose a non-empty file up to 10 MB.",
-            "Select a target document first",
-            "Skipped 2 read-only documents",
-            "Rejected invalid upload",
-            "Storage quota exceeded",
-            "Version conflict detected",
-            "Warning: upload may still finish on the server.",
-        ];
-        error_messages.iter().for_each(|msg| {
-            assert_eq!(
-                classify_flash_kind(msg),
-                FlashKind::Err,
-                "expected FlashKind::Err for {msg:?}"
-            );
-        });
-    }
-
-    #[test]
-    fn classify_flash_kind_treats_neutral_and_success_messages_as_ok() {
-        let ok_messages = [
-            "",
-            "Saved changes.",
-            "Document archived.",
-            "Restored vault secret from v1 as v2.",
-            "Attached passport.pdf to \"Travel\".",
-            "Copied link to clipboard.",
-            "Finished uploading attachment.",
-        ];
-        ok_messages.iter().for_each(|msg| {
-            assert_eq!(
-                classify_flash_kind(msg),
-                FlashKind::Ok,
-                "expected FlashKind::Ok for {msg:?}"
-            );
-        });
-    }
 }

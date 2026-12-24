@@ -10,6 +10,7 @@ use myctx_wire::content::{ContentBulkArchiveRequest, ContentDocumentSummary};
 use uuid::Uuid;
 
 use super::model::{MAX_BULK_SELECT, is_archivable_row};
+use crate::routes::FlashMessage;
 
 #[derive(Clone, Copy)]
 pub(super) struct BulkSelectState {
@@ -135,7 +136,7 @@ pub(super) fn BulkActionBar(
     api_store: StoredValue<ConsoleApi>,
     alive: AliveGuard,
     on_reload: Callback<()>,
-    on_flash: Callback<String>,
+    on_flash: Callback<FlashMessage>,
     on_auth_err: Callback<ApiClientError>,
 ) -> impl IntoView {
     let confirm_bulk_archive = move |ev: ev::SubmitEvent| {
@@ -162,8 +163,10 @@ pub(super) fn BulkActionBar(
                     if err.requires_auth_redirect() {
                         let _ = on_auth_err.try_run(err);
                     } else {
-                        let _ = on_flash
-                            .try_run(format!("Could not archive documents: {}", err.message));
+                        let _ = on_flash.try_run(FlashMessage::err(format!(
+                            "Could not archive documents: {}",
+                            err.message
+                        )));
                     }
                 }
                 return;
@@ -192,7 +195,7 @@ pub(super) fn BulkActionBar(
                     } else {
                         format!("{} ({}).", parts[0], parts[1..].join(", "))
                     };
-                    let _ = on_flash.try_run(msg);
+                    let _ = on_flash.try_run(FlashMessage::ok(msg));
                     let _ = bulk.set_select_mode.try_set(false);
                     let _ = bulk.set_confirming_bulk.try_set(false);
                     let _ = bulk.set_bulk_reason.try_set(String::new());
@@ -245,7 +248,7 @@ pub(super) fn BulkActionBar(
                                     disabled=move || bulk.bulk_busy.get()
                                     on:click=move |_| bulk.set_confirming_bulk.set(false)
                                 >
-                                    "Back"
+                                    "Cancel"
                                 </button>
                                 <button
                                     type="submit"

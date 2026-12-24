@@ -17,7 +17,7 @@ use myctx_wire::content::{
 use uuid::Uuid;
 
 use super::model::{DocPanel, SECRET_AUTOHIDE_SECS, SECRET_VISIBLE_CAP, extract_secret_fields};
-use crate::routes::{ConsoleRoute, SettingsRoute};
+use crate::routes::{ConsoleRoute, FlashMessage, SettingsRoute};
 
 #[derive(Clone, Copy)]
 pub(super) struct InlineSecretController {
@@ -179,7 +179,7 @@ pub(super) fn InlineSecretSection(
     secrets_enabled: bool,
     on_open_panel: Callback<DocPanel>,
     on_navigate: Callback<ConsoleRoute>,
-    on_flash: Callback<String>,
+    on_flash: Callback<FlashMessage>,
 ) -> impl IntoView {
     view! {
         {move || secret.inline_secret_error.get().map(|err| view! {
@@ -210,11 +210,7 @@ pub(super) fn InlineSecretSection(
                                     <Icon name=IconName::Lock size=IconSize::Sm />
                                     <strong>"Vault secret"</strong>
                                     <span class="vault-v2-ver tabular">
-                                        {if sec.is_historical {
-                                            format!("v{} (historical)", sec.version)
-                                        } else {
-                                            format!("v{}", sec.version)
-                                        }}
+                                        {format!("v{}", sec.version)}
                                     </span>
                                 </span>
                                 <div class="vault-v2-actions">
@@ -366,9 +362,9 @@ pub(super) fn InlineSecretSection(
                                                                 class="btn btn-sm secret-copy-btn"
                                                                 on_click=Callback::new(move |()| {
                                                                     secret.secret_copy.copy(k_copy.clone(), &v_copy, move || {
-                                                                        let _ = on_flash.try_run(
-                                                                            "Could not copy the secret to the clipboard.".to_string(),
-                                                                        );
+                                                                        let _ = on_flash.try_run(FlashMessage::err(
+                                                                            "Unable to copy to clipboard.",
+                                                                        ));
                                                                     });
                                                                 })
                                                             />

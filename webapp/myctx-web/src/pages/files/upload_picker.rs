@@ -17,6 +17,7 @@ use wasm_bindgen::JsCast;
 use super::model::{
     UploadTargetMode, can_upload_any, initial_upload_target_mode, validate_staged_file_size,
 };
+use crate::routes::FlashMessage;
 
 #[derive(Clone, Copy)]
 pub(super) struct UploadPickerState {
@@ -51,7 +52,7 @@ pub(super) struct UploadPickerState {
     attach_target_doc: ReadSignal<Option<(Uuid, String, String)>>,
     set_attach_target_doc: WriteSignal<Option<(Uuid, String, String)>>,
     on_uploaded: Callback<()>,
-    on_flash: Callback<String>,
+    on_flash: Callback<FlashMessage>,
     on_auth_err: Callback<ApiClientError>,
 }
 
@@ -62,7 +63,7 @@ impl UploadPickerState {
         can_access_vault: Signal<bool>,
         uploads: UploadCapabilitiesView,
         on_uploaded: Callback<()>,
-        on_flash: Callback<String>,
+        on_flash: Callback<FlashMessage>,
         on_auth_err: Callback<ApiClientError>,
     ) -> Self {
         let initial_upload_mode = initial_upload_target_mode(&uploads);
@@ -166,7 +167,7 @@ impl UploadPickerState {
             ctrl.abort();
             let _ = self
                 .on_flash
-                .try_run(SINGLE_SHOT_CANCEL_WARNING.to_string());
+                .try_run(FlashMessage::err(SINGLE_SHOT_CANCEL_WARNING));
         }
     }
 
@@ -215,7 +216,7 @@ impl UploadPickerState {
                         if err.requires_auth_redirect() {
                             let _ = self.on_auth_err.try_run(err);
                         } else {
-                            let _ = self.on_flash.try_run(err.message);
+                            let _ = self.on_flash.try_run(FlashMessage::err(err.message));
                         }
                     }
                 }
@@ -229,7 +230,7 @@ impl UploadPickerState {
         }
         let size_bytes = file.size() as u64;
         if let Some(msg) = validate_staged_file_size(size_bytes, self.max_blob_bytes) {
-            let _ = self.on_flash.try_run(msg);
+            let _ = self.on_flash.try_run(FlashMessage::err(msg));
             return;
         }
         let name = file.name();
@@ -255,7 +256,7 @@ impl UploadPickerState {
             match UploadFilename::try_new(name_trimmed) {
                 Ok(valid) => Some(valid.into_inner()),
                 Err(err) => {
-                    let _ = self.on_flash.try_run(err.to_string());
+                    let _ = self.on_flash.try_run(FlashMessage::err(err.to_string()));
                     return;
                 }
             }
@@ -274,7 +275,7 @@ impl UploadPickerState {
         let Ok(ctrl) = web_sys::AbortController::new() else {
             let _ = self
                 .on_flash
-                .try_run("Failed to initialize upload controller.".to_string());
+                .try_run(FlashMessage::err("Failed to initialize upload controller."));
             return;
         };
         let signal = ctrl.signal();
@@ -311,24 +312,24 @@ impl UploadPickerState {
                     let _ = self.set_pending_filename.try_set(String::new());
                     let _ = self.set_attach_target_doc.try_set(None);
                     let _ = self.set_picking_upload.try_set(false);
-                    let _ = self.on_flash.try_run(msg);
+                    let _ = self.on_flash.try_run(FlashMessage::ok(msg));
                     let _ = self.on_uploaded.try_run(());
                 }
                 Err(err) => {
                     if err.aborted {
                         let _ = self
                             .on_flash
-                            .try_run(SINGLE_SHOT_CANCEL_WARNING.to_string());
+                            .try_run(FlashMessage::err(SINGLE_SHOT_CANCEL_WARNING));
                         return;
                     }
                     if err.requires_auth_redirect() {
                         let _ = self.on_auth_err.try_run(err);
                         return;
                     }
-                    let _ = self.on_flash.try_run(format!(
+                    let _ = self.on_flash.try_run(FlashMessage::err(format!(
                         "Upload failed for '{file_name_display}': {}",
                         err.message
-                    ));
+                    )));
                 }
             }
         });
@@ -342,7 +343,7 @@ impl UploadPickerState {
             self.set_uploading.set(false);
             let _ = self
                 .on_flash
-                .try_run(SINGLE_SHOT_CANCEL_WARNING.to_string());
+                .try_run(FlashMessage::err(SINGLE_SHOT_CANCEL_WARNING));
         }
     }
 }

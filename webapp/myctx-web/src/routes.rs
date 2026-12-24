@@ -924,6 +924,28 @@ pub enum FlashKind {
     Err,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FlashMessage {
+    pub kind: FlashKind,
+    pub text: String,
+}
+
+impl FlashMessage {
+    pub fn ok(text: impl Into<String>) -> Self {
+        Self {
+            kind: FlashKind::Ok,
+            text: text.into(),
+        }
+    }
+
+    pub fn err(text: impl Into<String>) -> Self {
+        Self {
+            kind: FlashKind::Err,
+            text: text.into(),
+        }
+    }
+}
+
 /// Extract an initial flash message from `?err=` or `?msg=` query parameters (e.g. after OIDC redirect).
 pub fn extract_url_flash(search: &str) -> Option<(FlashKind, String)> {
     let raw = search.strip_prefix('?').unwrap_or(search);
@@ -1393,6 +1415,20 @@ mod tests {
             Some((FlashKind::Ok, "Signed out".to_string()))
         );
         assert_eq!(extract_url_flash("?err=%20%20&msg=bad\nline"), None);
+        assert_eq!(
+            FlashMessage::ok("Attached error_report.pdf."),
+            FlashMessage {
+                kind: FlashKind::Ok,
+                text: "Attached error_report.pdf.".to_string(),
+            }
+        );
+        assert_eq!(
+            FlashMessage::err("Only document owners can archive or restore."),
+            FlashMessage {
+                kind: FlashKind::Err,
+                text: "Only document owners can archive or restore.".to_string(),
+            }
+        );
 
         assert!(ConsoleRoute::Settings(SettingsRoute::account()).is_settings_rail_route());
         assert!(ConsoleRoute::Settings(SettingsRoute::sources(None)).is_settings_rail_route());

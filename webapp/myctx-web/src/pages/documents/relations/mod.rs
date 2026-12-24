@@ -21,6 +21,7 @@ use myctx_wire::content::{
 use uuid::Uuid;
 
 use self::model::{PendingUnlink, RELATION_OPTIONS, group_related_documents, relation_label};
+use crate::routes::FlashMessage;
 
 #[component]
 pub fn RelationsPanel(
@@ -31,7 +32,7 @@ pub fn RelationsPanel(
     #[prop(optional)] on_import_email: Option<Callback<()>>,
     #[prop(optional)] on_links_mutated: Option<Callback<()>>,
     on_open_doc: Callback<Uuid>,
-    on_flash: Callback<String>,
+    on_flash: Callback<FlashMessage>,
     on_auth_err: Callback<ApiClientError>,
 ) -> impl IntoView {
     let alive = AliveGuard::new();
@@ -83,7 +84,7 @@ pub fn RelationsPanel(
                     } else if !silent {
                         let _ = set_data.try_set(Some(Err(err)));
                     } else {
-                        let _ = on_flash.try_run(err.message);
+                        let _ = on_flash.try_run(FlashMessage::err(err.message));
                     }
                 }
             }
@@ -254,7 +255,7 @@ pub fn RelationsPanel(
                     let _ = set_relation_input.try_set("related_to".to_string());
                     let _ = set_link_form_open.try_set(false);
                     let _ = set_submit_error.try_set(None);
-                    let _ = on_flash.try_run("Link added.".to_string());
+                    let _ = on_flash.try_run(FlashMessage::ok("Link added."));
                     if let Some(cb) = on_links_mutated {
                         let _ = cb.try_run(());
                     }
@@ -283,7 +284,7 @@ pub fn RelationsPanel(
             return;
         };
         let Ok(relation) = LinkRelation::try_new(target.relation) else {
-            let _ = on_flash.try_run("Invalid link relation.".to_string());
+            let _ = on_flash.try_run(FlashMessage::err("Invalid link relation."));
             set_pending_unlink.set(None);
             return;
         };
@@ -307,7 +308,7 @@ pub fn RelationsPanel(
             let _ = set_pending_unlink.try_set(None);
             match res {
                 Ok(_) => {
-                    let _ = on_flash.try_run("Link removed.".to_string());
+                    let _ = on_flash.try_run(FlashMessage::ok("Link removed."));
                     if let Some(cb) = on_links_mutated {
                         let _ = cb.try_run(());
                     }
@@ -317,7 +318,7 @@ pub fn RelationsPanel(
                     if err.requires_auth_redirect() {
                         let _ = on_auth_err.try_run(err);
                     } else {
-                        let _ = on_flash.try_run(err.message);
+                        let _ = on_flash.try_run(FlashMessage::err(err.message));
                     }
                 }
             }
@@ -353,13 +354,11 @@ pub fn RelationsPanel(
             {move || match data.get() {
                 None => view! { <LoadingBox message="Loading links..." /> }.into_any(),
                 Some(Err(err)) => view! {
-                    <div class="flush-error-block">
-                        <FlashError message=err.message />
-                        <button type="button" class="btn btn-sm" on:click=move |_| reload()>
-                            <Icon name=IconName::Refresh size=IconSize::Sm />
-                            <span>"Retry"</span>
-                        </button>
-                    </div>
+                    <FlashError
+                        message=err.message
+                        on_retry=Callback::new(move |()| reload())
+                        retry_icon=true
+                    />
                 }.into_any(),
                 Some(Ok(resp)) => {
                     let grouped = group_related_documents(resp.related);
@@ -370,8 +369,7 @@ pub fn RelationsPanel(
                     view! {
                         <>
                             <section class="section-block">
-                                <div class="section-head">
-                                    <h2>"Linked documents"</h2>
+                                <SectionHead title="Linked documents">
                                     <div class="section-head-actions">
                                         <Show when=move || can_write.get() && !link_form_open.get()>
                                             <button
@@ -400,7 +398,7 @@ pub fn RelationsPanel(
                                             None
                                         }}
                                     </div>
-                                </div>
+                                </SectionHead>
 
                                 <Show when=move || can_write.get() && link_form_open.get()>
                                     <form on:submit=add_link class="flush-form link-create-form">

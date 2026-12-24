@@ -378,17 +378,11 @@ pub(super) fn FeedWarningsAndError(state: FeedState) -> impl IntoView {
             })
         }}
         {move || state.feed_error.get().map(|err| view! {
-            <div class="flush-error-block">
-                <FlashError message=err />
-                <button
-                    type="button"
-                    class="btn btn-sm"
-                    on:click=move |_| state.fetch_feed(true, false)
-                >
-                    <Icon name=IconName::Refresh size=IconSize::Sm />
-                    <span>"Retry"</span>
-                </button>
-            </div>
+            <FlashError
+                message=err
+                on_retry=Callback::new(move |()| state.fetch_feed(true, false))
+                retry_icon=true
+            />
         })}
     }
 }

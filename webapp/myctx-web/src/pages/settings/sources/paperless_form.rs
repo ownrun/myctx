@@ -310,6 +310,7 @@ pub(super) fn PaperlessSourceEditor(
                                                 type="button"
                                                 class="filter-chip"
                                                 class:filter-chip-active=is_active
+                                                disabled=is_busy
                                                 on:click=move |_| toggle_discovered_tag(t_click.clone())
                                             >
                                                 {format!("#{tag}")}

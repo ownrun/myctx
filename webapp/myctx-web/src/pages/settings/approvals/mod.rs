@@ -10,7 +10,8 @@ use leptos::task::spawn_local;
 use myctx_http_client::{ApiClientError, ConsoleApi, build_file_download_url};
 use myctx_types::{AgentId, SecretFieldId};
 use myctx_ui::{
-    AliveGuard, ConfirmModal, GenCounter, Icon, IconName, IconSize, TimerSlot, consume_spa_click,
+    AliveGuard, ConfirmModal, FlashError, GenCounter, Icon, IconName, IconSize, LoadingBox,
+    TimerSlot, consume_spa_click,
 };
 use myctx_wire::agents::{ApprovalDecision, SecretApprovalView};
 use myctx_wire::content::{ApprovalAction, ApprovalDecisionRequest};
@@ -19,7 +20,7 @@ use uuid::Uuid;
 pub use self::model::*;
 use crate::app::{AppOverlayState, ShellContext};
 use crate::components::{SidebarExpandButton, TopbarSearchButton};
-use crate::routes::{SettingsRoute, SettingsTab, is_auth_redirect_error};
+use crate::routes::{FlashMessage, SettingsRoute, SettingsTab, is_auth_redirect_error};
 
 #[component]
 pub fn SecretApprovalsView(
@@ -31,7 +32,7 @@ pub fn SecretApprovalsView(
     on_select_route: Callback<SettingsRoute>,
     on_replace_route: Callback<SettingsRoute>,
     on_open_doc: Callback<Uuid>,
-    on_flash: impl Fn(String) + Copy + Send + Sync + 'static,
+    on_flash: Callback<FlashMessage>,
     on_auth_err: impl Fn(ApiClientError) + Copy + Send + Sync + 'static,
 ) -> impl IntoView {
     let alive = AliveGuard::new();
@@ -252,7 +253,8 @@ pub fn SecretApprovalsView(
                     let _ = on_replace_route.try_run(SettingsRoute::secrets(Some(field_id), None));
                 }
                 None => {
-                    on_flash("This grant is no longer available.".to_string());
+                    let _ =
+                        on_flash.try_run(FlashMessage::err("This grant is no longer available."));
                     let _ = on_replace_route.try_run(SettingsRoute::secrets(None, None));
                 }
             }
@@ -294,7 +296,7 @@ pub fn SecretApprovalsView(
                             "Approved. Go back to the chat and retry the request."
                         }
                     };
-                    on_flash(msg.to_string());
+                    let _ = on_flash.try_run(FlashMessage::ok(msg));
                     if alive_tok.load(Ordering::Acquire) {
                         trigger_refresh();
                     }
@@ -306,7 +308,10 @@ pub fn SecretApprovalsView(
                         if err.ambiguous && alive_tok.load(Ordering::Acquire) {
                             trigger_refresh();
                         }
-                        on_flash(format!("Unable to update secret access: {}", err.message));
+                        let _ = on_flash.try_run(FlashMessage::err(format!(
+                            "Unable to update secret access: {}",
+                            err.message
+                        )));
                     }
                 }
             }
@@ -346,7 +351,7 @@ pub fn SecretApprovalsView(
                         let _ = set_search.try_set(String::new());
                         trigger_refresh();
                     }
-                    on_flash("Secret access revoked.".to_string());
+                    let _ = on_flash.try_run(FlashMessage::ok("Secret access revoked."));
                 }
                 Err(err) => {
                     if is_auth_redirect_error(&err) {
@@ -355,7 +360,10 @@ pub fn SecretApprovalsView(
                         if err.ambiguous && alive_tok.load(Ordering::Acquire) {
                             trigger_refresh();
                         }
-                        on_flash(format!("Unable to revoke secret access: {}", err.message));
+                        let _ = on_flash.try_run(FlashMessage::err(format!(
+                            "Unable to revoke secret access: {}",
+                            err.message
+                        )));
                     }
                 }
             }
@@ -486,11 +494,16 @@ pub fn SecretApprovalsView(
                     </header>
                 })}
 
-                <div aria-live="polite">
-                    {move || load_error.get().map(|err| view! {
-                        <p class="warning">{err.message}</p>
-                    })}
-                </div>
+                {move || load_error.get().map(|err| view! {
+                    <FlashError
+                        message=err.message
+                        on_retry=Callback::new(move |()| {
+                            if !loading.get_untracked() && !busy.get_untracked() {
+                                trigger_refresh();
+                            }
+                        })
+                    />
+                })}
 
                 {move || {
                     let cur_route = route.get();
@@ -521,7 +534,7 @@ pub fn SecretApprovalsView(
                     };
 
                     if !loaded.get() && scoped_rows.is_empty() {
-                        return view! { <p>"Loading access..."</p> }.into_any();
+                        return view! { <LoadingBox message="Loading access..." /> }.into_any();
                     }
 
                     // Focused approval review card (`?tab=secrets#approval-<uuid>`)
@@ -726,7 +739,7 @@ pub fn SecretApprovalsView(
                                             view! {
                                                 <button
                                                     type="button"
-                                                    class="btn btn-sm"
+                                                    class="btn btn-sm btn-danger"
                                                     disabled=move || busy.get()
                                                     on:click=move |_| decide(row_id, ApprovalAction::Revoke)
                                                 >

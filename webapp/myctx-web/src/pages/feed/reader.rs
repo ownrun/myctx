@@ -351,16 +351,10 @@ pub(super) fn FeedReaderPane(state: FeedState, shell: ResolvedShellTopbar) -> im
                                     if let Some(err) = state.preview_error.get() {
                                         let h_retry = hit_for_retry.clone();
                                         return view! {
-                                            <div class="flush-error-block">
-                                                <FlashError message=err />
-                                                <button
-                                                    type="button"
-                                                    class="btn btn-sm"
-                                                    on:click=move |_| state.select_hit(h_retry.clone())
-                                                >
-                                                    "Retry"
-                                                </button>
-                                            </div>
+                                            <FlashError
+                                                message=err
+                                                on_retry=Callback::new(move |()| state.select_hit(h_retry.clone()))
+                                            />
                                         }
                                         .into_any();
                                     }

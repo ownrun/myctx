@@ -21,7 +21,7 @@ use myctx_wire::circles::{
 pub use self::model::CirclesCoordinator;
 use self::model::*;
 use crate::app::{AppOverlayState, ShellContext};
-use crate::routes::CircleRouteTarget;
+use crate::routes::{CircleRouteTarget, FlashMessage};
 
 #[component]
 pub fn CirclesView(
@@ -32,7 +32,7 @@ pub fn CirclesView(
     on_select_target: Callback<Option<CircleRouteTarget>>,
     on_open_space: impl Fn(SpaceName) + Copy + Send + Sync + 'static,
     on_mutated: Callback<()>,
-    on_flash: impl Fn(String) + Copy + Send + Sync + 'static,
+    on_flash: Callback<FlashMessage>,
     on_auth_err: impl Fn(ApiClientError) + Copy + Send + Sync + 'static,
 ) -> impl IntoView {
     let alive = AliveGuard::new();
@@ -225,7 +225,7 @@ pub fn CirclesView(
                 .try_update(|m| m.mark_ambiguous(circle_name, epoch, msg.clone()));
             let _ = on_mutated.try_run(());
             coordinator.notify_changed();
-            on_flash(msg);
+            let _ = on_flash.try_run(FlashMessage::err(msg));
             return;
         }
         let _ = coordinator
@@ -234,7 +234,10 @@ pub fn CirclesView(
         if is_alive && same_selection {
             let _ = inline_error.try_set(Some(err.message));
         } else {
-            on_flash(format!("{context_label} failed: {}", err.message));
+            let _ = on_flash.try_run(FlashMessage::err(format!(
+                "{context_label} failed: {}",
+                err.message
+            )));
         }
     };
 
@@ -295,9 +298,9 @@ pub fn CirclesView(
                         let _ = set_invite_member.try_set(String::new());
                         let _ = set_invite_role.try_set("write".to_string());
                     }
-                    on_flash(format!(
+                    let _ = on_flash.try_run(FlashMessage::ok(format!(
                         "Added {typed_member} to \"{typed_circle}\" as {typed_role}."
-                    ));
+                    )));
                 }
                 Err(err) => {
                     handle_mutation_error(
@@ -367,9 +370,9 @@ pub fn CirclesView(
                     }
                     let _ = on_mutated.try_run(());
                     coordinator.notify_changed();
-                    on_flash(format!(
+                    let _ = on_flash.try_run(FlashMessage::ok(format!(
                         "Updated {typed_member}'s role in \"{typed_circle}\" to {typed_role}."
-                    ));
+                    )));
                 }
                 Err(err) => {
                     handle_mutation_error(
@@ -451,9 +454,13 @@ pub fn CirclesView(
                         } else {
                             String::new()
                         };
-                        on_flash(format!("Left circle \"{typed_circle}\"{detached}."));
+                        let _ = on_flash.try_run(FlashMessage::ok(format!(
+                            "Left circle \"{typed_circle}\"{detached}."
+                        )));
                     } else {
-                        on_flash(format!("Removed {typed_member} from \"{typed_circle}\"."));
+                        let _ = on_flash.try_run(FlashMessage::ok(format!(
+                            "Removed {typed_member} from \"{typed_circle}\"."
+                        )));
                     }
                 }
                 Err(err) => {
@@ -519,11 +526,11 @@ pub fn CirclesView(
                     if archive && !coordinator.include_archived.get_untracked() && same_selection {
                         navigate_target(None);
                     }
-                    on_flash(if archive {
+                    let _ = on_flash.try_run(FlashMessage::ok(if archive {
                         format!("Archived circle \"{typed_circle}\".")
                     } else {
                         format!("Restored circle \"{typed_circle}\".")
-                    });
+                    }));
                 }
                 Err(err) => {
                     let verb = if archive { "Archiving" } else { "Restoring" };
@@ -653,7 +660,9 @@ pub fn CirclesView(
                             navigate_target(next_target);
                         }
                     }
-                    on_flash(format!("Created circle \"{created_name}\"."));
+                    let _ = on_flash.try_run(FlashMessage::ok(format!(
+                        "Created circle \"{created_name}\"."
+                    )));
                 }
                 Err(err) => {
                     handle_mutation_error(
@@ -730,7 +739,8 @@ pub fn CirclesView(
                     }
                     let _ = on_mutated.try_run(());
                     coordinator.notify_changed();
-                    on_flash(format!("Saved settings for \"{cname}\"."));
+                    let _ = on_flash
+                        .try_run(FlashMessage::ok(format!("Saved settings for \"{cname}\".")));
                 }
                 Err(err) => {
                     handle_mutation_error(
@@ -799,20 +809,14 @@ pub fn CirclesView(
     let render_refresh_error = move || {
         load_error.get().map(|err| {
             view! {
-                <div class="flash flash-err" role="alert">
-                    <span class="flash-content">
-                        <span class="flash-icon"><Icon name=IconName::Alert size=IconSize::Sm /></span>
-                        <span>{format!("Refresh failed: {}", err.message)}</span>
-                    </span>
-                    <button
-                        type="button"
-                        class="btn btn-sm"
-                        disabled=move || loading.get()
-                        on:click=move |_| load_circles(coordinator.include_archived.get_untracked())
-                    >
-                        "Retry"
-                    </button>
-                </div>
+                <FlashError
+                    message=format!("Refresh failed: {}", err.message)
+                    on_retry=Callback::new(move |()| {
+                        if !loading.get_untracked() {
+                            load_circles(coordinator.include_archived.get_untracked());
+                        }
+                    })
+                />
             }
         })
     };
@@ -985,24 +989,38 @@ pub fn CirclesView(
                                     {render_refresh_error}
                                     {move || {
                                         let name = target_store.get_value();
-                                        let msg = if loading.get() {
-                                            format!("Loading circle \"{name}\"...")
+                                        if loading.get() {
+                                            view! { <LoadingBox message=format!("Loading circle \"{name}\"...") /> }.into_any()
                                         } else {
-                                            format!("Circle \"{name}\" is not visible in the current list.")
-                                        };
-                                        view! { <LoadingBox message=msg /> }
+                                            let show_archived_btn = !coordinator.include_archived.get();
+                                            view! {
+                                                <EmptyState
+                                                    title=format!("Circle \"{name}\" is not visible in the current list.")
+                                                    description="It may be archived, removed, or unavailable to this account."
+                                                >
+                                                    <div class="quick-starts">
+                                                        {show_archived_btn.then(|| view! {
+                                                            <button
+                                                                type="button"
+                                                                class="btn btn-sm"
+                                                                on:click=move |_| coordinator.include_archived.set(true)
+                                                            >
+                                                                "Show archived circles"
+                                                            </button>
+                                                        })}
+                                                        <button
+                                                            type="button"
+                                                            class="btn btn-sm"
+                                                            on:click=move |_| navigate_target(None)
+                                                        >
+                                                            "Back to Circles"
+                                                        </button>
+                                                    </div>
+                                                </EmptyState>
+                                            }
+                                            .into_any()
+                                        }
                                     }}
-                                    <Show when=move || !loading.get() && !coordinator.include_archived.get()>
-                                        <div class="circles-footer-toggle">
-                                            <button
-                                                type="button"
-                                                class="inline-link"
-                                                on:click=move |_| coordinator.include_archived.set(true)
-                                            >
-                                                "Show archived circles"
-                                            </button>
-                                        </div>
-                                    </Show>
                                 </>
                             }
                         }
@@ -1049,8 +1067,7 @@ pub fn CirclesView(
                         })}
 
                         <section class="section-block" aria-label="Circle overview">
-                            <div class="section-head">
-                                <h2>"Overview"</h2>
+                            <SectionHead title="Overview">
                                 {move || (!is_archived.get()).then(|| {
                                     let space_parsed = SpaceName::try_new(target_store.get_value()).ok();
                                     space_parsed.map(|sp| {
@@ -1072,7 +1089,7 @@ pub fn CirclesView(
                                         }
                                     })
                                 })}
-                            </div>
+                            </SectionHead>
 
                             <form class="surface-box" on:submit=on_save_settings>
                                 {move || settings_error.get().map(|err| view! {
@@ -1580,7 +1597,7 @@ pub fn CirclesView(
                     {move || match list_state.get() {
                         0 => {
                             if load_error.get().is_some() {
-                                view! { <FlashError message="Could not load circles." /> }.into_any()
+                                ().into_any()
                             } else {
                                 view! { <LoadingBox message="Loading circles..." /> }.into_any()
                             }

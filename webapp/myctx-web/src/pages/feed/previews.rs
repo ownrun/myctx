@@ -1,5 +1,6 @@
 use leptos::prelude::*;
 use myctx_ui::{
+    DropdownAlign, DropdownMenu, DropdownOption, DropdownSize, DropdownVariant, FlashError,
     FlushRadioRow, Icon, IconName, IconSize, MarkdownBodyView, QuietCheckbox, SectionHead,
     format_bytes, format_email_date, format_relative_past,
 };
@@ -9,10 +10,52 @@ use myctx_wire::sources::{
 
 use super::model::{extract_sender_display, format_thread_member_date, member_preview_key};
 use super::state::FeedState;
-use crate::routes::ConsoleRoute;
+use crate::routes::{ConsoleRoute, FlashMessage};
+
+const FEED_LINK_RELATIONS: &[(&str, &str, &str)] = &[
+    (
+        "evidence_for",
+        "Evidence for",
+        "Supports a claim, application, or filing",
+    ),
+    (
+        "part_of",
+        "Part of",
+        "This document belongs to a parent dossier or trip",
+    ),
+    (
+        "related_to",
+        "Related to",
+        "General association between documents",
+    ),
+    (
+        "supersedes",
+        "Supersedes",
+        "Replaces an older physical or legal document",
+    ),
+];
+
+fn feed_relation_label(raw: &str) -> String {
+    FEED_LINK_RELATIONS
+        .iter()
+        .find(|(val, _, _)| *val == raw)
+        .map_or_else(|| raw.replace('_', " "), |(_, lbl, _)| (*lbl).to_string())
+}
 
 #[component]
 pub(super) fn FeedCustomizeForm(state: FeedState, hit: EmailFeedHitView) -> impl IntoView {
+    let relation_dropdown_options = Signal::derive(move || {
+        let cur = state.link_relation.get();
+        FEED_LINK_RELATIONS
+            .iter()
+            .map(|(val, lbl, hint)| {
+                DropdownOption::new(*val, *lbl)
+                    .hint(*hint)
+                    .checked(cur == *val)
+            })
+            .collect::<Vec<_>>()
+    });
+
     view! {
         <form
             class="flush-form feed-customize-form"
@@ -26,6 +69,7 @@ pub(super) fn FeedCustomizeForm(state: FeedState, hit: EmailFeedHitView) -> impl
                 <button
                     type="button"
                     class="btn btn-ghost btn-compact"
+                    disabled=move || state.mutating.get()
                     on:click=move |_| state.set_customize_open.set(false)
                 >
                     "Close"
@@ -38,6 +82,7 @@ pub(super) fn FeedCustomizeForm(state: FeedState, hit: EmailFeedHitView) -> impl
                         id="feed-import-title"
                         type="text"
                         maxlength="240"
+                        disabled=move || state.mutating.get()
                         prop:value=move || state.import_title.get()
                         on:input=move |ev| state.set_import_title.set(event_target_value(&ev))
                     />
@@ -49,6 +94,7 @@ pub(super) fn FeedCustomizeForm(state: FeedState, hit: EmailFeedHitView) -> impl
                         type="text"
                         maxlength="200"
                         placeholder="travel, receipts"
+                        disabled=move || state.mutating.get()
                         prop:value=move || state.import_tags.get()
                         on:input=move |ev| state.set_import_tags.set(event_target_value(&ev))
                     />
@@ -83,22 +129,23 @@ pub(super) fn FeedCustomizeForm(state: FeedState, hit: EmailFeedHitView) -> impl
                                     </button>
                                 </div>
                                 <div class="link-form-controls u-mt-6">
-                                    <select
-                                        class="text-input"
-                                        aria-label="Link relation"
-                                        prop:value=move || state.link_relation.get()
-                                        on:change=move |ev| state.set_link_relation.set(event_target_value(&ev))
-                                    >
-                                        <option value="evidence_for">"Evidence for"</option>
-                                        <option value="part_of">"Part of"</option>
-                                        <option value="related_to">"Related to"</option>
-                                        <option value="supersedes">"Supersedes"</option>
-                                    </select>
+                                    <DropdownMenu
+                                        label=Signal::derive(move || feed_relation_label(&state.link_relation.get()))
+                                        aria_label="Link relation"
+                                        sheet_title="Relation"
+                                        options=relation_dropdown_options
+                                        disabled=Signal::derive(move || state.mutating.get())
+                                        on_select=Callback::new(move |val: String| state.set_link_relation.set(val))
+                                        variant=DropdownVariant::Select
+                                        size=DropdownSize::Md
+                                        align=DropdownAlign::Left
+                                    />
                                     <input
                                         type="text"
                                         class="link-note-input"
                                         aria-label="Link note"
                                         placeholder="Optional link note..."
+                                        disabled=move || state.mutating.get()
                                         prop:value=move || state.link_note.get()
                                         on:input=move |ev| state.set_link_note.set(event_target_value(&ev))
                                     />
@@ -114,6 +161,7 @@ pub(super) fn FeedCustomizeForm(state: FeedState, hit: EmailFeedHitView) -> impl
                                 class="link-search-input"
                                 aria-label="Search documents to link"
                                 placeholder="Search documents to link..."
+                                disabled=move || state.mutating.get()
                                 prop:value=move || state.doc_search_q.get()
                                 on:input=move |ev| {
                                     let next_q = event_target_value(&ev);
@@ -145,6 +193,7 @@ pub(super) fn FeedCustomizeForm(state: FeedState, hit: EmailFeedHitView) -> impl
                                                         type="button"
                                                         class="link-search-hit"
                                                         role="option"
+                                                        disabled=move || state.mutating.get()
                                                         on:click=move |_| {
                                                             state.set_link_target_id.set(Some(id));
                                                             state.set_link_target_label.set(Some(lbl_click.clone()));
@@ -172,6 +221,7 @@ pub(super) fn FeedCustomizeForm(state: FeedState, hit: EmailFeedHitView) -> impl
                 <button
                     type="button"
                     class="btn btn-sm"
+                    disabled=move || state.mutating.get()
                     on:click=move |_| state.set_customize_open.set(false)
                 >
                     "Cancel"
@@ -411,16 +461,13 @@ pub(super) fn EmailThreadPreviewBody(state: FeedState, hit: EmailFeedHitView) ->
                                             view! { <p class="hint feed-thread-loading">"Loading message..."</p> }.into_any()
                                         } else if let Some(err) = err_opt {
                                             view! {
-                                                <div class="flush-error-block feed-thread-error">
-                                                    <div class="flash flash-err" role="alert"><span>{err}</span></div>
-                                                    <button
-                                                        type="button"
-                                                        class="btn btn-sm"
-                                                        on:click=move |_| state.load_thread_member_preview(src_id, m_retry_inner.clone())
-                                                    >
-                                                        "Retry"
-                                                    </button>
-                                                </div>
+                                                <FlashError
+                                                    message=err
+                                                    extra_class="feed-thread-error"
+                                                    on_retry=Callback::new(move |()| {
+                                                        state.load_thread_member_preview(src_id, m_retry_inner.clone());
+                                                    })
+                                                />
                                             }
                                             .into_any()
                                         } else if let Some(prev) = prev_opt {
@@ -461,7 +508,7 @@ pub(super) fn EmailThreadPreviewBody(state: FeedState, hit: EmailFeedHitView) ->
                                                                         if let ConsoleRoute::Document { id, .. } = ConsoleRoute::from_search(href.trim_start_matches('/')) {
                                                                             let _ = state.on_open_doc.try_run(id);
                                                                         } else if !web_sys::window().is_some_and(|w| w.location().assign(&href).is_ok()) {
-                                                                            let _ = state.on_flash.try_run("Could not open the link.".to_string());
+                                                                            let _ = state.on_flash.try_run(FlashMessage::err("Could not open the link."));
                                                                         }
                                                                     })
                                                                 />
@@ -619,7 +666,7 @@ pub(super) fn SingleEmailPreviewBody(
                     if let ConsoleRoute::Document { id, .. } = ConsoleRoute::from_search(href.trim_start_matches('/')) {
                         let _ = state.on_open_doc.try_run(id);
                     } else if !web_sys::window().is_some_and(|w| w.location().assign(&href).is_ok()) {
-                        let _ = state.on_flash.try_run("Could not open the link.".to_string());
+                        let _ = state.on_flash.try_run(FlashMessage::err("Could not open the link."));
                     }
                 })
             />

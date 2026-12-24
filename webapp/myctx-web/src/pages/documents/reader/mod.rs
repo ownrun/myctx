@@ -38,7 +38,7 @@ use super::relations::RelationsPanel;
 use super::secret::SecretPanel;
 use crate::app::AppOverlayState;
 use crate::editor::EditorState;
-use crate::routes::{ConsoleRoute, FeedStatusFilter};
+use crate::routes::{ConsoleRoute, FeedStatusFilter, FlashMessage};
 use crate::search_preview::DocumentFocusTarget;
 
 #[component]
@@ -61,7 +61,7 @@ pub fn DocumentReaderView(
     on_navigate: Callback<ConsoleRoute>,
     on_replace_route: Callback<ConsoleRoute>,
     on_back: impl Fn(Option<SpaceName>) + Copy + Send + Sync + 'static,
-    on_flash: Callback<String>,
+    on_flash: Callback<FlashMessage>,
     on_unsaved: impl Fn(bool) + Copy + Send + Sync + 'static,
     on_auth_err: Callback<ApiClientError>,
 ) -> impl IntoView {
@@ -279,7 +279,7 @@ pub fn DocumentReaderView(
             && ed.editing
         {
             body_copy.copy(&ed.draft_body, move || {
-                let _ = on_flash_cb.try_run("Unable to copy to clipboard.".to_string());
+                let _ = on_flash_cb.try_run(FlashMessage::err("Unable to copy to clipboard."));
             });
             return;
         }
@@ -288,7 +288,7 @@ pub fn DocumentReaderView(
         };
         if !doc.body_truncated {
             body_copy.copy(&doc.body, move || {
-                let _ = on_flash_cb.try_run("Unable to copy to clipboard.".to_string());
+                let _ = on_flash_cb.try_run(FlashMessage::err("Unable to copy to clipboard."));
             });
             return;
         }
@@ -316,15 +316,18 @@ pub fn DocumentReaderView(
                         let _ = set_doc_state.try_set(Some(Ok(full)));
                     }
                     body_copy.copy(&body, move || {
-                        let _ = on_flash_cb.try_run("Unable to copy to clipboard.".to_string());
+                        let _ =
+                            on_flash_cb.try_run(FlashMessage::err("Unable to copy to clipboard."));
                     });
                 }
                 Err(err) => {
                     if err.requires_auth_redirect() {
                         let _ = on_auth_err_cb.try_run(err);
                     } else {
-                        let _ = on_flash_cb
-                            .try_run(format!("Failed loading full body to copy: {}", err.message));
+                        let _ = on_flash_cb.try_run(FlashMessage::err(format!(
+                            "Failed loading full body to copy: {}",
+                            err.message
+                        )));
                     }
                 }
             }
@@ -336,19 +339,20 @@ pub fn DocumentReaderView(
 
     let open_panel = move |panel: DocPanel| -> bool {
         if panel != DocPanel::Reader && edit.is_editing.get_untracked() {
-            let _ = on_flash_cb.try_run("Finish editing before switching panels.".to_string());
+            let _ =
+                on_flash_cb.try_run(FlashMessage::err("Finish editing before switching panels."));
             return false;
         }
         if panel != DocPanel::Secret && secret_dirty.get_untracked() {
-            let _ = on_flash_cb.try_run(
-                "Save or discard unsaved secret edits before switching panels.".to_string(),
-            );
+            let _ = on_flash_cb.try_run(FlashMessage::err(
+                "Save or discard unsaved secret edits before switching panels.",
+            ));
             return false;
         }
         if panel != DocPanel::Files && upload_busy.get_untracked() {
-            let _ = on_flash_cb.try_run(
-                "Wait for or cancel the active upload before switching panels.".to_string(),
-            );
+            let _ = on_flash_cb.try_run(FlashMessage::err(
+                "Wait for or cancel the active upload before switching panels.",
+            ));
             return false;
         }
         if panel != DocPanel::Reader {
@@ -635,8 +639,9 @@ pub fn DocumentReaderView(
                     {
                         ev.prevent_default();
                         if open_panel(DocPanel::Files) {
-                            let _ = on_flash_cb
-                                .try_run("Drop your file in the Attachments panel to upload.".to_string());
+                            let _ = on_flash_cb.try_run(FlashMessage::ok(
+                                "Drop your file in the Attachments panel to upload.",
+                            ));
                         }
                     }
                 }
