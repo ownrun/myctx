@@ -69,7 +69,15 @@ BEGIN
     ('repo review',repeat('word ',1598)||'the repo review goes on '||repeat('filler ',2000),'%the repo review goes on%'),
     ('repo review',repeat('word ',1638)||'the repo review goes on '||repeat('filler ',2000),'%the repo review goes on%'),
     ('cafe',repeat('Straße ',5000)||'the Café here'||repeat(' tail',3000),'%the Café here%'),
-    ('of the',repeat('filler ',4000)||'of the end','%of the end');
+    ('of the',repeat('filler ',4000)||'of the end','%of the end'),
+    -- The words together win over a part that has both words apart.
+    ('repo review','repo then review '||repeat('filler ',4000)||'one repo review here','%one repo review here'),
+    -- No part has both words, so the first one with either is shown.
+    ('repo review',repeat('filler ',4000)||'a repo here '||repeat('filler ',4000)||'review','%a repo here%'),
+    ('repo review',repeat('filler ',4000)||'report '||repeat('filler ',100)||'a repo here','%a repo here'),
+    ('repo',repeat('filler ',30000)||'the repo is here','%the repo is here'),
+    -- A match at the start of a part keeps the words before it.
+    ('repo review',repeat('word ',1598)||'lead up to the repo '||repeat('filler ',100)||'review '||repeat('filler ',2000),'%lead up to the repo%');
   INSERT INTO vault.file_pages(file_id,checksum,extractor,page_no,body)
     SELECT f.id,f.checksum,1,10+l.n,l.body FROM vault.files f CROSS JOIN long_page l WHERE f.id=pdf;
   SELECT string_agg(l.n||': '||context.page_excerpt(p.body,l.q,p.sections),E'\n') INTO wrong
@@ -91,6 +99,13 @@ BEGIN
     RAISE EXCEPTION 'a language change left old sections';
   END IF;
   PERFORM context.search_set_languages(ARRAY['english']::regconfig[]);
+
+  -- New text replaces the parts.
+  UPDATE vault.file_pages SET body=repeat('filler ',4000)||'fresh words' WHERE file_id=pdf AND page_no=11;
+  IF (SELECT context.page_excerpt(body,'fresh words',sections) FROM vault.file_pages
+      WHERE file_id=pdf AND page_no=11) NOT LIKE '%fresh words' THEN
+    RAISE EXCEPTION 'changed page kept its old sections';
+  END IF;
 
   -- New text makes the old embedding wrong.
   UPDATE vault.file_pages SET body='replacement' WHERE file_id=pdf;

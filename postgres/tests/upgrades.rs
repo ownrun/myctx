@@ -367,7 +367,8 @@ async fn verify_native_embeddings(pool: &sqlx::PgPool, admin: &sqlx::PgPool) -> 
 async fn verify_page_words(pool: &sqlx::PgPool) -> Result<()> {
     pool.execute(
         "INSERT INTO vault.file_pages(file_id,checksum,extractor,page_no,body)
-         SELECT id,checksum,1,1,'Annual rental agreement' FROM vault.files WHERE filename='item.txt';
+         SELECT id,checksum,1,1,'Annual rental agreement' FROM vault.files WHERE filename='item.txt'
+         UNION ALL SELECT id,checksum,1,2,repeat('filler ',4000) FROM vault.files WHERE filename='item.txt';
          INSERT INTO context.target_embeddings
            (document_id,model,file_id,label,page_no,extractor,chunk_no,start_char,end_char,embedding)
          SELECT document_id,'compatible/v1/2/page',id,filename,1,1,0,0,6,ARRAY[-0.5,3]::real[]
@@ -388,11 +389,12 @@ async fn verify_page_words(pool: &sqlx::PgPool) -> Result<()> {
     cmd_migrate(pool).await?;
     let preserved: bool = sqlx::query_scalar(
         "SELECT EXISTS (SELECT FROM vault.file_pages p JOIN context.target_embeddings t USING (file_id,page_no)
-         WHERE p.terms @@ context.page_query('agreement rental') AND t.model='compatible/v1/2/page')",
+         WHERE p.terms @@ context.page_query('agreement rental') AND t.model='compatible/v1/2/page')
+         AND (SELECT cardinality(sections)>1 FROM vault.file_pages WHERE page_no=2)",
     )
     .fetch_one(pool)
     .await?;
-    assert!(preserved, "upgrade lost page words or embeddings");
+    assert!(preserved, "upgrade lost page words, sections or embeddings");
     Ok(())
 }
 
