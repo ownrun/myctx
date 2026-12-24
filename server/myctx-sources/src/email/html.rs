@@ -1,14 +1,7 @@
 pub const MAX_PARSE_PART_BYTES: usize = 1024 * 1024;
 
 pub fn truncate_utf8_bytes(s: &str, max_bytes: usize) -> &str {
-    if s.len() <= max_bytes {
-        return s;
-    }
-    let mut end = max_bytes;
-    while end > 0 && !s.is_char_boundary(end) {
-        end -= 1;
-    }
-    &s[..end]
+    &s[..s.floor_char_boundary(max_bytes)]
 }
 
 fn is_invisible_or_bidi(c: char) -> bool {
@@ -29,11 +22,14 @@ pub fn html_to_plain_text(html: &str) -> String {
     let html = truncate_utf8_bytes(html, MAX_PARSE_PART_BYTES);
     let mut out = String::with_capacity((html.len() / 2).min(64 * 1024));
     let bytes = html.as_bytes();
-    let mut i = 0;
     let mut skip_until: Option<&'static str> = None;
     let mut no_more_gt = false;
 
-    while i < bytes.len() {
+    std::iter::successors(Some(0usize), |&start| {
+        let mut i = start;
+        if i >= bytes.len() {
+            return None;
+        }
         if let Some(end_tag) = skip_until {
             if bytes[i] == b'<'
                 && bytes[i..]
@@ -44,12 +40,12 @@ pub fn html_to_plain_text(html: &str) -> String {
                 if let Some(close_rel) = bytes[i..].iter().position(|&b| b == b'>') {
                     i += close_rel + 1;
                     skip_until = None;
-                    continue;
+                    return Some(i);
                 }
                 no_more_gt = true;
             }
             i += 1;
-            continue;
+            return Some(i);
         }
 
         if bytes[i] == b'<' && !no_more_gt {
@@ -58,10 +54,10 @@ pub fn html_to_plain_text(html: &str) -> String {
                 if tag_raw.trim_start().starts_with("!--") {
                     if let Some(end_comment) = html[i..].find("-->") {
                         i += end_comment + 3;
-                        continue;
+                        return Some(i);
                     }
                     // Unterminated comment: stop safely in O(1).
-                    break;
+                    return None;
                 }
 
                 let tag_name = tag_raw
@@ -91,7 +87,7 @@ pub fn html_to_plain_text(html: &str) -> String {
                     _ => {}
                 }
                 i += close_rel + 1;
-                continue;
+                return Some(i);
             }
             no_more_gt = true;
         }
@@ -101,8 +97,9 @@ pub fn html_to_plain_text(html: &str) -> String {
         if !is_invisible_or_bidi(ch) {
             out.push(ch);
         }
-        i += ch.len_utf8();
-    }
+        Some(i + ch.len_utf8())
+    })
+    .for_each(|_| ());
 
     let decoded = html_escape::decode_html_entities(&out);
     let sanitized: String = decoded
@@ -119,7 +116,7 @@ pub fn normalize_whitespace(input: &str) -> String {
         .replace('\r', "\n");
     let mut out = String::with_capacity(sanitized.len());
     let mut consecutive_blank = 0usize;
-    for line in sanitized.lines() {
+    sanitized.lines().for_each(|line| {
         let trimmed = line.trim();
         if trimmed.is_empty() {
             consecutive_blank += 1;
@@ -133,7 +130,7 @@ pub fn normalize_whitespace(input: &str) -> String {
             }
             out.push_str(trimmed);
         }
-    }
+    });
     out.trim().to_string()
 }
 

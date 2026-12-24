@@ -48,9 +48,9 @@ pub fn render_encryption_toml_snippet(
     ));
     out.push_str("]\n");
     out.push_str("recipients = [\n");
-    for r in recipients {
+    recipients.iter().for_each(|r| {
         out.push_str(&format!("  \"{}\",\n", r.as_str()));
-    }
+    });
     out.push_str("]\n");
     out
 }
@@ -1357,29 +1357,27 @@ pub async fn run_keys_rotate_gen_reencrypt_encrypted(
     let mut bytes_reencrypted = 0u64;
     let mut failures = Vec::new();
 
-    for outcome in outcomes {
-        match outcome {
-            RotateGenRowOutcome::SkippedOtherGen => {
-                skipped_other_gen = skipped_other_gen.saturating_add(1);
-            }
-            RotateGenRowOutcome::DryRunMatched => {
-                matched_from_gen = matched_from_gen.saturating_add(1);
-            }
-            RotateGenRowOutcome::Reencrypted { bytes } => {
-                matched_from_gen = matched_from_gen.saturating_add(1);
-                reencrypted = reencrypted.saturating_add(1);
-                bytes_reencrypted = bytes_reencrypted.saturating_add(bytes);
-            }
-            RotateGenRowOutcome::SkippedConcurrentChange => {
-                matched_from_gen = matched_from_gen.saturating_add(1);
-                skipped_concurrent_change = skipped_concurrent_change.saturating_add(1);
-            }
-            RotateGenRowOutcome::Failed(f) => {
-                failed = failed.saturating_add(1);
-                failures.push(f);
-            }
+    outcomes.into_iter().for_each(|outcome| match outcome {
+        RotateGenRowOutcome::SkippedOtherGen => {
+            skipped_other_gen = skipped_other_gen.saturating_add(1);
         }
-    }
+        RotateGenRowOutcome::DryRunMatched => {
+            matched_from_gen = matched_from_gen.saturating_add(1);
+        }
+        RotateGenRowOutcome::Reencrypted { bytes } => {
+            matched_from_gen = matched_from_gen.saturating_add(1);
+            reencrypted = reencrypted.saturating_add(1);
+            bytes_reencrypted = bytes_reencrypted.saturating_add(bytes);
+        }
+        RotateGenRowOutcome::SkippedConcurrentChange => {
+            matched_from_gen = matched_from_gen.saturating_add(1);
+            skipped_concurrent_change = skipped_concurrent_change.saturating_add(1);
+        }
+        RotateGenRowOutcome::Failed(f) => {
+            failed = failed.saturating_add(1);
+            failures.push(f);
+        }
+    });
     failures.sort_by_key(|f| f.file_id);
 
     Ok(RotateGenReencryptReport {

@@ -256,16 +256,18 @@ impl SourceSyncEngine {
         let save_attachments = req.save_attachments;
         let mut sorted_messages: Vec<(String, u32, ParsedEmail)> =
             tokio::task::spawn_blocking(move || {
-                let mut out = Vec::with_capacity(fetched_messages.len());
-                for msg in fetched_messages {
-                    let parsed = parse_email_for_import(
-                        &msg.raw_rfc822,
-                        save_attachments,
-                        None,
-                        max_attachment_bytes,
-                    )?;
-                    out.push((msg.folder, msg.uid, parsed));
-                }
+                let out = fetched_messages
+                    .into_iter()
+                    .map(|msg| {
+                        let parsed = parse_email_for_import(
+                            &msg.raw_rfc822,
+                            save_attachments,
+                            None,
+                            max_attachment_bytes,
+                        )?;
+                        Ok((msg.folder, msg.uid, parsed))
+                    })
+                    .collect::<Result<Vec<_>, AppError>>()?;
                 Ok::<_, AppError>(out)
             })
             .await
@@ -698,14 +700,14 @@ pub async fn query_source_import_stats(
 
     let mut prefix_to_id: HashMap<String, Uuid> = HashMap::with_capacity(source_ids.len());
     let mut patterns: Vec<String> = Vec::with_capacity(source_ids.len() * 3);
-    for &id in source_ids {
+    source_ids.iter().for_each(|&id| {
         let src32 = id.simple().to_string();
         if prefix_to_id.insert(src32.clone(), id).is_none() {
             patterns.push(format!("email:{src32}:%"));
             patterns.push(format!("thread:{src32}:%"));
             patterns.push(format!("paperless:{src32}:%"));
         }
-    }
+    });
 
     let tx_ctx = TxContext::read_only(
         auth.user_id,
@@ -730,11 +732,11 @@ pub async fn query_source_import_stats(
                 .map_err(AppError::from_sqlx)?;
 
                 let mut counts: HashMap<String, i64> = HashMap::with_capacity(count_rows.len());
-                for row in count_rows {
+                count_rows.into_iter().for_each(|row| {
                     let src32: String = row.get("src32");
                     let cnt: i64 = row.get("cnt");
                     counts.insert(src32, cnt);
-                }
+                });
 
                 let recent_rows = sqlx::query(
                     "WITH ranked AS (
@@ -767,7 +769,7 @@ pub async fn query_source_import_stats(
                 .map_err(AppError::from_sqlx)?;
 
                 let mut recents: HashMap<String, Vec<SourceImportedEmailSummary>> = HashMap::new();
-                for row in recent_rows {
+                recent_rows.into_iter().for_each(|row| {
                     let src32: String = row.get("src32");
                     recents
                         .entry(src32)
@@ -779,7 +781,7 @@ pub async fn query_source_import_stats(
                             updated_at: row.get("updated_at"),
                             link_count: row.get("link_count"),
                         });
-                }
+                });
 
                 Ok((counts, recents))
             })
@@ -787,7 +789,7 @@ pub async fn query_source_import_stats(
         .await?;
 
     let mut out: HashMap<Uuid, SourceImportStats> = HashMap::with_capacity(prefix_to_id.len());
-    for (src32, id) in prefix_to_id {
+    prefix_to_id.into_iter().for_each(|(src32, id)| {
         let imported_count = counts.get(&src32).copied().unwrap_or(0);
         let recent_imported = recents.get(&src32).cloned().unwrap_or_default();
         out.insert(
@@ -797,7 +799,7 @@ pub async fn query_source_import_stats(
                 recent_imported,
             },
         );
-    }
+    });
     Ok(out)
 }
 

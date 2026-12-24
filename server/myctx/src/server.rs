@@ -265,12 +265,16 @@ pub fn redact_log_path(path: &str) -> Cow<'_, str> {
 }
 
 fn build_mcp_cors(config: &Config) -> Result<CorsLayer> {
-    let mut origins = Vec::with_capacity(config.server.canonical_allowed_origins().len());
-    for raw in config.server.canonical_allowed_origins() {
-        let hv = HeaderValue::from_str(raw)
-            .with_context(|| format!("invalid CORS allowed origin header value: {raw:?}"))?;
-        origins.push(hv);
-    }
+    let origins = config
+        .server
+        .canonical_allowed_origins()
+        .iter()
+        .map(|raw| {
+            let hv = HeaderValue::from_str(raw)
+                .with_context(|| format!("invalid CORS allowed origin header value: {raw:?}"))?;
+            Ok(hv)
+        })
+        .collect::<Result<Vec<_>>>()?;
 
     Ok(CorsLayer::new()
         .allow_origin(AllowOrigin::list(origins))
@@ -416,24 +420,15 @@ async fn readyz(State(state): State<HealthState>, headers: HeaderMap) -> Respons
             tokio::time::timeout(
                 Duration::from_secs(2),
                 tokio::task::spawn_blocking(move || {
-                    for (root, is_enc) in local_stores {
-                        let Ok(meta) = std::fs::symlink_metadata(&root) else {
-                            return false;
+                    local_stores.into_iter().all(|(root, is_enc)| {
+                        let is_dir = std::fs::symlink_metadata(&root)
+                            .is_ok_and(|meta| meta.file_type().is_dir());
+                        let has_marker = || {
+                            std::fs::symlink_metadata(root.join(LOCAL_STORE_MARKER_FILE))
+                                .is_ok_and(|meta| meta.file_type().is_file())
                         };
-                        if !meta.file_type().is_dir() {
-                            return false;
-                        }
-                        if is_enc {
-                            let marker = root.join(LOCAL_STORE_MARKER_FILE);
-                            let Ok(m_meta) = std::fs::symlink_metadata(&marker) else {
-                                return false;
-                            };
-                            if !m_meta.file_type().is_file() {
-                                return false;
-                            }
-                        }
-                    }
-                    true
+                        is_dir && (!is_enc || has_marker())
+                    })
                 }),
             )
             .await

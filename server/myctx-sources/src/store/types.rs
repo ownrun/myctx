@@ -247,15 +247,16 @@ impl ImapSourceConfig {
 
         let mut seen_folders = BTreeSet::new();
         let mut clean_folders = Vec::new();
-        for raw in &self.folders {
+        self.folders.iter().try_for_each(|raw| {
             if raw.trim().is_empty() {
-                continue;
+                return Ok::<_, AppError>(());
             }
             let canonical = ImapFolder::try_new(raw)?.into_inner();
             if seen_folders.insert(canonical.clone()) {
                 clean_folders.push(canonical);
             }
-        }
+            Ok::<_, AppError>(())
+        })?;
         if clean_folders.is_empty() {
             clean_folders.push("INBOX".to_string());
         }
@@ -281,7 +282,7 @@ impl ImapSourceConfig {
             )));
         }
         let mut clean_rules = Vec::with_capacity(self.sender_rules.len());
-        for rule in &self.sender_rules {
+        self.sender_rules.iter().try_for_each(|rule| {
             let from = rule.from_contains.trim().to_lowercase();
             let subj = rule
                 .subject_contains
@@ -289,7 +290,7 @@ impl ImapSourceConfig {
                 .map(|s| s.trim().to_lowercase())
                 .filter(|s| !s.is_empty());
             if from.is_empty() && subj.is_none() {
-                continue;
+                return Ok::<_, AppError>(());
             }
             if from.chars().count() > 200 || from.chars().any(char::is_control) {
                 return Err(AppError::BadRequest(
@@ -309,7 +310,8 @@ impl ImapSourceConfig {
                 subject_contains: subj,
                 tags,
             });
-        }
+            Ok::<_, AppError>(())
+        })?;
         self.sender_rules = clean_rules;
 
         if self.only_matching_rules && self.sender_rules.is_empty() {
@@ -329,7 +331,7 @@ impl ImapSourceConfig {
     /// Format sender rules into a compact human-editable line format (`from_contains=tag1,tag2`).
     pub fn format_rules_lines(&self) -> String {
         let mut lines = Vec::with_capacity(self.sender_rules.len());
-        for r in &self.sender_rules {
+        self.sender_rules.iter().for_each(|r| {
             let matcher = match &r.subject_contains {
                 Some(subj) if !r.from_contains.is_empty() => {
                     format!("{}|{}", r.from_contains, subj)
@@ -342,7 +344,7 @@ impl ImapSourceConfig {
             } else {
                 lines.push(format!("{}={}", matcher, r.tags.join(",")));
             }
-        }
+        });
         lines.join("\n")
     }
 }
@@ -350,10 +352,10 @@ impl ImapSourceConfig {
 /// Parse user-entered multi-line sender rules (`from_contains[|subject_contains]=tag1,tag2`).
 pub fn parse_sender_rules_lines(raw: &str) -> Result<Vec<SenderRule>, AppError> {
     let mut rules = Vec::new();
-    for line in raw.lines() {
+    raw.lines().for_each(|line| {
         let trimmed = line.trim();
         if trimmed.is_empty() || trimmed.starts_with('#') {
-            continue;
+            return;
         }
         let (matcher_part, tags_part) = match trimmed.split_once('=') {
             Some((m, t)) => (m.trim(), t.trim()),
@@ -373,7 +375,7 @@ pub fn parse_sender_rules_lines(raw: &str) -> Result<Vec<SenderRule>, AppError> 
             subject_contains: subj_part.filter(|s| !s.is_empty()).map(str::to_string),
             tags,
         });
-    }
+    });
     Ok(rules)
 }
 

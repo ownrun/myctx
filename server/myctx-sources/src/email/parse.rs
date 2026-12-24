@@ -176,20 +176,21 @@ pub fn parse_rfc5322_with_selection(
         .collect();
 
     if let AttachmentSelection::Indices(indices) = selection {
-        for &idx in indices {
+        indices.iter().try_for_each(|&idx| {
             if idx >= parts.len() {
                 return Err(ParseEmailWithSelectionError::InvalidAttachmentIndex {
                     index: idx,
                     count: parts.len(),
                 });
             }
-        }
+            Ok::<_, ParseEmailWithSelectionError>(())
+        })?;
     }
 
     let mut attachments = Vec::new();
     let mut summaries = Vec::with_capacity(parts.len());
     let max_attachment_usize = usize::try_from(max_attachment_bytes).unwrap_or(usize::MAX);
-    for (idx, part) in parts.into_iter().enumerate() {
+    parts.into_iter().enumerate().for_each(|(idx, part)| {
         let is_inline = is_inline_part(&part);
         let decoded_len = part.decoded_len();
         let raw_name = part.attachment_name().unwrap_or("attachment");
@@ -249,7 +250,7 @@ pub fn parse_rfc5322_with_selection(
             importable,
             is_inline,
         });
-    }
+    });
 
     Ok((
         ParsedEmail {
@@ -639,32 +640,34 @@ fn format_address_list(
     let mut display_parts = Vec::new();
     let mut addr_haystack = Vec::new();
     let mut name_haystack = Vec::new();
-    for mailbox in addr.mailboxes().take(MAX_ADDRESSES_PER_HEADER) {
-        let name = mailbox
-            .name()
-            .map(|s| clean_single_line(s, 100))
-            .filter(|s| !s.is_empty());
-        let email = mailbox
-            .address()
-            .map(|s| clean_single_line(s, 180))
-            .filter(|s| !s.is_empty());
-        match (name, email) {
-            (Some(n), Some(e)) => {
-                name_haystack.push(n.to_lowercase());
-                addr_haystack.push(e.to_lowercase());
-                display_parts.push(format!("{n} <{e}>"));
+    addr.mailboxes()
+        .take(MAX_ADDRESSES_PER_HEADER)
+        .for_each(|mailbox| {
+            let name = mailbox
+                .name()
+                .map(|s| clean_single_line(s, 100))
+                .filter(|s| !s.is_empty());
+            let email = mailbox
+                .address()
+                .map(|s| clean_single_line(s, 180))
+                .filter(|s| !s.is_empty());
+            match (name, email) {
+                (Some(n), Some(e)) => {
+                    name_haystack.push(n.to_lowercase());
+                    addr_haystack.push(e.to_lowercase());
+                    display_parts.push(format!("{n} <{e}>"));
+                }
+                (None, Some(e)) => {
+                    addr_haystack.push(e.to_lowercase());
+                    display_parts.push(e);
+                }
+                (Some(n), None) => {
+                    name_haystack.push(n.to_lowercase());
+                    display_parts.push(n);
+                }
+                (None, None) => {}
             }
-            (None, Some(e)) => {
-                addr_haystack.push(e.to_lowercase());
-                display_parts.push(e);
-            }
-            (Some(n), None) => {
-                name_haystack.push(n.to_lowercase());
-                display_parts.push(n);
-            }
-            (None, None) => {}
-        }
-    }
+        });
     if display_parts.is_empty() {
         let disp = if unknown_fallback {
             "Unknown".to_string()

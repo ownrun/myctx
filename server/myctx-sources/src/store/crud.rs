@@ -115,7 +115,7 @@ pub async fn get_enabled_source_for_sync(
 
 fn collect_valid_source_rows(rows: Vec<sqlx::postgres::PgRow>) -> Vec<SourceRecord> {
     let mut out = Vec::with_capacity(rows.len());
-    for row in rows {
+    rows.into_iter().for_each(|row| {
         let row_id: Option<Uuid> = row.try_get("id").ok();
         match parse_source_row(row) {
             Ok(src) => out.push(src),
@@ -127,7 +127,7 @@ fn collect_valid_source_rows(rows: Vec<sqlx::postgres::PgRow>) -> Vec<SourceReco
                 );
             }
         }
-    }
+    });
     out
 }
 
