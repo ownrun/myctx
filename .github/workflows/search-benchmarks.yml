@@ -73,13 +73,12 @@ jobs:
           fi
       - name: Measure search latency and database work
         env:
-          BASE_SHA: ${{ github.event.pull_request.base.sha }}
           WORKLOAD: ${{ inputs.workload }}
         run: |
           set -euo pipefail
           args=()
-          if [[ -n "$BASE_SHA" ]]; then
-            args=(--base "$BASE_SHA")
+          if [[ "$GITHUB_EVENT_NAME" == pull_request ]]; then
+            args=(--base HEAD^1)
           elif [[ "$GITHUB_EVENT_NAME" == schedule ]]; then
             args=(--workload growth --history "$RUNNER_TEMP/previous/history.json")
           elif [[ "$GITHUB_EVENT_NAME" == workflow_dispatch ]]; then
