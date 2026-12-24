@@ -205,7 +205,7 @@ jobs:
         with:
           cache-directories: ~/.dylint_drivers
       - name: Run workspace Dylint rules
-        run: .github/ci/dylint.sh
+        run: .github/ci/dylint.sh --install
 
   rust:
     needs: checks
