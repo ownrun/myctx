@@ -1,5 +1,11 @@
 # Changelog
 
+## v0.1.8
+
+Attachment previews for long files now index word lists by page section so search can generate excerpts without reading entire pages.
+
+The WebAssembly console builds on demand instead of committing generated assets to Git, splits stylesheets into ordered domain partials, decomposes shell, feed, document, and file views into reusable `myctx-ui` components and testable models, and caches the web build stage in CI.
+
 ## v0.1.7
 
 The embedded Web Console now runs on Leptos WebAssembly with unified UI widgets and pure-Rust Chrome end-to-end browser tests, replacing the Svelte frontend.
