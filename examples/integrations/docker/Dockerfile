@@ -3,7 +3,7 @@
 # Build from repository root:
 #   docker build -f examples/integrations/docker/Dockerfile -t myctx:latest .
 
-FROM rust:1.100.1-slim-bookworm@sha256:47145dcd375f5f2a29b245a79009b5a341c6001cf42e9bff5f5e5ab9f4abf16a AS builder
+FROM rust:1.100.1-slim-bookworm@sha256:47145dcd375f5f2a29b245a79009b5a341c6001cf42e9bff5f5e5ab9f4abf16a AS base
 
 ARG TARGETARCH
 ARG TRUNK_VERSION=0.22.2
@@ -45,7 +45,28 @@ RUN set -eu; \
     tar xzf /tmp/binaryen.tar.gz -C /usr/local/bin --strip-components=2 "binaryen-version_${BINARYEN_VERSION}/bin/wasm-opt"; \
     rm -f /tmp/trunk.tar.gz /tmp/wbg.tar.gz /tmp/binaryen.tar.gz
 
-# Copy workspace manifests and crates required to build the Wasm console and unified myctx binary.
+# Build the WebAssembly console bundle (offline Trunk, path-remapped). Cargo needs every workspace member
+# to resolve, so stub the server crates. Server source edits then reuse this layer.
+FROM base AS web
+ARG TARGETARCH
+COPY Cargo.toml Cargo.lock ./
+COPY --parents postgres/Cargo.toml server/*/Cargo.toml server/*/benches ./
+RUN for crate in postgres server/*; do mkdir -p "$crate/src" && touch "$crate/src/lib.rs"; done
+COPY domain ./domain
+COPY --exclude=**/dist --exclude=myctx-browser-tests/tests webapp ./webapp
+RUN --mount=type=cache,id=myctx-cargo-registry,target=/usr/local/cargo/registry \
+    --mount=type=cache,id=myctx-cargo-git,target=/usr/local/cargo/git \
+    --mount=type=cache,id=myctx-cargo-target-${TARGETARCH},target=/src/target,sharing=locked \
+    find domain webapp -type f -exec touch {} + && \
+    cargo fetch --locked --target wasm32-unknown-unknown && \
+    cd webapp/myctx-web && \
+    CARGO_INCREMENTAL=0 \
+    RUSTFLAGS="--remap-path-prefix=/root=/env --remap-path-prefix=/usr/local/rustup=/rustc --remap-path-prefix=/usr/local/cargo=/cargo --remap-path-prefix=/src=/myctx" \
+    trunk build --offline --locked --release
+
+FROM base AS builder
+ARG TARGETARCH
+# Copy workspace manifests and crates required to build the unified myctx binary.
 COPY Cargo.toml Cargo.lock ./
 COPY postgres/Cargo.toml ./postgres/
 COPY postgres/src/lib.rs ./postgres/src/
@@ -53,17 +74,13 @@ COPY postgres/migrations ./postgres/migrations
 COPY domain ./domain
 COPY server ./server
 COPY --exclude=**/dist --exclude=myctx-browser-tests/tests webapp ./webapp
+COPY --from=web /src/webapp/myctx-web/dist ./webapp/myctx-web/dist
 
-# Build a fresh WebAssembly console bundle (offline Trunk, path-remapped) and embed it into the server binary.
+# Embed the console bundle into the server binary.
 RUN --mount=type=cache,id=myctx-cargo-registry,target=/usr/local/cargo/registry \
     --mount=type=cache,id=myctx-cargo-git,target=/usr/local/cargo/git \
     --mount=type=cache,id=myctx-cargo-target-${TARGETARCH},target=/src/target,sharing=locked \
     find domain server webapp postgres/migrations -type f -exec touch {} + && \
-    cargo fetch --locked --target wasm32-unknown-unknown && \
-    (cd webapp/myctx-web && \
-      CARGO_INCREMENTAL=0 \
-      RUSTFLAGS="--remap-path-prefix=/root=/env --remap-path-prefix=/usr/local/rustup=/rustc --remap-path-prefix=/usr/local/cargo=/cargo --remap-path-prefix=/src=/myctx" \
-      trunk build --offline --locked --release) && \
     CARGO_INCREMENTAL=0 CARGO_PROFILE_RELEASE_STRIP=symbols cargo build --release --locked -p myctx --bin myctx && \
     install -D -m 0755 target/release/myctx /out/bin/myctx && \
     ln -s /usr/local/bin/myctx /out/bin/myctx-mcp && \

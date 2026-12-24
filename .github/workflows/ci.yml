@@ -211,6 +211,10 @@ jobs:
   webapp:
     needs: checks
     if: needs.checks.outputs.webapp == 'true'
+    strategy:
+      fail-fast: false
+      matrix:
+        suite: [host, browser]
     runs-on: blacksmith-4vcpu-ubuntu-2604
     steps:
       - name: Checkout
@@ -228,10 +232,11 @@ jobs:
       - name: Cache Cargo artifacts
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
-          shared-key: ci-debug-${{ github.job }}
+          shared-key: ci-debug-${{ github.job }}-${{ matrix.suite }}
           cache-on-failure: true
 
       - name: Check Wasm and run host tests
+        if: matrix.suite == 'host'
         run: |
           set -euo pipefail
           cargo clippy -p myctx-text --all-targets --locked -- -D warnings
@@ -241,7 +246,9 @@ jobs:
           cargo test -p myctx-text -p myctx-http-client -p myctx-ui -p myctx-web --locked
           cargo test -p myctx-browser-tests --lib --locked
       - uses: ./.github/actions/build-web
+        if: matrix.suite == 'browser'
       - name: Run pure-Rust Chrome E2E suite on the Wasm bundle
+        if: matrix.suite == 'browser'
         run: cargo test --locked -p myctx-browser-tests --test wasm -- --test-threads=4
 
   postgres:
