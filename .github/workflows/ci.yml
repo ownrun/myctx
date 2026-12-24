@@ -205,9 +205,7 @@ jobs:
         with:
           cache-directories: ~/.dylint_drivers
       - name: Run workspace Dylint rules
-        run: |
-          cargo install --locked --version 6.7.0 cargo-dylint
-          .github/ci/dylint.sh
+        run: .github/ci/dylint.sh
 
   rust:
     needs: checks

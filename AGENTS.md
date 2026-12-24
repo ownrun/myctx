@@ -93,7 +93,6 @@ cargo test --locked -p myctx-files -p myctx-sources -p myctx-store --test links 
 # For the encrypted restore drill set MYCTX_TEST_POSTGRES_CONTAINER to that service's container ID.
 cargo test --locked -p myctx --test operations -- --ignored
 CARGO_INCREMENTAL=0 cargo test -p myctx-types --no-default-features --locked
-cargo install --locked --version 6.7.0 cargo-dylint
 bash .github/ci/dylint.sh
 bash .github/ci/dependencies.sh
 cargo deny check bans licenses sources advisories
