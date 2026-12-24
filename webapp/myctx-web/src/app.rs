@@ -19,7 +19,6 @@ use myctx_wire::content::{
 };
 use myctx_wire::sources::{SourceDefaultsView, SourceKindWire, SourceView};
 use uuid::Uuid;
-use wasm_bindgen::JsCast;
 
 use crate::components::{CommandPalette, ShortcutsModal};
 use crate::pages::circles::{CirclesCoordinator, CirclesView};
@@ -277,22 +276,7 @@ fn is_mobile_viewport() -> bool {
         .is_some_and(|mql| mql.matches())
 }
 
-fn focus_inline_filter_input() -> bool {
-    let Some(el) = web_sys::window()
-        .and_then(|w| w.document())
-        .and_then(|d| d.query_selector("input[data-inline-filter=\"true\"]").ok())
-        .flatten()
-    else {
-        return false;
-    };
-    if let Ok(input) = el.dyn_into::<web_sys::HtmlInputElement>()
-        && myctx_ui::hooks::try_focus(&input)
-    {
-        input.select();
-        return true;
-    }
-    false
-}
+use myctx_ui::hooks::focus_inline_filter_input;
 
 #[component]
 pub fn App() -> impl IntoView {

@@ -8,15 +8,15 @@ use super::*;
 #[test]
 fn embedded_webapp_assets_are_non_empty_versioned_and_strict_csp_compliant() {
     let assets = &*ASSETS;
+    assert!(assets.index_html.contains("name=\"color-scheme\""));
     assert!(assets.index_html.contains("href=\"/icon.svg\""));
+    assert!(assets.index_html.contains("sizes=\"128x128\""));
     assert!(assets.index_html.contains("href=\"/favicon.ico\""));
     assert!(assets.index_html.contains(&assets.app_js.path));
     assert!(assets.index_html.contains(&assets.app_css.path));
-    assert!(assets.index_html.contains(&assets.wasm_js.path));
     assert!(assets.index_html.contains(&assets.app_js.sri));
     assert!(assets.index_html.contains(&assets.app_css.sri));
-    assert!(assets.index_html.contains(&assets.wasm_js.sri));
-    assert!(assets.app_js_body.contains(&assets.wasm_js.path));
+    assert!(UI_WASM_JS.contains("function __wbg_init("));
     assert!(assets.app_js_body.contains(&assets.wasm_bg.path));
     assert!(assets.app_js_body.contains(&assets.wasm_bg.sri));
     assert!(assets.app_js_body.contains("Unable to load myctx"));
@@ -56,11 +56,6 @@ async fn asset_routes_serve_immutable_etags_304_and_404_for_mismatched_hashes() 
             "text/css; charset=utf-8",
         ),
         (
-            assets.wasm_js.path.as_str(),
-            assets.wasm_js.etag.as_str(),
-            "text/javascript; charset=utf-8",
-        ),
-        (
             assets.wasm_bg.path.as_str(),
             assets.wasm_bg.etag.as_str(),
             "application/wasm",
@@ -83,6 +78,7 @@ async fn asset_routes_serve_immutable_etags_304_and_404_for_mismatched_hashes() 
             .oneshot(
                 Request::builder()
                     .uri(path)
+                    .header(header::IF_NONE_MATCH, "\"other\"")
                     .header(header::IF_NONE_MATCH, etag)
                     .body(Body::empty())?,
             )

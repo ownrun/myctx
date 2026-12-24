@@ -71,7 +71,11 @@ def check_dist_hygiene(dist_dir=WEB_DIST_DIR):
         wasm_bytes = wasm_path.read_bytes()
         if not wasm_bytes.startswith(b"\0asm"):
             errors.append(f"{wasm_path}: invalid WebAssembly magic header")
+    expected_files = set(WEB_REQUIRED_OUTPUTS) | {WEB_MANIFEST_NAME}
     for file_path in sorted(p for p in dist_path.rglob("*") if p.is_file()):
+        rel = file_path.relative_to(dist_path).as_posix()
+        if rel not in expected_files:
+            errors.append(f"{file_path}: unexpected extra file in WebAssembly dist directory")
         data = file_path.read_bytes()
         match = FORBIDDEN_PATH_RE.search(data)
         if match:
@@ -129,8 +133,13 @@ def compute_web_inputs_sha256(root=Path(".")):
         hasher.update(b"\0")
 
     root_toml = tomllib.loads((root_path / "Cargo.toml").read_text(encoding="utf-8"))
-    profile = root_toml.get("profile", {}).get("web-release", {})
-    feed("profile:web-release", json.dumps(profile, sort_keys=True).encode("utf-8"))
+    for label, section in (
+        ("profile:release", root_toml.get("profile", {}).get("release", {})),
+        ("profile:web-release", root_toml.get("profile", {}).get("web-release", {})),
+        ("workspace:package", root_toml.get("workspace", {}).get("package", {})),
+        ("workspace:dependencies", root_toml.get("workspace", {}).get("dependencies", {})),
+    ):
+        feed(label, json.dumps(section, sort_keys=True).encode("utf-8"))
 
     closure = _web_lockfile_closure(root_path / "Cargo.lock")
     feed("lock:myctx-web", json.dumps(closure, sort_keys=True).encode("utf-8"))
@@ -179,7 +188,9 @@ def check_web_manifest(root=Path("."), dist_dir=WEB_DIST_DIR):
         return errors
 
     style_src = root_path / WEB_STYLE_SRC
-    if style_src.is_file() and (dist_path / "style.css").read_bytes() != style_src.read_bytes():
+    if not style_src.is_file():
+        errors.append(f"{style_src}: missing source stylesheet")
+    elif (dist_path / "style.css").read_bytes() != style_src.read_bytes():
         errors.append(
             f"{dist_path / 'style.css'}: out of sync with {WEB_STYLE_SRC}; rebuild with ./scripts/build-web.sh"
         )
@@ -195,8 +206,18 @@ def check_web_manifest(root=Path("."), dist_dir=WEB_DIST_DIR):
         recorded = json.loads(manifest_path.read_text(encoding="utf-8"))
     except json.JSONDecodeError as exc:
         return [f"{manifest_path}: invalid JSON ({exc})"]
+    if not isinstance(recorded, dict):
+        return [f"{manifest_path}: expected a JSON object"]
 
     expected = build_web_manifest(root_path, dist_path)
+    if recorded.get("schema_version") != expected["schema_version"]:
+        errors.append(
+            f"{manifest_path}: unsupported schema_version; rebuild with ./scripts/build-web.sh"
+        )
+    if set(recorded.keys()) != set(expected.keys()):
+        errors.append(
+            f"{manifest_path}: unexpected keys in WebAssembly build manifest; rebuild with ./scripts/build-web.sh"
+        )
     if recorded.get("inputs_sha256") != expected["inputs_sha256"]:
         errors.append(
             f"{manifest_path}: committed WebAssembly bundle is stale relative to webapp/domain inputs; rebuild with ./scripts/build-web.sh"

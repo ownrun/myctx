@@ -18,35 +18,41 @@ pub fn FlashError(
         format!("flash flash-err {extra_class}")
     };
 
+    let has_actions = on_retry.is_some() || on_dismiss.is_some();
+
     view! {
         <div class=cls role="alert">
             <span class="flash-content">
                 <span class="flash-icon"><Icon name=IconName::Alert size=IconSize::Sm /></span>
                 <span>{message}</span>
             </span>
-            {on_retry.map(|cb| view! {
-                <button
-                    type="button"
-                    class="btn btn-sm"
-                    on:click=move |_| {
-                        let _ = cb.try_run(());
-                    }
-                >
-                    {retry_icon.then(|| view! { <Icon name=IconName::Refresh size=IconSize::Sm /> })}
-                    <span>"Retry"</span>
-                </button>
-            })}
-            {on_dismiss.map(|cb| view! {
-                <button
-                    type="button"
-                    class="icon-btn"
-                    aria-label=dismiss_label
-                    on:click=move |_| {
-                        let _ = cb.try_run(());
-                    }
-                >
-                    <Icon name=IconName::Close size=IconSize::Sm />
-                </button>
+            {has_actions.then(|| view! {
+                <div class="u-flex u-gap-8 u-items-center">
+                    {on_retry.map(|cb| view! {
+                        <button
+                            type="button"
+                            class="btn btn-sm"
+                            on:click=move |_| {
+                                let _ = cb.try_run(());
+                            }
+                        >
+                            {retry_icon.then(|| view! { <Icon name=IconName::Refresh size=IconSize::Sm /> })}
+                            <span>"Retry"</span>
+                        </button>
+                    })}
+                    {on_dismiss.map(|cb| view! {
+                        <button
+                            type="button"
+                            class="icon-btn"
+                            aria-label=dismiss_label
+                            on:click=move |_| {
+                                let _ = cb.try_run(());
+                            }
+                        >
+                            <Icon name=IconName::Close size=IconSize::Sm />
+                        </button>
+                    })}
+                </div>
             })}
         </div>
     }

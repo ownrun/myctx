@@ -7,9 +7,9 @@ use leptos::task::spawn_local;
 use myctx_http_client::{ApiClientError, ConsoleApi};
 use myctx_types::{SourcePrefix, SpaceName};
 use myctx_ui::{
-    AliveGuard, DropdownAlign, DropdownMenu, DropdownOption, DropdownVariant, EmptyState,
-    FlashError, GenCounter, Icon, IconName, IconSize, JsTimeoutHandle, LoadingBox, MascotScene,
-    clean_browse_snippet, format_relative_past, has_blocking_dialog, is_typing_target,
+    ActiveFilterChip, AliveGuard, DropdownAlign, DropdownMenu, DropdownOption, DropdownVariant,
+    EmptyState, FlashError, GenCounter, Icon, IconName, IconSize, JsTimeoutHandle, LoadingBox,
+    MascotScene, clean_browse_snippet, format_relative_past, has_blocking_dialog, is_typing_target,
     set_js_timeout,
 };
 use myctx_wire::content::{
@@ -1399,10 +1399,9 @@ pub fn DocumentsView(
                         {move || origin.get().map(|orig| {
                             let label = if orig == "email" { "From connectors" } else { "Notes & docs" };
                             view! {
-                                <button
-                                    type="button"
-                                    class="active-filter-pill"
-                                    on:click=move |_| emit_route(
+                                <ActiveFilterChip
+                                    label=label
+                                    on_remove=Callback::new(move |_| emit_route(
                                         build_current_route(
                                             space.get_untracked(),
                                             query.get_untracked(),
@@ -1414,18 +1413,14 @@ pub fn DocumentsView(
                                             archived.get_untracked(),
                                         ),
                                         false,
-                                    )
-                                >
-                                    <span>{label}</span>
-                                    <Icon name=IconName::Close size=IconSize::Sm />
-                                </button>
+                                    ))
+                                />
                             }
                         })}
                         {move || expiring.get().then(|| view! {
-                            <button
-                                type="button"
-                                class="active-filter-pill"
-                                on:click=move |_| emit_route(
+                            <ActiveFilterChip
+                                label="Expiring soon"
+                                on_remove=Callback::new(move |_| emit_route(
                                     build_current_route(
                                         space.get_untracked(),
                                         query.get_untracked(),
@@ -1437,17 +1432,13 @@ pub fn DocumentsView(
                                         archived.get_untracked(),
                                     ),
                                     false,
-                                )
-                            >
-                                <span>"Expiring soon"</span>
-                                <Icon name=IconName::Close size=IconSize::Sm />
-                            </button>
+                                ))
+                            />
                         })}
                         {move || archived.get().then(|| view! {
-                            <button
-                                type="button"
-                                class="active-filter-pill"
-                                on:click=move |_| emit_route(
+                            <ActiveFilterChip
+                                label="Archived"
+                                on_remove=Callback::new(move |_| emit_route(
                                     build_current_route(
                                         space.get_untracked(),
                                         query.get_untracked(),
@@ -1459,19 +1450,15 @@ pub fn DocumentsView(
                                         false,
                                     ),
                                     false,
-                                )
-                            >
-                                <span>"Archived"</span>
-                                <Icon name=IconName::Close size=IconSize::Sm />
-                            </button>
+                                ))
+                            />
                         })}
                         {move || source_prefix.get().map(|src| {
                             let label = format!("Source: {src}");
                             view! {
-                                <button
-                                    type="button"
-                                    class="active-filter-pill"
-                                    on:click=move |_| emit_route(
+                                <ActiveFilterChip
+                                    label=label
+                                    on_remove=Callback::new(move |_| emit_route(
                                         build_current_route(
                                             space.get_untracked(),
                                             query.get_untracked(),
@@ -1483,11 +1470,8 @@ pub fn DocumentsView(
                                             archived.get_untracked(),
                                         ),
                                         false,
-                                    )
-                                >
-                                    <span>{label}</span>
-                                    <Icon name=IconName::Close size=IconSize::Sm />
-                                </button>
+                                    ))
+                                />
                             }
                         })}
                         {move || tags.get().into_iter().map(|t| {
@@ -1495,15 +1479,11 @@ pub fn DocumentsView(
                             let aria_lbl = format!("Remove tag filter #{t}");
                             let remove_t = t;
                             view! {
-                                <button
-                                    type="button"
-                                    class="active-filter-pill"
-                                    aria-label=aria_lbl
-                                    on:click=move |_| toggle_tag(remove_t.clone())
-                                >
-                                    <span>{label}</span>
-                                    <Icon name=IconName::Close size=IconSize::Sm />
-                                </button>
+                                <ActiveFilterChip
+                                    label=label
+                                    aria_label=aria_lbl
+                                    on_remove=Callback::new(move |_| toggle_tag(remove_t.clone()))
+                                />
                             }
                         }).collect_view()}
                         <button

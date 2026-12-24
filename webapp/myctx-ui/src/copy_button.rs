@@ -2,7 +2,7 @@ use std::sync::atomic::Ordering;
 
 use leptos::prelude::*;
 
-use crate::hooks::{AliveGuard, TimerSlot};
+use crate::hooks::{AliveGuard, GenCounter, TimerSlot};
 use crate::icon::{Icon, IconName, IconSize};
 
 pub const DEFAULT_COPY_FEEDBACK_MS: u32 = 1500;
@@ -13,6 +13,7 @@ pub struct CopyFeedback {
     copied: ReadSignal<bool>,
     set_copied: WriteSignal<bool>,
     alive: AliveGuard,
+    gen_counter: GenCounter,
     timer: TimerSlot,
 }
 
@@ -23,6 +24,7 @@ impl CopyFeedback {
             copied,
             set_copied,
             alive: AliveGuard::new(),
+            gen_counter: GenCounter::new(),
             timer: TimerSlot::new(),
         }
     }
@@ -44,21 +46,24 @@ impl CopyFeedback {
     }
 
     pub fn reset(self) {
+        self.gen_counter.bump();
         self.timer.clear();
         let _ = self.set_copied.try_set(false);
     }
 
     pub fn copy(self, text: &str, on_error: impl FnOnce() + 'static) {
+        let Some(alive_tok) = self.alive.token() else {
+            return;
+        };
+        let Some((my_gen, gen_arc)) = self.gen_counter.next_token() else {
+            return;
+        };
         let Some(window) = web_sys::window() else {
             on_error();
             return;
         };
-        let alive_tok = self.alive.token();
         crate::copy_to_clipboard(window.navigator().clipboard().write_text(text), move |ok| {
-            if alive_tok
-                .as_ref()
-                .is_some_and(|tok| !tok.load(Ordering::Acquire))
-            {
+            if !alive_tok.load(Ordering::Acquire) || gen_arc.load(Ordering::Acquire) != my_gen {
                 return;
             }
             if ok {
@@ -82,6 +87,7 @@ pub struct KeyedCopyFeedback {
     copied_key: ReadSignal<Option<String>>,
     set_copied_key: WriteSignal<Option<String>>,
     alive: AliveGuard,
+    gen_counter: GenCounter,
     timer: TimerSlot,
 }
 
@@ -92,32 +98,36 @@ impl KeyedCopyFeedback {
             copied_key,
             set_copied_key,
             alive: AliveGuard::new(),
+            gen_counter: GenCounter::new(),
             timer: TimerSlot::new(),
         }
     }
 
     pub fn is_copied(self, key: &str) -> bool {
-        self.copied_key.get().as_deref() == Some(key)
+        self.copied_key.with(|k| k.as_deref() == Some(key))
     }
 
     pub fn reset(self) {
+        self.gen_counter.bump();
         self.timer.clear();
         let _ = self.set_copied_key.try_set(None);
     }
 
     pub fn copy(self, key: String, text: &str, on_error: impl FnOnce() + 'static) {
+        let Some(alive_tok) = self.alive.token() else {
+            return;
+        };
+        let Some((my_gen, gen_arc)) = self.gen_counter.next_token() else {
+            return;
+        };
         let Some(window) = web_sys::window() else {
             on_error();
             return;
         };
-        let alive_tok = self.alive.token();
         let set_copied_key = self.set_copied_key;
         let timer = self.timer;
         crate::copy_to_clipboard(window.navigator().clipboard().write_text(text), move |ok| {
-            if alive_tok
-                .as_ref()
-                .is_some_and(|tok| !tok.load(Ordering::Acquire))
-            {
+            if !alive_tok.load(Ordering::Acquire) || gen_arc.load(Ordering::Acquire) != my_gen {
                 return;
             }
             if ok {
@@ -145,8 +155,8 @@ pub fn CopyButton(
     #[prop(optional, default = "btn btn-sm")] class: &'static str,
     #[prop(optional, default = "Copy")] label: &'static str,
     #[prop(optional, default = "Copied")] copied_label: &'static str,
-    #[prop(optional)] aria_label: Option<String>,
-    #[prop(optional)] title: Option<String>,
+    #[prop(optional, into)] aria_label: Option<String>,
+    #[prop(optional, into)] title: Option<String>,
     on_click: Callback<()>,
 ) -> impl IntoView {
     view! {

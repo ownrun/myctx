@@ -934,8 +934,8 @@ blob_dir = "{}"
             .collect();
         assert_eq!(
             asset_paths.len(),
-            3,
-            "expected css, wasm js, and app js links in root HTML"
+            2,
+            "expected css and app js links in root HTML"
         );
         let app_js_path = asset_paths
             .iter()
@@ -947,8 +947,11 @@ blob_dir = "{}"
             .oneshot(Request::builder().uri(&app_js_path).body(Body::empty())?)
             .await?;
         assert_eq!(app_js_resp.status(), StatusCode::OK);
-        let app_js_body =
-            String::from_utf8(to_bytes(app_js_resp.into_body(), 64 * 1024).await?.to_vec())?;
+        let app_js_body = String::from_utf8(
+            to_bytes(app_js_resp.into_body(), 512 * 1024)
+                .await?
+                .to_vec(),
+        )?;
         let wasm_start = app_js_body
             .find("/assets/myctx-web_bg.")
             .context("versioned wasm path in app.js")?;

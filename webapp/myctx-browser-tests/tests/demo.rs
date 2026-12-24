@@ -116,10 +116,12 @@ async fn mom_edits_and_attaches_a_file_then_grants_dad_read_access() -> Result<(
         )])
         .await?;
     exact_button(&mom, "Confirm upload").click().await?;
-    mom.get_by_text(NameMatch::exact(FILENAME))
-        .first()
-        .wait_for()
-        .await?;
+    mom.get_by_role(
+        "link",
+        Some(NameMatch::contains(format!("Download {FILENAME}"))),
+    )
+    .wait_for()
+    .await?;
 
     exact_button(&mom, "Access and sharing").click().await?;
     let people = mom.get_by_role("region", Some(NameMatch::contains("People with access")));

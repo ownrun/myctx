@@ -36,7 +36,7 @@ See [Decision 0007](decisions/0007-stateless-server.md) for recovery rules.
 
 PostgreSQL row-level security (RLS) enforces the [document permissions and client scopes](sharing.md#two-locks) on each request.
 
-1. **Authenticate.** The console uses OpenID Connect; [`server/myctx-oauth/`](../server/myctx-oauth/) validates MCP bearer tokens and maps them to a linked local user.
+1. **Authenticate.** The console uses OpenID Connect; [`server/myctx-oauth/`](../server/myctx-oauth/) validates MCP bearer tokens and maps them to a linked local user. With [`public_tool_list`](../examples/config/config.toml), clients can list tools without a token. Tool calls still require one.
 2. **Bind.** [`with_user_tx`](../server/myctx-core/src/db.rs) sets the transaction-local user ID, scopes, and `actor_app` (OAuth client ID, `web-console`, or `myctx-cli`).
 3. **Enforce.** The pool connects as `myctx_mcp`, which has no `USAGE` on the `context` or `vault` schemas. `with_user_tx` switches to `myctx_user` or `myctx_vault`; role and session state reset before reuse. No identity or no scopes means no access.
 

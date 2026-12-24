@@ -6,7 +6,7 @@ COPY domain ./domain
 COPY server ./server
 # Cargo needs the workspace members and their targets, plus the checked-in webapp dist bundle.
 COPY webapp/myctx-browser-tests/Cargo.toml ./webapp/myctx-browser-tests/
-COPY webapp/myctx-browser-tests/src ./webapp/myctx-browser-tests/src
+COPY webapp/myctx-browser-tests/src/lib.rs ./webapp/myctx-browser-tests/src/
 COPY webapp/myctx-text/Cargo.toml ./webapp/myctx-text/
 COPY webapp/myctx-text/src/lib.rs ./webapp/myctx-text/src/
 COPY webapp/myctx-http-client/Cargo.toml ./webapp/myctx-http-client/

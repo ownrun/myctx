@@ -384,9 +384,7 @@ pub(super) fn PaperlessSourceEditor(
                     let is_enabled = src.enabled;
                     view! {
                         <section class="section-block" aria-label="Connector actions">
-                            <div class="section-head">
-                                <h2>"Manage connector"</h2>
-                            </div>
+                            <SectionHead title="Manage connector" />
                             <div class="flush-list">
                                 <div class="flush-row">
                                     <div class="row-main">

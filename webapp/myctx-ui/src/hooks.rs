@@ -202,9 +202,14 @@ impl FileDropTracker {
         }
     }
 
-    pub fn on_dragleave(self, ev: &web_sys::DragEvent, enabled: bool) {
-        if enabled && drag_has_files(ev) {
-            let next = (self.depth.try_get_value().unwrap_or(0) - 1).max(0);
+    pub fn on_dragleave(self, _ev: &web_sys::DragEvent, enabled: bool) {
+        if !enabled {
+            self.reset();
+            return;
+        }
+        let prev = self.depth.try_get_value().unwrap_or(0);
+        if prev > 0 || self.active.get_untracked() {
+            let next = (prev - 1).max(0);
             let _ = self.depth.try_set_value(next);
             if next == 0 {
                 let _ = self.set_active.try_set(false);

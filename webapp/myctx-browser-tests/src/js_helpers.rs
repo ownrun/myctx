@@ -199,11 +199,8 @@ pub const LOCATOR_RESOLVER_JS: &str = r#"
         cur = idx >= 0 && idx < cur.length ? [cur[idx]] : [];
       } else if (step.kind === 'or') {
         const left = evalSteps(cur, step.left);
-        if (left.length > 0) {
-          cur = left;
-        } else {
-          cur = evalSteps(cur, step.right);
-        }
+        const right = evalSteps(cur, step.right);
+        cur = dedupe([...left, ...right]);
       }
     }
     return cur;

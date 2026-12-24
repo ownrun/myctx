@@ -84,6 +84,7 @@ package:
   - '!**/*.[mM][dD]'
 demo:
   - 'webapp/myctx-web/dist/**'
+  - webapp/myctx-browser-tests/Cargo.toml
   - 'webapp/myctx-browser-tests/src/**'
   - webapp/myctx-browser-tests/tests/demo.rs
   - 'server/myctx-http/src/**'

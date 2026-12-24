@@ -37,17 +37,17 @@ pub fn start_of_today_ms() -> f64 {
 /// Format an ISO-8601 date prefix (`YYYY-MM-DD...`) as `"Jan 5"` or `"Jan 5, 2025"` when in a different year.
 pub fn format_short_date_with_year(iso: &str, current_year: Option<i32>) -> String {
     let trimmed = iso.trim();
-    if trimmed.len() < 10 {
+    let Some(prefix) = trimmed.get(..10) else {
         return trimmed.to_string();
-    }
-    let bytes = trimmed.as_bytes();
-    if bytes[4] != b'-' || bytes[7] != b'-' {
+    };
+    let bytes = prefix.as_bytes();
+    if !prefix.is_ascii() || bytes[4] != b'-' || bytes[7] != b'-' {
         return trimmed.to_string();
     }
     let (Ok(year), Ok(month), Ok(day)) = (
-        trimmed[0..4].parse::<i32>(),
-        trimmed[5..7].parse::<usize>(),
-        trimmed[8..10].parse::<u32>(),
+        prefix[0..4].parse::<i32>(),
+        prefix[5..7].parse::<usize>(),
+        prefix[8..10].parse::<u32>(),
     ) else {
         return trimmed.to_string();
     };

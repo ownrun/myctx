@@ -5,7 +5,7 @@ use anyhow::Result;
 use myctx_browser_tests::fixtures::{empty_overview, signed_in_me, signed_in_secrets_me};
 use myctx_browser_tests::{FilePayload, NameMatch, RouteAction, WasmTestEnv};
 use serde_json::{Value, json};
-use tokio::sync::{Mutex, Notify};
+use tokio::sync::{Mutex, Notify, watch};
 
 fn merge_json(mut base: Value, extra: Value) -> Value {
     if let (Some(dst), Some(src)) = (base.as_object_mut(), extra.as_object()) {
@@ -42,7 +42,7 @@ async fn delayed_attachment_upload_guards_panel_switches_until_upload_persists_a
     let file_id = "01950000-0000-7000-8000-000000000902";
     let uploaded_file: Arc<Mutex<Option<Value>>> = Arc::new(Mutex::new(None));
     let upload_started = Arc::new(Notify::new());
-    let upload_gate = Arc::new(Notify::new());
+    let (upload_gate_tx, upload_gate_rx) = watch::channel(false);
 
     page.route("**/api/me", |_| async {
         RouteAction::json(merge_json(
@@ -68,11 +68,10 @@ async fn delayed_attachment_upload_guards_panel_switches_until_upload_persists_a
 
     let uploaded_file_route = Arc::clone(&uploaded_file);
     let upload_started_route = Arc::clone(&upload_started);
-    let upload_gate_route = Arc::clone(&upload_gate);
     page.route(format!("**/api/content/documents/{doc_id}*"), move |req| {
         let uploaded_file_route = Arc::clone(&uploaded_file_route);
         let upload_started_route = Arc::clone(&upload_started_route);
-        let upload_gate_route = Arc::clone(&upload_gate_route);
+        let mut upload_gate_rx = upload_gate_rx.clone();
         async move {
             let Ok(parsed) = req.parsed_url() else {
                 return RouteAction::Continue;
@@ -81,7 +80,7 @@ async fn delayed_attachment_upload_guards_panel_switches_until_upload_persists_a
             if path == format!("/api/content/documents/{doc_id}/files") {
                 if req.method == "POST" {
                     upload_started_route.notify_one();
-                    upload_gate_route.notified().await;
+                    drop(upload_gate_rx.wait_for(|&released| released).await);
                     let file_meta = json!({
                         "id": file_id,
                         "filename": "delayed-note.txt",
@@ -208,7 +207,7 @@ async fn delayed_attachment_upload_guards_panel_switches_until_upload_persists_a
         .await?;
 
     // Once the upload resolves, the Download link appears and panel switching succeeds.
-    upload_gate.notify_one();
+    let _prev = upload_gate_tx.send_replace(true);
     page.get_by_role("link", Some(NameMatch::exact("Download delayed-note.txt")))
         .wait_for()
         .await?;

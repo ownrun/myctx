@@ -1,10 +1,11 @@
 use std::time::Duration;
 
 use anyhow::{Context, Result, bail};
+use futures_util::{StreamExt, TryStreamExt};
 use serde_json::{Value, json};
 
 use crate::js_helpers::LOCATOR_RESOLVER_JS;
-use crate::page::Page;
+use crate::page::{Page, is_transient_nav_error};
 
 /// Text matching options for role/label/placeholder/text/filter locators.
 #[derive(Debug, Clone)]
@@ -261,43 +262,63 @@ impl Locator {
         loop {
             match state {
                 WaitState::Visible => {
-                    let info = self
+                    match self
                         .run_spec(json!({
                             "steps": self.steps_json(),
                             "action": "info",
                             "visibleOnly": true,
                             "strict": true,
                         }))
-                        .await?;
-                    if let Some(strict_err) = info.get("strictError").and_then(Value::as_str) {
-                        bail!("{strict_err} for locator {:?}", self.steps);
-                    }
-                    if info.get("found").and_then(Value::as_bool) == Some(true)
-                        && info.get("visible").and_then(Value::as_bool) == Some(true)
+                        .await
                     {
-                        return Ok(());
+                        Ok(info) => {
+                            if let Some(strict_err) =
+                                info.get("strictError").and_then(Value::as_str)
+                            {
+                                bail!("{strict_err} for locator {:?}", self.steps);
+                            }
+                            if info.get("found").and_then(Value::as_bool) == Some(true)
+                                && info.get("visible").and_then(Value::as_bool) == Some(true)
+                            {
+                                return Ok(());
+                            }
+                        }
+                        Err(err) if is_transient_nav_error(&err) => {}
+                        Err(err) => return Err(err),
                     }
                 }
                 WaitState::Detached => {
-                    let res = self
+                    match self
                         .run_spec(json!({
                             "steps": self.steps_json(),
                             "action": "count",
                         }))
-                        .await?;
-                    if res.get("count").and_then(Value::as_u64) == Some(0) {
-                        return Ok(());
+                        .await
+                    {
+                        Ok(res) => {
+                            if res.get("count").and_then(Value::as_u64) == Some(0) {
+                                return Ok(());
+                            }
+                        }
+                        Err(err) if is_transient_nav_error(&err) => {}
+                        Err(err) => return Err(err),
                     }
                 }
                 WaitState::Hidden => {
-                    let res = self
+                    match self
                         .run_spec(json!({
                             "steps": self.steps_json(),
                             "action": "any_visible",
                         }))
-                        .await?;
-                    if res.get("visible").and_then(Value::as_bool) == Some(false) {
-                        return Ok(());
+                        .await
+                    {
+                        Ok(res) => {
+                            if res.get("visible").and_then(Value::as_bool) == Some(false) {
+                                return Ok(());
+                            }
+                        }
+                        Err(err) if is_transient_nav_error(&err) => {}
+                        Err(err) => return Err(err),
                     }
                 }
             }
@@ -315,63 +336,90 @@ impl Locator {
     pub async fn click(&self) -> Result<()> {
         let limit = self.page.default_timeout();
         let deadline = tokio::time::Instant::now() + limit;
+        let mut last_reason = "unknown".to_string();
+        let mut stable_xy: Option<(f64, f64)> = None;
         loop {
-            let res = self
+            match self
                 .run_spec(json!({
                     "steps": self.steps_json(),
                     "action": "click",
                     "strict": true,
                     "domClick": false,
                 }))
-                .await?;
-            if let Some(strict_err) = res.get("strictError").and_then(Value::as_str) {
-                bail!("{strict_err} for locator {:?}", self.steps);
-            }
-            if res.get("ok").and_then(Value::as_bool) == Some(true) {
-                let x = res.get("x").and_then(Value::as_f64).unwrap_or(0.0);
-                let y = res.get("y").and_then(Value::as_f64).unwrap_or(0.0);
-                self.page.mouse_click(x, y).await?;
-                return Ok(());
+                .await
+            {
+                Ok(res) => {
+                    if let Some(strict_err) = res.get("strictError").and_then(Value::as_str) {
+                        bail!("{strict_err} for locator {:?}", self.steps);
+                    }
+                    if res.get("ok").and_then(Value::as_bool) == Some(true) {
+                        let x = res.get("x").and_then(Value::as_f64).unwrap_or(0.0);
+                        let y = res.get("y").and_then(Value::as_f64).unwrap_or(0.0);
+                        if let Some((px, py)) = stable_xy
+                            && (x - px).abs() < 1.0
+                            && (y - py).abs() < 1.0
+                        {
+                            self.page.mouse_click(x, y).await?;
+                            return Ok(());
+                        }
+                        stable_xy = Some((x, y));
+                        last_reason = "layout shift".to_string();
+                    } else {
+                        stable_xy = None;
+                        if let Some(reason) = res.get("reason").and_then(Value::as_str) {
+                            last_reason = reason.to_string();
+                        }
+                    }
+                }
+                Err(err) if is_transient_nav_error(&err) => {
+                    stable_xy = None;
+                    last_reason = "navigation".to_string();
+                }
+                Err(err) => return Err(err),
             }
             if tokio::time::Instant::now() >= deadline {
-                let reason = res
-                    .get("reason")
-                    .and_then(Value::as_str)
-                    .unwrap_or("unknown");
                 bail!(
-                    "Timed out clicking locator {:?} (last reason: {reason})",
+                    "Timed out clicking locator {:?} (last reason: {last_reason})",
                     self.steps
                 );
             }
-            tokio::time::sleep(Duration::from_millis(25)).await;
+            tokio::time::sleep(Duration::from_millis(20)).await;
         }
     }
 
     pub async fn fill(&self, value: &str) -> Result<()> {
         let limit = self.page.default_timeout();
         let deadline = tokio::time::Instant::now() + limit;
+        let mut last_reason = "unknown".to_string();
         loop {
-            let res = self
+            match self
                 .run_spec(json!({
                     "steps": self.steps_json(),
                     "action": "fill",
                     "strict": true,
                     "value": value,
                 }))
-                .await?;
-            if let Some(strict_err) = res.get("strictError").and_then(Value::as_str) {
-                bail!("{strict_err} for locator {:?}", self.steps);
-            }
-            if res.get("ok").and_then(Value::as_bool) == Some(true) {
-                return Ok(());
+                .await
+            {
+                Ok(res) => {
+                    if let Some(strict_err) = res.get("strictError").and_then(Value::as_str) {
+                        bail!("{strict_err} for locator {:?}", self.steps);
+                    }
+                    if res.get("ok").and_then(Value::as_bool) == Some(true) {
+                        return Ok(());
+                    }
+                    if let Some(reason) = res.get("reason").and_then(Value::as_str) {
+                        last_reason = reason.to_string();
+                    }
+                }
+                Err(err) if is_transient_nav_error(&err) => {
+                    last_reason = "navigation".to_string();
+                }
+                Err(err) => return Err(err),
             }
             if tokio::time::Instant::now() >= deadline {
-                let reason = res
-                    .get("reason")
-                    .and_then(Value::as_str)
-                    .unwrap_or("unknown");
                 bail!(
-                    "Timed out filling locator {:?} (last reason: {reason})",
+                    "Timed out filling locator {:?} (last reason: {last_reason})",
                     self.steps
                 );
             }
@@ -383,18 +431,24 @@ impl Locator {
         let limit = self.page.default_timeout();
         let deadline = tokio::time::Instant::now() + limit;
         loop {
-            let res = self
+            match self
                 .run_spec(json!({
                     "steps": self.steps_json(),
                     "action": "focus",
                     "strict": true,
                 }))
-                .await?;
-            if let Some(strict_err) = res.get("strictError").and_then(Value::as_str) {
-                bail!("{strict_err} for locator {:?}", self.steps);
-            }
-            if res.get("ok").and_then(Value::as_bool) == Some(true) {
-                return Ok(());
+                .await
+            {
+                Ok(res) => {
+                    if let Some(strict_err) = res.get("strictError").and_then(Value::as_str) {
+                        bail!("{strict_err} for locator {:?}", self.steps);
+                    }
+                    if res.get("ok").and_then(Value::as_bool) == Some(true) {
+                        return Ok(());
+                    }
+                }
+                Err(err) if is_transient_nav_error(&err) => {}
+                Err(err) => return Err(err),
             }
             if tokio::time::Instant::now() >= deadline {
                 bail!("Timed out focusing locator {:?}", self.steps);
@@ -410,14 +464,17 @@ impl Locator {
 
     pub async fn press_sequentially(&self, text: &str, delay_ms: u64) -> Result<()> {
         self.focus().await?;
-        for ch in text.chars() {
-            let s = ch.to_string();
-            self.page.keyboard().press(&s).await?;
-            if delay_ms > 0 {
-                tokio::time::sleep(Duration::from_millis(delay_ms)).await;
-            }
-        }
-        Ok(())
+        futures_util::stream::iter(text.chars())
+            .map(Ok::<_, anyhow::Error>)
+            .try_for_each(|ch| async move {
+                let s = ch.to_string();
+                self.page.keyboard().press(&s).await?;
+                if delay_ms > 0 {
+                    tokio::time::sleep(Duration::from_millis(delay_ms)).await;
+                }
+                Ok(())
+            })
+            .await
     }
 
     pub async fn check(&self) -> Result<()> {
@@ -452,7 +509,7 @@ impl Locator {
         let limit = self.page.default_timeout();
         let deadline = tokio::time::Instant::now() + limit;
         loop {
-            let info = self
+            match self
                 .run_spec(json!({
                     "steps": self.steps_json(),
                     "action": "info",
@@ -460,12 +517,18 @@ impl Locator {
                     "strict": true,
                     "attrName": attr_name,
                 }))
-                .await?;
-            if let Some(strict_err) = info.get("strictError").and_then(Value::as_str) {
-                bail!("{strict_err} for locator {:?}", self.steps);
-            }
-            if info.get("found").and_then(Value::as_bool) == Some(true) {
-                return Ok(info);
+                .await
+            {
+                Ok(info) => {
+                    if let Some(strict_err) = info.get("strictError").and_then(Value::as_str) {
+                        bail!("{strict_err} for locator {:?}", self.steps);
+                    }
+                    if info.get("found").and_then(Value::as_bool) == Some(true) {
+                        return Ok(info);
+                    }
+                }
+                Err(err) if is_transient_nav_error(&err) => {}
+                Err(err) => return Err(err),
             }
             if tokio::time::Instant::now() >= deadline {
                 bail!("Timed out querying locator {:?}", self.steps);
@@ -573,7 +636,7 @@ impl Locator {
         let arg = serde_json::to_string(&spec).context("serialize locator spec")?;
         let expr = format!("({LOCATOR_RESOLVER_JS})({arg})");
         loop {
-            let res = self
+            match self
                 .page
                 .cdp_send(
                     "Runtime.evaluate",
@@ -583,17 +646,23 @@ impl Locator {
                         "awaitPromise": false,
                     }),
                 )
-                .await?;
-            if let Some(exc) = res.get("exceptionDetails") {
-                let text = exc
-                    .pointer("/exception/description")
-                    .or_else(|| exc.get("text"))
-                    .and_then(Value::as_str)
-                    .unwrap_or("locator evaluation exception");
-                bail!("{text}");
-            }
-            if let Some(obj_id) = res.pointer("/result/objectId").and_then(Value::as_str) {
-                return Ok(obj_id.to_string());
+                .await
+            {
+                Ok(res) => {
+                    if let Some(exc) = res.get("exceptionDetails") {
+                        let text = exc
+                            .pointer("/exception/description")
+                            .or_else(|| exc.get("text"))
+                            .and_then(Value::as_str)
+                            .unwrap_or("locator evaluation exception");
+                        bail!("{text}");
+                    }
+                    if let Some(obj_id) = res.pointer("/result/objectId").and_then(Value::as_str) {
+                        return Ok(obj_id.to_string());
+                    }
+                }
+                Err(err) if is_transient_nav_error(&err) => {}
+                Err(err) => return Err(err),
             }
             if tokio::time::Instant::now() >= deadline {
                 bail!("Timed out resolving element for locator {:?}", self.steps);

@@ -609,7 +609,6 @@ async fn fake_clock_command_palette_and_inline_search_handle_gt_i32_timer_cancel
     page.clock().install(Some(1_767_312_000_000.0)).await?;
     page.clock().pause_at(1_767_312_060_000.0).await?;
     page.goto(&env.url("/")).await?;
-    page.clock().pause_at(1_767_312_060_000.0).await?;
     page.get_by_text(NameMatch::exact("Recent"))
         .first()
         .wait_for()

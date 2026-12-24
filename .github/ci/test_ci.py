@@ -71,6 +71,7 @@ def path_cases():
         (".github/docker/restore_pg.sh", {"rust", "operations", "package"}),
         (".github/release.py", {"mcp", "package"}),
         ("server/myctx/src/pdf.rs", server | {"format", "package"}),
+        ("webapp/myctx-browser-tests/Cargo.toml", server | {"format", "dependencies", "package", "webapp", "demo"}),
         ("webapp/myctx-browser-tests/src/lib.rs", {"format", "demo", "webapp"}),
         (".github/docker/verify_registry.sh", {"package"}),
         (".github/docker/fixtures/persistence.sql", {"package"}),

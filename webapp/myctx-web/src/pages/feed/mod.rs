@@ -12,10 +12,10 @@ use leptos::task::spawn_local;
 use myctx_http_client::{ApiClientError, ConsoleApi};
 use myctx_types::{ExternalKey, SpaceName};
 use myctx_ui::{
-    AliveGuard, DestSplitButton, DropdownAlign, DropdownMenu, DropdownOption, DropdownVariant,
-    FlushRadioRow, GenCounter, Icon, IconName, IconSize, MarkdownBodyView, QuietCheckbox,
-    SectionHead, format_bytes, format_email_date, format_relative_past, has_blocking_dialog,
-    is_typing_target,
+    ActiveFilterChip, AliveGuard, DestSplitButton, DropdownAlign, DropdownMenu, DropdownOption,
+    DropdownVariant, FlushRadioRow, GenCounter, Icon, IconName, IconSize, MarkdownBodyView,
+    QuietCheckbox, SectionHead, format_bytes, format_email_date, format_relative_past,
+    has_blocking_dialog, is_typing_target,
 };
 use myctx_wire::content::{ContentDocumentSummary, DocumentsQuery};
 use myctx_wire::sources::{
@@ -2093,45 +2093,33 @@ pub fn FeedView(
                     {move || (status_filter.get() != FeedStatusFilter::New).then(|| {
                         let lbl = status_filter.get().label();
                         view! {
-                            <button
-                                type="button"
-                                class="active-filter-pill"
-                                on:click=move |_| {
+                            <ActiveFilterChip
+                                label=lbl
+                                on_remove=Callback::new(move |_| {
                                     let _ = on_update_route.try_run(FeedRouteParams {
                                         source: selected_source_id.get_untracked(),
                                         status: FeedStatusFilter::New,
                                         query: route_query.get_untracked(),
                                         link: route_link_id.get_untracked(),
                                     });
-                                }
-                            >
-                                <span>{lbl}</span>
-                                <Icon name=IconName::Close size=IconSize::Sm />
-                            </button>
+                                })
+                            />
                         }
                     })}
                     {move || has_non_default_folder.get().then(|| {
                         let f = selected_folder.get();
                         view! {
-                            <button
-                                type="button"
-                                class="active-filter-pill"
-                                on:click=move |_| set_selected_folder.set(String::new())
-                            >
-                                <span>{format!("Folder: {f}")}</span>
-                                <Icon name=IconName::Close size=IconSize::Sm />
-                            </button>
+                            <ActiveFilterChip
+                                label=format!("Folder: {f}")
+                                on_remove=Callback::new(move |_| set_selected_folder.set(String::new()))
+                            />
                         }
                     })}
                     {move || has_attachments_only.get().then(|| view! {
-                        <button
-                            type="button"
-                            class="active-filter-pill"
-                            on:click=move |_| set_has_attachments_only.set(false)
-                        >
-                            <span>"Has attachments"</span>
-                            <Icon name=IconName::Close size=IconSize::Sm />
-                        </button>
+                        <ActiveFilterChip
+                            label="Has attachments"
+                            on_remove=Callback::new(move |_| set_has_attachments_only.set(false))
+                        />
                     })}
                     <button
                         type="button"

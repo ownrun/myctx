@@ -324,6 +324,9 @@ async fn theme_preserves_myctx_console_theme_tracks_os_prefers_color_scheme_in_s
 
     // 2. Switching to System via the segmented radio control removes data-theme and live-tracks OS colorScheme changes.
     page.goto(&env.url("/?tab=auth")).await?;
+    page.get_by_text(NameMatch::exact("MCP endpoint"))
+        .wait_for()
+        .await?;
     page.get_by_role("radio", Some(NameMatch::exact("System")))
         .click()
         .await?;

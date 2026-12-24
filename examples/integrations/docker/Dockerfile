@@ -1,5 +1,5 @@
 # syntax=docker/dockerfile:1
-# Multi-stage container build for myctx (Edition 2024, pure-Rust rustls+ring + Leptos Wasm UI).
+# Multi-stage container build for myctx (Edition 2024, rustls + aws-lc-rs + Leptos Wasm UI).
 # Build from repository root:
 #   docker build -f examples/integrations/docker/Dockerfile -t myctx:latest .
 
@@ -52,16 +52,17 @@ COPY postgres/src/lib.rs ./postgres/src/
 COPY postgres/migrations ./postgres/migrations
 COPY domain ./domain
 COPY server ./server
-COPY --exclude=**/dist --exclude=webapp/myctx-browser-tests/tests webapp ./webapp
+COPY --exclude=**/dist --exclude=myctx-browser-tests/tests webapp ./webapp
 
-# Build a fresh WebAssembly console bundle (offline, path-remapped) and embed it into the server binary.
+# Build a fresh WebAssembly console bundle (offline Trunk, path-remapped) and embed it into the server binary.
 RUN --mount=type=cache,id=myctx-cargo-registry,target=/usr/local/cargo/registry \
     --mount=type=cache,id=myctx-cargo-git,target=/usr/local/cargo/git \
     --mount=type=cache,id=myctx-cargo-target-${TARGETARCH},target=/src/target,sharing=locked \
     find domain server webapp postgres/migrations -type f -exec touch {} + && \
+    cargo fetch --locked --target wasm32-unknown-unknown && \
     (cd webapp/myctx-web && \
       CARGO_INCREMENTAL=0 \
-      RUSTFLAGS="--remap-path-prefix=/src=/myctx --remap-path-prefix=/usr/local/cargo=/cargo --remap-path-prefix=/usr/local/rustup=/rustc --remap-path-prefix=/root=/env" \
+      RUSTFLAGS="--remap-path-prefix=/root=/env --remap-path-prefix=/usr/local/rustup=/rustc --remap-path-prefix=/usr/local/cargo=/cargo --remap-path-prefix=/src=/myctx" \
       trunk build --offline --locked --release) && \
     CARGO_INCREMENTAL=0 CARGO_PROFILE_RELEASE_STRIP=symbols cargo build --release --locked -p myctx --bin myctx && \
     install -D -m 0755 target/release/myctx /out/bin/myctx && \

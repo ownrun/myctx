@@ -10,7 +10,7 @@ use futures_util::{SinkExt, StreamExt};
 use serde_json::{Value, json};
 use tempfile::TempDir;
 use tokio::io::{AsyncBufReadExt, BufReader};
-use tokio::process::{Child, Command};
+use tokio::process::{Child, ChildStdin, Command};
 use tokio::runtime::Runtime;
 use tokio::sync::{Mutex, broadcast, mpsc, oneshot};
 use tokio_tungstenite::tungstenite::Message;
@@ -21,6 +21,13 @@ use crate::page::Page;
 /// so individual `#[tokio::test]` runtimes dropping cannot cancel shared browser connections.
 pub fn shared_runtime() -> Result<&'static Runtime> {
     static RT: OnceLock<Runtime> = OnceLock::new();
+    static INIT: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    if let Some(rt) = RT.get() {
+        return Ok(rt);
+    }
+    let _guard = INIT
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     if let Some(rt) = RT.get() {
         return Ok(rt);
     }
@@ -64,7 +71,10 @@ impl CdpConnection {
 
         let rt = shared_runtime()?;
         let writer_task = rt.spawn(async move {
-            while let Some(msg) = rx.recv().await {
+            loop {
+                let Some(msg) = rx.recv().await else {
+                    break;
+                };
                 if ws_sink.send(Message::Text(msg.into())).await.is_err() {
                     break;
                 }
@@ -74,7 +84,10 @@ impl CdpConnection {
         let pending_reader = Arc::clone(&pending);
         let events_reader = events_tx.clone();
         let reader_task = rt.spawn(async move {
-            while let Some(Ok(frame)) = ws_stream.next().await {
+            loop {
+                let Some(Ok(frame)) = ws_stream.next().await else {
+                    break;
+                };
                 let text = match frame {
                     Message::Text(t) => t.to_string(),
                     Message::Binary(b) => match String::from_utf8(b.to_vec()) {
@@ -164,6 +177,7 @@ impl CdpConnection {
 pub struct Browser {
     conn: Arc<CdpConnection>,
     child: Mutex<Child>,
+    _watchdog_stdin: Mutex<Option<ChildStdin>>,
     _profile_dir: TempDir,
 }
 
@@ -171,6 +185,7 @@ impl Browser {
     pub async fn launch() -> Result<Self> {
         let chrome = find_chrome_binary()?;
         let profile_dir = tempfile::tempdir().context("create Chrome temp profile dir")?;
+        let profile_path = profile_dir.path().to_path_buf();
         let mut cmd = Command::new(&chrome);
         cmd.arg("--headless=new")
             .arg("--remote-debugging-port=0")
@@ -197,15 +212,18 @@ impl Browser {
             .kill_on_drop(true);
 
         let rt = shared_runtime()?;
-        let (child, ws_url, conn) = rt
+        let (child, watchdog_stdin, ws_url, conn) = rt
             .spawn(async move {
                 let mut child = cmd
                     .spawn()
                     .with_context(|| format!("spawn Chrome binary at {}", chrome.display()))?;
+                let watchdog_stdin = child
+                    .id()
+                    .and_then(|pid| spawn_exit_watchdog(pid, &profile_path));
                 let stderr = child.stderr.take().context("capture Chrome stderr")?;
                 let ws_url = read_devtools_ws_url(stderr).await?;
                 let conn = CdpConnection::connect(&ws_url).await?;
-                Ok::<_, anyhow::Error>((child, ws_url, conn))
+                Ok::<_, anyhow::Error>((child, watchdog_stdin, ws_url, conn))
             })
             .await
             .context("join Chrome launch task")??;
@@ -213,6 +231,7 @@ impl Browser {
         Ok(Self {
             conn,
             child: Mutex::new(child),
+            _watchdog_stdin: Mutex::new(watchdog_stdin),
             _profile_dir: profile_dir,
         })
     }
@@ -278,15 +297,39 @@ impl Browser {
         let mut guard = self.child.lock().await;
         drop(guard.start_kill());
         drop(guard.wait().await);
+        drop(self._watchdog_stdin.lock().await.take());
     }
+}
+
+/// Spawn a tiny POSIX shell watchdog that blocks on stdin EOF; when this test process exits
+/// (even without dropping `static` singletons), the kernel closes the pipe and the watchdog
+/// terminates Chrome cleanly and removes its temporary profile directory.
+fn spawn_exit_watchdog(chrome_pid: u32, profile_dir: &std::path::Path) -> Option<ChildStdin> {
+    let mut watchdog = Command::new("/bin/sh");
+    watchdog
+        .arg("-c")
+        .arg("IFS= read -r _ || true; kill -TERM \"$1\" 2>/dev/null || true; sleep 0.5; kill -KILL \"$1\" 2>/dev/null || true; rm -rf \"$2\"")
+        .arg("_")
+        .arg(chrome_pid.to_string())
+        .arg(profile_dir)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .kill_on_drop(false);
+    let mut child = watchdog.spawn().ok()?;
+    child.stdin.take()
 }
 
 async fn read_devtools_ws_url(stderr: tokio::process::ChildStderr) -> Result<String> {
     let mut lines = BufReader::new(stderr).lines();
     let deadline = tokio::time::Instant::now() + Duration::from_secs(20);
     let mut captured = Vec::new();
-    while tokio::time::Instant::now() < deadline {
-        let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
+    loop {
+        let now = tokio::time::Instant::now();
+        if now >= deadline {
+            break;
+        }
+        let remaining = deadline.saturating_duration_since(now);
         match tokio::time::timeout(remaining, lines.next_line()).await {
             Ok(Ok(Some(line))) => {
                 if let Some(pos) = line.find("DevTools listening on ") {
@@ -295,7 +338,13 @@ async fn read_devtools_ws_url(stderr: tokio::process::ChildStderr) -> Result<Str
                         .to_string();
                     // Keep draining stderr in background so Chrome never blocks on full pipe.
                     if let Ok(rt) = shared_runtime() {
-                        rt.spawn(async move { while let Ok(Some(_)) = lines.next_line().await {} });
+                        rt.spawn(async move {
+                            loop {
+                                if !matches!(lines.next_line().await, Ok(Some(_))) {
+                                    break;
+                                }
+                            }
+                        });
                     }
                     return Ok(url);
                 }
@@ -320,12 +369,14 @@ fn find_chrome_binary() -> Result<PathBuf> {
         if p.is_file() {
             return Ok(p);
         }
+        bail!("CHROME_BIN points to a missing file: {}", p.display());
     }
     let candidates = [
         "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
         "/Applications/Chromium.app/Contents/MacOS/Chromium",
         "/usr/bin/google-chrome",
         "/usr/bin/google-chrome-stable",
+        "/opt/google/chrome/chrome",
         "/usr/bin/chromium",
         "/usr/bin/chromium-browser",
     ];

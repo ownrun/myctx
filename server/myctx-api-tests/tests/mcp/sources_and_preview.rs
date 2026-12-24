@@ -36,7 +36,7 @@ fn imap_source_payload(name: &str, host: &str, password: &str) -> Value {
     })
 }
 
-/// Per-User Self-Service IMAP Email Sources (Embedded Svelte UI + JSON API + Sync)
+/// Per-User Self-Service IMAP Email Sources (Embedded WebAssembly UI + JSON API + Sync)
 /// plus the DB Content Preview API suite.
 pub async fn sources_ui_and_sync(
     env: &TestServer,
@@ -87,11 +87,6 @@ pub async fn sources_ui_and_sync(
         app_css_path.ends_with(".css"),
         "expected css path, got {app_css_path}"
     );
-    let wasm_js_path = extract_asset(&index_html, "/assets/myctx-web.")?;
-    assert!(
-        wasm_js_path.ends_with(".js"),
-        "expected wasm js path, got {wasm_js_path}"
-    );
     let app_js_prefix = "src=\"/assets/app.";
     let app_js_start = index_html
         .find(app_js_prefix)
@@ -129,7 +124,6 @@ pub async fn sources_ui_and_sync(
     for (path, expected_ct) in [
         (app_js_path.as_str(), "text/javascript; charset=utf-8"),
         (app_css_path.as_str(), "text/css; charset=utf-8"),
-        (wasm_js_path.as_str(), "text/javascript; charset=utf-8"),
         (wasm_bg_path.as_str(), "application/wasm"),
     ] {
         let resp = env.get(path).await?;

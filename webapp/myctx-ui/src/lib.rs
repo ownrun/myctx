@@ -22,7 +22,7 @@ pub use dest_split_button::DestSplitButton;
 pub use diff_view::DiffView;
 pub use dropdown::{DropdownAlign, DropdownMenu, DropdownOption, DropdownSize, DropdownVariant};
 pub use file_preview::{FilePreviewModal, PreviewTarget};
-pub use filter_bar::{ActiveFilterChip, InlineFilterInput};
+pub use filter_bar::ActiveFilterChip;
 pub use flash_alert::FlashError;
 pub use format::{
     SHORT_MONTHS, clean_browse_snippet, format_bytes, format_email_date, format_file_type_label,

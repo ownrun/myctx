@@ -1,9 +1,9 @@
 {
-  "inputs_sha256": "6b5c17c0061b9f8bbb6944fea596882da13c2111801e7db7818b386aed5b22e2",
+  "inputs_sha256": "de7f05af23322c38782ed9e7805d087bb7f26861a32bf11951226368fcb7a374",
   "outputs": {
-    "index.html": "2024f8a6954295447a97ec2cc467de4ebb4188be59a5d58794011c13be2ad616",
-    "myctx-web.js": "3160c2af589aaecb1b37dc0e500119453f5e8bac230c351a434d546c40fcb416",
-    "myctx-web_bg.wasm": "3c1005d2766a9483f0ccd30abb6b04a70b194e63e44237849fc8826a8f860e1d",
+    "index.html": "d646f51875657a828ad78cd31e17ddbf7e68c4f4b0c66c862a3b9984752fc416",
+    "myctx-web.js": "de2a7562aa404f61610d3ad3ab288744ea852aac04d0764902fe69cf44774f2b",
+    "myctx-web_bg.wasm": "132ed72f60c6363133e6a5d7f0791ecd4b85a1238f20a9c3924e4168274e274e",
     "style.css": "fc928b9fdf8c192cdc417361467f30689f5dffef52e1c4fadcee834af4ded994"
   },
   "schema_version": 1

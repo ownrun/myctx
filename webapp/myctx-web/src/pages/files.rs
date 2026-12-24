@@ -8,8 +8,8 @@ use myctx_http_client::{ApiClientError, ConsoleApi, build_file_download_url};
 use myctx_types::{SpaceName, UploadFilename};
 use myctx_ui::{
     ActiveFilterChip, AliveGuard, DropdownAlign, DropdownMenu, DropdownOption, DropdownVariant,
-    EmptyState, FileDropTracker, FilePreviewModal, FlashError, FolderMascot, GenCounter, Icon,
-    IconName, IconSize, JsTimeoutHandle, LoadingBox, MascotScene, PreviewTarget, SecretFileOption,
+    EmptyState, FileDropTracker, FilePreviewModal, FlashError, GenCounter, Icon, IconName,
+    IconSize, JsTimeoutHandle, LoadingBox, MascotScene, PreviewTarget, SecretFileOption,
     format_bytes, format_file_type_label, format_relative_past, set_js_timeout,
 };
 use myctx_wire::auth::UploadCapabilitiesView;
@@ -718,11 +718,11 @@ pub fn FilesView(
                 <Show
                     when=move || can_access_vault.get()
                     fallback=|| view! {
-                        <section class="surface-box empty-state">
-                            <FolderMascot scene=MascotScene::Empty />
-                            <h2>"Vault access required"</h2>
-                            <p>"Vault access is required to view attachments."</p>
-                        </section>
+                        <EmptyState
+                            scene=MascotScene::Empty
+                            title="Vault access required"
+                            description="Vault access is required to view attachments."
+                        />
                     }
                 >
                     <Show when=move || !is_desktop_rail.get()>

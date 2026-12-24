@@ -9,6 +9,7 @@ use std::time::Duration;
 use anyhow::{Context, Result, bail};
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as BASE64;
+use futures_util::{StreamExt, TryStreamExt};
 use serde_json::{Value, json};
 use tempfile::TempDir;
 use tokio::sync::{Mutex, broadcast};
@@ -246,7 +247,12 @@ impl Page {
 
         let rt = crate::cdp::shared_runtime()?;
         let event_task = rt.spawn(async move {
-            while let Ok(evt) = evt_rx.recv().await {
+            loop {
+                let evt = match evt_rx.recv().await {
+                    Ok(evt) => evt,
+                    Err(broadcast::error::RecvError::Lagged(_)) => continue,
+                    Err(broadcast::error::RecvError::Closed) => break,
+                };
                 if evt.session_id.as_deref() != Some(sid_bg.as_str()) {
                     continue;
                 }
@@ -351,6 +357,12 @@ impl Page {
         F: Fn(RouteRequest) -> Fut + Send + Sync + 'static,
         Fut: Future<Output = RouteAction> + Send + 'static,
     {
+        let wrapped: RouteHandler = Arc::new(move |req| Box::pin(handler(req)));
+        self.inner.routes.lock().await.push(RegisteredRoute {
+            pattern: pattern.into(),
+            handler: wrapped,
+        });
+
         let mut enabled = self.inner.fetch_enabled.lock().await;
         if !*enabled {
             self.cdp_send(
@@ -362,13 +374,6 @@ impl Page {
             .await?;
             *enabled = true;
         }
-        drop(enabled);
-
-        let wrapped: RouteHandler = Arc::new(move |req| Box::pin(handler(req)));
-        self.inner.routes.lock().await.push(RegisteredRoute {
-            pattern: pattern.into(),
-            handler: wrapped,
-        });
         Ok(())
     }
 
@@ -407,16 +412,23 @@ impl Page {
     {
         let limit = self.default_timeout();
         let deadline = tokio::time::Instant::now() + limit;
+        let mut last_url = String::new();
         loop {
-            let current = self.url().await?;
-            if let Ok(parsed) = Url::parse(&current)
-                && predicate(&parsed)
-            {
-                return Ok(current);
+            match self.url().await {
+                Ok(current) => {
+                    if let Ok(parsed) = Url::parse(&current)
+                        && predicate(&parsed)
+                    {
+                        return Ok(current);
+                    }
+                    last_url = current;
+                }
+                Err(err) if is_transient_nav_error(&err) => {}
+                Err(err) => return Err(err),
             }
             if tokio::time::Instant::now() >= deadline {
                 bail!(
-                    "Timed out after {}ms waiting for URL predicate (last URL: {current})",
+                    "Timed out after {}ms waiting for URL predicate (last URL: {last_url})",
                     limit.as_millis()
                 );
             }
@@ -480,16 +492,21 @@ impl Page {
         let deadline = tokio::time::Instant::now() + limit;
         let wrapped = format!("(async () => await ({fn_expr})())()");
         loop {
-            let val = self.eval_json(&wrapped).await?;
-            let truthy = match &val {
-                Value::Null => false,
-                Value::Bool(b) => *b,
-                Value::Number(n) => n.as_f64().is_some_and(|x| x != 0.0),
-                Value::String(s) => !s.is_empty(),
-                _ => true,
-            };
-            if truthy {
-                return Ok(val);
+            match self.eval_json(&wrapped).await {
+                Ok(val) => {
+                    let truthy = match &val {
+                        Value::Null => false,
+                        Value::Bool(b) => *b,
+                        Value::Number(n) => n.as_f64().is_some_and(|x| x != 0.0),
+                        Value::String(s) => !s.is_empty(),
+                        _ => true,
+                    };
+                    if truthy {
+                        return Ok(val);
+                    }
+                }
+                Err(err) if is_transient_nav_error(&err) => {}
+                Err(err) => return Err(err),
             }
             if tokio::time::Instant::now() >= deadline {
                 bail!("Timed out waiting for JS function condition: {fn_expr}");
@@ -596,10 +613,20 @@ impl Page {
                                 matched = Some((req_id.to_string(), url_str.to_string(), status));
                             }
                         } else if let Some((ref req_id, ref url_str, status)) = matched
-                            && evt.method == "Network.loadingFinished"
                             && evt.params.get("requestId").and_then(Value::as_str)
                                 == Some(req_id.as_str())
                         {
+                            if evt.method == "Network.loadingFailed" {
+                                let err_text = evt
+                                    .params
+                                    .get("errorText")
+                                    .and_then(Value::as_str)
+                                    .unwrap_or("request failed");
+                                bail!("Matched HTTP response failed for {url_str}: {err_text}");
+                            }
+                            if evt.method != "Network.loadingFinished" {
+                                continue;
+                            }
                             let body_res = conn
                                 .send(
                                     Some(&session_id),
@@ -663,10 +690,13 @@ impl Page {
                             if evt.params.get("state").and_then(Value::as_str) == Some("completed")
                                 && let Some(guid) = evt.params.get("guid").and_then(Value::as_str)
                             {
+                                let path = downloads_root.join(guid);
+                                if !tokio::fs::try_exists(&path).await.unwrap_or(false) {
+                                    continue;
+                                }
                                 let suggested = guid_to_name
                                     .remove(guid)
                                     .unwrap_or_else(|| guid.to_string());
-                                let path = downloads_root.join(guid);
                                 return Ok(Download {
                                     path,
                                     suggested_filename: suggested,
@@ -686,23 +716,26 @@ impl Page {
     }
 
     pub(crate) async fn mouse_click(&self, x: f64, y: f64) -> Result<()> {
-        for evt_type in ["mouseMoved", "mousePressed", "mouseReleased"] {
-            let mut params = json!({
-                "type": evt_type,
-                "x": x,
-                "y": y,
-                "button": "left",
-                "clickCount": 1,
-            });
-            if evt_type == "mouseMoved"
-                && let Some(obj) = params.as_object_mut()
-            {
-                obj.insert("button".to_string(), Value::String("none".to_string()));
-                obj.insert("clickCount".to_string(), json!(0));
-            }
-            self.cdp_send("Input.dispatchMouseEvent", params).await?;
-        }
-        Ok(())
+        futures_util::stream::iter(["mouseMoved", "mousePressed", "mouseReleased"])
+            .map(Ok::<_, anyhow::Error>)
+            .try_for_each(|evt_type| async move {
+                let mut params = json!({
+                    "type": evt_type,
+                    "x": x,
+                    "y": y,
+                    "button": "left",
+                    "clickCount": 1,
+                });
+                if evt_type == "mouseMoved"
+                    && let Some(obj) = params.as_object_mut()
+                {
+                    obj.insert("button".to_string(), Value::String("none".to_string()));
+                    obj.insert("clickCount".to_string(), json!(0));
+                }
+                self.cdp_send("Input.dispatchMouseEvent", params).await?;
+                Ok(())
+            })
+            .await
     }
 
     pub(crate) async fn write_temp_upload_files(
@@ -712,17 +745,20 @@ impl Page {
         let seq = self.inner.upload_seq.fetch_add(1, Ordering::Relaxed);
         let dir = self.inner.uploads_dir.path().join(format!("batch-{seq}"));
         tokio::fs::create_dir_all(&dir).await?;
-        let mut paths = Vec::with_capacity(files.len());
-        for f in files {
-            let safe_name = PathBuf::from(&f.name)
-                .file_name()
-                .map(|n| n.to_string_lossy().into_owned())
-                .unwrap_or_else(|| "upload.bin".to_string());
-            let path = dir.join(safe_name);
-            tokio::fs::write(&path, &f.bytes).await?;
-            paths.push(path);
-        }
-        Ok(paths)
+        let dir_ref = &dir;
+        futures_util::stream::iter(files.iter())
+            .map(Ok::<_, anyhow::Error>)
+            .try_fold(Vec::with_capacity(files.len()), |mut paths, f| async move {
+                let safe_name = PathBuf::from(&f.name)
+                    .file_name()
+                    .map(|n| n.to_string_lossy().into_owned())
+                    .unwrap_or_else(|| "upload.bin".to_string());
+                let path = dir_ref.join(safe_name);
+                tokio::fs::write(&path, &f.bytes).await?;
+                paths.push(path);
+                Ok(paths)
+            })
+            .await
     }
 
     pub fn keyboard(&self) -> Keyboard {
@@ -769,7 +805,6 @@ impl Page {
             return Ok(());
         }
         *closed = true;
-        self.inner._event_task.abort();
         drop(
             self.inner
                 .conn
@@ -813,18 +848,18 @@ pub struct Keyboard {
 
 impl Keyboard {
     pub async fn press(&self, combo: &str) -> Result<()> {
-        let mut modifiers: u32 = 0;
         let parts: Vec<&str> = combo.split('+').collect();
         let key_token = parts.last().copied().unwrap_or(combo);
-        for &m in &parts[..parts.len().saturating_sub(1)] {
-            match m {
-                "Alt" => modifiers |= 1,
-                "Control" => modifiers |= 2,
-                "Meta" => modifiers |= 4,
-                "Shift" => modifiers |= 8,
-                _ => {}
-            }
-        }
+        let modifiers: u32 =
+            parts[..parts.len().saturating_sub(1)]
+                .iter()
+                .fold(0, |acc, &m| match m {
+                    "Alt" => acc | 1,
+                    "Control" => acc | 2,
+                    "Meta" => acc | 4,
+                    "Shift" => acc | 8,
+                    _ => acc,
+                });
         let (key, code, vk, text) = resolve_key_spec(key_token, modifiers);
         let mut down = json!({
             "type": if text.is_some() { "keyDown" } else { "rawKeyDown" },
@@ -1039,7 +1074,13 @@ async fn handle_paused_request(
             headers,
             body,
         } => {
-            let mut resp_headers = vec![json!({ "name": "content-type", "value": content_type })];
+            let has_ct = headers
+                .iter()
+                .any(|(name, _)| name.eq_ignore_ascii_case("content-type"));
+            let mut resp_headers = Vec::with_capacity(headers.len() + usize::from(!has_ct));
+            if !has_ct {
+                resp_headers.push(json!({ "name": "content-type", "value": content_type }));
+            }
             resp_headers.extend(
                 headers
                     .into_iter()
@@ -1085,8 +1126,19 @@ async fn handle_paused_request(
     }
 }
 
-/// Glob matcher supporting `*` and `**` wildcards (matching Playwright `page.route` patterns
-/// like `**/api/me`, `**/api/**`, `**/api/content/documents*`).
+/// Return `true` when a CDP error was caused by a concurrent page navigation/redirect
+/// tearing down the execution context mid-poll (retryable until the locator/page deadline).
+pub(crate) fn is_transient_nav_error(err: &anyhow::Error) -> bool {
+    let msg = err.to_string();
+    msg.contains("Execution context was destroyed")
+        || msg.contains("Cannot find context with specified id")
+        || msg.contains("Inspected target navigated or closed")
+        || msg.contains("Execution context with given id not found")
+}
+
+/// Glob matcher where `*` and `**` match any sequence of characters (including `/` and query
+/// parameters) so route patterns like `**/api/content/documents/{id}*` and `**/api/circles*`
+/// can intercept both base endpoints and nested sub-paths.
 pub fn url_matches_glob(pattern: &str, url: &str) -> bool {
     let p: Vec<char> = pattern.chars().collect();
     let s: Vec<char> = url.chars().collect();
@@ -1094,11 +1146,12 @@ pub fn url_matches_glob(pattern: &str, url: &str) -> bool {
     let mut star_pi: Option<usize> = None;
     let mut star_si = 0usize;
 
-    while si < s.len() {
+    loop {
+        if si >= s.len() {
+            break;
+        }
         if pi < p.len() && p[pi] == '*' {
-            while pi < p.len() && p[pi] == '*' {
-                pi += 1;
-            }
+            pi += p[pi..].iter().take_while(|&&ch| ch == '*').count();
             star_pi = Some(pi);
             star_si = si;
         } else if pi < p.len() && (p[pi] == '?' || p[pi] == s[si]) {
@@ -1112,9 +1165,7 @@ pub fn url_matches_glob(pattern: &str, url: &str) -> bool {
             return false;
         }
     }
-    while pi < p.len() && p[pi] == '*' {
-        pi += 1;
-    }
+    pi += p[pi..].iter().take_while(|&&ch| ch == '*').count();
     pi == p.len()
 }
 

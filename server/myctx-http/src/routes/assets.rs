@@ -41,7 +41,6 @@ struct EmbeddedAssets {
     app_js_body: String,
     app_js: EmbeddedAsset,
     app_css: EmbeddedAsset,
-    wasm_js: EmbeddedAsset,
     wasm_bg: EmbeddedAsset,
 }
 
@@ -60,10 +59,10 @@ fn fingerprint_asset(prefix: &str, ext: &str, bytes: &[u8]) -> EmbeddedAsset {
     }
 }
 
-fn build_bootstrap_js(wasm_js_path: &str, wasm_bg_path: &str, wasm_bg_sri: &str) -> String {
+fn build_app_js(wasm_bg_path: &str, wasm_bg_sri: &str) -> String {
     format!(
-        "import init from \"{wasm_js_path}\";\n\
-function showBootError() {{\n\
+        "{UI_WASM_JS}\n\
+function __myctxShowBootError() {{\n\
   const card = document.createElement(\"main\");\n\
   card.className = \"center-card\";\n\
   card.setAttribute(\"role\", \"alert\");\n\
@@ -80,7 +79,7 @@ function showBootError() {{\n\
   card.append(heading, detail, button);\n\
   document.body.replaceChildren(card);\n\
 }}\n\
-async function boot() {{\n\
+async function __myctxBoot() {{\n\
   const response = await fetch(\"{wasm_bg_path}\", {{\n\
     integrity: \"{wasm_bg_sri}\",\n\
     credentials: \"same-origin\",\n\
@@ -88,20 +87,19 @@ async function boot() {{\n\
   if (!response.ok) {{\n\
     throw new Error(`Failed to fetch WebAssembly module: HTTP ${{response.status}}`);\n\
   }}\n\
-  await init({{ module_or_path: response }});\n\
+  await __wbg_init({{ module_or_path: response }});\n\
 }}\n\
-boot().catch((err) => {{\n\
+__myctxBoot().catch((err) => {{\n\
   console.error(\"myctx console bootstrap failed:\", err);\n\
-  showBootError();\n\
+  __myctxShowBootError();\n\
 }});\n"
     )
 }
 
 static ASSETS: LazyLock<EmbeddedAssets> = LazyLock::new(|| {
     let app_css = fingerprint_asset("app", "css", UI_APP_CSS.as_bytes());
-    let wasm_js = fingerprint_asset("myctx-web", "js", UI_WASM_JS.as_bytes());
     let wasm_bg = fingerprint_asset("myctx-web_bg", "wasm", UI_WASM_BG);
-    let app_js_body = build_bootstrap_js(&wasm_js.path, &wasm_bg.path, &wasm_bg.sri);
+    let app_js_body = build_app_js(&wasm_bg.path, &wasm_bg.sri);
     let app_js = fingerprint_asset("app", "js", app_js_body.as_bytes());
     let index_html = format!(
         "<!doctype html>\n\
@@ -109,21 +107,19 @@ static ASSETS: LazyLock<EmbeddedAssets> = LazyLock::new(|| {
   <head>\n\
     <meta charset=\"utf-8\" />\n\
     <meta name=\"viewport\" content=\"width=device-width, initial-scale=1\" />\n\
+    <meta name=\"color-scheme\" content=\"light dark\" />\n\
     <title>myctx</title>\n\
     <link rel=\"icon\" href=\"/icon.svg\" type=\"image/svg+xml\" />\n\
-    <link rel=\"icon\" href=\"/icon.png\" type=\"image/png\" sizes=\"192x192\" />\n\
+    <link rel=\"icon\" href=\"/icon.png\" type=\"image/png\" sizes=\"128x128\" />\n\
     <link rel=\"icon\" href=\"/favicon.ico\" sizes=\"any\" />\n\
     <link rel=\"apple-touch-icon\" href=\"/apple-touch-icon.png\" />\n\
     <link rel=\"stylesheet\" href=\"{css_path}\" integrity=\"{css_sri}\" />\n\
-    <link rel=\"modulepreload\" href=\"{wasm_js_path}\" integrity=\"{wasm_js_sri}\" />\n\
     <script type=\"module\" src=\"{app_js_path}\" integrity=\"{app_js_sri}\"></script>\n\
   </head>\n\
   <body></body>\n\
 </html>\n",
         css_path = app_css.path,
         css_sri = app_css.sri,
-        wasm_js_path = wasm_js.path,
-        wasm_js_sri = wasm_js.sri,
         app_js_path = app_js.path,
         app_js_sri = app_js.sri,
     );
@@ -132,7 +128,6 @@ static ASSETS: LazyLock<EmbeddedAssets> = LazyLock::new(|| {
         app_js_body,
         app_js,
         app_css,
-        wasm_js,
         wasm_bg,
     }
 });
@@ -181,14 +176,6 @@ async fn get_console_asset(Path(name): Path<String>, req_headers: HeaderMap) -> 
             UI_APP_CSS.as_bytes(),
         );
     }
-    if name == assets.wasm_js.name {
-        return immutable_asset_response(
-            &req_headers,
-            "text/javascript; charset=utf-8",
-            &assets.wasm_js.etag,
-            UI_WASM_JS.as_bytes(),
-        );
-    }
     if name == assets.wasm_bg.name {
         return immutable_asset_response(
             &req_headers,
@@ -204,15 +191,15 @@ async fn get_console_asset(Path(name): Path<String>, req_headers: HeaderMap) -> 
 }
 
 fn if_none_match_matches(req_headers: &HeaderMap, etag: &str) -> bool {
-    let Some(raw) = req_headers
-        .get(header::IF_NONE_MATCH)
-        .and_then(|v| v.to_str().ok())
-    else {
-        return false;
-    };
-    raw.split(',').map(str::trim).any(|candidate| {
-        candidate == "*" || candidate == etag || candidate.strip_prefix("W/") == Some(etag)
-    })
+    req_headers
+        .get_all(header::IF_NONE_MATCH)
+        .iter()
+        .filter_map(|v| v.to_str().ok())
+        .flat_map(|raw| raw.split(','))
+        .map(str::trim)
+        .any(|candidate| {
+            candidate == "*" || candidate == etag || candidate.strip_prefix("W/") == Some(etag)
+        })
 }
 
 fn immutable_asset_response(
