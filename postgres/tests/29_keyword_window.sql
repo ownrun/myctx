@@ -23,7 +23,7 @@ DECLARE
 BEGIN
     SET LOCAL ROLE myctx_vault;
     IF has_function_privilege('context._search_access()','EXECUTE')
-       OR has_function_privilege('context._protected_in_scope(text,text,integer,uuid[])','EXECUTE')
+       OR has_function_privilege('context._protected_in_scope(text,tsquery,integer,uuid[])','EXECUTE')
        OR has_function_privilege('context._keyword_targets(text,boolean,integer,uuid[],boolean)','EXECUTE')
        THEN RAISE EXCEPTION 'Untrusted caller may supply grant set'; END IF;
     SET LOCAL myctx.scopes='console:full';

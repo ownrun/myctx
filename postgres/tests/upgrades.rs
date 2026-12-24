@@ -99,6 +99,7 @@ async fn migrator_and_revert() -> Result<()> {
         verify_approval_migration(&ctx_pool).await?;
         verify_document_rename(&ctx_pool, eph_admin).await?;
         verify_native_embeddings(&ctx_pool, eph_admin).await?;
+        verify_page_words(&ctx_pool).await?;
         ctx_pool.close().await;
         Ok(())
     })
@@ -359,6 +360,39 @@ async fn verify_native_embeddings(pool: &sqlx::PgPool, admin: &sqlx::PgPool) -> 
     check("real[]").await?;
     cmd_migrate(pool).await?;
     check("public.vector").await?;
+    Ok(())
+}
+
+// Pages stored before the upgrade must stay searchable and keep their embeddings.
+async fn verify_page_words(pool: &sqlx::PgPool) -> Result<()> {
+    pool.execute(
+        "INSERT INTO vault.file_pages(file_id,checksum,extractor,page_no,body)
+         SELECT id,checksum,1,1,'Annual rental agreement' FROM vault.files WHERE filename='item.txt';
+         INSERT INTO context.target_embeddings
+           (document_id,model,file_id,label,page_no,extractor,chunk_no,start_char,end_char,embedding)
+         SELECT document_id,'compatible/v1/2/page',id,filename,1,1,0,0,6,ARRAY[-0.5,3]::real[]
+         FROM vault.files WHERE filename='item.txt'",
+    )
+    .await?;
+    cmd_revert(
+        pool,
+        &RevertArgs {
+            database_url: None,
+            steps: None,
+            to: Some(20261223000002),
+            dry_run: false,
+            yes: true,
+        },
+    )
+    .await?;
+    cmd_migrate(pool).await?;
+    let preserved: bool = sqlx::query_scalar(
+        "SELECT EXISTS (SELECT FROM vault.file_pages p JOIN context.target_embeddings t USING (file_id,page_no)
+         WHERE p.terms @@ context.page_query('agreement rental') AND t.model='compatible/v1/2/page')",
+    )
+    .fetch_one(pool)
+    .await?;
+    assert!(preserved, "upgrade lost page words or embeddings");
     Ok(())
 }
 

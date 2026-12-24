@@ -33,9 +33,10 @@ and which permissions apply. Only document search uses embeddings.
 ### 1.2 How specialized searches differ
 
 **File search** requires `vault:read`. The file browser uses
-case-insensitive literal substrings in filenames, ordinary file
-descriptions and indexed ordinary pages. Parent titles also match with
-`context:read`. Space and file kind narrow the list. For example,
+case-insensitive literal substrings in filenames and ordinary file
+descriptions. Page text matches by words, as in document search. Parent
+titles also match with `context:read`. Space and file kind narrow the
+list. For example,
 `repo review` can match `repo-review.pdf` in document search. In Files,
 the space must also match literally, so use `repo-review` to find that
 filename. The console can list protected files by name. Agents discover
@@ -97,7 +98,7 @@ open the file.
 | Tags and aliases | Contribute to document ranking | No separate vector |
 | Filename | Normalized substring, even before extraction | Name alone |
 | Ordinary file description | Normalized substring | None |
-| Extracted text or OCR | First case-insensitive literal match in page order | Each passage separately, without the filename |
+| Extracted text or OCR | First page with every word, as written or by its stem | Each passage separately, without the filename |
 | Top-level secret field name | Normalized substring | Key alone |
 | Secret field value | Never | Never |
 
@@ -105,10 +106,10 @@ open the file.
 
 | Query | Matching behavior |
 | --- | --- |
-| `repo review` | Full-text search can match some or all words. A separate title check matches all words in any order with prefix matching for longer words, as in "Review a repository". Page text requires the words together in order. |
-| `"repo review"` | The document parser requires the phrase using its text rules. A single quoted phrase also searches names and literal file text. |
+| `repo review` | Full-text search can match some or all words. A separate title check matches all words in any order with prefix matching for longer words, as in "Review a repository". Page text requires every word on one page, in any order. |
+| `"repo review"` | The document parser requires the phrase using its text rules. A single quoted phrase also searches names. File text requires the phrase as written, ignoring case, accents and punctuation. |
 | `review OR audit` or `review -draft` | Search document text and metadata only. Unquoted `OR` allows alternatives. A minus sign excludes a word or quoted phrase. |
-| `revieww` | If the spelling is missing from readable documents, it can expand to `review` in those documents. File text still requires a literal match. |
+| `revieww` | If the spelling is missing from readable documents, it can expand to `review` in those documents. File text gets no spelling correction. |
 | `code inspection` | A semantic match can find a paraphrase without shared words when the query and source are eligible. |
 | No text | Browse by filters without encoding a query or searching attachment text. |
 
@@ -119,9 +120,9 @@ PostgreSQL stores normalized titles, title words, filenames and file
 descriptions when the source is written. It normalizes the incoming
 query at read time. Access to derived terms follows the live source
 permissions. Protected file descriptions stay out of keyword matches.
-Changing the normalization rules requires rebuilding both the document
-search index and the stored name and description terms so existing records
-continue to match new queries.
+Changing the normalization rules requires rebuilding the document
+search index, the page words and the stored name and description terms so
+existing records continue to match new queries.
 
 Space and tag filters can narrow both keyword and semantic search.
 All requested tags must be present. An expiry window, an origin or source
@@ -301,7 +302,7 @@ selected document still has the version used for ranking. Omit the
 preview if either check fails. The same read resolves ordinary keyword
 matches from the first matching page recorded during ranking. It checks
 the current file, checksum and page under the caller's permissions. If
-extraction replaced the text and the literal match disappeared, omit
+extraction replaced the text and the words disappeared, omit
 that passage. Keep the file if its current name or description still
 matches. This also prevents a rename from returning an unrelated filename.
 Protected names found by keyword search are independent of the ordinary
@@ -449,46 +450,23 @@ Selecting a search plan or filter grants no access. Helpers running
 with owner privileges (`SECURITY DEFINER`) must enforce their own access checks even when called
 directly.
 
-**Ordinary file text.** For a narrow document filter or a query without a
-usable trigram, read pages in order. Otherwise, probe a GIN index of
-three-character sequences in lowercased page text. This narrows the
-files to check for a literal substring. Only a complete list of matching
-files can rule out other files.
+**Ordinary file text.** Each page stores its words and their stems in the
+configured languages. A GIN index over them finds the pages that contain
+every query word, usually without opening their text. For each current
+file, keep the first matching page and check its checksum and extractor.
+Imported OCR can supply text without a physical page number. Only winning
+files need excerpts.
 
-```mermaid
-flowchart TD
-    accTitle: Choosing which ordinary files need page reads
-    accDescr: A complete probe narrows the search to matching file IDs. An empty probe skips further page reads. If the probe is skipped or fills its budget, check all eligible files in page order.
-    Q{"Use the index?"}
-    Q -->|No| A["All eligible files"]
-    Q -->|Yes| I{"Index probe result"}
-    I -->|Budget reached| A
-    I -->|Below budget with hits| C["Listed files passing request filters"]
-    I -->|No hits| N["Skip further page reads"]
-    A --> P["Read in order and stop at the first match per file"]
-    C --> P
-```
+**Limits.** A page vector holds at most 1 MB of distinct words. For a
+larger page, index as much of its start as fits. Quoted phrases match
+within the first 16,383 words of a page. Single words match beyond that.
 
-**The budget counts matching pages.** Each readable matching page
-in the filtered set contributes a file ID. A single long PDF
-can exhaust the budget. In that case, discard the partial list and
-check all eligible files so later matches survive. An empty list still
-allows a match by filename or description.
-
-The ordered lookup checks the current checksum and supported extractors.
-It records the first matching page so only winning files need excerpts.
-Imported OCR can supply text without a physical page number.
-
-**Index access.** A direct `LIKE` filter under page RLS did not use the
-index in our tests. PostgreSQL restricts moving `LIKE` ahead of
-security checks because the operator is not leakproof.
-
-The probe runs with owner privileges. Before counting a page toward
-the budget, it checks document and vault read scopes, live user
-and agent access, an active parent and a current, unprotected file.
-It can return only eligible file IDs or a signal to use the ordered
-lookup for all eligible files. The caller reads the matching pages and
-builds excerpts under RLS.
+**Index access.** PostgreSQL does not use the index under page RLS because
+the match operator is not leakproof. The lookup runs with owner privileges
+and only joins pages to files of documents the caller can read. It checks
+document and vault read scopes, live user and agent access, an active
+parent and a current, unprotected file. The caller builds excerpts under
+RLS.
 
 ## 3. Alternatives considered
 
@@ -503,8 +481,9 @@ builds excerpts under RLS.
   It combines normalized titles, tags, aliases and body text across
   languages. PostgreSQL also caps positions and occurrences per word.
   A word can remain searchable after its exact location has been lost.
-- **Full-text search on pages** would lose literal fragments such as part
-  of a reference number.
+- **Exact text on pages** finds fragments inside a word, such as part of
+  a reference number. It misses words split by a line break, accents,
+  plurals and any other word order.
 - **Scanning every file in page order** makes rare matches and misses expensive.
 - **Sorting all matching pages** loses early exit on common terms.
   A long file can contribute many rows when only one page will be shown.
@@ -537,25 +516,24 @@ Exact similarity work grows with the number of eligible vectors, even
 for a short result list. Revisit exact search if scoring dominates
 measured latency.
 
-The trigram index adds storage and write cost. Common terms can incur both the
-probe and the ordered lookup. The page budget limits the matches the
-helper collects. It cannot bound the work PostgreSQL does to find them.
+Page words add storage and write cost. A language change rewrites them for
+every page but keeps the page embeddings.
 
 PostgreSQL stores long page text outside the table and ignores the cost
 of loading it, so a scan of every page looks cheaper than the index. The
-probe [declares a read cost](../../postgres/migrations/20261223000001_page_read_cost.up.sql)
+lookup [declares a read cost](../../postgres/migrations/20261223000001_page_read_cost.up.sql)
 to correct the estimate.
 
 The physical index covers the whole page table, including protected text.
 PostgreSQL can build a bitmap and recheck rows outside the caller's
-readable set. Only authorized ordinary files can enter the candidate
-list, but scan time can depend on matches in other accounts.
+readable set. Only authorized ordinary files can enter the results, but
+scan time can depend on matches in other accounts.
 
 When access rules change, verify that a caller can still find an allowed
 name without a hidden passage affecting the results. Test revoked grants
 and narrower scopes on a reused query plan. Count page reads and highlights
-to detect unnecessary work. Revisit the strategy if a few large files
-routinely exhaust the budget or rare searches start reading unrelated pages.
+to detect unnecessary work. Revisit the strategy if rare searches start
+reading unrelated pages.
 
 The [search migration](../../postgres/migrations/20261220000030_search_execution.up.sql)
 installs the attachment index and builds passage maps in one transaction.
