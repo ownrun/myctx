@@ -2,9 +2,9 @@
 
 ## v0.1.7
 
-Cut over the embedded Web Console to the Leptos WebAssembly frontend, unified shared UI widgets, and ported browser end-to-end tests to Rust.
+The embedded Web Console now runs on Leptos WebAssembly with unified UI widgets and pure-Rust Chrome end-to-end browser tests, replacing the Svelte frontend.
 
-Added per-embedding-model semantic distance cutoffs (`max_distance`) and search relevance regression tests.
+Each embedding model now supports its own semantic distance cutoff (`max_distance`) instead of sharing a single global threshold, backed by search relevance regression tests.
 
 ## v0.1.6
 
