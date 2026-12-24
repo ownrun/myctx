@@ -1068,8 +1068,12 @@ async fn verify_content_preview_api(
         assert_eq!(hit["excerpt"], "A rare verificationphrase here");
     }
     assert!(json_arr(&bob.get_json(page_query).await?, "documents")?.is_empty());
-    let url = "/api/content/files?q=verificationphrase";
+    let url = "/api/content/files?q=verificationphrase+RARE";
     let hits = alice.get_json(url).await?;
+    assert_eq!(
+        hits["files"][0]["excerpt"],
+        "A rare verificationphrase here"
+    );
     assert_eq!(hits["files"][0]["page"], 2);
     assert_eq!(hits["files"][0]["id"], file_id.to_string());
     for viewer in [bob, &kid] {

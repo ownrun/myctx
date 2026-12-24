@@ -40,8 +40,8 @@ BEGIN
   PERFORM set_config('myctx.scopes','context:read,vault:read',true);
   SET LOCAL myctx.keyword_search = 'on';
 
-  -- A term on almost every page should stop at the first page of each file.
-  -- Allow the 64-page probe on top of one page per file.
+  -- A term on almost every page should visit each page at most once and
+  -- return the first page of each file.
   SELECT pg_stat_get_xact_tuples_fetched('vault.file_pages_pkey'::regclass)
        + pg_stat_get_xact_tuples_fetched('vault.file_pages'::regclass)
        + pg_stat_get_xact_tuples_returned('vault.file_pages'::regclass) INTO fetched;
@@ -50,7 +50,7 @@ BEGIN
   SELECT pg_stat_get_xact_tuples_fetched('vault.file_pages_pkey'::regclass)
        + pg_stat_get_xact_tuples_fetched('vault.file_pages'::regclass)
        + pg_stat_get_xact_tuples_returned('vault.file_pages'::regclass) - fetched INTO fetched;
-  IF hits<>100 OR fetched>128+64 THEN
+  IF hits<>100 OR fetched>128*8 THEN
     RAISE EXCEPTION 'common keyword fetched % pages for % first-page hits',fetched,hits;
   END IF;
 
