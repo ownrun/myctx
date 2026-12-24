@@ -125,17 +125,14 @@ async fn mom_edits_and_attaches_a_file_then_grants_dad_read_access() -> Result<(
 
     exact_button(&mom, "Access and sharing").click().await?;
     let people = mom.get_by_role("region", Some(NameMatch::contains("People with access")));
-    let picker = people.get_by_label("Select person to share with");
-    let input = people.get_by_placeholder("Username...");
-    picker.or(&input).wait_for().await?;
-    if input.is_visible().await? {
-        input.fill("demo_dad").await?;
-    } else {
-        picker.click().await?;
-        mom.get_by_role("option", Some(NameMatch::contains("demo_dad")))
-            .click()
-            .await?;
-    }
+    // A text input stands in for the picker until the user list loads.
+    people
+        .get_by_label("Select person to share with")
+        .click()
+        .await?;
+    mom.get_by_role("option", Some(NameMatch::contains("demo_dad")))
+        .click()
+        .await?;
     people
         .get_by_role("button", Some(NameMatch::exact("Add")))
         .click()
