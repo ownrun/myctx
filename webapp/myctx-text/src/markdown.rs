@@ -116,10 +116,10 @@ fn sanitize_internal_query(query: &str) -> Option<String> {
     let mut version: Option<i32> = None;
     let mut compare_from: Option<i32> = None;
 
-    for (key, value) in form_urlencoded::parse(query.as_bytes()) {
+    form_urlencoded::parse(query.as_bytes()).for_each(|(key, value)| {
         let trimmed = value.trim();
         if trimmed.is_empty() || trimmed.chars().any(char::is_control) {
-            continue;
+            return;
         }
         match key.as_ref() {
             "tab" => tab = Some(trimmed.to_string()),
@@ -135,12 +135,12 @@ fn sanitize_internal_query(query: &str) -> Option<String> {
                 }
             }
             "tags" => {
-                for part in trimmed.split(',') {
+                trimmed.split(',').for_each(|part| {
                     let clean = part.trim().to_ascii_lowercase();
                     if !clean.is_empty() && tags.len() < 10 && !tags.contains(&clean) {
                         tags.push(clean);
                     }
-                }
+                });
             }
             "view" => {
                 let lower = trimmed.to_ascii_lowercase();
@@ -169,7 +169,7 @@ fn sanitize_internal_query(query: &str) -> Option<String> {
             }
             _ => {}
         }
-    }
+    });
 
     let mut ser = form_urlencoded::Serializer::new(String::new());
     if let Some(id) = document.or(legacy_item) {
@@ -285,15 +285,13 @@ pub fn sanitize_link_with(
 
 pub fn flatten_inline_text(nodes: &[InlineNode]) -> String {
     let mut out = String::new();
-    for node in nodes {
-        match node {
-            InlineNode::Text(s) | InlineNode::Code(s) => out.push_str(s),
-            InlineNode::Strong(children)
-            | InlineNode::Em(children)
-            | InlineNode::Strike(children)
-            | InlineNode::Link { children, .. } => out.push_str(&flatten_inline_text(children)),
-        }
-    }
+    nodes.iter().for_each(|node| match node {
+        InlineNode::Text(s) | InlineNode::Code(s) => out.push_str(s),
+        InlineNode::Strong(children)
+        | InlineNode::Em(children)
+        | InlineNode::Strike(children)
+        | InlineNode::Link { children, .. } => out.push_str(&flatten_inline_text(children)),
+    });
     out
 }
 
@@ -308,66 +306,38 @@ fn push_text(out: &mut Vec<InlineNode>, text: &str) {
     }
 }
 
-fn find_matching_bracket(src: &str, open_idx: usize, state: &mut InlineScanState) -> Option<usize> {
+fn find_matching(
+    src: &str,
+    open_idx: usize,
+    (open, close): (char, char),
+    state: &mut InlineScanState,
+) -> Option<usize> {
     if state.budget == 0 {
         return None;
     }
     let slice = src.get(open_idx..)?;
     let mut depth = 0usize;
-    let mut chars = slice.char_indices();
-    let mut scanned = 0usize;
-    while let Some((rel, ch)) = chars.next() {
-        scanned += 1;
-        if scanned > MAX_INLINE_SCAN || !state.consume(1) {
-            return None;
-        }
-        if ch == '\\' {
-            let _ = chars.next();
-            continue;
-        }
-        match ch {
-            '[' => depth += 1,
-            ']' => {
+    let mut escaped = false;
+    slice
+        .char_indices()
+        .filter(|&(_, ch)| {
+            let keep = !escaped;
+            escaped = keep && ch == '\\';
+            keep
+        })
+        .take(MAX_INLINE_SCAN)
+        .map_while(|item| state.consume(1).then_some(item))
+        .find_map(|(rel, ch)| {
+            if ch == open {
+                depth += 1;
+            } else if ch == close {
                 depth = depth.saturating_sub(1);
                 if depth == 0 {
                     return Some(open_idx + rel);
                 }
             }
-            _ => {}
-        }
-    }
-    None
-}
-
-fn find_matching_paren(src: &str, open_idx: usize, state: &mut InlineScanState) -> Option<usize> {
-    if state.budget == 0 {
-        return None;
-    }
-    let slice = src.get(open_idx..)?;
-    let mut depth = 0usize;
-    let mut chars = slice.char_indices();
-    let mut scanned = 0usize;
-    while let Some((rel, ch)) = chars.next() {
-        scanned += 1;
-        if scanned > MAX_INLINE_SCAN || !state.consume(1) {
-            return None;
-        }
-        if ch == '\\' {
-            let _ = chars.next();
-            continue;
-        }
-        match ch {
-            '(' => depth += 1,
-            ')' => {
-                depth = depth.saturating_sub(1);
-                if depth == 0 {
-                    return Some(open_idx + rel);
-                }
-            }
-            _ => {}
-        }
-    }
-    None
+            None
+        })
 }
 
 fn bounded_find(
@@ -380,13 +350,7 @@ fn bounded_find(
         return None;
     }
     let rest = src.get(from..)?;
-    let mut window_end = rest.len();
-    if window_end > MAX_INLINE_SCAN {
-        window_end = MAX_INLINE_SCAN;
-        while window_end > 0 && !rest.is_char_boundary(window_end) {
-            window_end -= 1;
-        }
-    }
+    let window_end = rest.floor_char_boundary(MAX_INLINE_SCAN);
     let window = &rest[..window_end];
     let found = window.find(needle);
     let cost = found.unwrap_or(window_end).max(1);
@@ -423,16 +387,17 @@ fn parse_inlines_inner(
     }
 
     let bytes = src.as_bytes();
-    let mut i = 0usize;
-    while i < src.len() {
+    std::iter::successors(Some(0usize), |&start| {
+        let mut i = start;
+        if i >= src.len() {
+            return None;
+        }
         if state.budget == 0 {
             push_text(&mut out, &src[i..]);
-            break;
+            return None;
         }
         let rest = &src[i..];
-        let Some(ch) = rest.chars().next() else {
-            break;
-        };
+        let ch = rest.chars().next()?;
         let ch_len = ch.len_utf8();
 
         // Backslash escape for ASCII markdown punctuation.
@@ -442,15 +407,12 @@ fn parse_inlines_inner(
         {
             push_text(&mut out, &rest[ch_len..ch_len + next_ch.len_utf8()]);
             i += ch_len + next_ch.len_utf8();
-            continue;
+            return Some(i);
         }
 
         // Inline code span: `...` or ``...``
         if ch == '`' {
-            let mut ticks = 0usize;
-            while i + ticks < bytes.len() && bytes[i + ticks] == b'`' {
-                ticks += 1;
-            }
+            let ticks = bytes[i..].iter().take_while(|&&b| b == b'`').count();
             let delim = &src[i..i + ticks];
             if let Some(close) = bounded_find(src, delim, i + ticks, state) {
                 let mut code = &src[i + ticks..close];
@@ -459,19 +421,19 @@ fn parse_inlines_inner(
                 }
                 out.push(InlineNode::Code(code.to_string()));
                 i = close + ticks;
-                continue;
+                return Some(i);
             }
             push_text(&mut out, delim);
             i += ticks;
-            continue;
+            return Some(i);
         }
 
         // Images: ![alt](href) -> CSP-safe plain text placeholder (never `!` + clickable link)
         if ch == '!'
             && src.as_bytes().get(i + 1) == Some(&b'[')
-            && let Some(close_bracket) = find_matching_bracket(src, i + 1, state)
+            && let Some(close_bracket) = find_matching(src, i + 1, ('[', ']'), state)
             && src.as_bytes().get(close_bracket + 1) == Some(&b'(')
-            && let Some(close_paren) = find_matching_paren(src, close_bracket + 1, state)
+            && let Some(close_paren) = find_matching(src, close_bracket + 1, ('(', ')'), state)
         {
             let alt = src[i + 2..close_bracket].trim();
             if alt.is_empty() {
@@ -480,7 +442,7 @@ fn parse_inlines_inner(
                 push_text(&mut out, &format!("[Image: {alt}]"));
             }
             i = close_paren + 1;
-            continue;
+            return Some(i);
         }
 
         // Angle-bracket autolinks: <https://...>, <http://...>, <mailto:...>, </?...>
@@ -504,7 +466,7 @@ fn parse_inlines_inner(
                     children: vec![InlineNode::Text(inner.to_string())],
                 });
                 i = close_angle + 1;
-                continue;
+                return Some(i);
             }
         }
 
@@ -523,41 +485,26 @@ fn parse_inlines_inner(
                     .next_back()
                     .is_some_and(|prev| !prev.is_alphanumeric() && prev != '/'))
         {
-            let mut end = i;
-            let mut scanned = 0usize;
-            for (rel, c) in rest.char_indices() {
-                scanned += 1;
-                if scanned > MAX_INLINE_SCAN || !state.consume(1) {
-                    break;
-                }
-                if c.is_whitespace() || matches!(c, '<' | '>' | '"' | '\'') {
-                    break;
-                }
-                end = i + rel + c.len_utf8();
-            }
-            let mut candidate = &src[i..end];
+            let end = rest
+                .char_indices()
+                .take(MAX_INLINE_SCAN)
+                .map_while(|item| state.consume(1).then_some(item))
+                .take_while(|&(_, c)| !c.is_whitespace() && !matches!(c, '<' | '>' | '"' | '\''))
+                .last()
+                .map_or(i, |(rel, c)| i + rel + c.len_utf8());
             // Trim trailing sentence punctuation and unmatched closing parens/brackets.
-            while let Some(last) = candidate.chars().next_back() {
-                if matches!(last, '.' | ',' | ';' | ':' | '!' | '?' | '}') {
-                    candidate = &candidate[..candidate.len() - last.len_utf8()];
-                    continue;
-                }
-                if last == ')'
-                    && candidate.chars().filter(|&c| c == ')').count()
-                        > candidate.chars().filter(|&c| c == '(').count()
-                {
-                    candidate = &candidate[..candidate.len() - 1];
-                    continue;
-                }
-                if last == ']'
-                    && candidate.chars().filter(|&c| c == ']').count()
-                        > candidate.chars().filter(|&c| c == '[').count()
-                {
-                    candidate = &candidate[..candidate.len() - 1];
-                    continue;
-                }
-                break;
-            }
+            let candidate = std::iter::successors(Some(&src[i..end]), |&text| {
+                let last = text.chars().next_back()?;
+                let unmatched = |open: char, close: char| {
+                    last == close && text.matches(close).count() > text.matches(open).count()
+                };
+                (matches!(last, '.' | ',' | ';' | ':' | '!' | '?' | '}')
+                    || unmatched('(', ')')
+                    || unmatched('[', ']'))
+                .then(|| &text[..text.len() - last.len_utf8()])
+            })
+            .last()
+            .unwrap_or_default();
             if candidate.len() > "http://".len()
                 && let Some(safe) = sanitize_link_with(candidate, canonicalize_internal)
             {
@@ -567,16 +514,16 @@ fn parse_inlines_inner(
                     children: vec![InlineNode::Text(candidate.to_string())],
                 });
                 i += candidate.len();
-                continue;
+                return Some(i);
             }
         }
 
         // Links: [label](href) or [label](<href>)
         if ch == '['
             && !in_link
-            && let Some(close_bracket) = find_matching_bracket(src, i, state)
+            && let Some(close_bracket) = find_matching(src, i, ('[', ']'), state)
             && src.as_bytes().get(close_bracket + 1) == Some(&b'(')
-            && let Some(close_paren) = find_matching_paren(src, close_bracket + 1, state)
+            && let Some(close_paren) = find_matching(src, close_bracket + 1, ('(', ')'), state)
         {
             let label = &src[i + 1..close_bracket];
             let raw_href = src[close_bracket + 2..close_paren].trim();
@@ -609,7 +556,7 @@ fn parse_inlines_inner(
                 out.extend(children);
             }
             i = close_paren + 1;
-            continue;
+            return Some(i);
         }
 
         // Strong: **...** or __...__
@@ -623,7 +570,7 @@ fn parse_inlines_inner(
                     parse_inlines_inner(inner, depth + 1, in_link, canonicalize_internal, state);
                 out.push(InlineNode::Strong(children));
                 i = close + 2;
-                continue;
+                return Some(i);
             }
         }
 
@@ -638,7 +585,7 @@ fn parse_inlines_inner(
                 parse_inlines_inner(inner, depth + 1, in_link, canonicalize_internal, state);
             out.push(InlineNode::Strike(children));
             i = close + 2;
-            continue;
+            return Some(i);
         }
 
         // Emphasis: *...* or _..._ (avoid snake_case mid-word underscores)
@@ -670,7 +617,7 @@ fn parse_inlines_inner(
                         );
                         out.push(InlineNode::Em(children));
                         i = close + 1;
-                        continue;
+                        return Some(i);
                     }
                 }
             }
@@ -678,7 +625,9 @@ fn parse_inlines_inner(
 
         push_text(&mut out, &src[i..i + ch_len]);
         i += ch_len;
-    }
+        Some(i)
+    })
+    .for_each(|_| ());
 
     out
 }
@@ -686,17 +635,15 @@ fn parse_inlines_inner(
 fn slugify_heading(text: &str, used: &mut Vec<(String, usize)>) -> String {
     let mut slug = String::new();
     let mut last_dash = false;
-    for ch in text.chars() {
+    text.chars().for_each(|ch| {
         if ch.is_alphanumeric() {
-            for lc in ch.to_lowercase() {
-                slug.push(lc);
-            }
+            slug.extend(ch.to_lowercase());
             last_dash = false;
         } else if !last_dash && !slug.is_empty() {
             slug.push('-');
             last_dash = true;
         }
-    }
+    });
     let base = slug.trim_matches('-');
     let base = if base.is_empty() { "section" } else { base };
     if let Some((_, count)) = used.iter_mut().find(|(k, _)| k == base) {
@@ -712,26 +659,11 @@ fn is_hr_line(trimmed: &str) -> bool {
     if trimmed.len() < 3 {
         return false;
     }
-    let mut marker = None;
-    let mut count = 0usize;
-    for ch in trimmed.chars() {
-        if ch == ' ' || ch == '\t' {
-            continue;
-        }
-        if matches!(ch, '-' | '*' | '_') {
-            if let Some(m) = marker {
-                if m != ch {
-                    return false;
-                }
-            } else {
-                marker = Some(ch);
-            }
-            count += 1;
-        } else {
-            return false;
-        }
-    }
-    count >= 3
+    let mut marks = trimmed.chars().filter(|ch| !matches!(ch, ' ' | '\t'));
+    let Some(marker @ ('-' | '*' | '_')) = marks.next() else {
+        return false;
+    };
+    marks.clone().all(|ch| ch == marker) && marks.count() >= 2
 }
 
 fn parse_heading_line(line: &str) -> Option<(u8, &str)> {
@@ -807,18 +739,17 @@ fn split_table_cells(line: &str) -> Vec<String> {
     };
     let mut cells = Vec::new();
     let mut cur = String::new();
-    let mut chars = inner.chars().peekable();
-    while let Some(ch) = chars.next() {
-        if ch == '\\' && chars.peek() == Some(&'|') {
-            let _ = chars.next();
+    inner.chars().for_each(|ch| {
+        if ch != '|' {
+            cur.push(ch);
+        } else if cur.ends_with('\\') {
+            cur.pop();
             cur.push('|');
-        } else if ch == '|' {
+        } else {
             cells.push(cur.trim().to_string());
             cur.clear();
-        } else {
-            cur.push(ch);
         }
-    }
+    });
     cells.push(cur.trim().to_string());
     cells
 }
@@ -899,31 +830,28 @@ fn parse_blocks(
         return blocks;
     }
 
-    let mut i = 0usize;
-    while i < lines.len() {
-        let line = lines[i];
+    std::iter::successors(Some(0usize), |&start| {
+        let mut i = start;
+        let line = *lines.get(i)?;
         let trimmed = line.trim();
         if trimmed.is_empty() {
             i += 1;
-            continue;
+            return Some(i);
         }
 
         // Fenced code block
         if let Some((marker, count, lang)) = parse_fence_start(line) {
             i += 1;
-            let mut code_lines = Vec::new();
-            while i < lines.len() && !is_fence_end(lines[i], marker, count) {
-                code_lines.push(lines[i]);
-                i += 1;
-            }
-            if i < lines.len() {
-                i += 1;
-            }
+            let code_len = lines[i..]
+                .iter()
+                .take_while(|line| !is_fence_end(line, marker, count))
+                .count();
             blocks.push(BlockNode::Code {
                 lang,
-                code: code_lines.join("\n"),
+                code: lines[i..i + code_len].join("\n"),
             });
-            continue;
+            i = (i + code_len + 1).min(lines.len());
+            return Some(i);
         }
 
         // Heading
@@ -945,28 +873,24 @@ fn parse_blocks(
             };
             blocks.push(BlockNode::Heading { id, level, inlines });
             i += 1;
-            continue;
+            return Some(i);
         }
 
         // Horizontal rule
         if is_hr_line(trimmed) {
             blocks.push(BlockNode::Hr);
             i += 1;
-            continue;
+            return Some(i);
         }
 
         // Blockquote
         if trimmed.starts_with('>') {
-            let mut quoted = Vec::new();
-            while i < lines.len() {
-                let qt = lines[i].trim_start();
-                if let Some(rest) = qt.strip_prefix('>') {
-                    quoted.push(rest.strip_prefix(' ').unwrap_or(rest));
-                    i += 1;
-                } else {
-                    break;
-                }
-            }
+            let quoted: Vec<&str> = lines[i..]
+                .iter()
+                .map_while(|line| line.trim_start().strip_prefix('>'))
+                .map(|rest| rest.strip_prefix(' ').unwrap_or(rest))
+                .collect();
+            i += quoted.len();
             let inner = parse_blocks(
                 &quoted,
                 depth + 1,
@@ -975,7 +899,7 @@ fn parse_blocks(
                 used_slugs,
             );
             blocks.push(BlockNode::Blockquote(inner));
-            continue;
+            return Some(i);
         }
 
         // Pipe table
@@ -986,86 +910,68 @@ fn parse_blocks(
                 .collect::<Vec<_>>();
             let col_count = headers.len();
             i += 2;
-            let mut rows = Vec::new();
-            while i < lines.len() {
-                let row_line = lines[i].trim();
-                if row_line.is_empty() || !row_line.contains('|') {
-                    break;
-                }
-                let mut cells: Vec<Vec<InlineNode>> = split_table_cells(row_line)
-                    .into_iter()
-                    .take(col_count)
-                    .map(|c| parse_inlines_with(&c, canonicalize_internal))
-                    .collect();
-                while cells.len() < col_count {
-                    cells.push(Vec::new());
-                }
-                rows.push(cells);
-                i += 1;
-            }
+            let rows: Vec<_> = lines[i..]
+                .iter()
+                .map(|line| line.trim())
+                .take_while(|line| line.contains('|'))
+                .map(|line| {
+                    let mut cells: Vec<Vec<InlineNode>> = split_table_cells(line)
+                        .into_iter()
+                        .take(col_count)
+                        .map(|c| parse_inlines_with(&c, canonicalize_internal))
+                        .collect();
+                    cells.resize(col_count, Vec::new());
+                    cells
+                })
+                .collect();
+            i += rows.len();
             blocks.push(BlockNode::Table { headers, rows });
-            continue;
+            return Some(i);
         }
 
         // List
         if let Some((base_indent, ordered, _)) = parse_list_marker(line) {
-            let mut items = Vec::new();
-            while i < lines.len() {
-                let Some((indent, item_ordered, text)) = parse_list_marker(lines[i]) else {
-                    break;
-                };
+            let items = std::iter::from_fn(|| {
+                let (indent, item_ordered, text) = parse_list_marker(lines.get(i)?)?;
                 if indent != base_indent || item_ordered != ordered {
-                    break;
+                    return None;
                 }
-                let mut item_text = text.to_string();
                 i += 1;
-                let mut nested = Vec::new();
-                while i < lines.len() {
-                    let next = lines[i];
-                    if next.trim().is_empty() {
-                        break;
-                    }
-                    if let Some((next_indent, _, _)) = parse_list_marker(next) {
-                        if next_indent > base_indent {
-                            nested.push(next);
-                            i += 1;
-                            continue;
-                        }
-                        break;
-                    }
-                    let next_indent = next.chars().take_while(|&c| c == ' ' || c == '\t').count();
-                    if next_indent > base_indent {
-                        if nested.is_empty() {
-                            item_text.push(' ');
-                            item_text.push_str(next.trim());
-                        } else {
-                            nested.push(next);
-                        }
-                        i += 1;
-                        continue;
-                    }
-                    break;
-                }
+                let body_len = lines[i..]
+                    .iter()
+                    .take_while(|line| {
+                        let indent = line.chars().take_while(|&c| c == ' ' || c == '\t').count();
+                        !line.trim().is_empty() && indent > base_indent
+                    })
+                    .count();
+                let body = &lines[i..i + body_len];
+                i += body_len;
+                // Lines before the first nested marker continue the item text.
+                let (wrapped, nested) = body.split_at(
+                    body.iter()
+                        .take_while(|line| parse_list_marker(line).is_none())
+                        .count(),
+                );
+                let item_text = std::iter::once(text)
+                    .chain(wrapped.iter().map(|line| line.trim()))
+                    .collect::<Vec<_>>()
+                    .join(" ");
                 let children = if nested.is_empty() {
                     Vec::new()
                 } else {
                     parse_blocks(
-                        &nested,
+                        nested,
                         depth + 1,
                         canonicalize_internal,
                         headings,
                         used_slugs,
                     )
                 };
-                items.push(ListItemNode {
-                    inlines: parse_inlines_with(&item_text, canonicalize_internal),
-                    children,
-                });
                 // Continue loose list across blank lines if the next non-blank line is a sibling item.
-                let mut probe = i;
-                while probe < lines.len() && lines[probe].trim().is_empty() {
-                    probe += 1;
-                }
+                let probe = i + lines[i..]
+                    .iter()
+                    .take_while(|line| line.trim().is_empty())
+                    .count();
                 if probe > i
                     && probe < lines.len()
                     && let Some((next_indent, next_ordered, _)) = parse_list_marker(lines[probe])
@@ -1074,23 +980,33 @@ fn parse_blocks(
                 {
                     i = probe;
                 }
-            }
+                Some(ListItemNode {
+                    inlines: parse_inlines_with(&item_text, canonicalize_internal),
+                    children,
+                })
+            })
+            .collect();
             blocks.push(BlockNode::List { ordered, items });
-            continue;
+            return Some(i);
         }
 
         // Paragraph
-        let mut para_lines = vec![trimmed];
         i += 1;
-        while i < lines.len() && !is_block_start(lines, i) {
-            para_lines.push(lines[i].trim());
-            i += 1;
-        }
+        let wrapped = (i..lines.len())
+            .take_while(|&at| !is_block_start(lines, at))
+            .count();
+        let paragraph = std::iter::once(trimmed)
+            .chain(lines[i..i + wrapped].iter().map(|line| line.trim()))
+            .collect::<Vec<_>>()
+            .join(" ");
+        i += wrapped;
         blocks.push(BlockNode::Paragraph(parse_inlines_with(
-            &para_lines.join(" "),
+            &paragraph,
             canonicalize_internal,
         )));
-    }
+        Some(i)
+    })
+    .for_each(|_| ());
 
     blocks
 }

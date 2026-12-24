@@ -72,7 +72,7 @@ impl EmbeddingBackend {
             profiles.insert("default".into(), backend);
         }
         if let Some(names) = lookup("MYCTX_EMBEDDING_PROFILES") {
-            for name in names.split(',').map(str::trim) {
+            names.split(',').map(str::trim).try_for_each(|name| {
                 ensure!(
                     name.len() <= 63
                         && name.starts_with(|c: char| c.is_ascii_lowercase())
@@ -90,7 +90,8 @@ impl EmbeddingBackend {
                 .with_context(|| format!("invalid embedding profile {name}"))?
                 .with_context(|| format!("missing settings for embedding profile {name}"))?;
                 profiles.insert(name.into(), backend);
-            }
+                anyhow::Ok(())
+            })?;
         }
         Ok(profiles)
     }

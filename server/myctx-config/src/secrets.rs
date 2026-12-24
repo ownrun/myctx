@@ -178,9 +178,9 @@ impl RuntimeSecrets {
     }
 
     pub fn drop_store_identities(&mut self) {
-        for entry in self.store_secrets.values_mut() {
+        self.store_secrets.values_mut().for_each(|entry| {
             entry.identities = None;
-        }
+        });
     }
 
     pub fn oidc_client_secret(&self, provider_id: &str) -> Option<&SecretString> {
@@ -227,9 +227,9 @@ where
 
     let mut oidc_client_secrets = HashMap::new();
     let mut oidc_client_secret_paths = HashMap::new();
-    for provider in &auth.providers {
+    auth.providers.iter().try_for_each(|provider| {
         if provider.client_auth == ClientAuthMethod::None {
-            continue;
+            return anyhow::Ok(());
         }
         let Some(ref env_name) = provider.client_secret_env else {
             bail!(
@@ -251,7 +251,8 @@ where
         if let Some(p) = path {
             oidc_client_secret_paths.insert(provider.id.to_string(), p);
         }
-    }
+        anyhow::Ok(())
+    })?;
 
     let (introspection_client_secret, introspection_client_secret_path) = if auth
         .external_as
@@ -411,21 +412,21 @@ pub fn parse_32_byte_key(raw: &str) -> Result<Zeroizing<[u8; 32]>> {
             return Ok(out);
         }
     }
-    for engine in [
+    [
         &base64::engine::general_purpose::STANDARD,
         &base64::engine::general_purpose::URL_SAFE_NO_PAD,
         &base64::engine::general_purpose::URL_SAFE,
-    ] {
-        if let Ok(decoded) = engine.decode(trimmed) {
-            let decoded = Zeroizing::new(decoded);
-            if decoded.len() == 32 {
-                let mut out = Zeroizing::new([0u8; 32]);
-                out.copy_from_slice(decoded.as_slice());
-                return Ok(out);
-            }
-        }
-    }
-    bail!("key must be 64 hex characters or base64-encoded 32 bytes")
+    ]
+    .into_iter()
+    .find_map(|engine| {
+        let decoded = Zeroizing::new(engine.decode(trimmed).ok()?);
+        (decoded.len() == 32).then(|| {
+            let mut out = Zeroizing::new([0u8; 32]);
+            out.copy_from_slice(decoded.as_slice());
+            out
+        })
+    })
+    .context("key must be 64 hex characters or base64-encoded 32 bytes")
 }
 
 pub fn missing_s3_creds_message(store_name: &StoreName, single_s3_store: bool) -> String {
@@ -610,11 +611,14 @@ where
     let mut all_names: Vec<&StoreName> =
         Vec::with_capacity(encrypted_stores.len().max(s3_stores.len()));
     let mut seen: HashSet<&StoreName> = HashSet::new();
-    for name in encrypted_stores.iter().chain(s3_stores.iter()) {
-        if seen.insert(name) {
-            all_names.push(name);
-        }
-    }
+    encrypted_stores
+        .iter()
+        .chain(s3_stores.iter())
+        .for_each(|name| {
+            if seen.insert(name) {
+                all_names.push(name);
+            }
+        });
 
     let mut map = HashMap::with_capacity(all_names.len());
     if all_names.is_empty() {
@@ -637,11 +641,11 @@ where
             "unscoped MYCTX_S3_*(_FILE) is ignored when multiple S3 stores are configured; use MYCTX_STORE_<UPPER_NAME>_*(_FILE)"
         );
     }
-    for name in all_names {
+    all_names.into_iter().try_for_each(|name| {
         if let Some(filter) = target_store
             && name != filter
         {
-            continue;
+            return anyhow::Ok(());
         }
         let is_s3 = s3_set.contains(name);
         let wants_identities = load_identities && encrypted_set.contains(name);
@@ -654,6 +658,7 @@ where
             &read_file,
         )?;
         map.insert(name.clone(), entry);
-    }
+        anyhow::Ok(())
+    })?;
     Ok(map)
 }
