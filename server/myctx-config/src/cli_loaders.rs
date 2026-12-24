@@ -1,7 +1,7 @@
 use std::fs;
 use std::io;
 
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Result};
 use myctx_types::validated::StoreName;
 use serde::Deserialize;
 
@@ -110,7 +110,7 @@ impl Config {
                 .encryption()
                 .is_some_and(|e| e.recipient_policy != RecipientPolicy::PqRequired)
         {
-            bail!(
+            anyhow::bail!(
                 "store {store_name:?} has recipient_policy = \"legacy-read-only\" and cannot be initialized with `keys init`"
             );
         }
@@ -146,11 +146,11 @@ impl Config {
             }
             StoreConfig::LocalCas(_) => {
                 if opts.files_mode == FilesValidationMode::Bootstrap {
-                    bail!(
+                    anyhow::bail!(
                         "store {store_name:?} is a plaintext local store without [encryption]; add [files.stores.{store_name}.encryption] or choose an encrypted store"
                     );
                 }
-                bail!(
+                anyhow::bail!(
                     "store {store_name:?} is a plaintext local store without [encryption]; choose an encrypted store"
                 );
             }
@@ -197,12 +197,12 @@ impl Config {
             Some(StoreConfig::LocalCas(local)) => (local.blob_dir.clone(), false),
             Some(StoreConfig::LocalEncrypted(local)) => (local.blob_dir.clone(), true),
             Some(StoreConfig::S3Encrypted(_)) => {
-                bail!(
+                anyhow::bail!(
                     "store {store_name:?} is configured as type = \"s3\"; use `myctx s3-qualify --store {store_name}` instead"
                 );
             }
             None => {
-                bail!("store {store_name:?} is not configured in [files.stores]");
+                anyhow::bail!("store {store_name:?} is not configured in [files.stores]");
             }
         };
         Ok(LocalStoreQualifyConfig {

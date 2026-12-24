@@ -1,4 +1,4 @@
-use anyhow::{Context as _, Result, bail};
+use anyhow::{Context as _, Result};
 use chrono::{DateTime, Utc};
 use myctx_config::LOCAL_STORE_MARKER_FILE;
 use myctx_types::validated::{StoreId, StoreName};
@@ -48,14 +48,14 @@ pub fn read_marker_from_dir(root: &SafeDir) -> Result<Option<LocalStoreMarker>> 
         )
     })?;
     if marker.marker_version != LOCAL_MARKER_VERSION {
-        bail!(
+        anyhow::bail!(
             "unsupported marker_version {} in {} (expected {LOCAL_MARKER_VERSION})",
             marker.marker_version,
             root.path().join(LOCAL_STORE_MARKER_FILE).display()
         );
     }
     if marker.format != LOCAL_MARKER_FORMAT {
-        bail!(
+        anyhow::bail!(
             "unsupported format {:?} in {} (expected {:?})",
             marker.format,
             root.path().join(LOCAL_STORE_MARKER_FILE).display(),
@@ -78,7 +78,7 @@ pub fn read_and_validate_marker(
     strict_store_name: bool,
 ) -> Result<LocalStoreMarker> {
     let Some(marker) = read_marker_from_dir(root)? else {
-        bail!(
+        anyhow::bail!(
             "encrypted local store {:?} at {} is missing {} (uninitialized root or missing mount; \
              run `myctx keys --store {} init` first)",
             expected_store_name,
@@ -88,7 +88,7 @@ pub fn read_and_validate_marker(
         );
     };
     if marker.store_id != expected_store_id {
-        bail!(
+        anyhow::bail!(
             "encrypted local store {:?} at {} marker store_id {} does not match configured store_id {}",
             expected_store_name,
             root.path().display(),
@@ -98,7 +98,7 @@ pub fn read_and_validate_marker(
     }
     if &marker.initial_store_name != expected_store_name {
         if strict_store_name {
-            bail!(
+            anyhow::bail!(
                 "refusing destructive operation on store {:?} at {}: marker initial_store_name \
                  {:?} does not match configured store name {:?} (store rename + name reuse guard)",
                 expected_store_name,

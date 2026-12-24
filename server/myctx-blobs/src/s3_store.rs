@@ -1054,7 +1054,6 @@ impl BlobStoreAdmin for S3BlobStore {
 mod tests {
     use std::io::Cursor;
 
-    use anyhow::bail;
     use myctx_config::{
         DEFAULT_S3_CONNECT_TIMEOUT_SECS, DEFAULT_S3_PROVIDER_MAX_OBJECT_BYTES,
         DEFAULT_S3_PROVIDER_MAX_PART_BYTES, DEFAULT_S3_REQUEST_TIMEOUT_SECS, EncryptionMode,
@@ -1100,7 +1099,7 @@ mod tests {
             lcb2_ciphertext_len(payload.len() as u64)
         );
         let BlobRef::StoreV1 { blob_id, .. } = &put.blob_ref else {
-            bail!("expected StoreV1 BlobRef");
+            anyhow::bail!("expected StoreV1 BlobRef");
         };
 
         // Single-trip fast path: exactly 1 S3 GET when expected_external_size <= cutoff
@@ -1231,7 +1230,7 @@ mod tests {
 
         // Tamper bit-flip in middle record -> full-span streaming read MUST error short of Content-Length
         let BlobRef::StoreV1 { blob_id, .. } = &put.blob_ref else {
-            bail!("expected StoreV1");
+            anyhow::bail!("expected StoreV1");
         };
         let key = store.store_config().blob_object_key(*blob_id);
         mock.mutate_object_bytes(&key, false, |bytes| {
@@ -1316,7 +1315,7 @@ mod tests {
             .put(Box::pin(Cursor::new(payload.clone())), 16 * 1024 * 1024)
             .await?;
         let BlobRef::StoreV1 { blob_id, .. } = &put.blob_ref else {
-            bail!("expected StoreV1");
+            anyhow::bail!("expected StoreV1");
         };
         let key = store.store_config().blob_object_key(*blob_id);
 
@@ -1460,7 +1459,7 @@ mod tests {
             blob_id: blob_id_2, ..
         } = put2.blob_ref
         else {
-            bail!("expected StoreV1");
+            anyhow::bail!("expected StoreV1");
         };
         let rep = store
             .verify_blob(
@@ -1634,7 +1633,7 @@ mod tests {
         // Both blobs decrypt and verify cleanly (GetObject Range + If-Match still enforced).
         for (res, expected) in [(&res1, &p1), (&res2, &p2)] {
             let BlobRef::StoreV1 { blob_id, .. } = res.blob_ref else {
-                bail!("expected StoreV1");
+                anyhow::bail!("expected StoreV1");
             };
             let report = store
                 .verify_blob(blob_id, Some(res.size_bytes), Some(&res.sha256_hex), false)

@@ -5,7 +5,7 @@ use std::fs;
 use std::path::PathBuf;
 use std::time::Instant;
 
-use anyhow::{Context, Result, ensure};
+use anyhow::{Context, Result};
 use axum::{Json, Router, routing::post};
 use clap::Parser;
 use http::StatusCode;
@@ -223,14 +223,14 @@ async fn measure(env: &TestServer, mode: &str, case: &Case, samples: u32) -> Res
         let best = docs
             .first()
             .map_or("", |d| d["match_type"].as_str().unwrap_or_default());
-        ensure!(
+        anyhow::ensure!(
             docs.len() == hits && best == kind,
             "expected {hits} hits led by {kind:?}, got {} led by {best:?}",
             docs.len()
         );
         // Files never contain the hybrid query's terms. Without this, a failed
         // semantic branch would fall back to keywords and look like a speedup.
-        ensure!(
+        anyhow::ensure!(
             mode != "hybrid" || docs.iter().any(|d| d["matches"][0].is_object()),
             "no semantic file match"
         );

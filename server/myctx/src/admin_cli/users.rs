@@ -1,7 +1,7 @@
 use std::collections::HashMap;
 use std::fs;
 
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Result};
 use chrono::{DateTime, Utc};
 use clap::{Args, Subcommand, ValueEnum};
 use myctx_core::config::parse_32_byte_key;
@@ -362,7 +362,7 @@ pub async fn resolve_user<'e>(
     };
 
     let Some(row) = row else {
-        bail!("user {trimmed:?} not found");
+        anyhow::bail!("user {trimmed:?} not found");
     };
     let id = UserId::from_non_nil(row.get::<Uuid, _>("id"))?;
     let merged_into_user_id = row
@@ -450,7 +450,7 @@ pub async fn add_user(pool: &PgPool, args: &UsersAddArgs) -> Result<UserId> {
             Some((issuer.into_inner(), subject.into_inner()))
         }
         (None, None) => None,
-        _ => bail!("--oidc-issuer and --oidc-sub must be provided together"),
+        _ => anyhow::bail!("--oidc-issuer and --oidc-sub must be provided together"),
     };
 
     let mut tx = pool.begin().await?;
@@ -524,7 +524,7 @@ pub async fn update_user(pool: &PgPool, args: &UsersUpdateArgs) -> Result<()> {
         .transpose()?;
 
     if new_username.is_none() && display_name.is_none() {
-        bail!("specify at least one of --rename or --display-name");
+        anyhow::bail!("specify at least one of --rename or --display-name");
     }
 
     let mut tx = pool.begin().await?;
@@ -541,7 +541,7 @@ pub async fn update_user(pool: &PgPool, args: &UsersUpdateArgs) -> Result<()> {
 
     let target = resolve_user(&mut *tx, &args.user, true).await?;
     if let Some(merged_into) = target.merged_into_user_id {
-        bail!(
+        anyhow::bail!(
             "cannot update retired user {:?} (merged into {merged_into})",
             target.username
         );
@@ -677,7 +677,7 @@ pub async fn enable_user(pool: &PgPool, raw_user: &str) -> Result<()> {
 
     let target = resolve_user(&mut *tx, raw_user, true).await?;
     if let Some(merged_into) = target.merged_into_user_id {
-        bail!(
+        anyhow::bail!(
             "cannot re-enable retired user {:?}: account was merged into {merged_into}",
             target.username
         );
@@ -757,7 +757,7 @@ async fn lock_merge_users_pair(
     let src_pre = resolve_user(&mut **tx, from_spec, false).await?;
     let dst_pre = resolve_user(&mut **tx, into_spec, false).await?;
     if src_pre.id == dst_pre.id {
-        bail!(
+        anyhow::bail!(
             "--from and --into refer to the same user ({})",
             src_pre.username
         );
@@ -807,19 +807,19 @@ async fn lock_merge_users_pair(
         .context("destination user disappeared during merge lock")?;
 
     if let Some(prev) = src.merged_into_user_id {
-        bail!(
+        anyhow::bail!(
             "source user {:?} was already merged into {prev}",
             src.username
         );
     }
     if let Some(prev) = dst.merged_into_user_id {
-        bail!(
+        anyhow::bail!(
             "destination user {:?} was already merged into {prev}",
             dst.username
         );
     }
     if !dst.enabled {
-        bail!(
+        anyhow::bail!(
             "destination user {:?} is disabled; enable it before merging into it",
             dst.username
         );
@@ -853,7 +853,7 @@ async fn preflight_merge_collisions(
         .fetch_all(&mut **tx)
         .await?;
         if !collisions.is_empty() {
-            bail!(
+            anyhow::bail!(
                 "merge aborted: {} active personal document external_key collision(s) between {:?} and {:?}: [{}]; resolve collisions or pass --personal-documents archive",
                 collisions.len(),
                 src.username,
@@ -904,7 +904,7 @@ async fn preflight_merge_collisions(
         anyhow::Ok(())
     })?;
     if !source_name_collisions.is_empty() {
-        bail!(
+        anyhow::bail!(
             "merge aborted: source name collision(s) between {:?} and {:?}: [{}]",
             src.username,
             dst.username,
@@ -1738,20 +1738,20 @@ pub async fn ownership_transfer_circle(
     .fetch_optional(&mut *tx)
     .await?;
     match active {
-        None => bail!("circle {circle:?} not found"),
-        Some(false) => bail!("circle {circle:?} is archived"),
+        None => anyhow::bail!("circle {circle:?} not found"),
+        Some(false) => anyhow::bail!("circle {circle:?} is archived"),
         Some(true) => {}
     }
 
     let target = resolve_user(&mut *tx, &args.to, true).await?;
     if !target.enabled {
-        bail!(
+        anyhow::bail!(
             "cannot transfer ownership to disabled user {:?}",
             target.username
         );
     }
     if let Some(merged_into) = target.merged_into_user_id {
-        bail!(
+        anyhow::bail!(
             "cannot transfer ownership to retired user {:?} (merged into {merged_into})",
             target.username
         );
@@ -1830,22 +1830,22 @@ pub async fn ownership_transfer_document(
     .fetch_optional(&mut *tx)
     .await?;
     let Some(document_row) = document_row else {
-        bail!("document {} not found", args.document_id);
+        anyhow::bail!("document {} not found", args.document_id);
     };
     let active: bool = document_row.get("active");
     if !active {
-        bail!("document {} is archived", args.document_id);
+        anyhow::bail!("document {} is archived", args.document_id);
     }
 
     let target = resolve_user(&mut *tx, &args.to, true).await?;
     if !target.enabled {
-        bail!(
+        anyhow::bail!(
             "cannot transfer ownership to disabled user {:?}",
             target.username
         );
     }
     if let Some(merged_into) = target.merged_into_user_id {
-        bail!(
+        anyhow::bail!(
             "cannot transfer ownership to retired user {:?} (merged into {merged_into})",
             target.username
         );

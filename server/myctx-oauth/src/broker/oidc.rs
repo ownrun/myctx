@@ -2,7 +2,7 @@ use std::collections::HashSet;
 use std::net::{Ipv4Addr, Ipv6Addr};
 use std::time::{Duration as StdDuration, Instant};
 
-use anyhow::{Context, Result, anyhow, bail};
+use anyhow::{Context, Result};
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
 use hmac::{Hmac, KeyInit, Mac};
@@ -264,7 +264,7 @@ pub async fn verify_access_token_detailed(
     let provider = state
         .resolve_provider(ext.provider_id.as_str())
         .ok_or_else(|| {
-            AccessTokenVerifyError::InvalidToken(anyhow!(
+            AccessTokenVerifyError::InvalidToken(anyhow::anyhow!(
                 "configured external_as provider {:?} not found",
                 ext.provider_id
             ))
@@ -274,7 +274,7 @@ pub async fn verify_access_token_detailed(
         .context("malformed external AS JWT header")
         .map_err(AccessTokenVerifyError::InvalidToken)?;
     if !is_allowed_oidc_alg(header.alg) {
-        return Err(AccessTokenVerifyError::InvalidToken(anyhow!(
+        return Err(AccessTokenVerifyError::InvalidToken(anyhow::anyhow!(
             "external AS access token used unsupported alg {:?} (allowed: EdDSA, ES256, RS256)",
             header.alg
         )));
@@ -282,7 +282,7 @@ pub async fn verify_access_token_detailed(
     if let Some(ref typ) = header.typ
         && !is_allowed_external_access_token_typ(typ)
     {
-        return Err(AccessTokenVerifyError::InvalidToken(anyhow!(
+        return Err(AccessTokenVerifyError::InvalidToken(anyhow::anyhow!(
             "external AS access token used unsupported header typ {typ:?}"
         )));
     }
@@ -291,7 +291,7 @@ pub async fn verify_access_token_detailed(
         .as_deref()
         .filter(|k| !k.is_empty())
         .ok_or_else(|| {
-            AccessTokenVerifyError::InvalidToken(anyhow!(
+            AccessTokenVerifyError::InvalidToken(anyhow::anyhow!(
                 "external AS access token missing kid header"
             ))
         })?
@@ -322,22 +322,22 @@ pub async fn verify_access_token_detailed(
 
     let sub = claims.sub.trim();
     if sub.is_empty() {
-        return Err(AccessTokenVerifyError::InvalidToken(anyhow!(
+        return Err(AccessTokenVerifyError::InvalidToken(anyhow::anyhow!(
             "external AS access token sub must not be empty"
         )));
     }
     if !claims.aud.contains(&mcp_resource) {
-        return Err(AccessTokenVerifyError::InvalidToken(anyhow!(
+        return Err(AccessTokenVerifyError::InvalidToken(anyhow::anyhow!(
             "external AS access token aud does not contain {mcp_resource}"
         )));
     }
     if claims.nonce.is_some() {
-        return Err(AccessTokenVerifyError::InvalidToken(anyhow!(
+        return Err(AccessTokenVerifyError::InvalidToken(anyhow::anyhow!(
             "external AS JWT with nonce claim is not a valid access token"
         )));
     }
     if claims.events.is_some() {
-        return Err(AccessTokenVerifyError::InvalidToken(anyhow!(
+        return Err(AccessTokenVerifyError::InvalidToken(anyhow::anyhow!(
             "external AS JWT with events claim is not a valid access token"
         )));
     }
@@ -346,7 +346,7 @@ pub async fn verify_access_token_detailed(
         && !claim_typ.eq_ignore_ascii_case("access")
         && !claim_typ.eq_ignore_ascii_case("at+jwt")
     {
-        return Err(AccessTokenVerifyError::InvalidToken(anyhow!(
+        return Err(AccessTokenVerifyError::InvalidToken(anyhow::anyhow!(
             "external AS JWT has non-access-token typ claim {claim_typ:?}"
         )));
     }
@@ -364,7 +364,7 @@ pub async fn verify_access_token_detailed(
         Err(InvalidScopeCombination::InternalScopeForbidden) => {
             return Err(AccessTokenVerifyError::AccessDenied {
                 description: "Token contains forbidden internal scope.".to_string(),
-                detail: anyhow!("external AS access token attempted console:full scope"),
+                detail: anyhow::anyhow!("external AS access token attempted console:full scope"),
             });
         }
         Err(InvalidScopeCombination::WriteRequiresRead {
@@ -373,7 +373,7 @@ pub async fn verify_access_token_detailed(
         }) => {
             return Err(AccessTokenVerifyError::AccessDenied {
                 description: format!("Scope {write_scope} requires {read_scope}."),
-                detail: anyhow!("external AS access token had invalid write-only scope"),
+                detail: anyhow::anyhow!("external AS access token had invalid write-only scope"),
             });
         }
     };
@@ -404,14 +404,14 @@ pub async fn verify_access_token_detailed(
             if let Some(cutoff) = identity.effective_tokens_valid_after()
                 && claims.iat < cutoff.timestamp()
             {
-                return Err(AccessTokenVerifyError::InvalidToken(anyhow!(
+                return Err(AccessTokenVerifyError::InvalidToken(anyhow::anyhow!(
                     "external AS access token invalidated by tokens_valid_after"
                 )));
             }
             if !groups_ok {
                 return Err(AccessTokenVerifyError::AccessDenied {
                     description: "Token does not satisfy required group membership.".to_string(),
-                    detail: anyhow!(
+                    detail: anyhow::anyhow!(
                         "external AS access token failed live group gate on claim {:?}",
                         provider.config.groups_claim
                     ),
@@ -423,14 +423,14 @@ pub async fn verify_access_token_detailed(
         IdentityLookupStatus::Disabled => {
             return Err(AccessTokenVerifyError::AccessDenied {
                 description: "User account is disabled.".to_string(),
-                detail: anyhow!("external AS subject user is disabled in mcp.users_ro"),
+                detail: anyhow::anyhow!("external AS subject user is disabled in mcp.users_ro"),
             });
         }
         IdentityLookupStatus::NotFound => {
             if !provider.config.allows_jit_provisioning() {
                 return Err(AccessTokenVerifyError::AccessDenied {
                     description: "Account is not registered on this server.".to_string(),
-                    detail: anyhow!(
+                    detail: anyhow::anyhow!(
                         "external AS subject is not linked in mcp.user_identities (registration = invite_only)"
                     ),
                 });
@@ -438,7 +438,7 @@ pub async fn verify_access_token_detailed(
             if !groups_ok {
                 return Err(AccessTokenVerifyError::AccessDenied {
                     description: "Token does not satisfy required group membership.".to_string(),
-                    detail: anyhow!(
+                    detail: anyhow::anyhow!(
                         "external AS access token failed live group gate on claim {:?}",
                         provider.config.groups_claim
                     ),
@@ -474,7 +474,7 @@ pub async fn verify_access_token_detailed(
                 }) => {
                     return Err(AccessTokenVerifyError::AccessDenied {
                         description: "User account is disabled.".to_string(),
-                        detail: anyhow!("external AS subject user is disabled"),
+                        detail: anyhow::anyhow!("external AS subject user is disabled"),
                     });
                 }
                 Err(AppError::Tool {
@@ -484,13 +484,13 @@ pub async fn verify_access_token_detailed(
                 }) => {
                     return Err(AccessTokenVerifyError::AccessDenied {
                         description: message,
-                        detail: anyhow!(
+                        detail: anyhow::anyhow!(
                             "external AS JIT blocked by atomic verified-email duplicate guard"
                         ),
                     });
                 }
                 Err(err) => {
-                    return Err(AccessTokenVerifyError::InvalidToken(anyhow!(
+                    return Err(AccessTokenVerifyError::InvalidToken(anyhow::anyhow!(
                         "failed JIT auto-provisioning external AS user: {err}"
                     )));
                 }
@@ -498,7 +498,7 @@ pub async fn verify_access_token_detailed(
             if let Some(cutoff) = provisioned.identity.effective_tokens_valid_after()
                 && claims.iat < cutoff.timestamp()
             {
-                return Err(AccessTokenVerifyError::InvalidToken(anyhow!(
+                return Err(AccessTokenVerifyError::InvalidToken(anyhow::anyhow!(
                     "external AS access token invalidated by tokens_valid_after"
                 )));
             }
@@ -642,7 +642,7 @@ async fn verify_token_introspection(
     let parsed: IntrospectionResponse =
         read_bounded_json(resp, "RFC 7662 introspection response").await?;
     if !parsed.active {
-        bail!("RFC 7662 token introspection reported active=false");
+        anyhow::bail!("RFC 7662 token introspection reported active=false");
     }
     Ok(())
 }
@@ -728,7 +728,9 @@ pub async fn get_oidc_decoding_key(
             if let Some(last_attempt) = cache.last_refresh_attempt
                 && last_attempt.elapsed() < JWKS_REFRESH_COOLDOWN
             {
-                return Err(anyhow!("unknown OIDC JWK kid (refresh on cooldown)"));
+                return Err(anyhow::anyhow!(
+                    "unknown OIDC JWK kid (refresh on cooldown)"
+                ));
             }
         }
     }
@@ -757,7 +759,7 @@ pub async fn get_oidc_decoding_key(
         cache.fetched_at = Some(Instant::now());
     }
 
-    lookup.ok_or_else(|| anyhow!("kid not found in refreshed OIDC JWKS"))?
+    lookup.ok_or_else(|| anyhow::anyhow!("kid not found in refreshed OIDC JWKS"))?
 }
 
 pub async fn verify_oidc_id_token(
@@ -769,7 +771,7 @@ pub async fn verify_oidc_id_token(
 ) -> Result<(OidcIdTokenClaims, String)> {
     let header = decode_header(id_token).context("malformed OIDC id_token header")?;
     if !is_allowed_oidc_alg(header.alg) {
-        return Err(anyhow!(
+        return Err(anyhow::anyhow!(
             "OIDC id_token used unsupported alg {:?} (allowed: EdDSA, ES256, RS256)",
             header.alg
         ));
@@ -778,7 +780,7 @@ pub async fn verify_oidc_id_token(
         .kid
         .as_deref()
         .filter(|k| !k.is_empty())
-        .ok_or_else(|| anyhow!("OIDC id_token missing kid header"))?
+        .ok_or_else(|| anyhow::anyhow!("OIDC id_token missing kid header"))?
         .to_string();
 
     let decoding_key = get_oidc_decoding_key(state, provider, jwks_uri, &kid, header.alg).await?;
@@ -797,23 +799,27 @@ pub async fn verify_oidc_id_token(
     let claims = data.claims;
 
     if claims.sub.trim().is_empty() {
-        return Err(anyhow!("OIDC id_token sub must not be empty"));
+        return Err(anyhow::anyhow!("OIDC id_token sub must not be empty"));
     }
 
     let client_id = provider.config.client_id.as_str();
     if !claims.aud.contains(client_id) {
-        return Err(anyhow!("OIDC id_token aud does not contain client_id"));
+        return Err(anyhow::anyhow!(
+            "OIDC id_token aud does not contain client_id"
+        ));
     }
     if claims.aud.len() > 1 {
         if claims.azp.as_deref() != Some(client_id) {
-            return Err(anyhow!(
+            return Err(anyhow::anyhow!(
                 "OIDC id_token with multiple aud values missing matching azp claim"
             ));
         }
     } else if let Some(azp) = claims.azp.as_deref()
         && azp != client_id
     {
-        return Err(anyhow!("OIDC id_token azp does not match client_id"));
+        return Err(anyhow::anyhow!(
+            "OIDC id_token azp does not match client_id"
+        ));
     }
 
     let nonce_ok = claims
@@ -822,7 +828,7 @@ pub async fn verify_oidc_id_token(
         .map(|n| bool::from(n.as_bytes().ct_eq(expected_nonce.as_bytes())))
         .unwrap_or(false);
     if !nonce_ok {
-        return Err(anyhow!("OIDC id_token nonce mismatch"));
+        return Err(anyhow::anyhow!("OIDC id_token nonce mismatch"));
     }
 
     Ok((claims, kid))
@@ -836,7 +842,7 @@ pub async fn verify_backchannel_logout_token(
 ) -> Result<BackchannelLogoutClaims> {
     let header = decode_header(logout_token).context("malformed logout_token header")?;
     if !is_allowed_oidc_alg(header.alg) {
-        return Err(anyhow!(
+        return Err(anyhow::anyhow!(
             "logout_token used unsupported alg {:?}",
             header.alg
         ));
@@ -847,13 +853,15 @@ pub async fn verify_backchannel_logout_token(
         && !typ.eq_ignore_ascii_case("jwt")
         && !typ.eq_ignore_ascii_case("application/jwt")
     {
-        return Err(anyhow!("logout_token used unsupported header typ {typ:?}"));
+        return Err(anyhow::anyhow!(
+            "logout_token used unsupported header typ {typ:?}"
+        ));
     }
     let kid = header
         .kid
         .as_deref()
         .filter(|k| !k.is_empty())
-        .ok_or_else(|| anyhow!("logout_token missing kid header"))?
+        .ok_or_else(|| anyhow::anyhow!("logout_token missing kid header"))?
         .to_string();
 
     let decoding_key = get_oidc_decoding_key(state, provider, jwks_uri, &kid, header.alg).await?;
@@ -874,10 +882,12 @@ pub async fn verify_backchannel_logout_token(
     let claims = data.claims;
 
     if claims.nonce.is_some() {
-        return Err(anyhow!("OIDC logout_token MUST NOT contain nonce claim"));
+        return Err(anyhow::anyhow!(
+            "OIDC logout_token MUST NOT contain nonce claim"
+        ));
     }
     if claims.jti.trim().is_empty() {
-        return Err(anyhow!("OIDC logout_token missing jti claim"));
+        return Err(anyhow::anyhow!("OIDC logout_token missing jti claim"));
     }
     let has_bcl_event = claims
         .events
@@ -885,17 +895,19 @@ pub async fn verify_backchannel_logout_token(
         .and_then(|map| map.get(BCL_EVENT_URI))
         .is_some_and(|v| v.is_object());
     if !has_bcl_event {
-        return Err(anyhow!(
+        return Err(anyhow::anyhow!(
             "OIDC logout_token missing required backchannel-logout events entry"
         ));
     }
     let has_sub = claims.sub.as_deref().is_some_and(|s| !s.trim().is_empty());
     let has_sid = claims.sid.as_deref().is_some_and(|s| !s.trim().is_empty());
     if !has_sub && !has_sid {
-        return Err(anyhow!("OIDC logout_token must include sub or sid"));
+        return Err(anyhow::anyhow!("OIDC logout_token must include sub or sid"));
     }
     if !claims.aud.contains(&provider.config.client_id) {
-        return Err(anyhow!("OIDC logout_token aud does not contain client_id"));
+        return Err(anyhow::anyhow!(
+            "OIDC logout_token aud does not contain client_id"
+        ));
     }
 
     Ok(claims)
@@ -918,7 +930,7 @@ fn check_required_external_scopes(
     if !missing.is_empty() {
         return Err(AccessTokenVerifyError::InsufficientScope {
             required_scopes: ext.required_scopes_param(),
-            detail: anyhow!(
+            detail: anyhow::anyhow!(
                 "external AS access token missing required scope(s): {}",
                 missing.join(" ")
             ),
@@ -1050,22 +1062,22 @@ fn oidc_alg_name(alg: Algorithm) -> &'static str {
 
 pub fn validate_jwk_for_algorithm(jwk: &Jwk, header_alg: Algorithm) -> Result<DecodingKey> {
     if !is_allowed_oidc_alg(header_alg) {
-        bail!("unsupported OIDC JWT algorithm {header_alg:?}");
+        anyhow::bail!("unsupported OIDC JWT algorithm {header_alg:?}");
     }
     if let Some(ref key_use) = jwk.common.public_key_use
         && *key_use != PublicKeyUse::Signature
     {
-        bail!("JWK has disallowed public_key_use {key_use:?} (expected 'sig' or omitted)");
+        anyhow::bail!("JWK has disallowed public_key_use {key_use:?} (expected 'sig' or omitted)");
     }
     if let Some(ref key_ops) = jwk.common.key_operations
         && !key_ops.contains(&KeyOperations::Verify)
     {
-        bail!("JWK key_operations does not include 'verify'");
+        anyhow::bail!("JWK key_operations does not include 'verify'");
     }
     if let Some(jwk_alg) = jwk.common.key_algorithm {
         let expected: KeyAlgorithm = header_alg.into();
         if jwk_alg != expected {
-            bail!("JWK alg {jwk_alg:?} does not match JWT header alg {header_alg:?}");
+            anyhow::bail!("JWK alg {jwk_alg:?} does not match JWT header alg {header_alg:?}");
         }
     }
     match (header_alg, &jwk.algorithm) {
@@ -1075,7 +1087,7 @@ pub fn validate_jwk_for_algorithm(jwk: &Jwk, header_alg: Algorithm) -> Result<De
             if ec.curve == EllipticCurve::P256 => {}
         (Algorithm::RS256, AlgorithmParameters::RSA(_)) => {}
         _ => {
-            bail!("JWK key parameters do not match JWT header alg {header_alg:?}");
+            anyhow::bail!("JWK key parameters do not match JWT header alg {header_alg:?}");
         }
     }
     DecodingKey::from_jwk(jwk).context("invalid JWK key material")
@@ -1235,13 +1247,13 @@ pub fn validate_oidc_endpoint_url(
 ) -> Result<Url> {
     let parsed = Url::parse(raw).with_context(|| format!("invalid {label} URL: {raw}"))?;
     if !parsed.username().is_empty() || parsed.password().is_some() {
-        bail!("{label} must not contain userinfo: {raw}");
+        anyhow::bail!("{label} must not contain userinfo: {raw}");
     }
     if parsed.fragment().is_some() {
-        bail!("{label} must not contain a fragment: {raw}");
+        anyhow::bail!("{label} must not contain a fragment: {raw}");
     }
     if parsed.host_str().is_none() {
-        bail!("{label} missing host: {raw}");
+        anyhow::bail!("{label} missing host: {raw}");
     }
 
     let issuer_is_loopback_http = issuer_url.scheme() == "http" && is_loopback_url(issuer_url);
@@ -1249,7 +1261,7 @@ pub fn validate_oidc_endpoint_url(
         "https" => {}
         "http" if issuer_is_loopback_http && is_loopback_url(&parsed) => {}
         _ => {
-            bail!(
+            anyhow::bail!(
                 "{label} must use https:// (loopback http:// is permitted only when provider issuer is loopback http://): {raw}"
             );
         }
@@ -1257,12 +1269,12 @@ pub fn validate_oidc_endpoint_url(
 
     if same_origin(&parsed, issuer_url) {
         if !allow_internal_rewrite && is_link_local_or_unspecified_ip(&parsed) {
-            bail!("{label} must not target link-local or unspecified IP addresses: {raw}");
+            anyhow::bail!("{label} must not target link-local or unspecified IP addresses: {raw}");
         }
     } else if issuer_is_loopback_http && is_loopback_url(&parsed) {
         // Local loopback test IdP targeting another local loopback port.
     } else if is_non_public_ip_or_localhost(&parsed) {
-        bail!(
+        anyhow::bail!(
             "{label} on a non-issuer origin must not target loopback, private, or link-local addresses: {raw}"
         );
     }
@@ -1289,7 +1301,7 @@ pub fn rewrite_oidc_backend_url_for_provider(
             let mut rewritten = target_url;
             rewritten
                 .set_scheme(internal_url.scheme())
-                .map_err(|()| anyhow!("failed rewriting scheme for OIDC internal_url"))?;
+                .map_err(|()| anyhow::anyhow!("failed rewriting scheme for OIDC internal_url"))?;
             let internal_host = internal_url
                 .host_str()
                 .context("provider internal_url missing host")?;
@@ -1298,7 +1310,7 @@ pub fn rewrite_oidc_backend_url_for_provider(
                 .context("failed rewriting host for OIDC internal_url")?;
             rewritten
                 .set_port(internal_url.port())
-                .map_err(|()| anyhow!("failed rewriting port for OIDC internal_url"))?;
+                .map_err(|()| anyhow::anyhow!("failed rewriting port for OIDC internal_url"))?;
             return Ok((rewritten, provider.forward_public_host));
         }
         return Ok((target_url, false));
@@ -1333,19 +1345,19 @@ pub async fn read_bounded_json<T: serde::de::DeserializeOwned>(
     label: &str,
 ) -> Result<T> {
     if resp.status().is_redirection() {
-        bail!(
+        anyhow::bail!(
             "{label} returned HTTP {} redirect (redirects are forbidden)",
             resp.status()
         );
     }
     if !resp.status().is_success() {
-        bail!("{label} returned HTTP {}", resp.status());
+        anyhow::bail!("{label} returned HTTP {}", resp.status());
     }
     if resp
         .content_length()
         .is_some_and(|len| len > MAX_OIDC_RESPONSE_BYTES as u64)
     {
-        bail!("{label} response exceeds {MAX_OIDC_RESPONSE_BYTES} byte limit");
+        anyhow::bail!("{label} response exceeds {MAX_OIDC_RESPONSE_BYTES} byte limit");
     }
 
     let mut buf = Vec::new();
@@ -1355,7 +1367,7 @@ pub async fn read_bounded_json<T: serde::de::DeserializeOwned>(
         .with_context(|| format!("failed reading {label} response body"))?
     {
         if buf.len().saturating_add(chunk.len()) > MAX_OIDC_RESPONSE_BYTES {
-            bail!("{label} response exceeds {MAX_OIDC_RESPONSE_BYTES} byte limit");
+            anyhow::bail!("{label} response exceeds {MAX_OIDC_RESPONSE_BYTES} byte limit");
         }
         buf.extend_from_slice(&chunk);
     }
@@ -1380,7 +1392,7 @@ async fn fetch_oidc_discovery(
     let expected_issuer = provider.issuer_trimmed();
     let discovered_issuer = doc.issuer.strip_suffix('/').unwrap_or(&doc.issuer);
     if discovered_issuer != expected_issuer {
-        bail!(
+        anyhow::bail!(
             "OIDC discovery issuer mismatch: expected {expected_issuer:?}, got {discovered_issuer:?}"
         );
     }
@@ -1485,7 +1497,7 @@ pub async fn probe_oidc_provider_discovery_and_jwks(
         .map(String::from)
         .collect();
     if supported_sig_keys == 0 {
-        bail!(
+        anyhow::bail!(
             "OIDC JWKS returned zero supported signature keys (expected EdDSA, ES256, or RS256 with use='sig' or omitted)"
         );
     }

@@ -9,7 +9,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use age::secrecy::ExposeSecret as _;
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Result};
 use myctx::blobs_cli::{
     KeysInitOutcome, RecoverBlobFromStoreOptions, RotateGenReencryptOptions, VerifyBlobsOptions,
     build_backup_manifest_with_env, run_keys_init_encrypted, run_keys_rotate_gen_init_encrypted,
@@ -503,7 +503,7 @@ async fn phase_migrate_local_to_enc_and_recover(
         ..
     } = BlobRef::parse_uri(&migrated_uri).context("parse migrated uri")?
     else {
-        bail!("expected StoreV1");
+        anyhow::bail!("expected StoreV1");
     };
     let rec_out = ctx
         .enc_root
@@ -904,7 +904,7 @@ async fn phase_gc_marker_name_mismatch_guard(
     ))
     .await
     else {
-        bail!(
+        anyhow::bail!(
             "gc-blobs must fail closed when marker initial_store_name mismatches configured store name"
         );
     };
@@ -1076,7 +1076,7 @@ fn local_encrypted_e2e_futures_stay_under_stack_budget() -> Result<()> {
                     .put(Box::pin(Cursor::new(b"stack probe payload".to_vec())), 4096)
                     .await?;
                 let BlobRef::StoreV1 { blob_id, .. } = put.blob_ref else {
-                    bail!("expected StoreV1");
+                    anyhow::bail!("expected StoreV1");
                 };
                 let ver = store
                     .verify_blob(blob_id, Some(put.size_bytes), Some(&put.sha256_hex), false)

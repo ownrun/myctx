@@ -9,7 +9,7 @@ use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::Duration as StdDuration;
 
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Result};
 use myctx_core::config::Config;
 use myctx_core::db::DbPools;
 #[cfg(any(test, feature = "test-util"))]
@@ -65,7 +65,7 @@ impl OAuthState {
 
         let raw_providers = config.auth.providers();
         if raw_providers.is_empty() {
-            bail!("at least one OIDC provider must be configured");
+            anyhow::bail!("at least one OIDC provider must be configured");
         }
         let providers: Vec<_> = raw_providers
             .iter()

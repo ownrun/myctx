@@ -1,4 +1,4 @@
-use anyhow::{Context, Result, anyhow};
+use anyhow::{Context, Result};
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use chrono::{DateTime, Duration, Utc};
@@ -291,7 +291,7 @@ impl OAuthState {
     ) -> Result<(String, String)> {
         let provider = self
             .resolve_provider(provider_id)
-            .ok_or_else(|| anyhow!("unknown OIDC provider: {provider_id}"))?;
+            .ok_or_else(|| anyhow::anyhow!("unknown OIDC provider: {provider_id}"))?;
         let purpose = if fresh {
             AuthTransactionPurpose::Reauth
         } else {
@@ -309,7 +309,7 @@ impl OAuthState {
     ) -> Result<(String, String)> {
         let provider = self
             .resolve_provider(provider_id)
-            .ok_or_else(|| anyhow!("unknown OIDC provider: {provider_id}"))?;
+            .ok_or_else(|| anyhow::anyhow!("unknown OIDC provider: {provider_id}"))?;
         begin_oidc_browser_tx(
             self,
             provider,

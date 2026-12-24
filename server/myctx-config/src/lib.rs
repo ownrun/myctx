@@ -12,7 +12,7 @@ mod tests;
 
 use std::fs;
 
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Result};
 pub use auth::{
     AuthConfig, ClientAuthMethod, DEFAULT_OIDC_PROVIDER_ID, ExternalAsConfig, OidcProviderConfig,
     ProviderRegistrationMode, SessionsConfig,
@@ -260,10 +260,10 @@ impl Config {
         target_store: Option<&StoreName>,
     ) -> Result<()> {
         if self.server.db_max_connections == 0 || self.server.db_file_pool_connections == 0 {
-            bail!("database pool sizes must be >= 1");
+            anyhow::bail!("database pool sizes must be >= 1");
         }
         if self.server.db_max_connections + self.server.db_file_pool_connections > 20 {
-            bail!(
+            anyhow::bail!(
                 "db_max_connections ({}) + db_file_pool_connections ({}) exceeds proxy CONNECTION LIMIT 20",
                 self.server.db_max_connections,
                 self.server.db_file_pool_connections
@@ -271,7 +271,7 @@ impl Config {
         }
 
         if self.files.max_direct_upload_bytes > self.server.mcp_max_request_body_bytes {
-            bail!(
+            anyhow::bail!(
                 "files.max_direct_upload_bytes ({}) must be <= server.mcp_max_request_body_bytes ({})",
                 self.files.max_direct_upload_bytes,
                 self.server.mcp_max_request_body_bytes
@@ -288,7 +288,7 @@ impl Config {
                 return anyhow::Ok(());
             }
             if self.secrets.s3_credentials(name).is_none() {
-                bail!("{}", missing_s3_creds_message(name, single_s3));
+                anyhow::bail!("{}", missing_s3_creds_message(name, single_s3));
             }
             anyhow::Ok(())
         })?;
@@ -301,12 +301,12 @@ impl Config {
                 }
                 let Some(identities) = self.secrets.store_identities(&name) else {
                     let upper = name.env_suffix();
-                    bail!(
+                    anyhow::bail!(
                         "missing age private identities for encrypted store {name:?}: set MYCTX_STORE_{upper}_IDENTITIES_FILE (or MYCTX_BLOBS_IDENTITIES_FILE)"
                     );
                 };
                 if identities.expose_secret().len() > MAX_IDENTITIES_BYTES {
-                    bail!(
+                    anyhow::bail!(
                         "age identities for store {name:?} exceed maximum size of {MAX_IDENTITIES_BYTES} bytes"
                     );
                 }
@@ -315,19 +315,19 @@ impl Config {
         }
 
         if self.sources.poll_tick_secs < 10 {
-            bail!("sources.poll_tick_secs must be >= 10");
+            anyhow::bail!("sources.poll_tick_secs must be >= 10");
         }
         if !(60..=86_400).contains(&self.sources.default_poll_interval_secs) {
-            bail!("sources.default_poll_interval_secs must be between 60 and 86400");
+            anyhow::bail!("sources.default_poll_interval_secs must be between 60 and 86400");
         }
         if self.sources.max_message_bytes < 64 * 1024 {
-            bail!("sources.max_message_bytes must be >= 65536");
+            anyhow::bail!("sources.max_message_bytes must be >= 65536");
         }
         if self.sources.max_initial_messages == 0 || self.sources.max_initial_messages > 500 {
-            bail!("sources.max_initial_messages must be between 1 and 500");
+            anyhow::bail!("sources.max_initial_messages must be between 1 and 500");
         }
         if self.sources.max_sources_per_user == 0 || self.sources.max_sources_per_user > 100 {
-            bail!("sources.max_sources_per_user must be between 1 and 100");
+            anyhow::bail!("sources.max_sources_per_user must be between 1 and 100");
         }
         self.sources.allowed_private_hosts = self
             .sources

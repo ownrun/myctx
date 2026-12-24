@@ -13,7 +13,7 @@ use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 
 #[cfg(unix)]
-use anyhow::{Context as _, Result, bail};
+use anyhow::{Context as _, Result};
 #[cfg(unix)]
 use rustix::fs::{
     AtFlags, CWD, Dir, FileType, Mode, OFlags, Stat, fchmod, fstat, linkat, mkdirat, openat,
@@ -188,11 +188,11 @@ impl SafeDir {
             .metadata()
             .with_context(|| format!("failed fstat on directory {}", path.display()))?;
         if !metadata.is_dir() {
-            bail!("path {} is not a directory", path.display());
+            anyhow::bail!("path {} is not a directory", path.display());
         }
         let mode = metadata.mode() & 0o777;
         if require_mode_0700 && mode != 0o700 {
-            bail!(
+            anyhow::bail!(
                 "directory {} has mode {:04o} (expected 0700)",
                 path.display(),
                 mode
@@ -221,7 +221,7 @@ impl SafeDir {
             .metadata()
             .with_context(|| format!("failed fstat on directory {}", self.path.display()))?;
         if !metadata.is_dir() {
-            bail!("path {} is not a directory", self.path.display());
+            anyhow::bail!("path {} is not a directory", self.path.display());
         }
         if (metadata.mode() & 0o777) != 0o700 {
             fchmod(&*self.fd, Mode::from_raw_mode(0o700))
@@ -246,14 +246,14 @@ impl SafeDir {
             )
         })?;
         if !metadata.is_dir() {
-            bail!(
+            anyhow::bail!(
                 "local store root {} is no longer a regular directory",
                 self.path.display()
             );
         }
         let current = DirIdentity::from_metadata(&metadata);
         if current != self.identity {
-            bail!(
+            anyhow::bail!(
                 "local store root {} mount/inode changed (expected {:?}, observed {:?})",
                 self.path.display(),
                 self.identity,
@@ -389,7 +389,7 @@ impl SafeDir {
             return Ok(None);
         };
         if (st.st_mode & 0o077) != 0 {
-            bail!(
+            anyhow::bail!(
                 "file {} has overly permissive mode {:04o} (expected 0600 or 0400)",
                 self.path.join(name).display(),
                 st.st_mode & 0o777
@@ -401,7 +401,7 @@ impl SafeDir {
             .read_to_end(&mut bytes)
             .with_context(|| format!("failed reading {}", self.path.join(name).display()))?;
         if bytes.len() > max_bytes {
-            bail!(
+            anyhow::bail!(
                 "file {} exceeds maximum allowed size of {max_bytes} bytes",
                 self.path.join(name).display()
             );
@@ -889,14 +889,14 @@ where
     F: FnOnce() -> io::Result<()>,
 {
     if !root.is_absolute() {
-        bail!(
+        anyhow::bail!(
             "encrypted local store root must be an absolute path: {}",
             root.display()
         );
     }
     root.components().try_for_each(|comp| {
         if matches!(comp, Component::ParentDir | Component::CurDir) {
-            bail!(
+            anyhow::bail!(
                 "encrypted local store root must not contain '.' or '..' components: {}",
                 root.display()
             );
@@ -920,7 +920,7 @@ where
         }
         Err(Errno::NOENT) => {}
         Err(Errno::LOOP | Errno::NOTDIR) => {
-            bail!(
+            anyhow::bail!(
                 "local store root {} exists but is not a regular directory",
                 root.display()
             );

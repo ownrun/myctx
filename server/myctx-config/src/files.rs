@@ -2,7 +2,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs;
 use std::path::{Component, Path, PathBuf};
 
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Result};
 use myctx_types::blob::{
     LCB2_CHUNK_BYTES, LCB2_FOOTER_BYTES, LCB2_FULL_RECORD_BYTES, lcb2_ciphertext_len,
 };
@@ -598,7 +598,9 @@ impl EncryptedStoreCliTarget {
         match self {
             Self::S3 { store, credentials } => Ok((*store, *credentials)),
             Self::Local(_) => {
-                bail!("store {store_name:?} is not configured as type = \"s3\" in [files.stores]")
+                anyhow::bail!(
+                    "store {store_name:?} is not configured as type = \"s3\" in [files.stores]"
+                )
             }
         }
     }
@@ -638,7 +640,7 @@ pub struct LocalStoreQualifyConfig {
 fn canonicalize_s3_endpoint(raw: &str, allow_insecure_http: bool, label: &str) -> Result<String> {
     let trimmed = raw.trim();
     if trimmed.is_empty() {
-        bail!("{label}.endpoint must not be empty");
+        anyhow::bail!("{label}.endpoint must not be empty");
     }
     let parsed = Url::parse(trimmed)
         .with_context(|| format!("invalid {label}.endpoint URL: {trimmed:?}"))?;
@@ -646,25 +648,27 @@ fn canonicalize_s3_endpoint(raw: &str, allow_insecure_http: bool, label: &str) -
         "https" => {}
         "http" if allow_insecure_http => {}
         "http" => {
-            bail!(
+            anyhow::bail!(
                 "{label}.endpoint uses insecure http:// ({trimmed}); set allow_insecure_http = true ONLY for private LAN/loopback deployments"
             );
         }
         other => {
-            bail!(
+            anyhow::bail!(
                 "{label}.endpoint must use https:// (or http:// with allow_insecure_http = true), got {other:?}"
             );
         }
     }
     let Some(host) = parsed.host_str() else {
-        bail!("{label}.endpoint is missing host: {trimmed:?}");
+        anyhow::bail!("{label}.endpoint is missing host: {trimmed:?}");
     };
     if !parsed.username().is_empty()
         || parsed.password().is_some()
         || parsed.query().is_some()
         || parsed.fragment().is_some()
     {
-        bail!("{label}.endpoint must not contain userinfo, query, or fragment: {trimmed:?}");
+        anyhow::bail!(
+            "{label}.endpoint must not contain userinfo, query, or fragment: {trimmed:?}"
+        );
     }
     let scheme = parsed.scheme();
     let path = parsed.path().trim_end_matches('/');
@@ -789,7 +793,7 @@ fn validate_store_namespaces(stores: &BTreeMap<StoreName, StoreConfig>) -> Resul
             && let Some(store_id) = enc.store_id
             && let Some(prev) = seen_store_ids.insert(store_id, name)
         {
-            bail!(
+            anyhow::bail!(
                 "duplicate encryption.store_id ({store_id}) shared by stores {prev:?} and {name:?}"
             );
         }
@@ -820,7 +824,7 @@ fn validate_store_namespaces(stores: &BTreeMap<StoreName, StoreConfig>) -> Resul
                 && s3_a.bucket == s3_b.bucket
                 && prefixes_overlap(&s3_a.prefix, &s3_b.prefix)
             {
-                bail!(
+                anyhow::bail!(
                     "S3 stores {name_a:?} (prefix {:?}) and {name_b:?} (prefix {:?}) have overlapping physical namespaces on endpoint {} bucket {}",
                     s3_a.prefix.as_str(),
                     s3_b.prefix.as_str(),
@@ -836,7 +840,7 @@ fn validate_store_namespaces(stores: &BTreeMap<StoreName, StoreConfig>) -> Resul
     local_entries.iter().enumerate().try_for_each(|(idx, (name_a, raw_a, resolved_a))| {
         local_entries[idx + 1..].iter().try_for_each(|(name_b, raw_b, resolved_b)| {
             if local_paths_overlap(resolved_a, resolved_b) {
-                bail!(
+                anyhow::bail!(
                     "local stores {name_a:?} ({}) and {name_b:?} ({}) have equal or nested blob_dir paths (resolved: {} and {})",
                     raw_a.display(),
                     raw_b.display(),
@@ -857,12 +861,12 @@ fn validate_store_encryption(
     mode: FilesValidationMode,
 ) -> Result<StoreEncryptionConfig> {
     if raw.recipients.is_empty() {
-        bail!(
+        anyhow::bail!(
             "{label}.encryption.recipients must configure 1..={MAX_STORE_RECIPIENTS} age public recipients"
         );
     }
     if raw.recipients.len() > MAX_STORE_RECIPIENTS {
-        bail!(
+        anyhow::bail!(
             "{label}.encryption.recipients exceeds maximum of {MAX_STORE_RECIPIENTS} (got {})",
             raw.recipients.len()
         );
@@ -876,7 +880,7 @@ fn validate_store_encryption(
         let parsed = AgeRecipient::try_new(&raw_recipient)
             .with_context(|| format!("invalid {label}.encryption.recipients entry"))?;
         if !seen_recipients.insert(parsed.as_str().to_string()) {
-            bail!("duplicate recipient in {label}.encryption.recipients");
+            anyhow::bail!("duplicate recipient in {label}.encryption.recipients");
         }
         if parsed.is_post_quantum() {
             has_pq = true;
@@ -888,12 +892,12 @@ fn validate_store_encryption(
     })?;
 
     if has_pq && has_classical {
-        bail!(
+        anyhow::bail!(
             "{label}.encryption.recipients must not mix post-quantum (age1pq1...) and classical (age1...) recipients"
         );
     }
     if raw.recipient_policy == RecipientPolicy::PqRequired && has_classical {
-        bail!(
+        anyhow::bail!(
             "{label}.encryption.recipients contains a classical age1... recipient, which is forbidden under recipient_policy = \"pq-required\""
         );
     }
@@ -918,10 +922,10 @@ fn validate_store_encryption(
     let mut max_gen_id: Option<u32> = None;
     raw.generations.into_iter().try_for_each(|g| {
         if g.id == 0 {
-            bail!("{label}.encryption.generations[].id must be >= 1");
+            anyhow::bail!("{label}.encryption.generations[].id must be >= 1");
         }
         if !seen_gen_ids.insert(g.id) {
-            bail!(
+            anyhow::bail!(
                 "duplicate generation id {} in {label}.encryption.generations",
                 g.id
             );
@@ -942,10 +946,10 @@ fn validate_store_encryption(
 
     if let Some(active_gen) = raw.active_gen {
         if active_gen == 0 {
-            bail!("{label}.encryption.active_gen must be >= 1");
+            anyhow::bail!("{label}.encryption.active_gen must be >= 1");
         }
         if !generations.is_empty() && !seen_gen_ids.contains(&active_gen) {
-            bail!(
+            anyhow::bail!(
                 "{label}.encryption.active_gen ({active_gen}) is not present in {label}.encryption.generations"
             );
         }
@@ -954,25 +958,27 @@ fn validate_store_encryption(
     if let (Some(min_next), Some(max_id)) = (raw.min_next_gen, max_gen_id)
         && min_next <= max_id
     {
-        bail!(
+        anyhow::bail!(
             "{label}.encryption.min_next_gen ({min_next}) must be strictly greater than max generation id ({max_id})"
         );
     }
 
     if mode == FilesValidationMode::Strict {
         if store_id.is_none() {
-            bail!(
+            anyhow::bail!(
                 "missing {label}.encryption.store_id (run `myctx keys --store <name> init` first)"
             );
         }
         if generations.is_empty() {
-            bail!("{label}.encryption.generations must contain at least one pinned generation");
+            anyhow::bail!(
+                "{label}.encryption.generations must contain at least one pinned generation"
+            );
         }
         if raw.active_gen.is_none() {
-            bail!("missing {label}.encryption.active_gen");
+            anyhow::bail!("missing {label}.encryption.active_gen");
         }
         if raw.min_next_gen.is_none() {
-            bail!("missing {label}.encryption.min_next_gen");
+            anyhow::bail!("missing {label}.encryption.min_next_gen");
         }
     }
 
@@ -989,23 +995,23 @@ fn validate_store_encryption(
 
 pub fn resolve_raw_files(raw: RawFilesConfig, mode: FilesValidationMode) -> Result<FilesConfig> {
     if raw.max_blob_bytes == 0 {
-        bail!("files.max_blob_bytes must be > 0");
+        anyhow::bail!("files.max_blob_bytes must be > 0");
     }
     if raw.max_direct_upload_bytes == 0 {
-        bail!("files.max_direct_upload_bytes must be > 0");
+        anyhow::bail!("files.max_direct_upload_bytes must be > 0");
     }
     if (raw.max_direct_upload_bytes as u64) > raw.max_blob_bytes {
-        bail!(
+        anyhow::bail!(
             "files.max_direct_upload_bytes ({}) must be <= files.max_blob_bytes ({})",
             raw.max_direct_upload_bytes,
             raw.max_blob_bytes
         );
     }
     if raw.max_concurrent_transfers == 0 {
-        bail!("files.max_concurrent_transfers must be >= 1");
+        anyhow::bail!("files.max_concurrent_transfers must be >= 1");
     }
     if raw.upload_cutoff_bytes == 0 || raw.upload_cutoff_bytes > MAX_UPLOAD_CUTOFF_BYTES {
-        bail!(
+        anyhow::bail!(
             "files.upload_cutoff_bytes ({}) must be between 1 and {MAX_UPLOAD_CUTOFF_BYTES}",
             raw.upload_cutoff_bytes
         );
@@ -1013,7 +1019,7 @@ pub fn resolve_raw_files(raw: RawFilesConfig, mode: FilesValidationMode) -> Resu
     if !(MIN_MULTIPART_CHUNKS_PER_PART..=MAX_MULTIPART_CHUNKS_PER_PART)
         .contains(&raw.multipart_chunks_per_part)
     {
-        bail!(
+        anyhow::bail!(
             "files.multipart_chunks_per_part ({}) must be between {MIN_MULTIPART_CHUNKS_PER_PART} and {MAX_MULTIPART_CHUNKS_PER_PART}",
             raw.multipart_chunks_per_part
         );
@@ -1021,13 +1027,13 @@ pub fn resolve_raw_files(raw: RawFilesConfig, mode: FilesValidationMode) -> Resu
     if !(MIN_MULTIPART_CHUNKS_PER_PART..=MAX_MULTIPART_CHUNKS_PER_PART)
         .contains(&raw.max_proxied_chunks_per_part)
     {
-        bail!(
+        anyhow::bail!(
             "files.max_proxied_chunks_per_part ({}) must be between {MIN_MULTIPART_CHUNKS_PER_PART} and {MAX_MULTIPART_CHUNKS_PER_PART}",
             raw.max_proxied_chunks_per_part
         );
     }
     if raw.max_proxied_chunks_per_part < raw.multipart_chunks_per_part {
-        bail!(
+        anyhow::bail!(
             "files.max_proxied_chunks_per_part ({}) must be >= files.multipart_chunks_per_part ({})",
             raw.max_proxied_chunks_per_part,
             raw.multipart_chunks_per_part
@@ -1036,18 +1042,18 @@ pub fn resolve_raw_files(raw: RawFilesConfig, mode: FilesValidationMode) -> Resu
     if !(MIN_MULTIPART_SESSION_TTL_SECS..=MAX_MULTIPART_SESSION_TTL_SECS)
         .contains(&raw.multipart_session_ttl_secs)
     {
-        bail!(
+        anyhow::bail!(
             "files.multipart_session_ttl_secs must be between {MIN_MULTIPART_SESSION_TTL_SECS} and {MAX_MULTIPART_SESSION_TTL_SECS}"
         );
     }
     if !(1..=MAX_DOWNLOAD_TTL_SECS).contains(&raw.download_ttl_secs) {
-        bail!(
+        anyhow::bail!(
             "files.download_ttl_secs ({}) must be between 1 and {MAX_DOWNLOAD_TTL_SECS}",
             raw.download_ttl_secs
         );
     }
     if raw.max_open_uploads_per_user == 0 || raw.max_open_uploads_per_user > 100 {
-        bail!("files.max_open_uploads_per_user must be between 1 and 100");
+        anyhow::bail!("files.max_open_uploads_per_user must be between 1 and 100");
     }
 
     let mut stores: BTreeMap<StoreName, StoreConfig> = BTreeMap::new();
@@ -1059,7 +1065,7 @@ pub fn resolve_raw_files(raw: RawFilesConfig, mode: FilesValidationMode) -> Resu
                 .context("internal error: invalid default local store name")?;
             let blob_dir = raw.blob_dir.unwrap_or_else(default_blob_dir);
             if blob_dir.as_os_str().is_empty() {
-                bail!("files.blob_dir must not be empty");
+                anyhow::bail!("files.blob_dir must not be empty");
             }
             local_cas_blob_dir = Some(blob_dir.clone());
             stores.insert(
@@ -1069,19 +1075,19 @@ pub fn resolve_raw_files(raw: RawFilesConfig, mode: FilesValidationMode) -> Resu
         }
         Some(raw_stores) => {
             if raw.blob_dir.is_some() {
-                bail!(
+                anyhow::bail!(
                     "conflicting files configuration: move [files].blob_dir into [files.stores.local] when [files.stores] is configured"
                 );
             }
             if raw_stores.is_empty() {
-                bail!("[files.stores] must configure at least one store");
+                anyhow::bail!("[files.stores] must configure at least one store");
             }
             let mut local_cas_count = 0usize;
             raw_stores.into_iter().try_for_each(|(raw_name, raw_store)| {
                 let name = StoreName::try_new(&raw_name)
                     .with_context(|| format!("invalid store name in [files.stores.{raw_name}]"))?;
                 if stores.contains_key(&name) {
-                    bail!("duplicate store name after normalization: [files.stores.{name}]");
+                    anyhow::bail!("duplicate store name after normalization: [files.stores.{name}]");
                 }
                 let label = format!("files.stores.{name}");
                 match raw_store {
@@ -1091,13 +1097,13 @@ pub fn resolve_raw_files(raw: RawFilesConfig, mode: FilesValidationMode) -> Resu
                     } => {
                         local_cas_count += 1;
                         if local_cas_count > 1 {
-                            bail!(
+                            anyhow::bail!(
                                 "at most one plaintext local store (type = \"local\" without [encryption]) may be configured in [files.stores]"
                             );
                         }
                         let blob_dir = blob_dir.unwrap_or_else(default_blob_dir);
                         if blob_dir.as_os_str().is_empty() {
-                            bail!("{label}.blob_dir must not be empty");
+                            anyhow::bail!("{label}.blob_dir must not be empty");
                         }
                         local_cas_blob_dir = Some(blob_dir.clone());
                         stores.insert(name, StoreConfig::LocalCas(LocalCasConfig { blob_dir }));
@@ -1107,20 +1113,20 @@ pub fn resolve_raw_files(raw: RawFilesConfig, mode: FilesValidationMode) -> Resu
                         encryption: Some(raw_encryption),
                     } => {
                         let Some(blob_dir) = blob_dir else {
-                            bail!("{label}.blob_dir is required for encrypted local stores");
+                            anyhow::bail!("{label}.blob_dir is required for encrypted local stores");
                         };
                         if blob_dir.as_os_str().is_empty() {
-                            bail!("{label}.blob_dir must not be empty");
+                            anyhow::bail!("{label}.blob_dir must not be empty");
                         }
                         if !blob_dir.is_absolute() {
-                            bail!(
+                            anyhow::bail!(
                                 "{label}.blob_dir ({}) must be an absolute path for encrypted local stores",
                                 blob_dir.display()
                             );
                         }
                         let encryption = validate_store_encryption(raw_encryption, &label, mode)?;
                         if lcb2_ciphertext_len(raw.max_blob_bytes).is_none() {
-                            bail!(
+                            anyhow::bail!(
                                 "files.max_blob_bytes ({}) exceeds LCB2 maximum representable plaintext size",
                                 raw.max_blob_bytes
                             );
@@ -1162,15 +1168,15 @@ pub fn resolve_raw_files(raw: RawFilesConfig, mode: FilesValidationMode) -> Resu
                             None => S3Prefix::default(),
                         };
                         if request_timeout_secs == 0 {
-                            bail!("{label}.request_timeout_secs must be >= 1");
+                            anyhow::bail!("{label}.request_timeout_secs must be >= 1");
                         }
                         if connect_timeout_secs == 0 {
-                            bail!("{label}.connect_timeout_secs must be >= 1");
+                            anyhow::bail!("{label}.connect_timeout_secs must be >= 1");
                         }
                         if let Some(cutoff) = upload_cutoff_bytes
                             && (cutoff == 0 || cutoff > MAX_UPLOAD_CUTOFF_BYTES)
                         {
-                            bail!(
+                            anyhow::bail!(
                                 "{label}.upload_cutoff_bytes ({cutoff}) must be between 1 and {MAX_UPLOAD_CUTOFF_BYTES}"
                             );
                         }
@@ -1195,12 +1201,12 @@ pub fn resolve_raw_files(raw: RawFilesConfig, mode: FilesValidationMode) -> Resu
 
                         let k_provider_max = s3.provider_max_chunks_per_part();
                         if k_provider_max < MIN_MULTIPART_CHUNKS_PER_PART {
-                            bail!(
+                            anyhow::bail!(
                                 "{label}.provider_max_part_bytes ({provider_max_part_bytes}) is too small for minimum {MIN_MULTIPART_CHUNKS_PER_PART} LCB2 chunks per part"
                             );
                         }
                         if raw.max_proxied_chunks_per_part > k_provider_max {
-                            bail!(
+                            anyhow::bail!(
                                 "files.max_proxied_chunks_per_part ({}) exceeds {label} provider ceiling ({k_provider_max})",
                                 raw.max_proxied_chunks_per_part
                             );
@@ -1210,20 +1216,20 @@ pub fn resolve_raw_files(raw: RawFilesConfig, mode: FilesValidationMode) -> Resu
                                 || k > raw.max_proxied_chunks_per_part
                                 || k > k_provider_max)
                         {
-                            bail!(
+                            anyhow::bail!(
                                 "{label}.chunks_per_part ({k}) must be between {MIN_MULTIPART_CHUNKS_PER_PART} and {}",
                                 raw.max_proxied_chunks_per_part.min(k_provider_max)
                             );
                         }
 
                         let Some(max_ct_len) = lcb2_ciphertext_len(raw.max_blob_bytes) else {
-                            bail!(
+                            anyhow::bail!(
                                 "files.max_blob_bytes ({}) exceeds LCB2 maximum representable plaintext size",
                                 raw.max_blob_bytes
                             );
                         };
                         if max_ct_len > s3.provider_max_object_bytes {
-                            bail!(
+                            anyhow::bail!(
                                 "LCB2 ciphertext size for files.max_blob_bytes ({max_ct_len} B) exceeds {label}.provider_max_object_bytes ({} B)",
                                 s3.provider_max_object_bytes
                             );
@@ -1245,7 +1251,7 @@ pub fn resolve_raw_files(raw: RawFilesConfig, mode: FilesValidationMode) -> Resu
             let parsed = StoreName::try_new(&raw_default)
                 .with_context(|| format!("invalid files.default_store: {raw_default:?}"))?;
             if !stores.contains_key(&parsed) {
-                bail!("files.default_store {parsed:?} is not configured in [files.stores]");
+                anyhow::bail!("files.default_store {parsed:?} is not configured in [files.stores]");
             }
             parsed
         }
@@ -1255,7 +1261,7 @@ pub fn resolve_raw_files(raw: RawFilesConfig, mode: FilesValidationMode) -> Resu
             if stores.contains_key(&local_name) {
                 local_name
             } else {
-                bail!(
+                anyhow::bail!(
                     "files.default_store is required when [files.stores] does not configure a \"local\" store"
                 );
             }
@@ -1265,7 +1271,7 @@ pub fn resolve_raw_files(raw: RawFilesConfig, mode: FilesValidationMode) -> Resu
     if let Some(default_cfg) = stores.get(&default_store)
         && !default_cfg.is_writable()
     {
-        bail!(
+        anyhow::bail!(
             "files.default_store {default_store:?} has recipient_policy = \"legacy-read-only\" and cannot act as an active write store"
         );
     }

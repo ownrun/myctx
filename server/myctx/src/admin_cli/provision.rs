@@ -2,7 +2,7 @@ use std::env;
 use std::fs;
 use std::time::Duration;
 
-use anyhow::{Context, Result, bail, ensure};
+use anyhow::{Context, Result};
 use clap::Args;
 use secrecy::{ExposeSecret, SecretString};
 use sqlx::postgres::{PgConnectOptions, PgSslMode};
@@ -27,8 +27,8 @@ pub struct BootstrapArgs {
 
 fn password(name: &str) -> Result<SecretString> {
     let value = match (env::var_os(name), env::var_os(format!("{name}_FILE"))) {
-        (Some(_), Some(_)) => bail!("set only one of {name} and {name}_FILE"),
-        (None, None) => bail!("missing {name} or {name}_FILE"),
+        (Some(_), Some(_)) => anyhow::bail!("set only one of {name} and {name}_FILE"),
+        (None, None) => anyhow::bail!("missing {name} or {name}_FILE"),
         (Some(raw), None) => raw
             .into_string()
             .map_err(|_| anyhow::anyhow!("invalid {name}"))?,
@@ -37,7 +37,7 @@ fn password(name: &str) -> Result<SecretString> {
             .trim_end_matches(['\r', '\n'])
             .to_owned(),
     };
-    ensure!(
+    anyhow::ensure!(
         value.len() >= 24
             && value
                 .bytes()
@@ -76,7 +76,7 @@ async fn prepare(admin: &mut PgConnection, owner: &str, runtime: &str) -> Result
         sqlx::query_scalar("SELECT pg_try_advisory_lock(hashtextextended('myctx.bootstrap', 0))")
             .fetch_one(&mut *admin)
             .await?;
-    ensure!(locked, "another bootstrap is already running");
+    anyhow::ensure!(locked, "another bootstrap is already running");
     let mut tx = admin.begin().await?;
     let (state, empty, owned, login): (Option<String>, bool, bool, Option<bool>) = sqlx::query_as(
         "SELECT (SELECT split_part(setting, '=', 2)
@@ -125,14 +125,16 @@ async fn prepare(admin: &mut PgConnection, owner: &str, runtime: &str) -> Result
             tx.commit().await?;
             return Ok(false);
         }
-        _ => bail!("refusing to adopt an existing database or change an unexpected login state"),
+        _ => anyhow::bail!(
+            "refusing to adopt an existing database or change an unexpected login state"
+        ),
     }
     tx.commit().await?;
     Ok(true)
 }
 
 pub async fn cmd_bootstrap(args: BootstrapArgs) -> Result<()> {
-    ensure!(
+    anyhow::ensure!(
         !args.host.is_empty()
             && !args.host.contains(['/', '@', ',', '?'])
             && !args.host.contains(char::is_whitespace)
@@ -140,7 +142,7 @@ pub async fn cmd_bootstrap(args: BootstrapArgs) -> Result<()> {
         "expected a single PostgreSQL TCP host without a URL or port"
     );
     // SQLx honors PGHOSTADDR even after .host(), bypassing DNS for --host.
-    ensure!(
+    anyhow::ensure!(
         env::var_os("PGHOSTADDR").is_none(),
         "unset PGHOSTADDR and specify the intended server with --host or PGHOST"
     );
@@ -152,7 +154,7 @@ pub async fn cmd_bootstrap(args: BootstrapArgs) -> Result<()> {
         owner.expose_secret(),
         runtime.expose_secret(),
     );
-    ensure!(
+    anyhow::ensure!(
         root != owner && root != runtime && owner != runtime,
         "database passwords must be distinct"
     );

@@ -6,7 +6,7 @@ use std::path::Path;
 use std::str::FromStr;
 
 use age::{Decryptor, Encryptor};
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Result};
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as BASE64_STANDARD;
 use chrono::{DateTime, Utc};
@@ -68,7 +68,7 @@ impl GenKekEnvelope {
     /// Construct a new Tier 1 generation KEK envelope from an explicit 32-byte KEK.
     pub fn new(store_id: StoreId, gen_id: u32, gen_kek: &[u8; 32]) -> Result<Self> {
         if gen_id == 0 {
-            bail!("generation id must be >= 1");
+            anyhow::bail!("generation id must be >= 1");
         }
         Ok(Self {
             version: GEN_KEK_ENVELOPE_VERSION,
@@ -95,16 +95,16 @@ impl GenKekEnvelope {
     /// Validate metadata fields and decode the 32-byte generation KEK into zeroizing memory.
     pub fn decode_kek(&self) -> Result<Zeroizing<[u8; 32]>> {
         if self.version != GEN_KEK_ENVELOPE_VERSION {
-            bail!(
+            anyhow::bail!(
                 "unsupported generation KEK envelope version {} (expected {GEN_KEK_ENVELOPE_VERSION})",
                 self.version
             );
         }
         if self.gen_id == 0 {
-            bail!("generation KEK envelope gen_id must be >= 1");
+            anyhow::bail!("generation KEK envelope gen_id must be >= 1");
         }
         if self.algorithm != GEN_KEK_ENVELOPE_ALGORITHM {
-            bail!(
+            anyhow::bail!(
                 "unsupported generation KEK envelope algorithm {:?} (expected {:?})",
                 self.algorithm,
                 GEN_KEK_ENVELOPE_ALGORITHM
@@ -116,7 +116,7 @@ impl GenKekEnvelope {
                 .context("invalid base64 in generation KEK envelope")?,
         );
         if decoded.len() != 32 {
-            bail!(
+            anyhow::bail!(
                 "generation KEK must be exactly 32 bytes (decoded {} bytes)",
                 decoded.len()
             );
@@ -179,7 +179,9 @@ impl ParsedIdentities {
     /// `allow_legacy_classical == true`), ignoring blank and `#` comment lines and deduplicating.
     pub fn parse(contents: &str, allow_legacy_classical: bool) -> Result<Self> {
         if contents.len() > MAX_IDENTITIES_BYTES {
-            bail!("age identities payload exceeds maximum size of {MAX_IDENTITIES_BYTES} bytes");
+            anyhow::bail!(
+                "age identities payload exceeds maximum size of {MAX_IDENTITIES_BYTES} bytes"
+            );
         }
 
         let mut pq = Vec::new();
@@ -205,7 +207,7 @@ impl ParsedIdentities {
                 pq.push(id);
             } else if line.starts_with("AGE-SECRET-KEY-1") {
                 if !allow_legacy_classical {
-                    bail!(
+                    anyhow::bail!(
                         "classical age identity on line {} is disallowed under recipient_policy = \"pq-required\" (expected AGE-SECRET-KEY-PQ-1...)",
                         idx + 1
                     );
@@ -217,7 +219,7 @@ impl ParsedIdentities {
                     })?;
                 classical.push(id);
             } else {
-                bail!(
+                anyhow::bail!(
                     "unrecognized age identity format on line {} (expected AGE-SECRET-KEY-PQ-1...)",
                     idx + 1
                 );
@@ -226,7 +228,9 @@ impl ParsedIdentities {
         })?;
 
         if pq.is_empty() && classical.is_empty() {
-            bail!("no age private identities found (expected at least one AGE-SECRET-KEY-PQ-1...)");
+            anyhow::bail!(
+                "no age private identities found (expected at least one AGE-SECRET-KEY-PQ-1...)"
+            );
         }
 
         Ok(Self { pq, classical })
@@ -245,7 +249,7 @@ impl ParsedIdentities {
             use std::os::unix::fs::PermissionsExt as _;
             let mode = meta.permissions().mode() & 0o777;
             if mode & 0o077 != 0 {
-                bail!(
+                anyhow::bail!(
                     "age identities file {} has overly permissive mode {:04o}; expected 0600 or 0400 (no group/world permissions)",
                     path.display(),
                     mode
@@ -254,7 +258,7 @@ impl ParsedIdentities {
         }
         let max_bytes = MAX_IDENTITIES_BYTES as u64;
         if meta.len() > max_bytes {
-            bail!(
+            anyhow::bail!(
                 "age identities file {} exceeds maximum size of {MAX_IDENTITIES_BYTES} bytes",
                 path.display()
             );
@@ -264,7 +268,7 @@ impl ParsedIdentities {
             .read_to_string(&mut raw)
             .with_context(|| format!("failed to read age identities file {}", path.display()))?;
         if raw.len() > MAX_IDENTITIES_BYTES {
-            bail!(
+            anyhow::bail!(
                 "age identities file {} exceeds maximum size of {MAX_IDENTITIES_BYTES} bytes",
                 path.display()
             );
@@ -314,12 +318,12 @@ pub fn encrypt_gen_kek_envelope(
     policy: RecipientPolicy,
 ) -> Result<Vec<u8>> {
     if policy == RecipientPolicy::LegacyReadOnly {
-        bail!(
+        anyhow::bail!(
             "stores with recipient_policy = \"legacy-read-only\" are strictly forbidden from encrypting or writing generation KEK envelopes"
         );
     }
     if recipients.is_empty() || recipients.len() > MAX_STORE_RECIPIENTS {
-        bail!(
+        anyhow::bail!(
             "generation KEK encryption requires 1..={MAX_STORE_RECIPIENTS} PQ recipients (got {})",
             recipients.len()
         );
@@ -330,7 +334,7 @@ pub fn encrypt_gen_kek_envelope(
 
     let pq_recipients = recipients.iter().map(|recipient| {
         if !recipient.is_post_quantum() {
-            bail!(
+            anyhow::bail!(
                 "classical age recipient is forbidden under recipient_policy = \"pq-required\" (mixing PQ and classical recipients is prohibited)"
             );
         }
@@ -373,10 +377,10 @@ pub fn decrypt_gen_kek_envelope_bootstrap(
     expected_gen_id: Option<u32>,
 ) -> Result<(GenKekEnvelope, Zeroizing<[u8; 32]>, GenerationCommitment)> {
     if ciphertext.is_empty() {
-        bail!("generation KEK envelope is empty");
+        anyhow::bail!("generation KEK envelope is empty");
     }
     if ciphertext.len() > MAX_GEN_ENVELOPE_BYTES {
-        bail!(
+        anyhow::bail!(
             "generation KEK envelope exceeds maximum size of {MAX_GEN_ENVELOPE_BYTES} bytes (got {})",
             ciphertext.len()
         );
@@ -395,7 +399,7 @@ pub fn decrypt_gen_kek_envelope_bootstrap(
         .read_to_end(&mut plaintext)
         .context("failed reading decrypted generation KEK envelope")?;
     if plaintext.len() > MAX_GEN_ENVELOPE_BYTES {
-        bail!("decrypted generation KEK envelope exceeds {MAX_GEN_ENVELOPE_BYTES} bytes");
+        anyhow::bail!("decrypted generation KEK envelope exceeds {MAX_GEN_ENVELOPE_BYTES} bytes");
     }
 
     let envelope: GenKekEnvelope = serde_json::from_slice(&plaintext)
@@ -403,7 +407,7 @@ pub fn decrypt_gen_kek_envelope_bootstrap(
     if let Some(exp_gen) = expected_gen_id
         && envelope.gen_id != exp_gen
     {
-        bail!(
+        anyhow::bail!(
             "generation KEK envelope gen_id mismatch: expected {exp_gen}, got {}",
             envelope.gen_id
         );
@@ -425,7 +429,7 @@ pub fn decrypt_gen_kek_envelope_unpinned(
     let (envelope, gen_kek, commitment) =
         decrypt_gen_kek_envelope_bootstrap(ciphertext, identities, expected_gen_id)?;
     if envelope.store_id != expected_store_id {
-        bail!(
+        anyhow::bail!(
             "generation KEK envelope store_id mismatch: expected {}, got {}",
             expected_store_id,
             envelope.store_id
@@ -455,7 +459,7 @@ pub fn decrypt_gen_kek_envelope(
         &gen_kek,
         expected_commitment,
     )? {
-        bail!(
+        anyhow::bail!(
             "generation KEK commitment mismatch for store {expected_store_id} gen {expected_gen_id}: refusing unauthenticated key material"
         );
     }
@@ -490,13 +494,13 @@ impl StoreKeyRuntime {
         gen_keks: HashMap<u32, Zeroizing<[u8; 32]>>,
     ) -> Result<Self> {
         if active_gen == 0 {
-            bail!("active_gen must be >= 1");
+            anyhow::bail!("active_gen must be >= 1");
         }
         if gen_keks.contains_key(&0) {
-            bail!("gen_keks must not contain generation id 0");
+            anyhow::bail!("gen_keks must not contain generation id 0");
         }
         if !gen_keks.contains_key(&active_gen) {
-            bail!("active_gen {active_gen} is missing from verified generation KEK map");
+            anyhow::bail!("active_gen {active_gen} is missing from verified generation KEK map");
         }
         Ok(Self {
             store_id,

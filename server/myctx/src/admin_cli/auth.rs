@@ -1,6 +1,6 @@
 use std::collections::BTreeSet;
 
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Result};
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use chrono::{DateTime, Utc};
@@ -123,7 +123,7 @@ fn format_invite_url(public_base_url: Option<&str>, token: &str) -> Result<Strin
     match public_base_url.map(str::trim).filter(|s| !s.is_empty()) {
         Some(base) => {
             if !base.starts_with("https://") && !base.starts_with("http://") {
-                bail!("--public-base-url must start with https:// or http://");
+                anyhow::bail!("--public-base-url must start with https:// or http://");
             }
             Ok(format!("{}/invite/{token}", base.trim_end_matches('/')))
         }
@@ -267,13 +267,13 @@ pub async fn create_user_invite(pool: &PgPool, args: &UsersInviteArgs) -> Result
 
     let target = resolve_user(&mut *tx, &args.user, false).await?;
     if !target.enabled {
-        bail!(
+        anyhow::bail!(
             "cannot create invite for disabled user {:?}",
             target.username
         );
     }
     if let Some(merged_into) = target.merged_into_user_id {
-        bail!(
+        anyhow::bail!(
             "cannot create invite for retired user {:?} (merged into {merged_into})",
             target.username
         );
@@ -292,7 +292,7 @@ pub async fn create_user_invite(pool: &PgPool, args: &UsersInviteArgs) -> Result
     let user_cnt: i64 = counts.get("user_cnt");
     let global_cnt: i64 = counts.get("global_cnt");
     if user_cnt >= 5 || global_cnt >= 100 {
-        bail!("active invite limit exceeded (user={user_cnt}/5, global={global_cnt}/100)");
+        anyhow::bail!("active invite limit exceeded (user={user_cnt}/5, global={global_cnt}/100)");
     }
 
     for circle in &circles {
@@ -305,7 +305,7 @@ pub async fn create_user_invite(pool: &PgPool, args: &UsersInviteArgs) -> Result
         .fetch_one(&mut *tx)
         .await?;
         if !active {
-            bail!("starter circle {circle:?} does not exist or is archived");
+            anyhow::bail!("starter circle {circle:?} does not exist or is archived");
         }
     }
 
@@ -415,7 +415,7 @@ pub async fn link_user_identity(pool: &PgPool, args: &UsersLinkArgs) -> Result<(
     let subject = OidcSubject::try_new(&args.sub)?.into_inner();
     let email = args.email.trim().to_string();
     if args.email_verified && email.is_empty() {
-        bail!("--email-verified requires a non-empty --email");
+        anyhow::bail!("--email-verified requires a non-empty --email");
     }
 
     let mut tx = pool.begin().await?;
@@ -432,13 +432,13 @@ pub async fn link_user_identity(pool: &PgPool, args: &UsersLinkArgs) -> Result<(
 
     let target = resolve_user(&mut *tx, &args.user, true).await?;
     if !target.enabled {
-        bail!(
+        anyhow::bail!(
             "cannot link identity to disabled user {:?}",
             target.username
         );
     }
     if let Some(merged_into) = target.merged_into_user_id {
-        bail!(
+        anyhow::bail!(
             "cannot link identity to retired user {:?} (merged into {merged_into})",
             target.username
         );
@@ -458,7 +458,7 @@ pub async fn link_user_identity(pool: &PgPool, args: &UsersLinkArgs) -> Result<(
         .fetch_optional(&mut *tx)
         .await?;
         if let Some(other_uid) = conflicting {
-            bail!(
+            anyhow::bail!(
                 "verified email {email:?} is already linked to another user ({other_uid}); use `myctx users merge` instead"
             );
         }
@@ -536,7 +536,7 @@ pub async fn unlink_user_identity(pool: &PgPool, args: &UsersUnlinkArgs) -> Resu
     .await?
     .rows_affected();
     if deleted == 0 {
-        bail!(
+        anyhow::bail!(
             "identity ({issuer}, {subject}) is not linked to user {:?}",
             target.username
         );

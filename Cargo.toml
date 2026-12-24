@@ -26,7 +26,7 @@ resolver = "3"
 
 [workspace.metadata.dylint]
 libraries = [
-  { git = "https://github.com/ownrun/rust-lints", rev = "285fe07213400160111a72ef26cacae56bd2cc55", pattern = "lints/*" },
+  { git = "https://github.com/ownrun/rust-lints", rev = "502e0204d7fbedb95bda23d3c48ed514c985b061", pattern = "lints/*" },
 ]
 
 [workspace.package]

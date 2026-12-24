@@ -8,7 +8,7 @@ use std::sync::Arc;
 use std::task::{Context as TaskContext, Poll};
 use std::time::Duration;
 
-use anyhow::{Context, Result, anyhow, bail};
+use anyhow::{Context, Result};
 use chrono::{DateTime, Datelike as _, NaiveDate, Utc};
 use futures_util::TryStreamExt;
 use ipnet::{Ipv4Net, Ipv6Net};
@@ -157,7 +157,7 @@ pub trait ImapTransport: Send + Sync {
         _allowed_private_hosts: &'a [String],
     ) -> BoxFuture<'a, Result<ImapSearchResult, AppError>> {
         Box::pin(async {
-            Err(AppError::Internal(anyhow!(
+            Err(AppError::Internal(anyhow::anyhow!(
                 "search_messages is not implemented for this ImapTransport"
             )))
         })
@@ -172,7 +172,7 @@ pub trait ImapTransport: Send + Sync {
         _allowed_private_hosts: &'a [String],
     ) -> BoxFuture<'a, Result<FetchedSingleMessage, AppError>> {
         Box::pin(async {
-            Err(AppError::Internal(anyhow!(
+            Err(AppError::Internal(anyhow::anyhow!(
                 "fetch_single_message is not implemented for this ImapTransport"
             )))
         })
@@ -282,7 +282,7 @@ impl ImapTransport for LiveImapTransport {
             })
             .await
             .map_err(|_| {
-                anyhow!(
+                anyhow::anyhow!(
                     "IMAP folder sync session for {folder:?} exceeded {}s deadline",
                     IMAP_SESSION_TIMEOUT.as_secs()
                 )
@@ -555,7 +555,7 @@ async fn collect_uid_fetch_stream<S: AsyncRead + AsyncWrite + Unpin + Send + fmt
         .with_context(|| format!("failed reading {op_label} response"))?
     {
         if collected.len() >= max_responses {
-            bail!("{op_label} returned excessive responses (>{max_responses})");
+            anyhow::bail!("{op_label} returned excessive responses (>{max_responses})");
         }
         collected.push(item);
     }
@@ -572,7 +572,7 @@ async fn uid_fetch_bounded<S: AsyncRead + AsyncWrite + Unpin + Send + fmt::Debug
     session_deadline: TokioInstant,
 ) -> Result<Vec<async_imap::types::Fetch>> {
     if TokioInstant::now() >= session_deadline {
-        bail!("IMAP session exceeded overall deadline during {op_label}");
+        anyhow::bail!("IMAP session exceeded overall deadline during {op_label}");
     }
     timeout_at(
         effective_op_deadline(IMAP_OP_TIMEOUT, session_deadline),
@@ -581,9 +581,9 @@ async fn uid_fetch_bounded<S: AsyncRead + AsyncWrite + Unpin + Send + fmt::Debug
     .await
     .map_err(|_| {
         if TokioInstant::now() >= session_deadline {
-            anyhow!("IMAP session exceeded overall deadline during {op_label}")
+            anyhow::anyhow!("IMAP session exceeded overall deadline during {op_label}")
         } else {
-            anyhow!("{op_label} timed out")
+            anyhow::anyhow!("{op_label} timed out")
         }
     })?
 }
@@ -722,7 +722,7 @@ async fn fetch_folder_on_session<S: AsyncRead + AsyncWrite + Unpin + Send + fmt:
             sized.dedup_by_key(|&mut (uid, _)| uid);
 
             if sized.is_empty() {
-                failure = Some(anyhow!(
+                failure = Some(anyhow::anyhow!(
                     "IMAP RFC822.SIZE in {folder:?} returned no responses for {} requested UID(s)",
                     chunk.len()
                 ));
@@ -771,7 +771,7 @@ async fn fetch_folder_on_session<S: AsyncRead + AsyncWrite + Unpin + Send + fmt:
                     .filter(|f| f.uid == Some(uid))
                     .find_map(|f| f.body())
                 else {
-                    failure = Some(anyhow!(
+                    failure = Some(anyhow::anyhow!(
                         "IMAP BODY.PEEK[] in {folder:?} returned no body for UID {uid}"
                     ));
                     break 'pass;
@@ -810,7 +810,7 @@ async fn fetch_folder_on_session<S: AsyncRead + AsyncWrite + Unpin + Send + fmt:
         })
     })
     .await
-    .map_err(|_| anyhow!("IMAP folder sync session for {folder:?} exceeded overall deadline"))?
+    .map_err(|_| anyhow::anyhow!("IMAP folder sync session for {folder:?} exceeded overall deadline"))?
 }
 
 async fn fetch_messages_by_uid_inner(
@@ -1171,7 +1171,7 @@ fn check_imap_greeting(
     context_label: &str,
 ) -> Result<()> {
     let Some(parsed) = resp else {
-        bail!("{context_label}: IMAP server closed connection before greeting");
+        anyhow::bail!("{context_label}: IMAP server closed connection before greeting");
     };
     if let async_imap::imap_proto::Response::Data {
         status: async_imap::imap_proto::Status::Bye,
@@ -1179,7 +1179,7 @@ fn check_imap_greeting(
     } = parsed
     {
         let info = outcome.information.as_deref().unwrap_or("server sent BYE");
-        bail!("{context_label}: IMAP server rejected connection with BYE ({info})");
+        anyhow::bail!("{context_label}: IMAP server rejected connection with BYE ({info})");
     }
     Ok(())
 }
@@ -1256,7 +1256,7 @@ async fn connect_and_login(
     let addrs = resolve_and_validate_imap_addr(&cfg.host, cfg.port, allowed_private_hosts).await?;
     let tls_connector = build_tls_connector()?;
     let server_name = ServerName::try_from(cfg.host.clone())
-        .map_err(|_| anyhow!("invalid TLS server name {:?}", cfg.host))?;
+        .map_err(|_| anyhow::anyhow!("invalid TLS server name {:?}", cfg.host))?;
 
     let tcp = timeout(IMAP_CONNECT_TIMEOUT, TcpStream::connect(&addrs[..]))
         .await
@@ -1322,7 +1322,7 @@ async fn connect_and_login(
     )
     .await
     .context("IMAP LOGIN timed out")?
-    .map_err(|(err, _client)| anyhow!("IMAP LOGIN failed: {err}"))?;
+    .map_err(|(err, _client)| anyhow::anyhow!("IMAP LOGIN failed: {err}"))?;
 
     Ok(session)
 }
@@ -1364,7 +1364,7 @@ pub async fn resolve_and_validate_imap_addr(
     .collect();
 
     if addrs.is_empty() {
-        bail!("DNS resolution for {normalized} returned no addresses");
+        anyhow::bail!("DNS resolution for {normalized} returned no addresses");
     }
 
     addrs.iter().try_for_each(|addr| {
@@ -1374,7 +1374,7 @@ pub async fn resolve_and_validate_imap_addr(
                 resolved_ip = %addr.ip(),
                 "refusing IMAP connection to disallowed private/reserved IP"
             );
-            bail!(
+            anyhow::bail!(
                 "refusing IMAP connection to private/reserved address for host {normalized:?} (add to sources.allowed_private_hosts if this is an intentional local mail server)",
             );
         }
@@ -1841,7 +1841,7 @@ mod tests {
         let session = client
             .login("alice", "secret")
             .await
-            .map_err(|(e, _)| anyhow!("mock IMAP login failed: {e}"))?;
+            .map_err(|(e, _)| anyhow::anyhow!("mock IMAP login failed: {e}"))?;
         Ok((session, server_task))
     }
 

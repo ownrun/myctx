@@ -1,6 +1,6 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
 
-use anyhow::{Context as _, Result, bail};
+use anyhow::{Context as _, Result};
 use futures_util::stream::{self, StreamExt as _};
 use myctx_blobs::blob_store::{BlobStore as _, encode_hex_lower};
 use myctx_blobs::registry::StoreRegistry;
@@ -268,7 +268,7 @@ pub async fn copy_and_verify_single_blob(
     if let Some(exp_size) = expected_size
         && stream.total_size != exp_size
     {
-        bail!(
+        anyhow::bail!(
             "source blob {src_ref} size {} does not match expected external_size_bytes {exp_size}",
             stream.total_size
         );
@@ -282,7 +282,7 @@ pub async fn copy_and_verify_single_blob(
         })?;
 
     if put.size_bytes != stream.total_size {
-        bail!(
+        anyhow::bail!(
             "migrated blob size {} does not match source plaintext length {}",
             put.size_bytes,
             stream.total_size
@@ -291,7 +291,7 @@ pub async fn copy_and_verify_single_blob(
     if let Some(exp_size) = expected_size
         && put.size_bytes != exp_size
     {
-        bail!(
+        anyhow::bail!(
             "migrated blob size {} does not match vault.files.external_size_bytes {exp_size}",
             put.size_bytes
         );
@@ -299,7 +299,7 @@ pub async fn copy_and_verify_single_blob(
     if let Some(exp_sha) = expected_sha256
         && !bool::from(put.sha256_hex.as_bytes().ct_eq(exp_sha.as_bytes()))
     {
-        bail!(
+        anyhow::bail!(
             "migrated blob SHA-256 ({}) does not match expected checksum ({exp_sha})",
             put.sha256_hex
         );
@@ -338,7 +338,7 @@ async fn verify_destination_blob(registry: &StoreRegistry, put: &BlobPutResult) 
                         .ct_eq(put.sha256_hex.as_bytes()),
                 )
             {
-                bail!(
+                anyhow::bail!(
                     "encrypted readback verification mismatch for newly migrated blob {}",
                     put.blob_ref
                 );
@@ -377,7 +377,7 @@ async fn verify_destination_blob(registry: &StoreRegistry, put: &BlobPutResult) 
                 total_read = total_read.saturating_add(n as u64);
             }
             if total_read != put.size_bytes {
-                bail!(
+                anyhow::bail!(
                     "local readback length mismatch for {}: read {total_read} B, expected {} B",
                     put.blob_ref,
                     put.size_bytes
@@ -385,7 +385,7 @@ async fn verify_destination_blob(registry: &StoreRegistry, put: &BlobPutResult) 
             }
             let readback_hex = encode_hex_lower(&hasher.finalize());
             if !bool::from(readback_hex.as_bytes().ct_eq(put.sha256_hex.as_bytes())) {
-                bail!(
+                anyhow::bail!(
                     "local readback SHA-256 mismatch for {}: got {readback_hex}, expected {}",
                     put.blob_ref,
                     put.sha256_hex
@@ -420,13 +420,13 @@ pub async fn run_migrate_blobs(
     opts: MigrateBlobsOptions,
 ) -> Result<MigrateBlobsReport> {
     if opts.concurrency == 0 || opts.concurrency > MAX_MIGRATE_CONCURRENCY {
-        bail!(
+        anyhow::bail!(
             "migrate-blobs concurrency ({}) must be between 1 and {MAX_MIGRATE_CONCURRENCY}",
             opts.concurrency
         );
     }
     if opts.from_store == opts.to_store {
-        bail!(
+        anyhow::bail!(
             "migrate-blobs --from and --to must name distinct stores (both were {:?})",
             opts.from_store
         );
@@ -446,13 +446,13 @@ pub async fn run_migrate_blobs(
     })?;
 
     if !registry.contains_store(&opts.from_store) {
-        bail!(
+        anyhow::bail!(
             "migrate-blobs source store {:?} is not open in StoreRegistry",
             opts.from_store
         );
     }
     if !registry.contains_store(&opts.to_store) {
-        bail!(
+        anyhow::bail!(
             "migrate-blobs destination store {:?} is not open in StoreRegistry",
             opts.to_store
         );
@@ -461,20 +461,20 @@ pub async fn run_migrate_blobs(
     let from_uses_cas = from_cfg.uses_legacy_cas();
     let to_uses_cas = to_cfg.uses_legacy_cas();
     if from_uses_cas != registry.uses_legacy_cas(&opts.from_store) {
-        bail!(
+        anyhow::bail!(
             "migrate-blobs source store {:?} type mismatch between config and StoreRegistry",
             opts.from_store
         );
     }
     if to_uses_cas != registry.uses_legacy_cas(&opts.to_store) {
-        bail!(
+        anyhow::bail!(
             "migrate-blobs destination store {:?} type mismatch between config and StoreRegistry",
             opts.to_store
         );
     }
 
     if !to_cfg.is_writable() {
-        bail!(
+        anyhow::bail!(
             "migrate-blobs destination store {:?} has recipient_policy = \"legacy-read-only\" and cannot accept writes",
             opts.to_store
         );
@@ -580,7 +580,7 @@ pub async fn run_migrate_blobs(
 
         let conflicts = check_local_destination_preflight(&candidates, &existing_active_local);
         if !conflicts.is_empty() {
-            bail!("{}", format_local_preflight_conflicts(&conflicts));
+            anyhow::bail!("{}", format_local_preflight_conflicts(&conflicts));
         }
     }
 
@@ -732,7 +732,7 @@ async fn migrate_one_row_inner(
         (BlobRef::LocalSha256(_), true) => {}
         (BlobRef::StoreV1 { store, .. }, false) if store == from_store => {}
         _ => {
-            bail!(
+            anyhow::bail!(
                 "source URI {:?} on vault.files row {} does not match source store {from_store:?}",
                 row.external_uri,
                 row.file_id
@@ -752,7 +752,7 @@ async fn migrate_one_row_inner(
         } else {
             let lower = trimmed.to_ascii_lowercase();
             if !is_valid_sha256_hex(&lower) {
-                bail!(
+                anyhow::bail!(
                     "vault.files row {} has invalid non-hex checksum {:?}",
                     row.file_id,
                     row.checksum
@@ -1096,10 +1096,10 @@ mod tests {
         assert_eq!(s3_a_row2.sha256_hex, local_put.sha256_hex);
 
         let BlobRef::StoreV1 { blob_id: id1, .. } = s3_a_row1.blob_ref else {
-            bail!("expected StoreV1");
+            anyhow::bail!("expected StoreV1");
         };
         let BlobRef::StoreV1 { blob_id: id2, .. } = s3_a_row2.blob_ref else {
-            bail!("expected StoreV1");
+            anyhow::bail!("expected StoreV1");
         };
         let ct1 = mock_a
             .get_raw_object(&s3_a.store_config().blob_object_key(id1))
@@ -1127,7 +1127,7 @@ mod tests {
         assert_eq!(s3_b_put.blob_ref.store_name(), Some(&name_b));
         assert_eq!(s3_b_put.sha256_hex, local_put.sha256_hex);
         let BlobRef::StoreV1 { blob_id: id_b, .. } = s3_b_put.blob_ref else {
-            bail!("expected StoreV1");
+            anyhow::bail!("expected StoreV1");
         };
         assert!(
             mock_b

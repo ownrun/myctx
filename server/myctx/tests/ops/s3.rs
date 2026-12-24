@@ -5,7 +5,7 @@ use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 
 use age::secrecy::ExposeSecret as _;
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Result};
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as B64_STD;
 use myctx::blobs_cli::{
@@ -85,7 +85,7 @@ async fn insert_blob_upload_row(pool: &sqlx::PgPool, row: UploadRow<'_>) -> Resu
             Some("application/pdf"),
             Some(computed_sha256.context("completing/object_committed requires computed_sha256")?),
         ),
-        other => bail!("unsupported test upload status {other:?}"),
+        other => anyhow::bail!("unsupported test upload status {other:?}"),
     };
 
     sqlx::query(
@@ -597,7 +597,7 @@ recipients = ["{pub_srv}", "{pub_rec}"]
             ..
         } = put_g1_pub_up.blob_ref
         else {
-            bail!("expected StoreV1");
+            anyhow::bail!("expected StoreV1");
         };
         let pub_up_key = b2_g12_store_cfg.blob_object_key(pub_up_blob_id);
         let committed_upload_id = insert_blob_upload_row(
@@ -635,7 +635,7 @@ recipients = ["{pub_srv}", "{pub_rec}"]
             ..
         } = put_g1_unpub_up.blob_ref
         else {
-            bail!("expected StoreV1");
+            anyhow::bail!("expected StoreV1");
         };
         let unpub_up_key = b2_g12_store_cfg.blob_object_key(unpub_up_blob_id);
         let unpub_committed_upload_id = insert_blob_upload_row(
@@ -684,7 +684,7 @@ recipients = ["{pub_srv}", "{pub_rec}"]
             ..
         } = put_g1_comp_pub.blob_ref
         else {
-            bail!("expected StoreV1");
+            anyhow::bail!("expected StoreV1");
         };
         let comp_pub_key = b2_g12_store_cfg.blob_object_key(comp_pub_blob_id);
         let comp_pub_upload_id = insert_blob_upload_row(
@@ -914,7 +914,7 @@ recipients = ["{pub_srv}", "{pub_rec}"]
             ..
         } = put_g1_active.blob_ref
         else {
-            bail!("expected StoreV1");
+            anyhow::bail!("expected StoreV1");
         };
         assert!(
             mock_b2
@@ -1010,7 +1010,7 @@ recipients = ["{pub_srv}", "{pub_rec}"]
             ..
         } = BlobRef::parse_uri(&uri_g1_active_after).context("invalid rotated URI")?
         else {
-            bail!("expected StoreV1");
+            anyhow::bail!("expected StoreV1");
         };
         let rec_dir = TestTempDir::new("p3-e2e-recover")?;
         let rec_id_file = rec_dir.join("recovery.key");
@@ -1245,7 +1245,7 @@ recipients = ["{pub_srv}", "{pub_rec}"]
         blob_id: m1_b2_id, ..
     } = BlobRef::parse_uri(&uri_m1_b2).context("parse b2 uri")?
     else {
-        bail!("expected StoreV1");
+        anyhow::bail!("expected StoreV1");
     };
     assert!(
         mock_b2
@@ -1536,7 +1536,7 @@ recipients = ["{pub_srv}"]
             ..
         } = put_gc_open.blob_ref
         else {
-            bail!("expected StoreV1");
+            anyhow::bail!("expected StoreV1");
         };
         let gc_open_key = gc_s3.store_config().blob_object_key(gc_open_blob_id);
         insert_blob_upload_row(
@@ -1571,7 +1571,7 @@ recipients = ["{pub_srv}"]
             ..
         } = put_gc_committed.blob_ref
         else {
-            bail!("expected StoreV1");
+            anyhow::bail!("expected StoreV1");
         };
         let gc_comm_key = gc_s3.store_config().blob_object_key(gc_comm_blob_id);
         insert_blob_upload_row(
@@ -1611,7 +1611,7 @@ recipients = ["{pub_srv}"]
                 blob_id: u_blob_id, ..
             } = put_u.blob_ref
             else {
-                bail!("expected StoreV1");
+                anyhow::bail!("expected StoreV1");
             };
             let u_key = gc_s3.store_config().blob_object_key(u_blob_id);
             insert_blob_upload_row(
@@ -1648,7 +1648,7 @@ recipients = ["{pub_srv}"]
             ..
         } = put_gc_fresh.blob_ref
         else {
-            bail!("expected StoreV1");
+            anyhow::bail!("expected StoreV1");
         };
         let gc_fresh_key = gc_s3.store_config().blob_object_key(gc_fresh_id);
 
@@ -1664,7 +1664,7 @@ recipients = ["{pub_srv}"]
             ..
         } = put_gc_expired.blob_ref
         else {
-            bail!("expected StoreV1");
+            anyhow::bail!("expected StoreV1");
         };
         let gc_expired_key = gc_s3.store_config().blob_object_key(gc_expired_id);
         let now = SystemTime::now();
@@ -1674,13 +1674,13 @@ recipients = ["{pub_srv}"]
                 .store_config()
                 .blob_object_key(match put_gc_active.blob_ref {
                     BlobRef::StoreV1 { blob_id, .. } => blob_id,
-                    BlobRef::LocalSha256(_) => bail!("expected StoreV1"),
+                    BlobRef::LocalSha256(_) => anyhow::bail!("expected StoreV1"),
                 }),
             gc_s3
                 .store_config()
                 .blob_object_key(match put_gc_arch.blob_ref {
                     BlobRef::StoreV1 { blob_id, .. } => blob_id,
-                    BlobRef::LocalSha256(_) => bail!("expected StoreV1"),
+                    BlobRef::LocalSha256(_) => anyhow::bail!("expected StoreV1"),
                 }),
             gc_open_key.clone(),
             gc_comm_key.clone(),

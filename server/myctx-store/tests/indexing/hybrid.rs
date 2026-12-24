@@ -3,7 +3,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Result};
 use axum::{Json, Router, http::StatusCode, routing::post};
 use myctx_core::config::{Config, EmbeddingBackend, EmbeddingMode, RuntimeSecrets};
 use myctx_core::db::{DbPools, TxContext};
@@ -117,7 +117,7 @@ mode = "hybrid"
             result = run(env, &config, &gate, documents) => result,
             result = axum::serve(listener, app).into_future() => {
                 result?;
-                bail!("fixture encoder stopped")
+                anyhow::bail!("fixture encoder stopped")
             }
         }
     })

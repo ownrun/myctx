@@ -4,7 +4,7 @@ use std::io::{Cursor, ErrorKind};
 use std::pin::Pin;
 use std::sync::Arc;
 
-use anyhow::{Context as _, Result, bail};
+use anyhow::{Context as _, Result};
 use bytes::Bytes;
 use futures_util::stream;
 use myctx_config::{RecipientPolicy, StoreEncryptionConfig};
@@ -67,7 +67,7 @@ pub async fn open_runtime_from_envelope_backend(
     let store_id = encryption.require_store_id()?;
     let active_gen = encryption.require_active_gen()?;
     if encryption.generations.is_empty() {
-        bail!("encrypted store {store_name:?} must configure at least one generation");
+        anyhow::bail!("encrypted store {store_name:?} must configure at least one generation");
     }
 
     let allow_legacy_classical = encryption.recipient_policy == RecipientPolicy::LegacyReadOnly;

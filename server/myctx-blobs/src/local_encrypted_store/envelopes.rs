@@ -1,4 +1,4 @@
-use anyhow::{Context as _, Result, bail};
+use anyhow::{Context as _, Result};
 use myctx_types::blob::BoxFuture;
 use rustix::fs::FileType;
 use sha2::{Digest as _, Sha256};
@@ -52,7 +52,7 @@ impl LocalKeyEnvelopeBackend {
             return Ok(None);
         };
         if weak.mode() != StoreLockMode::Exclusive {
-            bail!(
+            anyhow::bail!(
                 "key envelope mutation on store {:?} requires an exclusive maintenance lock",
                 weak.store_name()
             );
@@ -78,7 +78,7 @@ impl LocalKeyEnvelopeBackend {
                 )
             })?
         else {
-            bail!(
+            anyhow::bail!(
                 "generation {gen_id} KEK envelope {} not found",
                 self.keys_dir.path().join(&filename).display()
             );
@@ -149,7 +149,7 @@ impl KeyEnvelopeBackend for LocalKeyEnvelopeBackend {
         let payload = bytes.to_vec();
         Box::pin(async move {
             if payload.is_empty() || payload.len() > MAX_GEN_ENVELOPE_BYTES {
-                bail!(
+                anyhow::bail!(
                     "generation {gen_id} envelope size {} out of valid range 1..={MAX_GEN_ENVELOPE_BYTES}",
                     payload.len()
                 );
@@ -187,12 +187,12 @@ impl KeyEnvelopeBackend for LocalKeyEnvelopeBackend {
         let payload = bytes.to_vec();
         Box::pin(async move {
             let EnvelopeVersion::LocalSha256(expected_sha) = expected else {
-                bail!(
+                anyhow::bail!(
                     "LocalKeyEnvelopeBackend::replace_envelope_cas requires EnvelopeVersion::LocalSha256"
                 );
             };
             if payload.is_empty() || payload.len() > MAX_GEN_ENVELOPE_BYTES {
-                bail!(
+                anyhow::bail!(
                     "generation {gen_id} envelope size {} out of valid range 1..={MAX_GEN_ENVELOPE_BYTES}",
                     payload.len()
                 );
@@ -208,7 +208,7 @@ impl KeyEnvelopeBackend for LocalKeyEnvelopeBackend {
                         .as_bytes()
                         .ct_eq(expected_sha.as_bytes()),
                 ) {
-                    bail!(
+                    anyhow::bail!(
                         "CAS mismatch replacing generation {gen_id} envelope {}: expected SHA-256 \
                          {}, observed {}",
                         this.keys_dir

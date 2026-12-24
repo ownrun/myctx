@@ -3,7 +3,7 @@ use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::Duration;
 
-use anyhow::{Context, Result, ensure};
+use anyhow::{Context, Result};
 use myctx_blobs::BlobStore;
 use myctx_core::db::{DbPools, TxContext};
 use myctx_core::error::AppError;
@@ -30,7 +30,7 @@ pub struct Extractor {
 impl Extractor {
     fn local_endpoint(endpoint: std::ffi::OsString) -> Result<Url> {
         let endpoint = Url::parse(endpoint.to_str().context("Invalid PDF extractor URL")?)?;
-        ensure!(
+        anyhow::ensure!(
             endpoint.scheme() == "http"
                 && matches!(endpoint.host_str(), Some("127.0.0.1" | "[::1]" | "pdf"))
                 && endpoint.username().is_empty()
@@ -64,13 +64,13 @@ impl Extractor {
 
     async fn pages(&self, mime: &str, bytes: Vec<u8>) -> Result<Vec<String>> {
         if mime != "application/pdf" {
-            ensure!(
+            anyhow::ensure!(
                 bytes.len() <= MAX_TEXT && !bytes.contains(&0),
                 "Invalid text"
             );
             return Ok(vec![String::from_utf8(bytes)?]);
         }
-        ensure!(
+        anyhow::ensure!(
             bytes.len() <= MAX_BYTES as usize && bytes.starts_with(b"%PDF-"),
             "Invalid PDF"
         );
@@ -85,10 +85,10 @@ impl Extractor {
             .body(bytes)
             .send()
             .await?;
-        ensure!(response.status().is_success(), "Extraction failed");
+        anyhow::ensure!(response.status().is_success(), "Extraction failed");
         let mut body = Vec::new();
         while let Some(chunk) = response.chunk().await? {
-            ensure!(
+            anyhow::ensure!(
                 body.len() + chunk.len() <= MAX_TEXT * 2,
                 "Extraction response too large"
             );
@@ -96,7 +96,7 @@ impl Extractor {
         }
         let pages: Vec<String> =
             serde_json::from_slice(&body).context("Invalid extracted pages")?;
-        ensure!(
+        anyhow::ensure!(
             (1..=100).contains(&pages.len())
                 && pages.iter().map(String::len).sum::<usize>() <= MAX_TEXT,
             "Invalid extracted pages"
@@ -176,14 +176,14 @@ impl Extractor {
                 .context("Not a stored blob")?;
             let len = size.and_then(|s| u64::try_from(s).ok());
             let source = blobs.open_verified_full(&key, len, Some(&checksum)).await?;
-            ensure!(source.total_size <= MAX_BYTES, "File too large");
+            anyhow::ensure!(source.total_size <= MAX_BYTES, "File too large");
             let mut bytes = Vec::new();
             source
                 .reader
                 .take(MAX_BYTES + 1)
                 .read_to_end(&mut bytes)
                 .await?;
-            ensure!(bytes.len() as u64 == source.total_size, "Incomplete file");
+            anyhow::ensure!(bytes.len() as u64 == source.total_size, "Incomplete file");
             bytes
         };
         let pages = self.pages(&mime, bytes).await?;

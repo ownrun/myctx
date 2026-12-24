@@ -1,7 +1,7 @@
 use std::collections::BTreeMap;
 use std::time::Duration;
 
-use anyhow::{Result, ensure};
+use anyhow::Result;
 use myctx_core::config::EmbeddingBackend;
 use myctx_core::db::{DbPools, TxContext};
 use myctx_core::error::AppError;
@@ -244,7 +244,7 @@ async fn encode_parts(
                 .await?,
         );
     }
-    ensure!(parts.len() == vectors.len(), "incomplete passage set");
+    anyhow::ensure!(parts.len() == vectors.len(), "incomplete passage set");
     tracing::debug!(
         target: "myctx::embeddings",
         profile = %worker.name,

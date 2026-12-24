@@ -3,7 +3,7 @@ use std::path::PathBuf;
 use std::pin::Pin;
 use std::sync::Arc;
 
-use anyhow::{Context as _, Result, bail};
+use anyhow::{Context as _, Result};
 use myctx_config::{Config, RecipientPolicy, StoreConfig, StoreEncryptionConfig};
 use myctx_types::blob::{BlobError, BlobMeta, BlobPutResult, BlobRef, BoxFuture};
 use myctx_types::validated::StoreName;
@@ -170,7 +170,7 @@ impl StoreRegistry {
             match store_cfg {
                 StoreConfig::LocalCas(local_cfg) => {
                     if legacy_cas_store_name.is_some() {
-                        bail!("multiple plaintext LocalCas stores are not supported");
+                        anyhow::bail!("multiple plaintext LocalCas stores are not supported");
                     }
                     let local = if cas_readonly_for(name) {
                         LocalFsBlobStore::open_readonly(local_cfg.blob_dir.clone())
@@ -236,7 +236,7 @@ impl StoreRegistry {
         validate_local_store_dirfd_overlaps(&local_roots)?;
 
         if !stores.contains_key(&config.files.default_store) {
-            bail!(
+            anyhow::bail!(
                 "files.default_store {:?} is not present in opened stores",
                 config.files.default_store
             );
@@ -280,7 +280,7 @@ impl StoreRegistry {
             .into_iter()
             .try_for_each(|(name, enc)| {
                 if stores.contains_key(&name) {
-                    bail!("duplicate store name {name:?} in StoreRegistry");
+                    anyhow::bail!("duplicate store name {name:?} in StoreRegistry");
                 }
                 local_roots.push((name.clone(), enc.root().to_path_buf()));
                 stores.insert(name, ManagedStore::LocalEncrypted(enc));
@@ -288,7 +288,7 @@ impl StoreRegistry {
             })?;
         s3_stores.into_iter().try_for_each(|(name, s3)| {
             if stores.contains_key(&name) {
-                bail!("duplicate store name {name:?} in StoreRegistry");
+                anyhow::bail!("duplicate store name {name:?} in StoreRegistry");
             }
             stores.insert(name, ManagedStore::S3Encrypted(s3));
             anyhow::Ok(())
@@ -298,7 +298,7 @@ impl StoreRegistry {
         validate_local_store_dirfd_overlaps(&local_roots)?;
 
         if !stores.contains_key(&default_store) {
-            bail!("default_store {default_store:?} is not registered in StoreRegistry");
+            anyhow::bail!("default_store {default_store:?} is not registered in StoreRegistry");
         }
         Ok(Self {
             default_store,

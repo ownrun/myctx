@@ -4,7 +4,7 @@ use std::fs;
 use std::io::{ErrorKind, Read as _};
 use std::path::{Component, Path, PathBuf};
 
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Result};
 use myctx_blobs::{
     MAX_GEN_ENVELOPE_BYTES, SafeDir, check_local_cas_no_encrypted_artifacts,
     check_local_encrypted_no_cas_artifacts, read_and_validate_marker,
@@ -126,13 +126,13 @@ fn collect_identity_env_vars_from_process() -> Result<Vec<(String, String)>> {
 /// strings, control characters/newlines, relative paths, `.` or `..` components, and root `/`.
 fn normalize_abs_path_strict(raw: &str, label: &str) -> Result<PathBuf> {
     if raw.is_empty() {
-        bail!("{label} must not be empty");
+        anyhow::bail!("{label} must not be empty");
     }
     if raw.contains('\n') || raw.contains('\r') || raw.contains('\0') {
-        bail!("{label} must not contain newlines or NUL bytes");
+        anyhow::bail!("{label} must not contain newlines or NUL bytes");
     }
     if !raw.starts_with('/') {
-        bail!("{label} must be an absolute path: {raw}");
+        anyhow::bail!("{label} must be an absolute path: {raw}");
     }
     let mut parts = Vec::new();
     raw.split('/').try_for_each(|seg| {
@@ -140,13 +140,13 @@ fn normalize_abs_path_strict(raw: &str, label: &str) -> Result<PathBuf> {
             return anyhow::Ok(());
         }
         if seg == "." || seg == ".." {
-            bail!("{label} must not contain '.' or '..' path components: {raw}");
+            anyhow::bail!("{label} must not contain '.' or '..' path components: {raw}");
         }
         parts.push(seg);
         anyhow::Ok(())
     })?;
     if parts.is_empty() {
-        bail!("{label} must not be root '/'");
+        anyhow::bail!("{label} must not be root '/'");
     }
     Ok(PathBuf::from(format!("/{}", parts.join("/"))))
 }
@@ -195,7 +195,7 @@ fn resolve_physical_path(norm: &Path) -> Result<PathBuf> {
                 Ok(meta) if meta.file_type().is_symlink() => {
                     hops += 1;
                     if hops > MAX_SYMLINK_HOPS {
-                        bail!(
+                        anyhow::bail!(
                             "too many levels of symbolic links resolving path: {}",
                             norm.display()
                         );
@@ -207,7 +207,7 @@ fn resolve_physical_path(norm: &Path) -> Result<PathBuf> {
                         )
                     })?;
                     if target.as_os_str().is_empty() {
-                        bail!("empty symbolic link target: {}", resolved.display());
+                        anyhow::bail!("empty symbolic link target: {}", resolved.display());
                     }
                     if target.is_absolute() {
                         resolved = PathBuf::from("/");
@@ -282,13 +282,13 @@ pub fn build_backup_manifest_with_env(
         )
     })?;
     if cfg_lmeta.file_type().is_symlink() {
-        bail!(
+        anyhow::bail!(
             "backup-manifest: config path {} is a symlink; refusing to emit a symlink without its target (point --config or MYCTX_CONFIG at the underlying regular config file)",
             config_path.display()
         );
     }
     if !cfg_lmeta.is_file() {
-        bail!(
+        anyhow::bail!(
             "backup-manifest: config path {} is not a regular file",
             config_path.display()
         );
@@ -413,7 +413,7 @@ pub fn build_backup_manifest_with_env(
                                 )
                             })?;
                     let Some((mut file, _st)) = opened else {
-                        bail!(
+                        anyhow::bail!(
                             "backup-manifest: local encrypted store {name:?} missing required pinned generation key {}",
                             key_path.display()
                         );
@@ -427,13 +427,13 @@ pub fn build_backup_manifest_with_env(
                         )
                     })?;
                     if buf.is_empty() {
-                        bail!(
+                        anyhow::bail!(
                             "backup-manifest: local encrypted store {name:?} pinned generation key {} is empty (0 bytes; expected 1..={MAX_GEN_ENVELOPE_BYTES} bytes)",
                             key_path.display()
                         );
                     }
                     if buf.len() > MAX_GEN_ENVELOPE_BYTES {
-                        bail!(
+                        anyhow::bail!(
                             "backup-manifest: local encrypted store {name:?} pinned generation key {} exceeds maximum envelope size of {MAX_GEN_ENVELOPE_BYTES} bytes",
                             key_path.display()
                         );
@@ -476,7 +476,7 @@ pub fn build_backup_manifest_with_env(
         let norm_id = normalize_abs_path_strict(trimmed, &label)?;
         let phys_id = resolve_physical_path(&norm_id)?;
         if phys_id == Path::new("/") {
-            bail!("{label} must not resolve to root '/'");
+            anyhow::bail!("{label} must not resolve to root '/'");
         }
         identity_entries.push((var_name, norm_id, phys_id));
         anyhow::Ok(())
@@ -493,21 +493,21 @@ pub fn build_backup_manifest_with_env(
         if let Some(base) = norm_bp.file_name().and_then(|n| n.to_str())
             && (base == ".tmp" || base == ".maintenance.lock")
         {
-            bail!(
+            anyhow::bail!(
                 "backup-manifest: refusing to back up excluded runtime path: {}",
                 norm_bp.display()
             );
         }
         let phys_bp = resolve_physical_path(&norm_bp)?;
         if phys_bp == Path::new("/") {
-            bail!(
+            anyhow::bail!(
                 "backup-manifest: refusing to back up filesystem root '/': {}",
                 norm_bp.display()
             );
         }
         identity_entries.iter().try_for_each(|(var_name, norm_id, phys_id)| {
             if norm_id.starts_with(&norm_bp) || phys_id.starts_with(&phys_bp) {
-                bail!(
+                anyhow::bail!(
                     "backup-manifest: refusing to back up path containing private age identity file ({var_name}={}): {}",
                     norm_id.display(),
                     norm_bp.display()

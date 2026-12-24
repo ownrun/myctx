@@ -3,7 +3,7 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Result};
 use axum::{Json, Router, routing::post};
 use http::StatusCode;
 use myctx::config::EmbeddingBackend;
@@ -253,7 +253,7 @@ pub async fn run(hybrid: bool) -> Result<()> {
         result = test => result,
         result = axum::serve(listener,app).into_future() => {
             result?;
-            bail!("fixture encoder stopped")
+            anyhow::bail!("fixture encoder stopped")
         }
     }
 }
@@ -827,7 +827,7 @@ async fn run_until(
         }
     };
     tokio::select! {
-        () = worker => bail!("worker stopped before {count_sql} reached {expected}"),
+        () = worker => anyhow::bail!("worker stopped before {count_sql} reached {expected}"),
         result = tokio::time::timeout(Duration::from_secs(20), ready) => {
             result.with_context(||format!("waiting for {count_sql} to reach {expected}"))??;
         }

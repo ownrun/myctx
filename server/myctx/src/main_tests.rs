@@ -171,7 +171,7 @@ fn unified_cli_parses_all_server_users_and_ownership_subcommands() -> anyhow::Re
             assert_eq!(inv.circles, vec!["family", "home"]);
             assert_eq!(inv.ttl_hours, 48);
         }
-        _ => bail!("expected users invite"),
+        _ => anyhow::bail!("expected users invite"),
     }
 
     let parsed_merge = Cli::try_parse_from([
@@ -196,7 +196,7 @@ fn unified_cli_parses_all_server_users_and_ownership_subcommands() -> anyhow::Re
             assert_eq!(m.personal_documents, MergePersonalDocumentsPolicy::Archive);
             assert!(m.dry_run);
         }
-        _ => bail!("expected users merge"),
+        _ => anyhow::bail!("expected users merge"),
     }
 
     let parsed_own = Cli::try_parse_from([
@@ -216,7 +216,7 @@ fn unified_cli_parses_all_server_users_and_ownership_subcommands() -> anyhow::Re
             assert_eq!(tc.to, "alice");
             assert!(!tc.dry_run);
         }
-        _ => bail!("expected ownership transfer-circle"),
+        _ => anyhow::bail!("expected ownership transfer-circle"),
     }
     Ok(())
 }
@@ -282,7 +282,7 @@ fn upsert_source_cli_requires_password_stdin_and_defaults_to_manual() -> anyhow:
             assert_eq!(args.folders, vec!["INBOX", "Receipts"]);
             assert_eq!(args.tags, vec!["email", "gmail"]);
         }
-        _ => bail!("expected UpsertSource command"),
+        _ => anyhow::bail!("expected UpsertSource command"),
     }
 
     assert!(
@@ -356,7 +356,7 @@ fn database_commands_are_grouped_and_legacy_forms_still_parse() -> Result<()> {
         let grouped = Cli::try_parse_from(["myctx", "db"].into_iter().chain(args.iter().copied()))?;
         let legacy = Cli::try_parse_from(std::iter::once("myctx").chain(args))?;
         let (Command::Db(new), Command::LegacyDb(old)) = (grouped.command, legacy.command) else {
-            bail!("unexpected command for {name}");
+            anyhow::bail!("unexpected command for {name}");
         };
         assert_eq!(std::mem::discriminant(&new), std::mem::discriminant(&old));
         anyhow::Ok(())
@@ -382,7 +382,7 @@ fn roles_sql_and_revert_cli_parsing() -> Result<()> {
             assert!(args.dry_run);
             assert!(!args.yes);
         }
-        _ => bail!("expected Revert command"),
+        _ => anyhow::bail!("expected Revert command"),
     }
 
     let rev_to = Cli::try_parse_from(["myctx", "db", "revert", "--to", "20261214000003", "--yes"])?;
@@ -391,7 +391,7 @@ fn roles_sql_and_revert_cli_parsing() -> Result<()> {
             assert_eq!(args.to, Some(20261214000003));
             assert!(args.yes);
         }
-        _ => bail!("expected Revert command"),
+        _ => anyhow::bail!("expected Revert command"),
     }
 
     assert!(
@@ -1000,7 +1000,7 @@ async fn database_wait_is_explicit_and_bounded() -> Result<()> {
         })
     };
     let Command::Serve(defaults) = Cli::try_parse_from(["myctx", "serve"])?.command else {
-        bail!("unexpected command")
+        anyhow::bail!("unexpected command")
     };
     assert!(defaults.wait_for_database(connect).await.is_err());
     assert_eq!(attempts.get(), 1);
@@ -1008,7 +1008,7 @@ async fn database_wait_is_explicit_and_bounded() -> Result<()> {
     let Command::Serve(startup) =
         Cli::try_parse_from(["myctx", "serve", "--wait-for-db-secs", "30"])?.command
     else {
-        bail!("unexpected command")
+        anyhow::bail!("unexpected command")
     };
     startup.wait_for_database(connect).await?;
     assert_eq!(attempts.get(), 2);

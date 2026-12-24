@@ -1,4 +1,4 @@
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Result};
 use chrono::{DateTime, Utc};
 use myctx_core::audit::{NewAuthAuditEvent, insert_auth_audit_event};
 #[cfg(any(test, feature = "test-util"))]
@@ -448,7 +448,7 @@ impl AuthRepoBackend for PgAuthRepo {
         if errors.is_empty() {
             Ok(counts)
         } else {
-            bail!(
+            anyhow::bail!(
                 "expired auth row pruning encountered {} error(s): {}",
                 errors.len(),
                 errors.join("; ")

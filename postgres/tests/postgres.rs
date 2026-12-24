@@ -6,7 +6,7 @@ use std::path::Path;
 use std::process::Command;
 use std::time::Duration;
 
-use anyhow::{Context, Result, ensure};
+use anyhow::{Context, Result};
 use myctx_postgres_tests::{
     allow_temporary_objects, begin_role_tx, exclusive, irreversible, isolated, replace_db_and_creds,
 };
@@ -72,7 +72,7 @@ async fn transactional_sql() -> Result<()> {
         .collect::<std::io::Result<Vec<_>>>()?;
     suites.retain(|path| path.extension().is_some_and(|ext| ext == "sql"));
     suites.sort();
-    ensure!(!suites.is_empty(), "No transactional SQL suites found");
+    anyhow::ensure!(!suites.is_empty(), "No transactional SQL suites found");
 
     exclusive(async |db| {
         db.admin.execute(myctx::ROLES_SQL).await?;
@@ -88,7 +88,7 @@ async fn transactional_sql() -> Result<()> {
         )
         .fetch_one(&db.admin)
         .await?;
-        ensure!(!temporary, "a runtime role can create temporary objects");
+        anyhow::ensure!(!temporary, "a runtime role can create temporary objects");
         allow_temporary_objects(&db.admin).await?;
 
         let url = Url::parse(&env::var("MYCTX_TEST_ADMIN_URL")?)?;
@@ -113,7 +113,7 @@ async fn transactional_sql() -> Result<()> {
                 .arg(&suite)
                 .output()
                 .with_context(|| format!("running psql on {}", suite.display()))?;
-            ensure!(
+            anyhow::ensure!(
                 output.status.success(),
                 "{}: {}",
                 suite.display(),
@@ -195,7 +195,7 @@ async fn former_owner_cannot_regain_a_moved_document() -> Result<()> {
             .context("the insert never waited for the document lock")?;
             committed?;
             let error = regained.err().context("a former owner regained access")?;
-            ensure!(
+            anyhow::ensure!(
                 error.as_database_error().and_then(|e| e.code()).as_deref() == Some("42501"),
                 "unexpected refusal: {error}"
             );
@@ -354,7 +354,7 @@ async fn migration_reversibility() -> Result<()> {
                     .await
                     .err()
                     .with_context(|| format!("irreversible migration {} reverted", down.version))?;
-                ensure!(
+                anyhow::ensure!(
                     err.as_database_error().and_then(|e| e.code()).as_deref() == Some("0A000"),
                     "revert {}: {err}",
                     down.version

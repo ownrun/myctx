@@ -1,4 +1,4 @@
-use anyhow::{Result, bail};
+use anyhow::Result;
 use chacha20poly1305::aead::{Aead, KeyInit, Payload};
 use chacha20poly1305::{XChaCha20Poly1305, XNonce};
 use myctx_types::blob::LCB2_MAX_PLAINTEXT_BYTES;
@@ -61,10 +61,12 @@ pub fn wrap_session_dek_with_nonce(
     per_blob_dek: &[u8; 32],
 ) -> Result<[u8; LCB2_WRAPPED_SESSION_DEK_BYTES]> {
     if gen_id == 0 {
-        bail!("session DEK gen_id must be >= 1");
+        anyhow::bail!("session DEK gen_id must be >= 1");
     }
     if total_size_bytes > LCB2_MAX_PLAINTEXT_BYTES {
-        bail!("session DEK total_size_bytes {total_size_bytes} exceeds LCB2_MAX_PLAINTEXT_BYTES");
+        anyhow::bail!(
+            "session DEK total_size_bytes {total_size_bytes} exceeds LCB2_MAX_PLAINTEXT_BYTES"
+        );
     }
 
     let aad = build_session_dek_aad(store_id, gen_id, blob_id, total_size_bytes);
@@ -80,7 +82,7 @@ pub fn wrap_session_dek_with_nonce(
         )
         .map_err(|_| anyhow::anyhow!("XChaCha20-Poly1305 session DEK encryption failed"))?;
     if wrapped.len() != 32 + LCB2_TAG_BYTES {
-        bail!(
+        anyhow::bail!(
             "unexpected wrapped session DEK length {} (expected 48)",
             wrapped.len()
         );
@@ -126,10 +128,10 @@ pub fn unwrap_session_dek(
     encrypted_dek: &[u8],
 ) -> Result<Zeroizing<[u8; 32]>> {
     if gen_id == 0 {
-        bail!("session DEK gen_id must be >= 1");
+        anyhow::bail!("session DEK gen_id must be >= 1");
     }
     if encrypted_dek.len() != LCB2_WRAPPED_SESSION_DEK_BYTES {
-        bail!(
+        anyhow::bail!(
             "encrypted session DEK must be exactly {LCB2_WRAPPED_SESSION_DEK_BYTES} bytes (got {})",
             encrypted_dek.len()
         );
@@ -151,7 +153,7 @@ pub fn unwrap_session_dek(
             .map_err(|_| anyhow::anyhow!("session DEK authentication failed"))?,
     );
     if decrypted.len() != 32 {
-        bail!("decrypted session DEK length {} != 32", decrypted.len());
+        anyhow::bail!("decrypted session DEK length {} != 32", decrypted.len());
     }
 
     let mut dek = Zeroizing::new([0u8; 32]);
@@ -175,14 +177,14 @@ pub fn serialize_sha256_checkpoint(hasher: &Sha256) -> [u8; SHA256_CHECKPOINT_BY
 /// version (`1`), and internal block-buffer state.
 pub fn deserialize_sha256_checkpoint(bytes: &[u8]) -> Result<Sha256> {
     if bytes.len() != SHA256_CHECKPOINT_BYTES {
-        bail!(
+        anyhow::bail!(
             "Sha256 checkpoint must be exactly {SHA256_CHECKPOINT_BYTES} bytes (got {})",
             bytes.len()
         );
     }
     let version = u16::from_be_bytes([bytes[0], bytes[1]]);
     if version != SHA256_CHECKPOINT_VERSION {
-        bail!(
+        anyhow::bail!(
             "unsupported Sha256 checkpoint version {version} (expected {SHA256_CHECKPOINT_VERSION})"
         );
     }

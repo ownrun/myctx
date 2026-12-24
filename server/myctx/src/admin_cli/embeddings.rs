@@ -1,4 +1,4 @@
-use anyhow::{Result, ensure};
+use anyhow::Result;
 use clap::{Args, Subcommand};
 use myctx_core::config::EmbeddingBackend;
 use myctx_store::embeddings::check_provider;
@@ -46,7 +46,7 @@ struct Target {
 
 async fn check() -> Result<()> {
     let profiles = EmbeddingBackend::profiles_from_env()?;
-    ensure!(!profiles.is_empty(), "no embedding provider is configured");
+    anyhow::ensure!(!profiles.is_empty(), "no embedding provider is configured");
     let mut failed = 0;
     for (name, backend) in &profiles {
         match check_provider(backend).await {
@@ -68,7 +68,7 @@ async fn check() -> Result<()> {
             }
         }
     }
-    ensure!(
+    anyhow::ensure!(
         failed == 0,
         "{failed} embedding provider(s) failed the check"
     );
@@ -104,7 +104,7 @@ pub async fn cmd_embeddings(pool: &PgPool, args: &EmbeddingsArgs) -> Result<()> 
                  WHERE e.user_id = u.id AND ($1::text IS NULL OR u.username = $1)"
             };
             if let Some(user) = &target.user {
-                ensure!(
+                anyhow::ensure!(
                     sqlx::query_scalar::<_, bool>(
                         "SELECT EXISTS (SELECT FROM context.users WHERE username=$1
                        AND (NOT $2 OR (enabled AND merged_into_user_id IS NULL)))"
@@ -134,7 +134,7 @@ pub async fn cmd_embeddings(pool: &PgPool, args: &EmbeddingsArgs) -> Result<()> 
                 "DELETE FROM context.embedding_circles WHERE $1::text IS NULL OR circle=$1"
             };
             if let Some(circle) = &target.circle {
-                ensure!(
+                anyhow::ensure!(
                     sqlx::query_scalar::<_, bool>(
                         "SELECT EXISTS (SELECT FROM context.circles WHERE name=$1
                        AND (NOT $2 OR archived_at IS NULL))"

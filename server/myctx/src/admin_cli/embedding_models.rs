@@ -1,6 +1,6 @@
 use std::collections::BTreeMap;
 
-use anyhow::{Context, Result, ensure};
+use anyhow::{Context, Result};
 use clap::Subcommand;
 use myctx_core::config::{Config, EmbeddingBackend};
 use myctx_core::types::{FILE_EXTRACTOR_VERSION, IMPORTED_OCR_VERSION};
@@ -132,7 +132,7 @@ pub async fn run_models(
             let backend = profiles.get(name).context("unknown deployment profile")?;
             let (key, dimensions) = model_identity(backend);
             let trusted = backend.accepts_protected_inputs();
-            ensure!(
+            anyhow::ensure!(
                 sqlx::query_scalar::<_, bool>("SELECT to_regtype('public.vector') IS NOT NULL")
                     .fetch_one(&mut *tx)
                     .await?,
@@ -143,7 +143,7 @@ pub async fn run_models(
                     sqlx::query_scalar("SELECT NOT EXISTS (SELECT FROM context.embedding_models)")
                         .fetch_one(&mut *tx)
                         .await?;
-                ensure!(
+                anyhow::ensure!(
                     !first || name == "default" || !profiles.contains_key("default"),
                     "register default first to preserve current searches"
                 );
@@ -157,17 +157,17 @@ pub async fn run_models(
                     WHERE m.state='retired' AND m.model=excluded.model AND m.trusted_local=excluded.trusted_local
                     AND m.dimensions=excluded.dimensions")
                     .bind(name).bind(&key).bind(dimensions).bind(trusted).bind(state).execute(&mut *tx).await?;
-                ensure!(
+                anyhow::ensure!(
                     result.rows_affected() == 1,
                     "profile already registered or identity changed"
                 );
             } else {
-                ensure!(sqlx::query_scalar::<_,bool>("SELECT EXISTS (SELECT FROM context.embedding_models
+                anyhow::ensure!(sqlx::query_scalar::<_,bool>("SELECT EXISTS (SELECT FROM context.embedding_models
                     WHERE name=$1 AND model=$2 AND dimensions=$3 AND trusted_local=$4 AND state IN ('indexing','standby'))")
                     .bind(name).bind(&key).bind(dimensions).bind(trusted).fetch_one(&mut *tx).await?,
                     "activation requires a matching indexing or standby profile");
                 let (_, pending) = coverage(&mut tx, &key, trusted && allow_secrets).await?;
-                ensure!(
+                anyhow::ensure!(
                     pending == 0,
                     "{pending} eligible sources still need embeddings"
                 );
@@ -183,7 +183,7 @@ pub async fn run_models(
             }
         }
         ModelAction::Cutoff { name, distance } => {
-            ensure!(
+            anyhow::ensure!(
                 *distance > 0.0 && *distance <= 2.0,
                 "the cutoff must be above 0 and at most 2"
             );
@@ -193,18 +193,18 @@ pub async fn run_models(
                     .bind(distance)
                     .execute(&mut *tx)
                     .await?;
-            ensure!(result.rows_affected() == 1, "register the profile first");
+            anyhow::ensure!(result.rows_affected() == 1, "register the profile first");
         }
         ModelAction::Retire { name } => {
             let result = sqlx::query("UPDATE context.embedding_models SET state='retired' WHERE name=$1 AND state IN ('indexing','standby')")
                 .bind(name).execute(&mut *tx).await?;
-            ensure!(
+            anyhow::ensure!(
                 result.rows_affected() == 1,
                 "only indexing or standby models can retire"
             );
         }
         ModelAction::Purge { name, yes } => {
-            ensure!(*yes, "confirm purge with --yes");
+            anyhow::ensure!(*yes, "confirm purge with --yes");
             let key: String = sqlx::query_scalar(
                 "UPDATE context.embedding_models SET purged_at=now()
                 WHERE name=$1 AND state='retired' AND purged_at IS NULL RETURNING model",

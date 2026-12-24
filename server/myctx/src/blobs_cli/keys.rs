@@ -1,7 +1,7 @@
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Result};
 use futures_util::stream::{self, StreamExt as _};
 use myctx_blobs::{
     BlobStore as _, EncryptedStore, GenKekEnvelope, KeyEnvelopeBackend, LocalEncryptedBlobStore,
@@ -160,19 +160,19 @@ pub async fn run_keys_init_encrypted(
 ) -> Result<KeysInitOutcome> {
     let enc = bundle.target.encryption();
     if enc.recipient_policy != RecipientPolicy::PqRequired {
-        bail!(
+        anyhow::bail!(
             "store {:?} has recipient_policy = \"legacy-read-only\" and cannot be initialized with `keys init`",
             bundle.store_name
         );
     }
     if !force && (enc.store_id.is_some() || !enc.generations.is_empty()) {
-        bail!(
+        anyhow::bail!(
             "store {:?} already configures `store_id` or `generations` in config.toml; refusing to mint a fresh store_id (pass --force only if intentionally re-initializing a clean S3 bucket/prefix)",
             bundle.store_name
         );
     }
     if enc.recipients.is_empty() {
-        bail!(
+        anyhow::bail!(
             "store {:?} must configure at least one hybrid PQ age recipient (age1pq1...)",
             bundle.store_name
         );
@@ -296,7 +296,7 @@ pub async fn run_keys_init_recover_existing(
     identity_path: &Path,
 ) -> Result<KeysRecoverExistingOutcome> {
     let EncryptedStoreCliTarget::Local(local) = &bundle.target else {
-        bail!(
+        anyhow::bail!(
             "`keys init --recover-existing` is only applicable to interrupted local encrypted store initialization; for S3 stores use `myctx keys --store {} inspect --gen 1 --identity <path>`",
             bundle.store_name
         );
@@ -376,7 +376,7 @@ pub async fn run_keys_inspect(
     identity_path: &Path,
 ) -> Result<KeysInspectOutcome> {
     if gen_id == 0 {
-        bail!("--gen must be >= 1");
+        anyhow::bail!("--gen must be >= 1");
     }
     let allow_legacy =
         bundle.target.encryption().recipient_policy == RecipientPolicy::LegacyReadOnly;
@@ -516,10 +516,10 @@ pub async fn run_keys_rewrap_encrypted(
     skip_roundtrip_check: bool,
 ) -> Result<KeysRewrapOutcome> {
     if skip_roundtrip_check && verify_identity_path.is_some() {
-        bail!("--verify-identity cannot be combined with --skip-roundtrip-check");
+        anyhow::bail!("--verify-identity cannot be combined with --skip-roundtrip-check");
     }
     if bundle.target.encryption().recipient_policy != RecipientPolicy::PqRequired {
-        bail!(
+        anyhow::bail!(
             "store {:?} has recipient_policy = \"legacy-read-only\" and cannot be rewrapped (migrate off legacy generations via rotate-gen)",
             bundle.store_name
         );
@@ -576,11 +576,11 @@ pub async fn run_keys_rewrap_encrypted_with_parsed_identities(
     skip_roundtrip_check: bool,
 ) -> Result<KeysRewrapOutcome> {
     if skip_roundtrip_check && verify_identities.is_some() {
-        bail!("--verify-identity cannot be combined with --skip-roundtrip-check");
+        anyhow::bail!("--verify-identity cannot be combined with --skip-roundtrip-check");
     }
     let enc = bundle.target.encryption();
     if enc.recipient_policy != RecipientPolicy::PqRequired {
-        bail!(
+        anyhow::bail!(
             "store {:?} has recipient_policy = \"legacy-read-only\" and cannot be rewrapped",
             bundle.store_name
         );
@@ -600,7 +600,7 @@ pub async fn run_keys_rewrap_encrypted_with_parsed_identities(
         None => enc.generations.clone(),
     };
     if targets.is_empty() {
-        bail!(
+        anyhow::bail!(
             "no generations configured in [files.stores.{}.encryption].generations",
             bundle.store_name
         );
@@ -730,13 +730,13 @@ pub async fn run_keys_rotate_gen_init_encrypted(
 ) -> Result<KeysInitOutcome> {
     let enc = bundle.target.encryption();
     if enc.recipient_policy != RecipientPolicy::PqRequired {
-        bail!(
+        anyhow::bail!(
             "store {:?} has recipient_policy = \"legacy-read-only\" and cannot mint new generations with `rotate-gen --init-only`",
             bundle.store_name
         );
     }
     if enc.recipients.is_empty() {
-        bail!(
+        anyhow::bail!(
             "store {:?} must configure at least one hybrid PQ age recipient (age1pq1...)",
             bundle.store_name
         );
@@ -749,7 +749,7 @@ pub async fn run_keys_rotate_gen_init_encrypted(
         open_key_envelope_backend_for_maintenance(bundle, store_id).await?;
     let listed = backend.list_generations().await?;
     if !listed.non_canonical.is_empty() {
-        bail!(
+        anyhow::bail!(
             "non-canonical generation key filename(s) {:?} in store {:?}; refusing to compute next generation ID",
             listed.non_canonical,
             bundle.store_name
@@ -765,10 +765,10 @@ pub async fn run_keys_rotate_gen_init_encrypted(
     };
     let next_id = config_min_next_gen.max(backend_next);
     if next_id == 0 {
-        bail!("computed next generation ID must be >= 1");
+        anyhow::bail!("computed next generation ID must be >= 1");
     }
     if enc.generation(next_id).is_some() {
-        bail!(
+        anyhow::bail!(
             "computed next generation ID {next_id} already exists in [files.stores.{}.encryption].generations; raise min_next_gen above max configured generation",
             bundle.store_name
         );
@@ -867,7 +867,7 @@ pub async fn run_keys_drain_uploads(
     gen_filter: Option<u32>,
 ) -> Result<DrainUploadsReport> {
     if let Some(0) = gen_filter {
-        bail!("--gen must be >= 1");
+        anyhow::bail!("--gen must be >= 1");
     }
 
     assert_db_owner_context(pool)
@@ -1056,7 +1056,7 @@ pub async fn run_keys_drain_uploads(
                 }
             }
             other => {
-                bail!("unexpected mcp.blob_uploads status {other:?} on row {upload_id}");
+                anyhow::bail!("unexpected mcp.blob_uploads status {other:?} on row {upload_id}");
             }
         };
 
@@ -1229,23 +1229,23 @@ pub async fn run_keys_rotate_gen_reencrypt_encrypted(
     opts: RotateGenReencryptOptions,
 ) -> Result<RotateGenReencryptReport> {
     if opts.from_gen == 0 || opts.to_gen == 0 {
-        bail!("--from and --to generation IDs must be >= 1");
+        anyhow::bail!("--from and --to generation IDs must be >= 1");
     }
     if opts.from_gen == opts.to_gen {
-        bail!(
+        anyhow::bail!(
             "--from ({}) and --to ({}) must specify distinct generation IDs",
             opts.from_gen,
             opts.to_gen
         );
     }
     if opts.concurrency == 0 || opts.concurrency > MAX_ROTATE_GEN_CONCURRENCY {
-        bail!(
+        anyhow::bail!(
             "--concurrency ({}) must be between 1 and {MAX_ROTATE_GEN_CONCURRENCY}",
             opts.concurrency
         );
     }
     if store.encryption_config().recipient_policy != RecipientPolicy::PqRequired {
-        bail!(
+        anyhow::bail!(
             "store {:?} has recipient_policy = \"legacy-read-only\" and cannot re-encrypt blobs",
             store.store_name()
         );
@@ -1253,7 +1253,7 @@ pub async fn run_keys_rotate_gen_reencrypt_encrypted(
 
     let runtime = store.key_runtime();
     if runtime.active_gen() == opts.from_gen {
-        bail!(
+        anyhow::bail!(
             "Barrier Step 1 guard: refusing to re-encrypt off generation {} while active_gen still points to {}; switch active_gen to {} and restart the server first",
             opts.from_gen,
             opts.from_gen,
@@ -1261,7 +1261,7 @@ pub async fn run_keys_rotate_gen_reencrypt_encrypted(
         );
     }
     if runtime.active_gen() != opts.to_gen {
-        bail!(
+        anyhow::bail!(
             "Barrier Step 1 guard: target generation --to {} must equal active_gen ({}) in store {:?} so blobs are never re-encrypted onto a non-active generation",
             opts.to_gen,
             runtime.active_gen(),
@@ -1269,7 +1269,7 @@ pub async fn run_keys_rotate_gen_reencrypt_encrypted(
         );
     }
     if !runtime.contains_gen(opts.from_gen) {
-        bail!(
+        anyhow::bail!(
             "source generation {} is not loaded in store {:?} (check [files.stores.{}.encryption].generations)",
             opts.from_gen,
             store.store_name(),
@@ -1277,7 +1277,7 @@ pub async fn run_keys_rotate_gen_reencrypt_encrypted(
         );
     }
     if !runtime.contains_gen(opts.to_gen) {
-        bail!(
+        anyhow::bail!(
             "target generation {} is not loaded in store {:?} (check [files.stores.{}.encryption].generations)",
             opts.to_gen,
             store.store_name(),
@@ -1306,7 +1306,7 @@ pub async fn run_keys_rotate_gen_reencrypt_encrypted(
     .await
     .context("failed checking non-terminal mcp.blob_uploads for rotate-gen Barrier Step 2")?;
     if non_terminal_uploads > 0 {
-        bail!(
+        anyhow::bail!(
             "Barrier Step 2 guard: {non_terminal_uploads} non-terminal upload session(s) remain pinned to store {store_name:?} generation {}; run `myctx keys --store {store_name} drain-uploads --gen {}` first",
             opts.from_gen,
             opts.from_gen
@@ -1434,7 +1434,7 @@ async fn rotate_gen_one_row_inner(
     })?;
     let blob_id = match &old_ref {
         BlobRef::StoreV1 { store, blob_id } if store.as_str() == store_name => *blob_id,
-        _ => bail!(
+        _ => anyhow::bail!(
             "URI {:?} does not belong to encrypted store {store_name:?}",
             cand.external_uri
         ),
@@ -1454,7 +1454,7 @@ async fn rotate_gen_one_row_inner(
         } else {
             let lower = trimmed.to_ascii_lowercase();
             if !is_valid_sha256_hex(&lower) {
-                bail!("invalid non-hex vault.files.checksum {:?}", cand.checksum);
+                anyhow::bail!("invalid non-hex vault.files.checksum {:?}", cand.checksum);
             }
             Some(lower)
         }
@@ -1491,7 +1491,7 @@ async fn rotate_gen_one_row_inner(
         })?;
 
     if put.size_bytes != max_bytes {
-        bail!(
+        anyhow::bail!(
             "re-encrypted blob size {} != source plaintext length {max_bytes}",
             put.size_bytes
         );
@@ -1499,7 +1499,7 @@ async fn rotate_gen_one_row_inner(
     if let Some(exp_size) = expected_size
         && put.size_bytes != exp_size
     {
-        bail!(
+        anyhow::bail!(
             "re-encrypted blob size {} != vault.files.external_size_bytes {exp_size}",
             put.size_bytes
         );
@@ -1507,7 +1507,7 @@ async fn rotate_gen_one_row_inner(
     if let Some(ref exp_sha) = expected_sha
         && put.sha256_hex != *exp_sha
     {
-        bail!(
+        anyhow::bail!(
             "re-encrypted blob SHA-256 ({}) != vault.files.checksum ({exp_sha})",
             put.sha256_hex
         );

@@ -4,7 +4,7 @@ use std::io::Cursor;
 use std::os::unix::fs::{PermissionsExt as _, symlink};
 use std::time::{Duration, SystemTime};
 
-use anyhow::{Context as _, Result, bail};
+use anyhow::{Context as _, Result};
 use myctx_config::{FilesConfig, LOCAL_STORE_MARKER_FILE, LocalEncryptedConfig, RecipientPolicy};
 use myctx_types::blob::{BlobError, BlobRef, LCB2_CHUNK_BYTES, lcb2_ciphertext_len};
 use myctx_types::validated::{AgeRecipient, BlobId, StoreId, StoreName};
@@ -53,7 +53,7 @@ async fn put_range_stat_verify_and_offline_recover_interop() -> Result<()> {
             lcb2_ciphertext_len(payload.len() as u64)
         );
         let BlobRef::StoreV1 { store: s, blob_id } = &put.blob_ref else {
-            bail!("expected StoreV1 BlobRef");
+            anyhow::bail!("expected StoreV1 BlobRef");
         };
         assert_eq!(s, store_name);
 
@@ -464,7 +464,7 @@ async fn tamper_truncation_fifo_symlink_oversize_mount_replacement_and_readonly_
         .put(Box::pin(Cursor::new(payload.clone())), 4096)
         .await?;
     let BlobRef::StoreV1 { blob_id, .. } = put.blob_ref else {
-        bail!("expected StoreV1");
+        anyhow::bail!("expected StoreV1");
     };
     let (hh, jj) = blob_id.shard_components();
     let blob_path = fx

@@ -2,7 +2,7 @@ use std::fs;
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Result};
 use myctx_blobs::test_helpers::TestTempDir;
 use myctx_blobs::{
     BlobStore as _, GenKekEnvelope, KeyEnvelopeBackend as _, MAX_GEN_ENVELOPE_BYTES, MockS3Server,
@@ -425,7 +425,7 @@ async fn local_keys_rotate_gen_init_fails_closed_on_non_regular_canonical_key_en
     let dir_entry = fx.enc_dir.join("keys/gen-9.age");
     fs::create_dir(&dir_entry)?;
     let Err(dir_err) = run_keys_rotate_gen_init_encrypted(&bundle, Some(&parsed_id1)).await else {
-        bail!("rotate-gen --init-only must fail closed when keys/gen-9.age is a directory");
+        anyhow::bail!("rotate-gen --init-only must fail closed when keys/gen-9.age is a directory");
     };
     assert!(
         format!("{dir_err:#}").contains("gen-9.age (non-regular)"),
@@ -441,7 +441,7 @@ async fn local_keys_rotate_gen_init_fails_closed_on_non_regular_canonical_key_en
     let sym_entry = fx.enc_dir.join("keys/gen-9.age");
     symlink("/nonexistent/gen-9.age", &sym_entry)?;
     let Err(sym_err) = run_keys_rotate_gen_init_encrypted(&bundle, Some(&parsed_id1)).await else {
-        bail!("rotate-gen --init-only must fail closed when keys/gen-9.age is a symlink");
+        anyhow::bail!("rotate-gen --init-only must fail closed when keys/gen-9.age is a symlink");
     };
     assert!(
         format!("{sym_err:#}").contains("gen-9.age (non-regular)"),
@@ -501,7 +501,7 @@ async fn recover_blob_from_s3_streams_verifies_0600_and_refuses_clobber() -> Res
         .put(Box::pin(std::io::Cursor::new(payload.clone())), 1024 * 1024)
         .await?;
     let BlobRef::StoreV1 { blob_id, .. } = put.blob_ref else {
-        bail!("expected StoreV1");
+        anyhow::bail!("expected StoreV1");
     };
 
     let out_path = dir.join("recovered-s3.bin");
@@ -809,7 +809,7 @@ async fn local_encrypted_recover_blob_from_store_and_local_qualify() -> Result<(
         .put(Box::pin(std::io::Cursor::new(payload.clone())), 1024 * 1024)
         .await?;
     let BlobRef::StoreV1 { blob_id, .. } = put.blob_ref else {
-        bail!("expected StoreV1");
+        anyhow::bail!("expected StoreV1");
     };
 
     let out_path = base.join("recovered-local.bin");
@@ -992,7 +992,7 @@ async fn backup_manifest_json_null_and_fail_closed_cases() -> Result<()> {
     fs::write(&gen1_path, [])?;
     fs::set_permissions(&gen1_path, fs::Permissions::from_mode(0o600))?;
     let Err(empty_err) = build_backup_manifest_with_env(&cfg_path, &[]) else {
-        bail!("0-byte pinned keys/gen-1.age must fail closed");
+        anyhow::bail!("0-byte pinned keys/gen-1.age must fail closed");
     };
     assert!(
         format!("{empty_err:#}").contains("empty"),
@@ -1003,7 +1003,7 @@ async fn backup_manifest_json_null_and_fail_closed_cases() -> Result<()> {
     fs::write(&gen1_path, vec![b'x'; MAX_GEN_ENVELOPE_BYTES + 1])?;
     fs::set_permissions(&gen1_path, fs::Permissions::from_mode(0o600))?;
     let Err(oversize_err) = build_backup_manifest_with_env(&cfg_path, &[]) else {
-        bail!("oversize pinned keys/gen-1.age must fail closed");
+        anyhow::bail!("oversize pinned keys/gen-1.age must fail closed");
     };
     assert!(
         format!("{oversize_err:#}").contains("exceeds maximum envelope size"),
@@ -1016,7 +1016,7 @@ async fn backup_manifest_json_null_and_fail_closed_cases() -> Result<()> {
     let symlink_cfg = fx.base.join("config-link.toml");
     std::os::unix::fs::symlink(&cfg_path, &symlink_cfg)?;
     let Err(sym_err) = build_backup_manifest_with_env(&symlink_cfg, &[]) else {
-        bail!("symlinked config.toml must fail closed");
+        anyhow::bail!("symlinked config.toml must fail closed");
     };
     assert!(
         format!("{sym_err:#}").contains("symlink"),
@@ -1049,7 +1049,7 @@ async fn backup_manifest_validates_identities_and_escapes_restic_excludes() -> R
         &cfg_path,
         &[("MYCTX_BLOBS_IDENTITIES_FILE", "secrets/id.key")],
     ) else {
-        bail!("relative identity path must be rejected");
+        anyhow::bail!("relative identity path must be rejected");
     };
     assert!(
         format!("{rel_err:#}").contains("must be an absolute path"),
@@ -1066,7 +1066,7 @@ async fn backup_manifest_validates_identities_and_escapes_restic_excludes() -> R
         let Err(dot_err) =
             build_backup_manifest_with_env(&cfg_path, &[("MYCTX_BLOBS_IDENTITIES_FILE", &bad_id)])
         else {
-            bail!("identity path with '.' or '..' must be rejected: {bad_id}");
+            anyhow::bail!("identity path with '.' or '..' must be rejected: {bad_id}");
         };
         assert!(
             format!("{dot_err:#}").contains("must not contain '.' or '..' path components"),
@@ -1101,7 +1101,7 @@ async fn backup_manifest_validates_identities_and_escapes_restic_excludes() -> R
             let Err(err) =
                 build_backup_manifest_with_env(&cfg_path, &[("MYCTX_BLOBS_IDENTITIES_FILE", &s)])
             else {
-                bail!("symlinked identity file into store must fail: {s}");
+                anyhow::bail!("symlinked identity file into store must fail: {s}");
             };
             assert!(
                 format!("{err:#}").contains("refusing to back up path"),
@@ -1311,7 +1311,7 @@ async fn keys_init_and_recover_existing_reject_stage2_symlink_dirfd_overlaps() -
     );
 
     let Err(err2) = run_keys_init_encrypted(&boot2, None, false).await else {
-        bail!("keys init must reject subdir under symlink into another local store");
+        anyhow::bail!("keys init must reject subdir under symlink into another local store");
     };
     assert!(
         format!("{err2:#}").contains("resolves inside configured local store"),
@@ -1410,7 +1410,7 @@ fn validate_referenced_store_uris_rejects_unconfigured_and_malformed_stores() ->
             format!("store:local/v1/{blob2}"),
         ],
     ) else {
-        bail!("unconfigured or non-encrypted store references must fail closed");
+        anyhow::bail!("unconfigured or non-encrypted store references must fail closed");
     };
     let msg = format!("{unconf_err:#}");
     assert!(msg.contains("old_renamed"), "expected old_renamed in {msg}");
@@ -1419,7 +1419,7 @@ fn validate_referenced_store_uris_rejects_unconfigured_and_malformed_stores() ->
     // Malformed store:* URI fails closed.
     let Err(bad_err) = validate_referenced_store_uris(&files, &["store:broken/not-v1".to_string()])
     else {
-        bail!("malformed store:* URI must fail closed");
+        anyhow::bail!("malformed store:* URI must fail closed");
     };
     assert!(
         format!("{bad_err:#}").contains("malformed"),

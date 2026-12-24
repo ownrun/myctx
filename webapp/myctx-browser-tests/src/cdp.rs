@@ -5,7 +5,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Result};
 use futures_util::{SinkExt, StreamExt};
 use serde_json::{Value, json};
 use tempfile::TempDir;
@@ -164,7 +164,7 @@ impl CdpConnection {
         let encoded = serde_json::to_string(&payload).context("serialize CDP command")?;
         if self.tx.send(encoded).is_err() {
             self.pending.lock().await.remove(&id);
-            bail!("CDP command channel closed while calling {method}");
+            anyhow::bail!("CDP command channel closed while calling {method}");
         }
         tokio::time::timeout(Duration::from_secs(30), resp_rx)
             .await
@@ -349,11 +349,11 @@ async fn read_devtools_ws_url(stderr: tokio::process::ChildStderr) -> Result<Str
                 captured.push(line);
             }
             Ok(Ok(None)) => break,
-            Ok(Err(err)) => bail!("reading Chrome stderr: {err}"),
+            Ok(Err(err)) => anyhow::bail!("reading Chrome stderr: {err}"),
             Err(_) => break,
         }
     }
-    bail!(
+    anyhow::bail!(
         "Chrome did not emit DevTools WebSocket URL within 20s. stderr:\n{}",
         captured.join("\n")
     )
@@ -367,7 +367,7 @@ fn find_chrome_binary() -> Result<PathBuf> {
         if p.is_file() {
             return Ok(p);
         }
-        bail!("CHROME_BIN points to a missing file: {}", p.display());
+        anyhow::bail!("CHROME_BIN points to a missing file: {}", p.display());
     }
     let candidates = [
         "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
@@ -399,7 +399,9 @@ fn find_chrome_binary() -> Result<PathBuf> {
             return Ok(found);
         }
     }
-    bail!("Could not locate Google Chrome or Chromium. Install Google Chrome or set CHROME_BIN.")
+    anyhow::bail!(
+        "Could not locate Google Chrome or Chromium. Install Google Chrome or set CHROME_BIN."
+    )
 }
 
 fn parse_devtools_ws_url(line: &str) -> Option<&str> {
