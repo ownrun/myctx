@@ -4,6 +4,7 @@
 -- log_nested_statements, log_analyze and a duration threshold before running the benchmark.
 \set ON_ERROR_STOP on
 BEGIN;
+SELECT format('GRANT TEMPORARY ON DATABASE %I TO myctx_user, myctx_vault', current_database()) \gexec
 SET LOCAL jit=off;
 INSERT INTO context.users(username) VALUES ('keyword_bench') RETURNING id AS owner \gset
 INSERT INTO context.users(username) VALUES ('keyword_reader') RETURNING id AS reader \gset

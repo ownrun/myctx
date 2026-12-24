@@ -23,6 +23,8 @@ BEGIN
   END IF;
 
   EXECUTE format('GRANT CONNECT ON DATABASE %I TO myctx_mcp', current_database());
+  -- A migration does this too, but database grants are not part of a plain pg_dump.
+  EXECUTE format('REVOKE TEMPORARY ON DATABASE %I FROM PUBLIC', current_database());
 END $$;
 
 -- Capability inheritance: myctx_vault inherits myctx_user (cannot SET role downward).

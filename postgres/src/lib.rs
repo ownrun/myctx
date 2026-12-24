@@ -306,6 +306,19 @@ impl TestDatabase {
     }
 }
 
+/// Let test helpers create temporary objects as a request role. A deployment never allows this.
+pub async fn allow_temporary_objects(admin: &PgPool) -> Result<()> {
+    admin
+        .execute(
+            "DO $$ BEGIN
+               EXECUTE format('GRANT TEMPORARY ON DATABASE %I TO myctx_user, myctx_vault',
+                              current_database());
+             END $$",
+        )
+        .await?;
+    Ok(())
+}
+
 pub async fn enroll_embeddings(admin: &PgPool, user_id: Uuid) -> Result<()> {
     admin
         .execute("CREATE EXTENSION vector; SET LOCAL ROLE context; SELECT context.enable_native_embeddings()")

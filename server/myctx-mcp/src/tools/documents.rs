@@ -1016,7 +1016,7 @@ async fn create_or_upsert_document(
         )?;
     }
 
-    let body = input.body.unwrap_or_default();
+    let body = input.body;
     let ValidatedSaveFields {
         title,
         starts_on,
@@ -1031,24 +1031,24 @@ async fn create_or_upsert_document(
             "`title` is required when creating a new document.",
         ));
     };
-    let tags = tags.unwrap_or_default();
 
     let out = deps
         .pools
         .with_user_tx(ctx, move |tx| {
             Box::pin(async move {
                 // NULL external keys never conflict with the partial unique index.
+                // An upsert keeps the fields the caller left out.
                 let row = sqlx::query(returning_saved_document!(
                     "INSERT INTO context.documents (space, title, body, tags, starts_on, ends_on, external_key)
-                     VALUES ($1, $2, $3, $4, $5, $6, $7)
+                     VALUES ($1, $2, COALESCE($3, ''), COALESCE($4, '{}'::text[]), $5, $6, $7)
                      ON CONFLICT (space, external_key)
                        WHERE external_key IS NOT NULL AND archived_at IS NULL
                      DO UPDATE SET
                        title     = EXCLUDED.title,
-                       body      = EXCLUDED.body,
-                       tags      = EXCLUDED.tags,
-                       starts_on = EXCLUDED.starts_on,
-                       ends_on   = EXCLUDED.ends_on"
+                       body      = COALESCE($3, documents.body),
+                       tags      = COALESCE($4, documents.tags),
+                       starts_on = COALESCE($5, documents.starts_on),
+                       ends_on   = COALESCE($6, documents.ends_on)"
                 ))
                 .bind(&space)
                 .bind(title.as_str())

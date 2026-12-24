@@ -1,5 +1,32 @@
 # Changelog
 
+## Unreleased
+
+**Security:** A user could place a document they could still read in another user's personal space under a chosen `external_key`. The other user's next save under that key then went into the shared document. A document that lands in someone else's personal space now loses its key while others can still read it, and only the owner of a personal space can set keys there. This needed an account on the same server and a guessed key.
+
+The migration leaves existing documents unchanged. As the database owner, list documents in personal spaces that others can still read and whose key someone else may have chosen:
+
+```sql
+SELECT d.id, d.space, d.external_key, d.created_by
+FROM context.documents d
+JOIN context.users u ON u.username = d.space
+WHERE d.external_key IS NOT NULL
+  AND (d.created_by <> d.space OR EXISTS (
+    SELECT FROM context.audit_log a
+    WHERE a.document_id = d.id AND a.table_name = 'context.documents'
+      AND 'external_key' = ANY(a.changed_fields) AND a.changed_by <> d.space))
+  AND (EXISTS (SELECT FROM context.document_members m WHERE m.document_id = d.id AND m.user_id <> u.id)
+    OR EXISTS (SELECT FROM context.document_circles c WHERE c.document_id = d.id));
+```
+
+If the owner of the space does not recognize a key, clear `external_key` on that document and check its body and history for text saved there by mistake. Documents of a renamed user can appear even when that user chose the key.
+
+**Security:** The runtime database login could become the database owner through a temporary type. Runtime roles can no longer create temporary objects. The migration applies this when `context` owns the database, as in every documented setup. Otherwise, run `REVOKE TEMPORARY ON DATABASE <name> FROM PUBLIC` as the database owner.
+
+Startup no longer reads the whole audit log, which could stop a server with a long history from restarting.
+
+Saving a document by `external_key` keeps the body, tags and dates that the request leaves out. Send an empty value to clear the body or tags, and use `clear_fields` with the document ID to clear a date. Importing part of a saved email thread is now refused instead of dropping the messages left out.
+
 ## v0.1.8
 
 Attachment previews for long files now index word lists by page section so search can generate excerpts without reading entire pages.

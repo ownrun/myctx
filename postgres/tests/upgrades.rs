@@ -14,6 +14,13 @@ async fn migrator_and_revert() -> Result<()> {
         let ctx_url = &db.owner_url;
         let ctx_pool = myctx::connect(ctx_url).await?;
         cmd_migrate(&ctx_pool).await?;
+        // roles.sql revokes this too, but an upgrade through `db bootstrap` does not run it again.
+        let temporary: bool = sqlx::query_scalar(
+            "SELECT has_database_privilege('public', current_database(), 'TEMP')",
+        )
+        .fetch_one(eph_admin)
+        .await?;
+        assert!(!temporary, "the migration left TEMPORARY to PUBLIC");
 
         eph_admin.execute(myctx::ROLES_SQL).await?;
 

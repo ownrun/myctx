@@ -45,6 +45,17 @@ async fn health_and_readiness() -> Result<()> {
             "expected 3 enabled users in mcp.users_ro"
         );
 
+        // The audit log only grows, so a startup check that reads it would one day time out.
+        let mut lock = env.ephemeral_admin_pool.begin().await?;
+        sqlx::query("LOCK TABLE context.audit_log IN ACCESS EXCLUSIVE MODE")
+            .execute(&mut *lock)
+            .await?;
+        env.pools
+            .boot_self_check()
+            .await
+            .context("the startup check read context.audit_log")?;
+        lock.rollback().await?;
+
         let hz_json = env.get_json("/healthz").await?;
         assert_eq!(hz_json["status"], "ok");
 

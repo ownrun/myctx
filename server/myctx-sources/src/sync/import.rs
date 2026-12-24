@@ -338,6 +338,7 @@ impl SourceSyncEngine {
             }
             ImportPreflight::ReadyToUpdate {
                 id,
+                version,
                 can_access_vault,
             } => {
                 let (staged, has_inline_bytea, write_lock) = stage_attachments_for_import(
@@ -350,6 +351,7 @@ impl SourceSyncEngine {
                 .await?;
                 let payload = ExistingThreadUpdate {
                     document_id: id,
+                    version,
                     title: prepared.document.title,
                     body: prepared.document.body,
                     tags: prepared.document.tags,
@@ -575,6 +577,13 @@ pub async fn preflight_import(
                                     existing.title, existing.space
                                 )));
                             }
+                            // The update rebuilds the record from this request alone.
+                            if covered.iter().any(|k| !member_keys.contains(k)) {
+                                return Err(AppError::Conflict(format!(
+                                    "This thread is already saved as \"{}\" in `{}`, and this request leaves out messages that record holds, so nothing was changed. Import the whole thread again, or import the new messages one at a time.",
+                                    existing.title, existing.space
+                                )));
+                            }
                             let can_access_vault = if check_vault {
                                 check_vault_files_insert_privilege_in_tx(tx).await?
                             } else {
@@ -582,6 +591,7 @@ pub async fn preflight_import(
                             };
                             return Ok(ImportPreflight::ReadyToUpdate {
                                 id: existing.id,
+                                version: existing.version,
                                 can_access_vault,
                             });
                         }
@@ -822,6 +832,7 @@ pub enum ImportPreflight {
     },
     ReadyToUpdate {
         id: Uuid,
+        version: i32,
         can_access_vault: bool,
     },
     ReadyToCreate {
@@ -831,6 +842,7 @@ pub enum ImportPreflight {
 
 struct ExistingDocumentRow {
     id: Uuid,
+    version: i32,
     space: String,
     title: String,
     archived: bool,
@@ -896,6 +908,7 @@ async fn query_existing_document_in_tx(
     let row = sqlx::query(
         "SELECT
            id,
+           version,
            space,
            title,
            (archived_at IS NOT NULL) AS archived,
@@ -914,6 +927,7 @@ async fn query_existing_document_in_tx(
 
     Ok(row.map(|r| ExistingDocumentRow {
         id: r.get("id"),
+        version: r.get("version"),
         space: r.get("space"),
         title: r.get("title"),
         archived: r.get("archived"),
@@ -1253,6 +1267,7 @@ async fn insert_on_demand_email_in_tx(
 
 struct ExistingThreadUpdate {
     document_id: Uuid,
+    version: i32,
     title: String,
     body: String,
     tags: Vec<String>,
@@ -1361,7 +1376,7 @@ async fn update_existing_thread_in_tx(
     let row = sqlx::query(
         "UPDATE context.documents
          SET title = $2, body = $3, tags = $4, starts_on = $5
-         WHERE id = $1 AND archived_at IS NULL
+         WHERE id = $1 AND archived_at IS NULL AND version = $6
          RETURNING id, space, title",
     )
     .bind(payload.document_id)
@@ -1369,6 +1384,7 @@ async fn update_existing_thread_in_tx(
     .bind(&payload.body)
     .bind(&payload.tags)
     .bind(payload.starts_on)
+    .bind(payload.version)
     .fetch_optional(&mut **tx)
     .await
     .map_err(AppError::from_sqlx)?;
