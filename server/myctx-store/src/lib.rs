@@ -592,13 +592,13 @@ pub async fn browse_files(
         .map_err(AppError::from_sqlx)?;
     let (created_at, id) = search.before.unzip();
     let mut rows = sqlx::query(active_files_sql!(
-        "SELECT f.*, i.title, m.space, hit.page_no, context.page_excerpt(hit.body, $1) AS excerpt
+        "SELECT f.*, i.title, m.space, hit.page_no, context.page_excerpt(hit.body, $1, hit.sections) AS excerpt
          FROM active_files f
          CROSS JOIN (SELECT nullif(context.search_norm($1), '') AS needle OFFSET 0) q
          CROSS JOIN LATERAL context.vault_parent_document_meta(f.document_id, false) m
          LEFT JOIN context.documents i ON i.id = f.document_id AND context.has_scope('context:read')
          LEFT JOIN LATERAL (
-             SELECT CASE WHEN p.extractor=$7 THEN p.page_no END AS page_no, p.body
+             SELECT CASE WHEN p.extractor=$7 THEN p.page_no END AS page_no, p.body, p.sections
              FROM vault.file_pages p
              WHERE $1::text IS NOT NULL AND NOT f.is_secret AND p.file_id = f.id AND p.checksum = f.checksum
                AND p.extractor IN ($7,$8) AND p.terms @@ (SELECT context.page_query($1))

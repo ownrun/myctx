@@ -1132,6 +1132,31 @@ async fn verify_content_preview_api(
     );
     assert_eq!(hits["files"][0]["page"], 2);
     assert_eq!(hits["files"][0]["id"], file_id.to_string());
+    // A long page shows the part with both words, not the first word.
+    let mut tx = env.begin_vault_tx(env.alice_id).await?;
+    sqlx::query("INSERT INTO vault.file_pages (file_id, checksum, extractor, page_no, body)
+                 SELECT id, checksum, $2, 3, 'longproof ' || repeat('filler ', 4000) || 'sectionproof of the longproof'
+                 FROM vault.active_files WHERE id = $1")
+        .bind(file_id).bind(myctx::store::FILE_EXTRACTOR_VERSION).execute(&mut *tx).await?;
+    tx.commit().await?;
+    let query = "q=longproof+sectionproof";
+    let documents = alice
+        .get_json(&format!("/api/content/documents?{query}"))
+        .await?;
+    let files = alice
+        .get_json(&format!("/api/content/files?{query}"))
+        .await?;
+    [&documents["documents"][0]["matches"][0], &files["files"][0]]
+        .into_iter()
+        .for_each(|hit| {
+            assert_eq!(hit["page"], 3);
+            assert!(
+                hit["excerpt"]
+                    .as_str()
+                    .is_some_and(|text| text.ends_with("sectionproof of the longproof")),
+                "{hit}"
+            );
+        });
     for viewer in [bob, &kid] {
         assert!(json_arr(&viewer.get_json(url).await?, "files")?.is_empty());
     }
