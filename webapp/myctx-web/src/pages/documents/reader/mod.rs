@@ -16,8 +16,8 @@ use myctx_http_client::{ApiClientError, ConsoleApi};
 use myctx_text::email::extract_email_envelope;
 use myctx_types::SpaceName;
 use myctx_ui::{
-    AliveGuard, CopyFeedback, FilePreviewModal, FlashError, GenCounter, Icon, IconName, IconSize,
-    PreviewTarget, has_blocking_dialog, is_typing_target,
+    AliveGuard, CopyFeedback, FileDropTracker, FilePreviewModal, FlashError, GenCounter, Icon,
+    IconName, IconSize, PreviewTarget, has_blocking_dialog, is_typing_target,
 };
 use myctx_wire::auth::UploadCapabilitiesView;
 use myctx_wire::content::{ContentDocumentDetailResponse, DocumentDetailQuery};
@@ -90,8 +90,8 @@ pub fn DocumentReaderView(
     let (upload_busy, set_upload_busy) = signal(false);
     let (highlighted_file_id, set_highlighted_file_id) = signal(Option::<Uuid>::None);
     let (highlighted_secret_key, set_highlighted_secret_key) = signal(Option::<String>::None);
-    let (dragging_files, set_dragging_files) = signal(false);
-    let drag_depth = StoredValue::new(0i32);
+    let drop_tracker = FileDropTracker::new();
+    let dragging_files = drop_tracker.signal();
     let body_copy = CopyFeedback::new();
 
     let on_back_cb = Callback::new(on_back);
@@ -591,52 +591,47 @@ pub fn DocumentReaderView(
                 role="region"
                 aria-label="Document workspace"
                 on:dragenter=move |ev: web_sys::DragEvent| {
-                    let can_drop = doc_state
-                        .get_untracked()
-                        .and_then(Result::ok)
-                        .is_some_and(|d| {
-                            matches!(d.my_access.as_str(), "owner" | "write")
-                                && d.archived_at.is_none()
-                        });
-                    if can_drop
-                        && can_access_vault.get_untracked()
+                    let enabled = can_access_vault.get_untracked()
                         && !edit.is_editing.get_untracked()
-                        && ev.data_transfer().is_some_and(|dt| {
-                            dt.types()
-                                .iter()
-                                .any(|t| t.as_string().as_deref() == Some("Files"))
-                        })
-                    {
-                        ev.prevent_default();
-                        drag_depth.update_value(|d| *d += 1);
-                        set_dragging_files.set(true);
-                    }
+                        && doc_state
+                            .get_untracked()
+                            .and_then(Result::ok)
+                            .is_some_and(|d| {
+                                matches!(d.my_access.as_str(), "owner" | "write")
+                                    && d.archived_at.is_none()
+                            });
+                    drop_tracker.on_dragenter(&ev, enabled);
                 }
                 on:dragover=move |ev: web_sys::DragEvent| {
-                    let can_drop = doc_state
-                        .get_untracked()
-                        .and_then(Result::ok)
-                        .is_some_and(|d| {
-                            matches!(d.my_access.as_str(), "owner" | "write")
-                                && d.archived_at.is_none()
-                        });
-                    if can_drop && can_access_vault.get_untracked() && !edit.is_editing.get_untracked() {
-                        ev.prevent_default();
-                    }
+                    let enabled = can_access_vault.get_untracked()
+                        && !edit.is_editing.get_untracked()
+                        && doc_state
+                            .get_untracked()
+                            .and_then(Result::ok)
+                            .is_some_and(|d| {
+                                matches!(d.my_access.as_str(), "owner" | "write")
+                                    && d.archived_at.is_none()
+                            });
+                    drop_tracker.on_dragover(&ev, enabled);
                 }
-                on:dragleave=move |_| {
-                    drag_depth.update_value(|d| *d = (*d - 1).max(0));
-                    if drag_depth.get_value() == 0 {
-                        set_dragging_files.set(false);
-                    }
+                on:dragleave=move |ev: web_sys::DragEvent| {
+                    let enabled = can_access_vault.get_untracked()
+                        && !edit.is_editing.get_untracked()
+                        && doc_state
+                            .get_untracked()
+                            .and_then(Result::ok)
+                            .is_some_and(|d| {
+                                matches!(d.my_access.as_str(), "owner" | "write")
+                                    && d.archived_at.is_none()
+                            });
+                    drop_tracker.on_dragleave(&ev, enabled);
                 }
                 on:drop=move |ev: web_sys::DragEvent| {
-                    drag_depth.set_value(0);
-                    set_dragging_files.set(false);
-                    if active_panel.get_untracked() == DocPanel::Reader
+                    let can_open_files = active_panel.get_untracked() == DocPanel::Reader
                         && can_access_vault.get_untracked()
-                        && !edit.is_editing.get_untracked()
-                    {
+                        && !edit.is_editing.get_untracked();
+                    drop_tracker.reset();
+                    if can_open_files {
                         ev.prevent_default();
                         if open_panel(DocPanel::Files) {
                             let _ = on_flash_cb.try_run(FlashMessage::ok(

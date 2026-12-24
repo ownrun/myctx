@@ -596,6 +596,12 @@ pub(super) fn ListMobileFilterbar(
                                         let _ = on_clear_inline.try_run(());
                                     } else {
                                         set_keyword_filter_open.set(false);
+                                        if let Some(el) = filter_input_ref.get_untracked() {
+                                            myctx_ui::report_browser_error(
+                                                el.blur(),
+                                                "blur element",
+                                            );
+                                        }
                                     }
                                 }
                             }

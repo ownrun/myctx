@@ -556,56 +556,53 @@ fn FeedSplitRow(state: FeedState, hit: EmailFeedHitView) -> impl IntoView {
     let has_att = hit.has_attachments;
     let hit_select = hit;
 
+    let subject_aria = subject.clone();
+
     view! {
-        <button
-            type="button"
+        <div
             class="feed-split-row"
             class:feed-split-row-active=move || state.selected_key.get().as_ref() == Some(&key_active)
             class:feed-split-row-muted=is_triaged
-            on:click=move |_| {
-                if state.select_mode.get_untracked() && selectable {
-                    state.set_batch_keys.update(|set| {
-                        if !set.remove(&key_toggle) && set.len() < MAX_BATCH_SELECT {
-                            set.insert(key_toggle.clone());
-                        }
-                    });
-                } else {
-                    state.select_hit(hit_select.clone());
-                }
-            }
         >
             <span class="feed-split-row-top">
                 <span class="feed-split-sender-wrap">
                     <Show when=move || state.select_mode.get() && selectable>
                         {
                             let key_check = key_check.clone();
-                            let key_aria = key_check.clone();
-                            let key_icon = key_check.clone();
                             let key_change = key_check.clone();
+                            let aria_lbl = format!("Select {subject_aria}");
                             view! {
-                                <span
-                                    role="checkbox"
-                                    tabindex="0"
-                                    class="quiet-checkbox"
-                                    class:quiet-checkbox-checked=move || state.batch_keys.get().contains(&key_check)
-                                    aria-checked=move || if state.batch_keys.get().contains(&key_aria) { "true" } else { "false" }
-                                    on:click=move |ev| {
-                                        ev.stop_propagation();
+                                <QuietCheckbox
+                                    checked=Signal::derive(move || state.batch_keys.get().contains(&key_check))
+                                    aria_label=aria_lbl
+                                    on_toggle=Callback::new(move |()| {
                                         state.set_batch_keys.update(|set| {
                                             if !set.remove(&key_change) && set.len() < MAX_BATCH_SELECT {
                                                 set.insert(key_change.clone());
                                             }
                                         });
-                                    }
-                                >
-                                    <Show when=move || state.batch_keys.get().contains(&key_icon)>
-                                        <Icon name=IconName::Check size=IconSize::Sm />
-                                    </Show>
-                                </span>
+                                    })
+                                />
                             }
                         }
                     </Show>
-                    <span class="feed-split-sender">{sender}</span>
+                    <button
+                        type="button"
+                        class="feed-split-row-trigger"
+                        on:click=move |_| {
+                            if state.select_mode.get_untracked() && selectable {
+                                state.set_batch_keys.update(|set| {
+                                    if !set.remove(&key_toggle) && set.len() < MAX_BATCH_SELECT {
+                                        set.insert(key_toggle.clone());
+                                    }
+                                });
+                            } else {
+                                state.select_hit(hit_select.clone());
+                            }
+                        }
+                    >
+                        <span class="feed-split-sender">{sender}</span>
+                    </button>
                     {(c_count >= 2).then(|| view! {
                         <span class="feed-thread-count tabular">{format!("({c_count})")}</span>
                     })}
@@ -651,6 +648,6 @@ fn FeedSplitRow(state: FeedState, hit: EmailFeedHitView) -> impl IntoView {
                     .into_any()
                 }}
             </span>
-        </button>
+        </div>
     }
 }

@@ -148,6 +148,8 @@
   gap: 2px;
 }
 
+.rail-group { flex-shrink: 0; }
+
 .rail-group-separated {
   border-top: 1px solid var(--border);
   padding-top: 12px;
@@ -162,8 +164,8 @@
   height: 18px;
   padding: 0 5px;
   border-radius: 999px;
-  background: rgba(245, 158, 11, 0.14);
-  border: 1px solid rgba(245, 158, 11, 0.28);
+  background: var(--warn-soft);
+  border: 1px solid var(--warn-border);
   color: var(--warn);
   font-size: 11px;
   font-weight: 600;
@@ -413,7 +415,7 @@
 .mobile-topbar {
   position: sticky;
   top: 0;
-  z-index: 25;
+  z-index: var(--z-mobile-topbar);
   height: 48px;
   padding: 0 10px;
   background: var(--rail-bg);
@@ -445,7 +447,7 @@
 .drawer-layer {
   position: fixed;
   inset: 0;
-  z-index: 110;
+  z-index: var(--z-nav-drawer);
   display: flex;
 }
 
@@ -472,13 +474,17 @@
 .canvas-topbar {
   position: sticky;
   top: 0;
-  z-index: 20;
+  z-index: var(--z-topbar);
   height: 48px;
   border-bottom: 1px solid var(--border);
   display: flex;
   align-items: stretch;
   background: var(--surface);
   flex-shrink: 0;
+}
+
+.canvas-topbar:has(.menu-anchor-open, .split-dest-wrap-open) {
+  z-index: var(--z-menu-open);
 }
 
 .canvas-topbar-inner {
@@ -562,7 +568,7 @@
   text-overflow: ellipsis;
 }
 
-@media (max-width: 1180px) {
+@media (max-width: 1199px) {
   .canvas-topbar-inner:has(.canvas-topbar-center) {
     display: flex;
     justify-content: space-between;

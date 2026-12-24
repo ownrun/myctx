@@ -56,7 +56,7 @@
 .status-dot-err { background: var(--danger); }
 .status-dot-paused { background: var(--paused-dot); }
 
-.row-main, .palette-item-main {
+.row-main {
   display: flex;
   flex-direction: column;
   gap: 2px;
@@ -225,7 +225,9 @@ summary:focus-visible,
 input:focus-visible,
 select:focus-visible,
 textarea:focus-visible,
-.toggle-switch:focus-visible {
+.toggle-switch:focus-visible,
+.quiet-checkbox:focus-visible,
+.flush-radio-row:focus-visible {
   outline: 2px solid var(--focus); outline-offset: 2px;
 }
 
@@ -373,7 +375,7 @@ textarea { height: auto; min-height: 76px; padding: 8px 10px; resize: vertical; 
 /* Native-Craft Reusable DropdownMenu (Desktop Popover + Mobile Bottom Sheet) */
 .menu-anchor { position: relative; display: inline-flex; min-width: 0; }
 .menu-anchor-full { display: flex; width: 100%; }
-.menu-anchor-open { z-index: 60; }
+.menu-anchor-open { z-index: var(--z-menu-open); }
 
 .menu-trigger {
   display: inline-flex;
@@ -407,12 +409,12 @@ textarea { height: auto; min-height: 76px; padding: 8px 10px; resize: vertical; 
 .menu-trigger-secondary,
 .menu-trigger-select {
   border-color: var(--border-input);
-  background: var(--surface);
   color: var(--fg);
   padding: 0 9px;
   box-shadow: var(--btn-shadow);
 }
 
+.menu-trigger-secondary { background: var(--surface); }
 .menu-trigger-select { background: var(--input-bg); font-weight: 450; }
 
 .menu-trigger-md,
@@ -455,7 +457,7 @@ input[type="text"].link-search-input {
   border: 1px solid var(--border-strong);
   background: var(--surface);
   box-shadow: var(--overlay-shadow);
-  z-index: 45;
+  z-index: var(--z-popover);
   display: flex;
   flex-direction: column;
   gap: 1px;
@@ -488,7 +490,7 @@ input[type="text"].link-search-input {
 .sheet-layer {
   position: fixed;
   inset: 0;
-  z-index: 115;
+  z-index: var(--z-sheet);
   display: flex;
   flex-direction: column;
   justify-content: flex-end;
@@ -530,6 +532,11 @@ input[type="text"].link-search-input {
   display: flex;
   flex-direction: column;
   gap: 2px;
+}
+
+.menu-popover > *,
+.menu-sheet-list > * {
+  flex-shrink: 0;
 }
 
 .menu-sheet-item {
@@ -615,7 +622,8 @@ input[type="text"].link-search-input {
 .tag-overflow { font-size: 11px; color: var(--subtle); flex-shrink: 0; }
 
 /* Modals (Confirmation & Keyboard Shortcuts) */
-.modal-layer { position: fixed; inset: 0; z-index: 120; display: flex; align-items: center; justify-content: center; padding: 16px; }
+.scrim { position: fixed; inset: 0; border: none; padding: 0; margin: 0; background: var(--scrim); cursor: default; }
+.modal-layer { position: fixed; inset: 0; z-index: var(--z-modal); display: flex; align-items: center; justify-content: center; padding: 16px; }
 .modal-dialog { position: relative; z-index: 1; width: 100%; max-width: 400px; background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius); padding: 20px; box-shadow: var(--overlay-shadow); }
 .modal-title { margin: 0 0 8px; font-size: 15px; font-weight: 600; overflow-wrap: anywhere; }
 .modal-body { margin: 0 0 20px; font-size: 13px; color: var(--muted); }
@@ -811,6 +819,8 @@ input[type="text"].link-search-input {
   align-items: center;
 }
 
+.split-dest-wrap-open { z-index: var(--z-menu-open); }
+
 .split-btn-group {
   display: inline-flex;
   align-items: stretch;
@@ -955,5 +965,8 @@ input[type="text"].link-search-input {
 .badge-warn { color: var(--warn); background: var(--warn-soft); border-color: transparent; }
 .pill-group { display: inline-flex; gap: 6px; flex-wrap: wrap; align-items: center; }
 .table-card { border: 1px solid var(--border); border-radius: var(--radius); overflow-x: auto; }
-.u-contents { display: contents; }
 .field-error { color: var(--danger); font-size: 12px; margin-top: 4px; }
+
+@media (max-width: 639px) {
+  .menu-trigger-select, .menu-trigger-md { height: 36px; font-size: 13.5px; }
+}

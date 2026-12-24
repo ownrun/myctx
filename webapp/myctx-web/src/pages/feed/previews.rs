@@ -123,6 +123,8 @@ pub(super) fn FeedCustomizeForm(state: FeedState, hit: EmailFeedHitView) -> impl
                                             state.doc_search_gen.bump();
                                             state.set_doc_search_q.set(String::new());
                                             state.set_doc_search_results.set(Vec::new());
+                                            state.set_doc_search_loading.set(false);
+                                            state.set_doc_search_error.set(None);
                                         }
                                     >
                                         "Clear"
@@ -170,6 +172,8 @@ pub(super) fn FeedCustomizeForm(state: FeedState, hit: EmailFeedHitView) -> impl
                                     if next_q.trim().is_empty() {
                                         state.doc_search_gen.bump();
                                         state.set_doc_search_results.set(Vec::new());
+                                        state.set_doc_search_loading.set(false);
+                                        state.set_doc_search_error.set(None);
                                         return;
                                     }
                                     state.doc_search_timer.schedule(220, move || {
@@ -178,8 +182,36 @@ pub(super) fn FeedCustomizeForm(state: FeedState, hit: EmailFeedHitView) -> impl
                                 }
                             />
                             {move || {
+                                if let Some(err) = state.doc_search_error.get() {
+                                    return Some(
+                                        view! {
+                                            <div class="field-error" role="alert">{err}</div>
+                                        }
+                                        .into_any(),
+                                    );
+                                }
+                                if state.doc_search_loading.get() {
+                                    return Some(
+                                        view! {
+                                            <div class="hint u-mt-6" role="status">"Searching documents..."</div>
+                                        }
+                                        .into_any(),
+                                    );
+                                }
                                 let docs = state.doc_search_results.get();
-                                (!docs.is_empty()).then(|| view! {
+                                if docs.is_empty() {
+                                    let q_now = state.doc_search_q.get();
+                                    if !q_now.trim().is_empty() {
+                                        return Some(
+                                            view! {
+                                                <div class="hint u-mt-6">"No matching documents."</div>
+                                            }
+                                            .into_any(),
+                                        );
+                                    }
+                                    return None;
+                                }
+                                Some(view! {
                                     <div class="link-search-results" role="listbox" aria-label="Document link results">
                                         {docs
                                             .into_iter()
@@ -201,6 +233,8 @@ pub(super) fn FeedCustomizeForm(state: FeedState, hit: EmailFeedHitView) -> impl
                                                             state.doc_search_gen.bump();
                                                             state.set_doc_search_q.set(String::new());
                                                             state.set_doc_search_results.set(Vec::new());
+                                                            state.set_doc_search_loading.set(false);
+                                                            state.set_doc_search_error.set(None);
                                                         }
                                                     >
                                                         <span class="link-hit-title">{title}</span>
@@ -210,7 +244,7 @@ pub(super) fn FeedCustomizeForm(state: FeedState, hit: EmailFeedHitView) -> impl
                                             })
                                             .collect_view()}
                                     </div>
-                                })
+                                }.into_any())
                             }}
                         </>
                     }

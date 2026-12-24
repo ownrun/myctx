@@ -44,6 +44,23 @@ pub fn has_blocking_dialog() -> bool {
         .is_some()
 }
 
+/// Return `true` if any modal dialog other than `self_el` is currently mounted.
+pub fn has_other_blocking_dialog(self_el: &web_sys::Element) -> bool {
+    web_sys::window()
+        .and_then(|w| w.document())
+        .and_then(|d| {
+            d.query_selector_all("[role=\"dialog\"][aria-modal=\"true\"]")
+                .ok()
+        })
+        .is_some_and(|list| {
+            let self_node: &web_sys::Node = self_el.as_ref();
+            (0..list.length()).any(|idx| {
+                list.item(idx)
+                    .is_some_and(|node| !node.is_same_node(Some(self_node)))
+            })
+        })
+}
+
 const FOCUSABLE_SELECTOR: &str = concat!(
     "a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), ",
     "textarea:not([disabled]), [tabindex]:not([tabindex=\"-1\"])"
@@ -261,6 +278,38 @@ pub fn restore_focus_deferred(target: Option<web_sys::HtmlElement>) {
         ),
         "schedule focus",
     );
+}
+
+/// Restore focus to `target` on the next animation frame if it is still connected and not
+/// disabled; otherwise focus the main landmark heading (`main h2, main h1, main`).
+pub(crate) fn restore_focus_or_fallback_deferred(target: Option<web_sys::HtmlElement>) {
+    request_animation_frame(move || {
+        let restored = target.is_some_and(|el| {
+            if el.has_attribute("disabled") || !try_focus(&el) {
+                return false;
+            }
+            web_sys::window()
+                .and_then(|w| w.document())
+                .and_then(|d| d.active_element())
+                .is_some_and(|active| {
+                    let a_node: &web_sys::Node = active.as_ref();
+                    el.is_same_node(Some(a_node))
+                })
+        });
+        if !restored
+            && let Some(doc) = web_sys::window().and_then(|w| w.document())
+            && let Ok(Some(fallback)) = doc.query_selector("main h2, main h1, main")
+            && let Ok(html_el) = fallback.dyn_into::<web_sys::HtmlElement>()
+        {
+            if !html_el.has_attribute("tabindex") {
+                crate::report_browser_error(
+                    html_el.set_attribute("tabindex", "-1"),
+                    "make the fallback focusable",
+                );
+            }
+            try_focus(&html_el);
+        }
+    });
 }
 
 /// `Copy` owner-scoped liveness guard. Snapshot `.token()` synchronously before `spawn_local`

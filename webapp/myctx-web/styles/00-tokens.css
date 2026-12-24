@@ -55,6 +55,21 @@
   --mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
   --accent-soft: var(--surface-subtle);
   --warn-soft: color-mix(in srgb, var(--warn) 12%, transparent);
+  --warn-border: color-mix(in srgb, var(--warn) 28%, transparent);
+
+  /* Stacking layers */
+  --z-sticky: 18;
+  --z-mobile-tabs: 19;
+  --z-topbar: 20;
+  --z-mobile-topbar: 25;
+  --z-dock: 40;
+  --z-popover: 50;
+  --z-menu-open: 60;
+  --z-toast: 80;
+  --z-drawer: 105;
+  --z-nav-drawer: 110;
+  --z-modal: 120;
+  --z-sheet: 130;
 }
 
 :root[data-theme="light"] {

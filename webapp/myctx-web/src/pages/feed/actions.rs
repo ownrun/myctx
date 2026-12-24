@@ -1395,6 +1395,8 @@ impl FeedState {
         if trimmed.is_empty() {
             self.doc_search_gen.bump();
             self.set_doc_search_results.set(Vec::new());
+            self.set_doc_search_loading.set(false);
+            self.set_doc_search_error.set(None);
             return;
         }
         let Some(client) = self.api_store.try_get_value() else {
@@ -1406,6 +1408,8 @@ impl FeedState {
         let Some((seq, doc_gen_arc)) = self.doc_search_gen.next_token() else {
             return;
         };
+        self.set_doc_search_loading.set(true);
+        self.set_doc_search_error.set(None);
         spawn_local(async move {
             let query = DocumentsQuery {
                 q: Some(trimmed),
@@ -1416,13 +1420,18 @@ impl FeedState {
             if !alive_tok.load(Ordering::Acquire) || doc_gen_arc.load(Ordering::Acquire) != seq {
                 return;
             }
+            let _ = self.set_doc_search_loading.try_set(false);
             match res {
                 Ok(page) => {
+                    let _ = self.set_doc_search_error.try_set(None);
                     let _ = self.set_doc_search_results.try_set(page.documents);
                 }
                 Err(err) => {
                     if is_auth_redirect_error(&err) {
                         let _ = self.on_auth_err.try_run(err);
+                    } else {
+                        let _ = self.set_doc_search_results.try_set(Vec::new());
+                        let _ = self.set_doc_search_error.try_set(Some(err.message));
                     }
                 }
             }

@@ -2,9 +2,9 @@ use std::collections::HashSet;
 
 use leptos::ev;
 use leptos::prelude::*;
+use myctx_ui::hooks::focus_inline_filter_input;
 use myctx_ui::{has_blocking_dialog, is_typing_target};
 use myctx_wire::sources::{EmailImportStatusWire, SourceKindWire};
-use wasm_bindgen::JsCast;
 
 use super::model::{email_preview_key, hit_key, paperless_preview_key};
 use super::state::{FeedState, check_wide_split};
@@ -190,21 +190,6 @@ pub(super) fn install_feed_listeners(state: FeedState) {
     });
     on_cleanup(move || feed_keydown.remove());
 
-    let dest_menu_outside = window_event_listener(ev::mousedown, move |ev: web_sys::MouseEvent| {
-        if !state.dest_menu_open.get_untracked() {
-            return;
-        }
-        let inside = ev
-            .target()
-            .and_then(|t| t.dyn_into::<web_sys::Element>().ok())
-            .and_then(|el| el.closest(".split-dest-wrap").ok().flatten())
-            .is_some();
-        if !inside {
-            state.set_dest_menu_open.set(false);
-        }
-    });
-    on_cleanup(move || dest_menu_outside.remove());
-
     let feed_slash_keydown =
         window_event_listener(ev::keydown, move |ev: web_sys::KeyboardEvent| {
             if ev.key() != "/" || ev.meta_key() || ev.ctrl_key() || ev.alt_key() {
@@ -225,15 +210,7 @@ pub(super) fn install_feed_listeners(state: FeedState) {
             }
             state.set_keyword_filter_open.set(true);
             request_animation_frame(move || {
-                if let Some(el) = web_sys::window()
-                    .and_then(|w| w.document())
-                    .and_then(|d| d.query_selector("input[data-inline-filter=\"true\"]").ok())
-                    .flatten()
-                    .and_then(|e| e.dyn_into::<web_sys::HtmlInputElement>().ok())
-                    && myctx_ui::hooks::try_focus(&el)
-                {
-                    el.select();
-                }
+                let _ = focus_inline_filter_input();
             });
         });
     on_cleanup(move || feed_slash_keydown.remove());

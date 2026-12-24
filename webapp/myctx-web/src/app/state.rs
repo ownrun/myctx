@@ -152,6 +152,7 @@ pub(super) struct AppState {
     pub drawer_close_ref: NodeRef<leptos::html::Button>,
     pub mobile_menu_btn_ref: NodeRef<leptos::html::Button>,
     pub drawer_was_open: StoredValue<bool>,
+    pub drawer_previous_focus: StoredValue<Option<web_sys::HtmlElement>, LocalStorage>,
     pub modal_open: Signal<bool>,
     pub overlay_open: Signal<bool>,
 }
@@ -209,6 +210,7 @@ impl AppState {
         let drawer_close_ref = NodeRef::<leptos::html::Button>::new();
         let mobile_menu_btn_ref = NodeRef::<leptos::html::Button>::new();
         let drawer_was_open = StoredValue::new(false);
+        let drawer_previous_focus = StoredValue::new_local(Option::<web_sys::HtmlElement>::None);
 
         let modal_open = Signal::derive(move || palette_open.get() || shortcuts_open.get());
         let overlay_open = Signal::derive(move || {
@@ -281,6 +283,7 @@ impl AppState {
             drawer_close_ref,
             mobile_menu_btn_ref,
             drawer_was_open,
+            drawer_previous_focus,
             modal_open,
             overlay_open,
         }

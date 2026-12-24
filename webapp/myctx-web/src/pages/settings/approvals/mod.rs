@@ -1032,6 +1032,7 @@ pub fn SecretApprovalsView(
                                                                 <Icon name=IconName::Filter size=IconSize::Sm />
                                                                 <input
                                                                     type="search"
+                                                                    data-inline-filter="true"
                                                                     aria-label=lbl
                                                                     placeholder=lbl
                                                                     prop:value=move || search.get()
@@ -1329,6 +1330,7 @@ pub fn SecretApprovalsView(
                                         <Icon name=IconName::Filter size=IconSize::Sm />
                                         <input
                                             type="search"
+                                            data-inline-filter="true"
                                             placeholder="Filter shared secrets..."
                                             aria-label="Filter shared secrets"
                                             prop:value=move || search.get()

@@ -17,8 +17,6 @@
   color: var(--fg);
 }
 
-.scrim { position: fixed; inset: 0; border: none; padding: 0; margin: 0; background: var(--scrim); cursor: default; }
-
 /* =====================================================================
    M2 Table-First Flush Email Feed, Focused Reader & Flush Connectors
    ===================================================================== */
@@ -342,7 +340,7 @@
   left: 0;
   right: 0;
   bottom: 0;
-  z-index: 45;
+  z-index: var(--z-dock);
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -357,7 +355,7 @@
   position: fixed;
   right: 20px;
   bottom: 20px;
-  z-index: 80;
+  z-index: var(--z-toast);
   display: inline-flex;
   align-items: center;
   gap: 12px;
@@ -396,14 +394,8 @@
 
 .feed-toast-close:hover { opacity: 1; }
 
-/* Flush Settings -> Connectors Rows */
-
-.connectors-flush-row { padding: 0; gap: 8px; }
-
-.connectors-flush-row .source-row-trigger { padding: 12px 6px 12px 0; }
-
 /* Responsive M2 Email Feed Breakpoints */
-@media (max-width: 1180px) {
+@media (max-width: 1199px) {
   .feed-m2-shell .canvas-topbar-inner { padding: 0 28px; }
 }
 
@@ -461,14 +453,6 @@
   }
 
   .feed-toast-above-dock { bottom: 68px; }
-}
-
-@media (max-width: 639px) {
-  .mobile-triage-dock .btn-sm { height: 36px; padding: 0 10px; }
-
-  .mobile-triage-dock .split-btn-caret { padding: 0 8px; }
-
-  .connectors-flush-row { padding-right: 0; }
 }
 
 /* =====================================================================
@@ -549,6 +533,31 @@
 
 .feed-split-row:hover { background: var(--list-bg); }
 .feed-split-row-active { background: var(--list-bg); }
+
+.feed-split-row-trigger {
+  min-width: 0;
+  padding: 0;
+  border: none;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.feed-split-row-trigger::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+}
+
+.feed-split-row-trigger:focus-visible { outline: none; }
+.feed-split-row:has(.feed-split-row-trigger:focus-visible) {
+  outline: 2px solid var(--focus);
+  outline-offset: -2px;
+}
+
+.feed-split-row .quiet-checkbox { position: relative; z-index: 1; }
 
 .feed-split-row-active::before {
   content: "";
@@ -667,26 +676,6 @@
 
 .connector-catalog-row:hover { background: var(--list-bg); }
 
-.paperless-form {
-  display: flex;
-  flex-direction: column;
-  gap: 16px;
-}
-
-.paperless-field-grid {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 12px;
-}
-
-.paperless-form-footer {
-  display: flex;
-  align-items: center;
-  justify-content: flex-end;
-  gap: 8px;
-  padding-top: 8px;
-}
-
 /* Paperless OCR Content Excerpt in Unified Feed Preview */
 .feed-paperless-ocr {
   white-space: pre-wrap;
@@ -695,14 +684,6 @@
   line-height: 1.62;
   color: var(--fg);
   padding: 2px 0;
-}
-
-@media (max-width: 639px) {
-  .paperless-field-grid { grid-template-columns: 1fr; }
-
-  .paperless-form-footer { flex-direction: column-reverse; align-items: stretch; }
-
-  .paperless-form-footer .btn { width: 100%; }
 }
 
 /* ==================== EMAIL CHAINS / THREAD STACK ==================== */
@@ -835,6 +816,10 @@
 }
 
 @media (max-width: 639px) {
+  .mobile-triage-dock .btn-sm { height: 36px; padding: 0 10px; }
+
+  .mobile-triage-dock .split-btn-caret { padding: 0 8px; }
+
   .feed-sender-wrap { max-width: 100%; }
 
   .feed-thread-body { padding: 2px 0 16px 0; }

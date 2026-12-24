@@ -3,6 +3,7 @@
 .mono { font-family: var(--mono); }
 .muted { color: var(--muted); }
 .u-hidden { display: none !important; }
+.u-contents { display: contents; }
 .u-flex { display: flex; }
 .u-flex-wrap { flex-wrap: wrap; }
 .u-items-center { align-items: center; }
