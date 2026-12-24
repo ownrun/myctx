@@ -172,6 +172,15 @@ impl ApiClientError {
         self.status == 401
     }
 
+    /// Returns `true` when this error requires transitioning to sign-in or fresh reauthentication:
+    /// HTTP 401 Unauthorized, or HTTP 403 `fresh_auth_required` with a reauthentication URL.
+    pub fn requires_auth_redirect(&self) -> bool {
+        self.is_unauthorized()
+            || (self.status == 403
+                && self.code.as_deref() == Some("fresh_auth_required")
+                && self.reauth_url.is_some())
+    }
+
     pub fn requires_secret_share_confirm(&self) -> bool {
         self.status == 409 && self.code.as_deref() == Some("secret_share_confirmation_required")
     }

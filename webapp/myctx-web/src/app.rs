@@ -99,27 +99,6 @@ pub struct ShellContext {
     pub on_open_command_palette: Callback<()>,
 }
 
-/// Renders the centered "Search or jump..." command palette trigger inside a `.canvas-topbar`.
-pub fn render_topbar_search_button(on_open: Callback<()>) -> impl IntoView {
-    view! {
-        <div class="canvas-topbar-center">
-            <button
-                type="button"
-                class="topbar-center-search-btn"
-                aria-label="Search everything and jump"
-                title="Search everything & jump (\u{2318}K)"
-                on:click=move |_| on_open.run(())
-            >
-                <span class="topbar-center-search-left">
-                    <Icon name=IconName::Search size=IconSize::Sm />
-                    <span>"Search or jump..."</span>
-                </span>
-                <kbd class="global-search-kbd" aria-hidden="true">"\u{2318}K"</kbd>
-            </button>
-        </div>
-    }
-}
-
 #[derive(Clone, PartialEq, Eq)]
 enum ActivePage {
     Documents,

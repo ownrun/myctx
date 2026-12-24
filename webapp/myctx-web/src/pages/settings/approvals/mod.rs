@@ -9,14 +9,16 @@ use leptos::prelude::*;
 use leptos::task::spawn_local;
 use myctx_http_client::{ApiClientError, ConsoleApi, build_file_download_url};
 use myctx_types::{AgentId, SecretFieldId};
-use myctx_ui::{AliveGuard, ConfirmModal, GenCounter, Icon, IconName, IconSize};
+use myctx_ui::{
+    AliveGuard, ConfirmModal, GenCounter, Icon, IconName, IconSize, TimerSlot, consume_spa_click,
+};
 use myctx_wire::agents::{ApprovalDecision, SecretApprovalView};
 use myctx_wire::content::{ApprovalAction, ApprovalDecisionRequest};
 use uuid::Uuid;
 
-pub(super) use self::model::TimeoutHandle;
 pub use self::model::*;
-use crate::app::{AppOverlayState, ShellContext, render_topbar_search_button};
+use crate::app::{AppOverlayState, ShellContext};
+use crate::components::{SidebarExpandButton, TopbarSearchButton};
 use crate::routes::{SettingsRoute, SettingsTab, is_auth_redirect_error};
 
 #[component]
@@ -158,20 +160,18 @@ pub fn SecretApprovalsView(
         on_cleanup(move || focus_handle.remove());
 
         // Schedule nearest-expiry / 10s countdown timer whenever any approval has `expires_at`.
-        let timer_slot = StoredValue::new_local(Option::<TimeoutHandle>::None);
+        let timer_slot = TimerSlot::new();
         Effect::new(move || {
             let cur_now = own_now_ms.get();
             let list = own_rows.get();
-            timer_slot.update_value(|slot| {
-                *slot = None;
-            });
+            timer_slot.clear();
             let deadlines: Vec<f64> = list
                 .iter()
                 .filter_map(|r| r.expires_at.as_deref())
                 .map(js_sys::Date::parse)
                 .collect();
             if let Some(delay) = next_deadline_delay_ms(deadlines, cur_now, 10_000) {
-                let handle = TimeoutHandle::schedule(delay, move || {
+                timer_slot.schedule(delay, move || {
                     let next_now = js_sys::Date::now();
                     // Check if a currently focused approval just expired.
                     if let Some(fid) = route.get_untracked().focus_approval {
@@ -191,15 +191,7 @@ pub fn SecretApprovalsView(
                     }
                     let _ = set_own_now_ms.try_set(next_now);
                 });
-                timer_slot.update_value(|slot| {
-                    *slot = handle;
-                });
             }
-        });
-        on_cleanup(move || {
-            timer_slot.update_value(|slot| {
-                *slot = None;
-            });
         });
 
         // Reload when `focus_approval` changes (e.g. via `#approval-<uuid>` hashchange) and the
@@ -391,18 +383,11 @@ pub fn SecretApprovalsView(
                 <div class="canvas-topbar">
                     <div class="canvas-topbar-inner">
                         <div class="canvas-topbar-left">
-                            {move || shell.filter(|s| s.show_rail_expand.get()).map(|s| view! {
-                                <button
-                                    type="button"
-                                    class="rail-icon-btn"
-                                    aria-label="Show navigation sidebar"
-                                    title="Show sidebar ([)"
-                                    on:click=move |_| {
-                                        let _ = s.on_expand_rail.try_run(());
-                                    }
-                                >
-                                    <Icon name=IconName::Sidebar size=IconSize::Sm />
-                                </button>
+                            {shell.map(|s| view! {
+                                <SidebarExpandButton
+                                    show=s.show_rail_expand
+                                    on_expand=s.on_expand_rail
+                                />
                             })}
                             <nav class="topbar-breadcrumbs topbar-breadcrumbs-primary" aria-label="Secret access scope">
                                 {move || match route.get().field {
@@ -423,15 +408,9 @@ pub fn SecretApprovalsView(
                                                         class="topbar-crumb-btn"
                                                         href="/?tab=secrets"
                                                         on:click=move |ev: ev::MouseEvent| {
-                                                            if ev.button() != 0
-                                                                || ev.meta_key()
-                                                                || ev.ctrl_key()
-                                                                || ev.shift_key()
-                                                                || ev.alt_key()
-                                                            {
+                                                            if !consume_spa_click(&ev) {
                                                                 return;
                                                             }
-                                                            ev.prevent_default();
                                                             set_search.set(String::new());
                                                             let _ = on_select_route.try_run(SettingsRoute::secrets(None, None));
                                                         }
@@ -454,7 +433,9 @@ pub fn SecretApprovalsView(
                             </nav>
                         </div>
 
-                        {shell.map(|s| render_topbar_search_button(s.on_open_command_palette))}
+                        {shell.map(|s| view! {
+                            <TopbarSearchButton on_open=s.on_open_command_palette />
+                        })}
 
                         <div class="canvas-topbar-right">
                             <Show when=move || !is_focused() || load_error.get().is_some()>
@@ -683,15 +664,9 @@ pub fn SecretApprovalsView(
                                                     <a
                                                         href=doc_href
                                                         on:click=move |ev: ev::MouseEvent| {
-                                                            if ev.button() != 0
-                                                                || ev.meta_key()
-                                                                || ev.ctrl_key()
-                                                                || ev.shift_key()
-                                                                || ev.alt_key()
-                                                            {
+                                                            if !consume_spa_click(&ev) {
                                                                 return;
                                                             }
-                                                            ev.prevent_default();
                                                             let _ = on_open_doc.try_run(doc_id);
                                                         }
                                                     >

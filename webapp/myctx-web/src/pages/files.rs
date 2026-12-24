@@ -7,10 +7,10 @@ use myctx_http_client::upload::{SINGLE_SHOT_CANCEL_WARNING, can_upload_private_f
 use myctx_http_client::{ApiClientError, ConsoleApi, build_file_download_url};
 use myctx_types::{SpaceName, UploadFilename};
 use myctx_ui::{
-    AliveGuard, DropdownAlign, DropdownMenu, DropdownOption, DropdownVariant, FilePreviewModal,
-    FolderMascot, GenCounter, Icon, IconName, IconSize, JsTimeoutHandle, MascotScene,
-    PreviewTarget, SecretFileOption, format_bytes, format_file_type_label, format_relative_past,
-    set_js_timeout,
+    ActiveFilterChip, AliveGuard, DropdownAlign, DropdownMenu, DropdownOption, DropdownVariant,
+    EmptyState, FileDropTracker, FilePreviewModal, FlashError, FolderMascot, GenCounter, Icon,
+    IconName, IconSize, JsTimeoutHandle, LoadingBox, MascotScene, PreviewTarget, SecretFileOption,
+    format_bytes, format_file_type_label, format_relative_past, set_js_timeout,
 };
 use myctx_wire::auth::UploadCapabilitiesView;
 use myctx_wire::content::{ContentDocumentSummary, DocumentsQuery, FileListEntry, FilesQuery};
@@ -18,7 +18,7 @@ use strum::VariantArray;
 use uuid::Uuid;
 use wasm_bindgen::JsCast;
 
-use crate::app::{ShellContext, render_topbar_search_button};
+use crate::components::{ResolvedShellTopbar, SidebarExpandButton, TopbarSearchButton};
 use crate::routes::{ConsoleRoute, FileKindFilter};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -94,8 +94,8 @@ pub fn FilesView(
     let (loading_more, set_loading_more) = signal(false);
     let (error, set_error) = signal(Option::<String>::None);
     let (next_cursor, set_next_cursor) = signal(Option::<String>::None);
-    let (drag_over, set_drag_over) = signal(false);
-    let drag_depth = StoredValue::new(0i32);
+    let drop_tracker = FileDropTracker::new();
+    let drag_over = drop_tracker.signal();
     let (uploading, set_uploading) = signal(false);
     let (picking_upload, set_picking_upload) = signal(false);
     let (pending_meta, set_pending_meta) = signal(Option::<(String, u64)>::None);
@@ -525,19 +525,11 @@ pub fn FilesView(
         ));
     };
 
-    let shell = use_context::<ShellContext>();
-    let is_desktop_rail = Signal::derive(move || shell.is_none_or(|s| s.is_desktop_rail.get()));
-    let show_rail_expand = Signal::derive(move || shell.is_some_and(|s| s.show_rail_expand.get()));
-    let on_expand_rail = Callback::new(move |()| {
-        if let Some(s) = shell {
-            s.on_expand_rail.run(());
-        }
-    });
-    let on_open_palette = Callback::new(move |()| {
-        if let Some(s) = shell {
-            s.on_open_command_palette.run(());
-        }
-    });
+    let shell = ResolvedShellTopbar::from_context();
+    let is_desktop_rail = shell.is_desktop_rail;
+    let show_rail_expand = shell.show_rail_expand;
+    let on_expand_rail = shell.on_expand_rail;
+    let on_open_palette = shell.on_open_palette;
 
     let space_label = Signal::derive(move || {
         space
@@ -644,39 +636,11 @@ pub fn FilesView(
             class="collection-view files-drop-host"
             role="region"
             aria-label="Files library"
-            on:dragenter=move |ev: ev::DragEvent| {
-                if can_upload_untracked()
-                    && ev.data_transfer().is_some_and(|dt| {
-                        dt.types()
-                            .iter()
-                            .any(|t| t.as_string().as_deref() == Some("Files"))
-                    })
-                {
-                    ev.prevent_default();
-                    drag_depth.update_value(|d| *d += 1);
-                    set_drag_over.set(true);
-                }
-            }
-            on:dragover=move |ev: ev::DragEvent| {
-                if can_upload_untracked() {
-                    ev.prevent_default();
-                }
-            }
-            on:dragleave=move |_| {
-                drag_depth.update_value(|d| *d = (*d - 1).max(0));
-                if drag_depth.get_value() == 0 {
-                    set_drag_over.set(false);
-                }
-            }
+            on:dragenter=move |ev: ev::DragEvent| drop_tracker.on_dragenter(&ev, can_upload_untracked())
+            on:dragover=move |ev: ev::DragEvent| drop_tracker.on_dragover(&ev, can_upload_untracked())
+            on:dragleave=move |ev: ev::DragEvent| drop_tracker.on_dragleave(&ev, can_upload_untracked())
             on:drop=move |ev: ev::DragEvent| {
-                drag_depth.set_value(0);
-                set_drag_over.set(false);
-                if can_upload_untracked()
-                    && let Some(dt) = ev.data_transfer()
-                    && let Some(list) = dt.files()
-                    && let Some(file) = list.get(0)
-                {
-                    ev.prevent_default();
+                if let Some(file) = drop_tracker.on_drop(&ev, can_upload_untracked()) {
                     accept_staged_file(file);
                 }
             }
@@ -685,17 +649,7 @@ pub fn FilesView(
                 <div class="canvas-topbar">
                     <div class="canvas-topbar-inner">
                         <div class="canvas-topbar-left">
-                            <Show when=move || show_rail_expand.get()>
-                                <button
-                                    type="button"
-                                    class="rail-icon-btn"
-                                    aria-label="Show navigation sidebar"
-                                    title="Show sidebar ([)"
-                                    on:click=move |_| on_expand_rail.run(())
-                                >
-                                    <Icon name=IconName::Sidebar size=IconSize::Sm />
-                                </button>
-                            </Show>
+                            <SidebarExpandButton show=show_rail_expand on_expand=on_expand_rail />
 
                             <nav class="topbar-breadcrumbs topbar-breadcrumbs-primary" aria-label="Files scope">
                                 <span class="topbar-title-crumb">"Files"</span>
@@ -713,7 +667,7 @@ pub fn FilesView(
                             </nav>
                         </div>
 
-                        {render_topbar_search_button(on_open_palette)}
+                        <TopbarSearchButton on_open=on_open_palette />
 
                         <div class="canvas-topbar-right">
                             <Show when=move || can_access_vault.get()>
@@ -1220,49 +1174,35 @@ pub fn FilesView(
 
                     <Show when=move || has_removable_chips.get()>
                         <div class="collection-active-chips" aria-label="Active filters">
-                            {move || space.get().map(|sp| {
-                                let label = format!("Space: {}", sp.as_str());
-                                view! {
-                                    <button
-                                        type="button"
-                                        class="active-filter-pill"
-                                        on:click=move |_| {
-                                            let _ = on_update_route.try_run((
-                                                ConsoleRoute::Files {
-                                                    kind: kind.get_untracked(),
-                                                    space: None,
-                                                    query: query.get_untracked(),
-                                                },
-                                                false,
-                                            ));
-                                        }
-                                    >
-                                        <span>{label}</span>
-                                        <Icon name=IconName::Close size=IconSize::Sm />
-                                    </button>
-                                }
+                            {move || space.get().map(|sp| view! {
+                                <ActiveFilterChip
+                                    label=format!("Space: {}", sp.as_str())
+                                    on_remove=Callback::new(move |()| {
+                                        let _ = on_update_route.try_run((
+                                            ConsoleRoute::Files {
+                                                kind: kind.get_untracked(),
+                                                space: None,
+                                                query: query.get_untracked(),
+                                            },
+                                            false,
+                                        ));
+                                    })
+                                />
                             })}
-                            {move || (kind.get() != FileKindFilter::All).then(|| {
-                                let lbl = kind.get().label().to_string();
-                                view! {
-                                    <button
-                                        type="button"
-                                        class="active-filter-pill"
-                                        on:click=move |_| {
-                                            let _ = on_update_route.try_run((
-                                                ConsoleRoute::Files {
-                                                    kind: FileKindFilter::All,
-                                                    space: space.get_untracked(),
-                                                    query: query.get_untracked(),
-                                                },
-                                                false,
-                                            ));
-                                        }
-                                    >
-                                        <span>{lbl}</span>
-                                        <Icon name=IconName::Close size=IconSize::Sm />
-                                    </button>
-                                }
+                            {move || (kind.get() != FileKindFilter::All).then(|| view! {
+                                <ActiveFilterChip
+                                    label=kind.get().label().to_string()
+                                    on_remove=Callback::new(move |()| {
+                                        let _ = on_update_route.try_run((
+                                            ConsoleRoute::Files {
+                                                kind: FileKindFilter::All,
+                                                space: space.get_untracked(),
+                                                query: query.get_untracked(),
+                                            },
+                                            false,
+                                        ));
+                                    })
+                                />
                             })}
                             <button
                                 type="button"
@@ -1275,24 +1215,15 @@ pub fn FilesView(
                     </Show>
 
                     {move || error.get().map(|msg| view! {
-                        <div class="flash flash-err" role="alert">
-                            <span class="flash-content">
-                                <span class="flash-icon"><Icon name=IconName::Alert size=IconSize::Sm /></span>
-                                <span>{msg}</span>
-                            </span>
-                            <button
-                                type="button"
-                                class="btn btn-sm"
-                                on:click=move |_| set_retry_nonce.update(|n| *n = n.saturating_add(1))
-                            >
-                                "Retry"
-                            </button>
-                        </div>
+                        <FlashError
+                            message=msg
+                            on_retry=Callback::new(move |()| set_retry_nonce.update(|n| *n = n.saturating_add(1)))
+                        />
                     })}
 
                     <Show
                         when=move || !loading.get() || !items.get().is_empty()
-                        fallback=|| view! { <div class="loading-box" role="status">"Loading files..."</div> }
+                        fallback=|| view! { <LoadingBox message="Loading files..." /> }
                     >
                         <Show
                             when=move || !items.get().is_empty()
@@ -1302,22 +1233,21 @@ pub fn FilesView(
                                 }
                                 let filtered = has_any_filter();
                                 view! {
-                                    <section class="surface-box empty-state">
-                                        <FolderMascot scene=if filtered { MascotScene::Search } else { MascotScene::Empty } />
-                                        <h2>{if filtered { "No matching files" } else { "No files attached yet" }}</h2>
-                                        <p>
-                                            {if filtered {
-                                                "Try a different search or clear your filters."
-                                            } else {
-                                                "Files attached to documents you can access will appear here."
-                                            }}
-                                        </p>
+                                    <EmptyState
+                                        scene=if filtered { MascotScene::Search } else { MascotScene::Empty }
+                                        title=if filtered { "No matching files" } else { "No files attached yet" }
+                                        description=if filtered {
+                                            "Try a different search or clear your filters."
+                                        } else {
+                                            "Files attached to documents you can access will appear here."
+                                        }
+                                    >
                                         {filtered.then(|| view! {
                                             <button type="button" class="btn" on:click=move |_| clear_all_filters()>
                                                 "Clear all"
                                             </button>
                                         })}
-                                    </section>
+                                    </EmptyState>
                                 }.into_any()
                             }
                         >

@@ -10,7 +10,10 @@ use leptos::prelude::*;
 use leptos::task::spawn_local;
 use myctx_http_client::{ApiClientError, ConsoleApi};
 use myctx_types::{AgentId, AgentName, CircleName};
-use myctx_ui::{AliveGuard, ConfirmDialogSpec, ConfirmModal, GenCounter, Icon, IconName, IconSize};
+use myctx_ui::{
+    AliveGuard, ConfirmDialogSpec, ConfirmModal, GenCounter, Icon, IconName, IconSize, TimerSlot,
+    consume_spa_click,
+};
 use myctx_wire::agents::{
     AgentDocumentsPage, AgentDocumentsQuery, AgentLimitsRequest, AgentView, ApprovalDecision,
     InactiveAgentView, SecretApprovalView,
@@ -20,10 +23,11 @@ use wasm_bindgen::JsCast;
 
 use self::model::*;
 use super::approvals::{
-    SecretApprovalsView, SharedApprovals, TimeoutHandle, access_agent_id, agent_label,
-    group_approvals_by_agent, is_expired_iso, next_deadline_delay_ms,
+    SecretApprovalsView, SharedApprovals, access_agent_id, agent_label, group_approvals_by_agent,
+    is_expired_iso, next_deadline_delay_ms,
 };
-use crate::app::{AppOverlayState, ShellContext, render_topbar_search_button};
+use crate::app::{AppOverlayState, ShellContext};
+use crate::components::{SidebarExpandButton, TopbarSearchButton};
 use crate::routes::{SettingsRoute, is_auth_redirect_error};
 
 #[component]
@@ -360,14 +364,12 @@ pub fn AgentsSettingsView(
     });
 
     // Lifecycle-managed reactive expiry clock across token expiries and approval expiries.
-    let timer_slot = StoredValue::new_local(Option::<TimeoutHandle>::None);
+    let timer_slot = TimerSlot::new();
     Effect::new(move || {
         let cur_now = now_ms.get();
         let ag_list = agents.get();
         let ap_list = approvals.get();
-        timer_slot.update_value(|slot| {
-            *slot = None;
-        });
+        timer_slot.clear();
         let deadlines = ag_list
             .iter()
             .flat_map(|a| a.tokens.iter().map(|t| js_sys::Date::parse(&t.until)))
@@ -378,18 +380,10 @@ pub fn AgentsSettingsView(
                     .map(js_sys::Date::parse),
             );
         if let Some(delay) = next_deadline_delay_ms(deadlines, cur_now, 10_000) {
-            let handle = TimeoutHandle::schedule(delay, move || {
+            timer_slot.schedule(delay, move || {
                 let _ = set_now_ms.try_set(js_sys::Date::now());
             });
-            timer_slot.update_value(|slot| {
-                *slot = handle;
-            });
         }
-    });
-    on_cleanup(move || {
-        timer_slot.update_value(|slot| {
-            *slot = None;
-        });
     });
 
     // Refresh directory on window focus when idle.
@@ -706,18 +700,11 @@ pub fn AgentsSettingsView(
                 <div class="canvas-topbar">
                     <div class="canvas-topbar-inner">
                         <div class="canvas-topbar-left">
-                            {move || shell.filter(|s| s.show_rail_expand.get()).map(|s| view! {
-                                <button
-                                    type="button"
-                                    class="rail-icon-btn"
-                                    aria-label="Show navigation sidebar"
-                                    title="Show sidebar ([)"
-                                    on:click=move |_| {
-                                        let _ = s.on_expand_rail.try_run(());
-                                    }
-                                >
-                                    <Icon name=IconName::Sidebar size=IconSize::Sm />
-                                </button>
+                            {shell.map(|s| view! {
+                                <SidebarExpandButton
+                                    show=s.show_rail_expand
+                                    on_expand=s.on_expand_rail
+                                />
                             })}
                             <nav class="topbar-breadcrumbs topbar-breadcrumbs-primary" aria-label="Agents scope">
                                 {move || match selected_agent_id.get() {
@@ -742,15 +729,9 @@ pub fn AgentsSettingsView(
                                                     class="topbar-crumb-btn"
                                                     href="/?tab=agents"
                                                     on:click=move |ev: ev::MouseEvent| {
-                                                        if ev.button() != 0
-                                                            || ev.meta_key()
-                                                            || ev.ctrl_key()
-                                                            || ev.shift_key()
-                                                            || ev.alt_key()
-                                                        {
+                                                        if !consume_spa_click(&ev) {
                                                             return;
                                                         }
-                                                        ev.prevent_default();
                                                         let _ = on_select_route.try_run(SettingsRoute::agents(None));
                                                     }
                                                 >
@@ -768,7 +749,9 @@ pub fn AgentsSettingsView(
                             </nav>
                         </div>
 
-                        {shell.map(|s| render_topbar_search_button(s.on_open_command_palette))}
+                        {shell.map(|s| view! {
+                            <TopbarSearchButton on_open=s.on_open_command_palette />
+                        })}
 
                         <div class="canvas-topbar-right">
                             <button

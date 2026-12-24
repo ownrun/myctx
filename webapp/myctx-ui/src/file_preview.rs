@@ -1,6 +1,5 @@
 use std::collections::HashMap;
 use std::sync::atomic::Ordering;
-use std::time::Duration;
 
 use leptos::ev;
 use leptos::prelude::*;
@@ -8,10 +7,12 @@ use leptos::task::spawn_local;
 use myctx_http_client::{ApiClientError, ConsoleApi, build_file_download_url};
 use myctx_wire::content::{ContentFileTextResponse, ContentFileView};
 use uuid::Uuid;
-use wasm_bindgen::JsCast;
 
+use crate::copy_button::{CopyButton, CopyFeedback};
 use crate::format::format_bytes;
-use crate::hooks::{AliveGuard, GenCounter, restore_focus_deferred, trap_dialog_tab};
+use crate::hooks::{
+    AliveGuard, GenCounter, capture_active_element, restore_focus_deferred, trap_dialog_tab,
+};
 use crate::icon::{Icon, IconName, IconSize};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -49,15 +50,10 @@ pub fn FilePreviewModal(
     let text_gen = GenCounter::new();
     let api_store = StoredValue::new(api);
     let text_cache = StoredValue::new_local(HashMap::<Uuid, ContentFileTextResponse>::new());
-    let copy_timer = StoredValue::new_local(Option::<TimeoutHandle>::None);
+    let copy_feedback = CopyFeedback::new();
     let dialog_ref = NodeRef::<leptos::html::Div>::new();
     let close_btn_ref = NodeRef::<leptos::html::Button>::new();
-    let previous_focus = StoredValue::new_local(
-        web_sys::window()
-            .and_then(|w| w.document())
-            .and_then(|d| d.active_element())
-            .and_then(|el| el.dyn_into::<web_sys::HtmlElement>().ok()),
-    );
+    let previous_focus = StoredValue::new_local(capture_active_element());
 
     let found_in_gallery = gallery
         .iter()
@@ -72,7 +68,6 @@ pub fn FilePreviewModal(
     let (active_idx, set_active_idx) = signal(initial_idx);
     let (text_data, set_text_data) =
         signal(Option::<Result<ContentFileTextResponse, ApiClientError>>::None);
-    let (copied, set_copied) = signal(false);
 
     let current_target = Memo::new(move |_| {
         let idx = active_idx.get();
@@ -130,18 +125,13 @@ pub fn FilePreviewModal(
     });
     on_cleanup(move || {
         key_handle.remove();
-        copy_timer.update_value(|slot| {
-            if let Some(h) = slot.take() {
-                h.clear();
-            }
-        });
         restore_focus_deferred(previous_focus.try_get_value().flatten());
     });
 
     // Load or read cached text preview whenever active target changes to a text file.
     Effect::new(move || {
         let cur = current_target.get();
-        set_copied.set(false);
+        copy_feedback.reset();
         if cur.file.preview_kind.as_deref() != Some("text") {
             set_text_data.set(None);
             return;
@@ -178,7 +168,7 @@ pub fn FilePreviewModal(
                     let _ = set_text_data.try_set(Some(Ok(resp)));
                 }
                 Err(err) => {
-                    if err.is_unauthorized() || err.reauth_url.is_some() {
+                    if err.requires_auth_redirect() {
                         let _ = on_auth_err.try_run(err);
                     } else {
                         let _ = set_text_data.try_set(Some(Err(err)));
@@ -188,39 +178,11 @@ pub fn FilePreviewModal(
         });
     });
 
-    let copy_text_preview = move |_| {
-        if let Some(Ok(resp)) = text_data.get_untracked()
-            && let Some(window) = web_sys::window()
-        {
-            let alive_tok = alive.token();
-            crate::copy_to_clipboard(
-                window.navigator().clipboard().write_text(&resp.text),
-                move |copied| {
-                    if !copied
-                        || alive_tok
-                            .as_ref()
-                            .is_some_and(|t| !t.load(Ordering::Acquire))
-                    {
-                        return;
-                    }
-                    let _ = set_copied.try_set(true);
-                    let _ = copy_timer.try_update_value(|slot| {
-                        if let Some(h) = slot.take() {
-                            h.clear();
-                        }
-                        if let Ok(h) = set_timeout_with_handle(
-                            move || {
-                                let _ = set_copied.try_set(false);
-                            },
-                            Duration::from_millis(1500),
-                        ) {
-                            *slot = Some(h);
-                        }
-                    });
-                },
-            );
+    let copy_text_preview = Callback::new(move |()| {
+        if let Some(Ok(resp)) = text_data.get_untracked() {
+            copy_feedback.copy(&resp.text, || {});
         }
-    };
+    });
 
     view! {
         <div class="modal-layer lightbox-layer">
@@ -334,21 +296,10 @@ pub fn FilePreviewModal(
                                     })}
                                     {is_text.then(|| view! {
                                         <Show when=move || matches!(text_data.get(), Some(Ok(_)))>
-                                            <button
-                                                type="button"
-                                                class="btn btn-sm"
-                                                class:btn-active-subtle=move || copied.get()
-                                                on:click=copy_text_preview
-                                            >
-                                                {move || {
-                                                    if copied.get() {
-                                                        view! { <Icon name=IconName::Check size=IconSize::Sm /> }.into_any()
-                                                    } else {
-                                                        view! { <Icon name=IconName::Copy size=IconSize::Sm /> }.into_any()
-                                                    }
-                                                }}
-                                                <span>{move || if copied.get() { "Copied" } else { "Copy" }}</span>
-                                            </button>
+                                            <CopyButton
+                                                copied=copy_feedback.signal()
+                                                on_click=copy_text_preview
+                                            />
                                         </Show>
                                     })}
                                     {can_dl.then(|| view! {

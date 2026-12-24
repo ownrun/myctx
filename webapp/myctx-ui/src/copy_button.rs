@@ -1,0 +1,173 @@
+use std::sync::atomic::Ordering;
+
+use leptos::prelude::*;
+
+use crate::hooks::{AliveGuard, TimerSlot};
+use crate::icon::{Icon, IconName, IconSize};
+
+pub const DEFAULT_COPY_FEEDBACK_MS: u32 = 1500;
+
+/// Single-target timed clipboard copy feedback hook (clears after `DEFAULT_COPY_FEEDBACK_MS`).
+#[derive(Clone, Copy)]
+pub struct CopyFeedback {
+    copied: ReadSignal<bool>,
+    set_copied: WriteSignal<bool>,
+    alive: AliveGuard,
+    timer: TimerSlot,
+}
+
+impl CopyFeedback {
+    pub fn new() -> Self {
+        let (copied, set_copied) = signal(false);
+        Self {
+            copied,
+            set_copied,
+            alive: AliveGuard::new(),
+            timer: TimerSlot::new(),
+        }
+    }
+
+    pub fn is_copied(self) -> bool {
+        self.copied.get()
+    }
+
+    pub fn signal(self) -> ReadSignal<bool> {
+        self.copied
+    }
+
+    pub fn mark_copied(self) {
+        let _ = self.set_copied.try_set(true);
+        let set_copied = self.set_copied;
+        self.timer.schedule(DEFAULT_COPY_FEEDBACK_MS, move || {
+            let _ = set_copied.try_set(false);
+        });
+    }
+
+    pub fn reset(self) {
+        self.timer.clear();
+        let _ = self.set_copied.try_set(false);
+    }
+
+    pub fn copy(self, text: &str, on_error: impl FnOnce() + 'static) {
+        let Some(window) = web_sys::window() else {
+            on_error();
+            return;
+        };
+        let alive_tok = self.alive.token();
+        crate::copy_to_clipboard(window.navigator().clipboard().write_text(text), move |ok| {
+            if alive_tok
+                .as_ref()
+                .is_some_and(|tok| !tok.load(Ordering::Acquire))
+            {
+                return;
+            }
+            if ok {
+                self.mark_copied();
+            } else {
+                on_error();
+            }
+        });
+    }
+}
+
+impl Default for CopyFeedback {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+/// Keyed timed clipboard copy feedback hook (tracks which item/field key was most recently copied).
+#[derive(Clone, Copy)]
+pub struct KeyedCopyFeedback {
+    copied_key: ReadSignal<Option<String>>,
+    set_copied_key: WriteSignal<Option<String>>,
+    alive: AliveGuard,
+    timer: TimerSlot,
+}
+
+impl KeyedCopyFeedback {
+    pub fn new() -> Self {
+        let (copied_key, set_copied_key) = signal(Option::<String>::None);
+        Self {
+            copied_key,
+            set_copied_key,
+            alive: AliveGuard::new(),
+            timer: TimerSlot::new(),
+        }
+    }
+
+    pub fn is_copied(self, key: &str) -> bool {
+        self.copied_key.get().as_deref() == Some(key)
+    }
+
+    pub fn reset(self) {
+        self.timer.clear();
+        let _ = self.set_copied_key.try_set(None);
+    }
+
+    pub fn copy(self, key: String, text: &str, on_error: impl FnOnce() + 'static) {
+        let Some(window) = web_sys::window() else {
+            on_error();
+            return;
+        };
+        let alive_tok = self.alive.token();
+        let set_copied_key = self.set_copied_key;
+        let timer = self.timer;
+        crate::copy_to_clipboard(window.navigator().clipboard().write_text(text), move |ok| {
+            if alive_tok
+                .as_ref()
+                .is_some_and(|tok| !tok.load(Ordering::Acquire))
+            {
+                return;
+            }
+            if ok {
+                let _ = set_copied_key.try_set(Some(key));
+                timer.schedule(DEFAULT_COPY_FEEDBACK_MS, move || {
+                    let _ = set_copied_key.try_set(None);
+                });
+            } else {
+                on_error();
+            }
+        });
+    }
+}
+
+impl Default for KeyedCopyFeedback {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+/// Button that displays a Copy icon/label and flips to Check/"Copied" while `copied` is true.
+#[component]
+pub fn CopyButton(
+    #[prop(into)] copied: Signal<bool>,
+    #[prop(optional, default = "btn btn-sm")] class: &'static str,
+    #[prop(optional, default = "Copy")] label: &'static str,
+    #[prop(optional, default = "Copied")] copied_label: &'static str,
+    #[prop(optional)] aria_label: Option<String>,
+    #[prop(optional)] title: Option<String>,
+    on_click: Callback<()>,
+) -> impl IntoView {
+    view! {
+        <button
+            type="button"
+            class=class
+            class:btn-active-subtle=move || copied.get()
+            aria-label=aria_label
+            title=title
+            on:click=move |_| {
+                let _ = on_click.try_run(());
+            }
+        >
+            {move || {
+                if copied.get() {
+                    view! { <Icon name=IconName::Check size=IconSize::Sm /> }.into_any()
+                } else {
+                    view! { <Icon name=IconName::Copy size=IconSize::Sm /> }.into_any()
+                }
+            }}
+            <span>{move || if copied.get() { copied_label } else { label }}</span>
+        </button>
+    }
+}

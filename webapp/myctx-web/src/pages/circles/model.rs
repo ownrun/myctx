@@ -2,7 +2,7 @@ use std::collections::{HashMap, HashSet};
 
 use leptos::prelude::*;
 use myctx_types::{CircleName, ShortDescription};
-use myctx_ui::{ConfirmDialogSpec, DropdownOption};
+use myctx_ui::DropdownOption;
 use myctx_wire::circles::{CircleMemberView, CircleView, CirclesListResponse, UpdateCircleRequest};
 
 use crate::routes::CircleRouteTarget;
@@ -56,11 +56,7 @@ impl PendingCircleAction {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(super) struct PendingConfirm {
-    pub(super) spec: ConfirmDialogSpec,
-    pub(super) action: PendingCircleAction,
-}
+pub(super) type PendingConfirm = myctx_ui::PendingConfirm<PendingCircleAction>;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) struct MemberControls {

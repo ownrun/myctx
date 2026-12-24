@@ -1,10 +1,12 @@
 //! Reusable Leptos CSR components and browser lifecycle hooks for the myctx web console.
 
 pub mod confirm_modal;
+pub mod copy_button;
 pub mod dest_split_button;
 pub mod diff_view;
 pub mod dropdown;
 pub mod file_preview;
+pub mod filter_bar;
 pub mod flash_alert;
 pub mod format;
 pub mod hooks;
@@ -12,25 +14,32 @@ pub mod icon;
 pub mod markdown_view;
 pub mod mascot;
 pub mod quiet_controls;
+pub mod section;
 
-pub use confirm_modal::{ConfirmDialogSpec, ConfirmModal};
+pub use confirm_modal::{ConfirmDialogSpec, ConfirmModal, PendingConfirm};
+pub use copy_button::{CopyButton, CopyFeedback, KeyedCopyFeedback};
 pub use dest_split_button::DestSplitButton;
 pub use diff_view::DiffView;
 pub use dropdown::{DropdownAlign, DropdownMenu, DropdownOption, DropdownSize, DropdownVariant};
 pub use file_preview::{FilePreviewModal, PreviewTarget};
+pub use filter_bar::{ActiveFilterChip, InlineFilterInput};
 pub use flash_alert::FlashError;
 pub use format::{
-    clean_browse_snippet, format_bytes, format_email_date, format_file_type_label,
-    format_relative_future, format_relative_past, format_short_date, middle_truncate_filename,
+    SHORT_MONTHS, clean_browse_snippet, format_bytes, format_email_date, format_file_type_label,
+    format_relative_future, format_relative_past, format_short_date, format_short_date_with_year,
+    middle_truncate_filename, start_of_today_ms,
 };
 pub use hooks::{
-    AliveGuard, GenCounter, JsTimeoutHandle, has_blocking_dialog, is_typing_target,
-    restore_focus_deferred, set_js_timeout, trap_dialog_tab,
+    AliveGuard, FileDropTracker, GenCounter, JsTimeoutHandle, TimerSlot, capture_active_element,
+    consume_spa_click, drag_has_files, focus_inline_filter_input, has_blocking_dialog,
+    is_plain_primary_click, is_typing_target, restore_focus_deferred, set_js_timeout,
+    trap_dialog_tab, try_blur, try_focus,
 };
 pub use icon::{Icon, IconName, IconSize};
 pub use markdown_view::MarkdownBodyView;
 pub use mascot::{FolderMascot, MascotScene};
-pub use quiet_controls::{QuietCheckbox, SecretFileOption, ToggleSwitch};
+pub use quiet_controls::{FlushRadioRow, QuietCheckbox, SecretFileOption, ToggleSwitch};
+pub use section::{EmptyState, LoadingBox, SectionHead};
 
 /// Best-effort browser effects must not log user data or JavaScript exceptions.
 pub fn report_browser_error<T, E>(result: Result<T, E>, action: &'static str) {

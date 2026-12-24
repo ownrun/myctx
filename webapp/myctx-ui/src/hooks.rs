@@ -96,6 +96,141 @@ pub fn try_focus(el: &web_sys::HtmlElement) -> bool {
     focused
 }
 
+/// Best-effort blur helper that logs errors consistently.
+pub fn try_blur(el: &web_sys::HtmlElement) {
+    crate::report_browser_error(el.blur(), "blur element");
+}
+
+/// Capture the currently focused `HtmlElement` (for restoring focus when a modal closes).
+pub fn capture_active_element() -> Option<web_sys::HtmlElement> {
+    web_sys::window()
+        .and_then(|w| w.document())
+        .and_then(|d| d.active_element())
+        .and_then(|el| el.dyn_into::<web_sys::HtmlElement>().ok())
+}
+
+/// Returns `true` for an unmodified primary mouse click (left button, no Cmd/Ctrl/Shift/Alt).
+pub fn is_plain_primary_click(ev: &web_sys::MouseEvent) -> bool {
+    ev.button() == 0 && !ev.meta_key() && !ev.ctrl_key() && !ev.shift_key() && !ev.alt_key()
+}
+
+/// If `ev` is an unmodified primary mouse click, calls `prevent_default()` and returns `true`.
+/// Use on `<a href=...>` links so browser middle-click / Cmd-click keep native tab opening.
+pub fn consume_spa_click(ev: &web_sys::MouseEvent) -> bool {
+    if !is_plain_primary_click(ev) {
+        return false;
+    }
+    ev.prevent_default();
+    true
+}
+
+/// Focus and select the active view's inline keyword filter input (`input[data-inline-filter="true"]`).
+pub fn focus_inline_filter_input() -> bool {
+    let Some(el) = web_sys::window().and_then(|w| w.document()).and_then(|d| {
+        d.query_selector("input[data-inline-filter=\"true\"]")
+            .ok()
+            .flatten()
+    }) else {
+        return false;
+    };
+    if let Ok(input) = el.dyn_into::<web_sys::HtmlInputElement>()
+        && try_focus(&input)
+    {
+        input.select();
+        return true;
+    }
+    false
+}
+
+/// Returns `true` when a drag event carries filesystem `Files`.
+pub fn drag_has_files(ev: &web_sys::DragEvent) -> bool {
+    ev.data_transfer().is_some_and(|dt| {
+        dt.types()
+            .iter()
+            .any(|t| t.as_string().as_deref() == Some("Files"))
+    })
+}
+
+/// `Copy` drag-depth tracker for file dropzones so child-element enter/leave events
+/// do not cause drop-overlay flicker.
+#[derive(Clone, Copy)]
+pub struct FileDropTracker {
+    depth: StoredValue<i32>,
+    active: ReadSignal<bool>,
+    set_active: WriteSignal<bool>,
+}
+
+impl FileDropTracker {
+    pub fn new() -> Self {
+        let (active, set_active) = signal(false);
+        Self {
+            depth: StoredValue::new(0),
+            active,
+            set_active,
+        }
+    }
+
+    pub fn is_dragging(self) -> bool {
+        self.active.get()
+    }
+
+    pub fn signal(self) -> ReadSignal<bool> {
+        self.active
+    }
+
+    pub fn reset(self) {
+        let _ = self.depth.try_set_value(0);
+        let _ = self.set_active.try_set(false);
+    }
+
+    pub fn on_dragenter(self, ev: &web_sys::DragEvent, enabled: bool) {
+        if enabled && drag_has_files(ev) {
+            ev.prevent_default();
+            let next = self.depth.try_get_value().unwrap_or(0) + 1;
+            let _ = self.depth.try_set_value(next);
+            let _ = self.set_active.try_set(true);
+        }
+    }
+
+    pub fn on_dragover(self, ev: &web_sys::DragEvent, enabled: bool) {
+        if enabled && drag_has_files(ev) {
+            ev.prevent_default();
+            if let Some(dt) = ev.data_transfer() {
+                dt.set_drop_effect("copy");
+            }
+            let _ = self.set_active.try_set(true);
+        }
+    }
+
+    pub fn on_dragleave(self, ev: &web_sys::DragEvent, enabled: bool) {
+        if enabled && drag_has_files(ev) {
+            let next = (self.depth.try_get_value().unwrap_or(0) - 1).max(0);
+            let _ = self.depth.try_set_value(next);
+            if next == 0 {
+                let _ = self.set_active.try_set(false);
+            }
+        }
+    }
+
+    pub fn on_drop(self, ev: &web_sys::DragEvent, enabled: bool) -> Option<web_sys::File> {
+        self.reset();
+        if !enabled {
+            return None;
+        }
+        let dt = ev.data_transfer()?;
+        let list = dt.files()?;
+        let file = list.get(0)?;
+        ev.prevent_default();
+        Some(file)
+    }
+}
+
+impl Default for FileDropTracker {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 pub fn scroll_into_view_deferred(id: String) {
     crate::report_browser_error(
         set_timeout_with_handle(
@@ -250,4 +385,49 @@ where
         _cb: closure,
         cleared: false,
     })
+}
+
+/// `Copy` owner-scoped replaceable one-shot timer backed by [`JsTimeoutHandle`].
+/// Automatically cancels any pending timer when replaced or when the owner cleans up.
+#[derive(Clone, Copy)]
+pub struct TimerSlot(StoredValue<Option<JsTimeoutHandle>, LocalStorage>);
+
+impl TimerSlot {
+    pub fn new() -> Self {
+        let slot = StoredValue::new_local(Option::<JsTimeoutHandle>::None);
+        on_cleanup(move || {
+            let _ = slot.try_update_value(|h| {
+                if let Some(handle) = h.take() {
+                    handle.clear();
+                }
+            });
+        });
+        Self(slot)
+    }
+
+    pub fn clear(self) {
+        let _ = self.0.try_update_value(|h| {
+            if let Some(handle) = h.take() {
+                handle.clear();
+            }
+        });
+    }
+
+    pub fn schedule<F>(self, delay_ms: u32, cb: F)
+    where
+        F: FnOnce() + 'static,
+    {
+        let _ = self.0.try_update_value(|h| {
+            if let Some(handle) = h.take() {
+                handle.clear();
+            }
+            *h = set_js_timeout(cb, delay_ms);
+        });
+    }
+}
+
+impl Default for TimerSlot {
+    fn default() -> Self {
+        Self::new()
+    }
 }

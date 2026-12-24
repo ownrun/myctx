@@ -20,9 +20,9 @@ use myctx_http_client::upload::{
 use myctx_http_client::{ApiClientError, ConsoleApi, build_file_download_url};
 use myctx_types::{ShortDescription, UploadFilename};
 use myctx_ui::{
-    AliveGuard, ConfirmDialogSpec, ConfirmModal, GenCounter, Icon, IconName, IconSize,
-    PreviewTarget, SecretFileOption, format_bytes, format_file_type_label, format_relative_past,
-    middle_truncate_filename,
+    AliveGuard, ConfirmDialogSpec, ConfirmModal, FileDropTracker, GenCounter, Icon, IconName,
+    IconSize, PreviewTarget, SecretFileOption, format_bytes, format_file_type_label,
+    format_relative_past, middle_truncate_filename,
 };
 use myctx_wire::agents::{ApprovalDecision, SecretApprovalView};
 use myctx_wire::auth::UploadCapabilitiesView;
@@ -425,7 +425,8 @@ pub fn AttachmentsPanel(
     let active_file_handle = StoredValue::new_local(Option::<web_sys::File>::None);
     let run_tracker = StoredValue::new_local(Rc::new(RefCell::new(RunTrackerInner::default())));
 
-    let (drag_over, set_drag_over) = signal(false);
+    let drop_tracker = FileDropTracker::new();
+    let drag_over = drop_tracker.signal();
     let (busy_file, set_busy_file) = signal(Option::<Uuid>::None);
     let (open_history_file, set_open_history_file) = signal(Option::<Uuid>::None);
     let (file_history, set_file_history) =
@@ -1770,56 +1771,17 @@ pub fn AttachmentsPanel(
     let max_upload_label =
         (uploads.max_blob_bytes > 0).then(|| format_bytes(uploads.max_blob_bytes));
     let max_upload_label_empty = max_upload_label.clone();
-    let drag_depth = StoredValue::new(0i32);
 
     view! {
         <section
             class="files-view"
             class:files-view-dragging=move || drag_over.get()
             aria-label="Attached files"
-            on:dragenter=move |ev: ev::DragEvent| {
-                if !can_upload() {
-                    return;
-                }
-                let has_files = ev
-                    .data_transfer()
-                    .is_some_and(|dt| dt.types().iter().any(|t| t.as_string().as_deref() == Some("Files")));
-                if has_files {
-                    ev.prevent_default();
-                    let next = drag_depth.get_value() + 1;
-                    drag_depth.set_value(next);
-                    set_drag_over.set(true);
-                }
-            }
-            on:dragover=move |ev: ev::DragEvent| {
-                if !can_upload() {
-                    return;
-                }
-                if let Some(dt) = ev.data_transfer() {
-                    let has_files = dt.types().iter().any(|t| t.as_string().as_deref() == Some("Files"));
-                    if has_files {
-                        ev.prevent_default();
-                        dt.set_drop_effect("copy");
-                        set_drag_over.set(true);
-                    }
-                }
-            }
-            on:dragleave=move |_| {
-                let next = (drag_depth.get_value() - 1).max(0);
-                drag_depth.set_value(next);
-                if next == 0 {
-                    set_drag_over.set(false);
-                }
-            }
+            on:dragenter=move |ev: ev::DragEvent| drop_tracker.on_dragenter(&ev, can_upload())
+            on:dragover=move |ev: ev::DragEvent| drop_tracker.on_dragover(&ev, can_upload())
+            on:dragleave=move |ev: ev::DragEvent| drop_tracker.on_dragleave(&ev, can_upload())
             on:drop=move |ev: ev::DragEvent| {
-                drag_depth.set_value(0);
-                set_drag_over.set(false);
-                if can_upload()
-                    && let Some(dt) = ev.data_transfer()
-                    && let Some(list) = dt.files()
-                    && let Some(file) = list.get(0)
-                {
-                    ev.prevent_default();
+                if let Some(file) = drop_tracker.on_drop(&ev, can_upload()) {
                     stage_choice(file, None, None);
                 }
             }

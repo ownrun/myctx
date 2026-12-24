@@ -12,6 +12,7 @@ use myctx_types::{CircleName, ShortDescription, SpaceName, Username};
 use myctx_ui::{
     AliveGuard, ConfirmDialogSpec, ConfirmModal, DropdownAlign, DropdownMenu, DropdownOption,
     DropdownSize, DropdownVariant, FolderMascot, GenCounter, Icon, IconName, IconSize, MascotScene,
+    ToggleSwitch,
 };
 use myctx_wire::circles::{
     AclRole, CreateCircleRequest, InviteCircleMemberRequest, SetRoleRequest,
@@ -886,16 +887,12 @@ pub fn CirclesView(
                                     "Every circle owner automatically co-owns new documents added here."
                                 </div>
                             </div>
-                            <button
-                                type="button"
-                                role="switch"
-                                aria-checked=move || if create_auto_co_own.get() { "true" } else { "false" }
-                                aria-label="Toggle joint ownership"
-                                class="toggle-switch"
-                                class:toggle-switch-off=move || !create_auto_co_own.get()
-                                disabled=move || creating.get()
-                                on:click=move |_| set_create_auto_co_own.update(|v| *v = !*v)
-                            ></button>
+                            <ToggleSwitch
+                                checked=create_auto_co_own
+                                aria_label="Toggle joint ownership"
+                                disabled=creating
+                                on_toggle=Callback::new(move |()| set_create_auto_co_own.update(|v| *v = !*v))
+                            />
                         </div>
 
                         <div class="circles-form-footer">
@@ -1122,34 +1119,22 @@ pub fn CirclesView(
                                             "Every circle owner automatically co-owns new documents added here."
                                         </div>
                                     </div>
-                                    <button
-                                        type="button"
-                                        role="switch"
-                                        aria-checked=move || {
-                                            let checked = if can_edit_settings {
+                                    <ToggleSwitch
+                                        checked=Signal::derive(move || {
+                                            if can_edit_settings {
                                                 edit_auto_co_own.get()
                                             } else {
                                                 orig_co_own
-                                            };
-                                            if checked { "true" } else { "false" }
-                                        }
-                                        aria-label="Toggle joint ownership"
-                                        class="toggle-switch"
-                                        class:toggle-switch-off=move || {
-                                            let checked = if can_edit_settings {
-                                                edit_auto_co_own.get()
-                                            } else {
-                                                orig_co_own
-                                            };
-                                            !checked
-                                        }
-                                        disabled=move || !can_edit_settings || is_circle_busy.get()
-                                        on:click=move |_| {
+                                            }
+                                        })
+                                        aria_label="Toggle joint ownership"
+                                        disabled=Signal::derive(move || !can_edit_settings || is_circle_busy.get())
+                                        on_toggle=Callback::new(move |()| {
                                             if can_edit_settings {
                                                 set_edit_auto_co_own.update(|v| *v = !*v);
                                             }
-                                        }
-                                    ></button>
+                                        })
+                                    />
                                 </div>
 
                                 <Show when=settings_dirty>

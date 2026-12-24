@@ -8,8 +8,7 @@ use myctx_ui::ConfirmDialogSpec;
 use myctx_wire::agents::SecretApprovalView;
 use myctx_wire::content::ApprovalAction;
 use uuid::Uuid;
-use wasm_bindgen::closure::Closure;
-use wasm_bindgen::{JsCast, JsValue};
+use wasm_bindgen::JsValue;
 
 /// Shared approval collection owned by `AgentsSettingsView` and passed into an embedded
 /// `SecretApprovalsView` so both stay synchronized without duplicate fetches.
@@ -21,58 +20,6 @@ pub struct SharedApprovals {
     pub error: ReadSignal<Option<ApiClientError>>,
     pub now_ms: ReadSignal<f64>,
     pub refresh: Callback<()>,
-}
-
-/// Lifecycle-safe browser `setTimeout` guard preserving the opaque JS timer handle so
-/// >32-bit synthetic clock IDs (such as Playwright `page.clock`) are never truncated.
-pub struct TimeoutHandle {
-    pub(super) handle: Option<JsValue>,
-    pub(super) _callback: Option<Closure<dyn FnMut()>>,
-}
-
-impl TimeoutHandle {
-    pub fn schedule(delay_ms: u32, callback: impl FnOnce() + 'static) -> Option<Self> {
-        let window = web_sys::window()?;
-        let set_timeout = js_sys::Reflect::get(&window, &JsValue::from_str("setTimeout")).ok()?;
-        let set_fn = set_timeout.dyn_into::<js_sys::Function>().ok()?;
-        let mut cb_opt = Some(callback);
-        let closure = Closure::wrap(Box::new(move || {
-            if let Some(cb) = cb_opt.take() {
-                cb();
-            }
-        }) as Box<dyn FnMut()>);
-        let handle = set_fn
-            .call2(
-                &window,
-                closure.as_ref().unchecked_ref(),
-                &JsValue::from_f64(f64::from(delay_ms)),
-            )
-            .ok()?;
-        Some(Self {
-            handle: Some(handle),
-            _callback: Some(closure),
-        })
-    }
-
-    pub(super) fn cancel(&mut self) {
-        if let Some(handle) = self.handle.take()
-            && let Some(window) = web_sys::window()
-            && let Ok(clear_val) = js_sys::Reflect::get(&window, &JsValue::from_str("clearTimeout"))
-            && let Ok(clear_fn) = clear_val.dyn_into::<js_sys::Function>()
-        {
-            myctx_ui::report_browser_error(
-                clear_fn.call1(&window, &handle),
-                "clear approval timer",
-            );
-        }
-        self._callback = None;
-    }
-}
-
-impl Drop for TimeoutHandle {
-    fn drop(&mut self) {
-        self.cancel();
-    }
 }
 
 /// Compute the delay in milliseconds until the next clock update given future expiry timestamps
