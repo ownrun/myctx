@@ -54,7 +54,7 @@ document and vault permissions inside the existing user transaction.
 
 | State held by the issuing process | Durable replacement |
 | --- | --- |
-| [Download links](../../server/myctx-files/src/capability.rs) | Store the token digest, file, caller, agent, original scopes, issue time and expiry. The latest activation replaces the browser nonce digest. Check the current cookie and access on every read, including ranges. |
+| [Download links](../../server/myctx-files/src/capability.rs) | Store the token digest, file, caller, agent, original scopes, issue time and expiry. The latest activation replaces the browser nonce digest. Check the current cookie, or a program's token header, and access on every read, including ranges. |
 | [Approved file links](../../server/myctx-mcp/src/tools/secrets.rs) | Store the approval ID and the verified agent identity and connection binding captured when MCP issued the link. |
 | [Upload reservations](../../server/myctx-files/src/capability.rs) | Persist the caller, target document and replacement, description, audit reason, retry count, claim and expiry. Apply the same rules to forms, raw uploads and multipart initialization. |
 | [Issuance windows and capacity](../../server/myctx-files/src/capability.rs) | Serialize issuance per owner in a short transaction. Keep timestamped issuance records through the rate window even after redemption, eviction or expiry. Count active links across replicas. |
@@ -81,7 +81,8 @@ Expiry must work even when cleanup stops.
 ### 2.2 Which links can I reuse?
 
 Ordinary downloads allow repeat reads with the latest
-activation cookie and current access.
+activation cookie and current access. Programs send the link token in a
+header [instead of the cookie](0009-large-file-delivery.md#221-outside-the-browser).
 
 The steps with a double border consume the link in the
 same transaction as the action shown.
@@ -90,7 +91,7 @@ same transaction as the action shown.
 flowchart LR
     accTitle: Reusing a link after an interruption
     accDescr: Ordinary downloads allow repeat reads. Secret downloads spend the link before streaming. A single upload can retry before publication within its limits. Multipart retries resume the same session.
-    O["Ordinary download"] --> OC["Check cookie and access"] --> Read["Repeat until expiry"]
+    O["Ordinary download"] --> OC["Check cookie or header, and access"] --> Read["Repeat until expiry"]
     D["Secret download"] --> DC[["Apply approval, log read"]] --> DS["Stream fails?<br/>Get a new link"]
     U["Single upload"] --> ST["Stage file"]
     ST -->|Success| UC[["Publish file"]]

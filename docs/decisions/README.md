@@ -9,6 +9,8 @@ These records explain why we chose a design. For current behavior see
 
 **Proposed** &nbsp; [Give each person their own document keys](0008-document-keys.md)
 
+**Proposed** &nbsp; [Deliver large files as resumable downloads](0009-large-file-delivery.md)
+
 <a name="accepted-decisions"></a>
 
 ## 1. Accepted decisions

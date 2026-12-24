@@ -2,7 +2,7 @@ use std::sync::Arc;
 
 use axum::body::Body;
 use axum::extract::{Path, Query, State};
-use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
+use axum::http::{HeaderMap, HeaderValue, Method, StatusCode, header};
 use axum::response::{Html, IntoResponse, Response};
 use bytes::Bytes;
 use chrono::Utc;
@@ -10,7 +10,7 @@ use cookie::time::Duration as CookieDuration;
 use cookie::{Cookie, SameSite};
 use myctx_core::db::TxContext;
 use myctx_core::error::AppError;
-use myctx_core::types::{BlobRef, DownloadState};
+use myctx_core::types::{BlobRef, DownloadCap, DownloadState};
 use myctx_files::capability::generate_nonce_128;
 use myctx_files::{download::load_legacy_inline_file_bytes, is_inline_preview_allowed};
 use serde::Deserialize;
@@ -76,7 +76,7 @@ pub async fn get_download_interstitial(
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<meta name="referrer" content="no-referrer">
+<meta name="referrer" content="strict-origin">
 <title>myctx - Open File</title>
 <style>
 body{{font-family:-apple-system,BlinkMacSystemFont,sans-serif;max-width:460px;margin:48px auto;padding:0 20px;color:#111;background:#fafafa}}
@@ -256,12 +256,9 @@ async fn serve_download_raw(
     req_headers: HeaderMap,
     is_head: bool,
 ) -> Response {
-    let Some(cap) = (match state.links().get_download(&tok).await {
+    let cap = match link(&state, &tok).await {
         Ok(cap) => cap,
-        Err(e) => return e.into_response(),
-    }) else {
-        return AppError::NotFound("Download link is invalid or expired.".to_string())
-            .into_response();
+        Err(err) => return err.into_response(),
     };
 
     // Constant-time verification of the browser activation cookie
@@ -285,6 +282,54 @@ async fn serve_download_raw(
         return AppError::Forbidden("Invalid download session cookie.".to_string()).into_response();
     }
 
+    let force_dl = query
+        .dl
+        .as_deref()
+        .is_some_and(|v| v.trim() == "1" || v.eq_ignore_ascii_case("true"));
+    serve_link(&state, cap, &req_headers, is_head, force_dl).await
+}
+
+/// `GET`/`HEAD /f/raw`: programs send the link token in `Authorization`, so it never
+/// enters a URL. Browsers use `/f/{tok}` instead.
+pub async fn program_download(
+    State(state): State<Arc<FilesState>>,
+    method: Method,
+    headers: HeaderMap,
+) -> Response {
+    let token = headers
+        .get(header::AUTHORIZATION)
+        .and_then(|value| value.to_str().ok())
+        .and_then(|value| value.split_once(' '))
+        .filter(|(scheme, _)| scheme.eq_ignore_ascii_case("bearer"))
+        .map(|(_, token)| token.trim());
+    let (Some(token), false) = (token, headers.contains_key(header::ORIGIN)) else {
+        return AppError::Forbidden(
+            "Send the download token in the Authorization header, without Origin.".to_string(),
+        )
+        .into_response();
+    };
+    match link(&state, token).await {
+        Ok(cap) => serve_link(&state, cap, &headers, method == Method::HEAD, true).await,
+        Err(err) => err.into_response(),
+    }
+}
+
+async fn link(state: &FilesState, tok: &str) -> Result<DownloadCap, AppError> {
+    state
+        .links()
+        .get_download(tok)
+        .await?
+        .ok_or_else(|| AppError::NotFound("Download link is invalid or expired.".to_string()))
+}
+
+/// Recheck access and send the file. Callers must authenticate the request first.
+async fn serve_link(
+    state: &FilesState,
+    cap: DownloadCap,
+    req_headers: &HeaderMap,
+    is_head: bool,
+    force_dl: bool,
+) -> Response {
     // Re-enforce RLS at download time (reads metadata only on main pool)
     let tx_ctx = TxContext::read_only(
         cap.user_id,
@@ -303,10 +348,6 @@ async fn serve_download_raw(
         Err(err) => return err.into_response(),
     };
 
-    let force_dl = query
-        .dl
-        .as_deref()
-        .is_some_and(|v| v.trim() == "1" || v.eq_ignore_ascii_case("true"));
     let inline = !force_dl && is_inline_preview_allowed(&file_meta.mime_type);
 
     // Path 1: Server-owned managed blob (`blob:sha256/<64-hex>` or `store:<name>/v1/<uuidv7>`)
@@ -320,7 +361,7 @@ async fn serve_download_raw(
             &file_meta.checksum,
         );
         let request = match blob
-            .request(&state.transfers, &req_headers, is_head, false)
+            .request(&state.transfers, req_headers, is_head, false)
             .await
         {
             Ok(req) => req,

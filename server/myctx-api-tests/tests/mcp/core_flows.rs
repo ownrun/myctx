@@ -1,5 +1,5 @@
 use anyhow::{Context, Result};
-use http::{StatusCode, header};
+use http::{Method, StatusCode, header};
 use myctx::types::parse_blob_sha256_uri;
 use myctx::validated::UserId;
 use myctx_postgres_tests::begin_role_tx;
@@ -352,7 +352,7 @@ pub async fn tools_and_rls(
     let decision = json!({"action":"once"});
     assert_eq!(
         env.sources_api(
-            http::Method::POST,
+            Method::POST,
             &path,
             Some(&alice.cookie),
             None,
@@ -999,6 +999,8 @@ pub async fn file_transfers(
     assert!(header_str(&u_get, &header::CONTENT_SECURITY_POLICY)?.contains("script-src 'nonce-"));
     let u_html = u_get.text().await?;
     assert!(u_html.contains("Attach File"));
+    // `no-referrer` makes browsers submit the form with `Origin: null`, which is refused.
+    assert!(u_html.contains(r#"<meta name="referrer" content="strict-origin">"#));
     assert!(
         !u_html.contains("Private Scan"),
         "GET /u/<tok> must not leak private document titles to unauthenticated unfurlers"
@@ -1085,6 +1087,7 @@ pub async fn file_transfers(
     assert!(header_str(&f_get, &header::CONTENT_TYPE)?.starts_with("text/html"));
     let f_html = f_get.text().await?;
     assert!(!f_html.contains("%PDF-1.4"));
+    assert!(f_html.contains(r#"<meta name="referrer" content="strict-origin">"#));
     assert!(!f_html.contains("passport.pdf"));
 
     // Step 2: POST /f/<tok> -> 303 See Other + lc_dl cookie
@@ -1134,6 +1137,67 @@ pub async fn file_transfers(
         pdf_bytes.len().to_string()
     );
 
+    // Programs read the same link in chunks, with the token in a header instead of the URL.
+    let program_url = json_str(&gf_out, "raw_download_url")?.to_string();
+    assert_eq!(program_url, env.url("/f/raw"));
+    let program_auth = json_str(&gf_out, "raw_download_header")?
+        .strip_prefix("Authorization: ")
+        .context("header name")?
+        .to_string();
+    let program = |method: Method| {
+        env.http
+            .request(method, &program_url)
+            .header(header::AUTHORIZATION, &program_auth)
+    };
+    let last = pdf_bytes.len() - 1;
+    for (start, end) in [(0, 19), (20, 39), (40, last)] {
+        let chunk = program(Method::GET)
+            .header(header::RANGE, format!("bytes={start}-{}", start + 19))
+            .send()
+            .await?;
+        assert_eq!(chunk.status(), StatusCode::PARTIAL_CONTENT);
+        assert_eq!(
+            header_str(&chunk, &header::CONTENT_RANGE)?,
+            format!("bytes {start}-{end}/{}", pdf_bytes.len())
+        );
+        assert_eq!(chunk.bytes().await?.as_ref(), &pdf_bytes[start..=end]);
+    }
+    let whole = program(Method::GET).send().await?;
+    assert_eq!(whole.status(), StatusCode::OK);
+    assert!(header_str(&whole, &header::CONTENT_DISPOSITION)?.starts_with("attachment"));
+    assert_eq!(whole.bytes().await?.as_ref(), pdf_bytes);
+    let head = program(Method::HEAD).send().await?;
+    assert_eq!(head.status(), StatusCode::OK);
+    assert_eq!(
+        header_str(&head, &header::CONTENT_LENGTH)?,
+        pdf_bytes.len().to_string()
+    );
+    for (request, status) in [
+        (env.http.get(&program_url), StatusCode::FORBIDDEN),
+        (
+            env.http
+                .get(&program_url)
+                .header(header::COOKIE, &cookie_pair),
+            StatusCode::FORBIDDEN,
+        ),
+        (
+            program(Method::GET).header(header::ORIGIN, "https://evil.example"),
+            StatusCode::FORBIDDEN,
+        ),
+        (
+            env.http.get(&program_url).bearer_auth("wrong"),
+            StatusCode::NOT_FOUND,
+        ),
+        (
+            env.http
+                .get(&raw_url)
+                .header(header::AUTHORIZATION, &program_auth),
+            StatusCode::FORBIDDEN,
+        ),
+    ] {
+        assert_eq!(request.send().await?.status(), status);
+    }
+
     // A link created before a file restriction must obey it on the next read.
     let alice = env.alice_web().await?;
     let directory = alice.get_json("/api/agents").await?;
@@ -1160,6 +1224,10 @@ pub async fn file_transfers(
         .send()
         .await?;
     assert_eq!(blocked.status(), StatusCode::NOT_FOUND);
+    assert_eq!(
+        program(Method::GET).send().await?.status(),
+        StatusCode::NOT_FOUND
+    );
     env.tool_err(
         alice_jwt,
         "get_file",
@@ -1184,6 +1252,10 @@ pub async fn file_transfers(
         .send()
         .await?;
     assert_eq!(blocked.status(), StatusCode::NOT_FOUND);
+    assert_eq!(
+        program(Method::GET).send().await?.status(),
+        StatusCode::NOT_FOUND
+    );
     env.tool_err(
         alice_jwt,
         "get_file",
@@ -1216,6 +1288,21 @@ pub async fn file_transfers(
     let duplicate = env.tool_ok(alice_jwt, "get_secret", retry.clone()).await?;
     assert!(first.get("grant_id").is_none());
     let url = json_str(&first, "download_url")?;
+    // The program route must neither serve nor spend an approved single-use link.
+    let single_use = url
+        .trim_end_matches("/secret")
+        .rsplit('/')
+        .next()
+        .context("token")?;
+    assert_eq!(
+        env.http
+            .get(&program_url)
+            .bearer_auth(single_use)
+            .send()
+            .await?
+            .status(),
+        StatusCode::NOT_FOUND
+    );
     assert_eq!(
         env.http.get(url).send().await?.status(),
         StatusCode::METHOD_NOT_ALLOWED

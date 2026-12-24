@@ -94,6 +94,11 @@ pub struct GetFileOutput {
     pub document_archived: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub download_url: Option<String>,
+    /// For programs. Holds no token, unlike `download_url`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub raw_download_url: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub raw_download_header: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub download_expires_at: Option<DateTime<Utc>>,
     pub inline_image_included: bool,

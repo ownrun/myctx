@@ -77,7 +77,7 @@ impl MakeRequestId for UuidV7RequestId {
 /// - `/.well-known/oauth-protected-resource{,/mcp}` (permissive CORS), `/oauth/callback`, and `/oauth/backchannel-logout/{provider_id}` (30s timeout)
 /// - `/invite/{token}` and `POST /invite/accept` (30s timeout, 4 KiB body cap)
 /// - `/mcp` (`rmcp 3.13` stateless Streamable HTTP + external-AS Bearer JWT + strict CORS + 30s timeout + concurrency limit)
-/// - `/f/{tok}`, `/f/{tok}/raw`, `/u/{tok}`, `/u/{tok}/raw` (120s timeout; route-scoped streaming body limit)
+/// - `/f/{tok}`, `/f/{tok}/raw`, `/f/raw`, `/u/{tok}`, `/u/{tok}/raw` (120s timeout; route-scoped streaming body limit)
 /// - `/healthz` (unauthenticated liveness) & `/readyz` (rejects proxied requests via `X-Forwarded-*`)
 /// - Safe `TraceLayer` + `UUIDv7` `x-request-id` logging ONLY redacted `uri.path()` (never query strings or secrets).
 pub fn build_app(components: ServerComponents) -> Result<Router> {
@@ -584,7 +584,7 @@ blob_dir = "{}"
     }
 
     #[tokio::test]
-    async fn raw_upload_route_rejects_origin_and_emits_no_cors_headers() -> anyhow::Result<()> {
+    async fn raw_routes_reject_origins_and_emit_no_cors_headers() -> anyhow::Result<()> {
         let (app, _config, _blob_dir) = test_app()?;
 
         // Cross-origin PUT /u/<tok>/raw -> 403 Forbidden with zero CORS headers
@@ -606,22 +606,25 @@ blob_dir = "{}"
                 .contains_key(header::ACCESS_CONTROL_ALLOW_ORIGIN)
         );
 
-        // OPTIONS preflight on /u/<tok>/raw -> 405 Method Not Allowed with zero CORS headers
-        let resp_opt = app
-            .oneshot(
-                Request::builder()
-                    .method(Method::OPTIONS)
-                    .uri("/u/test-tok/raw")
-                    .header(header::ORIGIN, "https://claude.ai")
-                    .body(Body::empty())?,
-            )
-            .await?;
-        assert_eq!(resp_opt.status(), StatusCode::METHOD_NOT_ALLOWED);
-        assert!(
-            !resp_opt
-                .headers()
-                .contains_key(header::ACCESS_CONTROL_ALLOW_ORIGIN)
-        );
+        // OPTIONS preflight -> 405 Method Not Allowed with zero CORS headers
+        for uri in ["/u/test-tok/raw", "/f/raw"] {
+            let resp_opt = app
+                .clone()
+                .oneshot(
+                    Request::builder()
+                        .method(Method::OPTIONS)
+                        .uri(uri)
+                        .header(header::ORIGIN, "https://claude.ai")
+                        .body(Body::empty())?,
+                )
+                .await?;
+            assert_eq!(resp_opt.status(), StatusCode::METHOD_NOT_ALLOWED);
+            assert!(
+                !resp_opt
+                    .headers()
+                    .contains_key(header::ACCESS_CONTROL_ALLOW_ORIGIN)
+            );
+        }
         Ok(())
     }
 
