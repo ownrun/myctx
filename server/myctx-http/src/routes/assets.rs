@@ -22,9 +22,9 @@ pub fn router() -> ConsoleRouter {
     .route("/sources/", get(get_sources_legacy_redirect))
 }
 
-const UI_WASM_JS: &str = include_str!("../../../../webapp/myctx-web/dist/myctx-web.js");
-const UI_WASM_BG: &[u8] = include_bytes!("../../../../webapp/myctx-web/dist/myctx-web_bg.wasm");
-const UI_APP_CSS: &str = include_str!("../../../../webapp/myctx-web/dist/style.css");
+const UI_WASM_JS: &str = include_str!(env!("MYCTX_WEB_JS_PATH"));
+const UI_WASM_BG: &[u8] = include_bytes!(env!("MYCTX_WEB_WASM_PATH"));
+const UI_APP_CSS: &str = include_str!(env!("MYCTX_WEB_CSS_PATH"));
 
 const UI_CSP: &str = "default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self'; img-src 'self'; frame-src 'self'; connect-src 'self'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'";
 const IMMUTABLE_CACHE_CONTROL: &str = "public, max-age=31536000, immutable";

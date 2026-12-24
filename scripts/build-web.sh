@@ -1,22 +1,12 @@
 #!/usr/bin/env bash
-# Build the optimized Leptos WebAssembly bundle with deterministic path remapping,
-# verify dist binary hygiene, and refresh webapp/myctx-web/dist/build-manifest.json.
+# Build the optimized Leptos WebAssembly bundle with deterministic path remapping
+# and verify dist binary hygiene.
 set -euo pipefail
 
 repo_root_logical="$(cd "$(dirname "$0")/.." && pwd -L)"
 repo_root_physical="$(cd "$(dirname "$0")/.." && pwd -P)"
 cargo_home="${CARGO_HOME:-${HOME:+${HOME}/.cargo}}"
 rustc_sysroot="$(rustc --print sysroot)"
-
-write_manifest=1
-trunk_args=()
-for arg in "$@"; do
-  if [[ "$arg" == "--no-manifest" ]]; then
-    write_manifest=0
-  else
-    trunk_args+=("$arg")
-  fi
-done
 
 # rustc evaluates --remap-path-prefix in reverse order (last match wins), so place
 # least-specific prefixes first and most-specific workspace/cargo/sysroot prefixes last.
@@ -46,7 +36,7 @@ encoded_rustflags="$(IFS=$'\x1f'; printf '%s' "${encoded_parts[*]}")"
   cd "$repo_root_physical/webapp/myctx-web"
   unset RUSTFLAGS
   CARGO_INCREMENTAL=0 CARGO_ENCODED_RUSTFLAGS="$encoded_rustflags" \
-    trunk build --locked --release "${trunk_args[@]+"${trunk_args[@]}"}"
+    trunk build --locked --release "$@"
 )
 
 # Trunk >=0.22 creates a lock file inside dist/; remove it so dist/ stays clean.
@@ -54,9 +44,5 @@ rm -f "$repo_root_physical/webapp/myctx-web/dist/.trunk-lock"
 
 (
   cd "$repo_root_physical"
-  if [[ "$write_manifest" -eq 1 ]]; then
-    python3 scripts/check.py --write-web-manifest
-  else
-    python3 scripts/check.py --dist-hygiene
-  fi
+  python3 scripts/check.py --dist-hygiene
 )

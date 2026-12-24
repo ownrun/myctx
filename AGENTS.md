@@ -37,7 +37,7 @@ Repo conventions and verification gates for contributors and coding agents worki
 - **HTTP boundaries:** Keep Axum handlers, browser pages, response headers and status mapping in `myctx-http`. Keep file storage, OAuth and session operations independent of Axum. See the [dependency checks](.github/ci/dependencies.sh).
 - **Standalone blob engine:** Keep `myctx-blobs` extractable as an independent OSS crate: preserve the design boundary documented in [`server/myctx-blobs/src/lib.rs`](server/myctx-blobs/src/lib.rs) (no `unsafe`, no `axum`/`sqlx`/DB/app coupling, app-agnostic public types and errors).
 - **Docs single source of truth:** Never duplicate volatile facts (role/tool/migration counts, CLI subcommand lists, vendor/client/directory inventories, SQL object lists, or numeric defaults) outside the file or code that owns them; link to the owning file or `--help` instead.
-- **Web Console UI:** Whenever editing `webapp/` or `domain/` inputs to the web bundle, run `./scripts/build-web.sh` and commit the updated `webapp/myctx-web/dist/`.
+- **Web Console UI:** `webapp/myctx-web/dist/` is generated (gitignored) by `./scripts/build-web.sh`. Debug server builds embed placeholder UI assets when `dist/` is absent; release builds (`--release` or `MYCTX_REQUIRE_WEB_DIST=1`) require running `./scripts/build-web.sh` first.
 - **Performance fixes:** Add a regression test that reproduces the unnecessary work. Count requests, database operations or concurrent tasks where possible. Keep elapsed times as diagnostics when runner load can affect them.
 
 ## Docs SSOT Ownership Map
