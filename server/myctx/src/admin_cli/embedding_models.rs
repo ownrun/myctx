@@ -19,6 +19,8 @@ pub enum ModelAction {
     Add { name: String },
     /// Switch to a fully indexed model and keep the previous one warm.
     Activate { name: String },
+    /// Set how far a semantic match may be, from 0 (identical) to 2. Applies to new searches.
+    Cutoff { name: String, distance: f64 },
     /// Stop maintaining an inactive model and retain its vectors.
     Retire { name: String },
     /// Permanently remove a retired model's vectors.
@@ -66,21 +68,26 @@ async fn coverage(conn: &mut PgConnection, key: &str, protected: bool) -> Result
 }
 
 async fn report(conn: &mut PgConnection, detailed: bool, allow_secrets: bool) -> Result<()> {
-    let rows = sqlx::query("SELECT name,model,dimensions,modality,trusted_local,state,failed_passes,
-        last_failure_at::text,purged_at IS NOT NULL AS purged FROM context.embedding_models ORDER BY name")
-        .fetch_all(&mut *conn).await?;
+    let rows = sqlx::query(
+        "SELECT name,model,dimensions,modality,trusted_local,state,failed_passes,
+        last_failure_at::text,purged_at IS NOT NULL AS purged,
+        context.embedding_cutoff(model) AS cutoff FROM context.embedding_models ORDER BY name",
+    )
+    .fetch_all(&mut *conn)
+    .await?;
     if rows.is_empty() {
         println!("No registered models. Using the default provider when configured.");
     }
     for row in rows {
         let trusted = row.get::<bool, _>("trusted_local");
         println!(
-            "{} {} {} dimensions={} trusted_local={} purged={}",
+            "{} {} {} dimensions={} trusted_local={} cutoff={} purged={}",
             row.get::<String, _>("name"),
             row.get::<String, _>("state"),
             row.get::<String, _>("modality"),
             row.get::<i32, _>("dimensions"),
             trusted,
+            row.get::<f64, _>("cutoff"),
             row.get::<bool, _>("purged")
         );
         if detailed {
@@ -174,6 +181,19 @@ pub async fn run_models(
                     .execute(&mut *tx)
                     .await?;
             }
+        }
+        ModelAction::Cutoff { name, distance } => {
+            ensure!(
+                *distance > 0.0 && *distance <= 2.0,
+                "the cutoff must be above 0 and at most 2"
+            );
+            let result =
+                sqlx::query("UPDATE context.embedding_models SET max_distance=$2 WHERE name=$1")
+                    .bind(name)
+                    .bind(distance)
+                    .execute(&mut *tx)
+                    .await?;
+            ensure!(result.rows_affected() == 1, "register the profile first");
         }
         ModelAction::Retire { name } => {
             let result = sqlx::query("UPDATE context.embedding_models SET state='retired' WHERE name=$1 AND state IN ('indexing','standby')")

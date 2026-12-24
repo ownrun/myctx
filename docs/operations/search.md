@@ -89,6 +89,12 @@ myctx embeddings models activate green
 
 Activation rejects missing sources. Test with a paraphrase. The former active model stays updated on standby. To roll back, run `myctx embeddings models activate default`. If an edit is pending, wait for indexing and retry. A missing or changed active profile leaves searches on keywords until the matching configuration returns.
 
+**Adjust the cutoff.** Semantic search ignores matches beyond a cosine distance. Distances are not comparable between models, so check the cutoff that `myctx embeddings models list` shows before activating another one. Raise it if paraphrases find nothing. Lower it if unrelated documents appear. A change applies to the next search and does not re-encode anything.
+
+```sh
+myctx embeddings models cutoff green 0.6
+```
+
 **Finish the transition.** After the rollback window, retire the inactive model. Purging deletes its stored vectors permanently. Keep the registration so delayed workers cannot restore deleted vectors.
 
 ```sh

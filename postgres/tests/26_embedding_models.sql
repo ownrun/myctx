@@ -10,6 +10,12 @@ BEGIN
     END IF;
     INSERT INTO context.embedding_models(name,model,dimensions,trusted_local,state)
         VALUES ('default','v1',1024,true,'active'),('green','v2',1024,false,'indexing');
+    UPDATE context.embedding_models SET max_distance=0.8 WHERE name='green';
+    BEGIN
+        UPDATE context.embedding_models SET max_distance=0 WHERE name='green';
+        RAISE EXCEPTION 'A cutoff rejected every match';
+    EXCEPTION WHEN check_violation THEN NULL;
+    END;
     BEGIN
         UPDATE context.embedding_models SET state='active' WHERE name='green';
         RAISE EXCEPTION 'Two models became active';
@@ -33,6 +39,10 @@ BEGIN
         RAISE EXCEPTION 'Missing worker failure';
     END IF;
     SET LOCAL ROLE myctx_user;
+    IF ARRAY[context.embedding_cutoff('v1'),context.embedding_cutoff('v2'),
+             context.embedding_cutoff('unregistered')] IS DISTINCT FROM ARRAY[0.5,0.8,0.5]::float8[] THEN
+        RAISE EXCEPTION 'Each model needs its own cutoff';
+    END IF;
     IF (SELECT model FROM context.active_embedding_model()) IS DISTINCT FROM 'v1' THEN
         RAISE EXCEPTION 'Unexpected serving model';
     END IF;

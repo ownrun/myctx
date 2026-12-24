@@ -730,6 +730,21 @@ async fn lifecycle(env: &TestServer, inputs: &Mutex<Vec<String>>, doc: Uuid) -> 
         take_inputs(inputs).await,
         ["green expenses", "green expenses"]
     );
+    // Nothing is close to this query. A wider cutoff applies to one model.
+    let unrelated = || env.tool_ok(&jwt, "search_documents", json!({"query":"airfare"}));
+    let cutoff = async |name: &str, distance: f64| {
+        manage(ModelAction::Cutoff {
+            name: name.into(),
+            distance,
+        })
+        .await
+    };
+    assert_eq!(unrelated().await?["documents"], json!([]));
+    assert!(cutoff("missing", 1.5).await.is_err());
+    assert!(cutoff("green", 0.0).await.is_err());
+    cutoff("green", 1.5).await?;
+    assert_eq!(unrelated().await?["documents"][0]["id"], doc.to_string());
+    take_inputs(inputs).await;
     let retire = || {
         manage(ModelAction::Retire {
             name: "green".into(),
@@ -762,6 +777,7 @@ async fn lifecycle(env: &TestServer, inputs: &Mutex<Vec<String>>, doc: Uuid) -> 
     activate("default").await?;
     assert_eq!(search().await?["documents"][0]["match_type"], "semantic");
     assert_eq!(take_inputs(inputs).await, ["expenses"]);
+    assert_eq!(unrelated().await?["documents"], json!([]));
     retire().await?;
     purge().await?;
     assert_eq!(
