@@ -1,0 +1,382 @@
+mod auth_views;
+mod browser;
+mod mobile_chrome;
+mod rail;
+mod route_view;
+mod state;
+
+use leptos::prelude::*;
+use myctx_http_client::ConsoleApi;
+use myctx_ui::{has_blocking_dialog, restore_focus_deferred};
+use myctx_wire::auth::MeResponse;
+use myctx_wire::sources::{SourceDefaultsView, SourceKindWire};
+
+use self::auth_views::{AuthErrorShell, AuthLoadingShell, FlashBanner, SignedOutShell};
+pub use self::browser::apply_saved_theme_sync;
+use self::browser::apply_theme;
+use self::mobile_chrome::{MobileSettingsDirectory, MobileSettingsTopbar, MobileTopbar};
+use self::rail::{PrimaryRail, SettingsRail, make_rail_logout_callback};
+use self::route_view::{AppOverlays, SignedInRouteView};
+use self::state::{ActivePage, AppState, SignedInSession};
+pub use self::state::{AppOverlayState, ShellContext};
+use crate::routes::{ConsoleRoute, SettingsRoute, SettingsTab};
+
+#[component]
+pub fn App() -> impl IntoView {
+    let state = AppState::new();
+
+    provide_context(AppOverlayState {
+        search_open: state.overlay_open,
+    });
+
+    // Manage focus when opening/closing the mobile navigation drawer.
+    Effect::new(move || {
+        let open = state.mobile_drawer_open.get();
+        let prev = state.drawer_was_open.get_value();
+        state.drawer_was_open.set_value(open);
+        if open && !prev {
+            if let Some(btn) = state.drawer_close_ref.get_untracked() {
+                myctx_ui::hooks::try_focus(&btn);
+            }
+        } else if !open
+            && prev
+            && !state.modal_open.get_untracked()
+            && let Some(btn) = state.mobile_menu_btn_ref.get_untracked()
+        {
+            restore_focus_deferred(Some(btn.into()));
+        }
+    });
+
+    // Close the mobile drawer and mobile settings root automatically if viewport widens back to desktop.
+    Effect::new(move || {
+        if !state.is_mobile.get() {
+            if state.mobile_drawer_open.get_untracked() {
+                state.set_mobile_drawer_open.set(false);
+            }
+            if state.mobile_settings_root.get_untracked() {
+                state.set_mobile_settings_root.set(false);
+            }
+        }
+    });
+
+    Effect::new(move || {
+        apply_theme(state.theme.get());
+    });
+
+    // Auto-expand connected sources in the rail when navigating to a specific feed source.
+    Effect::new(move || {
+        if matches!(
+            state.route.get(),
+            ConsoleRoute::Feed {
+                source: Some(_),
+                ..
+            }
+        ) {
+            state.set_feed_expanded.set(true);
+        }
+    });
+
+    // Clear a bound setup draft automatically whenever the user navigates away from its target
+    // (including sidebar clicks, settings-tab switches, and browser Back/Forward).
+    Effect::new(move || {
+        let cur = state.route.get();
+        if let Some(bound) = state.pending_draft.get_untracked() {
+            let still_matches = matches!(
+                cur,
+                ConsoleRoute::Settings(SettingsRoute {
+                    tab: SettingsTab::Sources,
+                    source: Some(target),
+                    ..
+                }) if target == bound.target
+            );
+            if !still_matches {
+                state.set_pending_draft.set(None);
+            }
+        }
+    });
+
+    Effect::new(move || {
+        state.load_session();
+    });
+
+    state.install_listeners();
+
+    view! {
+        {move || match state.me.get() {
+            None => view! { <AuthLoadingShell /> }.into_any(),
+            Some(Err(err)) => view! { <AuthErrorShell state=state err=err /> }.into_any(),
+            Some(Ok(MeResponse::SignedOut { oidc_display_name, .. })) => {
+                view! { <SignedOutShell state=state fallback_name=oidc_display_name /> }.into_any()
+            }
+            Some(Ok(MeResponse::SignedIn {
+                user_id,
+                user,
+                display_name,
+                target_space,
+                csrf_token,
+                allow_secrets,
+                sources_enabled,
+                oidc_display_name,
+                uploads,
+                defaults,
+                ..
+            })) => {
+                let current_username = user.into_inner();
+                let raw_display_name = display_name.trim().to_string();
+                let account_initial = (if raw_display_name.is_empty() {
+                    current_username.as_str()
+                } else {
+                    raw_display_name.as_str()
+                })
+                .trim()
+                .chars()
+                .next()
+                .map(|c| c.to_uppercase().to_string())
+                .unwrap_or_else(|| "?".to_string());
+                let session = SignedInSession {
+                    user_id: user_id.to_string(),
+                    account_label: current_username.clone(),
+                    username: current_username,
+                    raw_display_name,
+                    account_initial,
+                    target_space,
+                    api: ConsoleApi::new(csrf_token.clone()),
+                    csrf_token,
+                    allow_secrets,
+                    sources_enabled,
+                    oidc_display_name,
+                    uploads,
+                    source_defaults: defaults.unwrap_or(SourceDefaultsView {
+                        max_initial_messages: 50,
+                        poll_interval_secs: 300,
+                    }),
+                };
+                view! { <SignedInWorkspace state=state session=session /> }.into_any()
+            }
+        }}
+    }
+}
+
+#[component]
+fn SignedInWorkspace(state: AppState, session: SignedInSession) -> impl IntoView {
+    let on_signed_out = Callback::new({
+        let sources_enabled = session.sources_enabled;
+        let allow_secrets = session.allow_secrets;
+        let oidc_name = session.oidc_display_name.clone();
+        move |logout_url: Option<String>| {
+            state.complete_sign_out(
+                sources_enabled,
+                allow_secrets,
+                oidc_name.clone(),
+                logout_url,
+            );
+        }
+    });
+    let handle_rail_logout = make_rail_logout_callback(state, session.api.clone(), on_signed_out);
+
+    let active_page = Memo::new(move |_| ActivePage::from_route(&state.route.get()));
+    let overview_ok = Signal::derive(move || state.overview.get().and_then(Result::ok));
+    let allowed_spaces = Signal::derive(move || {
+        state
+            .overview
+            .get()
+            .and_then(Result::ok)
+            .map(|o| o.allowed_spaces)
+            .unwrap_or_default()
+    });
+    let can_access_vault = Signal::derive(move || {
+        state
+            .overview
+            .get()
+            .and_then(Result::ok)
+            .is_none_or(|o| o.can_access_vault)
+    });
+    let sources_enabled = session.sources_enabled;
+    let can_import = Signal::derive(move || sources_enabled && !state.sources.get().is_empty());
+    let has_source_errors =
+        Signal::derive(move || state.sources.get().iter().any(|s| s.last_error.is_some()));
+    let is_settings_rail = Memo::new(move |_| state.route.get().is_settings_rail_route());
+    let has_non_imap_source = Signal::derive(move || {
+        state
+            .sources
+            .get()
+            .iter()
+            .any(|s| s.kind != SourceKindWire::Imap.as_str())
+    });
+
+    let is_desktop_rail = Signal::derive(move || !state.is_mobile.get());
+    let show_rail_expand =
+        Signal::derive(move || !state.is_mobile.get() && state.sidebar_collapsed.get());
+    provide_context(ShellContext {
+        is_desktop_rail,
+        show_rail_expand,
+        on_expand_rail: Callback::new(move |()| state.set_sidebar_collapsed.set(false)),
+        on_open_mobile_menu: Callback::new(move |()| state.set_mobile_drawer_open.set(true)),
+        on_open_command_palette: Callback::new(move |()| {
+            if !has_blocking_dialog() && !state.shortcuts_open.get_untracked() {
+                state.open_palette_checked();
+            }
+        }),
+    });
+
+    let mobile_bar_title = Signal::derive(move || match state.route.get() {
+        ConsoleRoute::Documents {
+            space: Some(sp), ..
+        } => sp.into_inner(),
+        ConsoleRoute::Documents { expiring: true, .. } => "Expiring soon".to_string(),
+        ConsoleRoute::Documents { archived: true, .. } => "Archived".to_string(),
+        ConsoleRoute::Documents {
+            source_prefix: Some(pref),
+            ..
+        } => state
+            .sources
+            .get()
+            .into_iter()
+            .find(|s| s.id.simple().to_string().starts_with(pref.as_str()))
+            .map_or_else(|| "Email source".to_string(), |s| s.name),
+        ConsoleRoute::Documents { .. } => "All spaces".to_string(),
+        ConsoleRoute::Files { .. } => "Files".to_string(),
+        ConsoleRoute::Feed { .. } => "Feed".to_string(),
+        ConsoleRoute::Circles { .. } => "Circles".to_string(),
+        ConsoleRoute::Settings(s) => match s.tab {
+            SettingsTab::Account => "Account".to_string(),
+            SettingsTab::Sources => "Connectors".to_string(),
+            SettingsTab::Agents => "Agents".to_string(),
+            SettingsTab::Secrets => "Secret access".to_string(),
+        },
+        ConsoleRoute::Document { .. } => "Document".to_string(),
+    });
+    let show_mobile_topbar = Signal::derive(move || {
+        state.is_mobile.get()
+            && !is_settings_rail.get()
+            && !matches!(
+                active_page.get(),
+                ActivePage::Feed | ActivePage::Document { .. }
+            )
+    });
+    let show_mobile_settings_dir = Memo::new(move |_| {
+        is_settings_rail.get() && !is_desktop_rail.get() && state.mobile_settings_root.get()
+    });
+
+    let session_desktop_rail = session.clone();
+    let session_mobile_dir = session.clone();
+    let session_routes = session.clone();
+    let session_drawer = session.clone();
+
+    view! {
+        <div class="app-shell" inert=move || state.modal_open.get()>
+            <div class="workspace-shell">
+                {move || if is_desktop_rail.get() && is_settings_rail.get() {
+                    view! {
+                        <SettingsRail
+                            state=state
+                            sources_enabled=sources_enabled
+                            has_source_errors=has_source_errors
+                            on_logout=handle_rail_logout
+                        />
+                    }
+                    .into_any()
+                } else if is_desktop_rail.get()
+                    && !state.sidebar_collapsed.get()
+                    && !is_settings_rail.get()
+                {
+                    view! {
+                        <PrimaryRail
+                            state=state
+                            session=session_desktop_rail.clone()
+                            drawer_mode=false
+                            is_settings_rail=is_settings_rail
+                            can_import=can_import
+                            has_source_errors=has_source_errors
+                            has_non_imap_source=has_non_imap_source
+                        />
+                    }
+                    .into_any()
+                } else {
+                    view! { <span class="u-hidden"></span> }.into_any()
+                }}
+
+                <div class="workspace-body" inert=move || state.mobile_drawer_open.get()>
+                    <MobileTopbar
+                        state=state
+                        show=show_mobile_topbar
+                        mobile_bar_title=mobile_bar_title
+                    />
+
+                    <Show when=move || !is_settings_rail.get() && state.flash.get().is_some()>
+                        <div class="flash-inset">
+                            <FlashBanner state=state />
+                        </div>
+                    </Show>
+
+                    <main
+                        class="canvas-pane"
+                        class:feed-canvas-pane=move || active_page.get() == ActivePage::Feed
+                        class:settings-d2-shell=move || is_settings_rail.get()
+                    >
+                        <MobileSettingsTopbar
+                            state=state
+                            is_settings_rail=is_settings_rail
+                            is_desktop_rail=is_desktop_rail
+                            mobile_bar_title=mobile_bar_title
+                        />
+
+                        <Show
+                            when=move || show_mobile_settings_dir.get()
+                            fallback=move || view! {
+                                <SignedInRouteView
+                                    state=state
+                                    session=session_routes.clone()
+                                    active_page=active_page
+                                    is_settings_rail=is_settings_rail
+                                    overview_ok=overview_ok
+                                    allowed_spaces=allowed_spaces
+                                    can_access_vault=can_access_vault
+                                    can_import=can_import
+                                    on_signed_out=on_signed_out
+                                />
+                            }
+                        >
+                            <MobileSettingsDirectory
+                                state=state
+                                session=session_mobile_dir.clone()
+                                has_source_errors=has_source_errors
+                                on_logout=handle_rail_logout
+                            />
+                        </Show>
+                    </main>
+                </div>
+            </div>
+
+            <Show when=move || state.is_mobile.get() && state.mobile_drawer_open.get()>
+                <div class="drawer-layer">
+                    <button
+                        type="button"
+                        class="scrim"
+                        tabindex="-1"
+                        aria-label="Close navigation menu"
+                        on:click=move |_| state.set_mobile_drawer_open.set(false)
+                    ></button>
+                    <div class="drawer-panel">
+                        <PrimaryRail
+                            state=state
+                            session=session_drawer.clone()
+                            drawer_mode=true
+                            is_settings_rail=is_settings_rail
+                            can_import=can_import
+                            has_source_errors=has_source_errors
+                            has_non_imap_source=has_non_imap_source
+                        />
+                    </div>
+                </div>
+            </Show>
+        </div>
+
+        <AppOverlays
+            state=state
+            session=session
+            overview_ok=overview_ok
+            can_import=can_import
+        />
+    }
+}
