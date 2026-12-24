@@ -27,11 +27,30 @@ impl Embedding {
     pub(super) fn as_slice(&self) -> &[f32] {
         &self.0
     }
+
+    /// Cosine distance, the measure search ranks by.
+    pub(super) fn distance(&self, other: &Self) -> f64 {
+        let dot = |a: &[f32], b: &[f32]| -> f64 {
+            a.iter()
+                .zip(b)
+                .map(|(x, y)| f64::from(*x) * f64::from(*y))
+                .sum()
+        };
+        1.0 - dot(&self.0, &other.0) / (dot(&self.0, &self.0) * dot(&other.0, &other.0)).sqrt()
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn distance_ignores_length() -> Result<(), InvalidEmbedding> {
+        let v = |x: f32, y: f32| Embedding::try_from(vec![x, y]);
+        assert!(v(1.0, 0.0)?.distance(&v(5.0, 0.0)?).abs() < 1e-9);
+        assert!((v(1.0, 0.0)?.distance(&v(0.0, 2.0)?) - 1.0).abs() < 1e-9);
+        Ok(())
+    }
 
     #[test]
     fn rejects_non_finite_coordinates() {

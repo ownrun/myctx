@@ -103,6 +103,7 @@ exactly takes about 6 ms on a laptop, with the vectors stored inside or outside
 the table's rows, so neither a [vector index](embedding-retrieval.md) nor
 another storage layout is worth adding. The query is new text, so its vector
 cannot be prepared. `fallback` mode skips the encoder when keywords match.
+The wait depends on [who hosts the model](embedding-hosts.md).
 
 ## 6. Later
 

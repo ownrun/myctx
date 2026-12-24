@@ -447,6 +447,7 @@ pub async fn query_search_documents(
         encode_us = semantic_times.encode_us,
         scoring_us = semantic_times.scoring_us,
         semantic = semantic_times.outcome,
+        profile = semantic_times.profile,
         preview_us,
         "document search"
     );

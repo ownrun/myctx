@@ -61,11 +61,29 @@ OCR languages: rebuild with the `OCR_PACKAGES` build argument (`tesseract-ocr-en
 
 For a new installation, follow [embeddings and semantic search](../setup.md#embeddings-and-semantic-search) through enrollment and verification. Review [trust boundaries](../architecture.md#trust-boundaries), [ranking](../architecture.md#semantic-search) and [ADR 0004](../decisions/0004-search-architecture.md) before changing what the encoder receives.
 
+**What happens to your text**
+
+1. **Saving.** A save queues the document in PostgreSQL. A background worker cuts it into overlapping passages, sends them to the encoder and stores one vector per passage. Attachments and their pages follow the same path.
+2. **Searching.** The encoder turns the query into one vector. PostgreSQL compares it with the stored vectors the caller may read and merges the result with keyword matches. A search makes at most one encoder request.
+3. **When the encoder fails.** The search returns keyword results, and the server [logs the reason](#follow-the-logs). Indexing retries a failed document after a minute.
+
 <a name="choose-one-provider"></a>
+
+<a name="change-host"></a>
+
+### 4.1 Change host
+
+All hosts of BGE-M3 share the stored vectors, so nothing is indexed again. Replace the [provider settings](../setup.md#embeddings-and-semantic-search), then check the new host with the same settings:
+
+```sh
+myctx embeddings check
+```
+
+It sends fixed sentences, never your content, and reports the reply time and whether the vectors match the published model. Restart the service only if it passes. If it fails, restore the old settings.
 
 <a name="manage-embedding-models"></a>
 
-### 4.1 Manage embedding models
+### 4.2 Change model
 
 An installation with a single [provider](../setup.md#embeddings-and-semantic-search) can keep running without registration. Its profile is called `default`. Register it before switching models so existing vectors remain searchable during backfill.
 
@@ -106,7 +124,7 @@ Remove the retired provider settings from all services. You can register the sam
 
 <a name="compose-with-semantic-search"></a>
 
-### 4.2 Enable pgvector (Compose or systemd)
+### 4.3 Enable pgvector (Compose or systemd)
 
 For a new database, follow the [Compose](../setup.md#compose-with-semantic-search) or [systemd](../setup.md#systemd-embeddings) installation steps.
 
@@ -128,7 +146,7 @@ Run the migration even if the schema was already current when you enabled pgvect
 
 <a name="manage-enrollment"></a>
 
-### 4.3 Manage enrollment
+### 4.4 Manage enrollment
 
 Nobody is enrolled by default. To cap the initial indexing work and subsequent queries, [set an embedding budget](quotas.md#set-limits) before enrollment.
 
@@ -166,7 +184,7 @@ WHERE e.document_id = i.id AND i.space = :'space';
 
 <a name="check-indexing"></a>
 
-### 4.4 Check indexing
+### 4.5 Check indexing
 
 Changes to document text, filenames and secret field names wake the relevant local workers after commit. Updating a secret value alone leaves the workers idle. Multipart uploads wake them when the file is published. When extraction saves new pages, it wakes the embedding worker again.
 
@@ -187,7 +205,24 @@ GROUP BY model
 ORDER BY model;
 ```
 
-If a model is missing, check `SELECT to_regtype('public.vector');`, provider variables, enrollments, writer permissions, and worker logs (`doctor` does not call the encoder). Test `fallback` with a paraphrase sharing no words or aliases with a document.
+If a model is missing, check `SELECT to_regtype('public.vector');`, provider variables, enrollments, writer permissions, and [worker logs](#follow-the-logs). `doctor` does not call the encoder, but `myctx embeddings check` does. Test `fallback` with a paraphrase sharing no words or aliases with a document.
+
+<a name="follow-the-logs"></a>
+
+### 4.6 Follow the logs
+
+These messages appear at the default level. They never contain query text, document text, vectors or keys.
+
+| Message | Meaning |
+| --- | --- |
+| `embedding worker started` | Names the profile, provider and model in use. If it is missing, semantic search is off. |
+| `semantic search failed, using keyword results` | `stage` tells where. `encoder` is the provider, `configuration` means the active model differs from the server's settings, and the others are database errors. |
+| `embedding worker pass failed` | Indexing could not finish a document. `error` has the reason. |
+| `indexing paused` | The [embedding budget](quotas.md) is used up, or the model was retired. Logged once until indexing resumes. |
+
+An encoder error usually carries an HTTP status. 401 or 403 means a wrong key, 404 a wrong address or model, 429 too many requests or no credit, and 5xx a fault at the provider.
+
+For more detail, add `myctx::embeddings=debug` to `RUST_LOG`. It logs every encoder request with its size and duration, and the document ID and passage count after each encoding. A search over its embedding budget appears only in the [timing event](#measure-search-latency), as `quota`.
 
 <a name="measure-search-latency"></a>
 
@@ -212,7 +247,7 @@ query text, document IDs, results and encoder responses.
 
 Hybrid searches run keyword and semantic work concurrently. Adding the
 durations double counts overlapping work. Skipped stages have no duration.
-Check `semantic` for the outcome when the semantic branch ran. For example,
+Check `semantic` for the outcome when the semantic branch ran and `profile` for the model profile it used. For example,
 `timeout` means the encoder missed its deadline and keyword results can
 still succeed. Compare repeated runs with the same account, agent, filters
 and page size. See [how search runs](../decisions/0006-search-execution.md).

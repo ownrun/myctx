@@ -1,10 +1,11 @@
 use std::sync::OnceLock;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
-use anyhow::{Context, Result, ensure};
+use anyhow::{Result, anyhow, ensure};
 use myctx_core::config::{EmbeddingBackend, check_owner_only_file_mode};
 use reqwest::Client;
 use serde::Deserialize;
+use serde::de::DeserializeOwned;
 use sha2::{Digest, Sha256};
 
 use super::vector::Embedding;
@@ -12,6 +13,18 @@ use super::vector::Embedding;
 const DIMENSIONS: usize = 1024;
 const MODEL: &str = "@cf/baai/bge-m3";
 pub(super) const BATCH_SIZE: usize = 8;
+
+/// Serde can quote the response, which may repeat the input. Keep the position only.
+fn parse<T: DeserializeOwned>(bytes: &[u8]) -> Result<T> {
+    serde_json::from_slice(bytes).map_err(|e| {
+        anyhow!(
+            "invalid embedding response ({:?} error at line {} column {})",
+            e.classify(),
+            e.line(),
+            e.column()
+        )
+    })
+}
 
 #[derive(Deserialize)]
 struct Reply {
@@ -25,7 +38,7 @@ struct Vectors {
 }
 
 fn decode(bytes: &[u8], expected: usize) -> Result<Vec<Embedding>> {
-    let reply: Reply = serde_json::from_slice(bytes)?;
+    let reply: Reply = parse(bytes)?;
     let data = reply.result.data;
     ensure!(
         reply.success && data.len() == expected,
@@ -50,8 +63,7 @@ struct IndexedEmbedding {
 }
 
 fn decode_compatible(bytes: &[u8], expected: usize, dimensions: usize) -> Result<Vec<Embedding>> {
-    let mut reply: IndexedReply =
-        serde_json::from_slice(bytes).context("invalid embedding response")?;
+    let mut reply: IndexedReply = parse(bytes)?;
     ensure!(
         reply.data.len() == expected,
         "incomplete embedding response"
@@ -74,10 +86,66 @@ fn decode_compatible(bytes: &[u8], expected: usize, dimensions: usize) -> Result
 /// Stable vector identity and shape shared by registration and inference.
 pub fn model_identity(provider: &EmbeddingBackend) -> (String, i32) {
     let dimensions = match provider {
-        EmbeddingBackend::Cloudflare { .. } => DIMENSIONS,
+        EmbeddingBackend::Cloudflare { .. } | EmbeddingBackend::BgeM3 { .. } => DIMENSIONS,
         EmbeddingBackend::OpenAiCompatible { dimensions, .. } => *dimensions,
     };
     (provider.model_key(), dimensions as i32)
+}
+
+/// Provider and model names for logs and command output.
+pub(super) fn describe(backend: &EmbeddingBackend) -> (&'static str, &str) {
+    match backend {
+        EmbeddingBackend::Cloudflare { .. } => ("cloudflare", MODEL),
+        EmbeddingBackend::BgeM3 { host, .. } => (host.name(), host.endpoint().1),
+        EmbeddingBackend::OpenAiCompatible { model, .. } => ("compatible", model),
+    }
+}
+
+pub struct ProviderCheck {
+    pub provider: &'static str,
+    pub model: String,
+    pub query_ms: u128,
+    /// Whether the vectors match BGE-M3. None for any other model.
+    pub same_model: Option<bool>,
+}
+
+/// Distances between the fixed texts below, measured with the published
+/// BGE-M3 weights. The last one changes a lot if a host shortens long input.
+const BGE_M3_DISTANCES: [f64; 3] = [0.1448, 0.6210, 0.2381];
+
+fn matches_bge_m3(query: &Embedding, passages: &[Embedding]) -> bool {
+    passages.len() == BGE_M3_DISTANCES.len()
+        && passages
+            .iter()
+            .zip(BGE_M3_DISTANCES)
+            .all(|(p, expected)| (query.distance(p) - expected).abs() < 0.01)
+}
+
+/// Encode fixed texts. Sends nothing from the database.
+pub async fn check_provider(backend: &EmbeddingBackend) -> Result<ProviderCheck> {
+    let answer = "Renewing a passport takes about six weeks.";
+    let long = "7#4 ".repeat(350) + answer;
+    let deadline = Duration::from_secs(15);
+    let started = Instant::now();
+    let query = backend
+        .encode(&["How long does a passport renewal take?"], deadline)
+        .await?;
+    let query_ms = started.elapsed().as_millis();
+    let texts = [answer, "Oil the bicycle chain once a month.", &long];
+    let passages = backend.encode(&texts, deadline).await?;
+    let (provider, model) = describe(backend);
+    let same_model = match backend {
+        EmbeddingBackend::OpenAiCompatible { .. } => None,
+        EmbeddingBackend::Cloudflare { .. } | EmbeddingBackend::BgeM3 { .. } => {
+            Some(query.iter().all(|q| matches_bge_m3(q, &passages)))
+        }
+    };
+    Ok(ProviderCheck {
+        provider,
+        model: model.into(),
+        query_ms,
+        same_model,
+    })
 }
 
 /// Only use direct, stateless inference. Never log inputs, responses, or credentials.
@@ -90,7 +158,8 @@ impl EmbeddingProvider for EmbeddingBackend {
     fn model_key(&self) -> String {
         // Includes the passage layout version. Bump when the input changes.
         match self {
-            Self::Cloudflare { .. } => "cloudflare/bge-m3/v1".into(),
+            // Hosts of the same model share its vectors.
+            Self::Cloudflare { .. } | Self::BgeM3 { .. } => "cloudflare/bge-m3/v1".into(),
             Self::OpenAiCompatible {
                 endpoint,
                 model,
@@ -110,82 +179,116 @@ impl EmbeddingProvider for EmbeddingBackend {
     }
 
     async fn encode(&self, texts: &[&str], deadline: Duration) -> Result<Vec<Embedding>> {
-        static REMOTE: OnceLock<Client> = OnceLock::new();
-        static LOCAL: OnceLock<Client> = OnceLock::new();
-        let http = if self.is_loopback() { &LOCAL } else { &REMOTE };
-        ensure!(
-            !texts.is_empty() && texts.len() <= BATCH_SIZE,
-            "invalid batch size"
+        let started = Instant::now();
+        let result = send(self, texts, deadline).await;
+        let (provider, model) = describe(self);
+        tracing::debug!(
+            target: "myctx::embeddings",
+            provider,
+            model,
+            texts = texts.len(),
+            bytes = texts.iter().map(|t| t.len()).sum::<usize>(),
+            success = result.is_ok(),
+            elapsed_us = started.elapsed().as_micros() as u64,
+            "embedding request"
         );
-        let client = match http.get() {
-            Some(client) => client.clone(),
-            None => {
-                let builder = Client::builder().redirect(reqwest::redirect::Policy::none());
-                let client = if self.is_loopback() {
-                    builder.no_proxy()
-                } else {
-                    builder
-                }
-                .build()?;
-                http.get_or_init(|| client).clone()
+        result
+    }
+}
+
+fn compatible_body(model: &str, texts: &[&str]) -> serde_json::Value {
+    serde_json::json!({"model":model,"input":texts,"encoding_format":"float"})
+}
+
+async fn send(
+    backend: &EmbeddingBackend,
+    texts: &[&str],
+    deadline: Duration,
+) -> Result<Vec<Embedding>> {
+    static REMOTE: OnceLock<Client> = OnceLock::new();
+    static LOCAL: OnceLock<Client> = OnceLock::new();
+    let http = if backend.is_loopback() {
+        &LOCAL
+    } else {
+        &REMOTE
+    };
+    ensure!(
+        !texts.is_empty() && texts.len() <= BATCH_SIZE,
+        "invalid batch size"
+    );
+    let client = match http.get() {
+        Some(client) => client.clone(),
+        None => {
+            let builder = Client::builder().redirect(reqwest::redirect::Policy::none());
+            let client = if backend.is_loopback() {
+                builder.no_proxy()
+            } else {
+                builder
             }
-        };
-        let mut request = match self {
-            Self::Cloudflare { account_id, .. } => client
-                .post(format!(
-                    "https://api.cloudflare.com/client/v4/accounts/{account_id}/ai/run/{MODEL}"
-                ))
-                .json(&serde_json::json!({"text":texts})),
-            Self::OpenAiCompatible {
-                endpoint, model, ..
-            } => client
-                .post(endpoint.clone())
-                .json(&serde_json::json!({"model":model,"input":texts,"encoding_format":"float"})),
-        };
-        if let Some(path) = self.token_file() {
-            let path = path.to_owned();
-            let token = tokio::task::spawn_blocking(move || -> Result<String> {
-                check_owner_only_file_mode(&path, "embedding token")?;
-                let metadata = std::fs::metadata(&path)?;
-                ensure!(
-                    metadata.is_file() && metadata.len() <= 16384,
-                    "invalid token file"
-                );
-                Ok(std::fs::read_to_string(path)?)
-            })
-            .await??;
-            ensure!(!token.trim().is_empty(), "empty embedding token");
-            request = request.bearer_auth(token.trim());
+            .build()?;
+            http.get_or_init(|| client).clone()
         }
-        // The URL can hold an account ID, and this error is logged.
-        let mut response = request
-            .timeout(deadline)
-            .send()
-            .await
-            .and_then(reqwest::Response::error_for_status)
-            .map_err(reqwest::Error::without_url)?;
-        ensure!(response.status().is_success(), "embedding request failed");
-        let mut bytes = Vec::new();
-        while let Some(part) = response.chunk().await? {
+    };
+    let mut request = match backend {
+        EmbeddingBackend::Cloudflare { account_id, .. } => client
+            .post(format!(
+                "https://api.cloudflare.com/client/v4/accounts/{account_id}/ai/run/{MODEL}"
+            ))
+            .json(&serde_json::json!({"text":texts})),
+        EmbeddingBackend::BgeM3 { host, .. } => {
+            let (url, model) = host.endpoint();
+            client.post(url).json(&compatible_body(model, texts))
+        }
+        EmbeddingBackend::OpenAiCompatible {
+            endpoint, model, ..
+        } => client
+            .post(endpoint.clone())
+            .json(&compatible_body(model, texts)),
+    };
+    if let Some(path) = backend.token_file() {
+        let path = path.to_owned();
+        let token = tokio::task::spawn_blocking(move || -> Result<String> {
+            check_owner_only_file_mode(&path, "embedding token")?;
+            let metadata = std::fs::metadata(&path)?;
             ensure!(
-                bytes.len() + part.len() <= 128 * 1024 * texts.len(),
-                "oversized embedding response"
+                metadata.is_file() && metadata.len() <= 16384,
+                "invalid token file"
             );
-            bytes.extend_from_slice(&part);
-        }
-        match self {
-            Self::Cloudflare { .. } => {
-                decode(&bytes, texts.len()).context("invalid Workers AI response")
-            }
-            Self::OpenAiCompatible { dimensions, .. } => {
-                decode_compatible(&bytes, texts.len(), *dimensions)
-            }
+            Ok(std::fs::read_to_string(path)?)
+        })
+        .await??;
+        ensure!(!token.trim().is_empty(), "empty embedding token");
+        request = request.bearer_auth(token.trim());
+    }
+    // The URL can hold an account ID, and this error is logged.
+    let mut response = request
+        .timeout(deadline)
+        .send()
+        .await
+        .and_then(reqwest::Response::error_for_status)
+        .map_err(reqwest::Error::without_url)?;
+    ensure!(response.status().is_success(), "embedding request failed");
+    let mut bytes = Vec::new();
+    while let Some(part) = response.chunk().await? {
+        ensure!(
+            bytes.len() + part.len() <= 128 * 1024 * texts.len(),
+            "oversized embedding response"
+        );
+        bytes.extend_from_slice(&part);
+    }
+    match backend {
+        EmbeddingBackend::Cloudflare { .. } => decode(&bytes, texts.len()),
+        EmbeddingBackend::BgeM3 { .. } => decode_compatible(&bytes, texts.len(), DIMENSIONS),
+        EmbeddingBackend::OpenAiCompatible { dimensions, .. } => {
+            decode_compatible(&bytes, texts.len(), *dimensions)
         }
     }
 }
 
 #[cfg(test)]
 mod tests {
+    use myctx_core::config::BgeM3Host;
+
     use super::*;
 
     #[test]
@@ -198,6 +301,55 @@ mod tests {
         let repeated = br#"{"data":[{"index":0,"embedding":[1,2]},{"index":0,"embedding":[3,4]}]}"#;
         assert!(decode_compatible(repeated, 2, 2).is_err());
         Ok(())
+    }
+
+    #[test]
+    fn hosts_of_one_model_share_its_stored_vectors() {
+        let cloudflare = EmbeddingBackend::Cloudflare {
+            account_id: "0".repeat(32),
+            token_file: "/token".into(),
+        };
+        BgeM3Host::ALL.into_iter().for_each(|host| {
+            let backend = EmbeddingBackend::BgeM3 {
+                host,
+                token_file: "/token".into(),
+            };
+            assert_eq!(model_identity(&backend), model_identity(&cloudflare));
+        });
+    }
+
+    #[test]
+    fn check_rejects_other_models_and_shortened_input() -> Result<()> {
+        let at = |distance: f64| {
+            let cos = 1.0 - distance;
+            Embedding::try_from(vec![cos as f32, (1.0 - cos * cos).sqrt() as f32])
+        };
+        let query = at(0.0)?;
+        [
+            ([0.145, 0.62, 0.24], true),
+            // The long passage cut at 512 tokens.
+            ([0.145, 0.62, 0.628], false),
+            // Averaged words instead of the first one.
+            ([0.084, 0.422, 0.24], false),
+        ]
+        .into_iter()
+        .try_for_each(|(distances, expected)| {
+            let passages = distances
+                .into_iter()
+                .map(at)
+                .collect::<Result<Vec<_>, _>>()?;
+            assert_eq!(matches_bge_m3(&query, &passages), expected);
+            assert!(!matches_bge_m3(&query, &passages[..2]));
+            anyhow::Ok(())
+        })
+    }
+
+    #[test]
+    fn decoding_errors_do_not_repeat_the_response() {
+        let error = decode_compatible(br#"{"data":"private words"}"#, 1, 2)
+            .err()
+            .map(|e| format!("{e:#}"));
+        assert!(error.is_some_and(|e| e.contains("Data error") && !e.contains("private")));
     }
 
     #[test]

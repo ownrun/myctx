@@ -486,9 +486,27 @@ async fn check_search_timing(
         .await?;
     assert_eq!(hits.len(), 1);
     assert_eq!(hits[0].id, winner, "{outcome}");
-    let line = std::fs::read_to_string(path.path())?;
-    let event: Value = serde_json::from_str(&line)
-        .with_context(|| format!("expected one search timing event for {outcome}"))?;
+    let log = std::fs::read_to_string(path.path())?;
+    let events: Vec<Value> = log
+        .lines()
+        .map(serde_json::from_str)
+        .collect::<Result<_, _>>()?;
+    let (event, warnings) = events
+        .split_last()
+        .with_context(|| format!("expected a search timing event for {outcome}"))?;
+    // Keywords hide a provider failure from the caller, so the log must show it.
+    let failed = ["encoder_error", "timeout"].contains(&outcome);
+    assert_eq!(warnings.len(), usize::from(failed), "{log}");
+    warnings.iter().for_each(|warning| {
+        assert_eq!(warning["level"], "WARN");
+        assert_eq!(warning["fields"]["stage"], "encoder");
+        assert_eq!(warning["fields"]["profile"], "default");
+        assert!(
+            warning["fields"]["error"]
+                .as_str()
+                .is_some_and(|e| !e.is_empty())
+        );
+    });
     let fields = &event["fields"];
     assert_eq!(fields["semantic"], outcome);
     assert_eq!(fields["success"], true);
@@ -520,8 +538,8 @@ async fn check_search_timing(
     });
     assert_eq!(fields["encode_us"].is_u64(), outcome != "quota");
     assert_eq!(fields["scoring_us"].is_u64(), outcome == "ranked");
-    assert!(!line.to_lowercase().contains(text));
-    assert!(!line.contains(&env.alice_id.to_string()));
-    assert!(!line.contains(&hits[0].id.to_string()));
+    assert!(!log.to_lowercase().contains(text));
+    assert!(!log.contains(&env.alice_id.to_string()));
+    assert!(!log.contains(&hits[0].id.to_string()));
     Ok(())
 }

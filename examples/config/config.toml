@@ -119,6 +119,9 @@ fresh_auth_ttl_secs = 600            # 10m fresh-auth window for sensitive Accou
 # MYCTX_PROFILE_GREEN_EMBEDDING_URL=https://encoder.example.com/v1/embeddings
 # MYCTX_PROFILE_GREEN_EMBEDDING_MODEL=example-v2
 # MYCTX_PROFILE_GREEN_EMBEDDING_DIMENSIONS=768
+# Or name a host of BGE-M3 and its key file, instead of the three settings above.
+# MYCTX_PROFILE_GREEN_EMBEDDING_PROVIDER=deepinfra
+# MYCTX_PROFILE_GREEN_EMBEDDING_TOKEN_FILE=/etc/myctx/green_token
 # [embeddings]
 # mode = "fallback"
 

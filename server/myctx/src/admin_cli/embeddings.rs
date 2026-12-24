@@ -1,5 +1,7 @@
 use anyhow::{Result, ensure};
 use clap::{Args, Subcommand};
+use myctx_core::config::EmbeddingBackend;
+use myctx_store::embeddings::check_provider;
 use sqlx::PgPool;
 
 use super::{DatabaseUrlArg, assert_owner_role};
@@ -17,6 +19,8 @@ enum Action {
     /// Manage embedding models and monitor background indexing.
     #[command(subcommand)]
     Models(super::ModelAction),
+    /// Send fixed test sentences to each configured provider. Changes nothing.
+    Check,
     /// Enroll new targets for notes, ordinary files and eligible queries.
     /// A designated local encoder may also process protected files and field names.
     Enable(Target),
@@ -40,12 +44,44 @@ struct Target {
     circle: Option<String>,
 }
 
+async fn check() -> Result<()> {
+    let profiles = EmbeddingBackend::profiles_from_env()?;
+    ensure!(!profiles.is_empty(), "no embedding provider is configured");
+    let mut failed = 0;
+    for (name, backend) in &profiles {
+        match check_provider(backend).await {
+            Ok(check) => {
+                let (status, note) = match check.same_model {
+                    Some(true) => ("ok", ", vectors match BGE-M3"),
+                    Some(false) => ("FAILED", ", vectors do not match BGE-M3"),
+                    None => ("ok", ""),
+                };
+                failed += usize::from(check.same_model == Some(false));
+                println!(
+                    "{name} {status} provider={} model={} query_ms={}{note}",
+                    check.provider, check.model, check.query_ms
+                );
+            }
+            Err(error) => {
+                failed += 1;
+                println!("{name} FAILED {error:#}");
+            }
+        }
+    }
+    ensure!(
+        failed == 0,
+        "{failed} embedding provider(s) failed the check"
+    );
+    Ok(())
+}
+
 pub async fn cmd_embeddings(pool: &PgPool, args: &EmbeddingsArgs) -> Result<()> {
     assert_owner_role(pool).await?;
     let enrollment = match &args.action {
         Some(Action::Models(action)) => {
             return super::embedding_models::command(pool, action).await;
         }
+        Some(Action::Check) => return check().await,
         Some(Action::Enable(t) | Action::Upgrade(t)) => Some((true, t)),
         Some(Action::Disable(t)) => Some((false, t)),
         None => None,

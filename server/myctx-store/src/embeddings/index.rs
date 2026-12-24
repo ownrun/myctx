@@ -10,7 +10,7 @@ use sqlx::PgConnection;
 use tokio::sync::watch;
 use uuid::Uuid;
 
-use super::provider::{BATCH_SIZE, EmbeddingProvider};
+use super::provider::{BATCH_SIZE, EmbeddingProvider, describe};
 use super::vector::Embedding;
 
 const WINDOW: usize = 1600;
@@ -245,6 +245,13 @@ async fn encode_parts(
         );
     }
     ensure!(parts.len() == vectors.len(), "incomplete passage set");
+    tracing::debug!(
+        target: "myctx::embeddings",
+        profile = %worker.name,
+        document_id = %id,
+        passages = parts.len(),
+        "encoded passages"
+    );
     Ok(Some(vectors))
 }
 
@@ -400,8 +407,8 @@ pub async fn run_indexer(
         ));
     });
     while let Some(result) = workers.join_next().await {
-        if result.is_err() {
-            tracing::error!("embedding worker stopped unexpectedly");
+        if let Err(err) = result {
+            tracing::error!(error = %err, "embedding worker stopped unexpectedly");
         }
     }
 }
@@ -419,22 +426,40 @@ async fn run_profile(
         model: provider.model_key(),
         provider,
     };
+    let (provider, model) = describe(&worker.provider);
+    tracing::info!(profile = %worker.name, provider, model, protected, "embedding worker started");
     let mut work = pools.subscribe_embedding_work();
+    let mut paused = false;
     loop {
         work.mark_unchanged();
         let pass = tokio::select! {
             _ = shutdown.changed() => return,
             result = process_next(&worker, &pools, protected) => result,
         };
+        // A refusal repeats on every pass. Report only the change.
+        if let Ok(Some(progress)) = &pass {
+            let deferred = *progress == Progress::Deferred;
+            if deferred && !paused {
+                tracing::warn!(
+                    profile = %worker.name,
+                    "indexing paused, the embedding budget is used up or the model was retired"
+                );
+            }
+            paused = deferred;
+        }
         if let Err(err) = &pass {
-            tracing::warn!(profile = %worker.name, error = %err, "embedding worker pass failed");
-            if sqlx::query("SELECT mcp.embedding_worker_failed($1)")
+            tracing::warn!(
+                profile = %worker.name,
+                provider,
+                error = %format_args!("{err:#}"),
+                "embedding worker pass failed, retrying in a minute"
+            );
+            if let Err(err) = sqlx::query("SELECT mcp.embedding_worker_failed($1)")
                 .bind(&worker.model)
                 .execute(pools.main_pool())
                 .await
-                .is_err()
             {
-                tracing::warn!(profile = %worker.name, "could not record embedding worker failure");
+                tracing::warn!(profile = %worker.name, error = %err, "could not record embedding worker failure");
             }
         }
         tokio::select! {

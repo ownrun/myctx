@@ -360,7 +360,24 @@ Semantic search needs pgvector, an embedding provider and explicit enrollment. T
 
 In the [configuration](../examples/config/config.toml), uncomment both `[embeddings]` and `mode = "fallback"`. This calls the encoder for queries when keyword search misses. Use `"hybrid"` to combine both kinds of results. Leave the section commented for keyword search alone.
 
-**Configure the initial provider.** For an OpenAI-compatible encoder, set the full endpoint, the served model name and its exact output width. The server must accept batches and return indexed floating-point vectors. Replace these example values with yours.
+**Choose who runs the model.** The recommended model is BGE-M3, and [several companies host it](research/embedding-hosts.md). Each receives the text of enrolled notes and queries, so read its privacy terms first. Name the host and give it a key:
+
+```sh
+# deepinfra, novita, ovhcloud or siliconflow
+MYCTX_EMBEDDING_PROVIDER=deepinfra
+MYCTX_EMBEDDING_TOKEN_FILE=/etc/myctx/encoder_token
+```
+
+For [Cloudflare Workers AI](https://developers.cloudflare.com/workers-ai/platform/data-usage/), use your account ID and an account-scoped token instead:
+
+```sh
+MYCTX_CLOUDFLARE_ACCOUNT_ID=0123456789abcdef0123456789abcdef
+MYCTX_WORKERS_AI_TOKEN_FILE=/etc/myctx/encoder_token
+```
+
+You can [change host](operations/search.md#change-host) later without indexing again.
+
+**Any other model.** For an OpenAI-compatible encoder, including a local one, set the full endpoint, the served model name and its exact output width. The server must accept batches and return indexed floating-point vectors. Replace these example values with yours.
 
 ```sh
 MYCTX_EMBEDDING_URL=https://encoder.example.com/v1/embeddings
@@ -369,13 +386,6 @@ MYCTX_EMBEDDING_DIMENSIONS=384
 ```
 
 Use HTTPS without credentials, query or fragment. HTTP works only on loopback. In Compose, `127.0.0.1` belongs to the app container unless it shares a network namespace with the encoder. For bearer authentication, set `MYCTX_EMBEDDING_TOKEN_FILE` to the absolute token path inside the service.
-
-For [Cloudflare Workers AI](https://developers.cloudflare.com/workers-ai/platform/data-usage/), replace the entire provider block with the following. Use your account ID and an account-scoped token.
-
-```sh
-MYCTX_CLOUDFLARE_ACCOUNT_ID=0123456789abcdef0123456789abcdef
-MYCTX_WORKERS_AI_TOKEN_FILE=/etc/myctx/encoder_token
-```
 
 When a token is required, store it in a file owned by the service user with mode `0400` or `0600`. Keep the token value out of TOML and Compose configuration.
 
@@ -386,7 +396,7 @@ When a token is required, store it in a file owned by the service user with mode
 If you already have data, [back up and test the upgrade](operations/search.md#compose-with-semantic-search) before changing the live deployment. Use the startup commands in that runbook after steps 1-3.
 
 1. In `examples/integrations/docker`, edit the generated `config.toml` as above. Set `COMPOSE_FILE=docker-compose.yml:compose.embeddings.yaml` in `.env`, [combining overlays](#compose-overlays) if needed.
-2. For an OpenAI-compatible encoder, append the three provider settings above to `.env`. For Workers AI, replace the three provider entries under `services.myctx.environment` in [the overlay](../examples/integrations/docker/compose.embeddings.yaml) with the two Workers AI settings in YAML form (`KEY: "value"`).
+2. For an OpenAI-compatible encoder, append the three provider settings above to `.env`. For a named host or Workers AI, replace the three provider entries under `services.myctx.environment` in [the overlay](../examples/integrations/docker/compose.embeddings.yaml) with its two settings in YAML form (`KEY: "value"`).
 3. If using a token, put it in `secrets/encoder_token`. Uncomment both `secrets:` blocks and their contents in the overlay. For OpenAI-compatible authentication also uncomment `MYCTX_EMBEDDING_TOKEN_FILE`. File mounts can retain host permissions. Set ownership for the non-root user in the image, accounting for any UID mapping.
 4. For a fresh database, run `docker compose config -q` and [start PostgreSQL and myctx](#start-postgresql-and-myctx). On an empty volume the embeddings overlay runs [`enable-vector.sql`](../examples/integrations/docker/enable-vector.sql) automatically.
 

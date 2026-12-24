@@ -14,7 +14,7 @@ use tokio::sync::Semaphore;
 
 pub use self::index::run_indexer;
 use self::provider::EmbeddingProvider;
-pub use self::provider::model_identity;
+pub use self::provider::{ProviderCheck, check_provider, model_identity};
 use crate::documents::{
     DocumentListRow, SearchDocumentsQuery, SearchPreview, map_document_list_row,
 };
@@ -38,6 +38,18 @@ pub(crate) struct QueryTimes {
     pub encode_us: Option<u64>,
     pub scoring_us: Option<u64>,
     pub outcome: Option<&'static str>,
+    pub profile: Option<String>,
+}
+
+/// The search still succeeds with keyword results, so nobody else sees this.
+fn unavailable(stage: &'static str, profile: Option<&str>, error: &dyn std::fmt::Display) {
+    tracing::warn!(
+        target: "myctx::search",
+        stage,
+        profile,
+        error = %error,
+        "semantic search failed, using keyword results"
+    );
 }
 
 /// Check enrollment and accessible vectors before sending any query text.
@@ -132,21 +144,32 @@ async fn try_search(
         })
         .await;
     times.readiness_us = Some(started.elapsed().as_micros() as u64);
-    let ready = ready.ok()?;
+    let ready = ready.map_err(|e| unavailable("readiness", None, &e)).ok()?;
     times.outcome = Some("ineligible");
     let (name, model_key, trusted) = ready?;
     times.outcome = Some("profile_unavailable");
-    let provider = profiles.get(&name)?;
-    if provider.model_key() != model_key || provider.accepts_protected_inputs() != trusted {
+    times.profile = Some(name.clone());
+    let provider = profiles
+        .get(&name)
+        .filter(|p| p.model_key() == model_key && p.accepts_protected_inputs() == trusted);
+    let Some(provider) = provider else {
+        unavailable(
+            "configuration",
+            Some(&name),
+            &"the active model does not match this server's embedding settings",
+        );
         return None;
-    }
+    };
     times.outcome = Some("busy");
     let permit = QUERY_SLOTS.try_acquire().ok()?;
     times.outcome = Some("budget_error");
     let started = Instant::now();
     let reservation = pools.reserve_embedding_bytes(ctx, None, query.len()).await;
     times.budget_us = Some(started.elapsed().as_micros() as u64);
-    if !reservation.ok()? {
+    let reserved = reservation
+        .map_err(|e| unavailable("budget", Some(&name), &e))
+        .ok()?;
+    if !reserved {
         times.outcome = Some("quota");
         return None;
     }
@@ -155,18 +178,24 @@ async fn try_search(
         tokio::time::timeout(QUERY_TIMEOUT, provider.encode(&[query], QUERY_TIMEOUT)).await;
     times.encode_us = Some(started.elapsed().as_micros() as u64);
     drop(permit);
-    times.outcome = Some("timeout");
-    let encoded = encoded.ok()?;
     // The HTTP client and the outer deadline can expire on the same poll.
-    if let Err(error) = &encoded
-        && error
-            .downcast_ref::<reqwest::Error>()
-            .is_some_and(reqwest::Error::is_timeout)
-    {
+    let encoded = encoded.ok().filter(|result| {
+        !result.as_ref().is_err_and(|e| {
+            e.downcast_ref::<reqwest::Error>()
+                .is_some_and(reqwest::Error::is_timeout)
+        })
+    });
+    times.outcome = Some("timeout");
+    let Some(encoded) = encoded else {
+        let error = format!("no reply within {} ms", QUERY_TIMEOUT.as_millis());
+        unavailable("encoder", Some(&name), &error);
         return None;
-    }
+    };
     times.outcome = Some("encoder_error");
-    let vector = encoded.ok()?.pop()?;
+    let vector = encoded
+        .map_err(|e| unavailable("encoder", Some(&name), &format_args!("{e:#}")))
+        .ok()?
+        .pop()?;
     times.outcome = Some("scoring_error");
     let started = Instant::now();
     let rows = pools
@@ -191,7 +220,7 @@ async fn try_search(
         .await;
     times.scoring_us = Some(started.elapsed().as_micros() as u64);
     let rows = rows
-        .map_err(|_| tracing::warn!("semantic ranking unavailable, using keyword search"))
+        .map_err(|e| unavailable("ranking", Some(&name), &e))
         .ok()?;
     Some(
         rows.into_iter()

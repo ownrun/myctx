@@ -31,6 +31,8 @@ Startup no longer reads the whole audit log, which could stop a server with a lo
 
 Saving a document by `external_key` keeps the body, tags and dates that the request leaves out. Send an empty value to clear the body or tags, and use `clear_fields` with the document ID to clear a date. Importing part of a saved email thread is now refused instead of dropping the messages left out.
 
+Semantic search can use DeepInfra, Novita, OVHcloud or SiliconFlow as well as Cloudflare. They run the same model, so [changing host](docs/operations/search.md#change-host) keeps the stored vectors. `myctx embeddings check` tests a provider first. When a provider fails during a search, the server now logs why.
+
 ## v0.1.8
 
 Attachment previews for long files now index word lists by page section so search can generate excerpts without reading entire pages.
