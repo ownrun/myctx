@@ -29,7 +29,7 @@ server:
   - '!webapp/**'
 manifest: '**/Cargo.toml'
 format:
-  - .github/ci/dylint.py
+  - .github/ci/dylint.sh
   - '**/*.rs'
   - rustfmt.toml
   - scripts/fmt.sh

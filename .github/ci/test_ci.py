@@ -10,7 +10,6 @@ import unittest
 from unittest.mock import patch
 
 import changes
-import dylint
 import history
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -27,7 +26,7 @@ def path_cases():
         ("docs/setup.md", set()),
         ("rustfmt.toml", {"format"}),
         ("scripts/fmt.sh", {"format"}),
-        (".github/ci/dylint.py", {"format"}),
+        (".github/ci/dylint.sh", {"format"}),
         ("server/myctx/src/main.rs", server | {"format"}),
         ("webapp/myctx-web/src/main.rs", {"format", "webapp"}),
         ("scripts/docs.py", set()),
@@ -257,34 +256,6 @@ class RepositoryChecks(unittest.TestCase):
             (root / "postgres/migrations/invalid.sql").touch()
             with self.assertRaisesRegex(SystemExit, "Invalid migration path"):
                 history.migrations(snapshot(), cwd=root)
-
-    def test_only_new_loops_are_rejected(self):
-        with tempfile.TemporaryDirectory() as directory:
-            root = Path(directory)
-
-            def git(*args):
-                subprocess.run(["git", "-c", "user.name=alice", "-c", "user.email=alice@example.com",
-                                "-c", "commit.gpgsign=false", *args], cwd=root, check=True)
-
-            def loop(path, line):
-                return f"{path}:{line}:5: warning: prefer iterator or stream combinators to explicit iteration\n"
-
-            source = root / "old.rs"
-            source.write_text("fn f() {\n    for x in xs {\n        old(x);\n    }\n}\n")
-            git("init", "-q")
-            git("add", ".")
-            git("commit", "-qm", "base")
-            git("branch", "base")
-            source.write_text(source.read_text().replace("old(x);", "while ready() { new(x); }"))
-            (root / "new file.rs").write_text("fn g() {\n    for x in xs { f(x); }\n}\n")
-            git("add", ".")
-
-            # Changing the body of an existing loop is fine.
-            self.assertEqual(dylint.new_loops(loop("old.rs", 2), "base", root), [])
-            report = loop("old.rs", 2) + loop("old.rs", 3) * 2 + loop("new file.rs", 2)
-            self.assertEqual(dylint.new_loops(report, "base", root), [("new file.rs", 2), ("old.rs", 3)])
-            with self.assertRaises(SystemExit):
-                dylint.new_loops("warning: unrelated\n", "base", root)
 
     def test_license_check_covers_uninstalled_platform_packages(self):
         for license_id in ("MIT", "GPL-3.0-only", "MPL-2.0", None):

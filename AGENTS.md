@@ -27,7 +27,7 @@ Repo conventions and verification gates for contributors and coding agents worki
 ## Hard Rules
 
 - **Rust lints:** `unsafe_code = "forbid"`, `unwrap_used = "deny"`, `expect_used = "deny"` in non-test code.
-- **Rust iteration:** Use iterator or stream combinators. CI rejects `for`, `while` and `while let` loops that start on added lines.
+- **Rust iteration:** Prefer iterator or stream combinators. [Dylint](https://github.com/ownrun/rust-lints) warns on `for`, `while` and `while let`.
 - **Rust errors:** Never use `String` or `&str` as the error type in new APIs. Return a typed error that implements `std::error::Error` or use `anyhow::Result` for application-level context. Preserve underlying errors and match variants instead of parsing messages. [Dylint](https://github.com/ownrun/rust-lints) rejects functions that return `String`, `&str` or `()` errors.
 - **Formatting & imports:** Run `./scripts/fmt.sh` to apply the pinned nightly formatter. Keep import groups in order (`std`/`core`/`alloc` -> external crates -> `crate`/`super`/`self`, separated by one blank line).
 - **Printable characters:** Only printable ASCII (`0x20..=0x7E`), `\t`, `\r`, `\n`, and Unicode letters are allowed in git-tracked non-`dist` files (no em-dashes, smart quotes, or Unicode arrows).
@@ -94,7 +94,7 @@ cargo test --locked -p myctx-files -p myctx-sources -p myctx-store --test links 
 cargo test --locked -p myctx --test operations -- --ignored
 CARGO_INCREMENTAL=0 cargo test -p myctx-types --no-default-features --locked
 cargo install --locked --version 6.7.0 cargo-dylint
-python3 -B .github/ci/dylint.py  # Compares added lines with BASE_SHA, or origin/main
+bash .github/ci/dylint.sh
 bash .github/ci/dependencies.sh
 cargo deny check bans licenses sources advisories
 

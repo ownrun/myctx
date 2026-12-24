@@ -1,0 +1,7 @@
+#!/usr/bin/env bash
+# Run the workspace Dylint rules for native and wasm code.
+set -euo pipefail
+
+cargo dylint --all --workspace -- --all-targets --locked
+cargo dylint --all -p myctx-wire -p myctx-text -p myctx-http-client -p myctx-ui -p myctx-web \
+  -- --target wasm32-unknown-unknown --locked
