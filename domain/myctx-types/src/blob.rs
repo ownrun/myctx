@@ -293,7 +293,7 @@ mod tests {
         assert!(matches!(parse_err, BlobError::BadRequest(_)));
 
         // External/malformed URIs are NOT managed blobs
-        for bad in [
+        [
             "paperless:doc/42",
             "immich:asset/123",
             "https://example.com/file.pdf",
@@ -301,10 +301,12 @@ mod tests {
             "store:my-r2/v1/01950a1b-0000-7000-8000-000000000001",
             "store:my_r2/v1/550e8400-e29b-41d4-a716-446655440000",
             "blob:sha256/../../etc/passwd",
-        ] {
+        ]
+        .into_iter()
+        .for_each(|bad| {
             assert_eq!(BlobRef::parse(bad), None, "must reject {bad}");
             assert!(!is_managed_blob_uri(bad));
-        }
+        });
         Ok(())
     }
 

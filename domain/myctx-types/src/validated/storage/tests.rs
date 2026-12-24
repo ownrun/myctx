@@ -35,12 +35,12 @@ fn store_name_covers_all_variants_sanitization_and_serde() -> Result<(), Box<dyn
         StoreName::parse_strict(" myb2 "),
         Err(StoreNameError::InvalidStart)
     );
-    for reserved in StoreName::RESERVED {
+    StoreName::RESERVED.iter().for_each(|reserved| {
         assert_eq!(
             StoreName::try_new(*reserved),
             Err(StoreNameError::Reserved((*reserved).to_string()))
         );
-    }
+    });
 
     let json = serde_json::to_string(&name)?;
     assert_eq!(json, "\"my_r2\"");

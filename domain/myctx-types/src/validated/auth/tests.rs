@@ -353,13 +353,15 @@ fn auth_scope_and_effective_scopes_enforce_lattice_and_forbid_console_full()
     );
 
     // Bare write-only combinations MUST be rejected.
-    for (raw, write_scope, read_scope) in [
+    [
         ("context:write", "context:write", "context:read"),
         ("sharing:write", "sharing:write", "context:read"),
         ("vault:write", "vault:write", "vault:read"),
         ("sources:write", "sources:write", "sources:read"),
         ("context:read vault:write", "vault:write", "vault:read"),
-    ] {
+    ]
+    .into_iter()
+    .for_each(|(raw, write_scope, read_scope)| {
         assert_eq!(
             EffectiveScopes::from_external_scope_str(raw),
             Err(InvalidScopeCombination::WriteRequiresRead {
@@ -368,7 +370,7 @@ fn auth_scope_and_effective_scopes_enforce_lattice_and_forbid_console_full()
             }),
             "raw={raw}"
         );
-    }
+    });
 
     // Valid write+read combinations succeed.
     let all_ext = EffectiveScopes::from_scopes([

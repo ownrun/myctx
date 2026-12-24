@@ -477,17 +477,16 @@ impl EmailDomain {
         if !s.contains('.') || s.starts_with('.') || s.ends_with('.') {
             return Err(EmailDomainError::InvalidDomain);
         }
-        for label in s.split('.') {
-            if label.is_empty()
-                || label.len() > 63
-                || label.starts_with('-')
-                || label.ends_with('-')
-                || !label
+        let is_valid_label = |label: &str| {
+            (1..=63).contains(&label.len())
+                && !label.starts_with('-')
+                && !label.ends_with('-')
+                && label
                     .bytes()
                     .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
-            {
-                return Err(EmailDomainError::InvalidDomain);
-            }
+        };
+        if !s.split('.').all(is_valid_label) {
+            return Err(EmailDomainError::InvalidDomain);
         }
         let Ok(parsed) = Url::parse(&format!("https://{s}")) else {
             return Err(EmailDomainError::InvalidDomain);
@@ -748,15 +747,16 @@ impl EffectiveScopes {
     /// protocol scopes (`openid`, `profile`, `email`, `groups`, `offline_access`) and unknown
     /// non-internal vendor scopes.
     pub fn from_external_scope_str(scope_str: &str) -> Result<Self, InvalidScopeCombination> {
-        let mut set = BTreeSet::new();
-        for tok in scope_str.split_ascii_whitespace() {
-            if tok == AuthScope::ConsoleFull.as_str() {
-                return Err(InvalidScopeCombination::InternalScopeForbidden);
-            }
-            if let Some(scope) = AuthScope::parse_external(tok) {
-                set.insert(scope);
-            }
-        }
+        let set = scope_str
+            .split_ascii_whitespace()
+            .filter_map(|tok| {
+                if tok == AuthScope::ConsoleFull.as_str() {
+                    Some(Err(InvalidScopeCombination::InternalScopeForbidden))
+                } else {
+                    AuthScope::parse_external(tok).map(Ok)
+                }
+            })
+            .collect::<Result<BTreeSet<_>, _>>()?;
         Self::validate_lattice(&set)?;
         Ok(Self {
             grants: set,
@@ -765,20 +765,21 @@ impl EffectiveScopes {
     }
 
     fn validate_lattice(set: &BTreeSet<AuthScope>) -> Result<(), InvalidScopeCombination> {
-        for (write_scope, read_scope) in [
+        let missing_read = [
             (AuthScope::ContextWrite, AuthScope::ContextRead),
             (AuthScope::SharingWrite, AuthScope::ContextRead),
             (AuthScope::VaultWrite, AuthScope::VaultRead),
             (AuthScope::SourcesWrite, AuthScope::SourcesRead),
-        ] {
-            if set.contains(&write_scope) && !set.contains(&read_scope) {
-                return Err(InvalidScopeCombination::WriteRequiresRead {
-                    write_scope: write_scope.as_str(),
-                    read_scope: read_scope.as_str(),
-                });
-            }
+        ]
+        .into_iter()
+        .find(|(write_scope, read_scope)| set.contains(write_scope) && !set.contains(read_scope));
+        match missing_read {
+            Some((write_scope, read_scope)) => Err(InvalidScopeCombination::WriteRequiresRead {
+                write_scope: write_scope.as_str(),
+                read_scope: read_scope.as_str(),
+            }),
+            None => Ok(()),
         }
-        Ok(())
     }
 
     /// Returns `true` when no scopes are held.
@@ -811,14 +812,8 @@ impl EffectiveScopes {
 
     /// Comma-separated GUC value written into `myctx.scopes`.
     pub fn to_guc_value(&self) -> String {
-        let mut out = String::new();
-        for (idx, scope) in self.grants.iter().enumerate() {
-            if idx > 0 {
-                out.push(',');
-            }
-            out.push_str(scope.as_str());
-        }
-        out
+        let scopes: Vec<_> = self.grants.iter().map(|s| s.as_str()).collect();
+        scopes.join(",")
     }
 
     /// Canonical sorted list of scope strings (for `orient` and API responses).

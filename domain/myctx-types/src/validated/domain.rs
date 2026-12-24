@@ -191,16 +191,16 @@ impl Tag {
         tags: impl IntoIterator<Item = impl AsRef<str>>,
         max_count: usize,
     ) -> Result<Vec<String>, ValidationError> {
-        let mut unique = BTreeSet::new();
-        for tag in tags {
-            let raw = tag.as_ref();
-            if !raw.trim().is_empty() {
-                unique.insert(Self::try_new(raw)?.into_inner());
+        let unique = tags
+            .into_iter()
+            .filter(|tag| !tag.as_ref().trim().is_empty())
+            .try_fold(BTreeSet::new(), |mut unique, tag| {
+                unique.insert(Self::try_new(tag.as_ref())?.into_inner());
                 if unique.len() > max_count {
                     return Err(ValidationError::TooManyTags { max_count });
                 }
-            }
-        }
+                Ok(unique)
+            })?;
         Ok(unique.into_iter().collect())
     }
 

@@ -209,28 +209,11 @@ impl Username {
     }
 
     fn sanitize_fragment(raw: &str) -> String {
-        let mut out = String::with_capacity(raw.len());
-        let mut prev_underscore = false;
-        for ch in raw.chars() {
-            let mapped = if ch.is_ascii_alphanumeric() {
-                ch.to_ascii_lowercase()
-            } else {
-                '_'
-            };
-            if mapped == '_' {
-                if !prev_underscore && !out.is_empty() {
-                    out.push('_');
-                    prev_underscore = true;
-                }
-            } else {
-                out.push(mapped);
-                prev_underscore = false;
-            }
-        }
-        while out.ends_with('_') {
-            out.pop();
-        }
-        out
+        let words: Vec<_> = raw
+            .split(|ch: char| !ch.is_ascii_alphanumeric())
+            .filter(|word| !word.is_empty())
+            .collect();
+        words.join("_").to_ascii_lowercase()
     }
 
     /// Derive a valid, non-reserved candidate SQL username slug from OIDC profile claims.
