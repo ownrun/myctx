@@ -352,6 +352,7 @@ set -eu
 test "$1 $2" = "buildx build"
 test "$3" = "--platform"
 [[ "$*" == *"io.modelcontextprotocol.server.name=com.example/myctx"* ]]
+[[ "$*" == *"--build-context web-dist=web-dist "* ]]
 echo "$4" >> builds
 echo "$4"
 """)

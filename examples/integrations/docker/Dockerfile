@@ -64,6 +64,11 @@ RUN --mount=type=cache,id=myctx-cargo-registry,target=/usr/local/cargo/registry 
     RUSTFLAGS="--remap-path-prefix=/root=/env --remap-path-prefix=/usr/local/rustup=/rustc --remap-path-prefix=/usr/local/cargo=/cargo --remap-path-prefix=/src=/myctx" \
     trunk build --offline --locked --release
 
+# The bundle is the same on every architecture. CI builds this stage once and passes it to each image build
+# with --build-context web-dist=<dir>.
+FROM scratch AS web-dist
+COPY --from=web /src/webapp/myctx-web/dist /
+
 FROM base AS builder
 ARG TARGETARCH
 # Copy workspace manifests and crates required to build the unified myctx binary.
@@ -74,7 +79,7 @@ COPY postgres/migrations ./postgres/migrations
 COPY domain ./domain
 COPY server ./server
 COPY --exclude=**/dist --exclude=myctx-browser-tests/tests webapp ./webapp
-COPY --from=web /src/webapp/myctx-web/dist ./webapp/myctx-web/dist
+COPY --from=web-dist / ./webapp/myctx-web/dist
 
 # Embed the console bundle into the server binary.
 RUN --mount=type=cache,id=myctx-cargo-registry,target=/usr/local/cargo/registry \
