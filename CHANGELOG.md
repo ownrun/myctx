@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-**Security:** A user could place a document they could still read in another user's personal space under a chosen `external_key`. The other user's next save under that key then went into the shared document. A document that lands in someone else's personal space now loses its key while others can still read it, and only the owner of a personal space can set keys there. This needed an account on the same server and a guessed key.
+**Security:** A user could place a document they could still read in another user's personal space under a chosen `external_key`. The other user's next save under that key then went into the shared document. When unlinking or leaving a circle moves a document into someone else's personal space, it now loses its key while others can still read it, and only the owner of a personal space can set keys there. This needed an account on the same server and a guessed key.
 
 The migration leaves existing documents unchanged. As the database owner, list documents in personal spaces that others can still read and whose key someone else may have chosen:
 

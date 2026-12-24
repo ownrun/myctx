@@ -573,14 +573,14 @@ pub async fn preflight_import(
                                 .await?
                             {
                                 return Err(AppError::Conflict(format!(
-                                    "This thread is already saved as \"{}\" in `{}`, and people who cannot read `{pf_space}` can read that record, so the new replies were not added. Confirm with the user, then import again with a destination all of them can read, or import the new messages one at a time.",
+                                    "This thread is already saved as \"{}\" in `{}`, and people who cannot read `{pf_space}` can read that record, so the new replies were not added. Confirm with the user, then import again with a destination all of them can read, or import the new messages one at a time with `folder`, `uid` and `uidvalidity`.",
                                     existing.title, existing.space
                                 )));
                             }
                             // The update rebuilds the record from this request alone.
                             if covered.iter().any(|k| !member_keys.contains(k)) {
                                 return Err(AppError::Conflict(format!(
-                                    "This thread is already saved as \"{}\" in `{}`, and this request leaves out messages that record holds, so nothing was changed. Import the whole thread again, or import the new messages one at a time.",
+                                    "This thread is already saved as \"{}\" in `{}`, and this request leaves out messages that record holds, so nothing was changed. Import the whole thread again, or import the new messages one at a time with `folder`, `uid` and `uidvalidity`.",
                                     existing.title, existing.space
                                 )));
                             }

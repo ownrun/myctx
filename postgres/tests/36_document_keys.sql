@@ -167,6 +167,18 @@ BEGIN
   IF context.document_key(v_shared, 'k_family', NULL) IS DISTINCT FROM 'dossier' THEN
     RAISE EXCEPTION 'FAIL: mom cleared dad''s key';
   END IF;
+  -- Someone outside the circle can use a key for himself, but it blocks no member's save.
+  INSERT INTO context.document_members (document_id, user_id, role) VALUES (v_shared, v_lee, 'write');
+  PERFORM set_config('myctx.user_id', v_lee::text, true);
+  PERFORM context.set_document_key(v_shared, 'outsider');
+  IF NOT (SELECT usable FROM context.find_document_by_key('k_family', 'outsider')) THEN
+    RAISE EXCEPTION 'FAIL: a writer outside the circle cannot use his own key';
+  END IF;
+  PERFORM set_config('myctx.user_id', v_dad::text, true);
+  IF EXISTS (SELECT FROM context.find_document_by_key('k_family', 'outsider')) THEN
+    RAISE EXCEPTION 'FAIL: someone outside the circle blocks a member''s key';
+  END IF;
+  DELETE FROM context.document_members WHERE document_id = v_shared AND user_id = v_lee;
 
   -- 7. An agent limited to some documents cannot see the other keys or take one of them.
   RESET ROLE;

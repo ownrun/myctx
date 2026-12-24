@@ -1053,7 +1053,7 @@ async fn document_to_update(
     Err(AppError::tool_with_details(
         McpErrorCode::ExternalKeyConflict,
         format!(
-            "Nothing was saved. In `{space}`, this external_key already names document {id}, which others can read. To write there, update it by `id` and pass `external_key` to use the key yourself. Otherwise choose another key."
+            "Nothing was saved. In `{space}`, this external_key already names document {id}, which others can read. If you can edit it and want to write there, update it by `id` and pass `external_key` to use the key yourself. Otherwise choose another key."
         ),
         json!({
             "document_id": id,

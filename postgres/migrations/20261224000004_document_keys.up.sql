@@ -135,7 +135,7 @@ CREATE FUNCTION context.find_document_by_key(p_space text, p_key text)
     JOIN context.documents d ON d.id = k.document_id AND d.space = k.space
     WHERE k.key = p_key AND k.space = p_space AND k.current AND d.archived_at IS NULL
       AND (k.user_id = context.acting_user_id()
-        OR EXISTS (SELECT FROM context.circles c WHERE c.name = p_space))
+        OR EXISTS (SELECT FROM context.circle_members m WHERE m.circle = p_space AND m.user_id = k.user_id))
     UNION ALL
     SELECT d.id, d.updated_at, true
     FROM context.documents d
@@ -301,11 +301,6 @@ BEGIN
     RETURN NEW;
   END IF;
 
-  -- Move the keys before the documents, or trg_documents_end_keys would end them. Rows already under
-  -- the new name are leftovers: no document can be in that space yet.
-  DELETE FROM context.document_keys WHERE space = NEW.username;
-  UPDATE context.document_keys SET space = NEW.username WHERE space = OLD.username;
-
   -- Lock affected personal documents in canonical ORDER BY id ASC before renaming space.
   -- Runs at pg_trigger_depth() = 2 inside context.documents triggers, so trg_guard_vault_space_move
   -- and trg_documents_before_write owner checks are cleanly bypassed for legitimate username renames.
@@ -314,6 +309,11 @@ BEGIN
   WHERE i.space = OLD.username
   ORDER BY i.id ASC
   FOR UPDATE;
+
+  -- Move the keys before the documents, or trg_documents_end_keys would end them. Rows already under
+  -- the new name are leftovers: no document can be in that space yet.
+  DELETE FROM context.document_keys WHERE space = NEW.username;
+  UPDATE context.document_keys SET space = NEW.username WHERE space = OLD.username;
 
   UPDATE context.documents
   SET space = NEW.username

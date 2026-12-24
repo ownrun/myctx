@@ -52,7 +52,9 @@ space other people's keys are never considered.
 Each key goes to the person who last set it, according to the audit log. A
 planted key goes back to whoever planted it. If that person cannot be
 identified, the key is dropped with a warning and the document stays.
-Keys set after the upgrade are not in the audit log. If you revert the
+
+Reverting the migration keeps at most one key per document, and only the
+owner's key in a personal space. Keys set after the upgrade are not in the audit log. If you revert the
 migration and upgrade again, each goes to the user who last set a key on that
 document before the first upgrade, or else to its creator.
 
@@ -71,6 +73,10 @@ document before the first upgrade, or else to its creator.
   other than the one who set it is refused once and then takes the key.
 - Setting or clearing a key does not create a document version or an audit
   record. The audit log is readable by others who can read the document.
+- Clearing the key of an imported document also removes its import key, as
+  before. That is an edit of the document and the next import adds a copy.
+- When two accounts are merged and both use a key, the account that stays
+  keeps its own. The other document stays without a key.
 - A document can show a key to one person and none to another.
 - Servers from before this change cannot save under a key after the
   migration.

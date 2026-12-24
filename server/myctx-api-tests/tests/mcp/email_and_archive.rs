@@ -1209,6 +1209,42 @@ pub async fn on_demand_email(
     assert!(json_str(&partial["error"], "message")?.contains("one at a time"));
     assert_eq!(thread_body(alice_jwt).await?, before);
 
+    // An import that waits for someone's edit must not overwrite it.
+    let mut edit = env.ephemeral_admin_pool.begin().await?;
+    sqlx::query("UPDATE context.documents SET body = body || ' EDITED' WHERE id = $1::uuid")
+        .bind(&thread_id)
+        .execute(&mut *edit)
+        .await?;
+    let commit_once_blocked = async {
+        while !sqlx::query_scalar::<_, bool>(
+            "SELECT EXISTS (SELECT FROM pg_stat_activity
+             WHERE datname = current_database() AND cardinality(pg_blocking_pids(pid)) > 0)",
+        )
+        .fetch_one(&env.ephemeral_admin_pool)
+        .await?
+        {}
+        edit.commit().await
+    };
+    let (committed, raced) = tokio::time::timeout(std::time::Duration::from_secs(10), async {
+        tokio::join!(
+            commit_once_blocked,
+            env.tool_err(
+                alice_jwt,
+                "import_source_document",
+                json!({
+                    "source_id": manual_source_id,
+                    "thread_messages": thread_msgs(&[202, 203, 204, 205]),
+                    "reason": "add a reply while the record is edited"
+                }),
+                "EXTERNAL_KEY_CONFLICT",
+            )
+        )
+    })
+    .await?;
+    committed?;
+    raced?;
+    assert!(thread_body(alice_jwt).await?.0.ends_with(" EDITED"));
+
     env.tool_ok(
         alice_jwt,
         "manage_document_access",
