@@ -1,0 +1,28 @@
+/* Utility helpers (.u-*, .mono, .muted, .text-danger, .feed-pane-hidden). */
+
+.mono { font-family: var(--mono); }
+.muted { color: var(--muted); }
+.u-hidden { display: none !important; }
+.u-flex { display: flex; }
+.u-flex-wrap { flex-wrap: wrap; }
+.u-items-center { align-items: center; }
+.u-gap-8 { gap: 8px; }
+.u-gap-10 { gap: 10px; }
+.u-min-w-240 { min-width: 240px; }
+.u-mt-0 { margin-top: 0; }
+.u-mt-2 { margin-top: 2px; }
+.u-mt-4 { margin-top: 4px; }
+.u-mt-6 { margin-top: 6px; }
+.u-mt-8 { margin-top: 8px; }
+.u-mb-8 { margin-bottom: 8px; }
+.u-mb-10 { margin-bottom: 10px; }
+.u-mb-12 { margin-bottom: 12px; }
+.u-ml-6 { margin-left: 6px; }
+.u-ml-8 { margin-left: 8px; }
+.u-p-4-8 { padding: 4px 8px; }
+.u-text-12 { font-size: 12px; }
+.u-text-center { text-align: center; }
+.text-danger { color: var(--danger); }
+
+.row-highlight { background: var(--accent-soft); }
+.feed-pane-hidden { display: none !important; }

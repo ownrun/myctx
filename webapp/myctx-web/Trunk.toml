@@ -4,6 +4,15 @@ dist = "dist"
 public_url = "/"
 filehash = false
 
+[[hooks]]
+stage = "post_build"
+command = "sh"
+command_arguments = [
+  "-eu",
+  "-c",
+  "LC_ALL=C; export LC_ALL; cat styles/[0-9][0-9]-*.css > \"$TRUNK_STAGING_DIR/style.css\"",
+]
+
 [serve]
 addresses = ["127.0.0.1"]
 port = 4175

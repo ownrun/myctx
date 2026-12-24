@@ -1,0 +1,80 @@
+/* Circles workspace: list, detail editor, member management, and invite form. */
+
+.circles-view, .paperless-editor {
+  display: flex;
+  flex-direction: column;
+  gap: 18px;
+}
+
+/* Circles Level-3 & Upgraded Document Access */
+.circles-detail-form {
+  padding: 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.circles-inline-flash { padding: 14px 16px 0; }
+
+.circles-form-footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  padding: 12px 16px;
+  border-top: 1px solid var(--border);
+  background: var(--list-bg);
+}
+
+.circles-footer-toggle {
+  display: flex;
+  justify-content: flex-start;
+  padding-top: 4px;
+}
+
+.invite-inline-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 12px 16px;
+  background: var(--list-bg);
+  border-top: 1px solid var(--border);
+  flex-wrap: wrap;
+}
+
+.invite-grow { flex: 1 1 160px; min-width: 140px; }
+
+@media (max-width: 639px) {
+  .menu-trigger-select, .menu-trigger-md { height: 36px; font-size: 13.5px; }
+
+  .vault-revealed-head {
+    flex-direction: column;
+    align-items: stretch;
+    gap: 8px;
+  }
+
+  .vault-head-row-primary, .vault-head-row-secondary { justify-content: space-between; }
+
+  .vault-hide-mobile { display: inline-flex; }
+
+  .vault-hide-desktop { display: none; }
+
+  .vault-kv-row { grid-template-columns: minmax(0, 1fr) auto; gap: 4px 10px; }
+
+  .vault-kv-key { grid-column: 1 / -1; }
+
+  .vault-edit-row { grid-template-columns: 1fr; }
+
+  .vault-edit-row .btn-sm { justify-self: end; }
+}
+
+@media (max-width: 520px) {
+  .access-space-row {
+    flex-direction: column;
+    align-items: stretch;
+    gap: 10px;
+  }
+
+  .access-space-controls { justify-content: flex-end; }
+}
