@@ -1,6 +1,9 @@
 //! Measure work in the caller's transaction. Wall time is diagnostic only.
 use anyhow::{Context, Result};
+use myctx_core::db::TxContext;
+use myctx_core::error::AppError;
 use myctx_core::types::{FILE_EXTRACTOR_VERSION, IMPORTED_OCR_VERSION};
+use myctx_core::validated::EffectiveScopes;
 use myctx_postgres_tests::enroll_embeddings;
 use myctx_store::documents::{
     DocumentSortOrder, SEARCH_CANDIDATES, SearchDocumentsQuery, load_search_previews,
@@ -35,6 +38,7 @@ pub async fn run(env: &StoreFixture) -> Result<()> {
         .await?;
     tx.commit().await?;
 
+    compilation(env).await?;
     keyword_search(env).await?;
     attachment_window(env).await?;
     mixed_evidence(env).await?;
@@ -50,6 +54,36 @@ pub async fn run(env: &StoreFixture) -> Result<()> {
     assert_eq!(filtered, serde_json::json!([long[1]]));
     assert_eq!(rank(env, 8, Some(&space), None).await?, long);
     replacing_page(env).await?;
+    Ok(())
+}
+
+// Permission checks push cost estimates past the server's JIT threshold.
+// Compiling took most of a search, so user transactions must not do it.
+async fn compilation(env: &StoreFixture) -> Result<()> {
+    let ctx = TxContext::read_only(
+        env.alice_id,
+        EffectiveScopes::console_full(),
+        "jit-test".into(),
+        30_000,
+    );
+    let plan: Value = env
+        .pools
+        .with_user_tx(&ctx, |tx| {
+            Box::pin(async move {
+                tx.execute("SET LOCAL jit_above_cost=0")
+                    .await
+                    .map_err(AppError::from_sqlx)?;
+                sqlx::query_scalar(
+                    "EXPLAIN (ANALYZE, FORMAT JSON) SELECT count(*) FROM context.documents",
+                )
+                .fetch_one(&mut **tx)
+                .await
+                .map_err(AppError::from_sqlx)
+            })
+        })
+        .await?;
+    assert_eq!(plan[0]["Plan"]["Actual Rows"].as_f64(), Some(1.0));
+    assert!(plan[0]["JIT"].is_null(), "compiled {}", plan[0]["JIT"]);
     Ok(())
 }
 

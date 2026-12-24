@@ -2167,6 +2167,7 @@ where
 
     // Atomically verify `mcp.users_ro.enabled = TRUE` and bind the static capability
     // PG role for this operation plus transaction-local `myctx.{user_id,scopes,credential_id,actor,reason}` GUCs in 1 RTT.
+    // RLS inflates plan costs enough to trigger JIT, which can take longer to compile than these short queries take to run.
     match sqlx::query(
         "SELECT
            pg_catalog.set_config('role', $2, true),
@@ -2177,6 +2178,7 @@ where
            pg_catalog.set_config('statement_timeout', $5, true),
            pg_catalog.set_config('lock_timeout', '2s', true),
            pg_catalog.set_config('idle_in_transaction_session_timeout', '30s', true),
+           pg_catalog.set_config('jit', 'off', true),
            pg_catalog.set_config('myctx.actor', $6, true),
            pg_catalog.set_config('myctx.reason', COALESCE($7, ''), true),
            pg_catalog.set_config('myctx.quotas', $8, true) IS NOT NULL,
