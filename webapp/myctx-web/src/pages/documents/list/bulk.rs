@@ -159,8 +159,12 @@ pub(super) fn BulkActionBar(
                 .await;
             if !alive_tok.load(Ordering::Acquire) {
                 if let Err(err) = res {
-                    let _ =
-                        on_flash.try_run(format!("Could not archive documents: {}", err.message));
+                    if err.requires_auth_redirect() {
+                        let _ = on_auth_err.try_run(err);
+                    } else {
+                        let _ = on_flash
+                            .try_run(format!("Could not archive documents: {}", err.message));
+                    }
                 }
                 return;
             }

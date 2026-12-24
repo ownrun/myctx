@@ -46,6 +46,7 @@ pub(super) fn PrimaryRail(
                 .loading_space_tags
                 .get_untracked()
                 .contains(&space_name)
+            && let Some((req_gen, gen_arc)) = state.space_tags_gen.next_token()
         {
             state.set_loading_space_tags.update(|s| {
                 s.insert(space_name.clone());
@@ -53,6 +54,9 @@ pub(super) fn PrimaryRail(
             let client = api_for_space_tags.clone();
             spawn_local(async move {
                 let res = client.overview(Some(&space_name)).await;
+                if gen_arc.load(std::sync::atomic::Ordering::Acquire) != req_gen {
+                    return;
+                }
                 let _ = state.set_loading_space_tags.try_update(|s| {
                     s.remove(&space_name);
                 });
@@ -63,10 +67,14 @@ pub(super) fn PrimaryRail(
                         });
                     }
                     Err(err) => {
-                        state.show_flash(
-                            FlashKind::Err,
-                            format!("Could not load topics: {}", err.message),
-                        );
+                        if err.requires_auth_redirect() {
+                            state.handle_auth_error(err);
+                        } else {
+                            state.show_flash(
+                                FlashKind::Err,
+                                format!("Could not load topics: {}", err.message),
+                            );
+                        }
                     }
                 }
             });
@@ -539,8 +547,9 @@ pub(super) fn PrimaryRail(
                     aria-label=format!("Settings and account for {acc_label}")
                     title=format!("Settings \u{00B7} Signed in as {acc_label}")
                     on:click=move |_| {
-                        state.navigate(ConsoleRoute::Settings(SettingsRoute::account()));
-                        if state.is_mobile.get_untracked() {
+                        if state.navigate_checked(ConsoleRoute::Settings(SettingsRoute::account()))
+                            && state.is_mobile.get_untracked()
+                        {
                             state.set_mobile_settings_root.set(true);
                         }
                     }
@@ -692,7 +701,11 @@ pub(super) fn make_rail_logout_callback(
                     let _ = on_signed_out.try_run(resp.logout_url);
                 }
                 Err(err) => {
-                    state.show_flash(FlashKind::Err, err.message);
+                    if err.requires_auth_redirect() {
+                        state.handle_auth_error(err);
+                    } else {
+                        state.show_flash(FlashKind::Err, err.message);
+                    }
                 }
             }
         });

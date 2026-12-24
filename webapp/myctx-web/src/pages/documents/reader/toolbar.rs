@@ -126,10 +126,14 @@ pub(super) fn ReaderTopbarAndConfirm(
             };
             if !alive_tok.load(Ordering::Acquire) {
                 if let Err(err) = res {
-                    let _ = on_flash.try_run(format!(
-                        "Could not archive or restore the document: {}",
-                        err.message
-                    ));
+                    if err.requires_auth_redirect() {
+                        let _ = on_auth_err.try_run(err);
+                    } else {
+                        let _ = on_flash.try_run(format!(
+                            "Could not archive or restore the document: {}",
+                            err.message
+                        ));
+                    }
                 }
                 return;
             }

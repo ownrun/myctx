@@ -46,29 +46,70 @@ impl DocPanel {
     }
 }
 
-pub(super) fn draft_storage_key(id: Uuid) -> String {
-    format!("lc_doc_draft:{id}")
+pub(super) const LOCAL_DRAFT_PREFIX: &str = "lc_doc_draft:";
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DocSubviewRoute {
+    pub view: Option<String>,
+    pub hmode: Option<String>,
+    pub version: Option<i32>,
+    pub compare_from: Option<i32>,
 }
 
-pub(super) fn load_local_draft(id: Uuid) -> Option<LocalDraftBackup> {
+pub(super) fn draft_storage_key(user_id: &str, id: Uuid) -> String {
+    let scope = user_id.trim();
+    if scope.is_empty() {
+        format!("{LOCAL_DRAFT_PREFIX}{id}")
+    } else {
+        format!("{LOCAL_DRAFT_PREFIX}{scope}:{id}")
+    }
+}
+
+pub(super) fn load_local_draft(user_id: &str, id: Uuid) -> Option<LocalDraftBackup> {
     let storage = web_sys::window()?.session_storage().ok()??;
-    let raw = storage.get_item(&draft_storage_key(id)).ok()??;
+    let raw = storage.get_item(&draft_storage_key(user_id, id)).ok()??;
     LocalDraftBackup::from_json_str(&raw)
 }
 
-pub(super) fn save_local_draft(id: Uuid, backup: &LocalDraftBackup) -> bool {
+pub(super) fn save_local_draft(user_id: &str, id: Uuid, backup: &LocalDraftBackup) -> bool {
     let Some(storage) = web_sys::window().and_then(|w| w.session_storage().ok().flatten()) else {
         return false;
     };
-    backup
-        .to_json_string()
-        .is_some_and(|raw| storage.set_item(&draft_storage_key(id), &raw).is_ok())
+    backup.to_json_string().is_some_and(|raw| {
+        storage
+            .set_item(&draft_storage_key(user_id, id), &raw)
+            .is_ok()
+    })
 }
 
-pub(super) fn clear_local_draft(id: Uuid) {
+pub(super) fn clear_local_draft(user_id: &str, id: Uuid) {
     if let Some(storage) = web_sys::window().and_then(|w| w.session_storage().ok().flatten()) {
-        myctx_ui::report_browser_error(storage.remove_item(&draft_storage_key(id)), "remove draft");
+        myctx_ui::report_browser_error(
+            storage.remove_item(&draft_storage_key(user_id, id)),
+            "remove draft",
+        );
     }
+}
+
+/// Remove all unsaved document edit drafts from browser `sessionStorage` (e.g. on sign-out).
+pub fn clear_all_local_drafts() {
+    let Some(storage) = web_sys::window().and_then(|w| w.session_storage().ok().flatten()) else {
+        return;
+    };
+    let Ok(len) = storage.length() else {
+        return;
+    };
+    #[allow(
+        clippy::needless_collect,
+        reason = "removing sessionStorage keys invalidates live Storage::key(idx) iteration"
+    )]
+    let keys: Vec<String> = (0..len)
+        .filter_map(|idx| storage.key(idx).ok().flatten())
+        .filter(|key| key.starts_with(LOCAL_DRAFT_PREFIX))
+        .collect();
+    keys.into_iter().for_each(|key| {
+        myctx_ui::report_browser_error(storage.remove_item(&key), "clear local draft on sign out");
+    });
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

@@ -9,8 +9,8 @@ use myctx_text::email::ParsedEmailBody;
 use myctx_text::markdown::{HeadingEntry, parse_markdown_with};
 use myctx_types::{SecretFieldId, SpaceName};
 use myctx_ui::{
-    AliveGuard, Icon, IconName, IconSize, PreviewTarget, consume_spa_click, format_bytes,
-    format_relative_past, format_short_date_with_year,
+    AliveGuard, GenCounter, Icon, IconName, IconSize, PreviewTarget, consume_spa_click,
+    format_bytes, format_relative_past, format_short_date_with_year,
 };
 use myctx_wire::agents::ApprovalDecision;
 use myctx_wire::content::ContentDocumentDetailResponse;
@@ -38,6 +38,7 @@ impl InspectorState {
         alive: AliveGuard,
         doc_state: ReadSignal<Option<Result<ContentDocumentDetailResponse, ApiClientError>>>,
         secrets_enabled: bool,
+        on_auth_err: Callback<ApiClientError>,
     ) -> Self {
         let (inspector_open, set_inspector_open) = signal(load_initial_inspector_open());
         let (is_wide_inspector, set_is_wide_inspector) = signal(default_inspector_open());
@@ -56,11 +57,15 @@ impl InspectorState {
         let (links_reload_nonce, set_links_reload_nonce) = signal(0u64);
         let (inspector_shared_agents, set_inspector_shared_agents) =
             signal(Vec::<(SecretFieldId, String, String)>::new());
+        let relations_gen = GenCounter::new();
+        let approvals_gen = GenCounter::new();
 
         Effect::new(move || {
             let _ = links_reload_nonce.get();
             let loaded = doc_state.get().and_then(Result::ok);
             let Some(doc) = loaded else {
+                relations_gen.bump();
+                approvals_gen.bump();
                 return;
             };
             let Some(client) = api_store.try_get_value() else {
@@ -71,69 +76,99 @@ impl InspectorState {
             };
             let doc_id = doc.id;
             let has_sec = doc.has_secret && secrets_enabled;
-            let client_rel = client.clone();
-            let alive_rel = alive_tok.clone();
-            spawn_local(async move {
-                if let Ok(rel) = client_rel.document_relations(doc_id).await
-                    && alive_rel.load(Ordering::Acquire)
-                {
-                    let mut rows: Vec<(Uuid, String, String)> = Vec::new();
-                    let mut seen = BTreeSet::<Uuid>::new();
-                    rel.links.into_iter().for_each(|l| {
-                        if seen.insert(l.document.id) {
-                            let sub = format!(
-                                "{} \u{00B7} {}",
-                                l.relation.replace('_', " "),
-                                l.document.space
-                            );
-                            rows.push((l.document.id, l.document.title, sub));
-                        }
-                    });
-                    rel.related.into_iter().for_each(|r| {
-                        if seen.insert(r.id) {
-                            let sub = format!(
-                                "{} \u{00B7} {}",
-                                r.relation_kind.replace('_', " "),
-                                r.space
-                            );
-                            rows.push((r.id, r.title, sub));
-                        }
-                    });
-                    let _ = set_inspector_links.try_set(rows);
-                }
-            });
-            if has_sec {
+            if let Some((rel_gen, rel_arc)) = relations_gen.next_token() {
+                let client_rel = client.clone();
+                let alive_rel = alive_tok.clone();
                 spawn_local(async move {
-                    if let Ok(approvals) = client.secret_approvals(Some(doc_id)).await
-                        && alive_tok.load(Ordering::Acquire)
+                    let res = client_rel.document_relations(doc_id).await;
+                    if !alive_rel.load(Ordering::Acquire)
+                        || rel_arc.load(Ordering::Acquire) != rel_gen
                     {
-                        let mut chips: Vec<(SecretFieldId, String, String)> = Vec::new();
-                        approvals.into_iter().for_each(|a| {
-                            if a.document_id == doc_id
-                                && a.file_id.is_none()
-                                && matches!(
-                                    a.decision,
-                                    ApprovalDecision::Always | ApprovalDecision::Once
-                                )
-                            {
-                                let agent = a
-                                    .custom_name
-                                    .as_deref()
-                                    .filter(|s| !s.trim().is_empty())
-                                    .or_else(|| {
-                                        a.default_name.as_deref().filter(|s| !s.trim().is_empty())
-                                    })
-                                    .unwrap_or(&a.client_id)
-                                    .to_string();
-                                if !chips.iter().any(|(_, k, ag)| k == &a.key && ag == &agent) {
-                                    chips.push((a.field_id, a.key, agent));
+                        return;
+                    }
+                    match res {
+                        Ok(rel) => {
+                            let mut rows: Vec<(Uuid, String, String)> = Vec::new();
+                            let mut seen = BTreeSet::<Uuid>::new();
+                            rel.links.into_iter().for_each(|l| {
+                                if seen.insert(l.document.id) {
+                                    let sub = format!(
+                                        "{} \u{00B7} {}",
+                                        l.relation.replace('_', " "),
+                                        l.document.space
+                                    );
+                                    rows.push((l.document.id, l.document.title, sub));
                                 }
-                            }
-                        });
-                        let _ = set_inspector_shared_agents.try_set(chips);
+                            });
+                            rel.related.into_iter().for_each(|r| {
+                                if seen.insert(r.id) {
+                                    let sub = format!(
+                                        "{} \u{00B7} {}",
+                                        r.relation_kind.replace('_', " "),
+                                        r.space
+                                    );
+                                    rows.push((r.id, r.title, sub));
+                                }
+                            });
+                            let _ = set_inspector_links.try_set(rows);
+                        }
+                        Err(err) if err.requires_auth_redirect() => {
+                            let _ = on_auth_err.try_run(err);
+                        }
+                        Err(_) => {}
                     }
                 });
+            }
+            if has_sec {
+                if let Some((app_gen, app_arc)) = approvals_gen.next_token() {
+                    spawn_local(async move {
+                        let res = client.secret_approvals(Some(doc_id)).await;
+                        if !alive_tok.load(Ordering::Acquire)
+                            || app_arc.load(Ordering::Acquire) != app_gen
+                        {
+                            return;
+                        }
+                        match res {
+                            Ok(approvals) => {
+                                let mut chips: Vec<(SecretFieldId, String, String)> = Vec::new();
+                                approvals.into_iter().for_each(|a| {
+                                    if a.document_id == doc_id
+                                        && a.file_id.is_none()
+                                        && matches!(
+                                            a.decision,
+                                            ApprovalDecision::Always | ApprovalDecision::Once
+                                        )
+                                    {
+                                        let agent = a
+                                            .custom_name
+                                            .as_deref()
+                                            .filter(|s| !s.trim().is_empty())
+                                            .or_else(|| {
+                                                a.default_name
+                                                    .as_deref()
+                                                    .filter(|s| !s.trim().is_empty())
+                                            })
+                                            .unwrap_or(&a.client_id)
+                                            .to_string();
+                                        if !chips
+                                            .iter()
+                                            .any(|(_, k, ag)| k == &a.key && ag == &agent)
+                                        {
+                                            chips.push((a.field_id, a.key, agent));
+                                        }
+                                    }
+                                });
+                                let _ = set_inspector_shared_agents.try_set(chips);
+                            }
+                            Err(err) if err.requires_auth_redirect() => {
+                                let _ = on_auth_err.try_run(err);
+                            }
+                            Err(_) => {}
+                        }
+                    });
+                }
             } else {
+                approvals_gen.bump();
                 set_inspector_shared_agents.set(Vec::new());
             }
         });

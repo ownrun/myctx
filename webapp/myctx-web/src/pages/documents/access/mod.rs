@@ -58,13 +58,20 @@ pub fn AccessPanel(
             return;
         };
         spawn_local(async move {
-            match client.circles(false).await {
-                Ok(resp) if alive_tok.load(Ordering::Acquire) => {
+            let res = client.circles(false).await;
+            if !alive_tok.load(Ordering::Acquire) {
+                return;
+            }
+            match res {
+                Ok(resp) => {
                     let _ = set_known_users.try_set(resp.known_users);
                     let _ = set_all_circles.try_set(resp.circles);
                 }
-                Ok(_) => {}
-                Err(_) => {
+                Err(err) => {
+                    if err.requires_auth_redirect() {
+                        let _ = on_auth_err.try_run(err);
+                        return;
+                    }
                     let _ = on_flash.try_run(
                         "Could not load circles. People with access through circles may be missing."
                             .to_string(),

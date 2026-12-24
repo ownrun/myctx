@@ -71,6 +71,8 @@ pub(super) fn FeedCustomizeForm(state: FeedState, hit: EmailFeedHitView) -> impl
                                         on:click=move |_| {
                                             state.set_link_target_id.set(None);
                                             state.set_link_target_label.set(None);
+                                            state.doc_search_timer.clear();
+                                            state.doc_search_gen.bump();
                                             state.set_doc_search_q.set(String::new());
                                             state.set_doc_search_results.set(Vec::new());
                                         }
@@ -113,6 +115,7 @@ pub(super) fn FeedCustomizeForm(state: FeedState, hit: EmailFeedHitView) -> impl
                                     state.set_doc_search_q.set(next_q.clone());
                                     state.doc_search_timer.clear();
                                     if next_q.trim().is_empty() {
+                                        state.doc_search_gen.bump();
                                         state.set_doc_search_results.set(Vec::new());
                                         return;
                                     }
@@ -139,6 +142,8 @@ pub(super) fn FeedCustomizeForm(state: FeedState, hit: EmailFeedHitView) -> impl
                                                         on:click=move |_| {
                                                             state.set_link_target_id.set(Some(id));
                                                             state.set_link_target_label.set(Some(lbl_click.clone()));
+                                                            state.doc_search_timer.clear();
+                                                            state.doc_search_gen.bump();
                                                             state.set_doc_search_q.set(String::new());
                                                             state.set_doc_search_results.set(Vec::new());
                                                         }

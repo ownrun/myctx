@@ -1386,6 +1386,7 @@ impl FeedState {
     pub(super) fn run_doc_search(self, q: String) {
         let trimmed = q.trim().to_string();
         if trimmed.is_empty() {
+            self.doc_search_gen.bump();
             self.set_doc_search_results.set(Vec::new());
             return;
         }
@@ -1408,8 +1409,15 @@ impl FeedState {
             if !alive_tok.load(Ordering::Acquire) || doc_gen_arc.load(Ordering::Acquire) != seq {
                 return;
             }
-            if let Ok(page) = res {
-                let _ = self.set_doc_search_results.try_set(page.documents);
+            match res {
+                Ok(page) => {
+                    let _ = self.set_doc_search_results.try_set(page.documents);
+                }
+                Err(err) => {
+                    if is_auth_redirect_error(&err) {
+                        let _ = self.on_auth_err.try_run(err);
+                    }
+                }
             }
         });
     }

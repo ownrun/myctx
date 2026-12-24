@@ -32,7 +32,7 @@ use super::run_tracker::{
 pub(super) struct UploadController {
     pub document_id: Uuid,
     pub upload_mode: AttachmentUploadMode,
-    pub can_write: bool,
+    pub can_write: Signal<bool>,
     pub can_access_vault: Signal<bool>,
     pub api_store: StoredValue<ConsoleApi>,
     pub user_id_store: StoredValue<String>,
@@ -65,7 +65,7 @@ impl UploadController {
         alive: AliveGuard,
         document_id: Uuid,
         user_id: String,
-        can_write: bool,
+        can_write: Signal<bool>,
         can_access_vault: Signal<bool>,
         uploads: UploadCapabilitiesView,
         on_upload_busy: Callback<bool>,
@@ -138,14 +138,14 @@ impl UploadController {
 
     pub(super) fn can_upload(self) -> bool {
         self.uploads_store.try_get_value().is_some_and(|u| {
-            can_upload_attachment(self.can_write, self.can_access_vault.get(), Some(&u))
+            can_upload_attachment(self.can_write.get(), self.can_access_vault.get(), Some(&u))
         })
     }
 
     pub(super) fn can_upload_untracked(self) -> bool {
         self.uploads_store.try_get_value().is_some_and(|u| {
             can_upload_attachment(
-                self.can_write,
+                self.can_write.get_untracked(),
                 self.can_access_vault.get_untracked(),
                 Some(&u),
             )
@@ -500,7 +500,7 @@ impl UploadController {
             }
             match res {
                 Ok(completed) => {
-                    active_file_handle.set_value(None);
+                    let _ = active_file_handle.try_set_value(None);
                     let _ = set_upload_state.try_update(|s| {
                         let saved = s.saved_sessions.clone();
                         *s = UploadUiState::idle(saved);
@@ -632,7 +632,7 @@ impl UploadController {
                         if st.status == "published" {
                             run.finish();
                             remove_stored_session(existing.upload_id);
-                            active_file_handle.set_value(None);
+                            let _ = active_file_handle.try_set_value(None);
                             let saved =
                                 list_stored_sessions_for_document(&current_uid, document_id);
                             let _ = set_upload_state.try_set(UploadUiState::idle(saved));
@@ -695,13 +695,17 @@ impl UploadController {
                             self.refresh_saved_sessions();
                         } else {
                             if run.take_deferred_init_action() == PendingInitAction::Cancel {
-                                match client
+                                let abort_res = client
                                     .multipart_abort(document_id, existing.upload_id)
-                                    .await
-                                {
+                                    .await;
+                                if !alive_tok.load(Ordering::Acquire) {
+                                    run.finish();
+                                    return;
+                                }
+                                match abort_res {
                                     Ok(()) => {
                                         remove_stored_session(existing.upload_id);
-                                        active_file_handle.set_value(None);
+                                        let _ = active_file_handle.try_set_value(None);
                                         let saved = list_stored_sessions_for_document(
                                             &current_uid,
                                             document_id,
@@ -712,6 +716,11 @@ impl UploadController {
                                         return;
                                     }
                                     Err(abort_err) => {
+                                        if abort_err.requires_auth_redirect() {
+                                            let _ = on_auth_err.try_run(abort_err);
+                                            run.finish();
+                                            return;
+                                        }
                                         let _ = set_upload_state.try_update(|s| {
                                             s.active_session = Some(existing);
                                         });
@@ -751,12 +760,25 @@ impl UploadController {
                     PendingInitAction::Cancel => {
                         if let Some(sess) = session.take() {
                             remove_stored_session(sess.upload_id);
-                            myctx_ui::report_browser_error(
-                                client.multipart_abort(document_id, sess.upload_id).await,
-                                "abort multipart upload",
-                            );
+                            let abort_res =
+                                client.multipart_abort(document_id, sess.upload_id).await;
+                            if !alive_tok.load(Ordering::Acquire) {
+                                run.finish();
+                                return;
+                            }
+                            if let Err(abort_err) = abort_res {
+                                if abort_err.requires_auth_redirect() {
+                                    let _ = on_auth_err.try_run(abort_err);
+                                    run.finish();
+                                    return;
+                                }
+                                myctx_ui::report_browser_error(
+                                    Err::<(), _>(abort_err),
+                                    "abort multipart upload",
+                                );
+                            }
                         }
-                        active_file_handle.set_value(None);
+                        let _ = active_file_handle.try_set_value(None);
                         let saved = list_stored_sessions_for_document(&current_uid, document_id);
                         let _ = set_upload_state.try_set(UploadUiState::idle(saved));
                         run.finish();
@@ -826,16 +848,24 @@ impl UploadController {
                                 || deferred == PendingInitAction::Cancel
                             {
                                 run.finish();
-                                myctx_ui::report_browser_error(
-                                    client
-                                        .multipart_abort(document_id, init_resp.upload_id)
-                                        .await,
-                                    "abort multipart upload",
-                                );
-                                if alive_tok.load(Ordering::Acquire)
-                                    && deferred == PendingInitAction::Cancel
-                                {
-                                    active_file_handle.set_value(None);
+                                let abort_res = client
+                                    .multipart_abort(document_id, init_resp.upload_id)
+                                    .await;
+                                if !alive_tok.load(Ordering::Acquire) {
+                                    return;
+                                }
+                                if let Err(abort_err) = abort_res {
+                                    if abort_err.requires_auth_redirect() {
+                                        let _ = on_auth_err.try_run(abort_err);
+                                        return;
+                                    }
+                                    myctx_ui::report_browser_error(
+                                        Err::<(), _>(abort_err),
+                                        "abort multipart upload",
+                                    );
+                                }
+                                if deferred == PendingInitAction::Cancel {
+                                    let _ = active_file_handle.try_set_value(None);
                                     let saved = list_stored_sessions_for_document(
                                         &current_uid,
                                         document_id,
@@ -895,7 +925,7 @@ impl UploadController {
                                 if alive_tok.load(Ordering::Acquire)
                                     && deferred == PendingInitAction::Cancel
                                 {
-                                    active_file_handle.set_value(None);
+                                    let _ = active_file_handle.try_set_value(None);
                                     let saved = list_stored_sessions_for_document(
                                         &current_uid,
                                         document_id,
@@ -1181,7 +1211,7 @@ impl UploadController {
                             return;
                         }
                         remove_stored_session(active_session.upload_id);
-                        active_file_handle.set_value(None);
+                        let _ = active_file_handle.try_set_value(None);
                         let saved = list_stored_sessions_for_document(&current_uid, document_id);
                         let _ = set_upload_state.try_set(UploadUiState::idle(saved));
                         let _ = on_flash.try_run(format!("Attached {}.", completed.filename));

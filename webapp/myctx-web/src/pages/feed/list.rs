@@ -71,7 +71,7 @@ pub(super) fn FeedListPane(
                                     each=move || split_entries.get()
                                     key=FeedListEntry::key
                                     children=move |entry| match entry {
-                                        FeedListEntry::Group(grp) => view! {
+                                        FeedListEntry::Group(grp, _) => view! {
                                             <div class="feed-split-group-label" role="presentation">{grp}</div>
                                         }
                                         .into_any(),
@@ -119,7 +119,7 @@ pub(super) fn FeedListPane(
                                 each=move || table_entries.get()
                                 key=FeedListEntry::key
                                 children=move |entry| match entry {
-                                    FeedListEntry::Group(grp) => view! {
+                                    FeedListEntry::Group(grp, _) => view! {
                                         <div class="doc-group-label" role="presentation">{grp}</div>
                                     }
                                     .into_any(),

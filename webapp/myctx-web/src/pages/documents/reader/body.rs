@@ -7,7 +7,8 @@ use myctx_http_client::{ApiClientError, ConsoleApi};
 use myctx_text::email::ParsedEmailBody;
 use myctx_types::{SecretFieldId, SpaceName};
 use myctx_ui::{
-    AliveGuard, CopyFeedback, Icon, IconName, IconSize, MarkdownBodyView, format_email_date,
+    AliveGuard, CopyFeedback, GenCounter, Icon, IconName, IconSize, MarkdownBodyView,
+    format_email_date,
 };
 use myctx_wire::content::ContentDocumentDetailResponse;
 use uuid::Uuid;
@@ -170,6 +171,8 @@ pub(super) fn ReaderReadContent(
     id: Uuid,
     api_store: StoredValue<ConsoleApi>,
     alive: AliveGuard,
+    load_gen: GenCounter,
+    is_editing: Memo<bool>,
     doc_state: ReadSignal<Option<Result<ContentDocumentDetailResponse, ApiClientError>>>,
     set_doc_state: WriteSignal<Option<Result<ContentDocumentDetailResponse, ApiClientError>>>,
     parsed_email: Memo<Option<ParsedEmailBody>>,
@@ -284,16 +287,21 @@ pub(super) fn ReaderReadContent(
                             let Some(Ok(doc)) = doc_state.get_untracked() else { return };
                             let Some(client) = api_store.try_get_value() else { return };
                             let Some(alive_tok) = alive.token() else { return };
+                            let Some((req_gen, gen_arc)) = load_gen.next_token() else { return };
                             let include_arch = doc.archived_at.is_some();
                             set_loading_full.set(true);
                             spawn_local(async move {
                                 let res = client.document_full(id, Some(doc), include_arch).await;
-                                if !alive_tok.load(Ordering::Acquire) {
+                                if !alive_tok.load(Ordering::Acquire)
+                                    || gen_arc.load(Ordering::Acquire) != req_gen
+                                {
                                     return;
                                 }
                                 match res {
                                     Ok(full) => {
-                                        let _ = set_doc_state.try_set(Some(Ok(full)));
+                                        if !is_editing.try_get_untracked().unwrap_or(false) {
+                                            let _ = set_doc_state.try_set(Some(Ok(full)));
+                                        }
                                     }
                                     Err(err) => {
                                         if err.requires_auth_redirect() {

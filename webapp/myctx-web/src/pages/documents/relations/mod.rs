@@ -26,8 +26,8 @@ use self::model::{PendingUnlink, RELATION_OPTIONS, group_related_documents, rela
 pub fn RelationsPanel(
     api: ConsoleApi,
     document_id: Uuid,
-    can_write: bool,
-    #[prop(optional)] can_import_email: bool,
+    #[prop(into)] can_write: Signal<bool>,
+    #[prop(optional, into)] can_import_email: Signal<bool>,
     #[prop(optional)] on_import_email: Option<Callback<()>>,
     #[prop(optional)] on_links_mutated: Option<Callback<()>>,
     on_open_doc: Callback<Uuid>,
@@ -35,6 +35,7 @@ pub fn RelationsPanel(
     on_auth_err: Callback<ApiClientError>,
 ) -> impl IntoView {
     let alive = AliveGuard::new();
+    let reload_gen = GenCounter::new();
     let search_gen = GenCounter::new();
     let api_store = StoredValue::new(api);
     let search_timer = TimerSlot::new();
@@ -61,12 +62,15 @@ pub fn RelationsPanel(
         let Some(alive_tok) = alive.token() else {
             return;
         };
+        let Some((req_gen, gen_arc)) = reload_gen.next_token() else {
+            return;
+        };
         if !silent {
             set_data.set(None);
         }
         spawn_local(async move {
             let res = client.document_relations(document_id).await;
-            if !alive_tok.load(Ordering::Acquire) {
+            if !alive_tok.load(Ordering::Acquire) || gen_arc.load(Ordering::Acquire) != req_gen {
                 return;
             }
             match res {
@@ -148,10 +152,12 @@ pub fn RelationsPanel(
         if let Ok(parsed_id) = Uuid::parse_str(&trimmed)
             && parsed_id != document_id
         {
+            search_gen.bump();
             set_selected_target.set(Some((parsed_id, trimmed, String::new())));
             set_picker_query.set(String::new());
             set_picker_results.set(Vec::new());
             set_picker_searching.set(false);
+            set_picker_searched.set(false);
             return;
         }
         set_picker_searching.set(true);
@@ -168,7 +174,8 @@ pub fn RelationsPanel(
     };
 
     Effect::new(move || {
-        if link_form_open.get()
+        if can_write.get()
+            && link_form_open.get()
             && selected_target.get_untracked().is_none()
             && picker_query.get_untracked().trim().is_empty()
             && picker_results.get_untracked().is_empty()
@@ -179,6 +186,9 @@ pub fn RelationsPanel(
 
     let add_link = move |ev: ev::SubmitEvent| {
         ev.prevent_default();
+        if !can_write.get_untracked() {
+            return;
+        }
         set_submit_error.set(None);
         let to_id = if let Some((id, _, _)) = selected_target.get() {
             id
@@ -233,9 +243,13 @@ pub fn RelationsPanel(
             }
             match res {
                 Ok(_) => {
+                    search_timer.clear();
+                    search_gen.bump();
                     let _ = set_selected_target.try_set(None);
                     let _ = set_picker_query.try_set(String::new());
                     let _ = set_picker_results.try_set(Vec::new());
+                    let _ = set_picker_searching.try_set(false);
+                    let _ = set_picker_searched.try_set(false);
                     let _ = set_note_input.try_set(String::new());
                     let _ = set_relation_input.try_set("related_to".to_string());
                     let _ = set_link_form_open.try_set(false);
@@ -359,19 +373,17 @@ pub fn RelationsPanel(
                                 <div class="section-head">
                                     <h2>"Linked documents"</h2>
                                     <div class="section-head-actions">
-                                        {can_write.then(|| view! {
-                                            <Show when=move || !link_form_open.get()>
-                                                <button
-                                                    type="button"
-                                                    class="btn btn-sm"
-                                                    on:click=move |_| set_link_form_open.set(true)
-                                                >
-                                                    <Icon name=IconName::Plus size=IconSize::Sm />
-                                                    <span>"Link document"</span>
-                                                </button>
-                                            </Show>
-                                        })}
-                                        {if can_import_email {
+                                        <Show when=move || can_write.get() && !link_form_open.get()>
+                                            <button
+                                                type="button"
+                                                class="btn btn-sm"
+                                                on:click=move |_| set_link_form_open.set(true)
+                                            >
+                                                <Icon name=IconName::Plus size=IconSize::Sm />
+                                                <span>"Link document"</span>
+                                            </button>
+                                        </Show>
+                                        {move || if can_import_email.get() {
                                             on_import_email.map(|cb| view! {
                                                 <button
                                                     type="button"
@@ -390,7 +402,7 @@ pub fn RelationsPanel(
                                     </div>
                                 </div>
 
-                                <Show when=move || can_write && link_form_open.get()>
+                                <Show when=move || can_write.get() && link_form_open.get()>
                                     <form on:submit=add_link class="flush-form link-create-form">
                                         {move || submit_error.get().map(|err| view! {
                                             <FlashError message=err />
@@ -460,9 +472,12 @@ pub fn RelationsPanel(
                                                                             role="option"
                                                                             disabled=move || busy.get()
                                                                             on:click=move |_| {
+                                                                                search_timer.clear();
+                                                                                search_gen.bump();
                                                                                 set_selected_target.set(Some((did, title_pick.clone(), sp_pick.clone())));
                                                                                 set_picker_query.set(String::new());
                                                                                 set_picker_results.set(Vec::new());
+                                                                                set_picker_searching.set(false);
                                                                                 set_picker_searched.set(false);
                                                                             }
                                                                         >
@@ -510,10 +525,12 @@ pub fn RelationsPanel(
                                                     disabled=move || busy.get()
                                                     on:click=move |_| {
                                                         search_timer.clear();
+                                                        search_gen.bump();
                                                         set_link_form_open.set(false);
                                                         set_selected_target.set(None);
                                                         set_picker_query.set(String::new());
                                                         set_picker_results.set(Vec::new());
+                                                        set_picker_searching.set(false);
                                                         set_picker_searched.set(false);
                                                         set_relation_input.set("related_to".to_string());
                                                         set_note_input.set(String::new());
@@ -616,25 +633,33 @@ pub fn RelationsPanel(
                                                             </span>
                                                         </button>
 
-                                                        {(can_write && is_outgoing).then(|| view! {
-                                                            <button
-                                                                type="button"
-                                                                class="icon-btn"
-                                                                aria-label=format!("Unlink {title_aria}")
-                                                                title="Remove link"
-                                                                disabled=move || busy.get()
-                                                                on:click=move |_| {
-                                                                    set_pending_unlink.set(Some(PendingUnlink {
-                                                                        to_id: tid,
-                                                                        title: title_unlink.clone(),
-                                                                        relation: rel.clone(),
-                                                                        direction: dir.clone(),
-                                                                    }));
+                                                        <Show when=move || can_write.get() && is_outgoing>
+                                                            {
+                                                                let title_aria = title_aria.clone();
+                                                                let title_unlink = title_unlink.clone();
+                                                                let rel = rel.clone();
+                                                                let dir = dir.clone();
+                                                                view! {
+                                                                    <button
+                                                                        type="button"
+                                                                        class="icon-btn"
+                                                                        aria-label=format!("Unlink {title_aria}")
+                                                                        title="Remove link"
+                                                                        disabled=move || busy.get()
+                                                                        on:click=move |_| {
+                                                                            set_pending_unlink.set(Some(PendingUnlink {
+                                                                                to_id: tid,
+                                                                                title: title_unlink.clone(),
+                                                                                relation: rel.clone(),
+                                                                                direction: dir.clone(),
+                                                                            }));
+                                                                        }
+                                                                    >
+                                                                        <Icon name=IconName::Close size=IconSize::Sm />
+                                                                    </button>
                                                                 }
-                                                            >
-                                                                <Icon name=IconName::Close size=IconSize::Sm />
-                                                            </button>
-                                                        })}
+                                                            }
+                                                        </Show>
 
                                                         <button
                                                             type="button"

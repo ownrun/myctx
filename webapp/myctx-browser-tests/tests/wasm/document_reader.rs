@@ -4,8 +4,9 @@ use std::time::Duration;
 
 use anyhow::Result;
 use myctx_browser_tests::fixtures::{
-    api_error_with_code, content_file_view, document_detail, empty_documents_response,
-    empty_overview, empty_relations_response, signed_in_me, signed_in_secrets_me, vault_overview,
+    ALICE_USER_UUID, api_error_with_code, content_file_view, document_detail,
+    empty_documents_response, empty_overview, empty_relations_response, signed_in_me,
+    signed_in_secrets_me, vault_overview,
 };
 use myctx_browser_tests::{NameMatch, RouteAction, WasmTestEnv};
 use myctx_wire::DocumentMemberView;
@@ -424,11 +425,11 @@ async fn document_editor_normalizes_tags_formats_409_conflicts_and_enforces_loca
     )
     .await?;
 
-    // 1. Stale v1 draft in sessionStorage must NOT be offered for a v2 document.
+    // 1. Stale v1 draft (same user) and v2 draft belonging to another user must NOT be offered.
     page.add_init_script(&format!(
         r#"
         (() => {{
-            const key = "lc_doc_draft:{doc_id}";
+            const key = "lc_doc_draft:{ALICE_USER_UUID}:{doc_id}";
             if (!window.sessionStorage.getItem(key)) {{
                 window.sessionStorage.setItem(
                     key,
@@ -442,6 +443,17 @@ async fn document_editor_normalizes_tags_formats_409_conflicts_and_enforces_loca
                     }}),
                 );
             }}
+            window.sessionStorage.setItem(
+                "lc_doc_draft:33333333-3333-4333-8333-333333333333:{doc_id}",
+                JSON.stringify({{
+                    version: 2,
+                    title: "Other user draft",
+                    body: "Private body",
+                    tags: ["other"],
+                    tags_modified: false,
+                    saved_at_ms: Date.now(),
+                }}),
+            );
         }})();
         "#
     ))
@@ -457,13 +469,13 @@ async fn document_editor_normalizes_tags_formats_409_conflicts_and_enforces_loca
         0
     );
 
-    // 2. Matching v2 draft IS offered and restores into edit mode.
+    // 2. Matching v2 draft scoped to the signed-in user IS offered and restores into edit mode.
     drop(
         page.eval_json(&format!(
             r#"
             (() => {{
                 window.sessionStorage.setItem(
-                    "lc_doc_draft:{doc_id}",
+                    "lc_doc_draft:{ALICE_USER_UUID}:{doc_id}",
                     JSON.stringify({{
                         version: 2,
                         title: "Recovered v2 title",

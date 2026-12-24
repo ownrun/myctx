@@ -14,7 +14,7 @@ use leptos::ev;
 use leptos::prelude::*;
 use leptos::task::spawn_local;
 use myctx_http_client::{ApiClientError, ConsoleApi};
-use myctx_ui::{AliveGuard, FileDropTracker, PreviewTarget, format_bytes};
+use myctx_ui::{AliveGuard, FileDropTracker, GenCounter, PreviewTarget, format_bytes};
 use myctx_wire::agents::{ApprovalDecision, SecretApprovalView};
 use myctx_wire::auth::UploadCapabilitiesView;
 use myctx_wire::content::ContentFileView;
@@ -32,8 +32,8 @@ pub fn AttachmentsPanel(
     user_id: String,
     files: Signal<Vec<ContentFileView>>,
     highlight_file_id: Signal<Option<Uuid>>,
-    can_write: bool,
-    is_owner: bool,
+    #[prop(into)] can_write: Signal<bool>,
+    #[prop(into)] is_owner: Signal<bool>,
     secrets_enabled: bool,
     can_access_vault: Signal<bool>,
     uploads: UploadCapabilitiesView,
@@ -44,6 +44,7 @@ pub fn AttachmentsPanel(
     on_auth_err: Callback<ApiClientError>,
 ) -> impl IntoView {
     let alive = AliveGuard::new();
+    let approvals_gen = GenCounter::new();
     let api_store = StoredValue::new(api);
 
     // Scroll highlighted attachment match into view once rendered.
@@ -86,10 +87,13 @@ pub fn AttachmentsPanel(
     // (for any user with vault access, not only owners).
     Effect::new(move || {
         if !secrets_enabled || !can_access_vault.get() {
+            approvals_gen.bump();
+            set_file_approvals.set(Vec::new());
             return;
         }
         let has_secret_file = files.get().iter().any(|f| f.is_secret);
         if !has_secret_file {
+            approvals_gen.bump();
             set_file_approvals.set(Vec::new());
             return;
         }
@@ -99,12 +103,25 @@ pub fn AttachmentsPanel(
         let Some(alive_tok) = alive.token() else {
             return;
         };
+        let Some((req_gen, gen_arc)) = approvals_gen.next_token() else {
+            return;
+        };
         spawn_local(async move {
-            match client.secret_approvals(Some(document_id)).await {
-                Ok(list) if alive_tok.load(Ordering::Acquire) => {
+            let res = client.secret_approvals(Some(document_id)).await;
+            if !alive_tok.load(Ordering::Acquire) || gen_arc.load(Ordering::Acquire) != req_gen {
+                return;
+            }
+            match res {
+                Ok(list) => {
                     let _ = set_file_approvals.try_set(list);
                 }
-                res => myctx_ui::report_browser_error(res, "load secret approvals"),
+                Err(err) => {
+                    if err.requires_auth_redirect() {
+                        let _ = on_auth_err.try_run(err);
+                    } else {
+                        myctx_ui::report_browser_error(Err::<(), _>(err), "load secret approvals");
+                    }
+                }
             }
         });
     });
@@ -149,11 +166,11 @@ pub fn AttachmentsPanel(
             class="files-view"
             class:files-view-dragging=move || drag_over.get()
             aria-label="Attached files"
-            on:dragenter=move |ev: ev::DragEvent| drop_tracker.on_dragenter(&ev, upload.can_upload())
-            on:dragover=move |ev: ev::DragEvent| drop_tracker.on_dragover(&ev, upload.can_upload())
-            on:dragleave=move |ev: ev::DragEvent| drop_tracker.on_dragleave(&ev, upload.can_upload())
+            on:dragenter=move |ev: ev::DragEvent| drop_tracker.on_dragenter(&ev, upload.can_upload_untracked())
+            on:dragover=move |ev: ev::DragEvent| drop_tracker.on_dragover(&ev, upload.can_upload_untracked())
+            on:dragleave=move |ev: ev::DragEvent| drop_tracker.on_dragleave(&ev, upload.can_upload_untracked())
             on:drop=move |ev: ev::DragEvent| {
-                if let Some(file) = drop_tracker.on_drop(&ev, upload.can_upload()) {
+                if let Some(file) = drop_tracker.on_drop(&ev, upload.can_upload_untracked()) {
                     upload.stage_choice(file, None, None);
                 }
             }
@@ -179,32 +196,42 @@ pub fn AttachmentsPanel(
                 set_file_kind_filter=set_file_kind_filter
             />
 
-            <AttachmentsTable
-                files=files
-                file_filter=file_filter
-                set_file_filter=set_file_filter
-                file_kind_filter=file_kind_filter
-                set_file_kind_filter=set_file_kind_filter
-                file_agents_map=file_agents_map
-                highlight_file_id=highlight_file_id
-                busy_file=history.busy_file
-                upload=upload
-                upload_input_ref=upload_input_ref
-                is_owner=is_owner
-                secrets_enabled=secrets_enabled
-                can_access_vault=can_access_vault
-                max_upload_label=max_upload_label
-                on_preview=on_preview
-                on_toggle_history=on_toggle_history
-                on_request_protect=on_request_protect
-                on_flash=on_flash
-            />
+            {move || {
+                let is_owner_now = is_owner.get();
+                view! {
+                    <AttachmentsTable
+                        files=files
+                        file_filter=file_filter
+                        set_file_filter=set_file_filter
+                        file_kind_filter=file_kind_filter
+                        set_file_kind_filter=set_file_kind_filter
+                        file_agents_map=file_agents_map
+                        highlight_file_id=highlight_file_id
+                        busy_file=history.busy_file
+                        upload=upload
+                        upload_input_ref=upload_input_ref
+                        is_owner=is_owner_now
+                        secrets_enabled=secrets_enabled
+                        can_access_vault=can_access_vault
+                        max_upload_label=max_upload_label.clone()
+                        on_preview=on_preview
+                        on_toggle_history=on_toggle_history
+                        on_request_protect=on_request_protect
+                        on_flash=on_flash
+                    />
+                }
+            }}
 
-            <FileHistoryAndModals
-                history=history
-                can_write=can_write
-                can_access_vault=can_access_vault
-            />
+            {move || {
+                let can_write_now = can_write.get();
+                view! {
+                    <FileHistoryAndModals
+                        history=history
+                        can_write=can_write_now
+                        can_access_vault=can_access_vault
+                    />
+                }
+            }}
         </section>
     }
 }

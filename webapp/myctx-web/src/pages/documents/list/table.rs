@@ -12,6 +12,7 @@ use super::model::{DocTableEntry, MAX_BULK_SELECT, build_doc_table_entries, is_a
 #[component]
 pub(super) fn DocumentTable(
     items: ReadSignal<Vec<ContentDocumentSummary>>,
+    result_gen: ReadSignal<u64>,
     searching: Memo<bool>,
     effective_sort: Memo<String>,
     tags: Signal<Vec<String>>,
@@ -27,8 +28,9 @@ pub(super) fn DocumentTable(
     let table_entries = Signal::derive(move || {
         let is_search = searching.get();
         let cur_sort = effective_sort.get();
+        let cur_gen = if is_search { result_gen.get() } else { 0 };
         let now_ms = js_sys::Date::now();
-        build_doc_table_entries(items.get(), &cur_sort, is_search, now_ms)
+        build_doc_table_entries(items.get(), &cur_sort, is_search, cur_gen, now_ms)
     });
 
     view! {
@@ -164,7 +166,7 @@ pub(super) fn DocumentTable(
                     DocTableEntry::Group(label) => {
                         view! { <div class="doc-table-group-row">{label}</div> }.into_any()
                     }
-                    DocTableEntry::Doc { doc, is_search } => view! {
+                    DocTableEntry::Doc { doc, is_search, .. } => view! {
                         <DocumentRow
                             doc=*doc
                             is_search=is_search

@@ -139,6 +139,8 @@ pub(super) fn SignedInRouteView(
             state.navigate(next);
         }
     });
+    let app_on_flash = Callback::new(move |msg: String| state.set_flash(Some(msg)));
+    let app_on_auth_err = Callback::new(move |err| state.handle_auth_error(err));
 
     view! {
         {move || {
@@ -161,8 +163,8 @@ pub(super) fn SignedInRouteView(
                         on_update_route=update_route_cb
                         on_open=Callback::new(move |pair| state.open_document_with_match(pair))
                         on_recent_loaded=Callback::new(move |docs| state.set_recent_documents.set(docs))
-                        on_flash=move |msg| state.set_flash(Some(msg))
-                        on_auth_err=move |err| state.handle_auth_error(err)
+                        on_flash=app_on_flash
+                        on_auth_err=app_on_auth_err
                     />
                 }
                 .into_any(),
@@ -173,17 +175,26 @@ pub(super) fn SignedInRouteView(
                             .get()
                             .and_then(|(doc_id, target)| (doc_id == id).then_some(target))
                     });
-                    let (init_view, init_hmode, init_ver, init_cmp) =
-                        match state.route.get_untracked() {
-                            ConsoleRoute::Document {
-                                view,
-                                hmode,
-                                version,
-                                compare_from,
-                                ..
-                            } => (view, hmode, version, compare_from),
-                            _ => (None, None, None, None),
-                        };
+                    let doc_subview = Signal::derive(move || match state.route.get() {
+                        ConsoleRoute::Document {
+                            id: route_id,
+                            view,
+                            hmode,
+                            version,
+                            compare_from,
+                        } if route_id == id => crate::pages::documents::reader::DocSubviewRoute {
+                            view,
+                            hmode,
+                            version,
+                            compare_from,
+                        },
+                        _ => crate::pages::documents::reader::DocSubviewRoute {
+                            view: None,
+                            hmode: None,
+                            version: None,
+                            compare_from: None,
+                        },
+                    });
                     let prev_doc_sig =
                         Signal::derive(move || state.doc_traversal_stack.get().last().cloned());
                     view! {
@@ -198,10 +209,7 @@ pub(super) fn SignedInRouteView(
                             uploads=session.uploads.clone()
                             allowed_spaces=allowed_spaces
                             focus_target=focus_for_doc
-                            initial_view=init_view
-                            initial_hmode=init_hmode
-                            initial_version=init_ver
-                            initial_compare_from=init_cmp
+                            route_subview=doc_subview
                             previous_doc=prev_doc_sig
                             on_open_related_doc=Callback::new(
                                 move |(from_id, to_id, from_title): (Uuid, Uuid, String)| {
@@ -239,9 +247,9 @@ pub(super) fn SignedInRouteView(
                                     archived: false,
                                 });
                             }
-                            on_flash=move |msg| state.set_flash(Some(msg))
+                            on_flash=app_on_flash
                             on_unsaved=move |dirty| state.set_editor_unsaved.set(dirty)
-                            on_auth_err=move |err| state.handle_auth_error(err)
+                            on_auth_err=app_on_auth_err
                         />
                     }
                     .into_any()

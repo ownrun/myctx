@@ -155,6 +155,8 @@ pub fn SecretPanel(
 ) -> impl IntoView {
     let alive = AliveGuard::new();
     let reveal_gen = GenCounter::new();
+    let versions_gen = GenCounter::new();
+    let approvals_gen = GenCounter::new();
     let api_store = StoredValue::new(api);
     let next_row_id = StoredValue::new(1u64);
     let tick_timer = StoredValue::new_local(Option::<IntervalHandle>::None);
@@ -177,7 +179,8 @@ pub fn SecretPanel(
     let (busy, set_busy) = signal(false);
     let (revealing_version, set_revealing_version) = signal(Option::<i32>::None);
     let (reveal_error, set_reveal_error) = signal(Option::<String>::None);
-    let last_doc_key = StoredValue::new_local(Option::<(uuid::Uuid, Option<i32>, bool)>::None);
+    let last_doc_key =
+        StoredValue::new_local(Option::<(uuid::Uuid, bool, Option<i32>, bool)>::None);
     let (confirm_restore_ver, set_confirm_restore_ver) = signal(Option::<i32>::None);
 
     let clear_revealed = move || {
@@ -257,6 +260,7 @@ pub fn SecretPanel(
     let load_versions = move || {
         let d = doc.get_untracked();
         if d.secret_version.is_none() || !d.can_reveal_secret {
+            versions_gen.bump();
             set_versions.set(None);
             return;
         }
@@ -266,10 +270,13 @@ pub fn SecretPanel(
         let Some(alive_tok) = alive.token() else {
             return;
         };
+        let Some((req_gen, gen_arc)) = versions_gen.next_token() else {
+            return;
+        };
         set_versions.set(None);
         spawn_local(async move {
             let res = client.document_secret_versions(d.id).await;
-            if !alive_tok.load(Ordering::Acquire) {
+            if !alive_tok.load(Ordering::Acquire) || gen_arc.load(Ordering::Acquire) != req_gen {
                 return;
             }
             match res {
@@ -287,37 +294,59 @@ pub fn SecretPanel(
         });
     };
 
-    // Auto-load secret version history and agent secret approvals whenever document changes.
+    // Auto-load secret version history and agent secret approvals whenever the document's secret key changes.
     Effect::new(move || {
         let d = doc.get();
-        let next_key = (d.id, d.secret_version, d.can_reveal_secret);
+        let next_key = (d.id, d.has_secret, d.secret_version, d.can_reveal_secret);
         let key_changed = last_doc_key
             .try_with_value(|prev| prev.as_ref() != Some(&next_key))
             .unwrap_or(true);
-        if key_changed {
-            last_doc_key.set_value(Some(next_key));
-            set_editing.set(false);
-            set_edit_rows.set(Vec::new());
-            set_reason.set(String::new());
-            set_save_error.set(None);
-            set_reveal_error.set(None);
+        if !key_changed {
+            return;
         }
+        last_doc_key.set_value(Some(next_key));
+        set_editing.set(false);
+        set_edit_rows.set(Vec::new());
+        set_reason.set(String::new());
+        set_save_error.set(None);
+        set_reveal_error.set(None);
         if d.secret_version.is_some() {
             load_versions();
             if d.can_reveal_secret
                 && let Some(client) = api_store.try_get_value()
                 && let Some(alive_tok) = alive.token()
+                && let Some((req_gen, gen_arc)) = approvals_gen.next_token()
             {
                 spawn_local(async move {
-                    match client.secret_approvals(Some(d.id)).await {
-                        Ok(list) if alive_tok.load(Ordering::Acquire) => {
+                    let res = client.secret_approvals(Some(d.id)).await;
+                    if !alive_tok.load(Ordering::Acquire)
+                        || gen_arc.load(Ordering::Acquire) != req_gen
+                    {
+                        return;
+                    }
+                    match res {
+                        Ok(list) => {
                             let _ = set_approvals.try_set(list);
                         }
-                        res => myctx_ui::report_browser_error(res, "load secret approvals"),
+                        Err(err) => {
+                            if err.requires_auth_redirect() {
+                                let _ = on_auth_err.try_run(err);
+                            } else {
+                                myctx_ui::report_browser_error(
+                                    Err::<(), _>(err),
+                                    "load secret approvals",
+                                );
+                            }
+                        }
                     }
                 });
+            } else {
+                approvals_gen.bump();
+                set_approvals.set(Vec::new());
             }
         } else {
+            versions_gen.bump();
+            approvals_gen.bump();
             set_versions.set(None);
             set_approvals.set(Vec::new());
         }
