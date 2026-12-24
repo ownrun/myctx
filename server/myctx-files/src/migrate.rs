@@ -147,9 +147,9 @@ pub fn check_local_destination_preflight(
     let mut active_by_target: BTreeMap<(Uuid, String), Vec<Uuid>> = BTreeMap::new();
     let mut active_valid_targets: Vec<(Uuid, Uuid, String)> = Vec::new();
 
-    for row in candidates {
+    candidates.iter().for_each(|row| {
         if row.is_archived {
-            continue;
+            return;
         }
         let norm_checksum = row.checksum.trim().to_ascii_lowercase();
         if !is_valid_sha256_hex(&norm_checksum) {
@@ -158,7 +158,7 @@ pub fn check_local_destination_preflight(
                 document_id: row.document_id,
                 checksum: row.checksum.clone(),
             });
-            continue;
+            return;
         }
         let target_uri = format!("blob:sha256/{norm_checksum}");
         active_by_target
@@ -166,36 +166,40 @@ pub fn check_local_destination_preflight(
             .or_default()
             .push(row.file_id);
         active_valid_targets.push((row.file_id, row.document_id, target_uri));
-    }
+    });
 
-    for ((document_id, target_uri), file_ids) in active_by_target {
-        if file_ids.len() > 1 {
-            conflicts.push(LocalPreflightConflict::DuplicateActiveSource {
-                document_id,
-                target_uri,
-                file_ids,
-            });
-        }
-    }
+    conflicts.extend(
+        active_by_target
+            .into_iter()
+            .filter(|(_, file_ids)| file_ids.len() > 1)
+            .map(|((document_id, target_uri), file_ids)| {
+                LocalPreflightConflict::DuplicateActiveSource {
+                    document_id,
+                    target_uri,
+                    file_ids,
+                }
+            }),
+    );
 
-    let mut existing_map: HashMap<(Uuid, String), Uuid> =
-        HashMap::with_capacity(existing_active_local.len());
-    for (existing_file_id, document_id, external_uri) in existing_active_local {
-        existing_map.insert((*document_id, external_uri.clone()), *existing_file_id);
-    }
+    let existing_map: HashMap<(Uuid, String), Uuid> = existing_active_local
+        .iter()
+        .map(|(file_id, document_id, uri)| ((*document_id, uri.clone()), *file_id))
+        .collect();
 
-    for (source_file_id, document_id, target_uri) in active_valid_targets {
-        if let Some(&existing_file_id) = existing_map.get(&(document_id, target_uri.clone()))
-            && existing_file_id != source_file_id
-        {
-            conflicts.push(LocalPreflightConflict::ExistingActiveLocalCollision {
-                document_id,
-                target_uri,
-                source_file_id,
-                existing_file_id,
-            });
-        }
-    }
+    active_valid_targets
+        .into_iter()
+        .for_each(|(source_file_id, document_id, target_uri)| {
+            if let Some(&existing_file_id) = existing_map.get(&(document_id, target_uri.clone()))
+                && existing_file_id != source_file_id
+            {
+                conflicts.push(LocalPreflightConflict::ExistingActiveLocalCollision {
+                    document_id,
+                    target_uri,
+                    source_file_id,
+                    existing_file_id,
+                });
+            }
+        });
 
     conflicts
 }
@@ -208,16 +212,15 @@ pub fn format_local_preflight_conflicts(conflicts: &[LocalPreflightConflict]) ->
         "migrate-blobs --to local preflight failed with {} conflict(s) (no blobs copied or rows updated):",
         conflicts.len()
     ));
-    for conflict in conflicts {
-        match conflict {
+    lines.extend(conflicts.iter().map(|conflict| match conflict {
             LocalPreflightConflict::InvalidChecksum {
                 file_id,
                 document_id,
                 checksum,
             } => {
-                lines.push(format!(
+                format!(
                     "  - invalid/missing SHA-256 checksum for active file_id={file_id} (document_id={document_id}, checksum={checksum:?})"
-                ));
+                )
             }
             LocalPreflightConflict::DuplicateActiveSource {
                 document_id,
@@ -225,10 +228,10 @@ pub fn format_local_preflight_conflicts(conflicts: &[LocalPreflightConflict]) ->
                 file_ids,
             } => {
                 let ids: Vec<String> = file_ids.iter().map(Uuid::to_string).collect();
-                lines.push(format!(
+                format!(
                     "  - duplicate active source rows on document_id={document_id} targeting {target_uri}: file_ids=[{}]",
                     ids.join(", ")
-                ));
+                )
             }
             LocalPreflightConflict::ExistingActiveLocalCollision {
                 document_id,
@@ -236,12 +239,11 @@ pub fn format_local_preflight_conflicts(conflicts: &[LocalPreflightConflict]) ->
                 source_file_id,
                 existing_file_id,
             } => {
-                lines.push(format!(
+                format!(
                     "  - active source file_id={source_file_id} collides with existing active local file_id={existing_file_id} on document_id={document_id} ({target_uri})"
-                ));
+                )
             }
-        }
-    }
+    }));
     lines.join("\n")
 }
 
@@ -512,29 +514,31 @@ pub async fn run_migrate_blobs(
     .await
     .context("migrate-blobs failed querying candidate vault.files rows")?;
 
-    let mut candidates = Vec::with_capacity(raw_rows.len());
-    for r in raw_rows {
-        let file_id: Uuid = r.try_get("id")?;
-        let document_id: Uuid = r.try_get("document_id")?;
-        let external_uri: String = r.try_get("external_uri")?;
-        let raw_size: Option<i64> = r.try_get("external_size_bytes")?;
-        let external_size_bytes = match raw_size {
-            Some(v) => Some(u64::try_from(v).with_context(|| {
-                format!("vault.files row {file_id} has negative external_size_bytes ({v})")
-            })?),
-            None => None,
-        };
-        let checksum: String = r.try_get("checksum")?;
-        let is_archived: bool = r.try_get("is_archived")?;
-        candidates.push(MigrateCandidateRow {
-            file_id,
-            document_id,
-            external_uri,
-            external_size_bytes,
-            checksum,
-            is_archived,
-        });
-    }
+    let candidates = raw_rows
+        .into_iter()
+        .map(|r| {
+            let file_id: Uuid = r.try_get("id")?;
+            let document_id: Uuid = r.try_get("document_id")?;
+            let external_uri: String = r.try_get("external_uri")?;
+            let raw_size: Option<i64> = r.try_get("external_size_bytes")?;
+            let external_size_bytes = match raw_size {
+                Some(v) => Some(u64::try_from(v).with_context(|| {
+                    format!("vault.files row {file_id} has negative external_size_bytes ({v})")
+                })?),
+                None => None,
+            };
+            let checksum: String = r.try_get("checksum")?;
+            let is_archived: bool = r.try_get("is_archived")?;
+            Ok(MigrateCandidateRow {
+                file_id,
+                document_id,
+                external_uri,
+                external_size_bytes,
+                checksum,
+                is_archived,
+            })
+        })
+        .collect::<Result<Vec<_>>>()?;
 
     // Complete `uq_vault_files_document_uri` preflight ONLY when destination uses legacy CAS (`blob:sha256/*`).
     if to_uses_cas {
@@ -562,15 +566,16 @@ pub async fn run_migrate_blobs(
             .await
             .context("migrate-blobs failed querying existing active local vault.files rows")?;
 
-            let mut out = Vec::with_capacity(existing_rows.len());
-            for er in existing_rows {
-                out.push((
-                    er.try_get("id")?,
-                    er.try_get("document_id")?,
-                    er.try_get("external_uri")?,
-                ));
-            }
-            out
+            existing_rows
+                .into_iter()
+                .map(|er| {
+                    Ok((
+                        er.try_get("id")?,
+                        er.try_get("document_id")?,
+                        er.try_get("external_uri")?,
+                    ))
+                })
+                .collect::<Result<Vec<_>>>()?
         };
 
         let conflicts = check_local_destination_preflight(&candidates, &existing_active_local);
@@ -626,21 +631,19 @@ pub async fn run_migrate_blobs(
     let mut bytes_copied = 0u64;
     let mut failures = Vec::new();
 
-    for outcome in outcomes {
-        match outcome {
-            RowMigrateOutcome::Migrated { bytes_copied: n } => {
-                migrated += 1;
-                bytes_copied = bytes_copied.saturating_add(n);
-            }
-            RowMigrateOutcome::SkippedAlreadyMigrated => {
-                skipped_already_migrated += 1;
-            }
-            RowMigrateOutcome::Failed(failure) => {
-                failed += 1;
-                failures.push(failure);
-            }
+    outcomes.into_iter().for_each(|outcome| match outcome {
+        RowMigrateOutcome::Migrated { bytes_copied: n } => {
+            migrated += 1;
+            bytes_copied = bytes_copied.saturating_add(n);
         }
-    }
+        RowMigrateOutcome::SkippedAlreadyMigrated => {
+            skipped_already_migrated += 1;
+        }
+        RowMigrateOutcome::Failed(failure) => {
+            failed += 1;
+            failures.push(failure);
+        }
+    });
     failures.sort_by_key(|f| f.file_id);
 
     tracing::info!(
