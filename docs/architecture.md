@@ -156,7 +156,7 @@ and the [search quality research](research/search-quality.md).
 - **`ingest`**: sources, encrypted connector credentials, feed triage.
 - **Blob stores**: immutable files on local disk (plaintext or [encrypted](operations/storage.md#operate-encrypted-local-blob-stores)) or in [encrypted S3](operations/storage.md#operate-encrypted-s3-blob-stores).
 
-PostgreSQL tracks link and draft lifetimes, upload attempts and issuance limits. It stores digests of link tokens and activation cookies. Secret downloads spend the link and record the approved read together before streaming. If PostgreSQL is unavailable, the server returns HTTP 503. Retry after recovery.
+PostgreSQL tracks link and draft lifetimes, upload attempts and issuance limits. It stores digests of link tokens. Secret downloads spend the link and record the approved read together before streaming. If PostgreSQL is unavailable, the server returns HTTP 503. Retry after recovery.
 
 Uploads publish the blob first and commit the PostgreSQL reference second, so you can [back up PostgreSQL first and blobs second](operations/backup-and-restore.md#back-up-the-instance) without pausing uploads.
 

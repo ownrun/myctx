@@ -6,8 +6,7 @@ use myctx_core::db::DbPools;
 use myctx_core::error::AppError;
 pub use myctx_core::types::generate_random_token as generate_token_256;
 use myctx_core::types::{
-    ApprovedDownload, DownloadCap, DownloadState, MintUploadRequest, UploadCap, UploadState,
-    UploadTarget,
+    ApprovedDownload, DownloadCap, MintUploadRequest, UploadCap, UploadState, UploadTarget,
 };
 use myctx_core::validated::{AuditReason, AuthScope, EffectiveScopes, ShortDescription, UserId};
 use rand::Rng;
@@ -213,34 +212,7 @@ impl<'a> FileLinks<'a> {
                 grant,
                 client: client.into(),
             }),
-            state: match row.try_get("activation")? {
-                Some(nonce_digest) => DownloadState::Activated { nonce_digest },
-                None => DownloadState::Pending,
-            },
         }))
-    }
-
-    pub async fn activate_download(
-        &self,
-        token: &str,
-        nonce: &str,
-    ) -> Result<Option<DownloadCap>, AppError> {
-        let Some(mut cap) = self.get_download(token).await? else {
-            return Ok(None);
-        };
-        let digest = hash_capability_token(nonce);
-        let updated: Option<bool> = sqlx::query_scalar("SELECT mcp.activate_download($1,$2)")
-            .bind(hash_capability_token(token).as_slice())
-            .bind(digest.as_slice())
-            .fetch_one(self.pool)
-            .await?;
-        if updated != Some(true) {
-            return Ok(None);
-        }
-        cap.state = DownloadState::Activated {
-            nonce_digest: digest.to_vec(),
-        };
-        Ok(Some(cap))
     }
 
     pub async fn get_upload(&self, token: &str) -> Result<Option<UploadCap>, AppError> {

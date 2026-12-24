@@ -12,22 +12,23 @@ The server already streams downloads. It checks access, decrypts large
 files one 1 MiB record at a time and never holds a large file in memory.
 Large files still fail to arrive for these reasons:
 
-- **The file link buttons fail in Chrome.** The page sets a `no-referrer`
-  policy, so Chrome submits the form with `Origin: null`. The
-  [origin check](../../server/myctx-http/src/files/headers.rs) rejects it
-  with `403`. API tests set the header themselves and miss this.
+- **The file link buttons failed in Chrome.** The confirmation page set a
+  `no-referrer` policy, so Chrome submitted the form with `Origin: null` and
+  the server refused it.
 - **Interrupted downloads start again.** The server treats every `If-Range`
-  as a mismatch. File links also send no `ETag`, which Chrome needs to resume.
-- **The file link cookie expires after two minutes**, before the link does.
-- **MCP clients receive a web page.** The link from `get_file` opens a
-  confirmation page for a person. Programs have no download URL, although
+  as a mismatch.
+- **MCP clients received a web page.** The link from `get_file` opened a
+  confirmation page for a person. Programs had no download URL, although
   `create_upload_link` already gives them one for uploads.
+- **A leaked link was enough to open the file.** The link held a token, and
+  chats and proxies keep links.
 
 Playback is out of scope.
 
 ## 2. Decision
 
-Send the file through the server, to browsers and to MCP clients. A browser
+Send the file through the server, to browsers and to MCP clients. A person
+signs in to open a file link. A program sends a short-lived token. A browser
 gets one download that can resume. A program can also read the file in chunks
 without saving it. Show a file directly only when it is small enough to be
 useful that way.
@@ -50,31 +51,31 @@ useful. PDFs saved for web viewing can show their first page early. At
 straight to disk and can resume. The number is a judgment. Keep it as one
 constant.
 
-Above the limit, **Open File** on a file link downloads the file. The page
-does not explain why, because it shows no file details before the click.
+Above the limit, a file link downloads the file.
 
 ### 2.2 How does each recipient get the file?
 
 | Recipient | Steps | After an interruption |
 | --- | --- | --- |
 | Person in the console | Select **Download** | Resume while signed in |
-| Person with a file link | Open the link, select **Download** | Resume until the link expires |
+| Person with a file link | Open the link and sign in | Resume while signed in |
 | MCP client or script | `GET` a fixed URL with the token in a header | Repeat the request from the last byte. After expiry, call `get_file` again with the same file ID. |
 | Program reading in chunks | `GET` the same URL with a `Range` for each chunk | Ask for the same chunk again |
 | MCP client requesting a protected file | One [approved download](0005-secret-read-approvals.md) | Start again with a new link. Approval for one read must be requested again. |
 
-A plain `GET` of a link never returns the file. This keeps chat apps that
-preview links from downloading it.
+A link opened without a sign-in never returns the file or its name. This keeps
+chat apps that preview links from reading it.
 
 #### 2.2.1 Outside the browser
 
-`get_file` returns the page link and, separately, what a program needs:
+`get_file` returns a link for a person and, separately, what a program needs:
 
 | Field | For |
 | --- | --- |
-| `download_url` | A person. Opens the page. |
+| `download_url` | A person. It names the file and holds no token. |
 | `raw_download_url` | A program. The full address of `/f/raw`, with nothing secret in it. |
-| `raw_download_header` | The header to send with it, `Authorization: Bearer <token>` |
+| `raw_download_header` | The header to send with it, `Authorization: Bearer <token>`. Keep it private. |
+| `download_expires_at` | When the header stops working |
 
 ```sh
 curl -sSf -H "$RAW_DOWNLOAD_HEADER" -C - -o report.zip.part "$RAW_DOWNLOAD_URL" &&
@@ -83,12 +84,12 @@ curl -sSf -H "$RAW_DOWNLOAD_HEADER" -C - -o report.zip.part "$RAW_DOWNLOAD_URL" 
 ```
 
 Repeat the command to resume. Any HTTP client that can set a header works the
-same way. The link token is the same in `download_url` and
-`raw_download_header`, so keep both private.
+same way. A download that is already running can finish after the header expires.
 
 The bytes never pass through the MCP connection or the model. The client needs
 somewhere to run an HTTP request and permission to reach this server. If it
-has neither, it gives `download_url` to the person.
+has neither, it gives `download_url` to the person. Whoever opens it uses their
+own access, not the permissions of the agent.
 
 Always check `checksum` from `get_file`. `curl` also reports success when the
 partial file is too long or came from another file. If the check fails, delete
@@ -136,7 +137,7 @@ connection.
 | --- | --- |
 | `206` | Process the chunk and ask for the next one |
 | `200` | The server sent the whole file. Older files stored in PostgreSQL ignore `Range`. At offset 0, process the body and stop. Otherwise discard earlier results and start again. |
-| `404` | The link expired or access was removed. Call `get_file` again. Continue from the same offset if `checksum` is unchanged. Stop if that fails. |
+| `404` | The header expired or access was removed. Call `get_file` again. Continue from the same offset if `checksum` is unchanged. Stop if that fails. |
 | `416` | The offset is past the end of the file. An empty file also has no chunks. |
 | `503`, or a chunk that arrives incomplete | Wait, then ask for the same chunk again. Do not process a partial chunk. |
 
@@ -155,18 +156,23 @@ works once. Process the body as it arrives. Its result has no checksum.
 | Where is the file decrypted? | In the server. It travels over TLS to the recipient. Storage never receives keys. |
 | When is access checked? | At the start, on every resume and for every chunk |
 | What does revocation stop? | New downloads, resumes and the next chunk, not a transfer already running |
-| Can a link be reused? | Yes, until it expires. Anyone holding it can use it, in a browser or a program. |
-| Where can the token leak? | From the conversation, the shell history of a script, or a page link in a chat or proxy log. The program URL holds no token, so it is safe in logs and link previews. |
-| What limits a leak? | The token opens one file, read-only, with the permissions of the agent that asked. It expires with the link. |
+| Who can open a page link? | Anyone who is signed in and can read the file. The link itself grants nothing, so it does not expire. |
+| Who can use the header? | Anyone holding it, as often as they like, until it expires |
+| Where can the header leak? | From the conversation or the shell history of a script. It is never part of a URL, so it stays out of link previews and ordinary proxy logs. |
+| What limits a leak? | The token opens one file, read-only, with the permissions of the agent that asked. It lasts a few minutes. The server refuses to start with a lifetime above one hour. |
 | What about sensitive files? | Mark them as protected. An agent then needs approval, each link works once and the read is recorded. |
 | Is a resumed file verified? | Encrypted stores authenticate every record sent. The server checks the whole file's SHA-256 only when one request reads all of it. A program must check the file it assembled. |
 
 The plaintext local store verifies neither kind of download. Use an
 [encrypted store](../operations/storage.md) for sensitive files.
 
-Keep the default link lifetime. Protected file links share that setting, so
-raising it for large files would weaken them too. Use the console when a
-download needs longer.
+[RFC 6750](https://www.rfc-editor.org/rfc/rfc6750#section-5.3) asks for the same
+three things: keep tokens out of page URLs, scope them narrowly and let them
+last one hour or less.
+
+Keep the default [lifetime](../../server/myctx-config/src/defaults.rs). Protected
+file links share that setting, so raising it would weaken them too. A long
+chunked read calls `get_file` again instead.
 
 ## 3. Alternatives considered
 
@@ -175,12 +181,15 @@ download needs longer.
   the request would bypass database access checks.
 - **Load the file into a browser `Blob`.** The whole decrypted file sits in
   memory. An interruption loses it.
-- **Accept `Origin: null`.** This would fix the buttons by weakening a check
-  that also protects other forms.
-- **Make programs use the browser's cookie.** This already works if the program
-  sends the server's own `Origin`. But it needs two requests, puts the token in
-  URLs and replaces the cookie of a person using the same link. The cookie adds
-  no secrecy, because anyone holding the link can request one.
+- **Put a token in the page link.** Anyone who saw the link could open the file
+  until it expired. A person already has a sign-in, so the token adds only risk.
+- **Bind the token to a key (DPoP,
+  [RFC 9449](https://www.rfc-editor.org/rfc/rfc9449)).** A copied token would be
+  useless alone. But every client would have to sign each request, and `curl`
+  cannot. A script would also keep the key next to the token. Reconsider this
+  when MCP clients support it.
+- **Use a separate password.** It would travel through the same conversation as
+  the token.
 - **Put the token in the program URL.** Proxies record URLs, and chat apps
   open them. A header avoids both.
 - **Reuse the client's MCP access token.** It would tie the download to the
@@ -208,7 +217,7 @@ connections per client at the proxy.
 - **Very large files belong in the console.** Each S3 request has a
   [time limit](../../server/myctx-blobs/src/s3/types.rs) that grows with its
   size, up to four hours. At that limit, 10 GiB needs about 6 Mbit/s. A resume
-  starts a new request, but a file link will have expired by then.
+  starts a new request.
 - **Chunks free the slot between requests.** A program that pauses does not
   block other users. Each chunk repeats the link and access checks.
 - **A long pause can end an S3 download.** This can happen after the S3 request
@@ -216,37 +225,34 @@ connections per client at the proxy.
   should read in chunks.
 - **Resuming is not always automatic.** After a network failure, Chrome can
   wait for the person to select **Resume**.
-- **Opening a link again replaces its cookie.** The earlier browser cannot
-  resume. Programs do not use the cookie and are not affected.
+- **A page link needs an account.** It cannot be given to somebody without one.
+- **The page link is not limited to the agent that asked.** Restricting an agent
+  stops its headers, not a person who can read the file.
 - **Larger PDFs lose their preview** and the jump to a matching page. The
   console offers a download instead.
 
 ### 4.1 Implementation
 
-No migration or setting is needed. Steps 1 and 3 are implemented. Steps 2 and 4
-are not.
+No migration is needed. Steps 1 and 3 are implemented. Steps 2 and 4 are not.
 
-1. **Fix the buttons.** Set the referrer policy in the
-   [download](../../server/myctx-http/src/files/links/download.rs) and
-   [upload](../../server/myctx-http/src/files/links/upload_page.html) pages to
-   `strict-origin`. The link token stays out of `Referer`. Change the `<meta>`
-   tag. It overrides the `no-referrer` header, which the server and the
-   [bundled proxy](../../one-click-deploy/https.yaml) both send.
-2. **Resume.** Give `ManagedBlob` an optional `ETag`. On file links, derive it
+1. **Page link.** `/f/{id}` checks the session and the person's access to the
+   file, then redirects to the
+   [console handler](../../server/myctx-http/src/content/files.rs), which checks
+   both again. Without a session it redirects to the sign-in page and comes
+   back. This replaces the confirmation page, its cookie and `/f/{tok}/raw`.
+   The database keeps `mcp.activate_download` until servers that call it are gone.
+2. **Resume.** Give `ManagedBlob` an optional `ETag`. On `/f/raw`, derive it
    from the file ID and checksum instead of exposing the checksum. Honor a range
    when `If-Range` matches it exactly. Otherwise send the whole file. Answer
    `412` when `If-Match`, which Firefox sends, does not match. Set it for the
-   console and ordinary file links, never for approved downloads. Send the same
-   value for `HEAD`. Set the cookie's `Max-Age` to the time the link has left.
-   The database still enforces expiry. Add `no-transform` to `Cache-Control` so
+   console and `/f/raw`, never for approved downloads. Send the same
+   value for `HEAD`. Add `no-transform` to `Cache-Control` so
    that a proxy does not compress the file and invalidate the `ETag`.
    In the console, send `no-store` for protected files. The browser may keep a
    copy of them today.
-3. **MCP clients.** Add `GET` and `HEAD` for `/f/raw`. Read the link token
+3. **MCP clients.** Add `GET` and `HEAD` for `/f/raw`. Read the token
    from `Authorization` and refuse any `Origin` header, as
-   [raw uploads](../../server/myctx-http/src/files/links/upload.rs) do. Then
-   share the access check and response with `/f/{tok}/raw`, which still
-   requires the cookie. Add the two fields to
+   [raw uploads](../../server/myctx-http/src/files/links/upload.rs) do. Add the fields to
    [`GetFileOutput`](../../server/myctx-mcp/src/schema/files.rs) for files the
    server stores. The tool list and server instructions are close to their
    [size limits](../../server/myctx-mcp/src/lib.rs), so the tool description
@@ -257,8 +263,8 @@ are not.
    `Range`.
 4. **Preview limit.** Apply the constant in
    [`classify_preview_kind`](../../server/myctx-http/src/content/parsing.rs),
-   the [console handler](../../server/myctx-http/src/content/files.rs) and
-   file links. Exempt text. Compare the whole file's size, because `serve`
+   and the [console handler](../../server/myctx-http/src/content/files.rs), which
+   page links also use. Exempt text. Compare the whole file's size, because `serve`
    passes only the requested range's length to its callback. In the console,
    decide before choosing the `ETag` and content type. If a list has no size
    for an older file, offer the preview and let the handler decide.
@@ -267,24 +273,25 @@ are not.
 
 | Exercise | Required result |
 | --- | --- |
-| Select **Download** on a file link in a real browser | The file arrives. `Referer` never contains the token. |
+| Open a file link in a real browser, signed in | The file opens or downloads |
+| Open a file link signed out | The sign-in page, without the filename. The file follows after sign-in. |
+| Cancel the sign-in after opening a file link | The console shows the reason. Sign-in does not start again by itself. |
+| Open a file link as somebody without access, or with an unknown ID | The same `404` page |
+| Start the server with a link lifetime above one hour | It refuses to start |
 | Submit the upload form in a real browser | The file is stored |
-| Submit the form from another site or with `Origin: null` | `403` |
+| Submit the upload form from another site or with `Origin: null` | `403` |
 | Resume with a matching, then a different `If-Range` | `206` from the offset, then `200` with the whole file, even if the range is past its end |
-| Resume a file link after two minutes, then after expiry | `206`, then `404` |
+| Resume with the header before, then after expiry | `206`, then `404` |
 | Remove access or protect the file, then resume | `404` |
 | `GET /f/raw` without a token, or with a token and a foreign `Origin` | `403` |
-| `GET /f/{tok}/raw` without the cookie | `403` |
 | Use the token of an approved protected download on `/f/raw` | `404` |
-| Download with the token while a browser uses the same link | Both can resume |
 | Run the script, interrupt it and continue with a new link | The checksum matches. Running it again changes nothing. |
 | Read a file in chunks through `/f/raw`, with a last partial chunk | Every reply is `206` and the checksum matches |
 | Remove access between two chunks | `404` for the next one |
 | Pause more chunk readers than there are transfer slots | Another download still starts |
 | Read an older file stored in PostgreSQL with `Range` | `200` with the whole file |
-| Fetch a file link with a plain `GET` | A page without the filename or contents |
 | Send `Range` to a protected download | The whole file, with no `ETag` |
-| Open a PDF just below and just above the limit | Preview, then download, in the console and on file links |
+| Open a PDF just below and just above the limit | Preview, then download, in the console and from a page link |
 | Request a range of a PDF above the limit with `inline=1` | An attachment |
 | Open a text file above the limit in the console | The first part, as before |
 | Open a protected file in the console | `Cache-Control` contains `no-store` |

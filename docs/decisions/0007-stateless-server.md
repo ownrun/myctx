@@ -32,7 +32,7 @@ flowchart TB
 
 ### 2.1 What moves to PostgreSQL?
 
-- **File links.** Keep download activations, approval references, upload
+- **File links.** Keep download tokens, approval references, upload
   claims and retry counts with the link.
 - **Limits.** Count issued and active links across all servers.
 - **Connector setup.** Let the owner redeem a draft once on any server.
@@ -42,7 +42,7 @@ If PostgreSQL is unavailable, return HTTP 503. The caller can retry.
 <details>
 <summary>Records, service ownership, limits and cleanup</summary>
 
-File services own issuing, activating, claiming and redeeming file links.
+File services own issuing, claiming and redeeming file links.
 Source services own setup drafts and cursor updates. HTTP and MCP call
 these operations without managing locks or retry counters. Keep database
 access out of the standalone blob engine.
@@ -54,7 +54,7 @@ document and vault permissions inside the existing user transaction.
 
 | State held by the issuing process | Durable replacement |
 | --- | --- |
-| [Download links](../../server/myctx-files/src/capability.rs) | Store the token digest, file, caller, agent, original scopes, issue time and expiry. The latest activation replaces the browser nonce digest. Check the current cookie, or a program's token header, and access on every read, including ranges. |
+| [Download links](../../server/myctx-files/src/capability.rs) | Store the token digest, file, caller, agent, original scopes, issue time and expiry. Check the token header and access on every read, including ranges. |
 | [Approved file links](../../server/myctx-mcp/src/tools/secrets.rs) | Store the approval ID and the verified agent identity and connection binding captured when MCP issued the link. |
 | [Upload reservations](../../server/myctx-files/src/capability.rs) | Persist the caller, target document and replacement, description, audit reason, retry count, claim and expiry. Apply the same rules to forms, raw uploads and multipart initialization. |
 | [Issuance windows and capacity](../../server/myctx-files/src/capability.rs) | Serialize issuance per owner in a short transaction. Keep timestamped issuance records through the rate window even after redemption, eviction or expiry. Count active links across replicas. |
@@ -67,7 +67,7 @@ limit, reject new upload links. A new download link or setup draft can
 replace the same owner's oldest entry of its own kind. If there is no
 such entry, reject issuance. Never evict another owner's work.
 
-Store only digests of link tokens and activation cookies. Keep credentials
+Store only digests of link tokens. Keep credentials
 and file bytes out of these records. Expose narrow operations to the
 application role. At redemption, intersect the original scopes with live
 [database permissions](0001-access-model.md) and check revocation.
@@ -80,9 +80,10 @@ Expiry must work even when cleanup stops.
 
 ### 2.2 Which links can I reuse?
 
-Ordinary downloads allow repeat reads with the latest
-activation cookie and current access. Programs send the link token in a
-header [instead of the cookie](0009-large-file-delivery.md#221-outside-the-browser).
+Programs can repeat an ordinary download until its token expires, while access
+lasts. They send the token
+[in a header](0009-large-file-delivery.md#221-outside-the-browser). A person's
+file link holds no token. It opens with their sign-in.
 
 The steps with a double border consume the link in the
 same transaction as the action shown.
@@ -91,7 +92,7 @@ same transaction as the action shown.
 flowchart LR
     accTitle: Reusing a link after an interruption
     accDescr: Ordinary downloads allow repeat reads. Secret downloads spend the link before streaming. A single upload can retry before publication within its limits. Multipart retries resume the same session.
-    O["Ordinary download"] --> OC["Check cookie or header, and access"] --> Read["Repeat until expiry"]
+    O["Ordinary download"] --> OC["Check token header and access"] --> Read["Repeat until expiry"]
     D["Secret download"] --> DC[["Apply approval, log read"]] --> DS["Stream fails?<br/>Get a new link"]
     U["Single upload"] --> ST["Stage file"]
     ST -->|Success| UC[["Publish file"]]
@@ -251,7 +252,7 @@ Restart the issuer and test recovery on another worker.
 
 | Exercise | Required result |
 | --- | --- |
-| Activate a download twice and use range requests on both servers | Only the current cookie works. A disabled user or revoked grant stops working on both. |
+| Use one download token for range requests on both servers | Both serve it. A disabled user or revoked grant stops working on both. |
 | Revoke the saved agent's approval after issuing a secret file link | The browser cannot redeem that link. No secret read is recorded. |
 | Race approved download POSTs, then drop the winning stream | One redemption and one read audit. A fresh link is needed after the failure. |
 | Interrupt a single upload before publication, then lose the response to a successful retry | The first attempt can be retried within limits. Checking the committed result prevents a second publication. |

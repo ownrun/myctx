@@ -7,9 +7,7 @@ use myctx::sources::{
     SourceCipher,
 };
 use myctx::{UsersUpdateArgs, update_user};
-use myctx_test_support::fixtures::{
-    TestServer, extract_set_cookie_pair, header_str, json_arr, json_str, json_uuid,
-};
+use myctx_test_support::fixtures::{TestServer, json_arr, json_str, json_uuid};
 use serde_json::json;
 use uuid::Uuid;
 
@@ -159,7 +157,10 @@ pub async fn user_rename(env: &TestServer) -> Result<()> {
     let got_pre_file = env
         .tool_ok(&alice_jwt, "get_file", json!({ "file_id": pre_file_id }))
         .await?;
-    let pre_download_url = json_str(&got_pre_file, "download_url")?.to_string();
+    let pre_download_auth = json_str(&got_pre_file, "raw_download_header")?
+        .strip_prefix("Authorization: ")
+        .context("download header")?
+        .to_string();
 
     let pre_upload_link = env
         .tool_ok(
@@ -216,19 +217,10 @@ pub async fn user_rename(env: &TestServer) -> Result<()> {
     );
 
     // 5b. Pre-rename file capability URLs work after rename!
-    let dl_post = env
-        .http
-        .post(&pre_download_url)
-        .header(header::ORIGIN, &env.base_url)
-        .send()
-        .await?;
-    assert_eq!(dl_post.status(), StatusCode::SEE_OTHER);
-    let raw_dl_loc = header_str(&dl_post, &header::LOCATION)?.to_string();
-    let dl_cookie = extract_set_cookie_pair(&dl_post, "lc_dl")?;
     let dl_after = env
         .http
-        .get(env.url(&raw_dl_loc))
-        .header(header::COOKIE, &dl_cookie)
+        .get(env.url("/f/raw"))
+        .header(header::AUTHORIZATION, &pre_download_auth)
         .send()
         .await?;
     assert_eq!(dl_after.status(), StatusCode::OK);

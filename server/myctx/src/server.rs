@@ -77,7 +77,7 @@ impl MakeRequestId for UuidV7RequestId {
 /// - `/.well-known/oauth-protected-resource{,/mcp}` (permissive CORS), `/oauth/callback`, and `/oauth/backchannel-logout/{provider_id}` (30s timeout)
 /// - `/invite/{token}` and `POST /invite/accept` (30s timeout, 4 KiB body cap)
 /// - `/mcp` (`rmcp 3.13` stateless Streamable HTTP + external-AS Bearer JWT + strict CORS + 30s timeout + concurrency limit)
-/// - `/f/{tok}`, `/f/{tok}/raw`, `/f/raw`, `/u/{tok}`, `/u/{tok}/raw` (120s timeout; route-scoped streaming body limit)
+/// - `/f/raw`, `/f/{tok}/secret`, `/u/{tok}`, `/u/{tok}/raw` (120s timeout; route-scoped streaming body limit)
 /// - `/healthz` (unauthenticated liveness) & `/readyz` (rejects proxied requests via `X-Forwarded-*`)
 /// - Safe `TraceLayer` + `UUIDv7` `x-request-id` logging ONLY redacted `uri.path()` (never query strings or secrets).
 pub fn build_app(components: ServerComponents) -> Result<Router> {

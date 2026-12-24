@@ -35,9 +35,13 @@ Saving a document by `external_key` keeps the body, tags and dates that the requ
 
 Semantic search can use DeepInfra, Novita, OpenRouter, OVHcloud or SiliconFlow as well as Cloudflare. They run the same model, so [changing host](docs/operations/search.md#change-host) keeps the stored vectors. `myctx embeddings check` tests a provider first. When a provider fails during a search, the server now logs why.
 
-**Open File** and **Download** on file links work in Chrome again, which refused them with `403`. The upload form had the same problem.
+**Security:** Anyone who saw a file link from an assistant could open the file until the link expired. These links now need a sign-in and access to the file. They hold no token and work for as long as the person can read the file. The confirmation page is gone, and links issued before the upgrade stop working.
 
-Agents and scripts can download files without a browser, in one request or in chunks. `get_file` now also returns `raw_download_url` and `raw_download_header`. Send the header with the request and keep it private. See [the design](docs/decisions/0009-large-file-delivery.md).
+The upload form works in Chrome again, which refused it with `403`.
+
+Agents and scripts can download files without a browser, in one request or in chunks. `get_file` now also returns `raw_download_url` and `raw_download_header`. Send the header with the request and keep it private. It works for five minutes, then the agent calls `get_file` again. See [the design](docs/decisions/0009-large-file-delivery.md).
+
+The default `files.download_ttl_secs` is now 300 instead of 900. It also covers approved downloads of protected files. The server refuses to start with a value above 3600, so lower it before you upgrade.
 
 ## v0.1.8
 

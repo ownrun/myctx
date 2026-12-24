@@ -16,9 +16,6 @@ use axum::routing::{delete, get, post, put};
 use myctx_core::error::AppError;
 use myctx_files::FilesState;
 
-use self::download::{
-    get_download_interstitial, get_download_raw, head_download_raw, post_download_activate,
-};
 use self::multipart::{
     delete_cap_multipart_abort, get_cap_multipart_status, post_cap_multipart_complete,
     post_cap_multipart_init, put_cap_multipart_part,
@@ -32,10 +29,9 @@ use crate::http_util::escape_html;
 const MULTIPART_OVERHEAD_BYTES: usize = 1_048_576;
 
 /// Mount all server-owned mobile & programmatic file routes:
-/// - `GET /f/{tok}`: unfurler-safe 1-tap interstitial page
-/// - `POST /f/{tok}`: human-tap activation setting `lc_dl` cookie + `303` redirect to `/f/{tok}/raw`
-/// - `GET` / `HEAD /f/{tok}/raw`: streaming delivery (`Range`/`206` for `blob_dir`; `200` no-`Range` for legacy `BYTEA`)
-/// - `GET` / `HEAD /f/raw`: the same delivery for programs, with the link token in `Authorization` (no `Origin`)
+/// - `GET` / `HEAD /f/raw`: streaming delivery for programs, with the link token in `Authorization` (no `Origin`;
+///   `Range`/`206` for stored blobs, `200` no-`Range` for legacy `BYTEA`)
+/// - `POST /f/{tok}/secret`: single-use delivery of an approved protected file
 /// - `GET /u/{tok}`: HTML-escaped 1-file upload page with per-request nonce-CSP JS (progressive multipart for S3)
 /// - `POST /u/{tok}`: 2-phase locked streaming multipart upload (bounded `DefaultBodyLimit::max(max_blob_bytes + 1 MiB)`)
 /// - `PUT /u/{tok}/raw`: programmatic upload capped by the streaming reader (no `Origin`)
@@ -57,14 +53,6 @@ pub fn split_routers(state: Arc<FilesState>) -> (Router, Router) {
     // Raw Body streams enforce file limits as they read. Only the multipart
     // extractor needs a separate allowance for framing and text fields.
     let standard = Router::new()
-        .route(
-            "/f/{tok}",
-            get(get_download_interstitial).post(post_download_activate),
-        )
-        .route(
-            "/f/{tok}/raw",
-            get(get_download_raw).head(head_download_raw),
-        )
         .route("/f/raw", get(download::program_download))
         .route("/f/{tok}/secret", post(download::post_secret_download))
         .route("/u/{tok}", get(get_upload_page).post(upload_post))
@@ -116,7 +104,7 @@ fn apply_interstitial_headers(headers: &mut HeaderMap, csp: &str) {
     headers.insert(header::PRAGMA, HeaderValue::from_static("no-cache"));
 }
 
-fn html_error_page(status: StatusCode, title: &str, message: &str) -> Response {
+pub(crate) fn html_error_page(status: StatusCode, title: &str, message: &str) -> Response {
     let html = format!(
         r#"<!DOCTYPE html>
 <html lang="en">

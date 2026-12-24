@@ -226,7 +226,7 @@ pub async fn get_file(
         space: meta.space,
         document_title: meta.document_title,
         document_archived: meta.document_archived,
-        download_url: token.as_ref().map(|tok| format!("{base}/f/{tok}")),
+        download_url: token.as_ref().map(|_| format!("{base}/f/{file_id}")),
         raw_download_url: token.as_ref().map(|_| format!("{base}/f/raw")),
         raw_download_header: token.map(|tok| format!("Authorization: Bearer {tok}")),
         download_expires_at,

@@ -81,7 +81,7 @@ pub fn default_max_direct_upload_bytes() -> usize {
     1_048_576
 }
 pub fn default_download_ttl_secs() -> u64 {
-    900
+    300
 }
 pub fn default_upload_ttl_secs() -> u64 {
     600

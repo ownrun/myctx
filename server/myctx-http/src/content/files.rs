@@ -1,10 +1,11 @@
+use std::collections::HashMap;
 use std::sync::Arc;
 
 use axum::body::Body;
 use axum::extract::rejection::QueryRejection;
 use axum::extract::{Path, Query, State};
 use axum::http::{HeaderMap, HeaderValue, Method, StatusCode, header};
-use axum::response::IntoResponse;
+use axum::response::{IntoResponse, Response};
 use axum::routing::get;
 use myctx_core::audit::AUDIT_ACTOR_UI;
 use myctx_core::db::TxContext;
@@ -15,17 +16,22 @@ use myctx_files::download::{
     load_inline_file_preview, load_inline_file_version, load_legacy_inline_file_bytes,
 };
 use myctx_files::security::{is_inline_preview_allowed, sniff_mime};
+use myctx_oauth::ConsoleSessionError;
 use myctx_store::{file_history, load_active_file_meta};
+use uuid::Uuid;
 
 use super::dto::{ContentFileTextResponse, FileDownloadQuery};
 use super::parsing::{is_text_preview_allowed, parse_file_id};
 use crate::ConsoleState;
 use crate::files::download::ManagedBlob;
 use crate::files::headers::build_content_disposition;
+use crate::files::links::html_error_page;
 use crate::http::ConsoleRouter;
 use crate::http::{
     ApiErr, ApiResult, api_error, api_json, bad_request, parse_opt_bool, parse_query,
+    redirect_found, redirect_with_err,
 };
+use crate::http_util::extract_cookie;
 use crate::session::Session;
 
 pub fn router() -> ConsoleRouter {
@@ -151,6 +157,52 @@ fn apply_file_cache_headers(headers: &mut HeaderMap, etag: Option<&str>) {
             HeaderValue::from_static("private, no-store"),
         );
         headers.insert(header::PRAGMA, HeaderValue::from_static("no-cache"));
+    }
+}
+
+/// `GET /f/{id}`: the link an assistant gives a person. It holds no token, so it opens only for
+/// someone who is signed in and can read the file themselves.
+pub(super) async fn open_file(
+    State(state): State<Arc<ConsoleState>>,
+    Path(raw_id): Path<String>,
+    Query(query): Query<HashMap<String, String>>,
+    headers: HeaderMap,
+) -> Response {
+    let unavailable = || {
+        html_error_page(
+            StatusCode::NOT_FOUND,
+            "File unavailable",
+            "This file does not exist or you do not have access to it.",
+        )
+    };
+    let Ok(file_id) = Uuid::parse_str(&raw_id) else {
+        return unavailable();
+    };
+    let session = match extract_cookie(&headers, state.oauth.web_session_cookie_name()) {
+        Some(raw) => state.oauth.verify_web_session(raw).await,
+        None => Err(ConsoleSessionError::Unauthorized),
+    };
+    let session = match session {
+        Ok(session) => session,
+        // Sign-in just failed and came back here. Show why instead of starting it again.
+        Err(_) if let Some(err) = query.get("err") => return redirect_with_err(err),
+        Err(ConsoleSessionError::Unauthorized) => {
+            return redirect_found(&format!("/login?return_to=/f/{file_id}"));
+        }
+        Err(ConsoleSessionError::EligibilityRecheckRequired { reauth_url, .. }) => {
+            return redirect_found(&format!("{reauth_url}&return_to=/f/{file_id}"));
+        }
+    };
+    let found = state
+        .pools
+        .with_user_tx(&state.read_tx(session.user_id), move |tx| {
+            Box::pin(async move { load_active_file_meta(tx, file_id, None).await })
+        })
+        .await;
+    match found {
+        Ok(Some(_)) => redirect_found(&format!("/api/content/files/{file_id}?inline=1")),
+        Ok(None) | Err(AppError::Tool { .. }) => unavailable(),
+        Err(err) => ApiErr::from(err).into_response(),
     }
 }
 

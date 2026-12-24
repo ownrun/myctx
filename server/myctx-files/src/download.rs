@@ -101,25 +101,6 @@ pub struct RedeemedFile {
 }
 
 impl FilesState {
-    pub async fn active_file_exists(
-        &self,
-        tx_ctx: &TxContext,
-        file_id: Uuid,
-    ) -> Result<bool, AppError> {
-        self.pools
-            .with_user_tx(tx_ctx, move |tx| {
-                Box::pin(async move {
-                    Ok(sqlx::query_scalar(
-                        "SELECT EXISTS(SELECT 1 FROM vault.active_files WHERE id = $1)",
-                    )
-                    .bind(file_id)
-                    .fetch_one(&mut **tx)
-                    .await?)
-                })
-            })
-            .await
-    }
-
     pub async fn download_metadata(
         &self,
         tx_ctx: &TxContext,

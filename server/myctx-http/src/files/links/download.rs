@@ -1,206 +1,19 @@
 use std::sync::Arc;
 
 use axum::body::Body;
-use axum::extract::{Path, Query, State};
+use axum::extract::{Path, State};
 use axum::http::{HeaderMap, HeaderValue, Method, StatusCode, header};
-use axum::response::{Html, IntoResponse, Response};
-use bytes::Bytes;
-use chrono::Utc;
-use cookie::time::Duration as CookieDuration;
-use cookie::{Cookie, SameSite};
+use axum::response::{IntoResponse, Response};
 use myctx_core::db::TxContext;
 use myctx_core::error::AppError;
-use myctx_core::types::{BlobRef, DownloadCap, DownloadState};
-use myctx_files::capability::generate_nonce_128;
-use myctx_files::{download::load_legacy_inline_file_bytes, is_inline_preview_allowed};
-use serde::Deserialize;
-use subtle::ConstantTimeEq;
+use myctx_core::types::{BlobRef, DownloadCap};
+use myctx_files::download::load_legacy_inline_file_bytes;
 use uuid::Uuid;
 
-use super::{FilesState, apply_interstitial_headers, html_error_page};
+use super::FilesState;
 use crate::error::HttpError;
 use crate::files::download::{Download, ManagedBlob};
-use crate::files::headers::{build_content_disposition, verify_same_origin};
-use crate::http_util::{escape_html, extract_cookie};
-
-/// Browser cookie name holding the 128-bit download activation nonce.
-const DOWNLOAD_COOKIE_NAME: &str = "lc_dl";
-
-#[derive(Debug, Deserialize, Default)]
-pub struct DownloadRawQuery {
-    #[serde(default)]
-    dl: Option<String>,
-}
-
-pub async fn get_download_interstitial(
-    State(state): State<Arc<FilesState>>,
-    Path(tok): Path<String>,
-) -> Response {
-    let Some(cap) = (match state.links().get_download(&tok).await {
-        Ok(cap) => cap,
-        Err(e) => return e.into_response(),
-    }) else {
-        return html_error_page(
-            StatusCode::NOT_FOUND,
-            "Link expired",
-            "This file link is invalid or has expired. Ask your assistant for a new link.",
-        );
-    };
-
-    // Non-destructive RLS verification via vault.active_files (omits BYTEA);
-    // `run_user_tx` also atomically enforces `mcp.users_ro.enabled = TRUE` and `cap.scopes`.
-    let tx_ctx = TxContext::read_only(
-        cap.user_id,
-        cap.scopes.clone(),
-        cap.actor.clone(),
-        state.pools.default_statement_timeout_ms(),
-    );
-    let file_id = cap.file_id;
-    let exists_res = state.active_file_exists(&tx_ctx, file_id).await;
-    match exists_res {
-        Ok(true) => {}
-        _ => {
-            return html_error_page(
-                StatusCode::NOT_FOUND,
-                "File unavailable",
-                "This file is no longer available or you do not have access.",
-            );
-        }
-    }
-
-    let escaped_tok = escape_html(&tok);
-    let remaining_mins = (cap.expires_at - Utc::now()).num_minutes().max(1);
-    let html = format!(
-        r#"<!DOCTYPE html>
-<html lang="en">
-<head>
-<meta charset="utf-8">
-<meta name="viewport" content="width=device-width,initial-scale=1">
-<meta name="referrer" content="strict-origin">
-<title>myctx - Open File</title>
-<style>
-body{{font-family:-apple-system,BlinkMacSystemFont,sans-serif;max-width:460px;margin:48px auto;padding:0 20px;color:#111;background:#fafafa}}
-.card{{background:#fff;border:1px solid #e5e7eb;border-radius:14px;padding:24px;box-shadow:0 1px 3px rgba(0,0,0,.05)}}
-h1{{font-size:1.25rem;margin:0 0 8px}}
-p{{color:#4b5563;font-size:.95rem;line-height:1.45;margin:0 0 20px}}
-.actions{{display:flex;flex-direction:column;gap:10px}}
-button{{font-size:1rem;font-weight:600;padding:12px 16px;border-radius:10px;border:none;cursor:pointer}}
-.primary{{background:#111827;color:#fff}}
-.secondary{{background:#f3f4f6;color:#111827;border:1px solid #d1d5db}}
-</style>
-</head>
-<body>
-<div class="card">
-<h1>Protected File</h1>
-<p>Tap below to view or download your file. This link expires in about {remaining_mins} min.</p>
-<form method="POST" action="/f/{escaped_tok}" class="actions">
-<button type="submit" name="dl" value="0" class="primary">Open File</button>
-<button type="submit" name="dl" value="1" class="secondary">Download</button>
-</form>
-</div>
-</body>
-</html>"#
-    );
-
-    let mut resp = (StatusCode::OK, Html(html)).into_response();
-    apply_interstitial_headers(
-        resp.headers_mut(),
-        "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; frame-ancestors 'none'",
-    );
-    resp
-}
-
-/// `POST /f/{tok}`: Human-tap confirmation.
-/// Validates same-origin, binds a 128-bit `lc_dl` HttpOnly cookie nonce to the capability,
-/// and redirects `303 See Other` to `/f/{tok}/raw` (enabling native Safari `GET`/`HEAD`/`Range`).
-pub async fn post_download_activate(
-    State(state): State<Arc<FilesState>>,
-    Path(tok): Path<String>,
-    headers: HeaderMap,
-    body: Bytes,
-) -> Response {
-    if !verify_same_origin(&headers, state.config.server.public_base_url_trimmed()) {
-        return html_error_page(
-            StatusCode::FORBIDDEN,
-            "Cross-origin request blocked",
-            "Please open the file link directly in your browser.",
-        );
-    }
-
-    let nonce = generate_nonce_128();
-    let Some(_) = (match state.links().activate_download(&tok, &nonce).await {
-        Ok(cap) => cap,
-        Err(e) => return e.into_response(),
-    }) else {
-        return html_error_page(
-            StatusCode::NOT_FOUND,
-            "Link expired",
-            "This file link is invalid or has expired. Ask your assistant for a new link.",
-        );
-    };
-
-    let force_dl = url::form_urlencoded::parse(&body)
-        .find(|(k, _)| k == "dl")
-        .is_some_and(|(_, v)| v.trim() == "1" || v.eq_ignore_ascii_case("true"));
-    let location = if force_dl {
-        format!("/f/{tok}/raw?dl=1")
-    } else {
-        format!("/f/{tok}/raw")
-    };
-
-    let is_https = state
-        .config
-        .server
-        .public_base_url_trimmed()
-        .starts_with("https://");
-    let cookie = Cookie::build((DOWNLOAD_COOKIE_NAME, nonce))
-        .path(format!("/f/{tok}"))
-        .http_only(true)
-        .secure(is_https)
-        .same_site(SameSite::Strict)
-        .max_age(CookieDuration::seconds(120))
-        .build()
-        .to_string();
-
-    let mut resp = StatusCode::SEE_OTHER.into_response();
-    if let Ok(loc_val) = HeaderValue::from_str(&location) {
-        resp.headers_mut().insert(header::LOCATION, loc_val);
-    }
-    if let Ok(cookie_val) = HeaderValue::from_str(&cookie) {
-        resp.headers_mut().insert(header::SET_COOKIE, cookie_val);
-    }
-    resp.headers_mut().insert(
-        header::CACHE_CONTROL,
-        HeaderValue::from_static("private, no-store"),
-    );
-    resp.headers_mut().insert(
-        header::REFERRER_POLICY,
-        HeaderValue::from_static("no-referrer"),
-    );
-    resp.headers_mut().insert(
-        header::X_CONTENT_TYPE_OPTIONS,
-        HeaderValue::from_static("nosniff"),
-    );
-    resp
-}
-
-pub async fn get_download_raw(
-    State(state): State<Arc<FilesState>>,
-    Path(tok): Path<String>,
-    Query(query): Query<DownloadRawQuery>,
-    headers: HeaderMap,
-) -> Response {
-    serve_download_raw(state, tok, query, headers, false).await
-}
-
-pub async fn head_download_raw(
-    State(state): State<Arc<FilesState>>,
-    Path(tok): Path<String>,
-    Query(query): Query<DownloadRawQuery>,
-    headers: HeaderMap,
-) -> Response {
-    serve_download_raw(state, tok, query, headers, true).await
-}
+use crate::files::headers::build_content_disposition;
 
 /// Only explicit POST may consume this URL. Never serve previews or ranges.
 pub async fn post_secret_download(
@@ -219,7 +32,7 @@ async fn secret_download(state: &FilesState, tok: &str) -> Result<Response, AppE
     if let Some(data) = file.data {
         let len = data.len() as u64;
         let mut resp = Body::from(data).into_response();
-        apply_file_download_headers(resp.headers_mut(), filename, mime, false, len, false);
+        apply_file_download_headers(resp.headers_mut(), filename, mime, len, false);
         return Ok(resp);
     }
     let blob = file
@@ -240,7 +53,6 @@ async fn secret_download(state: &FilesState, tok: &str) -> Result<Response, AppE
         request,
         filename,
         mime,
-        false,
         file.file_id,
         file.db_role.as_str(),
     )
@@ -249,48 +61,8 @@ async fn secret_download(state: &FilesState, tok: &str) -> Result<Response, AppE
     Ok(resp)
 }
 
-async fn serve_download_raw(
-    state: Arc<FilesState>,
-    tok: String,
-    query: DownloadRawQuery,
-    req_headers: HeaderMap,
-    is_head: bool,
-) -> Response {
-    let cap = match link(&state, &tok).await {
-        Ok(cap) => cap,
-        Err(err) => return err.into_response(),
-    };
-
-    // Constant-time verification of the browser activation cookie
-    let DownloadState::Activated {
-        nonce_digest: ref expected_nonce,
-    } = cap.state
-    else {
-        return AppError::Forbidden(
-            "Download link has not been activated via browser tap.".to_string(),
-        )
-        .into_response();
-    };
-    let Some(provided_nonce) = extract_cookie(&req_headers, DOWNLOAD_COOKIE_NAME) else {
-        return AppError::Forbidden("Missing download session cookie.".to_string()).into_response();
-    };
-    let nonce_ok: bool = myctx_files::hash_capability_token(provided_nonce)
-        .as_slice()
-        .ct_eq(expected_nonce.as_slice())
-        .into();
-    if !nonce_ok {
-        return AppError::Forbidden("Invalid download session cookie.".to_string()).into_response();
-    }
-
-    let force_dl = query
-        .dl
-        .as_deref()
-        .is_some_and(|v| v.trim() == "1" || v.eq_ignore_ascii_case("true"));
-    serve_link(&state, cap, &req_headers, is_head, force_dl).await
-}
-
 /// `GET`/`HEAD /f/raw`: programs send the link token in `Authorization`, so it never
-/// enters a URL. Browsers use `/f/{tok}` instead.
+/// enters a URL. A person opens `/f/{id}` in the console router instead.
 pub async fn program_download(
     State(state): State<Arc<FilesState>>,
     method: Method,
@@ -309,7 +81,7 @@ pub async fn program_download(
         .into_response();
     };
     match link(&state, token).await {
-        Ok(cap) => serve_link(&state, cap, &headers, method == Method::HEAD, true).await,
+        Ok(cap) => serve_link(&state, cap, &headers, method == Method::HEAD).await,
         Err(err) => err.into_response(),
     }
 }
@@ -328,7 +100,6 @@ async fn serve_link(
     cap: DownloadCap,
     req_headers: &HeaderMap,
     is_head: bool,
-    force_dl: bool,
 ) -> Response {
     // Re-enforce RLS at download time (reads metadata only on main pool)
     let tx_ctx = TxContext::read_only(
@@ -347,8 +118,6 @@ async fn serve_link(
         }
         Err(err) => return err.into_response(),
     };
-
-    let inline = !force_dl && is_inline_preview_allowed(&file_meta.mime_type);
 
     // Path 1: Server-owned managed blob (`blob:sha256/<64-hex>` or `store:<name>/v1/<uuidv7>`)
     if let Some(uri) = file_meta.external_uri.as_deref()
@@ -372,7 +141,6 @@ async fn serve_link(
             request,
             &file_meta.filename,
             &file_meta.mime_type,
-            inline,
             file_id,
             cap.db_role.as_str(),
         )
@@ -389,7 +157,6 @@ async fn serve_link(
                 resp.headers_mut(),
                 &file_meta.filename,
                 &file_meta.mime_type,
-                inline,
                 size,
                 false,
             );
@@ -422,7 +189,6 @@ async fn serve_link(
             resp.headers_mut(),
             &file_meta.filename,
             &file_meta.mime_type,
-            inline,
             len,
             false,
         );
@@ -446,13 +212,12 @@ pub async fn gateway_download(
     request: Download<'_>,
     filename: &str,
     mime_type: &str,
-    inline: bool,
     file_id: Uuid,
     db_role: &str,
 ) -> Response {
     match blob
         .serve(request, |headers, len, _| {
-            apply_file_download_headers(headers, filename, mime_type, inline, len, true);
+            apply_file_download_headers(headers, filename, mime_type, len, true);
         })
         .await
     {
@@ -474,7 +239,6 @@ fn apply_file_download_headers(
     headers: &mut HeaderMap,
     filename: &str,
     mime_type: &str,
-    inline: bool,
     content_length: u64,
     accept_ranges: bool,
 ) {
@@ -482,7 +246,7 @@ fn apply_file_download_headers(
         .unwrap_or_else(|_| HeaderValue::from_static("application/octet-stream"));
     headers.insert(header::CONTENT_TYPE, ct);
 
-    let cd = build_content_disposition(filename, inline);
+    let cd = build_content_disposition(filename, false);
     if let Ok(cd_val) = HeaderValue::from_str(&cd) {
         headers.insert(header::CONTENT_DISPOSITION, cd_val);
     }
@@ -510,13 +274,8 @@ fn apply_file_download_headers(
     );
     headers.insert(header::X_FRAME_OPTIONS, HeaderValue::from_static("DENY"));
 
-    let csp = if inline {
-        "default-src 'none'; script-src 'none'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'"
-    } else {
-        "default-src 'none'; sandbox; frame-ancestors 'none'"
-    };
     headers.insert(
         header::CONTENT_SECURITY_POLICY,
-        HeaderValue::from_static(csp),
+        HeaderValue::from_static("default-src 'none'; sandbox; frame-ancestors 'none'"),
     );
 }
