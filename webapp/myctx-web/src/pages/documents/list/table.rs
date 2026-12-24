@@ -166,7 +166,7 @@ pub(super) fn DocumentTable(
                     }
                     DocTableEntry::Doc { doc, is_search } => view! {
                         <DocumentRow
-                            doc=doc
+                            doc=*doc
                             is_search=is_search
                             tags=tags
                             bulk=bulk

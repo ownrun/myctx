@@ -22,7 +22,7 @@ pub(super) enum DocTableKey {
 pub(super) enum DocTableEntry {
     Group(&'static str),
     Doc {
-        doc: ContentDocumentSummary,
+        doc: Box<ContentDocumentSummary>,
         is_search: bool,
     },
 }
@@ -52,7 +52,10 @@ pub(super) fn build_doc_table_entries_with(
     if !group_by_date && !group_by_expiry {
         return items
             .into_iter()
-            .map(|doc| DocTableEntry::Doc { doc, is_search })
+            .map(|doc| DocTableEntry::Doc {
+                doc: Box::new(doc),
+                is_search,
+            })
             .collect();
     }
 
@@ -77,7 +80,10 @@ pub(super) fn build_doc_table_entries_with(
         if let Some(docs) = buckets.remove(lbl) {
             flat.push(DocTableEntry::Group(lbl));
             docs.into_iter().for_each(|doc| {
-                flat.push(DocTableEntry::Doc { doc, is_search });
+                flat.push(DocTableEntry::Doc {
+                    doc: Box::new(doc),
+                    is_search,
+                });
             });
         }
     });

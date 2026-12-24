@@ -29,6 +29,10 @@ pub(super) struct ListRouteSignals {
 }
 
 impl ListRouteSignals {
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "constructs all Documents route query parameters"
+    )]
     pub(super) fn build_route(
         &self,
         next_space: Option<SpaceName>,
