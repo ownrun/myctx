@@ -89,11 +89,14 @@ two cores. Its log showed 474 ms waiting for a hosted encoder, 145 ms on
 previews and 85 ms on semantic ranking. Repeats waited 170 to 250 ms for the
 encoder.
 
-A text file is stored as one page, and a preview read all of it. It now looks
-at the start first and reads the rest only when nothing matches there. For 16
-files with 1.8 million characters this took 9 ms instead of 49 ms on a laptop.
-A preview can now show a single word near the start when the whole phrase only
-appears much later.
+A text file is stored as one page, and a preview read all of it. A
+[migration](../../postgres/migrations/20261224000002_page_sections.up.sql)
+now stores the words of each part of a long page. A preview picks the best part
+from them and reads only that part: first one with the words together, then one
+with all of them, then one with any. For 16 made-up files with 1.8 million
+characters this took 13 ms instead of 44 ms on a laptop, and 5 ms instead of
+21 ms for the longest. The stored words take about twice the space of the
+compressed text. Which files match has not changed.
 
 Document and file vectors are already stored in advance. Ranking 2,000 of them
 exactly takes about 6 ms on a laptop, with the vectors stored inside or outside
