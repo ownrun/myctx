@@ -2860,6 +2860,7 @@ dependencies = [
  "axum",
  "base64 0.23.1",
  "chrono",
+ "clap",
  "futures-util",
  "http",
  "jsonwebtoken",
@@ -2874,6 +2875,8 @@ dependencies = [
  "sqlx",
  "tokio",
  "tower",
+ "tracing",
+ "tracing-subscriber",
  "url",
  "uuid",
 ]

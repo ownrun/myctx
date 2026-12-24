@@ -1,0 +1,36 @@
+# Search benchmark
+
+The [benchmark](search/main.rs) sends authenticated Console and MCP searches
+through the application over loopback HTTP to show whether a change made
+search slower. It needs a disposable PostgreSQL cluster using the
+[project image](../../../examples/compose.postgres.yaml) with
+`shared_preload_libraries=pg_stat_statements`, and its administrator URL in
+`MYCTX_TEST_ADMIN_URL`.
+
+```sh
+cargo bench --locked -p myctx-api-tests --bench search
+```
+
+Add `--docs 400 --samples 2` for a smoke test. To compare two checkouts, pass
+`--save /tmp/base.json` in the first and `--baseline /tmp/base.json` in the
+second. The [workflow](../../../.github/workflows/search-benchmarks.yml) does
+this for pull requests, copying the benchmark into the base checkout so both
+revisions answer the same requests. Start it manually to try another size.
+
+The [fixture](search/fixture.sql) owns the data. Most documents have few
+files and a small tail holds most attachments and long extracted pages.
+The encoder is a local stub, so results exclude provider latency and say
+nothing about relevance.
+
+Before timing a case, the benchmark checks its hit count and best match type
+to confirm the query took the intended path. The table shows median latency,
+shared blocks touched and temporary blocks written. Only a slower median
+raises a warning, and it never fails the run. Block counts can vary between
+runs of the same code.
+
+## Where checks belong
+
+- Results, permissions and match evidence belong in the API and SQL tests.
+- A performance fix needs a [workload test](../../myctx-store/tests/indexing/workload.rs)
+  that counts the unnecessary work.
+- Add a case here only for a search path that no existing case covers.
