@@ -10,12 +10,21 @@ description = "Pure-Rust Chrome DevTools Protocol browser end-to-end test suite 
 anyhow = { workspace = true }
 axum = { workspace = true }
 base64 = { workspace = true }
+chrono = { workspace = true }
 futures-util = { workspace = true }
+myctx-types = { workspace = true }
+myctx-wire = { workspace = true }
+serde = { workspace = true }
 serde_json = { workspace = true }
 tempfile = { workspace = true }
 tokio = { workspace = true, features = ["fs", "io-util", "macros", "net", "process", "rt-multi-thread", "sync", "time"] }
 tokio-tungstenite = { workspace = true }
 url = { workspace = true }
+uuid = { workspace = true }
+
+[dev-dependencies]
+hex = { workspace = true }
+sha2 = { workspace = true }
 
 [lints]
 workspace = true

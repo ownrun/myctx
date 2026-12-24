@@ -625,5 +625,55 @@ mod tests {
             resolve_markdown_link("/?tab=feed", true, origin, canon),
             ResolvedLink::Internal("/?tab=feed".to_string())
         );
+        // Non-root same-origin link with percent-encoded draft parameter is blocked.
+        assert_eq!(
+            resolve_markdown_link(
+                "https://console.example.com/docs/1?foo=1&draft%3Dsecret",
+                false,
+                origin,
+                canon
+            ),
+            ResolvedLink::Blocked
+        );
+        // Non-root same-origin link without draft remains external.
+        assert_eq!(
+            resolve_markdown_link(
+                "https://console.example.com/download/file.pdf",
+                false,
+                origin,
+                canon
+            ),
+            ResolvedLink::External("https://console.example.com/download/file.pdf".to_string())
+        );
+        // Root same-origin link without canonicalizer fails closed.
+        assert_eq!(
+            resolve_markdown_link("https://console.example.com/?tab=feed", false, origin, None),
+            ResolvedLink::Blocked
+        );
+    }
+
+    #[test]
+    fn groups_h2_and_nested_h3_blocks_into_collapsible_sections() {
+        let parsed = parse_markdown_with(
+            "Intro paragraph\n\n## Section A\n\nBody A\n\n### Sub A1\n\nBody A1\n\n## Section B\n\nBody B\n",
+            None,
+        );
+        let sections = group_collapsible_sections(parsed.blocks);
+        assert_eq!(sections.len(), 3);
+        assert!(matches!(sections[0], MarkdownSection::Loose(_)));
+        assert!(matches!(
+            &sections[1],
+            MarkdownSection::Collapsible {
+                level: 2,
+                children,
+                ..
+            } if children.len() == 2
+                && matches!(children[0], MarkdownSection::Loose(_))
+                && matches!(children[1], MarkdownSection::Collapsible { level: 3, .. })
+        ));
+        assert!(matches!(
+            sections[2],
+            MarkdownSection::Collapsible { level: 2, .. }
+        ));
     }
 }

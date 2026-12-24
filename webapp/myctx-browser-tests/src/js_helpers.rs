@@ -436,3 +436,65 @@ pub(crate) const FAKE_CLOCK_INIT_JS: &str = r#"
   };
 })();
 "#;
+
+#[cfg(test)]
+mod tests {
+    use super::{FAKE_CLOCK_INIT_JS, LOCATOR_RESOLVER_JS};
+
+    #[test]
+    fn locator_resolver_js_supports_all_rust_query_kinds_and_actions() {
+        let required_kinds = [
+            "step.kind === 'css'",
+            "step.kind === 'role'",
+            "step.kind === 'label'",
+            "step.kind === 'placeholder'",
+            "step.kind === 'text'",
+            "step.kind === 'filter_has_text'",
+            "step.kind === 'first'",
+            "step.kind === 'last'",
+            "step.kind === 'nth'",
+            "step.kind === 'or'",
+        ];
+        required_kinds.iter().for_each(|needle| {
+            assert!(
+                LOCATOR_RESOLVER_JS.contains(needle),
+                "LOCATOR_RESOLVER_JS missing handler for {needle}"
+            );
+        });
+
+        let required_actions = [
+            "spec.action === 'count'",
+            "spec.action === 'any_visible'",
+            "spec.action === 'resolve_single'",
+            "spec.action === 'info'",
+            "spec.action === 'click'",
+            "spec.action === 'fill'",
+            "spec.action === 'focus'",
+        ];
+        required_actions.iter().for_each(|needle| {
+            assert!(
+                LOCATOR_RESOLVER_JS.contains(needle),
+                "LOCATOR_RESOLVER_JS missing action {needle}"
+            );
+        });
+    }
+
+    #[test]
+    fn fake_clock_init_js_exposes_clock_control_surface() {
+        [
+            "window.__myctxClock",
+            "install",
+            "pauseAt",
+            "runFor",
+            "fastForward",
+            "restore",
+        ]
+        .iter()
+        .for_each(|symbol| {
+            assert!(
+                FAKE_CLOCK_INIT_JS.contains(symbol),
+                "FAKE_CLOCK_INIT_JS missing symbol {symbol}"
+            );
+        });
+    }
+}

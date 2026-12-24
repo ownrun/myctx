@@ -332,10 +332,8 @@ async fn read_devtools_ws_url(stderr: tokio::process::ChildStderr) -> Result<Str
         let remaining = deadline.saturating_duration_since(now);
         match tokio::time::timeout(remaining, lines.next_line()).await {
             Ok(Ok(Some(line))) => {
-                if let Some(pos) = line.find("DevTools listening on ") {
-                    let url = line[pos + "DevTools listening on ".len()..]
-                        .trim()
-                        .to_string();
+                if let Some(url) = parse_devtools_ws_url(&line) {
+                    let url = url.to_string();
                     // Keep draining stderr in background so Chrome never blocks on full pipe.
                     if let Ok(rt) = shared_runtime() {
                         rt.spawn(async move {
@@ -402,4 +400,28 @@ fn find_chrome_binary() -> Result<PathBuf> {
         }
     }
     bail!("Could not locate Google Chrome or Chromium. Install Google Chrome or set CHROME_BIN.")
+}
+
+fn parse_devtools_ws_url(line: &str) -> Option<&str> {
+    let prefix = "DevTools listening on ";
+    let pos = line.find(prefix)?;
+    let url = line[pos + prefix.len()..].trim();
+    (!url.is_empty()).then_some(url)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::parse_devtools_ws_url;
+
+    #[test]
+    fn parses_chrome_devtools_listening_line() {
+        assert_eq!(
+            parse_devtools_ws_url(
+                "[1224/101500.123:INFO] DevTools listening on ws://127.0.0.1:9222/devtools/browser/abc-123  "
+            ),
+            Some("ws://127.0.0.1:9222/devtools/browser/abc-123")
+        );
+        assert_eq!(parse_devtools_ws_url("DevTools listening on   "), None);
+        assert_eq!(parse_devtools_ws_url("unrelated chrome log line"), None);
+    }
 }

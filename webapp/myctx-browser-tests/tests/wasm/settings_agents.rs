@@ -2,46 +2,30 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::Duration;
 
-use anyhow::{Context, Result};
-use myctx_browser_tests::fixtures::{empty_overview, signed_in_secrets_me};
+use anyhow::Result;
+use myctx_browser_tests::fixtures::{
+    AGENT_1, AGENT_2, CONN_1, FIELD_1, empty_overview, future_expiry_iso, signed_in_me_builder,
+    signed_in_secrets_me,
+};
 use myctx_browser_tests::{NameMatch, RouteAction, WasmTestEnv};
+use myctx_wire::OkResponse;
 use serde_json::{Value, json};
 use tokio::sync::{Mutex, watch};
 use url::Url;
-
-const AGENT_1: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
-const AGENT_2: &str = "1111111111111111111111111111111111111111111111111111111111111111";
-const FIELD_1: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
-const CONN_1: &str = "fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210";
-
-fn query_param(url: &Url, key: &str) -> Option<String> {
-    url.query_pairs()
-        .find(|(k, _)| k == key)
-        .map(|(_, v)| v.into_owned())
-}
 
 #[tokio::test]
 async fn settings_agents_tab_edits_access_limits_enforces_optimistic_revision_and_keeps_direct_vs_circle_inclusion_independent()
 -> Result<()> {
     let env = WasmTestEnv::shared().await?;
     let page = env.new_page().await?;
-    page.route("**/api/me", |_| async {
-        RouteAction::json(signed_in_secrets_me())
-    })
-    .await?;
-    page.route("**/api/content/overview*", |_| async {
-        RouteAction::json(empty_overview())
-    })
-    .await?;
+    page.route_json("**/api/me", signed_in_secrets_me()?)
+        .await?;
+    page.route_json("**/api/content/overview*", empty_overview())
+        .await?;
 
     let doc_in_circle = "44444444-4444-4444-8444-444444444444";
     let doc_excluded = "77777777-7777-4777-8777-777777777777";
-    let future_expiry = page
-        .eval_json("new Date(Date.now() + 3600000).toISOString()")
-        .await?
-        .as_str()
-        .context("ISO expiry timestamp must be a string")?
-        .to_string();
+    let future_expiry = future_expiry_iso(3_600);
 
     let agent = Arc::new(Mutex::new(json!({
         "id": AGENT_1,
@@ -62,14 +46,10 @@ async fn settings_agents_tab_edits_access_limits_enforces_optimistic_revision_an
     ));
     let force_browse_mismatch = Arc::new(AtomicBool::new(false));
 
-    page.route("**/api/secret-agents/inactive", |_| async {
-        RouteAction::json(json!([]))
-    })
-    .await?;
-    page.route("**/api/secret-approvals*", |_| async {
-        RouteAction::json(json!([]))
-    })
-    .await?;
+    page.route_json("**/api/secret-agents/inactive", json!([]))
+        .await?;
+    page.route_json("**/api/secret-approvals*", json!([]))
+        .await?;
 
     let agent_list = Arc::clone(&agent);
     page.route("**/api/agents", move |_| {
@@ -92,12 +72,7 @@ async fn settings_agents_tab_edits_access_limits_enforces_optimistic_revision_an
         let force_mismatch_route = Arc::clone(&force_mismatch_route);
         async move {
             if req.method == "GET" {
-                let edit_mode = req
-                    .parsed_url()
-                    .ok()
-                    .and_then(|u| query_param(&u, "edit"))
-                    .as_deref()
-                    == Some("true");
+                let edit_mode = req.query_param("edit").as_deref() == Some("true");
                 let mut docs = vec![json!({
                     "id": doc_in_circle,
                     "title": "Tax Return",
@@ -163,7 +138,7 @@ async fn settings_agents_tab_edits_access_limits_enforces_optimistic_revision_an
                     obj.insert("circles".to_string(), circles.clone());
                 }
             }
-            RouteAction::json(json!({ "ok": true }))
+            RouteAction::json(OkResponse::OK)
         }
     })
     .await?;
@@ -177,7 +152,10 @@ async fn settings_agents_tab_edits_access_limits_enforces_optimistic_revision_an
         .await?;
     // Canonical permalink uses `agent=<digest>`.
     let detail_url = Url::parse(&page.url().await?)?;
-    assert_eq!(query_param(&detail_url, "agent").as_deref(), Some(AGENT_1));
+    let agent_param = detail_url
+        .query_pairs()
+        .find_map(|(k, v)| (k == "agent").then(|| v.into_owned()));
+    assert_eq!(agent_param.as_deref(), Some(AGENT_1));
     page.get_by_role("link", Some(NameMatch::contains("Tax Return")))
         .wait_for()
         .await?;
@@ -269,23 +247,14 @@ async fn settings_agents_tab_disables_edit_during_delayed_refresh_clears_browse_
 -> Result<()> {
     let env = WasmTestEnv::shared().await?;
     let page = env.new_page().await?;
-    page.route("**/api/me", |_| async {
-        RouteAction::json(signed_in_secrets_me())
-    })
-    .await?;
-    page.route("**/api/content/overview*", |_| async {
-        RouteAction::json(empty_overview())
-    })
-    .await?;
+    page.route_json("**/api/me", signed_in_secrets_me()?)
+        .await?;
+    page.route_json("**/api/content/overview*", empty_overview())
+        .await?;
 
     let approval_id = "88888888-8888-4888-8888-888888888888";
     let doc_id = "99999999-9999-4999-8999-999999999999";
-    let future_expiry = page
-        .eval_json("new Date(Date.now() + 3600000).toISOString()")
-        .await?
-        .as_str()
-        .context("ISO expiry timestamp must be a string")?
-        .to_string();
+    let future_expiry = future_expiry_iso(3_600);
 
     let approvals_get_count = Arc::new(AtomicUsize::new(0));
     let agents_get_count = Arc::new(AtomicUsize::new(0));
@@ -318,10 +287,8 @@ async fn settings_agents_tab_disables_edit_during_delayed_refresh_clears_browse_
     let (release_stalled_browse, stalled_browse_rx) = watch::channel(false);
     let (release_delayed_refresh, delayed_refresh_rx) = watch::channel(false);
 
-    page.route("**/api/secret-agents/inactive", |_| async {
-        RouteAction::json(json!([]))
-    })
-    .await?;
+    page.route_json("**/api/secret-agents/inactive", json!([]))
+        .await?;
 
     // Register the broader wildcard before the specific approval ID so LIFO precedence
     // routes POST /api/secret-approvals/{approval_id} to the specific handler.
@@ -349,7 +316,7 @@ async fn settings_agents_tab_disables_edit_during_delayed_refresh_clears_browse_
                 let csrf = req.header("x-csrf-token").map(str::to_string);
                 revoke_checks_route.lock().await.push((req.method, csrf));
                 approvals_list_revoke.lock().await.clear();
-                RouteAction::json(json!({ "ok": true }))
+                RouteAction::json(OkResponse::OK)
             }
         },
     )
@@ -465,5 +432,120 @@ async fn settings_agents_tab_disables_edit_during_delayed_refresh_clears_browse_
         .await?;
 
     release_stalled_browse.send_modify(|released| *released = true);
+    page.close().await
+}
+
+#[tokio::test]
+async fn settings_agents_tab_renders_capability_summary_and_connected_sources_notice() -> Result<()>
+{
+    let env = WasmTestEnv::shared().await?;
+    let page = env.new_page().await?;
+    let doc_id = "01950000-0000-7000-8000-00000000e201";
+    let future_expiry = future_expiry_iso(3_600);
+
+    let me = signed_in_me_builder()
+        .with_secrets()
+        .with_sources_enabled(true)
+        .build()?;
+    page.route_json("**/api/me", me).await?;
+    page.route_json("**/api/content/overview*", empty_overview())
+        .await?;
+    page.route_json(
+        "**/api/secret-approvals*",
+        json!([
+            {
+                "id": "01950000-0000-7000-8000-00000000e301",
+                "document_id": doc_id,
+                "title": "Policy",
+                "space": "family",
+                "key": "policy_number",
+                "file_id": null,
+                "issuer": "https://idp.example.com",
+                "client_id": "dyn$bot",
+                "connection_id": CONN_1,
+                "agent_id": AGENT_1,
+                "access_agent_id": AGENT_1,
+                "default_name": "Research Bot",
+                "custom_name": null,
+                "reported_name": "codex-mcp-client",
+                "field_id": FIELD_1,
+                "can_remember": true,
+                "decision": "pending",
+                "requested_at": "2026-12-20T12:00:00Z",
+                "granted_at": null,
+                "expires_at": future_expiry,
+                "available": true,
+                "nested": false,
+            },
+            {
+                "id": "01950000-0000-7000-8000-00000000e302",
+                "document_id": doc_id,
+                "title": "Policy",
+                "space": "family",
+                "key": "agent_pin",
+                "file_id": null,
+                "issuer": "https://idp.example.com",
+                "client_id": "dyn$bot",
+                "connection_id": CONN_1,
+                "agent_id": AGENT_1,
+                "access_agent_id": AGENT_1,
+                "default_name": "Research Bot",
+                "custom_name": null,
+                "reported_name": null,
+                "field_id": FIELD_1,
+                "can_remember": true,
+                "decision": "always",
+                "requested_at": "2026-12-20T11:00:00Z",
+                "granted_at": "2026-12-20T11:01:00Z",
+                "expires_at": null,
+                "available": true,
+                "nested": false,
+            },
+        ]),
+    )
+    .await?;
+    page.route_json(
+        "**/api/agents",
+        json!([
+            {
+                "id": AGENT_1,
+                "name": "Research Bot",
+                "client": "dyn$bot",
+                "issuer": "https://idp.example.com",
+                "seen": "2026-12-20T12:00:00Z",
+                "revision": 1,
+                "selected": false,
+                "files": true,
+                "documents": [],
+                "circles": [],
+                "tokens": [{
+                    "until": future_expiry,
+                    "scopes": ["context:read", "context:write", "vault:read", "sources:read"],
+                }],
+            },
+        ]),
+    )
+    .await?;
+    page.route_json(
+        format!("**/api/agents/{AGENT_1}*"),
+        json!({ "revision": 1, "circles": [], "documents": [] }),
+    )
+    .await?;
+    page.route_json("**/api/secret-agents/inactive", json!([]))
+        .await?;
+
+    // Read-only 3-column capability summary + connected sources notice.
+    page.goto(&env.url(&format!("/?tab=agents&agent={AGENT_1}")))
+        .await?;
+    page.get_by_text(NameMatch::exact("Read and edit"))
+        .wait_for()
+        .await?;
+    page.get_by_text(NameMatch::exact("1 approved"))
+        .wait_for()
+        .await?;
+    page.get_by_text("Connected sources can be read.")
+        .wait_for()
+        .await?;
+
     page.close().await
 }

@@ -1,68 +1,46 @@
 use std::sync::Arc;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::time::Duration;
 
 use anyhow::Result;
-use myctx_browser_tests::fixtures::{empty_overview, signed_in_me};
+use myctx_browser_tests::fixtures::{
+    api_error, circle_summary, content_file_view, document_summary, empty_documents_response,
+    empty_files_response, file_list_entry, signed_in_me, signed_in_me_builder, space_summary,
+    vault_overview,
+};
 use myctx_browser_tests::{FilePayload, NameMatch, RouteAction, WasmTestEnv};
-use serde_json::{Value, json};
-
-fn merge_json(mut base: Value, overrides: Value) -> Value {
-    if let (Some(base_obj), Some(over_obj)) = (base.as_object_mut(), overrides.as_object()) {
-        over_obj.iter().for_each(|(k, v)| {
-            base_obj.insert(k.clone(), v.clone());
-        });
-    }
-    base
-}
+use myctx_wire::auth::UploadCapabilitiesView;
+use myctx_wire::content::{FileStorageKind, UploadedFileView};
+use tokio::sync::Mutex;
+use uuid::Uuid;
 
 #[tokio::test]
 async fn files_view_shows_personal_circle_space_menu_details_type_filter_chips_and_2_step_dropzone_upload_flow()
 -> Result<()> {
     let env = WasmTestEnv::shared().await?;
     let page = env.new_page().await?;
-    let doc_id = "01950000-0000-7000-8000-00000000f801";
-    let file_id = "01950000-0000-7000-8000-00000000f802";
+    let doc_id = Uuid::parse_str("01950000-0000-7000-8000-00000000f801")?;
+    let file_id = Uuid::parse_str("01950000-0000-7000-8000-00000000f802")?;
+    let uploaded_file_id = Uuid::parse_str("01950000-0000-7000-8000-00000000f809")?;
     let uploaded_count = Arc::new(AtomicUsize::new(0));
 
-    page.route("**/api/me", |_| async {
-        RouteAction::json(merge_json(
-            signed_in_me(),
-            json!({
-                "allow_secrets": true,
-                "uploads": {
-                    "multipart_enabled": false,
-                    "single_shot_enabled": true,
-                    "upload_cutoff_bytes": 5 * 1024 * 1024,
-                    "max_blob_bytes": 25 * 1024 * 1024,
-                },
-            }),
-        ))
-    })
-    .await?;
-    page.route("**/api/content/overview*", |_| async {
-        RouteAction::json(merge_json(
-            empty_overview(),
-            json!({
-                "can_access_vault": true,
-                "allowed_spaces": ["alice", "household"],
-                "spaces": [
-                    { "space": "alice", "document_count": 1, "latest_updated_at": "2026-12-20T00:00:00Z" },
-                    { "space": "household", "document_count": 1, "latest_updated_at": "2026-12-20T00:00:00Z" },
-                ],
-                "circles": [
-                    {
-                        "circle": "household",
-                        "role": "owner",
-                        "auto_co_own": true,
-                        "description": "",
-                        "member_count": 2,
-                        "document_count": 1,
-                    },
-                ],
-            }),
-        ))
-    })
-    .await?;
+    let me = signed_in_me_builder()
+        .with_secrets()
+        .with_uploads(UploadCapabilitiesView {
+            multipart_enabled: false,
+            single_shot_enabled: true,
+            upload_cutoff_bytes: 5 * 1024 * 1024,
+            max_blob_bytes: 25 * 1024 * 1024,
+        })
+        .build()?;
+    page.route_json("**/api/me", me).await?;
+
+    let mut overview = vault_overview();
+    overview.allowed_spaces = vec!["alice".to_string(), "household".to_string()];
+    overview.spaces = vec![space_summary("alice", 1), space_summary("household", 1)];
+    overview.circles = vec![circle_summary("household", "owner", true, "", 2, 1)];
+    page.route_json("**/api/content/overview*", overview)
+        .await?;
 
     let uploaded_count_route = Arc::clone(&uploaded_count);
     page.route("**/api/content/files*", move |req| {
@@ -72,85 +50,50 @@ async fn files_view_shows_personal_circle_space_menu_details_type_filter_chips_a
                 uploaded_count_route.fetch_add(1, Ordering::AcqRel);
                 return RouteAction::json_status(
                     201,
-                    json!({
-                        "file_id": "01950000-0000-7000-8000-00000000f809",
-                        "document_id": doc_id,
-                        "space": "alice",
-                        "filename": "receipt.pdf",
-                        "description": "",
-                        "mime_type": "application/pdf",
-                        "size_bytes": 12,
-                        "checksum": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
-                        "storage": "blob",
-                        "created_by": "alice",
-                        "created_at": "2026-12-22T00:00:00Z",
-                    }),
+                    UploadedFileView {
+                        file_id: uploaded_file_id,
+                        document_id: doc_id,
+                        space: "alice".to_string(),
+                        filename: "receipt.pdf".to_string(),
+                        description: String::new(),
+                        mime_type: "application/pdf".to_string(),
+                        size_bytes: 12,
+                        checksum: "a".repeat(64),
+                        storage: FileStorageKind::Blob,
+                        external_uri: None,
+                        replaced_file_id: None,
+                        created_by: "alice".to_string(),
+                        created_at: "2026-12-22T00:00:00Z".to_string(),
+                    },
                 );
             }
-            let kind = req.parsed_url().ok().and_then(|u| {
-                u.query_pairs()
-                    .find(|(k, _)| k == "kind")
-                    .map(|(_, v)| v.into_owned())
-            });
-            let files = if kind.as_deref() == Some("image") {
-                json!([])
-            } else {
-                json!([{
-                    "id": file_id,
-                    "document_id": doc_id,
-                    "space": "household",
-                    "title": "Home insurance 2026",
-                    "filename": "home-policy-2026.pdf",
-                    "mime_type": "application/pdf",
-                    "size_bytes": 245_760,
-                    "description": "Signed renewal",
-                    "is_secret": false,
-                    "storage_kind": "blob",
-                    "external_uri": null,
-                    "downloadable": true,
-                    "preview_kind": "pdf",
-                    "revision": 1,
-                    "has_previous_versions": false,
-                    "created_at": "2026-12-20T00:00:00Z",
-                    "page": 1,
-                    "excerpt": "Policy declarations",
-                }])
-            };
-            RouteAction::json(json!({ "files": files, "next_cursor": null }))
+            let kind = req.query_param("kind");
+            let mut resp = empty_files_response();
+            if kind.as_deref() != Some("image") {
+                let mut file =
+                    content_file_view(file_id, "home-policy-2026.pdf", "application/pdf");
+                file.size_bytes = Some(245_760);
+                file.description = "Signed renewal".to_string();
+                file.preview_kind = Some("pdf".to_string());
+                file.created_at = "2026-12-20T00:00:00Z".to_string();
+
+                let mut entry = file_list_entry(file, doc_id, "Home insurance 2026", "household");
+                entry.page = Some(1);
+                entry.excerpt = Some("Policy declarations".to_string());
+                resp.files.push(entry);
+            }
+            RouteAction::json(resp)
         }
     })
     .await?;
 
-    page.route("**/api/content/documents*", move |_| async move {
-        RouteAction::json(json!({
-            "mode": "browse",
-            "sort": "updated",
-            "has_more": false,
-            "next_offset": null,
-            "related_tags": [],
-            "documents": [{
-                "id": doc_id,
-                "space": "household",
-                "title": "Home insurance 2026",
-                "snippet": "",
-                "snippet_segments": null,
-                "tags": [],
-                "external_key": null,
-                "starts_on": null,
-                "ends_on": null,
-                "days_left": null,
-                "version": 1,
-                "updated_at": "2026-12-20T00:00:00Z",
-                "archived_at": null,
-                "file_count": 1,
-                "has_secret": false,
-                "my_access": "owner",
-                "score": null,
-                "match_type": null,
-            }],
-        }))
-    })
-    .await?;
+    let mut doc = document_summary(doc_id, "household", "Home insurance 2026");
+    doc.updated_at = "2026-12-20T00:00:00Z".to_string();
+    doc.file_count = 1;
+    let mut docs_resp = empty_documents_response();
+    docs_resp.documents = vec![doc];
+    page.route_json("**/api/content/documents*", docs_resp)
+        .await?;
 
     page.goto(&env.url("/?tab=files")).await?;
     page.get_by_text(NameMatch::exact("home-policy-2026.pdf"))
@@ -228,6 +171,78 @@ async fn files_view_shows_personal_circle_space_menu_details_type_filter_chips_a
         .wait_for()
         .await?;
     assert_eq!(uploaded_count.load(Ordering::Acquire), 1);
+
+    page.close().await
+}
+
+#[tokio::test]
+async fn files_inline_debounce_cancels_on_revert_and_retry_recovers_after_error() -> Result<()> {
+    let env = WasmTestEnv::shared().await?;
+    let page = env.new_page().await?;
+    let doc_id = Uuid::parse_str("cccccccc-cccc-4ccc-8ccc-cccccccccccc")?;
+    let file_id = Uuid::parse_str("dddddddd-dddd-4ddd-8ddd-dddddddddddd")?;
+
+    page.route_json("**/api/me", signed_in_me()?).await?;
+    page.route_json("**/api/content/overview*", vault_overview())
+        .await?;
+    page.route_json("**/api/content/documents*", empty_documents_response())
+        .await?;
+
+    let files_fail_once = Arc::new(AtomicBool::new(true));
+    let file_queries: Arc<Mutex<Vec<Option<String>>>> = Arc::new(Mutex::new(Vec::new()));
+    let file_queries_route = Arc::clone(&file_queries);
+    page.route("**/api/content/files*", move |req| {
+        let file_queries_route = Arc::clone(&file_queries_route);
+        let files_fail_once_route = Arc::clone(&files_fail_once);
+        async move {
+            let q = req.query_param("q");
+            file_queries_route.lock().await.push(q.clone());
+            if q.as_deref() == Some("invoice")
+                && files_fail_once_route.swap(false, Ordering::AcqRel)
+            {
+                return RouteAction::json_status(503, api_error("Files index busy"));
+            }
+            let mut resp = empty_files_response();
+            if q.as_deref() == Some("invoice") {
+                let mut file = content_file_view(file_id, "invoice-2026.pdf", "application/pdf");
+                file.preview_kind = Some("pdf".to_string());
+                file.created_at = "2026-12-20T00:00:00Z".to_string();
+                resp.files
+                    .push(file_list_entry(file, doc_id, "Invoice Doc", "alice"));
+            }
+            RouteAction::json(resp)
+        }
+    })
+    .await?;
+
+    page.goto(&env.url("/")).await?;
+    page.get_by_text("No documents saved yet")
+        .wait_for()
+        .await?;
+
+    // Navigate to Files: verify type-and-revert debounce cancellation, failure hides empty card, Retry recovers!
+    page.get_by_role("button", Some(NameMatch::exact("Files")))
+        .click()
+        .await?;
+    page.get_by_text("No files attached yet").wait_for().await?;
+    file_queries.lock().await.clear();
+
+    let files_filter = page.locator(r#"input[data-inline-filter="true"]"#);
+    files_filter.fill("tmp").await?;
+    files_filter.fill("").await?;
+    page.wait_for_timeout(Duration::from_millis(260)).await;
+    let recorded_file_queries = file_queries.lock().await.clone();
+    assert!(recorded_file_queries.is_empty());
+
+    files_filter.fill("invoice").await?;
+    page.get_by_text("Files index busy").wait_for().await?;
+    assert_eq!(page.get_by_text("No matching files").count().await?, 0);
+    page.get_by_role("button", Some(NameMatch::exact("Retry")))
+        .click()
+        .await?;
+    page.get_by_text(NameMatch::exact("invoice-2026.pdf"))
+        .wait_for()
+        .await?;
 
     page.close().await
 }

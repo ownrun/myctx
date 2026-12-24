@@ -116,16 +116,7 @@ pub fn ConfirmModal(
         "btn btn-primary"
     };
     let confirm_label = spec.confirm_label.clone();
-    let lower_label = confirm_label.to_ascii_lowercase();
-    let busy_label = if lower_label.starts_with("delete") {
-        "Deleting...".to_string()
-    } else if lower_label.starts_with("sign out") {
-        "Signing out...".to_string()
-    } else if lower_label.starts_with("unlink") {
-        "Unlinking...".to_string()
-    } else {
-        "Working...".to_string()
-    };
+    let busy_label = busy_label_for(&confirm_label).to_string();
 
     view! {
         <ModalShell
@@ -163,5 +154,31 @@ pub fn ConfirmModal(
                 </button>
             </div>
         </ModalShell>
+    }
+}
+
+fn busy_label_for(confirm_label: &str) -> &'static str {
+    let lower = confirm_label.to_ascii_lowercase();
+    if lower.starts_with("delete") {
+        "Deleting..."
+    } else if lower.starts_with("sign out") {
+        "Signing out..."
+    } else if lower.starts_with("unlink") {
+        "Unlinking..."
+    } else {
+        "Working..."
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::busy_label_for;
+
+    #[test]
+    fn maps_confirm_labels_to_busy_verbs_case_insensitively() {
+        assert_eq!(busy_label_for("Delete document"), "Deleting...");
+        assert_eq!(busy_label_for("SIGN OUT everywhere"), "Signing out...");
+        assert_eq!(busy_label_for("Unlink circle"), "Unlinking...");
+        assert_eq!(busy_label_for("Archive"), "Working...");
     }
 }

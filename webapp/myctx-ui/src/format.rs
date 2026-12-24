@@ -293,9 +293,42 @@ mod tests {
 
     #[test]
     fn formats_byte_sizes_across_units() {
+        assert_eq!(format_bytes(0), "0 B");
         assert_eq!(format_bytes(512), "512 B");
+        assert_eq!(format_bytes(1023), "1023 B");
+        assert_eq!(format_bytes(1024), "1.0 KB");
         assert_eq!(format_bytes(2048), "2.0 KB");
         assert_eq!(format_bytes(3 * 1024 * 1024), "3.0 MB");
+        assert_eq!(format_bytes(2 * 1024 * 1024 * 1024), "2.0 GB");
+    }
+
+    #[test]
+    fn handles_non_finite_and_invalid_date_boundaries() {
+        assert_eq!(
+            format_relative_past_from_ms(f64::NAN, 1_700_000_000_000.0, "bad", Some(2026)),
+            "bad"
+        );
+        assert_eq!(
+            format_relative_future_from_ms(f64::INFINITY, 1_700_000_000_000.0, "bad"),
+            "bad"
+        );
+        assert_eq!(
+            format_relative_future_from_ms(1_700_000_010_000.0, 1_700_000_000_000.0, ""),
+            "in 1m"
+        );
+        assert_eq!(
+            format_short_date_with_year("not-a-date", Some(2026)),
+            "not-a-date"
+        );
+        assert_eq!(
+            format_short_date_with_year("2026-13-01", Some(2026)),
+            "2026-13-01"
+        );
+        assert_eq!(
+            format_short_date_with_year("2026-00-01", Some(2026)),
+            "2026-00-01"
+        );
+        assert_eq!(format_short_date_with_year("short", Some(2026)), "short");
     }
 
     #[test]

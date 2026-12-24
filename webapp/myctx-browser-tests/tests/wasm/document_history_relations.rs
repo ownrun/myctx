@@ -3,219 +3,153 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
 use anyhow::Result;
-use myctx_browser_tests::fixtures::{empty_overview, signed_in_me};
+use myctx_browser_tests::fixtures::{
+    api_error, document_detail, document_summary, empty_documents_response, empty_overview,
+    empty_relations_response, signed_in_me,
+};
 use myctx_browser_tests::{NameMatch, RouteAction, WasmTestEnv};
-use serde_json::{Value, json};
+use myctx_wire::DocumentMemberView;
+use myctx_wire::circles::CirclesListResponse;
+use myctx_wire::content::{
+    ContentDocumentDetailResponse, ContentDocumentLinkMutationResponse, ContentDocumentLinkTarget,
+    ContentDocumentLinkView, ContentDocumentVersionsResponse, ContentVersionDetailResponse,
+    ContentVersionSummary, DeleteDocumentLinkResponse,
+};
+use serde_json::json;
 use tokio::sync::Mutex;
+use uuid::Uuid;
 
-fn with_body_chars(mut version: Value, body_chars: usize) -> Value {
-    if let Some(obj) = version.as_object_mut() {
-        obj.insert("body_chars".to_string(), json!(body_chars));
+fn version_summary(
+    detail: &ContentVersionDetailResponse,
+    body_chars: i32,
+) -> ContentVersionSummary {
+    ContentVersionSummary {
+        version: detail.version,
+        changed_at: detail.changed_at.clone(),
+        changed_by: detail.changed_by.clone(),
+        actor_app: detail.actor_app.clone(),
+        change_reason: detail.change_reason.clone(),
+        changed_fields: detail.changed_fields.clone(),
+        space: detail.space.clone(),
+        title: detail.title.clone(),
+        tags: detail.tags.clone(),
+        starts_on: detail.starts_on.clone(),
+        ends_on: detail.ends_on.clone(),
+        archived_at: detail.archived_at.clone(),
+        body_chars,
     }
-    version
+}
+
+fn boiler_guide_doc(doc_id: Uuid) -> ContentDocumentDetailResponse {
+    let mut doc = document_detail(
+        doc_id,
+        "alice",
+        "Boiler Guide",
+        "Line one\nLine two updated\n",
+    );
+    doc.tags = vec!["home".to_string()];
+    doc.starts_on = Some("2026-02-01".to_string());
+    doc.version = 2;
+    doc.created_at = "2026-12-20T00:00:00Z".to_string();
+    doc.updated_at = "2026-12-21T00:00:00Z".to_string();
+    doc.members = vec![DocumentMemberView {
+        member: "alice".to_string(),
+        role: "owner".to_string(),
+        from_version: 1,
+    }];
+    doc
 }
 
 #[tokio::test]
-async fn history_panel_toggles_diff_snapshot_without_stale_cmp_shows_status_metadata_diff_and_relations_preloads_links_unlinks()
--> Result<()> {
+async fn history_panel_shows_status_metadata_diff_and_drops_stale_cmp_on_snapshot() -> Result<()> {
     let env = WasmTestEnv::shared().await?;
     let page = env.new_page().await?;
-    let doc_id = "01950000-0000-7000-8000-00000000f201";
-    let doc2_id = "01950000-0000-7000-8000-00000000f202";
-    let links: Arc<Mutex<Vec<Value>>> = Arc::new(Mutex::new(Vec::new()));
-    let created_links = Arc::new(AtomicUsize::new(0));
-    let deleted_links = Arc::new(AtomicUsize::new(0));
+    let doc_id = Uuid::parse_str("01950000-0000-7000-8000-00000000f201")?;
 
-    let doc = json!({
-        "id": doc_id,
-        "space": "alice",
-        "title": "Boiler Guide",
-        "body": "Line one\nLine two updated\n",
-        "body_total_chars": 26,
-        "body_offset": 0,
-        "body_truncated": false,
-        "next_body_offset": null,
-        "tags": ["home"],
-        "external_key": null,
-        "starts_on": "2026-02-01",
-        "ends_on": null,
-        "days_left": null,
-        "version": 2,
-        "created_at": "2026-12-20T00:00:00Z",
-        "updated_at": "2026-12-21T00:00:00Z",
-        "archived_at": null,
-        "has_secret": false,
-        "secret_version": null,
-        "can_reveal_secret": false,
-        "can_manage_secret": false,
-        "my_access": "owner",
-        "members": [{ "member": "alice", "role": "owner", "from_version": 1 }],
-        "circles": [],
-        "files": [],
-    });
-    let v1 = json!({
-        "document_id": doc_id,
-        "version": 1,
-        "changed_at": "2026-12-20T00:00:00Z",
-        "changed_by": "alice",
-        "actor_app": null,
-        "change_reason": "Initial",
-        "changed_fields": ["title", "body"],
-        "space": "alice",
-        "title": "Boiler Guide",
-        "body": "Line one\nLine two\n",
-        "body_total_chars": 18,
-        "body_offset": 0,
-        "body_truncated": false,
-        "next_body_offset": null,
-        "tags": [],
-        "starts_on": null,
-        "ends_on": "2026-01-01",
-        "archived_at": null,
-    });
-    let v2 = json!({
-        "document_id": doc_id,
-        "version": 2,
-        "changed_at": "2026-12-21T00:00:00Z",
-        "changed_by": "alice",
-        "actor_app": null,
-        "change_reason": "Updated body",
-        "changed_fields": ["body", "tags", "archived_at"],
-        "space": "alice",
-        "title": "Boiler Guide",
-        "body": "Line one\nLine two updated\n",
-        "body_total_chars": 26,
-        "body_offset": 0,
-        "body_truncated": false,
-        "next_body_offset": null,
-        "tags": ["home"],
-        "starts_on": "2026-02-01",
-        "ends_on": null,
-        "archived_at": "2026-12-21T01:00:00Z",
-    });
+    let doc = boiler_guide_doc(doc_id);
+    let v1 = ContentVersionDetailResponse {
+        document_id: doc_id,
+        version: 1,
+        changed_at: "2026-12-20T00:00:00Z".to_string(),
+        changed_by: "alice".to_string(),
+        actor_app: None,
+        change_reason: Some("Initial".to_string()),
+        changed_fields: vec!["title".to_string(), "body".to_string()],
+        space: "alice".to_string(),
+        title: "Boiler Guide".to_string(),
+        body: "Line one\nLine two\n".to_string(),
+        body_total_chars: 18,
+        body_offset: 0,
+        body_truncated: false,
+        next_body_offset: None,
+        tags: Vec::new(),
+        starts_on: None,
+        ends_on: Some("2026-01-01".to_string()),
+        archived_at: None,
+    };
+    let v2 = ContentVersionDetailResponse {
+        document_id: doc_id,
+        version: 2,
+        changed_at: "2026-12-21T00:00:00Z".to_string(),
+        changed_by: "alice".to_string(),
+        actor_app: None,
+        change_reason: Some("Updated body".to_string()),
+        changed_fields: vec![
+            "body".to_string(),
+            "tags".to_string(),
+            "archived_at".to_string(),
+        ],
+        space: "alice".to_string(),
+        title: "Boiler Guide".to_string(),
+        body: "Line one\nLine two updated\n".to_string(),
+        body_total_chars: 26,
+        body_offset: 0,
+        body_truncated: false,
+        next_body_offset: None,
+        tags: vec!["home".to_string()],
+        starts_on: Some("2026-02-01".to_string()),
+        ends_on: None,
+        archived_at: Some("2026-12-21T01:00:00Z".to_string()),
+    };
+    let versions_resp = ContentDocumentVersionsResponse {
+        document_id: doc_id,
+        current_version: 2,
+        hidden_earlier_versions: false,
+        versions: vec![version_summary(&v2, 26), version_summary(&v1, 18)],
+    };
+    let mut relations = empty_relations_response(doc_id);
+    relations.access.members = doc.members.clone();
 
-    page.route("**/api/me", |_| async { RouteAction::json(signed_in_me()) })
+    page.route_json("**/api/me", signed_in_me()?).await?;
+    page.route_json("**/api/content/overview*", empty_overview())
         .await?;
-    page.route("**/api/content/overview*", |_| async {
-        RouteAction::json(empty_overview())
-    })
+    page.route_json(
+        "**/api/circles",
+        CirclesListResponse {
+            circles: Vec::new(),
+            known_users: vec!["alice".to_string()],
+        },
+    )
     .await?;
-    page.route("**/api/circles", |_| async {
-        RouteAction::json(json!({ "circles": [], "known_users": ["alice"] }))
-    })
-    .await?;
-    page.route("**/api/secret-approvals*", |_| async {
-        RouteAction::json(json!([]))
-    })
-    .await?;
+    page.route_json("**/api/secret-approvals*", json!([]))
+        .await?;
 
-    let links_route = Arc::clone(&links);
-    let created_links_route = Arc::clone(&created_links);
-    let deleted_links_route = Arc::clone(&deleted_links);
-    page.route("**/api/content/documents*", move |req| {
-        let doc = doc.clone();
-        let v1 = v1.clone();
-        let v2 = v2.clone();
-        let links_route = Arc::clone(&links_route);
-        let created_links_route = Arc::clone(&created_links_route);
-        let deleted_links_route = Arc::clone(&deleted_links_route);
-        async move {
-            let Ok(parsed) = req.parsed_url() else {
-                return RouteAction::Continue;
-            };
-            let path = parsed.path();
-            if path == "/api/content/documents" {
-                return RouteAction::json(json!({
-                    "mode": "browse",
-                    "sort": "updated",
-                    "has_more": false,
-                    "next_offset": null,
-                    "related_tags": [],
-                    "documents": [{
-                        "id": doc2_id,
-                        "space": "alice",
-                        "title": "Plumber Invoice",
-                        "snippet": "Paid receipt",
-                        "tags": ["home"],
-                        "days_left": null,
-                        "version": 1,
-                        "file_count": 0,
-                        "has_secret": false,
-                        "my_access": "owner",
-                        "updated_at": "2026-12-21T00:00:00Z",
-                    }],
-                }));
-            }
-            if path == format!("/api/content/documents/{doc_id}") {
-                return RouteAction::json(doc);
-            }
-            if path == format!("/api/content/documents/{doc_id}/versions/1") {
-                return RouteAction::json(v1);
-            }
-            if path == format!("/api/content/documents/{doc_id}/versions/2") {
-                return RouteAction::json(v2);
-            }
-            if path.starts_with(&format!("/api/content/documents/{doc_id}/versions")) {
-                return RouteAction::json(json!({
-                    "document_id": doc_id,
-                    "current_version": 2,
-                    "hidden_earlier_versions": false,
-                    "versions": [
-                        with_body_chars(v2, 26),
-                        with_body_chars(v1, 18),
-                    ],
-                }));
-            }
-            if path == format!("/api/content/documents/{doc_id}/relations") {
-                let current_links = links_route.lock().await.clone();
-                return RouteAction::json(json!({
-                    "document_id": doc_id,
-                    "access": { "members": doc["members"], "circles": [] },
-                    "links": current_links,
-                    "related": [],
-                }));
-            }
-            if path.starts_with(&format!("/api/content/documents/{doc_id}/links")) {
-                if req.method == "POST" {
-                    created_links_route.fetch_add(1, Ordering::AcqRel);
-                    let mut guard = links_route.lock().await;
-                    *guard = vec![json!({
-                        "direction": "outgoing",
-                        "relation": "custom_dossier",
-                        "note": "Warranty",
-                        "created_by": "alice",
-                        "created_at": "2026-12-22T00:00:00Z",
-                        "document": {
-                            "id": doc2_id,
-                            "space": "alice",
-                            "title": "Plumber Invoice",
-                            "external_key": null,
-                            "tags": ["home"],
-                            "version": 1,
-                            "archived_at": null,
-                            "updated_at": "2026-12-21T00:00:00Z",
-                        },
-                    })];
-                    drop(guard);
-                    return RouteAction::json(json!({
-                        "from_id": doc_id,
-                        "to_id": doc2_id,
-                        "relation": "custom_dossier",
-                        "note": "Warranty",
-                        "created_by": "alice",
-                        "created_at": "2026-12-22T00:00:00Z",
-                    }));
-                }
-                if req.method == "DELETE" {
-                    deleted_links_route.fetch_add(1, Ordering::AcqRel);
-                    links_route.lock().await.clear();
-                    return RouteAction::json(json!({ "deleted": true }));
-                }
-                return RouteAction::json(json!({}));
-            }
-            RouteAction::Continue
-        }
-    })
+    // Register general document routes before specific sub-routes (LIFO).
+    page.route_json(format!("**/api/content/documents/{doc_id}*"), doc)
+        .await?;
+    page.route_json(
+        format!("**/api/content/documents/{doc_id}/versions*"),
+        versions_resp,
+    )
+    .await?;
+    page.route_json(format!("**/api/content/documents/{doc_id}/versions/1*"), v1)
+        .await?;
+    page.route_json(format!("**/api/content/documents/{doc_id}/versions/2*"), v2)
+        .await?;
+    page.route_json(
+        format!("**/api/content/documents/{doc_id}/relations*"),
+        relations,
+    )
     .await?;
 
     // 1. History Diff shows normalized Status (Active to Archived), Starts, Ends, and line diff.
@@ -238,15 +172,122 @@ async fn history_panel_toggles_diff_snapshot_without_stale_cmp_shows_status_meta
     page.get_by_role("button", Some(NameMatch::exact("Version")))
         .click()
         .await?;
-    page.wait_for_function(
-        "() => { const p = new URL(location.href).searchParams; return p.get('hmode') === 'snapshot' && p.get('cmp') === null; }",
-        Duration::from_millis(25),
-        None,
+    drop(
+        page.wait_for_function(
+            "() => { const p = new URL(location.href).searchParams; return p.get('hmode') === 'snapshot' && p.get('cmp') === null; }",
+            Duration::from_millis(25),
+            None,
+        )
+        .await?,
+    );
+
+    page.close().await
+}
+
+#[tokio::test]
+async fn relations_panel_preloads_candidates_creates_custom_link_and_unlinks_with_confirm_modal()
+-> Result<()> {
+    let env = WasmTestEnv::shared().await?;
+    let page = env.new_page().await?;
+    let doc_id = Uuid::parse_str("01950000-0000-7000-8000-00000000f201")?;
+    let doc2_id = Uuid::parse_str("01950000-0000-7000-8000-00000000f202")?;
+    let links: Arc<Mutex<Vec<ContentDocumentLinkView>>> = Arc::new(Mutex::new(Vec::new()));
+    let created_links = Arc::new(AtomicUsize::new(0));
+    let deleted_links = Arc::new(AtomicUsize::new(0));
+
+    let doc = boiler_guide_doc(doc_id);
+    let mut candidate = document_summary(doc2_id, "alice", "Plumber Invoice");
+    candidate.snippet = "Paid receipt".to_string();
+    candidate.tags = vec!["home".to_string()];
+    candidate.updated_at = "2026-12-21T00:00:00Z".to_string();
+    let mut candidates_resp = empty_documents_response();
+    candidates_resp.documents = vec![candidate];
+
+    page.route_json("**/api/me", signed_in_me()?).await?;
+    page.route_json("**/api/content/overview*", empty_overview())
+        .await?;
+    page.route_json(
+        "**/api/circles",
+        CirclesListResponse {
+            circles: Vec::new(),
+            known_users: vec!["alice".to_string()],
+        },
     )
     .await?;
+    page.route_json("**/api/secret-approvals*", json!([]))
+        .await?;
 
-    // 3. Relations panel: clicking Link document preloads recent candidates without typing,
+    let links_route = Arc::clone(&links);
+    let created_links_route = Arc::clone(&created_links);
+    let deleted_links_route = Arc::clone(&deleted_links);
+    page.route("**/api/content/documents*", move |req| {
+        let doc = doc.clone();
+        let candidates_resp = candidates_resp.clone();
+        let links_route = Arc::clone(&links_route);
+        let created_links_route = Arc::clone(&created_links_route);
+        let deleted_links_route = Arc::clone(&deleted_links_route);
+        async move {
+            let Ok(parsed) = req.parsed_url() else {
+                return RouteAction::Continue;
+            };
+            let path = parsed.path();
+            if path == "/api/content/documents" {
+                return RouteAction::json(candidates_resp);
+            }
+            if path == format!("/api/content/documents/{doc_id}") {
+                return RouteAction::json(doc);
+            }
+            if path == format!("/api/content/documents/{doc_id}/relations") {
+                let mut resp = empty_relations_response(doc_id);
+                resp.access.members = doc.members;
+                resp.links = links_route.lock().await.clone();
+                return RouteAction::json(resp);
+            }
+            if path.starts_with(&format!("/api/content/documents/{doc_id}/links")) {
+                if req.method == "POST" {
+                    created_links_route.fetch_add(1, Ordering::AcqRel);
+                    let mut guard = links_route.lock().await;
+                    *guard = vec![ContentDocumentLinkView {
+                        direction: "outgoing".to_string(),
+                        relation: "custom_dossier".to_string(),
+                        note: "Warranty".to_string(),
+                        created_by: "alice".to_string(),
+                        created_at: "2026-12-22T00:00:00Z".to_string(),
+                        document: ContentDocumentLinkTarget {
+                            id: doc2_id,
+                            space: "alice".to_string(),
+                            title: "Plumber Invoice".to_string(),
+                            external_key: None,
+                            version: 1,
+                            updated_at: "2026-12-21T00:00:00Z".to_string(),
+                            archived_at: None,
+                        },
+                    }];
+                    drop(guard);
+                    return RouteAction::json(ContentDocumentLinkMutationResponse {
+                        from_id: doc_id,
+                        to_id: doc2_id,
+                        relation: "custom_dossier".to_string(),
+                        note: "Warranty".to_string(),
+                        created_by: "alice".to_string(),
+                        created_at: "2026-12-22T00:00:00Z".to_string(),
+                    });
+                }
+                if req.method == "DELETE" {
+                    deleted_links_route.fetch_add(1, Ordering::AcqRel);
+                    links_route.lock().await.clear();
+                    return RouteAction::json(DeleteDocumentLinkResponse { deleted: true });
+                }
+                return RouteAction::json(json!({}));
+            }
+            RouteAction::Continue
+        }
+    })
+    .await?;
+
+    // Relations panel: clicking Link document preloads recent candidates without typing,
     // creates link with formatted custom relation, and unlinks via ConfirmModal.
+    page.goto(&env.url(&format!("/?document={doc_id}"))).await?;
     page.get_by_role("button", Some(NameMatch::exact("Links")))
         .click()
         .await?;
@@ -286,133 +327,86 @@ async fn history_panel_toggles_diff_snapshot_without_stale_cmp_shows_status_meta
 }
 
 #[tokio::test]
-async fn history_rail_compare_with_v1_switches_to_diff_view_and_picker_errors_surface_via_flash_banner()
--> Result<()> {
+async fn history_rail_compare_with_v1_switches_to_diff_view() -> Result<()> {
     let env = WasmTestEnv::shared().await?;
     let page = env.new_page().await?;
-    let doc_id = "01950000-0000-7000-8000-00000000f701";
+    let doc_id = Uuid::parse_str("01950000-0000-7000-8000-00000000f701")?;
 
-    let v2 = json!({
-        "document_id": doc_id,
-        "version": 2,
-        "space": "alice",
-        "title": "Policy",
-        "body": "Updated body",
-        "body_total_chars": 12,
-        "body_offset": 0,
-        "body_truncated": false,
-        "next_body_offset": null,
-        "tags": ["home"],
-        "starts_on": null,
-        "ends_on": null,
-        "archived_at": null,
-        "changed_by": "alice",
-        "actor_app": null,
-        "change_reason": "Updated deductible",
-        "changed_fields": ["body"],
-        "changed_at": "2026-12-22T00:00:00Z",
-    });
-    let v1 = json!({
-        "document_id": doc_id,
-        "version": 1,
-        "space": "alice",
-        "title": "Policy",
-        "body": "Initial body",
-        "body_total_chars": 12,
-        "body_offset": 0,
-        "body_truncated": false,
-        "next_body_offset": null,
-        "tags": ["home"],
-        "starts_on": null,
-        "ends_on": null,
-        "archived_at": null,
-        "changed_by": "alice",
-        "actor_app": null,
-        "change_reason": "Initial import",
-        "changed_fields": ["body"],
-        "changed_at": "2026-12-20T00:00:00Z",
-    });
+    let v2 = ContentVersionDetailResponse {
+        document_id: doc_id,
+        version: 2,
+        space: "alice".to_string(),
+        title: "Policy".to_string(),
+        body: "Updated body".to_string(),
+        body_total_chars: 12,
+        body_offset: 0,
+        body_truncated: false,
+        next_body_offset: None,
+        tags: vec!["home".to_string()],
+        starts_on: None,
+        ends_on: None,
+        archived_at: None,
+        changed_by: "alice".to_string(),
+        actor_app: None,
+        change_reason: Some("Updated deductible".to_string()),
+        changed_fields: vec!["body".to_string()],
+        changed_at: "2026-12-22T00:00:00Z".to_string(),
+    };
+    let v1 = ContentVersionDetailResponse {
+        document_id: doc_id,
+        version: 1,
+        space: "alice".to_string(),
+        title: "Policy".to_string(),
+        body: "Initial body".to_string(),
+        body_total_chars: 12,
+        body_offset: 0,
+        body_truncated: false,
+        next_body_offset: None,
+        tags: vec!["home".to_string()],
+        starts_on: None,
+        ends_on: None,
+        archived_at: None,
+        changed_by: "alice".to_string(),
+        actor_app: None,
+        change_reason: Some("Initial import".to_string()),
+        changed_fields: vec!["body".to_string()],
+        changed_at: "2026-12-20T00:00:00Z".to_string(),
+    };
+    let versions_resp = ContentDocumentVersionsResponse {
+        document_id: doc_id,
+        current_version: 2,
+        hidden_earlier_versions: false,
+        versions: vec![version_summary(&v2, 12), version_summary(&v1, 12)],
+    };
 
-    page.route("**/api/me", |_| async { RouteAction::json(signed_in_me()) })
+    let mut doc = document_detail(doc_id, "alice", "Policy", "Updated body");
+    doc.tags = vec!["home".to_string()];
+    doc.version = 2;
+    doc.created_at = "2026-12-20T00:00:00Z".to_string();
+    doc.updated_at = "2026-12-22T00:00:00Z".to_string();
+
+    page.route_json("**/api/me", signed_in_me()?).await?;
+    page.route_json("**/api/content/overview*", empty_overview())
         .await?;
-    page.route("**/api/content/overview*", |_| async {
-        RouteAction::json(empty_overview())
-    })
+    // Register general document route before specific sub-routes (LIFO).
+    page.route_json(format!("**/api/content/documents/{doc_id}*"), doc)
+        .await?;
+    page.route_json(
+        format!("**/api/content/documents/{doc_id}/versions*"),
+        versions_resp,
+    )
     .await?;
-    page.route("**/api/content/documents*", move |req| {
-        let v1 = v1.clone();
-        let v2 = v2.clone();
-        async move {
-            let Ok(parsed) = req.parsed_url() else {
-                return RouteAction::Continue;
-            };
-            let path = parsed.path();
-            if path == format!("/api/content/documents/{doc_id}") {
-                return RouteAction::json(json!({
-                    "id": doc_id,
-                    "space": "alice",
-                    "title": "Policy",
-                    "body": "Updated body",
-                    "body_total_chars": 12,
-                    "body_offset": 0,
-                    "body_truncated": false,
-                    "next_body_offset": null,
-                    "tags": ["home"],
-                    "external_key": null,
-                    "starts_on": null,
-                    "ends_on": null,
-                    "days_left": null,
-                    "version": 2,
-                    "created_at": "2026-12-20T00:00:00Z",
-                    "updated_at": "2026-12-22T00:00:00Z",
-                    "archived_at": null,
-                    "has_secret": false,
-                    "secret_version": null,
-                    "can_reveal_secret": false,
-                    "can_manage_secret": false,
-                    "my_access": "owner",
-                    "members": [],
-                    "circles": [],
-                    "files": [],
-                }));
-            }
-            if path == format!("/api/content/documents/{doc_id}/versions/2") {
-                return RouteAction::json(v2);
-            }
-            if path == format!("/api/content/documents/{doc_id}/versions/1") {
-                return RouteAction::json(v1);
-            }
-            if path.starts_with(&format!("/api/content/documents/{doc_id}/versions")) {
-                return RouteAction::json(json!({
-                    "document_id": doc_id,
-                    "current_version": 2,
-                    "hidden_earlier_versions": false,
-                    "versions": [
-                        with_body_chars(v2, 12),
-                        with_body_chars(v1, 12),
-                    ],
-                }));
-            }
-            if path == format!("/api/content/documents/{doc_id}/relations") {
-                return RouteAction::json(json!({
-                    "document_id": doc_id,
-                    "access": { "members": [], "circles": [] },
-                    "links": [],
-                    "related": [],
-                }));
-            }
-            if path == "/api/content/documents" {
-                return RouteAction::json_status(
-                    500,
-                    json!({ "error": { "message": "Picker backend unavailable" } }),
-                );
-            }
-            RouteAction::Continue
-        }
-    })
+    page.route_json(format!("**/api/content/documents/{doc_id}/versions/1*"), v1)
+        .await?;
+    page.route_json(format!("**/api/content/documents/{doc_id}/versions/2*"), v2)
+        .await?;
+    page.route_json(
+        format!("**/api/content/documents/{doc_id}/relations*"),
+        empty_relations_response(doc_id),
+    )
     .await?;
 
-    // 1. Snapshot mode shows "Compare with v1" in Version History rail and switches to diff on click.
+    // Snapshot mode shows "Compare with v1" in Version History rail and switches to diff on click.
     page.goto(&env.url(&format!("/?document={doc_id}&view=history&hmode=snapshot")))
         .await?;
     let compare_btn = page.get_by_role("button", Some(NameMatch::exact("Compare with v1")));
@@ -422,7 +416,46 @@ async fn history_rail_compare_with_v1_switches_to_diff_view_and_picker_errors_su
         .wait_for()
         .await?;
 
-    // 2. Relations document picker surfaces 500 errors through the flash banner instead of failing silently.
+    page.close().await
+}
+
+#[tokio::test]
+async fn relations_document_picker_surfaces_errors_via_flash_banner() -> Result<()> {
+    let env = WasmTestEnv::shared().await?;
+    let page = env.new_page().await?;
+    let doc_id = Uuid::parse_str("01950000-0000-7000-8000-00000000f701")?;
+
+    let mut doc = document_detail(doc_id, "alice", "Policy", "Updated body");
+    doc.tags = vec!["home".to_string()];
+    doc.version = 2;
+    doc.created_at = "2026-12-20T00:00:00Z".to_string();
+    doc.updated_at = "2026-12-22T00:00:00Z".to_string();
+
+    page.route_json("**/api/me", signed_in_me()?).await?;
+    page.route_json("**/api/content/overview*", empty_overview())
+        .await?;
+    page.route("**/api/content/documents*", move |req| {
+        let doc = doc.clone();
+        async move {
+            let Ok(parsed) = req.parsed_url() else {
+                return RouteAction::Continue;
+            };
+            let path = parsed.path();
+            if path == format!("/api/content/documents/{doc_id}") {
+                return RouteAction::json(doc);
+            }
+            if path == format!("/api/content/documents/{doc_id}/relations") {
+                return RouteAction::json(empty_relations_response(doc_id));
+            }
+            if path == "/api/content/documents" {
+                return RouteAction::json_status(500, api_error("Picker backend unavailable"));
+            }
+            RouteAction::Continue
+        }
+    })
+    .await?;
+
+    // Relations document picker surfaces 500 errors through the flash banner instead of failing silently.
     page.goto(&env.url(&format!("/?document={doc_id}&view=links")))
         .await?;
     page.get_by_role("button", Some(NameMatch::exact("Link document")))

@@ -33,6 +33,7 @@ static SHARED_ENV: OnceCell<Arc<WasmTestEnv>> = OnceCell::const_new();
 pub struct WasmTestEnv {
     pub browser: Arc<Browser>,
     pub base_url: String,
+    dist_dir: PathBuf,
     _server_task: tokio::task::JoinHandle<()>,
 }
 
@@ -41,16 +42,21 @@ impl WasmTestEnv {
         let env = SHARED_ENV
             .get_or_try_init(|| async {
                 let dist_dir = resolve_dist_dir()?;
-                let (base_url, server_task) = spawn_dist_server(dist_dir).await?;
+                let (base_url, server_task) = spawn_dist_server(dist_dir.clone()).await?;
                 let browser = Arc::new(Browser::launch().await?);
                 Ok::<_, anyhow::Error>(Arc::new(Self {
                     browser,
                     base_url,
+                    dist_dir,
                     _server_task: server_task,
                 }))
             })
             .await?;
         Ok(Arc::clone(env))
+    }
+
+    pub fn dist_dir(&self) -> &Path {
+        &self.dist_dir
     }
 
     pub async fn new_page(&self) -> Result<PageGuard> {

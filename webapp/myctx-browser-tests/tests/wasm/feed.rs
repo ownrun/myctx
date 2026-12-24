@@ -2,16 +2,210 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 use anyhow::{Context, Result};
-use myctx_browser_tests::fixtures::{empty_overview, signed_in_me};
+use myctx_browser_tests::fixtures::{
+    circle_summary, empty_documents_response, empty_files_response, empty_overview, signed_in_me,
+    signed_in_me_builder, space_summary,
+};
 use myctx_browser_tests::{NameMatch, Page, RouteAction, WasmTestEnv};
+use myctx_wire::sources::{
+    EmailAttachmentMetaView, EmailFeedCountsView, EmailFeedHitView, EmailFeedResponse,
+    EmailFeedSourceStatusView, EmailImportStatusWire, EmailTriageResponse, GetEmailOutcomeView,
+    ImapTlsModeWire, ImportEmailOutcomeView, ImportEmailStatusWire, PaperlessPreviewOutcomeView,
+    PaperlessTriageResponse, SourceDefaultsView, SourceKindWire, SourceView, SyncModeWire,
+};
 use serde_json::{Value, json};
 use tokio::sync::Mutex;
+use uuid::{Uuid, uuid};
 
-fn merge_json(mut base: Value, extra: Value) -> Value {
-    if let (Some(dst), Some(src)) = (base.as_object_mut(), extra.as_object()) {
-        dst.extend(src.iter().map(|(k, v)| (k.clone(), v.clone())));
+fn default_source_defaults() -> SourceDefaultsView {
+    SourceDefaultsView {
+        max_initial_messages: 50,
+        poll_interval_secs: 300,
     }
-    base
+}
+
+fn imap_source_view(id: Uuid, name: &str, folders: Vec<&str>) -> SourceView {
+    SourceView {
+        id,
+        kind: SourceKindWire::Imap.as_str().to_string(),
+        name: name.to_string(),
+        host: "imap.example.com".to_string(),
+        port: 993,
+        tls_mode: ImapTlsModeWire::Implicit,
+        username: "alice@example.com".to_string(),
+        folders: folders.into_iter().map(str::to_string).collect(),
+        default_tags: vec!["email".to_string()],
+        sender_rules_text: String::new(),
+        only_matching_rules: false,
+        save_attachments: true,
+        max_initial_messages: 50,
+        poll_interval_secs: 300,
+        sync_mode: SyncModeWire::Manual,
+        base_url: None,
+        include_tags: None,
+        save_pdf: None,
+        enabled: true,
+        last_sync_at: None,
+        last_success_at: None,
+        next_sync_at: None,
+        last_sync_count: 0,
+        consecutive_errors: 0,
+        last_error: None,
+    }
+}
+
+fn paperless_source_view(id: Uuid, name: &str, save_pdf: bool) -> SourceView {
+    SourceView {
+        id,
+        kind: SourceKindWire::Paperless.as_str().to_string(),
+        name: name.to_string(),
+        host: String::new(),
+        port: 0,
+        tls_mode: ImapTlsModeWire::Implicit,
+        username: String::new(),
+        folders: Vec::new(),
+        default_tags: vec!["paperless".to_string()],
+        sender_rules_text: String::new(),
+        only_matching_rules: false,
+        save_attachments: save_pdf,
+        max_initial_messages: 50,
+        poll_interval_secs: 300,
+        sync_mode: SyncModeWire::Manual,
+        base_url: Some("https://paperless.example.com".to_string()),
+        include_tags: Some(Vec::new()),
+        save_pdf: Some(save_pdf),
+        enabled: true,
+        last_sync_at: None,
+        last_success_at: None,
+        next_sync_at: None,
+        last_sync_count: 0,
+        consecutive_errors: 0,
+        last_error: None,
+    }
+}
+
+fn imap_source_status(
+    source_id: Uuid,
+    source_name: &str,
+    folder: &str,
+    hit_count: usize,
+    new_count: usize,
+) -> EmailFeedSourceStatusView {
+    EmailFeedSourceStatusView {
+        source_id,
+        source_name: source_name.to_string(),
+        kind: SourceKindWire::Imap,
+        folder: folder.to_string(),
+        uidvalidity: Some(7),
+        ok: true,
+        error: None,
+        hit_count,
+        new_count,
+    }
+}
+
+fn paperless_source_status(
+    source_id: Uuid,
+    source_name: &str,
+    folder: &str,
+    hit_count: usize,
+    new_count: usize,
+) -> EmailFeedSourceStatusView {
+    EmailFeedSourceStatusView {
+        source_id,
+        source_name: source_name.to_string(),
+        kind: SourceKindWire::Paperless,
+        folder: folder.to_string(),
+        uidvalidity: Some(0),
+        ok: true,
+        error: None,
+        hit_count,
+        new_count,
+    }
+}
+
+fn imap_feed_hit(
+    source_id: Uuid,
+    source_name: &str,
+    folder: &str,
+    uid: u32,
+    from: &str,
+    subject: &str,
+    external_key: Option<&str>,
+) -> EmailFeedHitView {
+    EmailFeedHitView {
+        source_id,
+        source_name: source_name.to_string(),
+        kind: SourceKindWire::Imap,
+        folder: folder.to_string(),
+        uidvalidity: 7,
+        uid,
+        from: from.to_string(),
+        to: "alice@example.com".to_string(),
+        subject: subject.to_string(),
+        date: Some("2026-12-20T09:00:00Z".to_string()),
+        message_id: Some(format!("<msg-{uid}@example.com>")),
+        size_bytes: 2048,
+        unseen: true,
+        has_attachments: false,
+        external_key: external_key.map(str::to_string),
+        import_status: EmailImportStatusWire::New,
+        existing_document_id: None,
+        existing_space: None,
+        doc_id: None,
+        correspondent: None,
+        document_type: None,
+        paperless_tags: None,
+        original_file_name: None,
+        external_uri: None,
+        archive_serial_number: None,
+        thread_id: None,
+        thread_count: 1,
+        thread_participants: Vec::new(),
+        thread_messages: Vec::new(),
+    }
+}
+
+fn paperless_feed_hit(
+    source_id: Uuid,
+    source_name: &str,
+    doc_id: u64,
+    subject: &str,
+    correspondent: &str,
+    external_key: &str,
+    tags: Vec<&str>,
+) -> EmailFeedHitView {
+    EmailFeedHitView {
+        source_id,
+        source_name: source_name.to_string(),
+        kind: SourceKindWire::Paperless,
+        folder: String::new(),
+        uidvalidity: 0,
+        uid: u32::try_from(doc_id).unwrap_or(0),
+        from: correspondent.to_string(),
+        to: String::new(),
+        subject: subject.to_string(),
+        date: Some("2026-12-19T12:00:00Z".to_string()),
+        message_id: None,
+        size_bytes: 0,
+        unseen: false,
+        has_attachments: true,
+        external_key: Some(external_key.to_string()),
+        import_status: EmailImportStatusWire::New,
+        existing_document_id: None,
+        existing_space: None,
+        doc_id: Some(doc_id),
+        correspondent: Some(correspondent.to_string()),
+        document_type: Some("Lab Report".to_string()),
+        paperless_tags: Some(tags.into_iter().map(str::to_string).collect()),
+        original_file_name: None,
+        external_uri: Some(format!("paperless:doc/{doc_id}")),
+        archive_serial_number: None,
+        thread_id: None,
+        thread_count: 1,
+        thread_participants: Vec::new(),
+        thread_messages: Vec::new(),
+    }
 }
 
 async fn assert_mobile_viewport_no_overflow(
@@ -55,282 +249,271 @@ async fn assert_mobile_viewport_no_overflow(
     Ok(())
 }
 
+async fn setup_paperless_clinic_routes(
+    page: &Page,
+    src_pl: Uuid,
+) -> Result<Arc<Mutex<Vec<Value>>>> {
+    let imported_payloads: Arc<Mutex<Vec<Value>>> = Arc::new(Mutex::new(Vec::new()));
+
+    let mut pl_source = paperless_source_view(src_pl, "Home Paperless", true);
+    pl_source.last_sync_at = Some("2026-12-22T09:00:00Z".to_string());
+    pl_source.last_success_at = Some("2026-12-22T09:00:00Z".to_string());
+    pl_source.last_sync_count = 1;
+    let me = signed_in_me_builder()
+        .with_defaults(default_source_defaults())
+        .with_sources(vec![pl_source])
+        .build()?;
+    page.route_json("**/api/me", me).await?;
+
+    let mut overview = empty_overview();
+    overview.allowed_spaces = vec!["alice".to_string(), "household".to_string()];
+    overview.circles = vec![circle_summary("household", "owner", true, "", 2, 0)];
+    page.route_json("**/api/content/overview*", overview)
+        .await?;
+
+    let mut pl_hit = paperless_feed_hit(
+        src_pl,
+        "Home Paperless",
+        99,
+        "Clinic Lab Summary",
+        "Riverview Clinic",
+        "paperless:doc/99",
+        vec!["health", "insurance"],
+    );
+    pl_hit.folder = "paperless".to_string();
+    pl_hit.uid = 0;
+    pl_hit.date = Some("2026-12-21T00:00:00Z".to_string());
+    pl_hit.original_file_name = Some("clinic-lab-summary.pdf".to_string());
+
+    page.route_json(
+        "**/api/sources/feed*",
+        EmailFeedResponse {
+            cached: false,
+            sources: vec![paperless_source_status(
+                src_pl,
+                "Home Paperless",
+                "paperless",
+                1,
+                1,
+            )],
+            counts: EmailFeedCountsView {
+                new: 1,
+                imported: 0,
+                dismissed: 0,
+                archived: 0,
+                total: 1,
+            },
+            messages: vec![pl_hit],
+            next_before: None,
+            has_more: false,
+        },
+    )
+    .await?;
+
+    page.route_json(
+        format!("**/api/sources/{src_pl}/paperless/preview*"),
+        PaperlessPreviewOutcomeView {
+            source_id: src_pl,
+            source_name: "Home Paperless".to_string(),
+            doc_id: 99,
+            title: "Clinic Lab Summary".to_string(),
+            correspondent: Some("Riverview Clinic".to_string()),
+            document_type: Some("Lab Report".to_string()),
+            tags: vec!["health".to_string(), "insurance".to_string()],
+            created: Some("2026-12-21T00:00:00Z".to_string()),
+            archive_serial_number: None,
+            original_file_name: Some("clinic-lab-summary.pdf".to_string()),
+            external_key: "paperless:doc/99".to_string(),
+            external_uri: "https://paperless.example.com/documents/99/".to_string(),
+            default_save_pdf: true,
+            import_status: EmailImportStatusWire::New,
+            existing_document_id: None,
+            existing_space: None,
+            content: "All routine panel values within normal reference range.".to_string(),
+            content_total_chars: 55,
+            content_truncated: false,
+        },
+    )
+    .await?;
+
+    let imported_payloads_route = Arc::clone(&imported_payloads);
+    page.route(
+        format!("**/api/sources/{src_pl}/paperless/import*"),
+        move |req| {
+            let imported_payloads_route = Arc::clone(&imported_payloads_route);
+            async move {
+                if let Ok(payload) = req.post_data_json() {
+                    imported_payloads_route.lock().await.push(payload);
+                }
+                RouteAction::json(ImportEmailOutcomeView {
+                    outcome: ImportEmailStatusWire::Created,
+                    document_id: uuid!("01950000-0000-7000-8000-00000000f699"),
+                    space: "alice".to_string(),
+                    title: "Clinic Lab Summary".to_string(),
+                    external_key: "paperless:doc/99".to_string(),
+                    attachments_saved: 0,
+                    link_added: false,
+                    messages_imported: None,
+                    pdf_saved: Some(false),
+                    external_uri: None,
+                })
+            }
+        },
+    )
+    .await?;
+
+    Ok(imported_payloads)
+}
+
 #[tokio::test]
-async fn sources_feed_previews_imap_email_and_paperless_doc_imports_with_attachments_and_skips_with_undo()
--> Result<()> {
+async fn sources_feed_previews_imap_email_imports_with_attachments_and_auto_advances() -> Result<()>
+{
     let env = WasmTestEnv::shared().await?;
     let page = env.new_page().await?;
 
-    let imap_id = "01950000-0000-7000-8000-00000000c010";
-    let pl_id = "01950000-0000-7000-8000-00000000c011";
-    let imported_doc_id = "01950000-0000-7000-8000-00000000d099";
+    let imap_id = uuid!("01950000-0000-7000-8000-00000000c010");
+    let pl_id = uuid!("01950000-0000-7000-8000-00000000c011");
+    let imported_doc_id = uuid!("01950000-0000-7000-8000-00000000d099");
     let import_req_body: Arc<Mutex<Option<Value>>> = Arc::new(Mutex::new(None));
-    let dismissed_pl = Arc::new(AtomicBool::new(false));
-    let undismissed_pl = Arc::new(AtomicBool::new(false));
+
+    let me = signed_in_me_builder()
+        .with_defaults(default_source_defaults())
+        .with_sources(vec![
+            imap_source_view(imap_id, "Personal Mail", vec!["INBOX"]),
+            paperless_source_view(pl_id, "Home Paperless", false),
+        ])
+        .build()?;
+    page.route_json("**/api/me", me).await?;
+
+    let mut overview = empty_overview();
+    overview.total_documents = 1;
+    overview.spaces = vec![space_summary("alice", 1)];
+    page.route_json("**/api/content/overview*", overview)
+        .await?;
+
+    let mut email_hit = imap_feed_hit(
+        imap_id,
+        "Personal Mail",
+        "INBOX",
+        42,
+        "Lee <lee@example.com>",
+        "Quarterly dental receipt",
+        Some("email:42"),
+    );
+    email_hit.has_attachments = true;
+    let pl_hit = paperless_feed_hit(
+        pl_id,
+        "Home Paperless",
+        99,
+        "Clinic Lab Summary",
+        "City Clinic",
+        "paperless:99",
+        vec!["medical"],
+    );
+
+    page.route_json(
+        "**/api/sources/feed*",
+        EmailFeedResponse {
+            cached: false,
+            sources: vec![
+                imap_source_status(imap_id, "Personal Mail", "INBOX", 1, 1),
+                paperless_source_status(pl_id, "Home Paperless", "", 1, 1),
+            ],
+            counts: EmailFeedCountsView {
+                new: 2,
+                imported: 0,
+                dismissed: 0,
+                archived: 0,
+                total: 2,
+            },
+            messages: vec![email_hit, pl_hit],
+            next_before: None,
+            has_more: false,
+        },
+    )
+    .await?;
+
+    page.route_json(
+        format!("**/api/sources/{imap_id}/emails/preview"),
+        GetEmailOutcomeView {
+            source_id: imap_id,
+            source_name: "Personal Mail".to_string(),
+            folder: "INBOX".to_string(),
+            uid: 42,
+            uidvalidity: 7,
+            from: "Lee <lee@example.com>".to_string(),
+            to: Some("alice@example.com".to_string()),
+            cc: None,
+            reply_to: None,
+            subject: "Quarterly dental receipt".to_string(),
+            date: Some("2026-12-20T09:00:00Z".to_string()),
+            message_id: Some("<m1@example.com>".to_string()),
+            external_key: "email:42".to_string(),
+            import_status: EmailImportStatusWire::New,
+            existing_document_id: None,
+            existing_space: None,
+            body: "Attached is the Q4 dental receipt.".to_string(),
+            body_total_chars: 34,
+            body_truncated: false,
+            attachments: vec![EmailAttachmentMetaView {
+                filename: "dental-q4.pdf".to_string(),
+                mime_type: "application/pdf".to_string(),
+                size_bytes: 4096,
+                importable: true,
+                is_inline: false,
+            }],
+        },
+    )
+    .await?;
 
     let import_req_body_route = Arc::clone(&import_req_body);
-    let dismissed_pl_route = Arc::clone(&dismissed_pl);
-    let undismissed_pl_route = Arc::clone(&undismissed_pl);
-    page.route("**/api/**", move |req| {
-        let import_req_body_route = Arc::clone(&import_req_body_route);
-        let dismissed_pl_route = Arc::clone(&dismissed_pl_route);
-        let undismissed_pl_route = Arc::clone(&undismissed_pl_route);
-        async move {
-            let Ok(parsed) = req.parsed_url() else {
-                return RouteAction::Abort;
-            };
-            let path = parsed.path();
-            if path == "/api/me" {
-                return RouteAction::json(json!({
-                    "authenticated": true,
-                    "sources_enabled": true,
-                    "allow_secrets": false,
-                    "user_id": "01950000-0000-7000-8000-000000000001",
-                    "user": "alice",
-                    "display_name": "Alice",
-                    "target_space": "alice",
-                    "csrf_token": "csrf-feed",
-                    "oidc_display_name": "Dex",
-                    "uploads": {
-                        "multipart_enabled": false,
-                        "single_shot_enabled": false,
-                        "upload_cutoff_bytes": 0,
-                        "max_blob_bytes": 0,
-                    },
-                    "defaults": { "max_initial_messages": 50, "poll_interval_secs": 300 },
-                    "sources": [
-                        {
-                            "id": imap_id,
-                            "kind": "imap",
-                            "name": "Personal Gmail",
-                            "host": "imap.gmail.com",
-                            "port": 993,
-                            "tls_mode": "implicit",
-                            "username": "alice@example.com",
-                            "folders": ["INBOX"],
-                            "default_tags": ["email"],
-                            "sender_rules_text": "",
-                            "only_matching_rules": false,
-                            "save_attachments": true,
-                            "max_initial_messages": 50,
-                            "poll_interval_secs": 300,
-                            "sync_mode": "manual",
-                            "enabled": true,
-                            "last_sync_at": null,
-                            "last_success_at": null,
-                            "next_sync_at": null,
-                            "last_sync_count": 0,
-                            "consecutive_errors": 0,
-                            "last_error": null,
-                        },
-                        {
-                            "id": pl_id,
-                            "kind": "paperless",
-                            "name": "Home Paperless",
-                            "host": "",
-                            "port": 0,
-                            "tls_mode": "implicit",
-                            "username": "",
-                            "folders": [],
-                            "default_tags": ["paperless"],
-                            "sender_rules_text": "",
-                            "only_matching_rules": false,
-                            "save_attachments": false,
-                            "max_initial_messages": 0,
-                            "poll_interval_secs": 0,
-                            "sync_mode": "manual",
-                            "base_url": "https://paperless.example.com",
-                            "include_tags": [],
-                            "save_pdf": false,
-                            "enabled": true,
-                            "last_sync_at": null,
-                            "last_success_at": null,
-                            "next_sync_at": null,
-                            "last_sync_count": 0,
-                            "consecutive_errors": 0,
-                            "last_error": null,
-                        },
-                    ],
-                }));
-            }
-            if path == "/api/content/overview" {
-                return RouteAction::json(json!({
-                    "total_documents": 1,
-                    "allowed_spaces": ["alice", "family"],
-                    "can_access_vault": false,
-                    "email_count": 0,
-                    "archived_count": 0,
-                    "expiring_soon_count": 0,
-                    "spaces": [{ "space": "alice", "document_count": 1 }],
-                    "circles": [],
-                    "tags": [],
-                }));
-            }
-            if path == "/api/sources/feed" && req.method == "POST" {
-                return RouteAction::json(json!({
-                    "cached": false,
-                    "sources": [
-                        {
-                            "source_id": imap_id,
-                            "source_name": "Personal Gmail",
-                            "kind": "imap",
-                            "folder": "INBOX",
-                            "uidvalidity": 7,
-                            "ok": true,
-                            "error": null,
-                            "hit_count": 1,
-                            "new_count": 1,
-                        },
-                        {
-                            "source_id": pl_id,
-                            "source_name": "Home Paperless",
-                            "kind": "paperless",
-                            "folder": "",
-                            "uidvalidity": 0,
-                            "ok": true,
-                            "error": null,
-                            "hit_count": 1,
-                            "new_count": 1,
-                        },
-                    ],
-                    "counts": { "new": 2, "imported": 0, "dismissed": 0, "archived": 0, "total": 2 },
-                    "messages": [
-                        {
-                            "source_id": imap_id,
-                            "source_name": "Personal Gmail",
-                            "kind": "imap",
-                            "folder": "INBOX",
-                            "uidvalidity": 7,
-                            "uid": 42,
-                            "from": "Lee <lee@example.com>",
-                            "to": "alice@example.com",
-                            "subject": "Quarterly dental receipt",
-                            "date": "2026-12-20T09:00:00Z",
-                            "message_id": "<m1@example.com>",
-                            "size_bytes": 2048,
-                            "unseen": true,
-                            "has_attachments": true,
-                            "external_key": "email:42",
-                            "import_status": "new",
-                            "existing_document_id": null,
-                            "existing_space": null,
-                            "thread_id": null,
-                            "thread_count": 1,
-                            "thread_participants": [],
-                            "thread_messages": [],
-                        },
-                        {
-                            "source_id": pl_id,
-                            "source_name": "Home Paperless",
-                            "kind": "paperless",
-                            "folder": "",
-                            "uidvalidity": 0,
-                            "uid": 99,
-                            "from": "",
-                            "to": "",
-                            "subject": "Clinic Lab Summary",
-                            "date": "2026-12-19T12:00:00Z",
-                            "message_id": null,
-                            "size_bytes": 0,
-                            "unseen": false,
-                            "has_attachments": true,
-                            "external_key": "paperless:99",
-                            "import_status": "new",
-                            "existing_document_id": null,
-                            "existing_space": null,
-                            "doc_id": 99,
-                            "correspondent": "City Clinic",
-                            "document_type": "Lab Report",
-                            "paperless_tags": ["medical"],
-                            "external_uri": "paperless:doc/99",
-                            "thread_id": null,
-                            "thread_count": 1,
-                            "thread_participants": [],
-                            "thread_messages": [],
-                        },
-                    ],
-                    "next_before": null,
-                    "has_more": false,
-                }));
-            }
-            if path == format!("/api/sources/{imap_id}/emails/preview") && req.method == "POST" {
-                return RouteAction::json(json!({
-                    "source_id": imap_id,
-                    "source_name": "Personal Gmail",
-                    "folder": "INBOX",
-                    "uid": 42,
-                    "uidvalidity": 7,
-                    "from": "Lee <lee@example.com>",
-                    "to": "alice@example.com",
-                    "subject": "Quarterly dental receipt",
-                    "date": "2026-12-20T09:00:00Z",
-                    "external_key": "email:42",
-                    "import_status": "new",
-                    "body": "Attached is the Q4 dental receipt.",
-                    "body_total_chars": 34,
-                    "body_truncated": false,
-                    "attachments": [
-                        {
-                            "filename": "dental-q4.pdf",
-                            "mime_type": "application/pdf",
-                            "size_bytes": 4096,
-                            "importable": true,
-                            "is_inline": false,
-                        },
-                    ],
-                }));
-            }
-            if path == format!("/api/sources/{imap_id}/emails/import") && req.method == "POST" {
+    page.route(
+        format!("**/api/sources/{imap_id}/emails/import"),
+        move |req| {
+            let import_req_body_route = Arc::clone(&import_req_body_route);
+            async move {
                 *import_req_body_route.lock().await = req.post_data_json().ok();
-                return RouteAction::json(json!({
-                    "outcome": "created",
-                    "document_id": imported_doc_id,
-                    "space": "alice",
-                    "title": "Quarterly dental receipt",
-                    "external_key": "email:42",
-                    "attachments_saved": 1,
-                    "link_added": false,
-                }));
+                RouteAction::json(ImportEmailOutcomeView {
+                    outcome: ImportEmailStatusWire::Created,
+                    document_id: imported_doc_id,
+                    space: "alice".to_string(),
+                    title: "Quarterly dental receipt".to_string(),
+                    external_key: "email:42".to_string(),
+                    attachments_saved: 1,
+                    link_added: false,
+                    messages_imported: None,
+                    pdf_saved: None,
+                    external_uri: None,
+                })
             }
-            if path == format!("/api/sources/{pl_id}/paperless/preview") && req.method == "POST" {
-                return RouteAction::json(json!({
-                    "source_id": pl_id,
-                    "source_name": "Home Paperless",
-                    "doc_id": 99,
-                    "title": "Clinic Lab Summary",
-                    "correspondent": "City Clinic",
-                    "document_type": "Lab Report",
-                    "tags": ["medical"],
-                    "external_key": "paperless:99",
-                    "external_uri": "paperless:doc/99",
-                    "default_save_pdf": false,
-                    "import_status": "new",
-                    "content": "Routine panel: all markers within normal range.",
-                    "content_total_chars": 47,
-                    "content_truncated": false,
-                }));
-            }
-            if path == format!("/api/sources/{pl_id}/paperless/dismiss") && req.method == "POST" {
-                dismissed_pl_route.store(true, Ordering::Release);
-                return RouteAction::json(json!({
-                    "source_id": pl_id,
-                    "doc_id": 99,
-                    "external_key": "paperless:99",
-                    "import_status": "dismissed",
-                }));
-            }
-            if path == format!("/api/sources/{pl_id}/paperless/undismiss") && req.method == "POST" {
-                undismissed_pl_route.store(true, Ordering::Release);
-                return RouteAction::json(json!({
-                    "source_id": pl_id,
-                    "doc_id": 99,
-                    "external_key": "paperless:99",
-                    "import_status": "new",
-                }));
-            }
-            RouteAction::Abort
-        }
-    })
+        },
+    )
+    .await?;
+
+    page.route_json(
+        format!("**/api/sources/{pl_id}/paperless/preview"),
+        PaperlessPreviewOutcomeView {
+            source_id: pl_id,
+            source_name: "Home Paperless".to_string(),
+            doc_id: 99,
+            title: "Clinic Lab Summary".to_string(),
+            correspondent: Some("City Clinic".to_string()),
+            document_type: Some("Lab Report".to_string()),
+            tags: vec!["medical".to_string()],
+            created: None,
+            archive_serial_number: None,
+            original_file_name: None,
+            external_key: "paperless:99".to_string(),
+            external_uri: "paperless:doc/99".to_string(),
+            default_save_pdf: false,
+            import_status: EmailImportStatusWire::New,
+            existing_document_id: None,
+            existing_space: None,
+            content: "Routine panel: all markers within normal range.".to_string(),
+            content_total_chars: 47,
+            content_truncated: false,
+        },
+    )
     .await?;
 
     page.goto(&env.url("/?tab=feed")).await?;
@@ -365,10 +548,130 @@ async fn sources_feed_previews_imap_email_and_paperless_doc_imports_with_attachm
         Some(&json!(true))
     );
 
-    // Importing auto-advances to the next Paperless item, previews OCR text, skips, and undoes.
+    // Importing auto-advances to the next Paperless item and previews its OCR text.
     page.get_by_text("Routine panel: all markers within normal range.")
         .wait_for()
         .await?;
+
+    page.close().await
+}
+
+#[tokio::test]
+async fn sources_feed_previews_paperless_doc_and_skips_with_undo() -> Result<()> {
+    let env = WasmTestEnv::shared().await?;
+    let page = env.new_page().await?;
+
+    let pl_id = uuid!("01950000-0000-7000-8000-00000000c011");
+    let dismissed_pl = Arc::new(AtomicBool::new(false));
+    let undismissed_pl = Arc::new(AtomicBool::new(false));
+
+    let me = signed_in_me_builder()
+        .with_defaults(default_source_defaults())
+        .with_sources(vec![paperless_source_view(pl_id, "Home Paperless", false)])
+        .build()?;
+    page.route_json("**/api/me", me).await?;
+    page.route_json("**/api/content/overview*", empty_overview())
+        .await?;
+
+    let pl_hit = paperless_feed_hit(
+        pl_id,
+        "Home Paperless",
+        99,
+        "Clinic Lab Summary",
+        "City Clinic",
+        "paperless:99",
+        vec!["medical"],
+    );
+    page.route_json(
+        "**/api/sources/feed*",
+        EmailFeedResponse {
+            cached: false,
+            sources: vec![paperless_source_status(pl_id, "Home Paperless", "", 1, 1)],
+            counts: EmailFeedCountsView {
+                new: 1,
+                imported: 0,
+                dismissed: 0,
+                archived: 0,
+                total: 1,
+            },
+            messages: vec![pl_hit],
+            next_before: None,
+            has_more: false,
+        },
+    )
+    .await?;
+
+    page.route_json(
+        format!("**/api/sources/{pl_id}/paperless/preview"),
+        PaperlessPreviewOutcomeView {
+            source_id: pl_id,
+            source_name: "Home Paperless".to_string(),
+            doc_id: 99,
+            title: "Clinic Lab Summary".to_string(),
+            correspondent: Some("City Clinic".to_string()),
+            document_type: Some("Lab Report".to_string()),
+            tags: vec!["medical".to_string()],
+            created: None,
+            archive_serial_number: None,
+            original_file_name: None,
+            external_key: "paperless:99".to_string(),
+            external_uri: "paperless:doc/99".to_string(),
+            default_save_pdf: false,
+            import_status: EmailImportStatusWire::New,
+            existing_document_id: None,
+            existing_space: None,
+            content: "Routine panel: all markers within normal range.".to_string(),
+            content_total_chars: 47,
+            content_truncated: false,
+        },
+    )
+    .await?;
+
+    let dismissed_pl_route = Arc::clone(&dismissed_pl);
+    page.route(
+        format!("**/api/sources/{pl_id}/paperless/dismiss"),
+        move |_| {
+            let dismissed_pl_route = Arc::clone(&dismissed_pl_route);
+            async move {
+                dismissed_pl_route.store(true, Ordering::Release);
+                RouteAction::json(PaperlessTriageResponse {
+                    source_id: pl_id,
+                    doc_id: 99,
+                    external_key: "paperless:99".to_string(),
+                    import_status: EmailImportStatusWire::Dismissed,
+                })
+            }
+        },
+    )
+    .await?;
+
+    let undismissed_pl_route = Arc::clone(&undismissed_pl);
+    page.route(
+        format!("**/api/sources/{pl_id}/paperless/undismiss"),
+        move |_| {
+            let undismissed_pl_route = Arc::clone(&undismissed_pl_route);
+            async move {
+                undismissed_pl_route.store(true, Ordering::Release);
+                RouteAction::json(PaperlessTriageResponse {
+                    source_id: pl_id,
+                    doc_id: 99,
+                    external_key: "paperless:99".to_string(),
+                    import_status: EmailImportStatusWire::New,
+                })
+            }
+        },
+    )
+    .await?;
+
+    page.goto(&env.url("/?tab=feed")).await?;
+    page.locator(".feed-split-row")
+        .filter_has_text("Clinic Lab Summary")
+        .wait_for()
+        .await?;
+    page.get_by_text("Routine panel: all markers within normal range.")
+        .wait_for()
+        .await?;
+
     page.get_by_role("button", Some(NameMatch::exact("Skip")))
         .last()
         .click()
@@ -390,159 +693,73 @@ async fn sources_feed_previews_imap_email_and_paperless_doc_imports_with_attachm
 }
 
 #[tokio::test]
-async fn sources_feed_isolates_identical_imap_uids_across_folders_resolves_missing_external_key_safely_and_avoids_refetch_on_status_switch()
+async fn sources_feed_isolates_identical_imap_uids_across_folders_and_resolves_missing_external_key()
 -> Result<()> {
     let env = WasmTestEnv::shared().await?;
     let page = env.new_page().await?;
-    let imap_id = "01950000-0000-7000-8000-00000000c020";
-    let feed_calls = Arc::new(AtomicUsize::new(0));
+    let imap_id = uuid!("01950000-0000-7000-8000-00000000c020");
     let preview_folders: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
     let dismissed_keys: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
 
-    let feed_calls_route = Arc::clone(&feed_calls);
+    let me = signed_in_me_builder()
+        .with_defaults(default_source_defaults())
+        .with_sources(vec![imap_source_view(
+            imap_id,
+            "Personal Mail",
+            vec!["INBOX", "Archive"],
+        )])
+        .build()?;
+    page.route_json("**/api/me", me).await?;
+    page.route_json("**/api/content/overview*", empty_overview())
+        .await?;
+
+    let inbox_hit = imap_feed_hit(
+        imap_id,
+        "Personal Mail",
+        "INBOX",
+        42,
+        "Lee <lee@example.com>",
+        "Inbox Message 42",
+        Some("email:inbox-42"),
+    );
+    let mut archive_hit = imap_feed_hit(
+        imap_id,
+        "Personal Mail",
+        "Archive",
+        42,
+        "Harvey <harvey@example.com>",
+        "Archive Message 42 No Key",
+        None,
+    );
+    archive_hit.date = Some("2026-12-19T09:00:00Z".to_string());
+    archive_hit.message_id = None;
+    archive_hit.unseen = false;
+
+    page.route_json(
+        "**/api/sources/feed*",
+        EmailFeedResponse {
+            cached: false,
+            sources: vec![imap_source_status(imap_id, "Personal Mail", "INBOX", 2, 2)],
+            counts: EmailFeedCountsView {
+                new: 2,
+                imported: 0,
+                dismissed: 0,
+                archived: 0,
+                total: 2,
+            },
+            messages: vec![inbox_hit, archive_hit],
+            next_before: None,
+            has_more: false,
+        },
+    )
+    .await?;
+
     let preview_folders_route = Arc::clone(&preview_folders);
-    let dismissed_keys_route = Arc::clone(&dismissed_keys);
-    page.route("**/api/**", move |req| {
-        let feed_calls_route = Arc::clone(&feed_calls_route);
-        let preview_folders_route = Arc::clone(&preview_folders_route);
-        let dismissed_keys_route = Arc::clone(&dismissed_keys_route);
-        async move {
-            let Ok(parsed) = req.parsed_url() else {
-                return RouteAction::Abort;
-            };
-            let path = parsed.path();
-            if path == "/api/me" {
-                return RouteAction::json(json!({
-                    "authenticated": true,
-                    "sources_enabled": true,
-                    "allow_secrets": false,
-                    "user_id": "01950000-0000-7000-8000-000000000001",
-                    "user": "alice",
-                    "display_name": "Alice",
-                    "target_space": "alice",
-                    "csrf_token": "csrf-iso",
-                    "oidc_display_name": "Dex",
-                    "uploads": {
-                        "multipart_enabled": false,
-                        "single_shot_enabled": false,
-                        "upload_cutoff_bytes": 0,
-                        "max_blob_bytes": 0,
-                    },
-                    "defaults": { "max_initial_messages": 50, "poll_interval_secs": 300 },
-                    "sources": [
-                        {
-                            "id": imap_id,
-                            "kind": "imap",
-                            "name": "Personal Gmail",
-                            "host": "imap.gmail.com",
-                            "port": 993,
-                            "tls_mode": "implicit",
-                            "username": "alice@example.com",
-                            "folders": ["INBOX", "Archive"],
-                            "default_tags": ["email"],
-                            "sender_rules_text": "",
-                            "only_matching_rules": false,
-                            "save_attachments": true,
-                            "max_initial_messages": 50,
-                            "poll_interval_secs": 300,
-                            "sync_mode": "manual",
-                            "enabled": true,
-                            "last_sync_at": null,
-                            "last_success_at": null,
-                            "next_sync_at": null,
-                            "last_sync_count": 0,
-                            "consecutive_errors": 0,
-                            "last_error": null,
-                        },
-                    ],
-                }));
-            }
-            if path == "/api/content/overview" {
-                return RouteAction::json(json!({
-                    "total_documents": 0,
-                    "allowed_spaces": ["alice"],
-                    "can_access_vault": false,
-                    "email_count": 0,
-                    "archived_count": 0,
-                    "expiring_soon_count": 0,
-                    "spaces": [{ "space": "alice", "document_count": 0 }],
-                    "circles": [],
-                    "tags": [],
-                }));
-            }
-            if path == "/api/sources/feed" && req.method == "POST" {
-                feed_calls_route.fetch_add(1, Ordering::AcqRel);
-                return RouteAction::json(json!({
-                    "cached": false,
-                    "sources": [
-                        {
-                            "source_id": imap_id,
-                            "source_name": "Personal Gmail",
-                            "kind": "imap",
-                            "folder": "INBOX",
-                            "uidvalidity": 7,
-                            "ok": true,
-                            "error": null,
-                            "hit_count": 2,
-                            "new_count": 2,
-                        },
-                    ],
-                    "counts": { "new": 2, "imported": 0, "dismissed": 0, "archived": 0, "total": 2 },
-                    "messages": [
-                        {
-                            "source_id": imap_id,
-                            "source_name": "Personal Gmail",
-                            "kind": "imap",
-                            "folder": "INBOX",
-                            "uidvalidity": 7,
-                            "uid": 42,
-                            "from": "Lee <lee@example.com>",
-                            "to": "alice@example.com",
-                            "subject": "Inbox Message 42",
-                            "date": "2026-12-20T09:00:00Z",
-                            "message_id": "<inbox-42@example.com>",
-                            "size_bytes": 1024,
-                            "unseen": true,
-                            "has_attachments": false,
-                            "external_key": "email:inbox-42",
-                            "import_status": "new",
-                            "existing_document_id": null,
-                            "existing_space": null,
-                            "thread_id": null,
-                            "thread_count": 1,
-                            "thread_participants": [],
-                            "thread_messages": [],
-                        },
-                        {
-                            "source_id": imap_id,
-                            "source_name": "Personal Gmail",
-                            "kind": "imap",
-                            "folder": "Archive",
-                            "uidvalidity": 7,
-                            "uid": 42,
-                            "from": "Harvey <harvey@example.com>",
-                            "to": "alice@example.com",
-                            "subject": "Archive Message 42 No Key",
-                            "date": "2026-12-19T09:00:00Z",
-                            "message_id": null,
-                            "size_bytes": 1024,
-                            "unseen": false,
-                            "has_attachments": false,
-                            "external_key": null,
-                            "import_status": "new",
-                            "existing_document_id": null,
-                            "existing_space": null,
-                            "thread_id": null,
-                            "thread_count": 1,
-                            "thread_participants": [],
-                            "thread_messages": [],
-                        },
-                    ],
-                    "next_before": null,
-                    "has_more": false,
-                }));
-            }
-            if path == format!("/api/sources/{imap_id}/emails/preview") && req.method == "POST" {
+    page.route(
+        format!("**/api/sources/{imap_id}/emails/preview"),
+        move |req| {
+            let preview_folders_route = Arc::clone(&preview_folders_route);
+            async move {
                 let body = req.post_data_json().unwrap_or_else(|_| json!({}));
                 let folder = body
                     .get("folder")
@@ -551,25 +768,55 @@ async fn sources_feed_isolates_identical_imap_uids_across_folders_resolves_missi
                     .to_string();
                 preview_folders_route.lock().await.push(folder.clone());
                 let is_archive = folder == "Archive";
-                return RouteAction::json(json!({
-                    "source_id": imap_id,
-                    "source_name": "Personal Gmail",
-                    "folder": folder,
-                    "uid": 42,
-                    "uidvalidity": 7,
-                    "from": if is_archive { "Harvey <harvey@example.com>" } else { "Lee <lee@example.com>" },
-                    "to": "alice@example.com",
-                    "subject": if is_archive { "Archive Message 42 No Key" } else { "Inbox Message 42" },
-                    "date": "2026-12-20T09:00:00Z",
-                    "external_key": if is_archive { "email:archive-42" } else { "email:inbox-42" },
-                    "import_status": "new",
-                    "body": if is_archive { "Archive body content" } else { "Inbox body content" },
-                    "body_total_chars": 20,
-                    "body_truncated": false,
-                    "attachments": [],
-                }));
+                RouteAction::json(GetEmailOutcomeView {
+                    source_id: imap_id,
+                    source_name: "Personal Mail".to_string(),
+                    folder,
+                    uid: 42,
+                    uidvalidity: 7,
+                    from: if is_archive {
+                        "Harvey <harvey@example.com>".to_string()
+                    } else {
+                        "Lee <lee@example.com>".to_string()
+                    },
+                    to: Some("alice@example.com".to_string()),
+                    cc: None,
+                    reply_to: None,
+                    subject: if is_archive {
+                        "Archive Message 42 No Key".to_string()
+                    } else {
+                        "Inbox Message 42".to_string()
+                    },
+                    date: Some("2026-12-20T09:00:00Z".to_string()),
+                    message_id: None,
+                    external_key: if is_archive {
+                        "email:archive-42".to_string()
+                    } else {
+                        "email:inbox-42".to_string()
+                    },
+                    import_status: EmailImportStatusWire::New,
+                    existing_document_id: None,
+                    existing_space: None,
+                    body: if is_archive {
+                        "Archive body content".to_string()
+                    } else {
+                        "Inbox body content".to_string()
+                    },
+                    body_total_chars: 20,
+                    body_truncated: false,
+                    attachments: Vec::new(),
+                })
             }
-            if path == format!("/api/sources/{imap_id}/emails/dismiss") && req.method == "POST" {
+        },
+    )
+    .await?;
+
+    let dismissed_keys_route = Arc::clone(&dismissed_keys);
+    page.route(
+        format!("**/api/sources/{imap_id}/emails/dismiss"),
+        move |req| {
+            let dismissed_keys_route = Arc::clone(&dismissed_keys_route);
+            async move {
                 let body = req.post_data_json().unwrap_or_else(|_| json!({}));
                 let key = body
                     .get("external_key")
@@ -577,15 +824,14 @@ async fn sources_feed_isolates_identical_imap_uids_across_folders_resolves_missi
                     .unwrap_or_default()
                     .to_string();
                 dismissed_keys_route.lock().await.push(key.clone());
-                return RouteAction::json(json!({
-                    "source_id": imap_id,
-                    "external_key": key,
-                    "import_status": "dismissed",
-                }));
+                RouteAction::json(EmailTriageResponse {
+                    source_id: imap_id,
+                    external_key: key,
+                    import_status: EmailImportStatusWire::Dismissed,
+                })
             }
-            RouteAction::Abort
-        }
-    })
+        },
+    )
     .await?;
 
     page.goto(&env.url("/?tab=feed")).await?;
@@ -617,6 +863,104 @@ async fn sources_feed_isolates_identical_imap_uids_across_folders_resolves_missi
     let recorded_keys = dismissed_keys.lock().await.clone();
     assert_eq!(recorded_keys, vec!["email:archive-42"]);
 
+    page.close().await
+}
+
+#[tokio::test]
+async fn sources_feed_avoids_refetch_when_switching_status_filter() -> Result<()> {
+    let env = WasmTestEnv::shared().await?;
+    let page = env.new_page().await?;
+    let imap_id = uuid!("01950000-0000-7000-8000-00000000c021");
+    let feed_calls = Arc::new(AtomicUsize::new(0));
+
+    let me = signed_in_me_builder()
+        .with_defaults(default_source_defaults())
+        .with_sources(vec![imap_source_view(
+            imap_id,
+            "Personal Mail",
+            vec!["INBOX", "Archive"],
+        )])
+        .build()?;
+    page.route_json("**/api/me", me).await?;
+    page.route_json("**/api/content/overview*", empty_overview())
+        .await?;
+
+    let feed_calls_route = Arc::clone(&feed_calls);
+    page.route("**/api/sources/feed*", move |_| {
+        let feed_calls_route = Arc::clone(&feed_calls_route);
+        async move {
+            feed_calls_route.fetch_add(1, Ordering::AcqRel);
+            let inbox_hit = imap_feed_hit(
+                imap_id,
+                "Personal Mail",
+                "INBOX",
+                42,
+                "Lee <lee@example.com>",
+                "Inbox Message 42",
+                Some("email:inbox-42"),
+            );
+            let mut skipped_hit = imap_feed_hit(
+                imap_id,
+                "Personal Mail",
+                "Archive",
+                43,
+                "Harvey <harvey@example.com>",
+                "Skipped Archive Message",
+                Some("email:archive-43"),
+            );
+            skipped_hit.import_status = EmailImportStatusWire::Dismissed;
+            skipped_hit.unseen = false;
+            RouteAction::json(EmailFeedResponse {
+                cached: false,
+                sources: vec![imap_source_status(imap_id, "Personal Mail", "INBOX", 2, 1)],
+                counts: EmailFeedCountsView {
+                    new: 1,
+                    imported: 0,
+                    dismissed: 1,
+                    archived: 0,
+                    total: 2,
+                },
+                messages: vec![inbox_hit, skipped_hit],
+                next_before: None,
+                has_more: false,
+            })
+        }
+    })
+    .await?;
+
+    page.route_json(
+        format!("**/api/sources/{imap_id}/emails/preview"),
+        GetEmailOutcomeView {
+            source_id: imap_id,
+            source_name: "Personal Mail".to_string(),
+            folder: "INBOX".to_string(),
+            uid: 42,
+            uidvalidity: 7,
+            from: "Lee <lee@example.com>".to_string(),
+            to: Some("alice@example.com".to_string()),
+            cc: None,
+            reply_to: None,
+            subject: "Inbox Message 42".to_string(),
+            date: Some("2026-12-20T09:00:00Z".to_string()),
+            message_id: None,
+            external_key: "email:inbox-42".to_string(),
+            import_status: EmailImportStatusWire::New,
+            existing_document_id: None,
+            existing_space: None,
+            body: "Inbox body content".to_string(),
+            body_total_chars: 18,
+            body_truncated: false,
+            attachments: Vec::new(),
+        },
+    )
+    .await?;
+
+    page.goto(&env.url("/?tab=feed")).await?;
+    page.locator(".feed-split-row")
+        .filter_has_text("Inbox Message 42")
+        .wait_for()
+        .await?;
+
     // Switching status filter must NOT trigger additional /api/sources/feed fetches.
     page.get_by_role(
         "button",
@@ -630,7 +974,7 @@ async fn sources_feed_isolates_identical_imap_uids_across_folders_resolves_missi
         .click()
         .await?;
     page.locator(".feed-split-row")
-        .filter_has_text("Archive Message 42 No Key")
+        .filter_has_text("Skipped Archive Message")
         .wait_for()
         .await?;
     page.get_by_role(
@@ -658,96 +1002,45 @@ async fn narrow_mobile_viewports_avoid_horizontal_overflow_on_feed_and_source_ru
 -> Result<()> {
     let env = WasmTestEnv::shared().await?;
     let page = env.new_page().await?;
-    let src_id = "01950000-0000-7000-8000-000000000950";
-    let imap_source = json!({
-        "id": src_id,
-        "kind": "imap",
-        "name": "Household Mail",
-        "host": "imap.example.com",
-        "port": 993,
-        "tls_mode": "implicit",
-        "username": "alice@example.com",
-        "folders": ["INBOX"],
-        "default_tags": ["email"],
-        "sender_rules_text": "billing@utility.example=bills",
-        "only_matching_rules": false,
-        "save_attachments": true,
-        "max_initial_messages": 50,
-        "poll_interval_secs": 300,
-        "sync_mode": "manual",
-        "enabled": true,
-        "last_sync_at": null,
-        "last_success_at": null,
-        "next_sync_at": null,
-        "last_sync_count": 0,
-        "consecutive_errors": 0,
-        "last_error": null,
-    });
+    let src_id = uuid!("01950000-0000-7000-8000-000000000950");
+    let mut imap_source = imap_source_view(src_id, "Household Mail", vec!["INBOX"]);
+    imap_source.sender_rules_text = "billing@utility.example=bills".to_string();
 
-    page.route("**/api/me", move |_| {
-        let imap_source = imap_source.clone();
-        async move {
-            RouteAction::json(merge_json(
-                signed_in_me(),
-                json!({
-                    "sources_enabled": true,
-                    "defaults": { "max_initial_messages": 50, "poll_interval_secs": 300 },
-                    "sources": [imap_source],
-                }),
-            ))
-        }
-    })
-    .await?;
-    page.route("**/api/content/overview*", |_| async {
-        RouteAction::json(empty_overview())
-    })
-    .await?;
-    page.route("**/api/sources/feed", move |_| async move {
-        RouteAction::json(json!({
-            "cached": false,
-            "sources": [
-                {
-                    "source_id": src_id,
-                    "source_name": "Household Mail",
-                    "kind": "imap",
-                    "folder": "INBOX",
-                    "uidvalidity": 7,
-                    "ok": true,
-                    "error": null,
-                    "hit_count": 1,
-                    "new_count": 1,
-                },
-            ],
-            "counts": { "new": 1, "imported": 0, "dismissed": 0, "archived": 0, "total": 1 },
-            "messages": [
-                {
-                    "source_id": src_id,
-                    "source_name": "Household Mail",
-                    "kind": "imap",
-                    "folder": "INBOX",
-                    "uidvalidity": 7,
-                    "uid": 42,
-                    "from": "Billing <billing@utility.example>",
-                    "to": "alice@example.com",
-                    "subject": "Monthly utility bill statement with long subject line for mobile layout verification",
-                    "date": "2026-12-20T09:00:00Z",
-                    "message_id": "<m950@example.com>",
-                    "size_bytes": 2048,
-                    "unseen": true,
-                    "has_attachments": true,
-                    "external_key": "email:42",
-                    "import_status": "new",
-                    "existing_document_id": null,
-                    "existing_space": null,
-                    "thread_id": null,
-                    "thread_count": 1,
-                    "thread_participants": [],
-                    "thread_messages": [],
-                },
-            ],
-            "has_more": false,
-        }))
-    })
+    let me = signed_in_me_builder()
+        .with_defaults(default_source_defaults())
+        .with_sources(vec![imap_source])
+        .build()?;
+    page.route_json("**/api/me", me).await?;
+    page.route_json("**/api/content/overview*", empty_overview())
+        .await?;
+
+    let mut bill_hit = imap_feed_hit(
+        src_id,
+        "Household Mail",
+        "INBOX",
+        42,
+        "Billing <billing@utility.example>",
+        "Monthly utility bill statement with long subject line for mobile layout verification",
+        Some("email:42"),
+    );
+    bill_hit.has_attachments = true;
+    page.route_json(
+        "**/api/sources/feed",
+        EmailFeedResponse {
+            cached: false,
+            sources: vec![imap_source_status(src_id, "Household Mail", "INBOX", 1, 1)],
+            counts: EmailFeedCountsView {
+                new: 1,
+                imported: 0,
+                dismissed: 0,
+                archived: 0,
+                total: 1,
+            },
+            messages: vec![bill_hit],
+            next_before: None,
+            has_more: false,
+        },
+    )
     .await?;
 
     assert_mobile_viewport_no_overflow(&page, &env, 320).await?;
@@ -758,37 +1051,19 @@ async fn narrow_mobile_viewports_avoid_horizontal_overflow_on_feed_and_source_ru
 }
 
 #[tokio::test]
-async fn mid_breakpoint_1000px_feed_hides_split_toggle_and_uses_select_mailbox_and_capability_empty_states()
--> Result<()> {
+async fn documents_and_files_capability_empty_states_reflect_sources_and_vault_access() -> Result<()>
+{
     let env = WasmTestEnv::shared().await?;
     let page = env.new_page().await?;
-    let src_id = "01950000-0000-7000-8000-00000000f501";
 
     // 1. Empty documents with sources_enabled=false shows AI-only subtitle and primary MCP setup button.
-    page.route("**/api/me", |_| async { RouteAction::json(signed_in_me()) })
+    page.route_json("**/api/me", signed_in_me()?).await?;
+    page.route_json("**/api/content/overview*", empty_overview())
         .await?;
-    page.route("**/api/content/overview*", |_| async {
-        RouteAction::json(merge_json(
-            empty_overview(),
-            json!({ "can_access_vault": false }),
-        ))
-    })
-    .await?;
-    page.route("**/api/content/documents*", |_| async {
-        RouteAction::json(json!({
-            "mode": "browse",
-            "sort": "updated",
-            "has_more": false,
-            "next_offset": null,
-            "related_tags": [],
-            "documents": [],
-        }))
-    })
-    .await?;
-    page.route("**/api/content/files*", |_| async {
-        RouteAction::json(json!({ "files": [], "next_cursor": null }))
-    })
-    .await?;
+    page.route_json("**/api/content/documents*", empty_documents_response())
+        .await?;
+    page.route_json("**/api/content/files*", empty_files_response())
+        .await?;
 
     page.goto(&env.url("/")).await?;
     page.get_by_text(NameMatch::exact(
@@ -816,78 +1091,55 @@ async fn mid_breakpoint_1000px_feed_hides_split_toggle_and_uses_select_mailbox_a
         .wait_for()
         .await?;
 
-    // 3. Feed at 1000px hides split toggle and uses Select mailbox for IMAP-only sources.
-    page.unroute("**/api/me").await?;
-    page.route("**/api/me", move |_| async move {
-        RouteAction::json(merge_json(
-            signed_in_me(),
-            json!({
-                "sources_enabled": true,
-                "sources": [{
-                    "id": src_id,
-                    "kind": "imap",
-                    "name": "Personal Mail",
-                    "host": "imap.example.com",
-                    "port": 993,
-                    "tls_mode": "implicit",
-                    "username": "alice@example.com",
-                    "folders": ["INBOX"],
-                    "default_tags": ["email"],
-                    "sender_rules_text": "",
-                    "only_matching_rules": false,
-                    "save_attachments": true,
-                    "max_initial_messages": 50,
-                    "poll_interval_secs": 300,
-                    "sync_mode": "manual",
-                    "enabled": true,
-                    "last_sync_at": "2026-12-22T09:00:00Z",
-                    "last_success_at": "2026-12-22T09:00:00Z",
-                    "next_sync_at": null,
-                    "last_sync_count": 1,
-                    "consecutive_errors": 0,
-                    "last_error": null,
-                }],
-            }),
-        ))
-    })
+    page.close().await
+}
+
+#[tokio::test]
+async fn mid_breakpoint_1000px_feed_hides_split_toggle_and_uses_select_mailbox() -> Result<()> {
+    let env = WasmTestEnv::shared().await?;
+    let page = env.new_page().await?;
+    let src_id = uuid!("01950000-0000-7000-8000-00000000f501");
+
+    let mut imap_source = imap_source_view(src_id, "Personal Mail", vec!["INBOX"]);
+    imap_source.last_sync_at = Some("2026-12-22T09:00:00Z".to_string());
+    imap_source.last_success_at = Some("2026-12-22T09:00:00Z".to_string());
+    imap_source.last_sync_count = 1;
+    let me = signed_in_me_builder()
+        .with_sources(vec![imap_source])
+        .build()?;
+    page.route_json("**/api/me", me).await?;
+    page.route_json("**/api/content/overview*", empty_overview())
+        .await?;
+
+    let mut dental_hit = imap_feed_hit(
+        src_id,
+        "Personal Mail",
+        "INBOX",
+        42,
+        "Lee <lee@example.com>",
+        "Dental receipt",
+        Some("email:42"),
+    );
+    dental_hit.date = Some("2026-12-23T09:00:00Z".to_string());
+    page.route_json(
+        "**/api/sources/feed*",
+        EmailFeedResponse {
+            cached: false,
+            sources: vec![imap_source_status(src_id, "Personal Mail", "INBOX", 1, 1)],
+            counts: EmailFeedCountsView {
+                new: 1,
+                imported: 0,
+                dismissed: 0,
+                archived: 0,
+                total: 1,
+            },
+            messages: vec![dental_hit],
+            next_before: None,
+            has_more: false,
+        },
+    )
     .await?;
-    page.route("**/api/sources/feed*", move |_| async move {
-        RouteAction::json(json!({
-            "cached": false,
-            "counts": { "new": 1, "imported": 0, "dismissed": 0, "archived": 0, "total": 1 },
-            "sources": [{
-                "source_id": src_id,
-                "source_name": "Personal Mail",
-                "kind": "imap",
-                "folder": "INBOX",
-                "uidvalidity": 7,
-                "ok": true,
-                "error": null,
-                "hit_count": 1,
-                "new_count": 1,
-            }],
-            "messages": [{
-                "kind": "imap",
-                "source_id": src_id,
-                "source_name": "Personal Mail",
-                "folder": "INBOX",
-                "uid": 42,
-                "uidvalidity": 7,
-                "from": "Lee <lee@example.com>",
-                "subject": "Dental receipt",
-                "date": "2026-12-23T09:00:00Z",
-                "has_attachments": false,
-                "import_status": "new",
-                "existing_document_id": null,
-                "existing_space": null,
-                "external_key": "email:42",
-                "thread_messages": [],
-            }],
-            "has_more": false,
-            "next_before": null,
-        }))
-    })
-    .await?;
+
     page.set_viewport_size(1000, 860).await?;
     page.goto(&env.url("/?tab=feed")).await?;
     page.get_by_text(NameMatch::exact("Dental receipt"))
@@ -923,81 +1175,46 @@ async fn narrow_feed_filter_menu_orders_folder_before_attachments_and_renders_ac
 -> Result<()> {
     let env = WasmTestEnv::shared().await?;
     let page = env.new_page().await?;
-    let src_id = "01950000-0000-7000-8000-00000000f599";
+    let src_id = uuid!("01950000-0000-7000-8000-00000000f599");
 
-    page.route("**/api/me", move |_| async move {
-        RouteAction::json(merge_json(
-            signed_in_me(),
-            json!({
-                "sources_enabled": true,
-                "sources": [{
-                    "id": src_id,
-                    "kind": "imap",
-                    "name": "Personal Mail",
-                    "host": "imap.example.com",
-                    "port": 993,
-                    "tls_mode": "implicit",
-                    "username": "alice@example.com",
-                    "folders": ["INBOX", "Receipts"],
-                    "default_tags": ["email"],
-                    "sender_rules_text": "",
-                    "only_matching_rules": false,
-                    "save_attachments": true,
-                    "max_initial_messages": 50,
-                    "poll_interval_secs": 300,
-                    "sync_mode": "manual",
-                    "enabled": true,
-                    "last_sync_at": "2026-12-22T09:00:00Z",
-                    "last_success_at": "2026-12-22T09:00:00Z",
-                    "next_sync_at": null,
-                    "last_sync_count": 1,
-                    "consecutive_errors": 0,
-                    "last_error": null,
-                }],
-            }),
-        ))
-    })
-    .await?;
-    page.route("**/api/content/overview*", |_| async {
-        RouteAction::json(empty_overview())
-    })
-    .await?;
-    page.route("**/api/sources/feed*", move |_| async move {
-        RouteAction::json(json!({
-            "cached": false,
-            "counts": { "new": 1, "imported": 0, "dismissed": 0, "archived": 0, "total": 1 },
-            "sources": [{
-                "source_id": src_id,
-                "source_name": "Personal Mail",
-                "kind": "imap",
-                "folder": "INBOX",
-                "uidvalidity": 7,
-                "ok": true,
-                "error": null,
-                "hit_count": 1,
-                "new_count": 1,
-            }],
-            "messages": [{
-                "kind": "imap",
-                "source_id": src_id,
-                "source_name": "Personal Mail",
-                "folder": "INBOX",
-                "uid": 42,
-                "uidvalidity": 7,
-                "from": "Lee <lee@example.com>",
-                "subject": "Dental receipt",
-                "date": "2026-12-23T09:00:00Z",
-                "has_attachments": false,
-                "import_status": "new",
-                "existing_document_id": null,
-                "existing_space": null,
-                "external_key": "email:42",
-                "thread_messages": [],
-            }],
-            "has_more": false,
-            "next_before": null,
-        }))
-    })
+    let mut imap_source = imap_source_view(src_id, "Personal Mail", vec!["INBOX", "Receipts"]);
+    imap_source.last_sync_at = Some("2026-12-22T09:00:00Z".to_string());
+    imap_source.last_success_at = Some("2026-12-22T09:00:00Z".to_string());
+    imap_source.last_sync_count = 1;
+    let me = signed_in_me_builder()
+        .with_sources(vec![imap_source])
+        .build()?;
+    page.route_json("**/api/me", me).await?;
+    page.route_json("**/api/content/overview*", empty_overview())
+        .await?;
+
+    let mut dental_hit = imap_feed_hit(
+        src_id,
+        "Personal Mail",
+        "INBOX",
+        42,
+        "Lee <lee@example.com>",
+        "Dental receipt",
+        Some("email:42"),
+    );
+    dental_hit.date = Some("2026-12-23T09:00:00Z".to_string());
+    page.route_json(
+        "**/api/sources/feed*",
+        EmailFeedResponse {
+            cached: false,
+            sources: vec![imap_source_status(src_id, "Personal Mail", "INBOX", 1, 1)],
+            counts: EmailFeedCountsView {
+                new: 1,
+                imported: 0,
+                dismissed: 0,
+                archived: 0,
+                total: 1,
+            },
+            messages: vec![dental_hit],
+            next_before: None,
+            has_more: false,
+        },
+    )
     .await?;
 
     page.set_viewport_size(720, 860).await?;
@@ -1072,157 +1289,14 @@ async fn narrow_feed_filter_menu_orders_folder_before_attachments_and_renders_ac
 }
 
 #[tokio::test]
-async fn narrow_paperless_feed_reader_uses_single_topbar_2_radio_attachment_mode_mobile_triage_dock_and_select_mode_split_import_bar()
--> Result<()> {
+async fn desktop_feed_select_mode_renders_split_import_bar_and_toggles_row_selection() -> Result<()>
+{
     let env = WasmTestEnv::shared().await?;
     let page = env.new_page().await?;
-    let src_pl = "01950000-0000-7000-8000-00000000f602";
-    let imported_payloads: Arc<Mutex<Vec<Value>>> = Arc::new(Mutex::new(Vec::new()));
+    let src_pl = uuid!("01950000-0000-7000-8000-00000000f602");
+    let _imported_payloads = setup_paperless_clinic_routes(&page, src_pl).await?;
 
-    page.route("**/api/me", move |_| async move {
-        RouteAction::json(merge_json(
-            signed_in_me(),
-            json!({
-                "sources_enabled": true,
-                "sources": [{
-                    "id": src_pl,
-                    "kind": "paperless",
-                    "name": "Home Paperless",
-                    "host": "https://paperless.example.com",
-                    "port": 443,
-                    "tls_mode": "implicit",
-                    "username": "token",
-                    "folders": [],
-                    "default_tags": ["paperless"],
-                    "sender_rules_text": "",
-                    "only_matching_rules": false,
-                    "save_attachments": true,
-                    "max_initial_messages": 50,
-                    "poll_interval_secs": 300,
-                    "sync_mode": "manual",
-                    "enabled": true,
-                    "last_sync_at": "2026-12-22T09:00:00Z",
-                    "last_success_at": "2026-12-22T09:00:00Z",
-                    "next_sync_at": null,
-                    "last_sync_count": 1,
-                    "consecutive_errors": 0,
-                    "last_error": null,
-                }],
-            }),
-        ))
-    })
-    .await?;
-    page.route("**/api/content/overview*", |_| async {
-        RouteAction::json(merge_json(
-            empty_overview(),
-            json!({
-                "allowed_spaces": ["alice", "household"],
-                "circles": [{
-                    "name": "household",
-                    "description": "",
-                    "joint_ownership": true,
-                    "my_role": "owner",
-                    "document_count": 0,
-                    "member_count": 2,
-                }],
-            }),
-        ))
-    })
-    .await?;
-    page.route("**/api/sources/feed*", move |_| async move {
-        RouteAction::json(json!({
-            "cached": false,
-            "counts": { "new": 1, "imported": 0, "dismissed": 0, "archived": 0, "total": 1 },
-            "sources": [{
-                "source_id": src_pl,
-                "source_name": "Home Paperless",
-                "kind": "paperless",
-                "folder": "paperless",
-                "uidvalidity": 0,
-                "ok": true,
-                "error": null,
-                "hit_count": 1,
-                "new_count": 1,
-            }],
-            "messages": [{
-                "kind": "paperless",
-                "source_id": src_pl,
-                "source_name": "Home Paperless",
-                "folder": "paperless",
-                "uid": 0,
-                "uidvalidity": 0,
-                "from": "Riverview Clinic",
-                "subject": "Clinic Lab Summary",
-                "date": "2026-12-21T00:00:00Z",
-                "has_attachments": true,
-                "import_status": "new",
-                "existing_document_id": null,
-                "existing_space": null,
-                "external_key": "paperless:doc/99",
-                "doc_id": 99,
-                "correspondent": "Riverview Clinic",
-                "document_type": "Lab Report",
-                "paperless_tags": ["health", "insurance"],
-                "original_file_name": "clinic-lab-summary.pdf",
-                "thread_messages": [],
-            }],
-            "has_more": false,
-            "next_before": null,
-        }))
-    })
-    .await?;
-    page.route(
-        format!("**/api/sources/{src_pl}/paperless/preview*"),
-        move |_| async move {
-            RouteAction::json(json!({
-                "source_id": src_pl,
-                "source_name": "Home Paperless",
-                "doc_id": 99,
-                "title": "Clinic Lab Summary",
-                "correspondent": "Riverview Clinic",
-                "document_type": "Lab Report",
-                "tags": ["health", "insurance"],
-                "created": "2026-12-21T00:00:00Z",
-                "added": "2026-12-21T00:00:00Z",
-                "original_file_name": "clinic-lab-summary.pdf",
-                "external_uri": "https://paperless.example.com/documents/99/",
-                "default_save_pdf": true,
-                "content": "All routine panel values within normal reference range.",
-                "content_total_chars": 55,
-                "content_truncated": false,
-                "import_status": "new",
-                "existing_document_id": null,
-                "existing_space": null,
-                "external_key": "paperless:doc/99",
-            }))
-        },
-    )
-    .await?;
-
-    let imported_payloads_route = Arc::clone(&imported_payloads);
-    page.route(
-        format!("**/api/sources/{src_pl}/paperless/import*"),
-        move |req| {
-            let imported_payloads_route = Arc::clone(&imported_payloads_route);
-            async move {
-                if let Ok(payload) = req.post_data_json() {
-                    imported_payloads_route.lock().await.push(payload);
-                }
-                RouteAction::json(json!({
-                    "outcome": "created",
-                    "document_id": "01950000-0000-7000-8000-00000000f699",
-                    "space": "alice",
-                    "title": "Clinic Lab Summary",
-                    "external_key": "paperless:doc/99",
-                    "attachments_saved": 0,
-                    "link_added": false,
-                }))
-            }
-        },
-    )
-    .await?;
-
-    // 1. Desktop Select mode shows quiet-checkbox and split destination Import button inside collection-canvas.
+    // Desktop Select mode shows quiet-checkbox and split destination Import button inside collection-canvas.
     page.set_viewport_size(1280, 860).await?;
     page.goto(&env.url("/?tab=feed")).await?;
     page.get_by_text(NameMatch::exact("Clinic Lab Summary"))
@@ -1254,7 +1328,18 @@ async fn narrow_paperless_feed_reader_uses_single_topbar_2_radio_attachment_mode
         .click()
         .await?;
 
-    // 2. Narrow viewport (720px) focused Paperless reader: single canvas-topbar, NO mobile topbar,
+    page.close().await
+}
+
+#[tokio::test]
+async fn narrow_paperless_feed_reader_uses_single_topbar_2_radio_attachment_mode_and_mobile_triage_dock()
+-> Result<()> {
+    let env = WasmTestEnv::shared().await?;
+    let page = env.new_page().await?;
+    let src_pl = uuid!("01950000-0000-7000-8000-00000000f602");
+    let imported_payloads = setup_paperless_clinic_routes(&page, src_pl).await?;
+
+    // Narrow viewport (720px) focused Paperless reader: single canvas-topbar, NO mobile topbar,
     // Tags/Created rows, 2-radio Attachment mode, sticky bottom dock.
     page.set_viewport_size(720, 860).await?;
     page.goto(&env.url("/?tab=feed")).await?;

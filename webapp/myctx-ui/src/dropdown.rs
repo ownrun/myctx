@@ -170,11 +170,7 @@ pub fn DropdownMenu(
         if next {
             compute_placement();
             let opts = options.get_untracked();
-            let initial = opts
-                .iter()
-                .position(|o| o.checked && !o.disabled)
-                .or_else(|| opts.iter().position(|o| !o.disabled));
-            set_focus_idx.set(initial);
+            set_focus_idx.set(initial_focus_index(&opts));
         } else {
             set_focus_idx.set(None);
         }
@@ -222,33 +218,11 @@ pub fn DropdownMenu(
                     ev.prevent_default();
                     ev.stop_propagation();
                     let opts = options.get_untracked();
-                    let enabled: Vec<usize> = opts
-                        .iter()
-                        .enumerate()
-                        .filter_map(|(i, o)| (!o.disabled).then_some(i))
-                        .collect();
-                    let (Some(&first), Some(&last)) = (enabled.first(), enabled.last()) else {
-                        return;
-                    };
-                    let next = match key.as_str() {
-                        "Home" => first,
-                        "End" => last,
-                        "ArrowDown" => match focus_idx
-                            .get_untracked()
-                            .and_then(|cur| enabled.iter().position(|&idx| idx == cur))
-                        {
-                            Some(pos) => enabled[(pos + 1) % enabled.len()],
-                            None => first,
-                        },
-                        _ => match focus_idx
-                            .get_untracked()
-                            .and_then(|cur| enabled.iter().position(|&idx| idx == cur))
-                        {
-                            Some(0) | None => last,
-                            Some(pos) => enabled[pos - 1],
-                        },
-                    };
-                    set_focus_idx.set(Some(next));
+                    if let Some(next) =
+                        step_focus_index(&opts, focus_idx.get_untracked(), key.as_str())
+                    {
+                        set_focus_idx.set(Some(next));
+                    }
                 }
                 "Enter" | " " => {
                     if let Some(idx) = focus_idx.get_untracked() {
@@ -530,5 +504,80 @@ pub fn DropdownMenu(
                 </Show>
             </Show>
         </div>
+    }
+}
+
+fn initial_focus_index(options: &[DropdownOption]) -> Option<usize> {
+    options
+        .iter()
+        .position(|o| o.checked && !o.disabled)
+        .or_else(|| options.iter().position(|o| !o.disabled))
+}
+
+fn step_focus_index(
+    options: &[DropdownOption],
+    current: Option<usize>,
+    key: &str,
+) -> Option<usize> {
+    let enabled: Vec<usize> = options
+        .iter()
+        .enumerate()
+        .filter_map(|(i, o)| (!o.disabled).then_some(i))
+        .collect();
+    let (&first, &last) = (enabled.first()?, enabled.last()?);
+    let next = match key {
+        "Home" => first,
+        "End" => last,
+        "ArrowDown" => match current.and_then(|cur| enabled.iter().position(|&idx| idx == cur)) {
+            Some(pos) => enabled[(pos + 1) % enabled.len()],
+            None => first,
+        },
+        _ => match current.and_then(|cur| enabled.iter().position(|&idx| idx == cur)) {
+            Some(0) | None => last,
+            Some(pos) => enabled[pos - 1],
+        },
+    };
+    Some(next)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{DropdownOption, initial_focus_index, step_focus_index};
+
+    #[test]
+    fn initial_focus_prefers_enabled_checked_then_first_enabled() {
+        let opts = vec![
+            DropdownOption::new("a", "A").disabled(true).checked(true),
+            DropdownOption::new("b", "B"),
+            DropdownOption::new("c", "C").checked(true),
+        ];
+        assert_eq!(initial_focus_index(&opts), Some(2));
+
+        let unchecked = vec![
+            DropdownOption::new("a", "A").disabled(true),
+            DropdownOption::new("b", "B"),
+        ];
+        assert_eq!(initial_focus_index(&unchecked), Some(1));
+
+        let all_disabled = vec![DropdownOption::new("a", "A").disabled(true)];
+        assert_eq!(initial_focus_index(&all_disabled), None);
+    }
+
+    #[test]
+    fn step_focus_skips_disabled_and_wraps_around() {
+        let opts = vec![
+            DropdownOption::new("a", "A"),
+            DropdownOption::new("b", "B").disabled(true),
+            DropdownOption::new("c", "C"),
+            DropdownOption::new("d", "D").disabled(true),
+        ];
+        assert_eq!(step_focus_index(&opts, None, "ArrowDown"), Some(0));
+        assert_eq!(step_focus_index(&opts, Some(0), "ArrowDown"), Some(2));
+        assert_eq!(step_focus_index(&opts, Some(2), "ArrowDown"), Some(0));
+        assert_eq!(step_focus_index(&opts, Some(0), "ArrowUp"), Some(2));
+        assert_eq!(step_focus_index(&opts, None, "ArrowUp"), Some(2));
+        assert_eq!(step_focus_index(&opts, Some(2), "Home"), Some(0));
+        assert_eq!(step_focus_index(&opts, Some(0), "End"), Some(2));
+        assert_eq!(step_focus_index(&[], None, "ArrowDown"), None);
     }
 }
