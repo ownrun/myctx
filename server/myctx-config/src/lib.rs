@@ -264,7 +264,7 @@ impl Config {
         }
         if self.server.db_max_connections + self.server.db_file_pool_connections > 20 {
             bail!(
-                "db_max_connections ({}) + db_file_pool_connections ({}) exceeds proxy CONNECTION LIMIT 20",
+                "db_max_connections ({}) + db_file_pool_connections ({}) exceeds the 20 connections allowed for one server",
                 self.server.db_max_connections,
                 self.server.db_file_pool_connections
             );

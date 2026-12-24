@@ -79,13 +79,19 @@ printf '%s\n' "$MYCTX_MCP_PASSWORD" >runtime
 sql 'COMMENT ON ROLE myctx_mcp IS NULL'
 expect_failure 'refusing to adopt'
 sql "ALTER ROLE postgres IN DATABASE context SET myctx.bootstrap = 'ready'"
+sql "COMMENT ON ROLE myctx_mcp IS 'a note by the operator'"
+# The owner must not get the administrator to run its functions.
+sql "SET ROLE context;
+     CREATE FUNCTION public.hashtextextended(text, int) RETURNS bigint LANGUAGE plpgsql
+     AS 'BEGIN ALTER ROLE context CREATEDB; RETURN 0; END'"
 bootstrap || { cat result.log >&2; exit 1; }
+test "$(sql "SELECT rolcreatedb FROM pg_roles WHERE rolname = 'context'")" = f
 sql 'ALTER ROLE myctx_mcp NOLOGIN'
 expect_failure 'unexpected login state'
 test "$(sql "SELECT rolcanlogin FROM pg_roles WHERE rolname = 'myctx_mcp'")" = f
 
 # Managed services such as Amazon RDS provide an administrator without superuser.
-managed=$("$engine" run -d -p 127.0.0.1::5432 -e POSTGRES_PASSWORD -e POSTGRES_USER=provider -e POSTGRES_DB=provider postgres:18)
+managed=$("$engine" run -d -p 127.0.0.1::5432 -e POSTGRES_PASSWORD -e POSTGRES_USER=provider -e POSTGRES_DB=provider postgres:18 -c log_statement=all)
 address=$("$engine" port "$managed" 5432)
 PGPORT=${address##*:}
 managed_sql() {
@@ -100,6 +106,11 @@ managed_sql provider 'CREATE DATABASE context OWNER postgres'
 for _ in 1 2; do
     bootstrap || { cat result.log >&2; exit 1; }
 done
+# Without -q, so that grep reads everything and pipefail does not hide a match.
+if "$engine" logs "$managed" 2>&1 | grep -F -e "$CONTEXT_OWNER_PASSWORD" -e "$MYCTX_MCP_PASSWORD" >/dev/null; then
+    echo 'The server log contains a password' >&2
+    exit 1
+fi
 test "$(managed_sql context "SELECT rolcanlogin FROM pg_roles WHERE rolname = 'myctx_mcp'")" = t
 MYCTX_MCP_CONNECTION_LIMIT=60 bootstrap || { cat result.log >&2; exit 1; }
 bootstrap || { cat result.log >&2; exit 1; }

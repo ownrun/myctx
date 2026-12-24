@@ -84,7 +84,8 @@ async fn prepare(admin: &mut PgConnection, owner: &str, runtime: &str) -> Result
     let mut tx = admin.begin().await?;
     let (state, empty, owned, login): (Option<String>, bool, bool, Option<bool>) = sqlx::query_as(
         "SELECT split_part(coalesce(
-                  (SELECT shobj_description(oid, 'pg_authid') FROM pg_roles WHERE rolname = 'myctx_mcp'),
+                  (SELECT shobj_description(oid, 'pg_authid') FROM pg_roles WHERE rolname = 'myctx_mcp'
+                     AND shobj_description(oid, 'pg_authid') LIKE 'myctx.bootstrap=%'),
                   (SELECT setting
                    FROM pg_db_role_setting s, unnest(s.setconfig) setting
                    WHERE s.setdatabase = d.oid AND s.setrole = current_user::regrole
@@ -104,31 +105,43 @@ async fn prepare(admin: &mut PgConnection, owner: &str, runtime: &str) -> Result
     match (state.as_deref(), owned, login) {
         (None, false, None) if empty => {
             sqlx::raw_sql(ROLES_SQL).execute(&mut *tx).await?;
+            // The server may log statements with their parameters, but never COPY data.
             sqlx::raw_sql(
-                "CREATE EXTENSION pg_trgm;
-                 CREATE EXTENSION unaccent;
+                "CREATE TEMP TABLE bootstrap_passwords (role text, password text) ON COMMIT DROP",
+            )
+            .execute(&mut *tx)
+            .await?;
+            let mut copy = tx
+                .copy_in_raw("COPY pg_temp.bootstrap_passwords FROM STDIN")
+                .await?;
+            copy.send(format!("context\t{owner}\nmyctx_mcp\t{runtime}\n").into_bytes())
+                .await?;
+            copy.finish().await?;
+            // An error would put the inner ALTER ROLE into the server log, so report only its text.
+            sqlx::raw_sql(
+                "DO $$ DECLARE r record; BEGIN
+                   FOR r IN SELECT role, password FROM pg_temp.bootstrap_passwords LOOP
+                     EXECUTE format('ALTER ROLE %I PASSWORD %L', r.role, r.password);
+                   END LOOP;
+                 EXCEPTION WHEN OTHERS THEN RAISE EXCEPTION '%', SQLERRM;
+                 END $$",
+            )
+            .execute(&mut *tx)
+            .await
+            .context("failed to initialize role passwords")?;
+            sqlx::raw_sql(
+                "CREATE EXTENSION pg_trgm SCHEMA public;
+                 CREATE EXTENSION unaccent SCHEMA public;
                  -- Managed services provide an administrator that is not a superuser.
                  GRANT context TO CURRENT_USER WITH INHERIT FALSE, SET TRUE;
                  ALTER DATABASE context OWNER TO context;
                  REVOKE context FROM CURRENT_USER;
                  ALTER ROLE context SET search_path = public;
                  ALTER ROLE myctx_mcp NOLOGIN;
-                 COMMENT ON ROLE myctx_mcp IS 'myctx.bootstrap=pending';
-                 SELECT set_config('log_parameter_max_length', '0', true)
-                 WHERE has_parameter_privilege('log_parameter_max_length', 'SET');",
+                 COMMENT ON ROLE myctx_mcp IS 'myctx.bootstrap=pending';",
             )
             .execute(&mut *tx)
             .await?;
-            // Utility statements do not take bind parameters. Pass passwords
-            // as transaction-local values, never interpolate them into client SQL.
-            sqlx::query("SELECT set_config('myctx.owner_pw', $1, true), set_config('myctx.runtime_pw', $2, true)")
-                .bind(owner).bind(runtime).execute(&mut *tx).await?;
-            sqlx::query(
-                "DO $$ BEGIN
-                   EXECUTE format('ALTER ROLE context PASSWORD %L', current_setting('myctx.owner_pw'));
-                   EXECUTE format('ALTER ROLE myctx_mcp PASSWORD %L', current_setting('myctx.runtime_pw'));
-                 END $$"
-            ).execute(&mut *tx).await.map_err(|_| anyhow::anyhow!("failed to initialize role passwords"))?;
         }
         (Some("pending"), true, Some(false)) => {}
         (Some("ready"), true, Some(true)) => {
@@ -175,7 +188,9 @@ pub async fn cmd_bootstrap(args: BootstrapArgs) -> Result<()> {
             .username(user)
             .password(pw)
     };
-    let mut admin = wait_for_postgres(&options("postgres", root), args.wait_for_db_secs).await?;
+    // `context` owns the database, so it must not decide which functions the administrator calls.
+    let admin_options = options("postgres", root).options([("search_path", "pg_catalog")]);
+    let mut admin = wait_for_postgres(&admin_options, args.wait_for_db_secs).await?;
     let pending = prepare(&mut admin, owner, runtime).await?;
     if let Some(limit) = args.connection_limit {
         sqlx::raw_sql(sqlx::AssertSqlSafe(format!(

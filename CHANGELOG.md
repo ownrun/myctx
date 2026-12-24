@@ -33,6 +33,8 @@ Saving a document by `external_key` keeps the body, tags and dates that the requ
 
 `myctx db bootstrap` now works with managed PostgreSQL such as Amazon RDS, where the administrator is not a superuser. Use `--connection-limit` to raise the connection limit that all app instances share.
 
+**Security:** With the password of the database owner `context`, someone could make the next `myctx db bootstrap` run a function of theirs as the administrator. The running server does not have that password.
+
 ## v0.1.8
 
 Attachment previews for long files now index word lists by page section so search can generate excerpts without reading entire pages.
