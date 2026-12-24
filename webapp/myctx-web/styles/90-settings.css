@@ -331,18 +331,43 @@
   outline-offset: 1px;
 }
 
-@media (max-width: 639px) {
-  .theme-setting-row {
-    flex-direction: column;
-    align-items: stretch;
-    gap: 10px;
-  }
-  .theme-segment {
-    width: 100%;
-  }
-  .theme-segment-btn {
-    flex: 1;
-  }
+/* Flush Settings -> Connectors Rows & Paperless Connector Editor */
+.connectors-flush-row { padding: 0; gap: 8px; }
+.connectors-flush-row:hover { background: var(--list-bg); }
+.connectors-flush-row .source-row-trigger { padding: 12px 6px 12px 0; }
+
+.paperless-editor {
+  display: flex;
+  flex-direction: column;
+  gap: 18px;
+}
+
+.paperless-editor-flash { margin: 0; }
+
+.paperless-form {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.paperless-field-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+}
+
+.paperless-discovered-tags {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.paperless-form-footer {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+  padding-top: 8px;
 }
 
 /* -- AgentAccess (.agents) -- */
@@ -651,7 +676,24 @@
   .approvals .toolbar { margin-top: 0; display: block; border: 0; }
   .approvals .toolbar .search { margin-top: 0.5rem; width: 100%; }
 }
-@media (max-width: 540px) { .approvals .actions button { width: 100%; } }
+@media (max-width: 639px) {
+  .theme-setting-row {
+    flex-direction: column;
+    align-items: stretch;
+    gap: 10px;
+  }
+  .theme-segment {
+    width: 100%;
+  }
+  .theme-segment-btn {
+    flex: 1;
+  }
+  .source-row.connectors-flush-row { padding-right: 0; }
+  .paperless-field-grid { grid-template-columns: 1fr; }
+  .paperless-form-footer { flex-direction: column-reverse; align-items: stretch; }
+  .paperless-form-footer .btn { width: 100%; }
+  .approvals .actions button { width: 100%; }
+}
 @container (max-width: 630px) {
   .approvals .toolbar { border: 0; }
   .approvals .toolbar .search, .approvals .heading .search { width: 100%; margin: 0.3rem 0; order: 3; }

@@ -1,7 +1,9 @@
 use leptos::ev;
 use leptos::prelude::*;
-use wasm_bindgen::JsCast;
 
+use crate::hooks::{
+    capture_active_element, restore_focus_or_fallback_deferred, trap_dialog_tab, try_focus,
+};
 use crate::modal::ModalShell;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -26,13 +28,13 @@ pub fn ConfirmModal(
     on_confirm: Callback<()>,
     on_cancel: Callback<()>,
 ) -> impl IntoView {
+    let dialog_ref = NodeRef::<leptos::html::Div>::new();
     let cancel_ref = NodeRef::<leptos::html::Button>::new();
-    let confirm_ref = NodeRef::<leptos::html::Button>::new();
-    let previous_focus = StoredValue::new_local(crate::hooks::capture_active_element());
+    let previous_focus = StoredValue::new_local(capture_active_element());
 
     Effect::new(move || {
         if let Some(btn) = cancel_ref.get() {
-            crate::hooks::try_focus(&btn);
+            try_focus(&btn);
         }
     });
 
@@ -51,63 +53,15 @@ pub fn ConfirmModal(
             }
             return;
         }
-        if key == "Tab" {
-            ev.prevent_default();
-            let cancel = cancel_ref.get_untracked();
-            let confirm = confirm_ref.get_untracked();
-            let active = web_sys::window()
-                .and_then(|w| w.document())
-                .and_then(|d| d.active_element());
-            let cancel_active = match (&active, &cancel) {
-                (Some(a), Some(c)) => {
-                    let a_js: &wasm_bindgen::JsValue = a.as_ref();
-                    let c_js: &wasm_bindgen::JsValue = c.as_ref();
-                    a_js == c_js
-                }
-                _ => false,
-            };
-            if cancel_active {
-                if let Some(btn) = confirm.filter(|b| !b.disabled()) {
-                    crate::hooks::try_focus(&btn);
-                }
-            } else if let Some(btn) = cancel.filter(|b| !b.disabled()) {
-                crate::hooks::try_focus(&btn);
-            } else if let Some(btn) = confirm.filter(|b| !b.disabled()) {
-                crate::hooks::try_focus(&btn);
-            }
+        if key == "Tab"
+            && let Some(dialog) = dialog_ref.get_untracked()
+        {
+            trap_dialog_tab(dialog.as_ref(), &ev);
         }
     });
     on_cleanup(move || {
         keydown_handle.remove();
-        let prev = previous_focus.try_get_value().flatten();
-        request_animation_frame(move || {
-            let restored = prev.is_some_and(|el| {
-                if el.has_attribute("disabled") || !crate::hooks::try_focus(&el) {
-                    return false;
-                }
-                web_sys::window()
-                    .and_then(|w| w.document())
-                    .and_then(|d| d.active_element())
-                    .is_some_and(|active| {
-                        let a_js: &wasm_bindgen::JsValue = active.as_ref();
-                        let e_js: &wasm_bindgen::JsValue = el.as_ref();
-                        a_js == e_js
-                    })
-            });
-            if !restored
-                && let Some(doc) = web_sys::window().and_then(|w| w.document())
-                && let Ok(Some(fallback)) = doc.query_selector("main h2, main h1, main")
-                && let Ok(html_el) = fallback.dyn_into::<web_sys::HtmlElement>()
-            {
-                if !html_el.has_attribute("tabindex") {
-                    crate::report_browser_error(
-                        html_el.set_attribute("tabindex", "-1"),
-                        "make the fallback focusable",
-                    );
-                }
-                crate::hooks::try_focus(&html_el);
-            }
-        });
+        restore_focus_or_fallback_deferred(previous_focus.try_get_value().flatten());
     });
 
     let confirm_class = if spec.danger {
@@ -124,6 +78,7 @@ pub fn ConfirmModal(
             scrim_label="Close confirmation dialog"
             aria_labelledby="confirm-modal-title"
             aria_describedby="confirm-modal-body"
+            dialog_ref=dialog_ref
             close_disabled=busy
             on_close=on_cancel
         >
@@ -142,7 +97,6 @@ pub fn ConfirmModal(
                     "Cancel"
                 </button>
                 <button
-                    node_ref=confirm_ref
                     type="button"
                     class=confirm_class
                     disabled=move || busy.get()

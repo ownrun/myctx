@@ -1413,6 +1413,7 @@ pub fn AgentsSettingsView(
                                                 >
                                                     <input
                                                         type="search"
+                                                        data-inline-filter="true"
                                                         placeholder="Title or space"
                                                         aria-label="Search documents"
                                                         prop:value=move || doc_query.get()
@@ -1714,6 +1715,7 @@ pub fn AgentsSettingsView(
                                             <Icon name=IconName::Filter size=IconSize::Sm />
                                             <input
                                                 type="search"
+                                                data-inline-filter="true"
                                                 placeholder="Filter agents..."
                                                 aria-label="Filter agents"
                                                 prop:value=move || dir_query.get()

@@ -92,9 +92,6 @@
 .vault-kv-key {
   font-size: 12px;
   color: var(--muted);
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
 }
 
 .vault-kv-val {
@@ -271,9 +268,6 @@ input[type="text"].vault-edit-reason { height: 32px; font-size: 12.5px; }
 .vault-v2-key {
   font-size: 12px;
   color: var(--muted);
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
 }
 
 .vault-v2-val-cell {
@@ -345,3 +339,25 @@ input[type="text"].vault-edit-reason { height: 32px; font-size: 12.5px; }
   overflow-wrap: anywhere;
 }
 .secret-file-opt { display: flex; align-items: center; gap: 7px; font-size: 0.88rem; }
+
+@media (max-width: 639px) {
+  .vault-revealed-head {
+    flex-direction: column;
+    align-items: stretch;
+    gap: 8px;
+  }
+
+  .vault-head-row-primary, .vault-head-row-secondary { justify-content: space-between; }
+
+  .vault-hide-mobile { display: inline-flex; }
+
+  .vault-hide-desktop { display: none; }
+
+  .vault-kv-row { grid-template-columns: minmax(0, 1fr) auto; gap: 4px 10px; }
+
+  .vault-kv-key { grid-column: 1 / -1; }
+
+  .vault-edit-row { grid-template-columns: 1fr; }
+
+  .vault-edit-row .btn-sm { justify-self: end; }
+}

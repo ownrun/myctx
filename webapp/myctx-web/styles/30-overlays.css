@@ -96,6 +96,7 @@
   padding: 10px 10px;
   font-size: 12.5px;
   color: var(--muted);
+  flex-shrink: 0;
 }
 
 .palette-status-err { color: var(--danger); }
@@ -107,6 +108,7 @@
   text-transform: uppercase;
   letter-spacing: 0.05em;
   color: var(--subtle);
+  flex-shrink: 0;
 }
 
 .palette-row {
@@ -125,15 +127,24 @@
   font-size: 13px;
   text-align: left;
   cursor: pointer;
+  flex-shrink: 0;
 }
 
 .palette-row-active { background: var(--rail-active); }
 
-.palette-row-item { align-items: flex-start; padding: 7px 8px; }
+.palette-row-item { align-items: flex-start; padding: 8px 10px; }
 
-.palette-item-title { font-weight: 500; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.palette-item-snippet { font-size: 12px; color: var(--muted); padding-left: 21px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.palette-item-meta { display: inline-flex; align-items: center; gap: 8px; flex-shrink: 0; padding-top: 1px; }
+.palette-item-main {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+  flex: 1;
+}
+
+.palette-item-title { font-weight: 500; line-height: 1.35; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.palette-item-snippet { font-size: 12px; line-height: 1.35; color: var(--muted); padding-left: 21px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.palette-item-meta { display: inline-flex; align-items: center; gap: 8px; flex-shrink: 0; padding-top: 2px; }
 
 .palette-when { font-size: 11.5px; color: var(--subtle); white-space: nowrap; }
 

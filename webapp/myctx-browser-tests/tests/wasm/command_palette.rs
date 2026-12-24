@@ -526,3 +526,152 @@ async fn fake_clock_command_palette_and_inline_search_handle_gt_i32_timer_cancel
 
     page.close().await
 }
+
+#[tokio::test]
+async fn command_palette_overflowing_results_do_not_squish_or_overlap_snippets() -> Result<()> {
+    let env = WasmTestEnv::shared().await?;
+    let page = env.new_page().await?;
+
+    page.route_json("**/api/me", signed_in_me()?).await?;
+    let mut overview = empty_overview();
+    overview.total_documents = 12;
+    overview.spaces = vec![space_summary("alice", 12)];
+    page.route_json("**/api/content/overview*", overview)
+        .await?;
+
+    let docs: Vec<_> = (1..=8u128)
+        .map(|i| {
+            let mut doc = document_summary(
+                uuid::Uuid::from_u128(0x2000_0000 + i),
+                "alice",
+                format!("Household Policy Checklist {i:02}"),
+            );
+            doc.snippet = format!(
+                "Annual policy review notes and renewal summary for item {i:02} in the family archive."
+            );
+            doc.snippet_segments = Some(vec![
+                SnippetSegment {
+                    text: "Annual policy ".to_string(),
+                    highlight: false,
+                },
+                SnippetSegment {
+                    text: "review".to_string(),
+                    highlight: true,
+                },
+                SnippetSegment {
+                    text: format!(" notes and renewal summary for item {i:02}."),
+                    highlight: false,
+                },
+            ]);
+            if i % 2 == 0 {
+                doc.matches = serde_json::to_value(vec![
+                    SearchMatch::File {
+                        file_id: uuid::Uuid::from_u128(0x3000_0000 + i),
+                        filename: format!("policy-appendix-{i:02}a.pdf"),
+                        page: Some(1),
+                        excerpt: Some(format!(
+                            "Matched policy review excerpt on page 1 of appendix {i:02}a."
+                        )),
+                    },
+                    SearchMatch::File {
+                        file_id: uuid::Uuid::from_u128(0x4000_0000 + i),
+                        filename: format!("policy-appendix-{i:02}b.pdf"),
+                        page: Some(1),
+                        excerpt: Some(format!(
+                            "Matched policy review excerpt on page 1 of appendix {i:02}b."
+                        )),
+                    },
+                ])
+                .ok();
+            }
+            doc
+        })
+        .collect();
+
+    page.route("**/api/content/documents*", move |req| {
+        let docs = docs.clone();
+        async move {
+            let url = Url::parse(&req.url).ok();
+            let q = url
+                .as_ref()
+                .and_then(|u| {
+                    u.query_pairs()
+                        .find(|(k, _)| k == "q")
+                        .map(|(_, v)| v.into_owned())
+                })
+                .unwrap_or_default();
+            if q.is_empty() {
+                RouteAction::json(empty_documents_response())
+            } else {
+                RouteAction::json(ContentDocumentsResponse {
+                    documents: docs,
+                    mode: ListingMode::Search,
+                    sort: "relevance".to_string(),
+                    related_tags: Vec::new(),
+                    has_more: false,
+                    next_offset: None,
+                })
+            }
+        }
+    })
+    .await?;
+
+    page.goto(&env.url("/")).await?;
+    page.get_by_text("No documents saved yet")
+        .wait_for()
+        .await?;
+    page.keyboard().press("Control+k").await?;
+    let palette_input = page.get_by_role(
+        "combobox",
+        Some(NameMatch::contains("Search all spaces or jump to view")),
+    );
+    palette_input.fill("review").await?;
+    page.get_by_text("File: policy-appendix-02a.pdf (page 1)")
+        .wait_for()
+        .await?;
+
+    let layout = page
+        .eval_json(
+            r#"(() => {
+                const list = document.querySelector('.palette-results');
+                const rows = Array.from(document.querySelectorAll('.palette-row-item'));
+                let overlaps = 0;
+                let clippedSnippets = 0;
+                let invertedSnippets = 0;
+                let prevBottom = -Infinity;
+                for (const row of rows) {
+                    const rect = row.getBoundingClientRect();
+                    if (rect.top < prevBottom - 0.5) overlaps += 1;
+                    prevBottom = rect.bottom;
+                    const title = row.querySelector('.palette-item-title-line');
+                    const snippet = row.querySelector('.palette-item-snippet');
+                    if (title && snippet) {
+                        const tRect = title.getBoundingClientRect();
+                        const sRect = snippet.getBoundingClientRect();
+                        if (sRect.top < tRect.bottom - 0.5) invertedSnippets += 1;
+                        if (sRect.bottom > rect.bottom + 0.5) clippedSnippets += 1;
+                    }
+                }
+                return {
+                    count: rows.length,
+                    overflows: Boolean(list && list.scrollHeight > list.clientHeight),
+                    overlaps,
+                    clippedSnippets,
+                    invertedSnippets,
+                };
+            })()"#,
+        )
+        .await?;
+    assert_eq!(
+        layout,
+        json!({
+            "count": 16,
+            "overflows": true,
+            "overlaps": 0,
+            "clippedSnippets": 0,
+            "invertedSnippets": 0,
+        })
+    );
+
+    page.close().await
+}

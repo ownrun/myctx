@@ -5,16 +5,14 @@ mod tests;
 use std::collections::BTreeMap;
 use std::sync::atomic::Ordering;
 
-use leptos::ev;
 use leptos::prelude::*;
 use leptos::task::spawn_local;
 use myctx_http_client::{ApiClientError, ConsoleApi};
 use myctx_text::diff::{VersionMetaSnapshot, compute_line_diff, compute_metadata_changes};
 use myctx_ui::{
     AliveGuard, DiffView, DropdownAlign, DropdownMenu, DropdownOption, DropdownSize,
-    DropdownVariant, FlashError, GenCounter, Icon, IconName, IconSize, LoadingBox,
-    MarkdownBodyView, capture_active_element, format_relative_past, restore_focus_deferred,
-    trap_dialog_tab, try_focus,
+    DropdownVariant, FlashError, GenCounter, Icon, IconName, IconSize, InspectorDrawerShell,
+    LoadingBox, MarkdownBodyView, format_relative_past,
 };
 use myctx_wire::content::{ContentDocumentVersionsResponse, ContentVersionDetailResponse};
 use uuid::Uuid;
@@ -22,22 +20,6 @@ use uuid::Uuid;
 use self::model::{BaseVersionState, resolve_compare_base, resolve_initial_version_selection};
 pub use self::model::{HistoryMode, HistoryStateUpdate};
 use crate::routes::ConsoleRoute;
-
-fn has_other_blocking_dialog(self_el: &web_sys::Element) -> bool {
-    web_sys::window()
-        .and_then(|w| w.document())
-        .and_then(|d| {
-            d.query_selector_all("[role=\"dialog\"][aria-modal=\"true\"]")
-                .ok()
-        })
-        .is_some_and(|list| {
-            let self_node: &web_sys::Node = self_el.as_ref();
-            (0..list.length()).any(|idx| {
-                list.item(idx)
-                    .is_some_and(|node| !node.is_same_node(Some(self_node)))
-            })
-        })
-}
 
 #[component]
 pub fn HistoryPanel(
@@ -384,66 +366,13 @@ pub fn HistoryPanel(
         }
     };
 
-    let drawer_ref = NodeRef::<leptos::html::Aside>::new();
-    let close_btn_ref = NodeRef::<leptos::html::Button>::new();
-    let drawer_was_open = StoredValue::new(false);
-    let previous_focus = StoredValue::new_local(Option::<web_sys::HtmlElement>::None);
-
-    let is_narrow_open_untracked = move || {
-        inspector_open.is_none_or(|sig| sig.try_get_untracked().unwrap_or(false))
-            && is_wide_inspector.is_some_and(|sig| !sig.try_get_untracked().unwrap_or(true))
-    };
-
-    Effect::new(move || {
-        let open = inspector_open.is_none_or(|sig| sig.get())
-            && is_wide_inspector.is_some_and(|sig| !sig.get());
-        let prev = drawer_was_open.get_value();
-        drawer_was_open.set_value(open);
-        if open && !prev {
-            let _ = previous_focus.try_set_value(capture_active_element());
-            let alive_tok = alive.token();
-            request_animation_frame(move || {
-                if alive_tok
-                    .as_ref()
-                    .is_some_and(|t| t.load(Ordering::Acquire))
-                    && is_narrow_open_untracked()
-                    && let Some(btn) = close_btn_ref.get_untracked()
-                {
-                    try_focus(&btn);
-                }
-            });
-        } else if !open && prev {
-            let mut prev_el = None;
-            let _ = previous_focus.try_update_value(|slot| {
-                prev_el = slot.take();
-            });
-            restore_focus_deferred(prev_el);
+    let drawer_open = Signal::derive(move || inspector_open.is_none_or(|sig| sig.get()));
+    let drawer_is_wide = Signal::derive(move || is_wide_inspector.is_none_or(|sig| sig.get()));
+    let drawer_on_close = Callback::new(move |()| {
+        if let Some(cb) = on_close_inspector {
+            let _ = cb.try_run(());
         }
     });
-
-    let drawer_keydown_handle =
-        window_event_listener(ev::keydown, move |ev: web_sys::KeyboardEvent| {
-            if ev.default_prevented() || !is_narrow_open_untracked() {
-                return;
-            }
-            let Some(aside) = drawer_ref.get_untracked() else {
-                return;
-            };
-            if has_other_blocking_dialog(aside.as_ref()) {
-                return;
-            }
-            let key = ev.key();
-            if key == "Tab" {
-                trap_dialog_tab(aside.as_ref(), &ev);
-            } else if key == "Escape" && !ev.meta_key() && !ev.ctrl_key() && !ev.alt_key() {
-                ev.prevent_default();
-                ev.stop_propagation();
-                if let Some(cb) = on_close_inspector {
-                    let _ = cb.try_run(());
-                }
-            }
-        });
-    on_cleanup(move || drawer_keydown_handle.remove());
 
     view! {
         <>
@@ -659,59 +588,16 @@ pub fn HistoryPanel(
                 </div>
             </div>
 
-            <Show when=move || inspector_open.is_none_or(|sig| sig.get())>
-                <div class=move || {
-                    if is_wide_inspector.is_none_or(|sig| sig.get()) {
-                        "u-contents"
-                    } else {
-                        "inspector-drawer-layer"
-                    }
-                }>
-                    <Show when=move || is_wide_inspector.is_some_and(|sig| !sig.get())>
-                        <button
-                            type="button"
-                            class="scrim"
-                            tabindex="-1"
-                            aria-label="Close version history"
-                            on:click=move |_| {
-                                if let Some(cb) = on_close_inspector {
-                                    let _ = cb.try_run(());
-                                }
-                            }
-                        ></button>
-                    </Show>
-                    <aside
-                        node_ref=drawer_ref
-                        class=move || {
-                            if is_wide_inspector.is_none_or(|sig| sig.get()) {
-                                "reader-inspector"
-                            } else {
-                                "reader-inspector reader-inspector-drawer"
-                            }
-                        }
-                        role=move || is_wide_inspector.is_some_and(|sig| !sig.get()).then_some("dialog")
-                        aria-modal=move || is_wide_inspector.is_some_and(|sig| !sig.get()).then_some("true")
-                        aria-label="Version history"
-                    >
-                        <Show when=move || is_wide_inspector.is_some_and(|sig| !sig.get())>
-                            <div class="inspector-drawer-head">
-                                <span class="inspector-drawer-title">"Version history"</span>
-                                <button
-                                    node_ref=close_btn_ref
-                                    type="button"
-                                    class="icon-btn"
-                                    aria-label="Close version history"
-                                    on:click=move |_| {
-                                        if let Some(cb) = on_close_inspector {
-                                            let _ = cb.try_run(());
-                                        }
-                                    }
-                                >
-                                    <Icon name=IconName::Close size=IconSize::Sm />
-                                </button>
-                            </div>
-                        </Show>
-                        <div class="history-rail-inner">
+            <InspectorDrawerShell
+                open=drawer_open
+                is_wide=drawer_is_wide
+                title="Version history"
+                aria_label="Version history"
+                scrim_label="Close version history"
+                close_label="Close version history"
+                on_close=drawer_on_close
+            >
+                <div class="history-rail-inner">
                     <div class="history-rail-head">
                         <div class="history-rail-title-row">
                             <span class="insp-label">"Version history"</span>
@@ -900,9 +786,7 @@ pub fn HistoryPanel(
                         }}
                     </div>
                 </div>
-                    </aside>
-                </div>
-            </Show>
+            </InspectorDrawerShell>
         </>
     }
 }

@@ -7,7 +7,7 @@ mod state;
 
 use leptos::prelude::*;
 use myctx_http_client::ConsoleApi;
-use myctx_ui::{has_blocking_dialog, restore_focus_deferred};
+use myctx_ui::{capture_active_element, has_blocking_dialog, restore_focus_deferred};
 use myctx_wire::auth::MeResponse;
 use myctx_wire::sources::{SourceDefaultsView, SourceKindWire};
 
@@ -35,6 +35,9 @@ pub fn App() -> impl IntoView {
         let prev = state.drawer_was_open.get_value();
         state.drawer_was_open.set_value(open);
         if open && !prev {
+            let _ = state
+                .drawer_previous_focus
+                .try_set_value(capture_active_element());
             request_animation_frame(move || {
                 if state
                     .mobile_drawer_open
@@ -45,12 +48,18 @@ pub fn App() -> impl IntoView {
                     myctx_ui::hooks::try_focus(&btn);
                 }
             });
-        } else if !open
-            && prev
-            && !state.modal_open.get_untracked()
-            && let Some(btn) = state.mobile_menu_btn_ref.get_untracked()
-        {
-            restore_focus_deferred(Some(btn.into()));
+        } else if !open && prev && !state.modal_open.get_untracked() {
+            let mut prev_el = None;
+            let _ = state.drawer_previous_focus.try_update_value(|slot| {
+                prev_el = slot.take();
+            });
+            let target = prev_el.or_else(|| {
+                state
+                    .mobile_menu_btn_ref
+                    .get_untracked()
+                    .map(std::convert::Into::into)
+            });
+            restore_focus_deferred(target);
         }
     });
 

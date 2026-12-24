@@ -624,8 +624,11 @@ pub fn DocumentsView(
         ev.prevent_default();
         set_keyword_filter_open.set(true);
         request_animation_frame(move || {
-            if let Some(el) = filter_input_ref.try_get_untracked().flatten() {
-                myctx_ui::hooks::try_focus(&el);
+            if !myctx_ui::hooks::focus_inline_filter_input()
+                && let Some(el) = filter_input_ref.try_get_untracked().flatten()
+                && myctx_ui::hooks::try_focus(&el)
+            {
+                el.select();
             }
         });
     });

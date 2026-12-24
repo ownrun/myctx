@@ -8,6 +8,7 @@ use myctx_ui::{
 };
 use myctx_wire::content::ContentFileView;
 use uuid::Uuid;
+use wasm_bindgen::JsCast;
 
 use super::engine::UploadController;
 use super::model::{count_attachment_kinds, filter_attachments};
@@ -77,7 +78,7 @@ pub(super) fn AttachmentFilterToolbar(
                         </div>
                         <div class="files-search-wrap">
                             <span class="files-search-icon" aria-hidden="true">
-                                <Icon name=IconName::Search size=IconSize::Sm />
+                                <Icon name=IconName::Filter size=IconSize::Sm />
                             </span>
                             <input
                                 type="search"
@@ -87,6 +88,23 @@ pub(super) fn AttachmentFilterToolbar(
                                 aria-label="Filter attached files by filename"
                                 prop:value=move || file_filter.get()
                                 on:input=move |ev| set_file_filter.set(event_target_value(&ev))
+                                on:keydown=move |ev: web_sys::KeyboardEvent| {
+                                    if ev.key() == "Escape" {
+                                        ev.prevent_default();
+                                        ev.stop_propagation();
+                                        if !file_filter.get_untracked().is_empty() {
+                                            set_file_filter.set(String::new());
+                                        } else if let Some(target) = ev
+                                            .target()
+                                            .and_then(|t| t.dyn_into::<web_sys::HtmlElement>().ok())
+                                        {
+                                            myctx_ui::report_browser_error(
+                                                target.blur(),
+                                                "blur element",
+                                            );
+                                        }
+                                    }
+                                }
                             />
                         </div>
                     </div>

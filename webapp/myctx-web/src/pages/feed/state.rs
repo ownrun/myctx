@@ -112,6 +112,10 @@ pub(super) struct FeedState {
     pub set_doc_search_q: WriteSignal<String>,
     pub doc_search_results: ReadSignal<Vec<ContentDocumentSummary>>,
     pub set_doc_search_results: WriteSignal<Vec<ContentDocumentSummary>>,
+    pub doc_search_loading: ReadSignal<bool>,
+    pub set_doc_search_loading: WriteSignal<bool>,
+    pub doc_search_error: ReadSignal<Option<String>>,
+    pub set_doc_search_error: WriteSignal<Option<String>>,
     pub select_mode: ReadSignal<bool>,
     pub set_select_mode: WriteSignal<bool>,
     pub batch_keys: ReadSignal<HashSet<FeedItemKey>>,
@@ -225,6 +229,8 @@ impl FeedState {
         let (doc_search_q, set_doc_search_q) = signal(String::new());
         let (doc_search_results, set_doc_search_results) =
             signal(Vec::<ContentDocumentSummary>::new());
+        let (doc_search_loading, set_doc_search_loading) = signal(false);
+        let (doc_search_error, set_doc_search_error) = signal(Option::<String>::None);
 
         let (select_mode, set_select_mode) = signal(false);
         let (batch_keys, set_batch_keys) = signal(HashSet::<FeedItemKey>::new());
@@ -393,6 +399,10 @@ impl FeedState {
             set_doc_search_q,
             doc_search_results,
             set_doc_search_results,
+            doc_search_loading,
+            set_doc_search_loading,
+            doc_search_error,
+            set_doc_search_error,
             select_mode,
             set_select_mode,
             batch_keys,
