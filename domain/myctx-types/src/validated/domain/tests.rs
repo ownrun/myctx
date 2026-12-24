@@ -11,16 +11,18 @@ fn short_description_only_relaxes_length_on_request() -> Result<(), ShortDescrip
         ShortDescription::try_new(long),
         Err(ShortDescriptionError::TooLong { .. })
     ));
-    for invalid in [
+    [
         "one\ntwo".into(),
         format!("{full}\0x"),
         format!("{}\tx", "a".repeat(ShortDescription::MAX_CHARS - 1)),
-    ] {
+    ]
+    .into_iter()
+    .for_each(|invalid| {
         assert_eq!(
             ShortDescription::try_truncated(invalid),
             Err(ShortDescriptionError::ControlCharacters)
         );
-    }
+    });
     Ok(())
 }
 
@@ -322,13 +324,14 @@ fn secret_keys_preserve_exact_identity_and_count_characters() -> Result<(), Secr
 
 #[test]
 fn optional_text_distinguishes_blank_and_invalid_input() -> Result<(), ValidationError> {
-    for raw in [None, Some(" \t ")] {
+    [None, Some(" \t ")].into_iter().try_for_each(|raw| {
         assert!(AuditReason::try_optional(raw)?.is_none());
         assert!(McpAuditReason::try_optional(raw)?.is_none());
         assert!(ImapFolder::try_optional(raw)?.is_none());
         assert!(SourceName::try_optional(raw)?.is_none());
         assert!(DocumentTitle::try_optional(raw)?.is_none());
-    }
+        Ok::<_, ValidationError>(())
+    })?;
     let folder = ImapFolder::try_optional(Some(" inbox "))?;
     assert_eq!(folder.as_ref().map(ImapFolder::as_str), Some("INBOX"));
     assert!(ImapFolder::try_optional(Some("a\nb")).is_err());

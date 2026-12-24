@@ -113,20 +113,11 @@ fn validate_uuid_v7(id: Uuid) -> Result<(), bool> {
 
 fn is_canonical_lowercase_hyphenated_uuid(raw: &str) -> bool {
     let bytes = raw.as_bytes();
-    if bytes.len() != 36 {
-        return false;
-    }
-    for (idx, &b) in bytes.iter().enumerate() {
-        let is_hyphen_pos = matches!(idx, 8 | 13 | 18 | 23);
-        if is_hyphen_pos {
-            if b != b'-' {
-                return false;
-            }
-        } else if !matches!(b, b'0'..=b'9' | b'a'..=b'f') {
-            return false;
-        }
-    }
-    true
+    bytes.len() == 36
+        && bytes.iter().enumerate().all(|(idx, &b)| match idx {
+            8 | 13 | 18 | 23 => b == b'-',
+            _ => matches!(b, b'0'..=b'9' | b'a'..=b'f'),
+        })
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
@@ -936,19 +927,15 @@ pub fn test_encode_bech32(hrp: &str, payload: &[u8]) -> anyhow::Result<String> {
 
 #[cfg(any(test, feature = "test-util"))]
 pub fn test_pq_age_recipient(seed: u8) -> anyhow::Result<String> {
-    let mut payload = [0u8; AgeRecipient::PQ_PUBLIC_KEY_BYTES];
-    for (i, b) in payload.iter_mut().enumerate() {
-        *b = seed.wrapping_add((i % 251) as u8);
-    }
+    let payload: [u8; AgeRecipient::PQ_PUBLIC_KEY_BYTES] =
+        std::array::from_fn(|i| seed.wrapping_add((i % 251) as u8));
     test_encode_bech32("age1pq", &payload)
 }
 
 #[cfg(any(test, feature = "test-util"))]
 pub fn test_classical_age_recipient(seed: u8) -> anyhow::Result<String> {
-    let mut payload = [0u8; AgeRecipient::X25519_PUBLIC_KEY_BYTES];
-    for (i, b) in payload.iter_mut().enumerate() {
-        *b = seed.wrapping_add(i as u8);
-    }
+    let payload: [u8; AgeRecipient::X25519_PUBLIC_KEY_BYTES] =
+        std::array::from_fn(|i| seed.wrapping_add(i as u8));
     test_encode_bech32("age", &payload)
 }
 

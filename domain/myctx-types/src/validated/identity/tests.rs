@@ -33,7 +33,7 @@ fn username_covers_all_variants_sanitization_and_serde() -> Result<(), Box<dyn s
         Err(UsernameError::InvalidCharacters)
     );
 
-    for reserved in [
+    [
         "postgres",
         "context",
         "myctx_mcp",
@@ -43,10 +43,12 @@ fn username_covers_all_variants_sanitization_and_serde() -> Result<(), Box<dyn s
         "public",
         "space_family",
         "pg_monitor",
-    ] {
+    ]
+    .into_iter()
+    .for_each(|reserved| {
         let err = Username::try_new(reserved);
         assert_eq!(err, Err(UsernameError::Reserved(reserved.to_string())));
-    }
+    });
 
     // Serde roundtrip + rejection
     let json = serde_json::to_string(&u)?;
@@ -147,18 +149,20 @@ fn derive_username_handles_edge_cases() {
     assert_eq!(derived_long.len(), Username::MAX_CHARS);
     assert!(Username::parse(&derived_long).is_ok());
 
-    for (p, e, n) in [
+    [
         (Some("postgres"), None, None),
         (Some("12345"), None, None),
         (None, Some("myctx_mcp@example.com"), None),
         (None, None, Some("___")),
-    ] {
+    ]
+    .into_iter()
+    .for_each(|(p, e, n)| {
         let candidate = Username::derive_candidate(p, e, n);
         assert!(
             Username::parse(&candidate).is_ok(),
             "invalid derived candidate: {candidate:?}"
         );
-    }
+    });
 }
 
 #[test]
