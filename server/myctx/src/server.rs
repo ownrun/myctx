@@ -919,12 +919,51 @@ blob_dir = "{}"
             "no-store"
         );
 
-        for asset in ["/assets/app.js", "/assets/app.css"] {
+        let root_html =
+            String::from_utf8(to_bytes(root_resp.into_body(), 64 * 1024).await?.to_vec())?;
+        let html = root_html.as_str();
+        let mut asset_paths: Vec<String> = ["href=\"/assets/", "src=\"/assets/"]
+            .into_iter()
+            .flat_map(|attr| {
+                html.match_indices(attr).filter_map(move |(idx, _)| {
+                    let start = idx + attr.len() - "/assets/".len();
+                    let end = html[start..].find('"')?;
+                    Some(html[start..start + end].to_string())
+                })
+            })
+            .collect();
+        assert_eq!(
+            asset_paths.len(),
+            3,
+            "expected css, wasm js, and app js links in root HTML"
+        );
+        let app_js_path = asset_paths
+            .iter()
+            .find(|p| p.starts_with("/assets/app.") && p.ends_with(".js"))
+            .context("versioned app.js link")?
+            .clone();
+        let app_js_resp = app
+            .clone()
+            .oneshot(Request::builder().uri(&app_js_path).body(Body::empty())?)
+            .await?;
+        assert_eq!(app_js_resp.status(), StatusCode::OK);
+        let app_js_body =
+            String::from_utf8(to_bytes(app_js_resp.into_body(), 64 * 1024).await?.to_vec())?;
+        let wasm_start = app_js_body
+            .find("/assets/myctx-web_bg.")
+            .context("versioned wasm path in app.js")?;
+        let wasm_end = app_js_body[wasm_start..]
+            .find('"')
+            .context("closing quote for wasm path")?;
+        asset_paths.push(app_js_body[wasm_start..wasm_start + wasm_end].to_string());
+
+        for asset in &asset_paths {
             let resp = app
                 .clone()
                 .oneshot(Request::builder().uri(asset).body(Body::empty())?)
                 .await?;
             assert_eq!(resp.status(), StatusCode::OK, "expected 200 for {asset}");
+            assert!(resp.headers().contains_key(header::ETAG));
         }
 
         // 2. Public `/api/auth/providers` and `/api/me` return exact contract payloads.

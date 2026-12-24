@@ -2,5 +2,3 @@
 .env
 .local-pg/
 .DS_Store
-server/myctx-http/ui/node_modules/
-webapp/myctx-web/dist/
