@@ -1,6 +1,3 @@
-use std::pin::Pin;
-use std::task::{Context as TaskContext, Poll};
-
 use axum::extract::Multipart;
 use axum::extract::multipart::{Field, MultipartError, MultipartRejection};
 use axum::http::StatusCode;
@@ -16,7 +13,7 @@ use myctx_files::security::{
     extract_and_validate_filename, format_bytes, resolve_and_enforce_upload_policy, sniff_mime,
 };
 use myctx_files::upload::StagedUpload;
-use tokio::io::{AsyncRead, ReadBuf};
+use tokio_util::io::StreamReader;
 
 /// Hard byte cap when reading the `description` form field or `X-Description` header (`4 KiB`).
 pub const MAX_DESCRIPTION_BYTES: usize = 4 * 1024;
@@ -117,42 +114,6 @@ async fn read_multipart_file_prefix(
     Ok((prefix, hit_eof))
 }
 
-struct ChannelReader {
-    rx: tokio::sync::mpsc::Receiver<Result<Bytes, std::io::Error>>,
-    current: Bytes,
-}
-
-impl AsyncRead for ChannelReader {
-    fn poll_read(
-        mut self: Pin<&mut Self>,
-        cx: &mut TaskContext<'_>,
-        buf: &mut ReadBuf<'_>,
-    ) -> Poll<std::io::Result<()>> {
-        if buf.remaining() == 0 {
-            return Poll::Ready(Ok(()));
-        }
-        loop {
-            if !self.current.is_empty() {
-                let to_copy = buf.remaining().min(self.current.len());
-                let chunk = self.current.split_to(to_copy);
-                buf.put_slice(&chunk);
-                return Poll::Ready(Ok(()));
-            }
-            match self.rx.poll_recv(cx) {
-                Poll::Pending => return Poll::Pending,
-                Poll::Ready(None) => return Poll::Ready(Ok(())),
-                Poll::Ready(Some(Err(err))) => return Poll::Ready(Err(err)),
-                Poll::Ready(Some(Ok(bytes))) => {
-                    if bytes.is_empty() {
-                        continue;
-                    }
-                    self.current = bytes;
-                }
-            }
-        }
-    }
-}
-
 /// Stream a multipart file field into either `BlobStore::put` (O(1) RAM via a bounded channel
 /// with stalled-pump abort on consumer close) or an inline `Vec<u8>` buffer when
 /// `inline_threshold` is `Some(t)` (`t > 0`) and the total size stays within `t`.
@@ -234,11 +195,8 @@ async fn spill_multipart_file_to_blob_store(
     mut field: Field<'_>,
     max_bytes: u64,
 ) -> Result<StagedUpload, AppError> {
-    let (tx, rx) = tokio::sync::mpsc::channel::<Result<Bytes, std::io::Error>>(4);
-    let reader = ChannelReader {
-        rx,
-        current: Bytes::new(),
-    };
+    let (tx, mut rx) = tokio::sync::mpsc::channel::<Result<Bytes, std::io::Error>>(4);
+    let reader = StreamReader::new(futures_util::stream::poll_fn(move |cx| rx.poll_recv(cx)));
     let put_fut = blobs.put(Box::pin(reader), max_bytes);
 
     let pump_fut = async move {

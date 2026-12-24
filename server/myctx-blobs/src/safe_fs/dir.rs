@@ -933,31 +933,26 @@ where
 
     // Walk upward to the first pre-existing ancestor and collect each missing component.
     let mut missing_components: Vec<OsString> = Vec::new();
-    let mut ancestor: &Path = root;
-    loop {
-        match fs::symlink_metadata(ancestor) {
-            Ok(_) => break,
+    let ancestor = root
+        .ancestors()
+        .find_map(|ancestor| match fs::symlink_metadata(ancestor) {
+            Ok(_) => Some(Ok(ancestor)),
             Err(err) if err.kind() == ErrorKind::NotFound => {
-                let name = ancestor.file_name().ok_or_else(|| {
-                    anyhow::anyhow!(
+                let Some(name) = ancestor.file_name() else {
+                    return Some(Err(anyhow::anyhow!(
                         "failed determining directory component for {}",
                         ancestor.display()
-                    )
-                })?;
+                    )));
+                };
                 missing_components.push(name.to_os_string());
-                ancestor = ancestor.parent().ok_or_else(|| {
-                    anyhow::anyhow!(
-                        "failed determining parent directory for {}",
-                        ancestor.display()
-                    )
-                })?;
+                None
             }
-            Err(err) => {
-                return Err(err)
-                    .with_context(|| format!("failed lstat on ancestor {}", ancestor.display()));
-            }
-        }
-    }
+            Err(err) => Some(
+                Err(err)
+                    .with_context(|| format!("failed lstat on ancestor {}", ancestor.display())),
+            ),
+        })
+        .with_context(|| format!("failed determining parent directory for {}", root.display()))??;
     missing_components.reverse();
 
     if missing_components.is_empty() {
