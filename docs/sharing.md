@@ -32,7 +32,7 @@ Use a **circle** to give a group access to several documents. Create one in **Se
 
 ![Different assistants connect to one server. PostgreSQL checks each person's access and the permissions granted to their assistant.](assets/shared-context.svg)
 
-PostgreSQL checks both the person's role on the document and the permissions (OAuth scopes) granted to the agent.
+PostgreSQL checks both the person's role on the document and the permissions (OAuth scopes) granted to the agent. See the [permissions reference](permissions.md) for each action and tool.
 
 | Operation | Person | Client scope |
 | --- | --- | --- |
@@ -42,7 +42,7 @@ PostgreSQL checks both the person's role on the document and the permissions (OA
 | Read one secret field or download one secret file | `read` | [Approval for this field or file](#vault-access-and-attachments) on a document the assistant can access |
 | Upload files | `write` | `vault:read` + `vault:write` (plus `context:read` + `context:write` to archive or restore files via `manage_document`) |
 | Create a circle | any | `context:read` + `context:write` |
-| Manage shares, circles, move space | `owner` (or circle `owner`) | `context:read` + `sharing:write` (plus `context:write` for `move_space`) |
+| Manage shares, circles, move space | `owner` (or circle `owner`) | `context:read` + `sharing:write` (plus `context:write` for `move_space`, and `vault:write` if the document has a file or secret) |
 
 The web console uses the full permissions of the signed-in person. For example, Alex can open a floor plan attached to a shared note. An assistant with only `context:read` can read the directions but cannot open the floor plan.
 
@@ -71,9 +71,9 @@ Each role includes the permissions of the previous role.
 - **Write** lets you edit a note. Circle writers can create documents and edit documents shared with the circle for writing.
 - **Owners** can share, move, archive or restore a document. Circle owners manage membership, roles and settings.
 
-A document's creator owns it. Linking a document to a circle requires owning it and holding `write` in the circle.
+The person who creates a document starts as its owner. Linking a document to a circle requires owning it and holding `write` in the circle.
 
-Circle owners can unlink documents. A circle link grants at most `write` unless joint ownership applies.
+Circle owners can unlink documents. A circle link grants at most `write`. [Joint ownership](#joint-ownership) is separate: it makes the circle's owners direct owners of the document.
 
 <a name="4-joint-ownership"></a>
 <a name="joint-ownership"></a>
@@ -175,7 +175,7 @@ Typed links (`supersedes`, `part_of`, `evidence_for`) never widen access.
 
 - **Reading** a link needs `read` on both documents.
 - **Changing** a link needs `write` on the source and `read` on the target.
-- Link events leave versions unchanged and appear only in both documents' visible histories. Archiving preserves links.
+- Changing a link does not create a new version. It is recorded in the audit log, but no screen shows it. Archiving keeps links.
 
 <a name="8-what-new-members-can-see"></a>
 <a name="what-new-members-can-see"></a>

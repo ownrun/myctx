@@ -11,6 +11,10 @@ These records explain why we chose a design. For current behavior see
 
 **Proposed** &nbsp; [Deliver large files as resumable downloads](0009-large-file-delivery.md)
 
+**Proposed** &nbsp; [Set up the database once, then leave the administrator out](0010-database-setup.md)
+
+**Proposed** &nbsp; [Keep access rules in PostgreSQL, move the rest out](0011-database-boundary.md)
+
 <a name="accepted-decisions"></a>
 
 ## 1. Accepted decisions
@@ -20,6 +24,7 @@ These records explain why we chose a design. For current behavior see
 - [Share application-level encryption across blob stores](0003-blob-encryption.md)
 - [Keep search and ranking in PostgreSQL](0004-search-architecture.md)
 - [Keep server instances stateless](0007-stateless-server.md)
+- [Ask before access to secrets grows](0012-permission-changes.md)
 
 <a name="earlier-rfcs"></a>
 

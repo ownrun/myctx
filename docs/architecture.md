@@ -34,10 +34,28 @@ See [Decision 0007](decisions/0007-stateless-server.md) for recovery rules.
 
 ## 2. From sign-in to a database transaction
 
-PostgreSQL row-level security (RLS) enforces the [document permissions and client scopes](sharing.md#two-locks) on each request.
+PostgreSQL row-level security (RLS) enforces the [document permissions and client scopes](sharing.md#two-locks) on each request for documents, circles, files and secrets. The [permissions reference](permissions.md) lists the access rules, where each is enforced and [what only the server checks](permissions.md#checked-only-by-the-server).
+
+```mermaid
+sequenceDiagram
+    accTitle: One document request from sign-in to result
+    accDescr: The server verifies the token or session and finds the linked person. It opens a transaction, switches the database role and sets the person, scopes and assistant. PostgreSQL applies its rules to each row and the server returns the result.
+    participant C as Browser or assistant
+    participant S as myctx server
+    participant P as PostgreSQL
+    C->>S: Request with a session cookie or access token
+    S->>S: Verify the token
+    S->>P: Look up the session, or the token's issuer and subject
+    P-->>S: User ID, and whether the account is enabled
+    S->>P: Start transaction, switch role, set person, scopes and assistant
+    S->>P: Query
+    P->>P: Check scope, assistant limits and document role for each row
+    P-->>S: Allowed rows only
+    S-->>C: Result
+```
 
 1. **Authenticate.** The console uses OpenID Connect; [`server/myctx-oauth/`](../server/myctx-oauth/) validates MCP bearer tokens and maps them to a linked local user. With [`public_tool_list`](../examples/config/config.toml), clients can list tools without a token. Tool calls still require one.
-2. **Bind.** [`with_user_tx`](../server/myctx-core/src/db.rs) sets the transaction-local user ID, scopes, and `actor_app` (OAuth client ID, `web-console`, or `myctx-cli`).
+2. **Bind.** [`with_user_tx`](../server/myctx-core/src/db.rs) sets the transaction-local user ID, scopes, assistant ID and `actor_app` (the name recorded in history).
 3. **Enforce.** The pool connects as `myctx_mcp`, which has no `USAGE` on the `context` or `vault` schemas. `with_user_tx` switches to `myctx_user` or `myctx_vault`; role and session state reset before reuse. No identity or no scopes means no access.
 
 Roles: [`server/myctx/sql/roles.sql`](../server/myctx/sql/roles.sql). Policies: [`postgres/migrations/`](../postgres/migrations/).
@@ -61,7 +79,7 @@ See the [scope rules](../domain/myctx-types/src/validated/auth.rs) and [advertis
 
 ## 3. Sharing and access model
 
-See [sharing and access](sharing.md) for direct grants, circle membership, overlapping permissions and history visibility. [Decision 0001](decisions/0001-access-model.md) explains why PostgreSQL enforces these rules.
+See [sharing and access](sharing.md) for direct grants, circle membership, overlapping permissions and history visibility. The [permissions reference](permissions.md#documents-circles-and-sharing) lists the role and scope for each action. [Decision 0001](decisions/0001-access-model.md) explains why PostgreSQL enforces these rules.
 
 <a name="version-history"></a>
 

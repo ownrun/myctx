@@ -47,6 +47,7 @@ Repo conventions and verification gates for contributors and coding agents worki
 | Product thesis and entry points | `README.md` | Do not re-pitch in sub-guides |
 | Record model and everyday workflows | `docs/using.md` | Link; do not duplicate walkthroughs |
 | Sharing and access semantics | `docs/sharing.md` | Architecture links here for worked examples |
+| Role, scope and enforcement of each action | `docs/permissions.md` | Update it with any change to a policy, grant, scope check or MCP tool |
 | System topology and trust boundaries | `docs/architecture.md` | `SECURITY.md` and `docs/operations/` link here |
 | Installation and OIDC prerequisites | `docs/setup.md` | Integration READMEs link here instead of repeating RFC 8707/CIMD/DCR rules |
 | Operational and crypto runbooks | `docs/operations.md` + `docs/operations/*.md` | Keep backup and restore adjacent; move release-specific migrations to `CHANGELOG.md` |
