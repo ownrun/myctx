@@ -39,20 +39,45 @@ pub(super) fn toggle_item<T: PartialEq>(list: &mut Vec<T>, item: T) {
     }
 }
 
+pub(super) fn is_agent_connected_from_exp_ms(
+    token_expiries_ms: impl IntoIterator<Item = f64>,
+    now_ms: f64,
+) -> bool {
+    now_ms.is_finite()
+        && token_expiries_ms
+            .into_iter()
+            .any(|until_ms| until_ms.is_finite() && until_ms > now_ms)
+}
+
 pub(super) fn is_agent_connected(agent: &AgentView, now_ms: f64) -> bool {
-    agent
-        .tokens
-        .iter()
-        .any(|t| js_sys::Date::parse(&t.until) > now_ms)
+    is_agent_connected_from_exp_ms(
+        agent.tokens.iter().map(|t| js_sys::Date::parse(&t.until)),
+        now_ms,
+    )
+}
+
+pub(super) fn active_agent_scopes_from_exp_ms<'a>(
+    tokens: impl IntoIterator<Item = (f64, &'a [String])>,
+    now_ms: f64,
+) -> HashSet<String> {
+    if !now_ms.is_finite() {
+        return HashSet::new();
+    }
+    tokens
+        .into_iter()
+        .filter(|(until_ms, _)| until_ms.is_finite() && *until_ms > now_ms)
+        .flat_map(|(_, scopes)| scopes.iter().cloned())
+        .collect()
 }
 
 pub(super) fn active_agent_scopes(agent: &AgentView, now_ms: f64) -> HashSet<String> {
-    agent
-        .tokens
-        .iter()
-        .filter(|t| js_sys::Date::parse(&t.until) > now_ms)
-        .flat_map(|t| t.scopes.iter().cloned())
-        .collect()
+    active_agent_scopes_from_exp_ms(
+        agent
+            .tokens
+            .iter()
+            .map(|t| (js_sys::Date::parse(&t.until), t.scopes.as_slice())),
+        now_ms,
+    )
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]

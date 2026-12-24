@@ -423,8 +423,7 @@ mod tests {
     }
 
     #[test]
-    fn api_request_builder_exposes_pure_inspectable_contract()
-    -> Result<(), Box<dyn std::error::Error>> {
+    fn api_request_builder_exposes_pure_inspectable_contract() -> anyhow::Result<()> {
         let get_req: ApiRequest<CircleEnvelope> = ApiRequest::get("/api/circles");
         assert_eq!(get_req.method(), HttpMethod::Get);
         assert_eq!(get_req.path(), "/api/circles");

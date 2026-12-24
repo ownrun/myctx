@@ -12,7 +12,7 @@ fn sample_approval(
     id: u128,
     decision: ApprovalDecision,
     field_id: &str,
-) -> Result<SecretApprovalView, Box<dyn std::error::Error>> {
+) -> anyhow::Result<SecretApprovalView> {
     Ok(SecretApprovalView {
         id: Uuid::from_u128(id),
         document_id: Uuid::from_u128(100),
@@ -40,7 +40,7 @@ fn sample_approval(
 }
 
 #[test]
-fn formats_agent_and_field_labels_and_groups_approvals() -> Result<(), Box<dyn std::error::Error>> {
+fn formats_agent_and_field_labels_and_groups_approvals() -> anyhow::Result<()> {
     let mut row = sample_approval(1, ApprovalDecision::Always, FIELD_1)?;
     assert_eq!(agent_label(&row), "Assistant");
     assert_eq!(secret_label(&row), "secret.wifi_password");
@@ -126,7 +126,7 @@ fn rounds_up_remaining_approval_time_and_schedules_nearest_deadline() {
 }
 
 #[test]
-fn builds_explicit_bulk_revoke_scope_and_actions() -> Result<(), Box<dyn std::error::Error>> {
+fn builds_explicit_bulk_revoke_scope_and_actions() -> anyhow::Result<()> {
     let row = sample_approval(1, ApprovalDecision::Always, FIELD_1)?;
     let (action, spec) = build_revoke_all_spec(false, false, &row, 3, 2);
     assert_eq!(action, ApprovalAction::RevokeField);
@@ -145,8 +145,8 @@ fn builds_explicit_bulk_revoke_scope_and_actions() -> Result<(), Box<dyn std::er
 }
 
 #[test]
-fn matches_default_name_keeps_token_grants_distinct_and_scopes_reported_name()
--> Result<(), Box<dyn std::error::Error>> {
+fn matches_default_name_keeps_token_grants_distinct_and_scopes_reported_name() -> anyhow::Result<()>
+{
     let mut renamed = sample_approval(1, ApprovalDecision::Always, FIELD_1)?;
     renamed.default_name = Some("Pi 2".to_string());
     renamed.custom_name = Some("Cloud".to_string());
@@ -175,4 +175,42 @@ fn matches_default_name_keeps_token_grants_distinct_and_scopes_reported_name()
     assert_eq!(by_agent.len(), 1);
     assert_eq!(by_agent[0].label, "Unknown app");
     Ok(())
+}
+
+#[test]
+fn evaluates_expiry_time_left_and_deadline_formatting_from_ms() {
+    let now = 1_700_000_000_000.0;
+
+    assert!(!is_expired_from_ms(None, now));
+    assert!(!is_expired_from_ms(Some(f64::NAN), now));
+    assert!(!is_expired_from_ms(Some(f64::INFINITY), now));
+    assert!(!is_expired_from_ms(Some(now - 1_000.0), f64::NAN));
+    assert!(!is_expired_from_ms(Some(now + 1.0), now));
+    assert!(is_expired_from_ms(Some(now), now));
+    assert!(is_expired_from_ms(Some(now - 1_000.0), now));
+
+    assert_eq!(time_left_from_ms(f64::NAN, now), None);
+    assert_eq!(time_left_from_ms(now + 60_000.0, f64::NAN), None);
+    assert_eq!(time_left_from_ms(now, now), None);
+    assert_eq!(
+        time_left_from_ms(now + 120_000.0, now).as_deref(),
+        Some("2 minutes")
+    );
+
+    assert_eq!(
+        format_deadline_from_ms("not-a-date", f64::NAN, |_| Some(
+            "should not run".to_string()
+        )),
+        "not-a-date"
+    );
+    assert_eq!(
+        format_deadline_from_ms("2026-12-20T00:00:00Z", now, |_| Some(
+            "Dec 20, 2026, 12:00:00 AM".to_string()
+        )),
+        "Dec 20, 2026, 12:00:00 AM"
+    );
+    assert_eq!(
+        format_deadline_from_ms("2026-12-20T00:00:00Z", now, |_| None),
+        "2026-12-20T00:00:00Z"
+    );
 }

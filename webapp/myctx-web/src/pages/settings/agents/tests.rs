@@ -3,7 +3,7 @@ use myctx_wire::agents::AgentDocumentView;
 
 use super::*;
 
-fn sample_agent(selected: bool) -> Result<AgentView, Box<dyn std::error::Error>> {
+fn sample_agent(selected: bool) -> anyhow::Result<AgentView> {
     Ok(AgentView {
         id: AgentId::try_new("0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef")?,
         name: "Assistant".to_string(),
@@ -19,10 +19,7 @@ fn sample_agent(selected: bool) -> Result<AgentView, Box<dyn std::error::Error>>
     })
 }
 
-fn sample_doc(
-    role: &str,
-    has_secret: bool,
-) -> Result<AgentDocumentView, Box<dyn std::error::Error>> {
+fn sample_doc(role: &str, has_secret: bool) -> anyhow::Result<AgentDocumentView> {
     Ok(AgentDocumentView {
         id: Uuid::from_u128(1),
         title: "Taxes".to_string(),
@@ -36,7 +33,7 @@ fn sample_doc(
 }
 
 #[test]
-fn validates_agent_names_and_toggles_selection_items() -> Result<(), Box<dyn std::error::Error>> {
+fn validates_agent_names_and_toggles_selection_items() -> anyhow::Result<()> {
     assert_eq!(
         AgentName::try_new("  My Assistant  ")?.as_str(),
         "My Assistant"
@@ -56,7 +53,7 @@ fn validates_agent_names_and_toggles_selection_items() -> Result<(), Box<dyn std
 }
 
 #[test]
-fn computes_effective_document_access_summary() -> Result<(), Box<dyn std::error::Error>> {
+fn computes_effective_document_access_summary() -> anyhow::Result<()> {
     let agent = sample_agent(false)?;
     let scopes: HashSet<String> = [
         "context:read",
@@ -91,8 +88,7 @@ fn computes_effective_document_access_summary() -> Result<(), Box<dyn std::error
 }
 
 #[test]
-fn validates_edit_snapshot_optimistic_lock_and_browse_page_consistency()
--> Result<(), Box<dyn std::error::Error>> {
+fn validates_edit_snapshot_optimistic_lock_and_browse_page_consistency() -> anyhow::Result<()> {
     let agent = sample_agent(false)?;
     let snap = AgentEditSnapshot {
         agent_id: agent.id.clone(),
@@ -129,7 +125,7 @@ fn validates_edit_snapshot_optimistic_lock_and_browse_page_consistency()
 
 #[test]
 fn formats_independent_direct_and_circle_inclusion_and_merges_approval_only_agents()
--> Result<(), Box<dyn std::error::Error>> {
+-> anyhow::Result<()> {
     let doc_id = Uuid::from_u128(7);
     let family = CircleName::try_new("family")?;
     let cabin = CircleName::try_new("cabin")?;
@@ -193,4 +189,43 @@ fn formats_independent_direct_and_circle_inclusion_and_merges_approval_only_agen
     assert!(merged[1].agent.is_none());
     assert_eq!(merged[1].name, "Historical Bot");
     Ok(())
+}
+
+#[test]
+fn checks_agent_connection_and_active_scopes_from_expiry_timestamps() {
+    let now = 1_700_000_000_000.0;
+    assert!(!is_agent_connected_from_exp_ms([], now));
+    assert!(!is_agent_connected_from_exp_ms([now - 1_000.0, now], now));
+    assert!(!is_agent_connected_from_exp_ms(
+        [f64::NAN, f64::INFINITY],
+        now
+    ));
+    assert!(!is_agent_connected_from_exp_ms([now + 60_000.0], f64::NAN));
+    assert!(is_agent_connected_from_exp_ms(
+        [now - 1_000.0, now + 60_000.0],
+        now
+    ));
+
+    let expired_scopes = vec!["sharing:write".to_string()];
+    let active_a = vec!["context:read".to_string(), "vault:read".to_string()];
+    let active_b = vec!["context:read".to_string(), "context:write".to_string()];
+    let scopes = active_agent_scopes_from_exp_ms(
+        [
+            (now - 5_000.0, expired_scopes.as_slice()),
+            (now, expired_scopes.as_slice()),
+            (f64::NAN, expired_scopes.as_slice()),
+            (now + 10_000.0, active_a.as_slice()),
+            (now + 30_000.0, active_b.as_slice()),
+        ],
+        now,
+    );
+    let expected: HashSet<String> = ["context:read", "context:write", "vault:read"]
+        .into_iter()
+        .map(str::to_string)
+        .collect();
+    assert_eq!(scopes, expected);
+    assert!(
+        active_agent_scopes_from_exp_ms([(now + 10_000.0, active_a.as_slice())], f64::NAN)
+            .is_empty()
+    );
 }

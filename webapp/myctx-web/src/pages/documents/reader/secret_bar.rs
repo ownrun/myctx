@@ -16,7 +16,7 @@ use myctx_wire::content::{
 };
 use uuid::Uuid;
 
-use super::model::{DocPanel, SECRET_AUTOHIDE_SECS, SECRET_VISIBLE_CAP, extract_secret_fields};
+use super::model::{DocPanel, SECRET_AUTOHIDE_SECS, SECRET_VISIBLE_CAP};
 use crate::routes::{ConsoleRoute, FlashMessage, SettingsRoute};
 
 #[derive(Clone, Copy)]
@@ -201,7 +201,7 @@ pub(super) fn InlineSecretSection(
                 .filter(|s| s.document_id == secret.id && !s.is_historical)
             {
                 Some(sec) => {
-                    let fields = extract_secret_fields(&sec);
+                    let fields = crate::pages::documents::secret::extract_secret_entries(&sec.data);
                     let fields_store = StoredValue::new(fields);
                     view! {
                         <section class="vault-card-v2" aria-label="Vault secret">

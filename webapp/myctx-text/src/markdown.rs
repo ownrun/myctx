@@ -1103,7 +1103,8 @@ let x = 1;
     }
 
     #[test]
-    fn images_render_as_csp_safe_text_and_autolinks_and_escaped_tables_parse() {
+    fn images_render_as_csp_safe_text_and_autolinks_and_escaped_tables_parse() -> anyhow::Result<()>
+    {
         assert_eq!(
             parse_inlines(
                 "See ![Policy chart](https://example.com/chart.png) and ![](https://example.com/a.png)"
@@ -1133,14 +1134,15 @@ let x = 1;
         );
 
         let tbl = parse_markdown("| Expr | Note |\n| --- | --- |\n| a \\| b |\n");
-        assert!(matches!(tbl.blocks.first(), Some(BlockNode::Table { .. })));
-        if let Some(BlockNode::Table { headers, rows }) = tbl.blocks.first() {
-            assert_eq!(headers.len(), 2);
-            assert_eq!(rows.len(), 1);
-            assert_eq!(rows[0].len(), 2);
-            assert_eq!(flatten_inline_text(&rows[0][0]), "a | b");
-            assert!(rows[0][1].is_empty());
-        }
+        let Some(BlockNode::Table { headers, rows }) = tbl.blocks.first() else {
+            anyhow::bail!("expected leading table block");
+        };
+        assert_eq!(headers.len(), 2);
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].len(), 2);
+        assert_eq!(flatten_inline_text(&rows[0][0]), "a | b");
+        assert!(rows[0][1].is_empty());
+        Ok(())
     }
 
     #[test]

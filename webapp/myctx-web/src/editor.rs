@@ -578,6 +578,7 @@ fn same_tag_set(a: &[String], b: &[String]) -> bool {
 
 #[cfg(test)]
 mod tests {
+    use anyhow::Context;
     use uuid::Uuid;
 
     use super::*;
@@ -613,21 +614,19 @@ mod tests {
     }
 
     #[test]
-    fn title_only_edit_on_truncated_document_never_sends_body() {
+    fn title_only_edit_on_truncated_document_never_sends_body() -> anyhow::Result<()> {
         let doc = sample_doc(3, true);
         let mut ed = EditorState::from_document(&doc);
         ed.enter_edit(&doc);
         assert!(!ed.body_editable);
 
         ed.set_title("Updated title".to_string());
-        let saved = ed.begin_save();
-        assert!(saved.is_some());
-        if let Some((_, req)) = saved {
-            assert_eq!(req.expected_version, 3);
-            assert_eq!(req.title.as_deref(), Some("Updated title"));
-            assert_eq!(req.body, None);
-            assert_eq!(req.tags, None);
-        }
+        let (_, req) = ed.begin_save().context("expected save request")?;
+        assert_eq!(req.expected_version, 3);
+        assert_eq!(req.title.as_deref(), Some("Updated title"));
+        assert_eq!(req.body, None);
+        assert_eq!(req.tags, None);
+        Ok(())
     }
 
     #[test]
@@ -704,19 +703,17 @@ mod tests {
     }
 
     #[test]
-    fn untouched_legacy_tags_are_preserved_when_editing_title() {
+    fn untouched_legacy_tags_are_preserved_when_editing_title() -> anyhow::Result<()> {
         let mut doc = sample_doc(1, false);
         doc.tags = vec!["Legacy Bad Tag!".to_string()];
         let mut ed = EditorState::from_document(&doc);
         ed.enter_edit(&doc);
 
         ed.set_title("New title".to_string());
-        let saved = ed.begin_save();
-        assert!(saved.is_some());
-        if let Some((_, req)) = saved {
-            assert_eq!(req.title.as_deref(), Some("New title"));
-            assert_eq!(req.tags, None);
-        }
+        let (_, req) = ed.begin_save().context("expected save request")?;
+        assert_eq!(req.title.as_deref(), Some("New title"));
+        assert_eq!(req.tags, None);
+        Ok(())
     }
 
     #[test]
@@ -802,7 +799,7 @@ mod tests {
     }
 
     #[test]
-    fn local_draft_backup_round_trips_and_rejects_malformed_json() {
+    fn local_draft_backup_round_trips_and_rejects_malformed_json() -> anyhow::Result<()> {
         let original = LocalDraftBackup {
             version: 12,
             title: "Family travel plan".to_string(),
@@ -811,12 +808,11 @@ mod tests {
             tags_modified: true,
             saved_at_ms: 1_760_000_000_000.5,
         };
-        let encoded = original.to_json_string();
-        assert!(encoded.is_some());
-        if let Some(raw) = encoded {
-            let decoded = LocalDraftBackup::from_json_str(&raw);
-            assert_eq!(decoded, Some(original));
-        }
+        let raw = original
+            .to_json_string()
+            .context("expected encoded draft backup JSON")?;
+        let decoded = LocalDraftBackup::from_json_str(&raw);
+        assert_eq!(decoded, Some(original));
 
         // Malformed and missing-field inputs return None.
         let malformed_cases = [
@@ -856,6 +852,7 @@ mod tests {
                 saved_at_ms: 0.0,
             })
         );
+        Ok(())
     }
 
     #[test]

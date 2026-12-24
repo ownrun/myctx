@@ -85,8 +85,7 @@ fn enforces_iron_ownership_rule_and_last_owner_guards() {
 }
 
 #[test]
-fn formats_summary_filters_invitees_and_validates_create_inputs()
--> Result<(), Box<dyn std::error::Error>> {
+fn formats_summary_filters_invitees_and_validates_create_inputs() -> anyhow::Result<()> {
     let c = sample_circle(
         &[
             ("alice", "owner"),
@@ -117,7 +116,7 @@ fn formats_summary_filters_invitees_and_validates_create_inputs()
 }
 
 #[test]
-fn builds_partial_circle_update_requests() -> Result<(), Box<dyn std::error::Error>> {
+fn builds_partial_circle_update_requests() -> anyhow::Result<()> {
     let shared = ShortDescription::try_new("Shared")?;
     let updated = ShortDescription::try_new("Updated")?;
 
@@ -294,4 +293,60 @@ fn hydration_key_changes_when_editability_changes() {
     c.archived_at = Some("2026-12-20T02:00:00Z".to_string());
     let archived_key = hydration_key_for_circle(&c);
     assert_ne!(owner_key, archived_key);
+}
+
+#[test]
+fn formats_member_subtitles_and_role_dropdown_options() {
+    let make_member = |member: &str, role: &str| CircleMemberView {
+        member: member.to_string(),
+        role: role.to_string(),
+        joined_at: "2026-12-20T00:00:00Z".to_string(),
+    };
+
+    assert_eq!(
+        member_subtitle(&make_member("alice", "owner"), "alice"),
+        "Circle owner \u{00B7} Can invite members and archive circle"
+    );
+    assert_eq!(
+        member_subtitle(&make_member("bob", "owner"), "alice"),
+        "Co-owner \u{00B7} Only bob can step down from ownership"
+    );
+    assert_eq!(
+        member_subtitle(&make_member("lee", "write"), "alice"),
+        "Can edit documents and upload files in this circle"
+    );
+    assert_eq!(
+        member_subtitle(&make_member("harvey", "read"), "alice"),
+        "Read-only access to documents in this circle"
+    );
+
+    let write_opts = circle_role_options("write");
+    assert_eq!(
+        write_opts
+            .iter()
+            .map(|o| (o.value.as_str(), o.label.as_str(), o.checked))
+            .collect::<Vec<_>>(),
+        vec![
+            ("read", "read", false),
+            ("write", "write", true),
+            ("owner", "owner", false),
+        ]
+    );
+    assert!(write_opts.iter().all(|o| o.hint.is_some()));
+    assert!(circle_role_options("owner")[2].checked);
+    assert!(circle_role_options("unknown").iter().all(|o| !o.checked));
+
+    let step_down = self_step_down_options();
+    assert_eq!(
+        step_down
+            .iter()
+            .map(|o| (o.value.as_str(), o.label.as_str(), o.checked))
+            .collect::<Vec<_>>(),
+        vec![
+            ("owner", "owner", true),
+            ("write", "write (step down)", false),
+            ("read", "read (step down)", false),
+        ]
+    );
+    assert!(step_down.iter().all(|o| o.hint.is_some()));
 }

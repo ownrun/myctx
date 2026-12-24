@@ -291,37 +291,51 @@ pub fn format_time_left_ms(delta_ms: f64) -> Option<String> {
     }
 }
 
-pub(super) fn format_deadline_iso(raw: &str) -> String {
-    let ms = js_sys::Date::parse(raw);
+pub(super) fn format_deadline_from_ms(
+    raw: &str,
+    ms: f64,
+    format_locale: impl FnOnce(f64) -> Option<String>,
+) -> String {
     if !ms.is_finite() {
         return raw.to_string();
     }
-    let date = js_sys::Date::new(&JsValue::from_f64(ms));
-    let opts = js_sys::Object::new();
-    [("dateStyle", "medium"), ("timeStyle", "medium")]
-        .into_iter()
-        .for_each(|(key, val)| {
-            myctx_ui::report_browser_error(
-                js_sys::Reflect::set(&opts, &JsValue::from_str(key), &JsValue::from_str(val)),
-                "format deadline option",
-            );
-        });
-    date.to_locale_string("default", &opts)
-        .as_string()
-        .unwrap_or_else(|| raw.to_string())
+    format_locale(ms).unwrap_or_else(|| raw.to_string())
+}
+
+pub(super) fn format_deadline_iso(raw: &str) -> String {
+    let ms = js_sys::Date::parse(raw);
+    format_deadline_from_ms(raw, ms, |valid_ms| {
+        let date = js_sys::Date::new(&JsValue::from_f64(valid_ms));
+        let opts = js_sys::Object::new();
+        [("dateStyle", "medium"), ("timeStyle", "medium")]
+            .into_iter()
+            .for_each(|(key, val)| {
+                myctx_ui::report_browser_error(
+                    js_sys::Reflect::set(&opts, &JsValue::from_str(key), &JsValue::from_str(val)),
+                    "format deadline option",
+                );
+            });
+        date.to_locale_string("default", &opts).as_string()
+    })
+}
+
+pub fn is_expired_from_ms(target_ms: Option<f64>, now_ms: f64) -> bool {
+    target_ms.is_some_and(|ms| ms.is_finite() && now_ms.is_finite() && ms <= now_ms)
 }
 
 pub fn is_expired_iso(expires_at: Option<&str>, now_ms: f64) -> bool {
-    let Some(ts) = expires_at else {
-        return false;
-    };
-    let target_ms = js_sys::Date::parse(ts);
-    target_ms.is_finite() && target_ms <= now_ms
+    is_expired_from_ms(expires_at.map(js_sys::Date::parse), now_ms)
+}
+
+pub(super) fn time_left_from_ms(target_ms: f64, now_ms: f64) -> Option<String> {
+    if !target_ms.is_finite() || !now_ms.is_finite() {
+        return None;
+    }
+    format_time_left_ms(target_ms - now_ms)
 }
 
 pub(super) fn time_left_iso(expires_at: &str, now_ms: f64) -> Option<String> {
-    let target_ms = js_sys::Date::parse(expires_at);
-    format_time_left_ms(target_ms - now_ms)
+    time_left_from_ms(js_sys::Date::parse(expires_at), now_ms)
 }
 
 /// Build the exact action name and confirmation copy for bulk secret-grant revocation.

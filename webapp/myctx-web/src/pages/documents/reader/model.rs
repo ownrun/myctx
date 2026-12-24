@@ -4,7 +4,6 @@ use myctx_http_client::ApiClientError;
 use myctx_text::markdown::HeadingEntry;
 use myctx_types::SourcePrefix;
 use myctx_ui::format_relative_past;
-use myctx_wire::content::SecretRevealResponse;
 use uuid::Uuid;
 
 use crate::editor::LocalDraftBackup;
@@ -219,21 +218,4 @@ pub fn build_heading_ancestors(headings: &[HeadingEntry]) -> BTreeMap<String, Ve
         }
     });
     map
-}
-
-pub(super) fn format_secret_value(val: &serde_json::Value) -> String {
-    match val {
-        serde_json::Value::String(s) => s.clone(),
-        other => other.to_string(),
-    }
-}
-
-pub(super) fn extract_secret_fields(resp: &SecretRevealResponse) -> Vec<(String, String)> {
-    match &resp.data {
-        serde_json::Value::Object(map) => map
-            .iter()
-            .map(|(k, v)| (k.clone(), format_secret_value(v)))
-            .collect(),
-        other => vec![("secret".to_string(), format_secret_value(other))],
-    }
 }

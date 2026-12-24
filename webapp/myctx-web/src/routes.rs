@@ -1128,8 +1128,7 @@ mod tests {
     const FIELD_DIGEST: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
 
     #[test]
-    fn route_roundtrips_documents_files_circles_and_settings()
-    -> Result<(), Box<dyn std::error::Error>> {
+    fn route_roundtrips_documents_files_circles_and_settings() -> anyhow::Result<()> {
         let family = SpaceName::try_new("family")?;
         let doc_id = Uuid::now_v7();
         let cases = [
@@ -1252,7 +1251,7 @@ mod tests {
     }
 
     #[test]
-    fn route_matches_canonical_and_legacy_permalinks() -> Result<(), Box<dyn std::error::Error>> {
+    fn route_matches_canonical_and_legacy_permalinks() -> anyhow::Result<()> {
         let id = Uuid::from_u128(0x5555_5555_5555_4555_8555_5555_5555_5555);
         let agent = AgentId::try_new(AGENT_DIGEST)?;
         let conn = ConnectionId::try_new(CONN_DIGEST)?;
@@ -1404,8 +1403,7 @@ mod tests {
     }
 
     #[test]
-    fn url_flash_topbar_title_settings_rail_and_provider_login_work()
-    -> Result<(), Box<dyn std::error::Error>> {
+    fn url_flash_topbar_title_settings_rail_and_provider_login_work() -> anyhow::Result<()> {
         assert_eq!(
             extract_url_flash("?err=Access+denied&msg=Ignored"),
             Some((FlashKind::Err, "Access denied".to_string()))

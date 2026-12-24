@@ -113,7 +113,7 @@ fn csv_presets_rules_and_url_helpers_work_cleanly() {
 }
 
 #[test]
-fn draft_binding_enforces_target_isolation_and_missing_source_errors() {
+fn draft_binding_enforces_target_isolation_and_missing_source_errors() -> anyhow::Result<()> {
     let existing_id = Uuid::from_u128(10);
     let missing_id = Uuid::from_u128(99);
     let sources = vec![sample_source(existing_id, SourceKindWire::Imap)];
@@ -123,12 +123,9 @@ fn draft_binding_enforces_target_isolation_and_missing_source_errors() {
         kind: Some(SourceKindWire::Paperless),
         ..SourceDraftView::default()
     };
-    let bound_new = bind_source_draft(create_draft, &sources);
-    assert!(bound_new.is_ok());
-    if let Ok(b) = bound_new {
-        assert_eq!(b.target, SourceRouteTarget::New);
-        assert_eq!(b.kind, SourceKindWire::Paperless);
-    }
+    let b = bind_source_draft(create_draft, &sources)?;
+    assert_eq!(b.target, SourceRouteTarget::New);
+    assert_eq!(b.kind, SourceKindWire::Paperless);
 
     // Edit draft for missing source must fail instead of falling back to creation.
     let missing_draft = SourceDraftView {
@@ -153,10 +150,11 @@ fn draft_binding_enforces_target_isolation_and_missing_source_errors() {
             actual: SourceKindWire::Imap,
         })
     );
+    Ok(())
 }
 
 #[test]
-fn imap_and_paperless_payload_builders_enforce_rules_and_redact_debug() {
+fn imap_and_paperless_payload_builders_enforce_rules_and_redact_debug() -> anyhow::Result<()> {
     let valid_imap = ImapFormInput {
         is_edit: false,
         connection_changed: false,
@@ -194,20 +192,17 @@ fn imap_and_paperless_payload_builders_enforce_rules_and_redact_debug() {
     assert!(!imap_dbg.contains("super-secret-app-password"));
     assert!(imap_dbg.contains("[REDACTED]"));
 
-    let payload = build_imap_payload(&valid_imap);
-    assert!(payload.is_ok());
-    if let Ok(p) = payload {
-        assert_eq!(p.name, "Personal Gmail");
-        assert_eq!(p.folders, vec!["INBOX".to_string()]);
-        assert_eq!(
-            p.default_tags,
-            vec!["email".to_string(), "work".to_string()]
-        );
-        assert_eq!(
-            p.sender_rules_text,
-            "bank@example.com|Statement=finance\nalerts@example.com"
-        );
-    }
+    let p = build_imap_payload(&valid_imap)?;
+    assert_eq!(p.name, "Personal Gmail");
+    assert_eq!(p.folders, vec!["INBOX".to_string()]);
+    assert_eq!(
+        p.default_tags,
+        vec!["email".to_string(), "work".to_string()]
+    );
+    assert_eq!(
+        p.sender_rules_text,
+        "bank@example.com|Statement=finance\nalerts@example.com"
+    );
 
     // Tag-only rule without matcher is rejected.
     let mut tag_only = valid_imap.clone();
@@ -257,17 +252,14 @@ fn imap_and_paperless_payload_builders_enforce_rules_and_redact_debug() {
     assert!(!pl_dbg.contains("super-secret-pl-token"));
     assert!(pl_dbg.contains("[REDACTED]"));
 
-    let pl = build_paperless_payload(&valid_pl);
-    assert!(pl.is_ok());
-    if let Ok(p) = pl {
-        assert_eq!(p.kind.as_deref(), Some("paperless"));
-        assert_eq!(p.base_url, "https://paperless.example.com");
-        assert_eq!(
-            p.include_tags,
-            vec!["tax".to_string(), "medical".to_string()]
-        );
-        assert!(p.save_pdf);
-    }
+    let p = build_paperless_payload(&valid_pl)?;
+    assert_eq!(p.kind.as_deref(), Some("paperless"));
+    assert_eq!(p.base_url, "https://paperless.example.com");
+    assert_eq!(
+        p.include_tags,
+        vec!["tax".to_string(), "medical".to_string()]
+    );
+    assert!(p.save_pdf);
 
     // Paperless edit with URL change requires re-entering API token.
     let pl_url_changed = PaperlessFormInput {
@@ -280,4 +272,92 @@ fn imap_and_paperless_payload_builders_enforce_rules_and_redact_debug() {
         build_paperless_payload(&pl_url_changed).err(),
         Some(SourceFormError::MissingApiTokenForUrlChange)
     );
+    Ok(())
+}
+
+#[test]
+fn formats_paperless_and_imap_source_subtitles() {
+    let id = Uuid::from_u128(1);
+
+    // Paperless variants: PDF copy, reference only with port, empty/invalid base URL, paused, synced.
+    let mut pl = sample_source(id, SourceKindWire::Paperless);
+    pl.save_pdf = Some(true);
+    assert_eq!(
+        format_source_subtitle(&pl),
+        "paperless.example.com \u{00B7} PDF copy"
+    );
+
+    pl.save_pdf = Some(false);
+    pl.base_url = Some("https://paperless.example.com:8443/api".to_string());
+    assert_eq!(
+        format_source_subtitle(&pl),
+        "paperless.example.com:8443 \u{00B7} Reference only"
+    );
+
+    pl.base_url = Some("   ".to_string());
+    assert_eq!(
+        format_source_subtitle(&pl),
+        "Paperless-ngx \u{00B7} Reference only"
+    );
+
+    pl.base_url = Some("paperless.local".to_string());
+    assert_eq!(
+        format_source_subtitle(&pl),
+        "paperless.local \u{00B7} Reference only"
+    );
+
+    pl.base_url = Some("https://paperless.example.com".to_string());
+    pl.last_sync_at = Some("2026-01-05T10:05:00Z".to_string());
+    assert_eq!(
+        format_source_subtitle(&pl),
+        "paperless.example.com \u{00B7} Synced Jan 5, 2026"
+    );
+
+    pl.enabled = false;
+    assert_eq!(
+        format_source_subtitle(&pl),
+        "paperless.example.com \u{00B7} Paused"
+    );
+
+    // IMAP variants: manual triage, 1/2/3+ folders, auto-import pending/synced, paused without user/folders.
+    let mut imap = sample_source(id, SourceKindWire::Imap);
+    assert_eq!(
+        format_source_subtitle(&imap),
+        "alice@example.com \u{00B7} INBOX \u{00B7} Triage in Feed"
+    );
+
+    imap.folders = vec!["INBOX".to_string(), "Receipts".to_string()];
+    assert_eq!(
+        format_source_subtitle(&imap),
+        "alice@example.com \u{00B7} INBOX, Receipts \u{00B7} Triage in Feed"
+    );
+
+    imap.folders = vec![
+        "INBOX".to_string(),
+        "Receipts".to_string(),
+        "Taxes".to_string(),
+        "Medical".to_string(),
+    ];
+    assert_eq!(
+        format_source_subtitle(&imap),
+        "alice@example.com \u{00B7} INBOX, Receipts +2 \u{00B7} Triage in Feed"
+    );
+
+    imap.folders = vec!["INBOX".to_string()];
+    imap.sync_mode = SyncModeWire::Auto;
+    assert_eq!(
+        format_source_subtitle(&imap),
+        "alice@example.com \u{00B7} INBOX \u{00B7} Auto-import pending"
+    );
+
+    imap.last_sync_at = Some("2026-01-05T10:05:00Z".to_string());
+    assert_eq!(
+        format_source_subtitle(&imap),
+        "alice@example.com \u{00B7} INBOX \u{00B7} Synced Jan 5, 2026"
+    );
+
+    imap.username = String::new();
+    imap.folders.clear();
+    imap.enabled = false;
+    assert_eq!(format_source_subtitle(&imap), "Paused");
 }

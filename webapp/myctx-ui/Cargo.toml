@@ -38,5 +38,8 @@ web-sys = { workspace = true, features = [
   "Window",
 ] }
 
+[dev-dependencies]
+anyhow = { workspace = true }
+
 [lints]
 workspace = true

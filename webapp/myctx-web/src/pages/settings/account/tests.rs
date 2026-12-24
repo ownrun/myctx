@@ -3,20 +3,7 @@ use myctx_wire::auth::UserIdentityView;
 use super::*;
 
 #[test]
-fn formats_audit_details_and_identity_labels() {
-    let details = serde_json::json!({
-        "documents": 3,
-        "provider": "dex",
-        "empty": "   ",
-        "ignored": null,
-        "ok": true
-    });
-    assert_eq!(
-        format_audit_details(&details),
-        "documents=3, ok=true, provider=dex"
-    );
-    assert_eq!(format_audit_details(&serde_json::json!({})), "");
-
+fn formats_identity_labels() {
     assert_eq!(
         identity_display_label(Some("dex"), "alice@example.com", "sub-1"),
         "dex (alice@example.com)"
@@ -25,7 +12,95 @@ fn formats_audit_details_and_identity_labels() {
 }
 
 #[test]
-fn filters_linkable_providers_and_audit_entries() -> Result<(), Box<dyn std::error::Error>> {
+fn resolves_provider_display_names_user_agents_and_short_subjects() -> anyhow::Result<()> {
+    let providers = vec![
+        AuthProviderView {
+            id: OidcProviderId::try_new("dex")?,
+            display_name: "  Demo IDP  ".to_string(),
+            registration: "open".to_string(),
+        },
+        AuthProviderView {
+            id: OidcProviderId::try_new("blank")?,
+            display_name: "   ".to_string(),
+            registration: "open".to_string(),
+        },
+    ];
+
+    assert_eq!(
+        provider_display_name(Some("dex"), "https://idp.example.com/dex", &providers),
+        "Demo IDP"
+    );
+    assert_eq!(
+        provider_display_name(Some("blank"), "https://idp.example.com/blank", &providers),
+        "blank"
+    );
+    assert_eq!(
+        provider_display_name(Some("github"), "https://github.com", &providers),
+        "github"
+    );
+    assert_eq!(
+        provider_display_name(None, "https://idp.example.com/dex", &providers),
+        "idp.example.com"
+    );
+    assert_eq!(
+        provider_display_name(None, "http://auth.example.com:8080/oauth", &providers),
+        "auth.example.com:8080"
+    );
+    assert_eq!(
+        provider_display_name(None, "https://", &providers),
+        "https://"
+    );
+    assert_eq!(
+        provider_display_name(None, "local-idp", &providers),
+        "local-idp"
+    );
+
+    assert_eq!(format_user_agent_label(""), "Browser session");
+    assert_eq!(format_user_agent_label("   "), "Browser session");
+    assert_eq!(format_user_agent_label("Custom Client"), "Custom Client");
+    assert_eq!(
+        format_user_agent_label(
+            "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 Chrome/120.0.0.0 Safari/537.36"
+        ),
+        "Chrome on macOS"
+    );
+    assert_eq!(
+        format_user_agent_label(
+            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) Chrome/120.0.0.0 Safari/537.36 Edg/120.0.0.0"
+        ),
+        "Edge on Windows"
+    );
+    assert_eq!(
+        format_user_agent_label("Mozilla/5.0 (X11; Linux x86_64; rv:121.0) Firefox/121.0"),
+        "Firefox on Linux"
+    );
+    assert_eq!(
+        format_user_agent_label(
+            "Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 Safari/604.1"
+        ),
+        "Safari on iOS"
+    );
+    assert_eq!(
+        format_user_agent_label("Mozilla/5.0 (Linux; Android 14) Chrome/120.0"),
+        "Chrome on Android"
+    );
+    assert_eq!(format_user_agent_label("CustomAgent/1.0"), "Browser");
+
+    assert_eq!(short_subject("short-sub"), "short-sub");
+    let exact_24 = "a".repeat(24);
+    assert_eq!(short_subject(&exact_24), exact_24);
+    let long_ascii = "a".repeat(30);
+    assert_eq!(short_subject(&long_ascii), format!("{}...", "a".repeat(24)));
+    let long_unicode = "\u{00E9}".repeat(28);
+    assert_eq!(
+        short_subject(&long_unicode),
+        format!("{}...", "\u{00E9}".repeat(24))
+    );
+    Ok(())
+}
+
+#[test]
+fn filters_linkable_providers_and_audit_entries() -> anyhow::Result<()> {
     let providers = vec![
         AuthProviderView {
             id: OidcProviderId::try_new("dex")?,

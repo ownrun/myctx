@@ -165,6 +165,14 @@ pub(crate) fn drag_has_files(ev: &web_sys::DragEvent) -> bool {
     })
 }
 
+/// Compute the next `(depth, active)` state for a drag-enter (`delta > 0`) or drag-leave
+/// (`delta < 0`), clamping depth at 0 so extra leaves never go negative and child transitions
+/// stay active until the outermost dropzone exits.
+pub(crate) fn step_drag_depth(depth: i32, delta: i32) -> (i32, bool) {
+    let next = depth.max(0).saturating_add(delta).max(0);
+    (next, next > 0)
+}
+
 /// `Copy` drag-depth tracker for file dropzones so child-element enter/leave events
 /// do not cause drop-overlay flicker.
 #[derive(Clone, Copy)]
@@ -196,9 +204,9 @@ impl FileDropTracker {
     pub fn on_dragenter(self, ev: &web_sys::DragEvent, enabled: bool) {
         if enabled && drag_has_files(ev) {
             ev.prevent_default();
-            let next = self.depth.try_get_value().unwrap_or(0) + 1;
+            let (next, active) = step_drag_depth(self.depth.try_get_value().unwrap_or(0), 1);
             let _ = self.depth.try_set_value(next);
-            let _ = self.set_active.try_set(true);
+            let _ = self.set_active.try_set(active);
         }
     }
 
@@ -219,9 +227,9 @@ impl FileDropTracker {
         }
         let prev = self.depth.try_get_value().unwrap_or(0);
         if prev > 0 || self.active.get_untracked() {
-            let next = (prev - 1).max(0);
+            let (next, active) = step_drag_depth(prev, -1);
             let _ = self.depth.try_set_value(next);
-            if next == 0 {
+            if !active {
                 let _ = self.set_active.try_set(false);
             }
         }
@@ -498,5 +506,88 @@ impl TimerSlot {
 impl Default for TimerSlot {
     fn default() -> Self {
         Self::new()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use anyhow::Context;
+
+    use super::*;
+
+    #[test]
+    fn alive_guard_flips_false_and_disposes_when_owner_unsets() -> anyhow::Result<()> {
+        let owner = Owner::new();
+        let (guard, tok) = owner.with(|| {
+            let g = AliveGuard::new();
+            let t = g.token();
+            (g, t)
+        });
+        let tok = tok.context("expected alive token while owner is active")?;
+        assert!(tok.load(Ordering::Acquire));
+        assert!(guard.token().is_some());
+
+        owner.unset();
+        assert!(!tok.load(Ordering::Acquire));
+        assert!(guard.token().is_none());
+        Ok(())
+    }
+
+    #[test]
+    fn gen_counter_advances_monotonically_and_handles_disposal() -> anyhow::Result<()> {
+        let owner = Owner::new();
+        let counter = owner.with(GenCounter::new);
+
+        let (cur0, arc0) = counter
+            .current_token()
+            .context("expected initial current_token")?;
+        assert_eq!(cur0, 0);
+        assert_eq!(arc0.load(Ordering::Acquire), 0);
+
+        let (next1, arc1) = counter.next_token().context("expected first next_token")?;
+        assert_eq!(next1, 1);
+        assert_eq!(arc0.load(Ordering::Acquire), 1);
+        assert_eq!(arc1.load(Ordering::Acquire), 1);
+
+        let (next2, _) = counter.next_token().context("expected second next_token")?;
+        assert_eq!(next2, 2);
+        assert_eq!(arc1.load(Ordering::Acquire), 2);
+
+        counter.bump();
+        let (cur3, _) = counter
+            .current_token()
+            .context("expected current_token after bump")?;
+        assert_eq!(cur3, 3);
+        assert_eq!(arc0.load(Ordering::Acquire), 3);
+
+        owner.unset();
+        assert!(counter.current_token().is_none());
+        assert!(counter.next_token().is_none());
+        // Bumping after disposal is a safe no-op.
+        counter.bump();
+        assert_eq!(arc0.load(Ordering::Acquire), 3);
+        Ok(())
+    }
+
+    #[test]
+    fn step_drag_depth_tracks_nested_enter_leave_and_clamps_at_zero() {
+        let (d1, a1) = step_drag_depth(0, 1);
+        assert_eq!((d1, a1), (1, true));
+
+        let (d2, a2) = step_drag_depth(d1, 1);
+        assert_eq!((d2, a2), (2, true));
+
+        // Leaving a nested child keeps the dropzone active.
+        let (d3, a3) = step_drag_depth(d2, -1);
+        assert_eq!((d3, a3), (1, true));
+
+        // Leaving the outermost container deactivates the dropzone.
+        let (d4, a4) = step_drag_depth(d3, -1);
+        assert_eq!((d4, a4), (0, false));
+
+        // Extra dragleave events clamp cleanly at 0.
+        assert_eq!(step_drag_depth(0, -1), (0, false));
+        assert_eq!(step_drag_depth(-3, -1), (0, false));
+        assert_eq!(step_drag_depth(-3, 1), (1, true));
     }
 }

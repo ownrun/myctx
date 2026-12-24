@@ -1379,8 +1379,7 @@ mod tests {
     }
 
     #[test]
-    fn console_api_builds_typed_calls_with_route_groups_and_effects()
-    -> Result<(), Box<dyn std::error::Error>> {
+    fn console_api_builds_typed_calls_with_route_groups_and_effects() -> anyhow::Result<()> {
         let api = ConsoleApi::new("csrf-123");
         let doc_id = Uuid::from_u128(1);
         let upload_id = Uuid::from_u128(2);
@@ -1658,8 +1657,7 @@ mod tests {
     }
 
     #[test]
-    fn owned_api_call_propagates_timeout_policy_and_supports_overrides()
-    -> Result<(), Box<dyn std::error::Error>> {
+    fn owned_api_call_propagates_timeout_policy_and_supports_overrides() -> anyhow::Result<()> {
         let policy = TimeoutPolicy::default()
             .api_read(Some(Duration::from_secs(15)))
             .api_mutation(Some(Duration::from_secs(50)))

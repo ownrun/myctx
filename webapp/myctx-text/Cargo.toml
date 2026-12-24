@@ -9,5 +9,8 @@ description = "Pure Rust safe Markdown AST parser, link sanitizer, and Myers dif
 [dependencies]
 url = { workspace = true }
 
+[dev-dependencies]
+anyhow = { workspace = true }
+
 [lints]
 workspace = true
