@@ -91,7 +91,7 @@ pub async fn bearer_auth_middleware(
             && !req.headers().contains_key(header::AUTHORIZATION)
             && let Some(req) = public_mcp_request(req).await
         {
-            // No AuthUser is attached, so tool handlers still reject the caller.
+            // No AuthUser is attached, so a tool handler would still return an error.
             return next.run(req).await;
         }
         return unauthorized_response(state.config());
@@ -136,6 +136,10 @@ async fn public_mcp_request(req: Request) -> Option<Request> {
         .await
         .ok()?
         .ok()?;
+    // Serde also reads a struct from an array, which is not a single JSON-RPC message.
+    if !body.trim_ascii_start().starts_with(b"{") {
+        return None;
+    }
     let message: Message = serde_json::from_slice(&body).ok()?;
     matches!(
         message.method.as_str(),

@@ -673,6 +673,7 @@ blob_dir = "{}"
             (duplicate, None),
             (oversized.as_str(), None),
             ("not json", None),
+            (r#"["tools/list"]"#, None),
             (list, Some("Bearer ")),
             (list, Some("Basic abc")),
         ] {
