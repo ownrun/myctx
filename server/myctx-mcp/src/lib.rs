@@ -275,7 +275,7 @@ impl MyctxMcpServer {
 
     #[tool(
         name = "get_file",
-        description = "Get file metadata and a short-lived download link (/f/<tok>). Set `inline_image: true` to inspect small raster images.",
+        description = "Get file metadata and a short-lived download link (programs use `raw_download_url`). Set `inline_image: true` to inspect small raster images.",
         annotations(
             title = "Get File Link",
             read_only_hint = true,

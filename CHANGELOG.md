@@ -35,6 +35,10 @@ Saving a document by `external_key` keeps the body, tags and dates that the requ
 
 Semantic search can use DeepInfra, Novita, OpenRouter, OVHcloud or SiliconFlow as well as Cloudflare. They run the same model, so [changing host](docs/operations/search.md#change-host) keeps the stored vectors. `myctx embeddings check` tests a provider first. When a provider fails during a search, the server now logs why.
 
+**Open File** and **Download** on file links work in Chrome again, which refused them with `403`. The upload form had the same problem.
+
+Agents and scripts can download files without a browser, in one request or in chunks. `get_file` now also returns `raw_download_url` and `raw_download_header`. Send the header with the request and keep it private. See [the design](docs/decisions/0009-large-file-delivery.md).
+
 ## v0.1.8
 
 Attachment previews for long files now index word lists by page section so search can generate excerpts without reading entire pages.

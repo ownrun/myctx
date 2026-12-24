@@ -35,6 +35,7 @@ const MULTIPART_OVERHEAD_BYTES: usize = 1_048_576;
 /// - `GET /f/{tok}`: unfurler-safe 1-tap interstitial page
 /// - `POST /f/{tok}`: human-tap activation setting `lc_dl` cookie + `303` redirect to `/f/{tok}/raw`
 /// - `GET` / `HEAD /f/{tok}/raw`: streaming delivery (`Range`/`206` for `blob_dir`; `200` no-`Range` for legacy `BYTEA`)
+/// - `GET` / `HEAD /f/raw`: the same delivery for programs, with the link token in `Authorization` (no `Origin`)
 /// - `GET /u/{tok}`: HTML-escaped 1-file upload page with per-request nonce-CSP JS (progressive multipart for S3)
 /// - `POST /u/{tok}`: 2-phase locked streaming multipart upload (bounded `DefaultBodyLimit::max(max_blob_bytes + 1 MiB)`)
 /// - `PUT /u/{tok}/raw`: programmatic upload capped by the streaming reader (no `Origin`)
@@ -64,6 +65,7 @@ pub fn split_routers(state: Arc<FilesState>) -> (Router, Router) {
             "/f/{tok}/raw",
             get(get_download_raw).head(head_download_raw),
         )
+        .route("/f/raw", get(download::program_download))
         .route("/f/{tok}/secret", post(download::post_secret_download))
         .route("/u/{tok}", get(get_upload_page).post(upload_post))
         .route("/u/{tok}/raw", put(put_upload_raw))

@@ -94,7 +94,8 @@ pub async fn get_file(
     )
     .await;
 
-    let (download_url, download_expires_at) = match storage {
+    let base = deps.config.server.public_base_url_trimmed();
+    let (token, download_expires_at) = match storage {
         FileStorageKind::Blob | FileStorageKind::Inline => {
             let (tok, exp) = myctx_files::FileLinks::new(&deps.pools, &deps.config.files)
                 .mint_download(
@@ -106,8 +107,7 @@ pub async fn get_file(
                     None,
                 )
                 .await?;
-            let url = format!("{}/f/{tok}", deps.config.server.public_base_url_trimmed());
-            (Some(url), Some(exp))
+            (Some(tok), Some(exp))
         }
         FileStorageKind::External => (None, None),
     };
@@ -226,7 +226,9 @@ pub async fn get_file(
         space: meta.space,
         document_title: meta.document_title,
         document_archived: meta.document_archived,
-        download_url,
+        download_url: token.as_ref().map(|tok| format!("{base}/f/{tok}")),
+        raw_download_url: token.as_ref().map(|_| format!("{base}/f/raw")),
+        raw_download_header: token.map(|tok| format!("Authorization: Bearer {tok}")),
         download_expires_at,
         inline_image_included: inline_block.is_some(),
         inline_image_skipped_reason: skipped_reason,
