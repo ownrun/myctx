@@ -119,6 +119,8 @@ mod tests {
     async fn internal_causes_reach_the_log_but_not_the_response() -> anyhow::Result<()> {
         use std::io::Read as _;
 
+        // With a single subscriber, a parallel test that logs first can disable the log line.
+        let _second = tracing::Dispatch::new(tracing::subscriber::NoSubscriber::new());
         for respond in [
             HttpError::into_response as fn(AppError) -> Response,
             crate::http::app_error_response,
