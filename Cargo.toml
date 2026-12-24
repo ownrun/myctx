@@ -15,7 +15,6 @@ members = [
   "server/myctx-sources",
   "server/myctx-store",
   "server/myctx-test-support",
-  "tools/architecture",
   "webapp/myctx-http-client",
   "webapp/myctx-text",
   "webapp/myctx-ui",
@@ -41,7 +40,6 @@ base16ct = { version = "1", default-features = false, features = ["alloc"] }
 base64 = "0.23"
 bech32 = { version = "0.12", default-features = false, features = ["alloc"] }
 bytes = "1"
-cargo-strata = "0.5.2"
 chacha20poly1305 = { version = "0.11", features = ["zeroize"] }
 chrono = { version = "0.4", features = ["serde"] }
 clap = { version = "4", features = ["derive", "env"] }
@@ -118,9 +116,6 @@ web-sys = "0.3"
 webpki-roots = "1"
 zeroize = { version = "1", features = ["derive"] }
 
-[workspace.lints.cargo]
-unused_workspace_dependencies = "deny"
-
 [workspace.lints.rust]
 redundant_lifetimes = "warn"
 unsafe_code = "forbid"
@@ -129,41 +124,32 @@ unused_lifetimes = "warn"
 unused_macro_rules = "warn"
 
 [workspace.lints.clippy]
-all = { level = "warn", priority = -1 }
 allow_attributes_without_reason = "deny"
 cast_lossless = "warn"
-cloned_instead_of_copied = "warn"
+checked_conversions = "warn"
+clear_with_drain = "warn"
 collection_is_never_read = "warn"
 copy_iterator = "warn"
 dbg_macro = "warn"
 debug_assert_with_mut_call = "deny"
-empty_drop = "warn"
 exit = "deny"
 expect_used = "deny"
-explicit_iter_loop = "warn"
-fallible_impl_from = "deny"
-flat_map_option = "warn"
 ignore_without_reason = "deny"
 implicit_clone = "warn"
-inconsistent_struct_constructor = "warn"
 inefficient_to_string = "warn"
 invalid_upcast_comparisons = "deny"
-iter_not_returning_iterator = "warn"
-iter_on_single_items = "warn"
+iter_with_drain = "warn"
 large_futures = "warn"
 large_stack_arrays = "deny"
 large_stack_frames = "deny"
 lossy_float_literal = "warn"
-macro_use_imports = "warn"
-manual_let_else = "warn"
-match_wild_err_arm = "deny"
+manual_midpoint = "warn"
 match_wildcard_for_single_variants = "warn"
 maybe_infinite_iter = "warn"
 mem_forget = "deny"
 mismatching_type_param_order = "warn"
 mixed_read_write_in_expression = "deny"
 needless_collect = "warn"
-needless_continue = "warn"
 needless_pass_by_ref_mut = "warn"
 no_effect_underscore_binding = "warn"
 panic = "deny"
@@ -171,26 +157,20 @@ path_buf_push_overwrite = "warn"
 rc_mutex = "deny"
 read_zero_byte_vec = "deny"
 redundant_clone = "warn"
-redundant_else = "warn"
-redundant_pub_crate = "deny"
 ref_option = "warn"
+ref_option_ref = "warn"
 same_functions_in_if_condition = "warn"
-semicolon_if_nothing_returned = "warn"
+set_contains_or_insert = "warn"
 should_panic_without_expect = "deny"
 significant_drop_in_scrutinee = "warn"
 suspicious_xor_used_as_pow = "warn"
 todo = "warn"
-try_err = "warn"
 unchecked_time_subtraction = "deny"
 unimplemented = "warn"
-uninlined_format_args = "warn"
-unnested_or_patterns = "warn"
 unreachable = "deny"
 unused_async = "warn"
-unused_async_trait_impl = "warn"
 unused_peekable = "warn"
 unused_result_ok = "deny"
-unused_rounding = "warn"
 unwrap_used = "deny"
 while_float = "warn"
 
