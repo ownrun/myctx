@@ -6,7 +6,8 @@ use leptos::task::spawn_local;
 use myctx_http_client::{ApiClientError, ConsoleApi};
 use myctx_types::{DocumentTitle, Tag};
 use myctx_ui::{
-    AliveGuard, ConfirmDialogSpec, ConfirmModal, GenCounter, Icon, IconName, IconSize, TimerSlot,
+    AliveGuard, ConfirmDialogSpec, ConfirmModal, FlashError, GenCounter, Icon, IconName, IconSize,
+    TimerSlot,
 };
 use myctx_wire::content::{ContentDocumentDetailResponse, UpdateContentDocumentRequest};
 use uuid::Uuid;
@@ -17,6 +18,7 @@ use super::model::{
 use super::secret_bar::InlineSecretController;
 use crate::editor::{EditorState, LocalDraftBackup, SaveBanner};
 use crate::pages::documents::history::HistoryMode;
+use crate::routes::FlashMessage;
 
 #[derive(Clone, Copy)]
 pub(super) struct EditorController {
@@ -53,7 +55,7 @@ pub(super) struct EditorController {
     pub upload_busy: ReadSignal<bool>,
     pub inline_secret: InlineSecretController,
     pub on_sync_url: Callback<(DocPanel, HistoryMode, Option<i32>, Option<i32>)>,
-    pub on_flash: Callback<String>,
+    pub on_flash: Callback<FlashMessage>,
     pub on_auth_err: Callback<ApiClientError>,
 }
 
@@ -77,7 +79,7 @@ impl EditorController {
         upload_busy: ReadSignal<bool>,
         inline_secret: InlineSecretController,
         on_sync_url: Callback<(DocPanel, HistoryMode, Option<i32>, Option<i32>)>,
-        on_flash: Callback<String>,
+        on_flash: Callback<FlashMessage>,
         on_auth_err: Callback<ApiClientError>,
     ) -> Self {
         let edit_load_gen = GenCounter::new();
@@ -176,10 +178,9 @@ impl EditorController {
             .try_with_value(|uid| save_local_draft(uid, self.id, backup))
             .unwrap_or(false);
         if failed && !self.backup_failed.get_value() {
-            let _ = self.on_flash.try_run(
-                "Could not back up the draft in this tab. Check that your edits save before leaving."
-                    .to_string(),
-            );
+            let _ = self.on_flash.try_run(FlashMessage::err(
+                "Could not back up the draft in this tab. Check that your edits save before leaving.",
+            ));
         }
         self.backup_failed.set_value(failed);
     }
@@ -396,10 +397,10 @@ impl EditorController {
                     if err.requires_auth_redirect() {
                         let _ = self.on_auth_err.try_run(err);
                     } else {
-                        let _ = self.on_flash.try_run(format!(
+                        let _ = self.on_flash.try_run(FlashMessage::err(format!(
                             "Could not load complete document for editing: {}",
                             err.message
-                        ));
+                        )));
                     }
                 }
             }
@@ -469,13 +470,13 @@ impl EditorController {
                     });
                     let _ = self
                         .on_flash
-                        .try_run("Reloaded latest version from server.".to_string());
+                        .try_run(FlashMessage::ok("Reloaded latest version from server."));
                 }
                 Err(err) => {
                     if err.requires_auth_redirect() {
                         let _ = self.on_auth_err.try_run(err);
                     } else {
-                        let _ = self.on_flash.try_run(err.message);
+                        let _ = self.on_flash.try_run(FlashMessage::err(err.message));
                     }
                 }
             }
@@ -599,41 +600,23 @@ pub(super) fn EditorBanners(edit: EditorController, on_copy_body: Callback<()>) 
                 </div>
             }.into_any()),
             SaveBanner::Error { message, ambiguous } => Some(view! {
-                <div class="flash flash-err reader-edit-alert" role="alert">
-                    <span class="flash-content">
-                        <span class="flash-icon"><Icon name=IconName::Alert size=IconSize::Sm /></span>
-                        <span>
-                            {if ambiguous {
-                                format!("{message} (reload to verify whether the server applied it)")
-                            } else {
-                                message
-                            }}
-                        </span>
-                    </span>
-                    <div class="reader-confirm-error-actions">
-                        <button
-                            type="button"
-                            class="btn btn-sm"
-                            on:click=move |_| edit.flush_save_now()
-                        >
-                            "Retry"
-                        </button>
-                        <button
-                            type="button"
-                            class="icon-btn"
-                            aria-label="Dismiss edit error"
-                            on:click=move |_| {
-                                edit.set_editor.update(|slot| {
-                                    if let Some(ed) = slot.as_mut() {
-                                        ed.banner = SaveBanner::Idle;
-                                    }
-                                });
+                <FlashError
+                    message=if ambiguous {
+                        format!("{message} (reload to verify whether the server applied it)")
+                    } else {
+                        message
+                    }
+                    extra_class="reader-edit-alert"
+                    on_retry=Callback::new(move |()| edit.flush_save_now())
+                    on_dismiss=Callback::new(move |()| {
+                        edit.set_editor.update(|slot| {
+                            if let Some(ed) = slot.as_mut() {
+                                ed.banner = SaveBanner::Idle;
                             }
-                        >
-                            <Icon name=IconName::Close size=IconSize::Sm />
-                        </button>
-                    </div>
-                </div>
+                        });
+                    })
+                    dismiss_label="Dismiss edit error"
+                />
             }.into_any()),
             _ => None,
         })}

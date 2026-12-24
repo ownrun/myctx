@@ -55,7 +55,6 @@
   --mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
   --accent-soft: var(--surface-subtle);
   --warn-soft: color-mix(in srgb, var(--warn) 12%, transparent);
-  --err-soft: color-mix(in srgb, var(--danger) 12%, transparent);
 }
 
 :root[data-theme="light"] {

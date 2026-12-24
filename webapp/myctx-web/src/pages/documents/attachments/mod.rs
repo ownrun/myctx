@@ -24,6 +24,7 @@ use self::engine::UploadController;
 use self::history::{FileHistoryAndModals, FileHistoryState};
 use self::list::{AttachmentFilterToolbar, AttachmentsTable};
 use self::upload_ui::{UploadHeaderSection, UploadStagingAndProgress};
+use crate::routes::FlashMessage;
 
 #[component]
 pub fn AttachmentsPanel(
@@ -40,7 +41,7 @@ pub fn AttachmentsPanel(
     on_upload_busy: Callback<bool>,
     on_preview: Callback<PreviewTarget>,
     on_reload_doc: Callback<()>,
-    on_flash: Callback<String>,
+    on_flash: Callback<FlashMessage>,
     on_auth_err: Callback<ApiClientError>,
 ) -> impl IntoView {
     let alive = AliveGuard::new();

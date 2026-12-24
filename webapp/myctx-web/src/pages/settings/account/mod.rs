@@ -10,9 +10,9 @@ use leptos::task::spawn_local;
 use myctx_http_client::{ApiClientError, ConsoleApi};
 use myctx_types::OidcProviderId;
 use myctx_ui::{
-    AliveGuard, ConfirmDialogSpec, ConfirmModal, CopyButton, CopyFeedback, FlashError, GenCounter,
-    Icon, IconName, IconSize, LoadingBox, SectionHead, format_relative_future,
-    format_relative_past,
+    AliveGuard, ConfirmDialogSpec, ConfirmModal, CopyButton, CopyFeedback, DropdownAlign,
+    DropdownMenu, DropdownOption, DropdownSize, DropdownVariant, FlashError, GenCounter, Icon,
+    IconName, IconSize, LoadingBox, SectionHead, format_relative_future, format_relative_past,
 };
 use myctx_wire::auth::{AuthAuditEntryView, AuthInfoResponse, AuthProviderView, WebSessionView};
 use strum::VariantArray;
@@ -21,7 +21,8 @@ use uuid::Uuid;
 use self::model::*;
 use crate::app::AppOverlayState;
 use crate::routes::{
-    AuditFilter, SettingsRoute, ThemeMode, is_auth_redirect_error, is_safe_external_nav_url,
+    AuditFilter, FlashMessage, SettingsRoute, ThemeMode, is_auth_redirect_error,
+    is_safe_external_nav_url,
 };
 
 #[component]
@@ -36,7 +37,7 @@ pub fn AccountSettingsView(
     theme: ReadSignal<ThemeMode>,
     set_theme: WriteSignal<ThemeMode>,
     on_signed_out: Callback<Option<String>>,
-    on_flash: impl Fn(String) + Copy + Send + Sync + 'static,
+    on_flash: Callback<FlashMessage>,
     on_auth_err: impl Fn(ApiClientError) + Copy + Send + Sync + 'static,
 ) -> impl IntoView {
     let alive = AliveGuard::new();
@@ -154,7 +155,7 @@ pub fn AccountSettingsView(
                 Ok(_) => {
                     if is_current {
                         let _ = on_signed_out.try_run(None);
-                        on_flash("Signed out.".to_string());
+                        let _ = on_flash.try_run(FlashMessage::ok("Signed out."));
                     } else {
                         if alive_tok.load(Ordering::Acquire) {
                             let _ = set_auth_info.try_update(|slot| {
@@ -164,7 +165,7 @@ pub fn AccountSettingsView(
                             });
                             load_auth();
                         }
-                        on_flash("Signed out browser session.".to_string());
+                        let _ = on_flash.try_run(FlashMessage::ok("Signed out browser session."));
                     }
                 }
                 Err(err) => {
@@ -174,7 +175,10 @@ pub fn AccountSettingsView(
                         if err.ambiguous && alive_tok.load(Ordering::Acquire) {
                             load_auth();
                         }
-                        on_flash(format!("Failed to sign out session: {}", err.message));
+                        let _ = on_flash.try_run(FlashMessage::err(format!(
+                            "Failed to sign out session: {}",
+                            err.message
+                        )));
                     }
                 }
             }
@@ -202,10 +206,10 @@ pub fn AccountSettingsView(
             match res {
                 Ok(resp) => {
                     let _ = on_signed_out.try_run(None);
-                    on_flash(format!(
+                    let _ = on_flash.try_run(FlashMessage::ok(format!(
                         "Signed out all browser sessions ({} revoked).",
                         resp.revoked_count
-                    ));
+                    )));
                 }
                 Err(err) => {
                     if is_auth_redirect_error(&err) {
@@ -214,7 +218,10 @@ pub fn AccountSettingsView(
                         if err.ambiguous && alive_tok.load(Ordering::Acquire) {
                             load_auth();
                         }
-                        on_flash(format!("Failed to sign out all sessions: {}", err.message));
+                        let _ = on_flash.try_run(FlashMessage::err(format!(
+                            "Failed to sign out all sessions: {}",
+                            err.message
+                        )));
                     }
                 }
             }
@@ -255,17 +262,24 @@ pub fn AccountSettingsView(
                         && let Some(window) = web_sys::window()
                     {
                         if window.location().assign(resp.authorize_url.trim()).is_err() {
-                            on_flash("Could not open the provider sign-in page.".to_string());
+                            let _ = on_flash.try_run(FlashMessage::err(
+                                "Could not open the provider sign-in page.",
+                            ));
                         }
                     } else {
-                        on_flash("Server returned an invalid provider redirect URL.".to_string());
+                        let _ = on_flash.try_run(FlashMessage::err(
+                            "Server returned an invalid provider redirect URL.",
+                        ));
                     }
                 }
                 Err(err) => {
                     if is_auth_redirect_error(&err) {
                         on_auth_err(err);
                     } else {
-                        on_flash(format!("Failed to start provider link: {}", err.message));
+                        let _ = on_flash.try_run(FlashMessage::err(format!(
+                            "Failed to start provider link: {}",
+                            err.message
+                        )));
                     }
                 }
             }
@@ -283,7 +297,9 @@ pub fn AccountSettingsView(
         let remaining_count =
             auth_info.with_untracked(|slot| slot.as_ref().map_or(0, |info| info.identities.len()));
         if remaining_count <= 1 {
-            on_flash("At least one sign-in identity is required.".to_string());
+            let _ = on_flash.try_run(FlashMessage::err(
+                "At least one sign-in identity is required.",
+            ));
             return;
         }
         let Some(client) = api_store.try_get_value() else {
@@ -310,7 +326,8 @@ pub fn AccountSettingsView(
                         });
                         load_auth();
                     }
-                    on_flash(format!("Unlinked identity {label}."));
+                    let _ =
+                        on_flash.try_run(FlashMessage::ok(format!("Unlinked identity {label}.")));
                 }
                 Err(err) => {
                     if is_auth_redirect_error(&err) {
@@ -319,7 +336,10 @@ pub fn AccountSettingsView(
                         if err.ambiguous && alive_tok.load(Ordering::Acquire) {
                             load_auth();
                         }
-                        on_flash(format!("Failed to unlink identity: {}", err.message));
+                        let _ = on_flash.try_run(FlashMessage::err(format!(
+                            "Failed to unlink identity: {}",
+                            err.message
+                        )));
                     }
                 }
             }
@@ -438,7 +458,9 @@ pub fn AccountSettingsView(
                                     copied=mcp_copy.signal()
                                     on_click=Callback::new(move |()| {
                                         mcp_copy.copy(&mcp_url_copy, move || {
-                                            on_flash("Unable to copy to clipboard.".to_string());
+                                            let _ = on_flash.try_run(FlashMessage::err(
+                                                "Unable to copy to clipboard.",
+                                            ));
                                         });
                                     })
                                 />
@@ -518,32 +540,59 @@ pub fn AccountSettingsView(
                             })}
 
                             <section class="section-block" aria-label="Sign-in">
-                                <div class="section-head">
-                                    <h2>"Sign-in"</h2>
+                                <SectionHead title="Sign-in">
                                     {(!provider_list.is_empty()).then(|| {
                                         let multi = provider_list.len() > 1;
                                         let provs_for_select = provider_list.clone();
                                         let provs_for_click = provider_list.clone();
                                         view! {
                                             <div class="section-head-actions">
-                                                {multi.then(|| view! {
-                                                    <select
-                                                        class="input input-sm"
-                                                        aria-label="Provider to link"
-                                                        disabled=move || linking_provider.get().is_some()
-                                                        prop:value=move || selected_link_provider.get()
-                                                        on:change=move |ev| set_selected_link_provider.set(event_target_value(&ev))
-                                                    >
-                                                        {provs_for_select.into_iter().map(|p| {
-                                                            let id_val = p.id.as_str().to_string();
-                                                            let lbl = if p.display_name.trim().is_empty() {
-                                                                id_val.clone()
-                                                            } else {
-                                                                p.display_name
-                                                            };
-                                                            view! { <option value=id_val>{lbl}</option> }
-                                                        }).collect_view()}
-                                                    </select>
+                                                {multi.then(|| {
+                                                    let provs_opts = provs_for_select.clone();
+                                                    let provs_lbl = provs_for_select;
+                                                    let provider_options = Signal::derive(move || {
+                                                        let cur = selected_link_provider.get();
+                                                        provs_opts
+                                                            .iter()
+                                                            .map(|p| {
+                                                                let id_val = p.id.as_str().to_string();
+                                                                let lbl = if p.display_name.trim().is_empty() {
+                                                                    id_val.clone()
+                                                                } else {
+                                                                    p.display_name.clone()
+                                                                };
+                                                                DropdownOption::new(id_val.clone(), lbl)
+                                                                    .checked(cur == id_val)
+                                                            })
+                                                            .collect::<Vec<_>>()
+                                                    });
+                                                    let provider_label = Signal::derive(move || {
+                                                        let cur = selected_link_provider.get();
+                                                        provs_lbl
+                                                            .iter()
+                                                            .find(|p| p.id.as_str() == cur)
+                                                            .map(|p| {
+                                                                if p.display_name.trim().is_empty() {
+                                                                    p.id.as_str().to_string()
+                                                                } else {
+                                                                    p.display_name.clone()
+                                                                }
+                                                            })
+                                                            .unwrap_or(cur)
+                                                    });
+                                                    view! {
+                                                        <DropdownMenu
+                                                            label=provider_label
+                                                            aria_label="Provider to link"
+                                                            sheet_title="Provider to link"
+                                                            options=provider_options
+                                                            disabled=Signal::derive(move || linking_provider.get().is_some())
+                                                            on_select=Callback::new(move |val: String| set_selected_link_provider.set(val))
+                                                            variant=DropdownVariant::Select
+                                                            size=DropdownSize::Sm
+                                                            align=DropdownAlign::Right
+                                                        />
+                                                    }
                                                 })}
                                                 <button
                                                     type="button"
@@ -573,7 +622,7 @@ pub fn AccountSettingsView(
                                             </div>
                                         }
                                     })}
-                                </div>
+                                </SectionHead>
 
                                 {prov_err.map(|msg| view! {
                                     <FlashError message=format!("Could not load sign-in providers: {msg}") />
@@ -670,8 +719,7 @@ pub fn AccountSettingsView(
                             </section>
 
                             <section class="section-block" aria-label="Browser sessions">
-                                <div class="section-head">
-                                    <h2>"Sessions"</h2>
+                                <SectionHead title="Sessions">
                                     {(session_count > 1).then(|| view! {
                                         <div class="section-head-actions">
                                             <button
@@ -698,7 +746,7 @@ pub fn AccountSettingsView(
                                             </button>
                                         </div>
                                     })}
-                                </div>
+                                </SectionHead>
 
                                 <div class="surface-box">
                                     {if info.sessions.is_empty() {

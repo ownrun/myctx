@@ -455,13 +455,11 @@ pub fn HistoryPanel(
                                 <LoadingBox message="Loading version history..." />
                             }.into_any(),
                             Some(Err(err)) => view! {
-                                <div class="flush-error-block">
-                                    <FlashError message=err.message />
-                                    <button type="button" class="btn btn-sm" on:click=move |_| load_versions_list()>
-                                        <Icon name=IconName::Refresh size=IconSize::Sm />
-                                        <span>"Retry"</span>
-                                    </button>
-                                </div>
+                                <FlashError
+                                    message=err.message
+                                    on_retry=Callback::new(move |()| load_versions_list())
+                                    retry_icon=true
+                                />
                             }.into_any(),
                             Some(Ok(list)) => {
                                 let hidden_earlier = list.hidden_earlier_versions;
@@ -489,17 +487,11 @@ pub fn HistoryPanel(
                             {move || match selected_detail.get() {
                                 None => view! { <p class="hint">"Select a revision from the panel on the right."</p> }.into_any(),
                                 Some(Err(err)) => view! {
-                                    <div class="flush-error-block">
-                                        <FlashError message=err.message />
-                                        <button
-                                            type="button"
-                                            class="btn btn-sm"
-                                            on:click=move |_| set_retry_tick.update(|n| *n += 1)
-                                        >
-                                            <Icon name=IconName::Refresh size=IconSize::Sm />
-                                            <span>"Retry"</span>
-                                        </button>
-                                    </div>
+                                    <FlashError
+                                        message=err.message
+                                        on_retry=Callback::new(move |()| set_retry_tick.update(|n| *n += 1))
+                                        retry_icon=true
+                                    />
                                 }.into_any(),
                                 Some(Ok(detail)) => {
                                     let base = base_state.get();
@@ -561,16 +553,10 @@ pub fn HistoryPanel(
                                     } else {
                                         match base {
                                             BaseVersionState::Failed { version: pv, message } => view! {
-                                                <div class="flush-error-block">
-                                                    <FlashError message=format!("Could not load base revision v{pv} for diff: {message}. Switch to Version view to inspect v{}.", detail.version) />
-                                                    <button
-                                                        type="button"
-                                                        class="btn btn-sm"
-                                                        on:click=move |_| set_retry_tick.update(|n| *n += 1)
-                                                    >
-                                                        "Retry"
-                                                    </button>
-                                                </div>
+                                                <FlashError
+                                                    message=format!("Could not load base revision v{pv} for diff: {message}. Switch to Version view to inspect v{}.", detail.version)
+                                                    on_retry=Callback::new(move |()| set_retry_tick.update(|n| *n += 1))
+                                                />
                                             }.into_any(),
                                             BaseVersionState::HiddenEarlier => view! {
                                                 <div class="history-inline-notice">

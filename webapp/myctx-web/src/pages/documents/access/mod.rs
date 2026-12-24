@@ -20,6 +20,7 @@ use myctx_wire::circles::{
 use myctx_wire::content::ContentDocumentDetailResponse;
 
 use self::model::{PendingAccessAction, merge_effective_people};
+use crate::routes::FlashMessage;
 
 #[component]
 pub fn AccessPanel(
@@ -28,7 +29,7 @@ pub fn AccessPanel(
     current_username: String,
     allowed_spaces: Signal<Vec<String>>,
     on_reload_doc: Callback<()>,
-    on_flash: Callback<String>,
+    on_flash: Callback<FlashMessage>,
     on_auth_err: Callback<ApiClientError>,
 ) -> impl IntoView {
     let alive = AliveGuard::new();
@@ -72,10 +73,9 @@ pub fn AccessPanel(
                         let _ = on_auth_err.try_run(err);
                         return;
                     }
-                    let _ = on_flash.try_run(
-                        "Could not load circles. People with access through circles may be missing."
-                            .to_string(),
-                    );
+                    let _ = on_flash.try_run(FlashMessage::err(
+                        "Could not load circles. People with access through circles may be missing.",
+                    ));
                 }
             }
         });
@@ -160,7 +160,7 @@ pub fn AccessPanel(
             let _ = set_pending_action.try_set(None);
             match res {
                 Ok(_) => {
-                    let _ = on_flash.try_run("Moved document to new space.".to_string());
+                    let _ = on_flash.try_run(FlashMessage::ok("Moved document to new space."));
                     let _ = on_reload_doc.try_run(());
                 }
                 Err(err) => {
@@ -234,7 +234,7 @@ pub fn AccessPanel(
                 Ok(_) => {
                     let _ = set_member_name.try_set(String::new());
                     let _ = set_member_role.try_set("read".to_string());
-                    let _ = on_flash.try_run("Member added.".to_string());
+                    let _ = on_flash.try_run(FlashMessage::ok("Member added."));
                     let _ = on_reload_doc.try_run(());
                 }
                 Err(err) => {
@@ -249,7 +249,7 @@ pub fn AccessPanel(
                             },
                         ));
                     } else {
-                        let _ = on_flash.try_run(err.message);
+                        let _ = on_flash.try_run(FlashMessage::err(err.message));
                     }
                 }
             }
@@ -264,12 +264,12 @@ pub fn AccessPanel(
         let member = match Username::parse_normalized(&member_name.get()) {
             Ok(m) => m,
             Err(err) => {
-                let _ = on_flash.try_run(err.to_string());
+                let _ = on_flash.try_run(FlashMessage::err(err.to_string()));
                 return;
             }
         };
         let Some(role) = AclRole::parse_case_insensitive(&member_role.get()) else {
-            let _ = on_flash.try_run("Invalid member role.".to_string());
+            let _ = on_flash.try_run(FlashMessage::err("Invalid member role."));
             return;
         };
         let doc_now = doc.get_untracked();
@@ -313,7 +313,7 @@ pub fn AccessPanel(
                     Ok(_) => {
                         let _ = set_circle_name.try_set(String::new());
                         let _ = set_circle_access.try_set("write".to_string());
-                        let _ = on_flash.try_run("Circle linked.".to_string());
+                        let _ = on_flash.try_run(FlashMessage::ok("Circle linked."));
                         let _ = on_reload_doc.try_run(());
                     }
                     Err(err) => {
@@ -327,7 +327,7 @@ pub fn AccessPanel(
                                 },
                             ));
                         } else {
-                            let _ = on_flash.try_run(err.message);
+                            let _ = on_flash.try_run(FlashMessage::err(err.message));
                         }
                     }
                 }
@@ -342,12 +342,12 @@ pub fn AccessPanel(
         let circle = match CircleName::try_new(circle_name.get()) {
             Ok(c) => c,
             Err(err) => {
-                let _ = on_flash.try_run(err.to_string());
+                let _ = on_flash.try_run(FlashMessage::err(err.to_string()));
                 return;
             }
         };
         let Some(access) = CircleAccess::parse_case_insensitive(&circle_access.get()) else {
-            let _ = on_flash.try_run("Invalid circle access level selected.".to_string());
+            let _ = on_flash.try_run(FlashMessage::err("Invalid circle access level selected."));
             return;
         };
         if doc.get_untracked().has_secret {
@@ -391,14 +391,14 @@ pub fn AccessPanel(
             let _ = set_pending_action.try_set(None);
             match res {
                 Ok(_) => {
-                    let _ = on_flash.try_run("Updated member role.".to_string());
+                    let _ = on_flash.try_run(FlashMessage::ok("Updated member role."));
                     let _ = on_reload_doc.try_run(());
                 }
                 Err(err) => {
                     if err.requires_auth_redirect() {
                         let _ = on_auth_err.try_run(err);
                     } else {
-                        let _ = on_flash.try_run(err.message);
+                        let _ = on_flash.try_run(FlashMessage::err(err.message));
                     }
                 }
             }
@@ -455,18 +455,18 @@ pub fn AccessPanel(
                     let _ = set_pending_action.try_set(None);
                     match res {
                         Ok(_) => {
-                            let _ = on_flash.try_run(if is_self {
-                                "Left document.".to_string()
+                            let _ = on_flash.try_run(FlashMessage::ok(if is_self {
+                                "Left document."
                             } else {
-                                "Removed member.".to_string()
-                            });
+                                "Removed member."
+                            }));
                             let _ = on_reload_doc.try_run(());
                         }
                         Err(err) => {
                             if err.requires_auth_redirect() {
                                 let _ = on_auth_err.try_run(err);
                             } else {
-                                let _ = on_flash.try_run(err.message);
+                                let _ = on_flash.try_run(FlashMessage::err(err.message));
                             }
                         }
                     }
@@ -496,14 +496,14 @@ pub fn AccessPanel(
                     let _ = set_pending_action.try_set(None);
                     match res {
                         Ok(_) => {
-                            let _ = on_flash.try_run("Unlinked circle.".to_string());
+                            let _ = on_flash.try_run(FlashMessage::ok("Unlinked circle."));
                             let _ = on_reload_doc.try_run(());
                         }
                         Err(err) => {
                             if err.requires_auth_redirect() {
                                 let _ = on_auth_err.try_run(err);
                             } else {
-                                let _ = on_flash.try_run(err.message);
+                                let _ = on_flash.try_run(FlashMessage::err(err.message));
                             }
                         }
                     }
@@ -1085,14 +1085,14 @@ pub fn AccessPanel(
                                                                     let _ = set_busy_row.try_set(None);
                                                                     match res {
                                                                         Ok(_) => {
-                                                                            let _ = on_flash.try_run("Updated circle access.".to_string());
+                                                                            let _ = on_flash.try_run(FlashMessage::ok("Updated circle access."));
                                                                             let _ = on_reload_doc.try_run(());
                                                                         }
                                                                         Err(err) => {
                                                                             if err.requires_auth_redirect() {
                                                                                 let _ = on_auth_err.try_run(err);
                                                                             } else {
-                                                                                let _ = on_flash.try_run(err.message);
+                                                                                let _ = on_flash.try_run(FlashMessage::err(err.message));
                                                                             }
                                                                         }
                                                                     }

@@ -22,7 +22,7 @@ use super::model::{
     paperless_preview_key, recompute_thread_aggregate, resolve_cached_external_key,
 };
 use super::state::FeedState;
-use crate::routes::{FeedStatusFilter, is_auth_redirect_error};
+use crate::routes::{FeedStatusFilter, FlashMessage, is_auth_redirect_error};
 
 impl FeedState {
     pub(super) fn mark_mutation_completed(self) {
@@ -1016,7 +1016,7 @@ impl FeedState {
             }
             match result {
                 Ok(()) => {
-                    let _ = self.on_flash.try_run("Restored to New.".to_string());
+                    let _ = self.on_flash.try_run(FlashMessage::ok("Restored to New."));
                     if from_preview
                         && self.selected_key.get_untracked().as_ref() == Some(&key)
                         && !matches!(
@@ -1146,13 +1146,15 @@ impl FeedState {
                 self.mark_mutation_completed();
             }
             if failed == 0 && restored > 0 {
-                let _ = self.on_flash.try_run("Undid skip.".to_string());
+                let _ = self.on_flash.try_run(FlashMessage::ok("Undid skip."));
             } else if restored > 0 {
+                let _ = self.on_flash.try_run(FlashMessage::err(format!(
+                    "Restored {restored} item(s); {failed} failed."
+                )));
+            } else if let Some(msg) = first_err {
                 let _ = self
                     .on_flash
-                    .try_run(format!("Restored {restored} item(s); {failed} failed."));
-            } else if let Some(msg) = first_err {
-                let _ = self.on_flash.try_run(format!("Could not undo skip: {msg}"));
+                    .try_run(FlashMessage::err(format!("Could not undo skip: {msg}")));
             }
         });
     }
@@ -1378,7 +1380,12 @@ impl FeedState {
                     open_document_id: None,
                 }));
             } else {
-                let _ = self.on_flash.try_run(msg);
+                let flash = if failed > 0 {
+                    FlashMessage::err(msg)
+                } else {
+                    FlashMessage::ok(msg)
+                };
+                let _ = self.on_flash.try_run(flash);
             }
         });
     }

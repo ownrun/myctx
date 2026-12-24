@@ -34,7 +34,7 @@ use self::toolbar::{
 };
 use crate::app::AppOverlayState;
 use crate::components::ResolvedShellTopbar;
-use crate::routes::{ConsoleRoute, SettingsRoute};
+use crate::routes::{ConsoleRoute, FlashMessage, SettingsRoute};
 use crate::search_preview::{PreviewFetchState, PreviewHandoffSlot, SearchPreviewHandle};
 
 #[component]
@@ -54,7 +54,7 @@ pub fn DocumentsView(
     on_update_route: Callback<(ConsoleRoute, bool)>,
     on_open: Callback<(Uuid, Option<SearchMatch>)>,
     on_recent_loaded: Callback<Vec<ContentDocumentSummary>>,
-    on_flash: Callback<String>,
+    on_flash: Callback<FlashMessage>,
     on_auth_err: Callback<ApiClientError>,
 ) -> impl IntoView {
     let alive = AliveGuard::new();
@@ -369,7 +369,9 @@ pub fn DocumentsView(
 
     let toggle_tag = move |tag_val: String| {
         let Some(next) = toggle_tag_list(tags.get_untracked(), tag_val) else {
-            let _ = on_flash.try_run(format!("You can filter by at most {MAX_FILTER_TAGS} tags."));
+            let _ = on_flash.try_run(FlashMessage::err(format!(
+                "You can filter by at most {MAX_FILTER_TAGS} tags."
+            )));
             return;
         };
         emit_route(

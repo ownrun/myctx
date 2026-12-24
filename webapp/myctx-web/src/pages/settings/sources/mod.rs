@@ -20,7 +20,7 @@ use self::imap_form::ImapSourceEditor;
 pub use self::model::*;
 use self::paperless_form::PaperlessSourceEditor;
 use crate::app::ShellContext;
-use crate::routes::{SettingsRoute, SourceRouteTarget, is_auth_redirect_error};
+use crate::routes::{FlashMessage, SettingsRoute, SourceRouteTarget, is_auth_redirect_error};
 
 #[component]
 pub fn SourcesSettingsView(
@@ -36,7 +36,7 @@ pub fn SourcesSettingsView(
     on_replace_route: Callback<SettingsRoute>,
     on_open_feed_source: Callback<Option<Uuid>>,
     on_sources_synced: Callback<()>,
-    on_flash: impl Fn(String) + Copy + Send + Sync + 'static,
+    on_flash: Callback<FlashMessage>,
     on_auth_err: impl Fn(ApiClientError) + Copy + Send + Sync + 'static,
 ) -> impl IntoView {
     let alive = AliveGuard::new();
@@ -136,9 +136,9 @@ pub fn SourcesSettingsView(
                         });
                         let doc_word = if count == 1 { "document" } else { "documents" };
                         let tag_word = if tag_len == 1 { "tag" } else { "tags" };
-                        on_flash(format!(
+                        let _ = on_flash.try_run(FlashMessage::ok(format!(
                             "Connected to \"{name}\" - {count} {doc_word} accessible ({tag_len} {tag_word})."
-                        ));
+                        )));
                     } else {
                         let folders = test_res
                             .folders()
@@ -149,19 +149,19 @@ pub fn SourcesSettingsView(
                             m.insert(id, folders);
                         });
                         let folder_word = if folder_len == 1 { "folder" } else { "folders" };
-                        on_flash(format!(
+                        let _ = on_flash.try_run(FlashMessage::ok(format!(
                             "Connected to \"{name}\" - found {folder_len} {folder_word}."
-                        ));
+                        )));
                     }
                 }
                 Err(err) => {
                     if is_auth_redirect_error(&err) {
                         on_auth_err(err);
                     } else {
-                        on_flash(format!(
+                        let _ = on_flash.try_run(FlashMessage::err(format!(
                             "Connection test failed for \"{name}\": {}",
                             err.message
-                        ));
+                        )));
                     }
                 }
             }
@@ -217,17 +217,20 @@ pub fn SourcesSettingsView(
                     if o.skipped_oversized > 0 {
                         parts.push(format!("{} oversized", o.skipped_oversized));
                     }
-                    on_flash(format!(
+                    let _ = on_flash.try_run(FlashMessage::ok(format!(
                         "Synced \"{}\": {}.",
                         o.source_name,
                         parts.join(", ")
-                    ));
+                    )));
                 }
                 Err(err) => {
                     if is_auth_redirect_error(&err) {
                         on_auth_err(err);
                     } else {
-                        on_flash(format!("Sync failed for \"{name}\": {}", err.message));
+                        let _ = on_flash.try_run(FlashMessage::err(format!(
+                            "Sync failed for \"{name}\": {}",
+                            err.message
+                        )));
                     }
                 }
             }
@@ -251,7 +254,10 @@ pub fn SourcesSettingsView(
             let res = client.toggle_source(id).await;
             if !alive_tok.load(Ordering::Acquire) {
                 if let Err(err) = res {
-                    on_flash(format!("Could not update \"{name}\": {}", err.message));
+                    let _ = on_flash.try_run(FlashMessage::err(format!(
+                        "Could not update \"{name}\": {}",
+                        err.message
+                    )));
                 }
                 return;
             }
@@ -263,20 +269,23 @@ pub fn SourcesSettingsView(
                             slot.enabled = toggle_res.enabled;
                         }
                     });
-                    on_flash(format!(
+                    let _ = on_flash.try_run(FlashMessage::ok(format!(
                         "\"{name}\" {}.",
                         if toggle_res.enabled {
                             "resumed"
                         } else {
                             "paused"
                         }
-                    ));
+                    )));
                 }
                 Err(err) => {
                     if is_auth_redirect_error(&err) {
                         on_auth_err(err);
                     } else {
-                        on_flash(format!("Could not update \"{name}\": {}", err.message));
+                        let _ = on_flash.try_run(FlashMessage::err(format!(
+                            "Could not update \"{name}\": {}",
+                            err.message
+                        )));
                     }
                 }
             }
@@ -300,7 +309,10 @@ pub fn SourcesSettingsView(
             let res = client.delete_source(id).await;
             if !alive_tok.load(Ordering::Acquire) {
                 if let Err(err) = res {
-                    on_flash(format!("Failed to delete \"{name}\": {}", err.message));
+                    let _ = on_flash.try_run(FlashMessage::err(format!(
+                        "Failed to delete \"{name}\": {}",
+                        err.message
+                    )));
                 }
                 return;
             }
@@ -324,13 +336,16 @@ pub fn SourcesSettingsView(
                     if route_target.get_untracked() == Some(SourceRouteTarget::Edit(id)) {
                         let _ = on_select_route.try_run(SettingsRoute::sources(None));
                     }
-                    on_flash(format!("Deleted \"{name}\"."));
+                    let _ = on_flash.try_run(FlashMessage::ok(format!("Deleted \"{name}\".")));
                 }
                 Err(err) => {
                     if is_auth_redirect_error(&err) {
                         on_auth_err(err);
                     } else {
-                        on_flash(format!("Failed to delete \"{name}\": {}", err.message));
+                        let _ = on_flash.try_run(FlashMessage::err(format!(
+                            "Failed to delete \"{name}\": {}",
+                            err.message
+                        )));
                     }
                 }
             }
@@ -367,7 +382,10 @@ pub fn SourcesSettingsView(
             };
             if !alive_tok.load(Ordering::Acquire) {
                 if let Err(err) = res {
-                    on_flash(format!("Failed to save connector: {}", err.message));
+                    let _ = on_flash.try_run(FlashMessage::err(format!(
+                        "Failed to save connector: {}",
+                        err.message
+                    )));
                 }
                 return;
             }
@@ -393,14 +411,20 @@ pub fn SourcesSettingsView(
                             let _ = on_select_route.try_run(SettingsRoute::sources(None));
                         }
                         if saved.is_paperless() {
-                            on_flash(format!("Saved changes to \"{}\".", saved.name));
+                            let _ = on_flash.try_run(FlashMessage::ok(format!(
+                                "Saved changes to \"{}\".",
+                                saved.name
+                            )));
                         } else if saved.sync_mode == SyncModeWire::Auto {
-                            on_flash(format!(
+                            let _ = on_flash.try_run(FlashMessage::ok(format!(
                                 "Saved \"{}\" (Auto-import to Documents).",
                                 saved.name
-                            ));
+                            )));
                         } else {
-                            on_flash(format!("Saved \"{}\" (Triage in Feed).", saved.name));
+                            let _ = on_flash.try_run(FlashMessage::ok(format!(
+                                "Saved \"{}\" (Triage in Feed).",
+                                saved.name
+                            )));
                         }
                     } else {
                         let created_id = saved.id;
@@ -422,7 +446,10 @@ pub fn SourcesSettingsView(
                     } else if same_editor {
                         let _ = set_editor_error.try_set(Some(err.message));
                     } else {
-                        on_flash(format!("Failed to save connector: {}", err.message));
+                        let _ = on_flash.try_run(FlashMessage::err(format!(
+                            "Failed to save connector: {}",
+                            err.message
+                        )));
                     }
                 }
             }

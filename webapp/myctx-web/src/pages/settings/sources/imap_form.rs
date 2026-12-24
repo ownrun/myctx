@@ -751,6 +751,7 @@ pub(super) fn ImapSourceEditor(
                                                             type="button"
                                                             class="pill"
                                                             class:pill-selected=active
+                                                            disabled=is_busy
                                                             on:click=move |_| toggle_folder(f_click.clone())
                                                         >
                                                             <Icon name=if active { IconName::Check } else { IconName::Plus } size=IconSize::Sm />
@@ -811,6 +812,7 @@ pub(super) fn ImapSourceEditor(
                                                                 id=format!("rule-from-{row_id}")
                                                                 type="text"
                                                                 placeholder="school-portal.example"
+                                                                disabled=is_busy
                                                                 prop:value=row.from
                                                                 on:input=move |ev| {
                                                                     let v = event_target_value(&ev);
@@ -828,6 +830,7 @@ pub(super) fn ImapSourceEditor(
                                                                 id=format!("rule-tags-{row_id}")
                                                                 type="text"
                                                                 placeholder="school, kids"
+                                                                disabled=is_busy
                                                                 prop:value=row.tags
                                                                 on:input=move |ev| {
                                                                     let v = event_target_value(&ev);
@@ -843,6 +846,7 @@ pub(super) fn ImapSourceEditor(
                                                             type="button"
                                                             class="icon-btn rule-remove"
                                                             aria-label="Remove rule"
+                                                            disabled=is_busy
                                                             on:click=move |_| {
                                                                 set_rules.update(|list| list.retain(|r| r.id != row_id));
                                                             }
@@ -1085,19 +1089,19 @@ pub(super) fn ImapSourceEditor(
                             <div class="danger-zone-copy">
                                 <span class="danger-zone-title">"Danger zone"</span>
                                 <span class="hint">
-                                    "Stop syncing and permanently remove encrypted credentials for this source."
+                                    "Stop syncing and permanently remove encrypted credentials for this connector."
                                 </span>
                             </div>
                             <button
                                 type="button"
-                                class="btn btn-danger"
+                                class="btn btn-sm btn-danger"
                                 disabled=is_busy
                                 on:click=move |_| {
                                     let _ = on_delete.try_run(src_delete.clone());
                                 }
                             >
                                 <Icon name=IconName::Trash size=IconSize::Sm />
-                                <span>"Delete source"</span>
+                                <span>"Delete connector"</span>
                             </button>
                         </section>
                     }

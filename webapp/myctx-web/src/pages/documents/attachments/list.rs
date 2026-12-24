@@ -11,6 +11,7 @@ use uuid::Uuid;
 
 use super::engine::UploadController;
 use super::model::{count_attachment_kinds, filter_attachments};
+use crate::routes::FlashMessage;
 
 #[component]
 pub(super) fn AttachmentFilterToolbar(
@@ -114,7 +115,7 @@ pub(super) fn AttachmentsTable(
     on_preview: Callback<PreviewTarget>,
     on_toggle_history: Callback<Uuid>,
     on_request_protect: Callback<(Uuid, String, bool)>,
-    on_flash: Callback<String>,
+    on_flash: Callback<FlashMessage>,
 ) -> impl IntoView {
     let filtered_files = Signal::derive(move || {
         let all_list = files.get();
@@ -239,7 +240,7 @@ fn AttachmentRow(
     on_preview: Callback<PreviewTarget>,
     on_toggle_history: Callback<Uuid>,
     on_request_protect: Callback<(Uuid, String, bool)>,
-    on_flash: Callback<String>,
+    on_flash: Callback<FlashMessage>,
 ) -> impl IntoView {
     let fid = file.id;
     let row_id = format!("attachment-row-{fid}");
@@ -298,11 +299,11 @@ fn AttachmentRow(
                                 w.navigator().clipboard().write_text(uri),
                                 move |copied| {
                                     let message = if copied {
-                                        "External URI copied."
+                                        FlashMessage::ok("External URI copied.")
                                     } else {
-                                        "Could not copy external URI."
+                                        FlashMessage::err("Unable to copy to clipboard.")
                                     };
-                                    let _ = on_flash.try_run(message.to_string());
+                                    let _ = on_flash.try_run(message);
                                 },
                             );
                         }
@@ -477,11 +478,11 @@ fn AttachmentRow(
                                         w.navigator().clipboard().write_text(&uri),
                                         move |copied| {
                                             let message = if copied {
-                                                "External URI copied."
+                                                FlashMessage::ok("External URI copied.")
                                             } else {
-                                                "Could not copy external URI."
+                                                FlashMessage::err("Unable to copy to clipboard.")
                                             };
-                                            let _ = on_flash.try_run(message.to_string());
+                                            let _ = on_flash.try_run(message);
                                         },
                                     );
                                 }

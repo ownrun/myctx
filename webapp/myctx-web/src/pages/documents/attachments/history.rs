@@ -3,9 +3,14 @@ use std::sync::atomic::Ordering;
 use leptos::prelude::*;
 use leptos::task::spawn_local;
 use myctx_http_client::{ApiClientError, ConsoleApi, build_file_download_url};
-use myctx_ui::{AliveGuard, ConfirmDialogSpec, ConfirmModal, GenCounter, format_relative_past};
+use myctx_ui::{
+    AliveGuard, ConfirmDialogSpec, ConfirmModal, FlashError, GenCounter, LoadingBox,
+    format_relative_past,
+};
 use myctx_wire::content::FileVersionsResponse;
 use uuid::Uuid;
+
+use crate::routes::FlashMessage;
 
 #[derive(Clone, Copy)]
 pub(super) struct FileHistoryState {
@@ -25,7 +30,7 @@ pub(super) struct FileHistoryState {
     pub confirm_restore_file: ReadSignal<Option<(Uuid, Uuid, i32, String)>>,
     pub set_confirm_restore_file: WriteSignal<Option<(Uuid, Uuid, i32, String)>>,
     pub on_reload_doc: Callback<()>,
-    pub on_flash: Callback<String>,
+    pub on_flash: Callback<FlashMessage>,
     pub on_auth_err: Callback<ApiClientError>,
 }
 
@@ -34,7 +39,7 @@ impl FileHistoryState {
         api_store: StoredValue<ConsoleApi>,
         alive: AliveGuard,
         on_reload_doc: Callback<()>,
-        on_flash: Callback<String>,
+        on_flash: Callback<FlashMessage>,
         on_auth_err: Callback<ApiClientError>,
     ) -> Self {
         let hist_gen = GenCounter::new();
@@ -113,7 +118,7 @@ impl FileHistoryState {
                     if err.requires_auth_redirect() {
                         let _ = on_auth_err.try_run(err);
                     } else if append {
-                        let _ = on_flash.try_run(err.message);
+                        let _ = on_flash.try_run(FlashMessage::err(err.message));
                     } else {
                         let _ = set_file_history.try_set(Some(Err(err)));
                     }
@@ -166,18 +171,18 @@ pub(super) fn FileHistoryAndModals(
             let _ = history.set_confirm_protect.try_set(None);
             match res {
                 Ok(_) => {
-                    let _ = history.on_flash.try_run(if was_secret {
-                        "Removed secret protection from file.".to_string()
+                    let _ = history.on_flash.try_run(FlashMessage::ok(if was_secret {
+                        "Removed secret protection from file."
                     } else {
-                        "Marked file as secret.".to_string()
-                    });
+                        "Marked file as secret."
+                    }));
                     let _ = history.on_reload_doc.try_run(());
                 }
                 Err(err) => {
                     if err.requires_auth_redirect() {
                         let _ = history.on_auth_err.try_run(err);
                     } else {
-                        let _ = history.on_flash.try_run(err.message);
+                        let _ = history.on_flash.try_run(FlashMessage::err(err.message));
                     }
                 }
             }
@@ -206,9 +211,9 @@ pub(super) fn FileHistoryAndModals(
             let _ = history.set_busy_file.try_set(None);
             match res {
                 Ok(_) => {
-                    let _ = history
-                        .on_flash
-                        .try_run(format!("Restored file revision rev {rev_num}."));
+                    let _ = history.on_flash.try_run(FlashMessage::ok(format!(
+                        "Restored file revision rev {rev_num}."
+                    )));
                     let _ = history.set_open_history_file.try_set(None);
                     let _ = history.on_reload_doc.try_run(());
                 }
@@ -216,7 +221,7 @@ pub(super) fn FileHistoryAndModals(
                     if err.requires_auth_redirect() {
                         let _ = history.on_auth_err.try_run(err);
                     } else {
-                        let _ = history.on_flash.try_run(err.message);
+                        let _ = history.on_flash.try_run(FlashMessage::err(err.message));
                     }
                 }
             }
@@ -293,7 +298,7 @@ pub(super) fn FileHistoryAndModals(
                     Some(Ok(resp)) if resp.versions.is_empty() => 2u8,
                     Some(Ok(_)) => 3u8,
                 }) {
-                    0 => view! { <p class="muted">"Loading versions..."</p> }.into_any(),
+                    0 => view! { <LoadingBox message="Loading versions..." /> }.into_any(),
                     1 => {
                         let msg = history
                             .file_history
@@ -302,16 +307,12 @@ pub(super) fn FileHistoryAndModals(
                                 _ => String::new(),
                             });
                         view! {
-                            <div class="banner banner-err">
-                                <span>{msg}</span>
-                                <button
-                                    type="button"
-                                    class="btn btn-sm"
-                                    on:click=move |_| history.load_file_history(root_fid, None, false)
-                                >
-                                    "Retry"
-                                </button>
-                            </div>
+                            <FlashError
+                                message=msg
+                                on_retry=Callback::new(move |()| {
+                                    history.load_file_history(root_fid, None, false);
+                                })
+                            />
                         }
                         .into_any()
                     }

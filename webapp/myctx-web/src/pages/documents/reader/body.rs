@@ -17,7 +17,7 @@ use super::edit::EditorController;
 use super::model::DocPanel;
 use super::secret_bar::{InlineSecretController, InlineSecretSection};
 use crate::editor::SaveBanner;
-use crate::routes::ConsoleRoute;
+use crate::routes::{ConsoleRoute, FlashMessage};
 
 #[component]
 pub(super) fn ReaderDocActionBar(
@@ -187,7 +187,7 @@ pub(super) fn ReaderReadContent(
     on_open_panel: Callback<DocPanel>,
     on_navigate_href: Callback<String>,
     on_navigate: Callback<ConsoleRoute>,
-    on_flash: Callback<String>,
+    on_flash: Callback<FlashMessage>,
     on_auth_err: Callback<ApiClientError>,
 ) -> impl IntoView {
     view! {
@@ -307,7 +307,7 @@ pub(super) fn ReaderReadContent(
                                         if err.requires_auth_redirect() {
                                             let _ = on_auth_err.try_run(err);
                                         } else {
-                                            let _ = on_flash.try_run(err.message);
+                                            let _ = on_flash.try_run(FlashMessage::err(err.message));
                                         }
                                     }
                                 }

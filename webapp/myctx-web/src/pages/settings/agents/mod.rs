@@ -11,8 +11,8 @@ use leptos::task::spawn_local;
 use myctx_http_client::{ApiClientError, ConsoleApi};
 use myctx_types::{AgentId, AgentName, CircleName};
 use myctx_ui::{
-    AliveGuard, ConfirmDialogSpec, ConfirmModal, GenCounter, Icon, IconName, IconSize, TimerSlot,
-    consume_spa_click,
+    AliveGuard, ConfirmDialogSpec, ConfirmModal, EmptyState, FlashError, GenCounter, Icon,
+    IconName, IconSize, LoadingBox, TimerSlot, consume_spa_click,
 };
 use myctx_wire::agents::{
     AgentDocumentsPage, AgentDocumentsQuery, AgentLimitsRequest, AgentView, ApprovalDecision,
@@ -28,7 +28,7 @@ use super::approvals::{
 };
 use crate::app::{AppOverlayState, ShellContext};
 use crate::components::{SidebarExpandButton, TopbarSearchButton};
-use crate::routes::{SettingsRoute, is_auth_redirect_error};
+use crate::routes::{FlashMessage, SettingsRoute, is_auth_redirect_error};
 
 #[component]
 pub fn AgentsSettingsView(
@@ -40,7 +40,7 @@ pub fn AgentsSettingsView(
     on_select_route: Callback<SettingsRoute>,
     on_replace_route: Callback<SettingsRoute>,
     on_open_doc: Callback<Uuid>,
-    on_flash: impl Fn(String) + Copy + Send + Sync + 'static,
+    on_flash: Callback<FlashMessage>,
     on_auth_err: impl Fn(ApiClientError) + Copy + Send + Sync + 'static,
 ) -> impl IntoView {
     let alive = AliveGuard::new();
@@ -462,7 +462,9 @@ pub fn AgentsSettingsView(
                         let _ = set_renaming.try_set(false);
                         load_agents();
                     }
-                    on_flash(format!("Renamed agent to \"{next_name}\"."));
+                    let _ = on_flash.try_run(FlashMessage::ok(format!(
+                        "Renamed agent to \"{next_name}\"."
+                    )));
                 }
                 Err(err) => {
                     if is_auth_redirect_error(&err) {
@@ -473,7 +475,10 @@ pub fn AgentsSettingsView(
                         }
                         let _ = set_action_error.try_set(Some(err.message));
                     } else {
-                        on_flash(format!("Could not rename agent: {}", err.message));
+                        let _ = on_flash.try_run(FlashMessage::err(format!(
+                            "Could not rename agent: {}",
+                            err.message
+                        )));
                     }
                 }
             }
@@ -543,7 +548,7 @@ pub fn AgentsSettingsView(
                         let _ = set_edit_snapshot.try_set(None);
                         load_agents();
                     }
-                    on_flash("Agent access updated.".to_string());
+                    let _ = on_flash.try_run(FlashMessage::ok("Agent access updated."));
                 }
                 Err(err) => {
                     if is_auth_redirect_error(&err) {
@@ -559,7 +564,10 @@ pub fn AgentsSettingsView(
                         }
                         let _ = set_action_error.try_set(Some(err.message));
                     } else {
-                        on_flash(format!("Could not update agent access: {}", err.message));
+                        let _ = on_flash.try_run(FlashMessage::err(format!(
+                            "Could not update agent access: {}",
+                            err.message
+                        )));
                     }
                 }
             }
@@ -592,7 +600,10 @@ pub fn AgentsSettingsView(
                     if alive_tok.load(Ordering::Acquire) {
                         load_agents();
                     }
-                    on_flash(format!("Forgot saved agent name \"{}\".", pending.label));
+                    let _ = on_flash.try_run(FlashMessage::ok(format!(
+                        "Forgot saved agent name \"{}\".",
+                        pending.label
+                    )));
                 }
                 Err(err) => {
                     if is_auth_redirect_error(&err) {
@@ -601,7 +612,10 @@ pub fn AgentsSettingsView(
                         if err.ambiguous && alive_tok.load(Ordering::Acquire) {
                             load_agents();
                         }
-                        on_flash(format!("Could not forget agent: {}", err.message));
+                        let _ = on_flash.try_run(FlashMessage::err(format!(
+                            "Could not forget agent: {}",
+                            err.message
+                        )));
                     }
                 }
             }
@@ -810,19 +824,43 @@ pub fn AgentsSettingsView(
                 </header>
 
                 {move || load_error.get().map(|err| view! {
-                    <p role="alert">{format!("Could not load agents: {}", err.message)}</p>
+                    <FlashError
+                        message=format!("Could not load agents: {}", err.message)
+                        on_retry=Callback::new(move |()| {
+                            if !loading.get_untracked() && !saving.get_untracked() {
+                                load_agents();
+                            }
+                        })
+                    />
                 })}
 
                 {move || (secrets_enabled && selected_agent_id.get().is_none()).then(|| approvals_error.get().map(|err| view! {
-                    <p role="alert">{format!("Could not load secret approvals: {}", err.message)}</p>
+                    <FlashError
+                        message=format!("Could not load secret approvals: {}", err.message)
+                        on_retry=Callback::new(move |()| {
+                            if !approvals_loading.get_untracked() && !saving.get_untracked() {
+                                refresh_approvals_only();
+                            }
+                        })
+                    />
                 }))}
 
                 {move || (secrets_enabled && selected_agent_id.get().is_none()).then(|| inactive_error.get().map(|msg| view! {
-                    <p role="alert">{format!("Could not load saved agent names: {msg}")}</p>
+                    <FlashError
+                        message=format!("Could not load saved agent names: {msg}")
+                        on_retry=Callback::new(move |()| {
+                            if !loading.get_untracked() && !saving.get_untracked() {
+                                load_agents();
+                            }
+                        })
+                    />
                 }))}
 
                 {move || action_error.get().map(|err| view! {
-                    <p role="alert">{err}</p>
+                    <FlashError
+                        message=err
+                        on_dismiss=Callback::new(move |()| set_action_error.set(None))
+                    />
                 })}
 
                 {move || {
@@ -861,15 +899,16 @@ pub fn AgentsSettingsView(
                                     </>
                                 }.into_any();
                             }
-                            return view! {
-                                <p>
-                                    {if !loaded.get() || loading.get() {
-                                        "Loading access..."
-                                    } else {
-                                        "This agent is unavailable."
-                                    }}
-                                </p>
-                            }.into_any();
+                            return if !loaded.get() || loading.get() {
+                                view! { <LoadingBox message="Loading access..." /> }.into_any()
+                            } else {
+                                view! {
+                                    <EmptyState
+                                        title="This agent is unavailable."
+                                        description="It may have disconnected or belong to another account."
+                                    />
+                                }.into_any()
+                            };
                         };
 
                         let connected = is_agent_connected(&agent, cur_now);
@@ -1318,6 +1357,7 @@ pub fn AgentsSettingsView(
                                         return ().into_any();
                                     }
                                     let aid_s = agent_id_search.clone();
+                                    let aid_retry_store = StoredValue::new(agent_id_search.clone());
                                     let aid_prev_store = StoredValue::new(agent_id_prev.clone());
                                     let aid_next_store = StoredValue::new(agent_id_next.clone());
                                     let agent_rows_store = StoredValue::new(agent_for_rows.clone());
@@ -1385,11 +1425,34 @@ pub fn AgentsSettingsView(
                                             })}
 
                                             {move || browse_error.get().map(|err| view! {
-                                                <p role="alert">{err}</p>
+                                                <FlashError
+                                                    message=err
+                                                    on_retry=Callback::new(move |()| {
+                                                        if browse_loading.get_untracked() || saving.get_untracked() {
+                                                            return;
+                                                        }
+                                                        if editing.get_untracked() {
+                                                            if let Some(aid_retry) = aid_retry_store.try_get_value() {
+                                                                let exp_rev = edit_snapshot
+                                                                    .get_untracked()
+                                                                    .map_or(agent_revision, |s| s.revision);
+                                                                browse_agent_docs(
+                                                                    aid_retry,
+                                                                    exp_rev,
+                                                                    doc_query.get_untracked(),
+                                                                    doc_offset.get_untracked(),
+                                                                    true,
+                                                                );
+                                                            }
+                                                        } else {
+                                                            load_agents();
+                                                        }
+                                                    })
+                                                />
                                             })}
 
                                             {move || match page_state.get() {
-                                                1 => view! { <p role="status">"Loading access..."</p> }.into_any(),
+                                                1 => view! { <LoadingBox message="Loading access..." /> }.into_any(),
                                                 2 => view! {
                                                     <>
                                                         <table>
@@ -1607,7 +1670,7 @@ pub fn AgentsSettingsView(
                     // Directory view
                     let directory = merge_directory_entries(&all_agents, &live_approvals);
                     if !loaded.get() && directory.is_empty() {
-                        return view! { <p role="status">"Loading access..."</p> }.into_any();
+                        return view! { <LoadingBox message="Loading access..." /> }.into_any();
                     }
 
                     let dir_ids: HashSet<AgentId> = directory.iter().map(|e| e.id.clone()).collect();
@@ -1837,13 +1900,24 @@ pub fn AgentsSettingsView(
                                             </tbody>
                                         </table>
                                         {move || filtered_agents.with(Vec::is_empty).then(|| view! {
-                                            <p>"No matching agents."</p>
+                                            <EmptyState title="No matching agents.">
+                                                <button
+                                                    type="button"
+                                                    class="btn btn-sm"
+                                                    on:click=move |_| set_dir_query.set(String::new())
+                                                >
+                                                    "Clear filter"
+                                                </button>
+                                            </EmptyState>
                                         })}
                                     </>
                                 }.into_any()
                             } else if !loading.get() && load_error.get().is_none() {
                                 view! {
-                                    <p>"Connected agents appear here after their first request."</p>
+                                    <EmptyState
+                                        title="No connected agents yet"
+                                        description="Connected agents appear here after their first request."
+                                    />
                                 }.into_any()
                             } else {
                                 ().into_any()
@@ -1891,5 +1965,5 @@ pub fn AgentsSettingsView(
 }
 
 fn visible_docs_is_empty_note(has_more: bool, is_empty: bool) -> impl IntoView {
-    (!has_more && is_empty).then(|| view! { <p>"No matching documents."</p> })
+    (!has_more && is_empty).then(|| view! { <EmptyState title="No matching documents." /> })
 }

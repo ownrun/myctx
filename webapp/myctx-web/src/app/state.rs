@@ -17,15 +17,14 @@ use myctx_wire::sources::{SourceDefaultsView, SourceView};
 use uuid::Uuid;
 
 use super::browser::{
-    FlashState, classify_flash_kind, is_mobile_viewport, load_saved_theme,
-    push_browser_route_indexed, read_browser_route, read_history_idx, read_initial_draft_token,
-    read_initial_url_flash, replace_browser_route_indexed, set_document_title,
-    strip_flash_params_preserve_url,
+    is_mobile_viewport, load_saved_theme, push_browser_route_indexed, read_browser_route,
+    read_history_idx, read_initial_draft_token, read_initial_url_flash,
+    replace_browser_route_indexed, set_document_title, strip_flash_params_preserve_url,
 };
 use crate::pages::settings::sources::{BoundSourceDraft, bind_source_draft};
 use crate::routes::{
-    ConsoleRoute, FlashKind, SettingsRoute, SettingsTab, ThemeMode, is_auth_redirect_error,
-    is_safe_external_nav_url,
+    ConsoleRoute, FlashKind, FlashMessage, SettingsRoute, SettingsTab, ThemeMode,
+    is_auth_redirect_error, is_safe_external_nav_url,
 };
 use crate::search_preview::{DocumentFocusTarget, PreviewHandoffSlot};
 
@@ -139,8 +138,8 @@ pub(super) struct AppState {
     pub set_pending_doc_focus: WriteSignal<Option<(Uuid, DocumentFocusTarget)>>,
     pub doc_traversal_stack: ReadSignal<Vec<(Uuid, String)>>,
     pub set_doc_traversal_stack: WriteSignal<Vec<(Uuid, String)>>,
-    pub flash: ReadSignal<Option<FlashState>>,
-    pub set_flash_state: WriteSignal<Option<FlashState>>,
+    pub flash: ReadSignal<Option<FlashMessage>>,
+    pub set_flash_state: WriteSignal<Option<FlashMessage>>,
     pub editor_unsaved: ReadSignal<bool>,
     pub set_editor_unsaved: WriteSignal<bool>,
     pub sources: ReadSignal<Vec<SourceView>>,
@@ -293,21 +292,17 @@ impl AppState {
     }
 
     pub(super) fn show_flash(self, kind: FlashKind, text: String) {
+        self.show_flash_message(FlashMessage { kind, text });
+    }
+
+    pub(super) fn show_flash_message(self, flash: FlashMessage) {
         self.flash_timer.clear();
-        let _ = self
-            .set_flash_state
-            .try_set(Some(FlashState { kind, text }));
-        if kind == FlashKind::Ok {
+        let is_ok = flash.kind == FlashKind::Ok;
+        let _ = self.set_flash_state.try_set(Some(flash));
+        if is_ok {
             self.flash_timer.schedule(8000, move || {
                 let _ = self.set_flash_state.try_set(None);
             });
-        }
-    }
-
-    pub(super) fn set_flash(self, next: Option<String>) {
-        match next {
-            Some(text) => self.show_flash(classify_flash_kind(&text), text),
-            None => self.dismiss_flash(),
         }
     }
 

@@ -16,6 +16,8 @@ use myctx_wire::content::{
     SecretVersionsResponse,
 };
 
+use crate::routes::FlashMessage;
+
 const MAX_SECRET_FIELDS: usize = 64;
 const MAX_KEY_CHARS: usize = 128;
 const SECRET_AUTOHIDE_SECS: u32 = 60;
@@ -150,7 +152,7 @@ pub fn SecretPanel(
     #[prop(optional)] on_clear_shared_revealed: Option<Callback<()>>,
     on_dirty_change: Callback<bool>,
     on_reload_doc: Callback<()>,
-    on_flash: Callback<String>,
+    on_flash: Callback<FlashMessage>,
     on_auth_err: Callback<ApiClientError>,
 ) -> impl IntoView {
     let alive = AliveGuard::new();
@@ -489,7 +491,10 @@ pub fn SecretPanel(
                     let _ = set_edit_rows.try_set(Vec::new());
                     let _ = set_reason.try_set(String::new());
                     let _ = set_save_error.try_set(None);
-                    let _ = on_flash.try_run(format!("Saved vault secret (v{}).", resp.version));
+                    let _ = on_flash.try_run(FlashMessage::ok(format!(
+                        "Saved vault secret (v{}).",
+                        resp.version
+                    )));
                     let _ = on_reload_doc.try_run(());
                     load_versions();
                 }
@@ -553,7 +558,7 @@ pub fn SecretPanel(
                     if err.requires_auth_redirect() {
                         let _ = on_auth_err.try_run(err);
                     } else {
-                        let _ = on_flash.try_run(err.message);
+                        let _ = on_flash.try_run(FlashMessage::err(err.message));
                     }
                     return;
                 }
@@ -574,10 +579,10 @@ pub fn SecretPanel(
                 Ok(resp) => {
                     reveal_gen.bump();
                     clear_revealed();
-                    let _ = on_flash.try_run(format!(
+                    let _ = on_flash.try_run(FlashMessage::ok(format!(
                         "Restored vault secret from v{ver} as v{}.",
                         resp.version
-                    ));
+                    )));
                     let _ = on_reload_doc.try_run(());
                     load_versions();
                 }
@@ -585,7 +590,7 @@ pub fn SecretPanel(
                     if err.requires_auth_redirect() {
                         let _ = on_auth_err.try_run(err);
                     } else {
-                        let _ = on_flash.try_run(err.message);
+                        let _ = on_flash.try_run(FlashMessage::err(err.message));
                     }
                 }
             }
@@ -860,7 +865,7 @@ pub fn SecretPanel(
                             </div>
                             <div class="vault-head-row-secondary">
                                 <span class="vault-countdown tabular">
-                                    {move || format!("Auto-hides in {}s", countdown_secs.get())}
+                                    {move || format!("Hides in {}s", countdown_secs.get())}
                                 </span>
                                 <div class="vault-bar-actions">
                                     {can_manage.then(|| view! {
@@ -919,7 +924,7 @@ pub fn SecretPanel(
                                                     copied=Signal::derive(move || secret_copy.is_copied(&k_copied_cls))
                                                     on_click=Callback::new(move |()| {
                                                         secret_copy.copy(k_copy.clone(), &v_copy, move || {
-                                                            let _ = on_flash.try_run("Clipboard permission denied.".to_string());
+                                                            let _ = on_flash.try_run(FlashMessage::err("Unable to copy to clipboard."));
                                                         });
                                                     })
                                                 />

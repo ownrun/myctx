@@ -22,7 +22,7 @@ use self::shortcuts::install_feed_listeners;
 use self::state::FeedState;
 use self::toolbar::{FeedTopbar, build_feed_toolbar_menus};
 use crate::components::ResolvedShellTopbar;
-use crate::routes::FeedStatusFilter;
+use crate::routes::{FeedStatusFilter, FlashMessage};
 
 #[component]
 pub fn FeedView(
@@ -38,7 +38,7 @@ pub fn FeedView(
     on_open_doc: Callback<Uuid>,
     on_open_sources_settings: Callback<()>,
     on_imported_doc: Callback<()>,
-    on_flash: impl Fn(String) + Copy + Send + Sync + 'static,
+    on_flash: Callback<FlashMessage>,
     on_auth_err: impl Fn(ApiClientError) + Copy + Send + Sync + 'static,
 ) -> impl IntoView {
     let state = FeedState::new(
@@ -54,7 +54,7 @@ pub fn FeedView(
         on_open_doc,
         on_open_sources_settings,
         on_imported_doc,
-        Callback::new(on_flash),
+        on_flash,
         Callback::new(on_auth_err),
     );
 
