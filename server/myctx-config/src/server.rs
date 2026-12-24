@@ -127,10 +127,11 @@ impl ServerConfig {
 
     /// Origins with explicit default ports (`:443` / `:80`) appended for `rmcp 3.13`'s `with_allowed_origins`.
     pub fn rmcp_allowed_origins(&self) -> Result<Vec<String>> {
-        let mut out = Vec::with_capacity(self.allowed_origins.len());
-        for raw in &self.allowed_origins {
-            out.push(origin_with_explicit_port(raw)?);
-        }
+        let out = self
+            .allowed_origins
+            .iter()
+            .map(|raw| origin_with_explicit_port(raw))
+            .collect::<Result<Vec<_>>>()?;
         Ok(out)
     }
 }
@@ -155,19 +156,21 @@ pub fn resolve_raw_server(raw: RawServerConfig) -> Result<ServerConfig> {
     let mut allowed_origins = Vec::new();
     let mut seen_origins = HashSet::new();
     if raw.origins.base == OriginsBase::Bundled {
-        for origin in DEFAULT_ALLOWED_ORIGINS {
+        DEFAULT_ALLOWED_ORIGINS.iter().try_for_each(|origin| {
             let canonical = canonicalize_origin(origin)?;
             if seen_origins.insert(canonical.clone()) {
                 allowed_origins.push(canonical);
             }
-        }
+            anyhow::Ok(())
+        })?;
     }
-    for origin in &raw.origins.additional {
+    raw.origins.additional.iter().try_for_each(|origin| {
         let canonical = canonicalize_origin(origin)?;
         if seen_origins.insert(canonical.clone()) {
             allowed_origins.push(canonical);
         }
-    }
+        anyhow::Ok(())
+    })?;
 
     Ok(ServerConfig {
         bind_addr: raw.bind_addr,

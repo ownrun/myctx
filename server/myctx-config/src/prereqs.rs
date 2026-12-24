@@ -17,13 +17,17 @@ impl Config {
             if self.secrets.embedding_profiles.is_empty() {
                 bail!("embeddings require a provider in the service environment");
             }
-            for backend in self.secrets.embedding_profiles.values() {
-                if let Some(file) = backend.token_file() {
-                    check_owner_only_file_mode(file, "embedding token")?;
-                }
-            }
+            self.secrets
+                .embedding_profiles
+                .values()
+                .try_for_each(|backend| {
+                    if let Some(file) = backend.token_file() {
+                        check_owner_only_file_mode(file, "embedding token")?;
+                    }
+                    anyhow::Ok(())
+                })?;
         }
-        for provider in &self.auth.providers {
+        self.auth.providers.iter().try_for_each(|provider| {
             if provider.client_auth != ClientAuthMethod::None {
                 let secret = self
                     .secrets
@@ -37,7 +41,8 @@ impl Config {
                     );
                 }
             }
-        }
+            anyhow::Ok(())
+        })?;
 
         if self.auth.external_as.introspect {
             let secret = self
@@ -52,10 +57,13 @@ impl Config {
         }
 
         #[cfg(unix)]
-        for (provider_id, secret_path) in &self.secrets.oidc_client_secret_paths {
-            let label = format!("OIDC client secret file for provider {provider_id:?}");
-            check_private_key_file_mode(secret_path, &label)?;
-        }
+        self.secrets.oidc_client_secret_paths.iter().try_for_each(
+            |(provider_id, secret_path)| {
+                let label = format!("OIDC client secret file for provider {provider_id:?}");
+                check_private_key_file_mode(secret_path, &label)?;
+                anyhow::Ok(())
+            },
+        )?;
 
         #[cfg(unix)]
         if let Some(ref introspect_path) = self.secrets.introspection_client_secret_path {
@@ -78,19 +86,23 @@ impl Config {
             check_private_key_file_mode(key_path, "sources encryption key file")?;
         }
 
-        for (store_name, store_sec) in &self.secrets.store_secrets {
-            if let Some(ref creds) = store_sec.s3 {
-                verify_s3_credentials_file_modes(store_name, creds)?;
-            }
-            if let Some(ref id_path) = store_sec.identities_path {
-                let label = format!("age identities file for store {store_name:?}");
-                check_owner_only_file_mode(id_path, &label)?;
-            }
-        }
+        self.secrets
+            .store_secrets
+            .iter()
+            .try_for_each(|(store_name, store_sec)| {
+                if let Some(ref creds) = store_sec.s3 {
+                    verify_s3_credentials_file_modes(store_name, creds)?;
+                }
+                if let Some(ref id_path) = store_sec.identities_path {
+                    let label = format!("age identities file for store {store_name:?}");
+                    check_owner_only_file_mode(id_path, &label)?;
+                }
+                anyhow::Ok(())
+            })?;
 
         // Pass 1 (pre-mutation): fail-closed format & downgrade checks across ALL local stores
         // BEFORE any create_dir_all, chmod, or probe write (RFC 0008 Section 3.3).
-        for (store_name, cfg) in &self.files.stores {
+        self.files.stores.iter().try_for_each(|(store_name, cfg)| {
             match cfg {
                 StoreConfig::LocalCas(local) => {
                     check_local_cas_pre_mutation(store_name, &local.blob_dir)?;
@@ -100,7 +112,8 @@ impl Config {
                 }
                 StoreConfig::S3Encrypted(_) => {}
             }
-        }
+            anyhow::Ok(())
+        })?;
 
         // Pass 2: initialize private directories ONLY for the legacy plaintext LocalCas store
         // (LocalEncrypted stores are never auto-created or mutated by serve).
@@ -134,7 +147,7 @@ fn path_exists_lstat(path: &Path) -> Result<bool> {
 /// Uses `symlink_metadata` (`lstat`) BEFORE any `create_dir_all`, `chmod`, or `.tmp` sweep,
 /// failing closed if `.myctx-store`, `keys`, or `blobs` exists (including dangling symlinks).
 pub fn check_local_cas_no_encrypted_artifacts(root: &Path) -> Result<()> {
-    for forbidden in [LOCAL_STORE_MARKER_FILE, "keys", "blobs"] {
+    [LOCAL_STORE_MARKER_FILE, "keys", "blobs"].into_iter().try_for_each(|forbidden| {
         let sentinel = root.join(forbidden);
         if path_exists_lstat(&sentinel)? {
             bail!(
@@ -142,8 +155,8 @@ pub fn check_local_cas_no_encrypted_artifacts(root: &Path) -> Result<()> {
                 root.display()
             );
         }
-    }
-    Ok(())
+        Ok(())
+    })
 }
 
 /// Pre-mutation guard for `LocalEncrypted` openers and `keys init` (RFC 0008 Section 3.3).
