@@ -1,0 +1,67 @@
+use std::env;
+use std::error::Error;
+use std::fs;
+use std::path::PathBuf;
+
+const STUB_JS: &str = "export default async function __wbg_init() {\n  throw new Error('Web console bundle not built; run ./scripts/build-web.sh');\n}\n";
+const STUB_WASM: &[u8] = b"\0asm\x01\x00\x00\x00";
+const STUB_CSS: &str = "/* Web console bundle not built; run ./scripts/build-web.sh */\n";
+
+fn main() -> Result<(), Box<dyn Error>> {
+    println!("cargo:rerun-if-env-changed=MYCTX_REQUIRE_WEB_DIST");
+
+    let manifest_dir = PathBuf::from(env::var("CARGO_MANIFEST_DIR")?);
+    let dist_dir = manifest_dir.join("../../webapp/myctx-web/dist");
+    let js_path = dist_dir.join("myctx-web.js");
+    let wasm_path = dist_dir.join("myctx-web_bg.wasm");
+    let css_path = dist_dir.join("style.css");
+
+    println!("cargo:rerun-if-changed={}", dist_dir.display());
+    println!("cargo:rerun-if-changed={}", js_path.display());
+    println!("cargo:rerun-if-changed={}", wasm_path.display());
+    println!("cargo:rerun-if-changed={}", css_path.display());
+
+    if js_path.is_file() && wasm_path.is_file() && css_path.is_file() {
+        println!("cargo:rustc-env=MYCTX_WEB_JS_PATH={}", js_path.display());
+        println!(
+            "cargo:rustc-env=MYCTX_WEB_WASM_PATH={}",
+            wasm_path.display()
+        );
+        println!("cargo:rustc-env=MYCTX_WEB_CSS_PATH={}", css_path.display());
+        return Ok(());
+    }
+
+    let profile = env::var("PROFILE").unwrap_or_default();
+    let require_dist = env::var("MYCTX_REQUIRE_WEB_DIST")
+        .ok()
+        .is_some_and(|v| matches!(v.trim(), "1" | "true" | "TRUE" | "yes" | "YES"));
+
+    if profile == "release" || require_dist {
+        return Err(format!(
+            "missing WebAssembly console bundle in {}; run ./scripts/build-web.sh before building",
+            dist_dir.display()
+        )
+        .into());
+    }
+
+    println!(
+        "cargo:warning=webapp/myctx-web/dist is missing; embedding placeholder UI assets (run ./scripts/build-web.sh for the real console)"
+    );
+    let out_dir = PathBuf::from(env::var("OUT_DIR")?).join("web-dist-stub");
+    fs::create_dir_all(&out_dir)?;
+
+    let stub_js = out_dir.join("myctx-web.js");
+    let stub_wasm = out_dir.join("myctx-web_bg.wasm");
+    let stub_css = out_dir.join("style.css");
+    fs::write(&stub_js, STUB_JS)?;
+    fs::write(&stub_wasm, STUB_WASM)?;
+    fs::write(&stub_css, STUB_CSS)?;
+
+    println!("cargo:rustc-env=MYCTX_WEB_JS_PATH={}", stub_js.display());
+    println!(
+        "cargo:rustc-env=MYCTX_WEB_WASM_PATH={}",
+        stub_wasm.display()
+    );
+    println!("cargo:rustc-env=MYCTX_WEB_CSS_PATH={}", stub_css.display());
+    Ok(())
+}
