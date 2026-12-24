@@ -32,13 +32,25 @@ fn main() -> Result<(), Box<dyn Error>> {
     }
 
     let profile = env::var("PROFILE").unwrap_or_default();
-    let require_dist = env::var("MYCTX_REQUIRE_WEB_DIST")
-        .ok()
-        .is_some_and(|v| matches!(v.trim(), "1" | "true" | "TRUE" | "yes" | "YES"));
+    let require_dist = match env::var("MYCTX_REQUIRE_WEB_DIST") {
+        Ok(value) => match value.trim() {
+            "" => profile == "release",
+            "1" | "true" | "TRUE" | "yes" | "YES" => true,
+            "0" | "false" | "FALSE" | "no" | "NO" => false,
+            other => {
+                return Err(format!(
+                    "invalid MYCTX_REQUIRE_WEB_DIST value {other:?}; expected 0/1/true/false/yes/no"
+                )
+                .into());
+            }
+        },
+        Err(env::VarError::NotPresent) => profile == "release",
+        Err(err) => return Err(err.into()),
+    };
 
-    if profile == "release" || require_dist {
+    if require_dist {
         return Err(format!(
-            "missing WebAssembly console bundle in {}; run ./scripts/build-web.sh before building",
+            "missing WebAssembly console bundle in {}; run ./scripts/build-web.sh before building (or set MYCTX_REQUIRE_WEB_DIST=0 for headless benchmarks)",
             dist_dir.display()
         )
         .into());
