@@ -70,15 +70,15 @@ pub fn validate_referenced_store_uris(files: &FilesConfig, uris: &[String]) -> R
     let mut malformed: BTreeSet<String> = BTreeSet::new();
     let mut unconfigured: BTreeSet<String> = BTreeSet::new();
 
-    for uri in uris {
+    uris.iter().for_each(|uri| {
         let Some(BlobRef::StoreV1 { store, .. }) = BlobRef::parse_uri(uri) else {
             malformed.insert(uri.clone());
-            continue;
+            return;
         };
         if files.encrypted_store(&store).is_none() {
             unconfigured.insert(store.to_string());
         }
-    }
+    });
 
     if !malformed.is_empty() {
         let samples: Vec<&str> = malformed.iter().take(5).map(String::as_str).collect();

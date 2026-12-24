@@ -781,7 +781,7 @@ async fn lock_merge_users_pair(
     .fetch_all(&mut **tx)
     .await?;
     let mut locked_map = HashMap::with_capacity(2);
-    for r in locked_rows {
+    locked_rows.into_iter().try_for_each(|r| {
         let id = UserId::from_non_nil(r.get::<Uuid, _>("id"))?;
         let merged_into_user_id = r
             .get::<Option<Uuid>, _>("merged_into_user_id")
@@ -797,7 +797,8 @@ async fn lock_merge_users_pair(
                 merged_into_user_id,
             },
         );
-    }
+        anyhow::Ok(())
+    })?;
     let src = locked_map
         .remove(&src_pre.id)
         .context("source user disappeared during merge lock")?;
@@ -884,7 +885,7 @@ async fn preflight_merge_collisions(
             .await?;
     let mut source_name_collisions = Vec::new();
     let mut sources_verified_decryptable = 0usize;
-    for row in &src_source_rows {
+    src_source_rows.iter().try_for_each(|row| {
         let name: String = row.get("name");
         if dst_source_names.iter().any(|d| d == &name.to_lowercase()) {
             source_name_collisions.push(name.clone());
@@ -900,7 +901,8 @@ async fn preflight_merge_collisions(
             })?;
             sources_verified_decryptable += 1;
         }
-    }
+        anyhow::Ok(())
+    })?;
     if !source_name_collisions.is_empty() {
         bail!(
             "merge aborted: source name collision(s) between {:?} and {:?}: [{}]",
@@ -964,8 +966,9 @@ async fn load_merge_membership_plan(
     .collect();
 
     let mut circle_role_upgrades = Vec::new();
-    for m in &src_circles {
-        match dst_circle_roles.get(&m.circle) {
+    src_circles
+        .iter()
+        .for_each(|m| match dst_circle_roles.get(&m.circle) {
             Some((d_role, _)) if role_rank(&m.role) > role_rank(d_role) => {
                 circle_role_upgrades.push(RoleUpgrade {
                     target: m.circle.clone(),
@@ -981,8 +984,7 @@ async fn load_merge_membership_plan(
                 });
             }
             _ => {}
-        }
-    }
+        });
 
     let src_documents: Vec<SrcDocumentMembership> = sqlx::query(
         "SELECT document_id, role, from_version, from_secret_version, added_at
@@ -1026,8 +1028,9 @@ async fn load_merge_membership_plan(
     .collect();
 
     let mut document_role_upgrades = Vec::new();
-    for m in &src_documents {
-        match dst_document_roles.get(&m.document_id) {
+    src_documents
+        .iter()
+        .for_each(|m| match dst_document_roles.get(&m.document_id) {
             Some((d_role, _, _, _)) if role_rank(&m.role) > role_rank(d_role) => {
                 document_role_upgrades.push(RoleUpgrade {
                     target: m.document_id.to_string(),
@@ -1043,8 +1046,7 @@ async fn load_merge_membership_plan(
                 });
             }
             _ => {}
-        }
-    }
+        });
 
     let identities_count: i64 =
         sqlx::query_scalar("SELECT COUNT(*)::bigint FROM mcp.user_identities WHERE user_id = $1")
@@ -1269,7 +1271,7 @@ async fn apply_merge_documents_sources_and_identities(
         .bind(src_source_ids)
         .fetch_all(&mut **tx)
         .await?;
-        for row in &moved_rows {
+        moved_rows.iter().try_for_each(|row| {
             let rec = decode_source_row(row).context("failed decoding moved source")?;
             rec.verify_credentials_decryptable(c).with_context(|| {
                 format!(
@@ -1277,7 +1279,8 @@ async fn apply_merge_documents_sources_and_identities(
                     rec.name, rec.id
                 )
             })?;
-        }
+            anyhow::Ok(())
+        })?;
     }
 
     // Reparent `mcp.user_identities`.
@@ -1854,7 +1857,7 @@ pub async fn run_users_cmd(args: UsersArgs, fallback_url: Option<&str>) -> Resul
                     "INV",
                     "MERGED_INTO"
                 );
-                for u in users {
+                users.into_iter().for_each(|u| {
                     let merged = u
                         .merged_into_user_id
                         .map(|id| id.to_string())
@@ -1870,7 +1873,7 @@ pub async fn run_users_cmd(args: UsersArgs, fallback_url: Option<&str>) -> Resul
                         u.pending_invite_count,
                         merged
                     );
-                }
+                });
             }
             Ok(())
         }
@@ -1953,12 +1956,12 @@ pub async fn run_users_cmd(args: UsersArgs, fallback_url: Option<&str>) -> Resul
                     "{:<44} {:<28} {:<26} {:<8}",
                     "ISSUER", "SUBJECT", "EMAIL", "VERIFIED"
                 );
-                for it in documents {
+                documents.into_iter().for_each(|it| {
                     println!(
                         "{:<44} {:<28} {:<26} {:<8}",
                         it.issuer, it.subject, it.email, it.email_verified
                     );
-                }
+                });
             }
             Ok(())
         }
@@ -2000,13 +2003,13 @@ pub async fn run_ownership_cmd(args: OwnershipArgs, fallback_url: Option<&str>) 
                 if report.circles.is_empty() && report.documents.is_empty() {
                     println!("No orphaned circles or documents found.");
                 } else {
-                    for c in &report.circles {
+                    report.circles.iter().for_each(|c| {
                         println!(
                             "[circle] {} (owners={}, reachable={}, reason={})",
                             c.circle, c.total_owners, c.reachable_owners, c.reason
                         );
-                    }
-                    for i in &report.documents {
+                    });
+                    report.documents.iter().for_each(|i| {
                         println!(
                             "[document]   {} space={} title={:?} (owners={}, reachable={}, reason={})",
                             i.document_id,
@@ -2016,7 +2019,7 @@ pub async fn run_ownership_cmd(args: OwnershipArgs, fallback_url: Option<&str>) 
                             i.reachable_owners,
                             i.reason
                         );
-                    }
+                    });
                 }
             }
             Ok(())

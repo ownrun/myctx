@@ -637,16 +637,20 @@ async fn cmd_serve(startup: StartupArgs) -> Result<()> {
     config.secrets.drop_store_identities();
     let config = Arc::new(config);
     let oauth = Arc::new(OAuthState::new(config.clone(), pools.clone())?);
-    for (provider_id, issuer, res) in oauth.discover_all_oidc_providers().await {
-        if let Err(err) = res {
-            tracing::warn!(
-                provider_id = %provider_id,
-                error = format!("{err:#}"),
-                issuer = %issuer,
-                "OIDC Discovery unavailable at startup; will retry on first request"
-            );
-        }
-    }
+    oauth
+        .discover_all_oidc_providers()
+        .await
+        .into_iter()
+        .for_each(|(provider_id, issuer, res)| {
+            if let Err(err) = res {
+                tracing::warn!(
+                    provider_id = %provider_id,
+                    error = format!("{err:#}"),
+                    issuer = %issuer,
+                    "OIDC Discovery unavailable at startup; will retry on first request"
+                );
+            }
+        });
     let files = Arc::new(FilesState::with_registry(
         config.clone(),
         pools.clone(),
@@ -1452,23 +1456,21 @@ async fn cmd_sync_sources(args: SyncSourcesArgs) -> Result<()> {
         if results.is_empty() {
             println!("No enabled email sources found.");
         }
-        for (src, res) in results {
-            match res {
-                Ok(outcome) => println!(
-                    "[OK]   {} ({}): {} imported, {} attachment(s), {} fetched, {} filtered",
-                    outcome.source_name,
-                    outcome.owner_role,
-                    outcome.imported_documents,
-                    outcome.attached_files,
-                    outcome.fetched_messages,
-                    outcome.skipped_filtered
-                ),
-                Err(err) => {
-                    failed += 1;
-                    eprintln!("[FAIL] {} ({}): {err}", src.name, src.owner_user_id);
-                }
+        results.into_iter().for_each(|(src, res)| match res {
+            Ok(outcome) => println!(
+                "[OK]   {} ({}): {} imported, {} attachment(s), {} fetched, {} filtered",
+                outcome.source_name,
+                outcome.owner_role,
+                outcome.imported_documents,
+                outcome.attached_files,
+                outcome.fetched_messages,
+                outcome.skipped_filtered
+            ),
+            Err(err) => {
+                failed += 1;
+                eprintln!("[FAIL] {} ({}): {err}", src.name, src.owner_user_id);
             }
-        }
+        });
     }
 
     pools.close().await;
@@ -1499,9 +1501,7 @@ async fn cmd_upsert_source(args: UpsertSourceArgs) -> Result<()> {
         .take(4096)
         .read_to_string(&mut raw_password)
         .context("failed to read IMAP password from stdin")?;
-    while raw_password.ends_with('\n') || raw_password.ends_with('\r') {
-        raw_password.pop();
-    }
+    let raw_password = raw_password.trim_end_matches(['\n', '\r']);
     if raw_password.is_empty() {
         bail!("IMAP password read from stdin must not be empty");
     }

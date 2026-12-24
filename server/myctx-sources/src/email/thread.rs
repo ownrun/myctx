@@ -1,4 +1,5 @@
 use std::collections::{BTreeSet, HashSet};
+use std::ops::ControlFlow;
 
 use chrono::SecondsFormat;
 use myctx_types::validated::{DocumentTitle, ValidationError};
@@ -54,21 +55,17 @@ where
     I: IntoIterator<Item = S>,
     S: AsRef<str>,
 {
-    let mut out = Vec::new();
     let mut seen = BTreeSet::new();
-    for raw in iter {
-        for token in raw.as_ref().split_whitespace() {
-            if let Some(norm) = normalize_message_id_token(token)
-                && seen.insert(norm.clone())
-            {
-                out.push(norm);
-                if out.len() >= cap {
-                    return out;
-                }
-            }
-        }
-    }
-    out
+    iter.into_iter()
+        .flat_map(|raw| {
+            raw.as_ref()
+                .split_whitespace()
+                .filter_map(normalize_message_id_token)
+                .collect::<Vec<_>>()
+        })
+        .filter(|id| seen.insert(id.clone()))
+        .take(cap)
+        .collect()
 }
 
 /// Strip leading reply/forward prefixes (`Re:`, `Fwd:`, `Fw:`, `Aw:`, `Sv:`, with optional
@@ -96,13 +93,13 @@ fn strip_subject_prefixes_preserve_case(subject: &str) -> (String, bool) {
         }
 
         // Strip leading `Re:`, `Fwd:`, `Fw:`, `Aw:`, `Sv:` (case-insensitive, optional `[2]`/`(2)`).
-        let mut stripped_prefix = false;
-        for prefix in ["fwd", "fw", "re", "aw", "sv"] {
-            if rest.len() > prefix.len()
-                && rest.is_char_boundary(prefix.len())
-                && rest[..prefix.len()].eq_ignore_ascii_case(prefix)
-            {
-                let mut after = &rest[prefix.len()..];
+        let after_prefix = ["fwd", "fw", "re", "aw", "sv"]
+            .into_iter()
+            .find_map(|prefix| {
+                let (head, mut after) = rest.split_at_checked(prefix.len())?;
+                if !head.eq_ignore_ascii_case(prefix) {
+                    return None;
+                }
                 if let Some(after_br) = after.strip_prefix('[')
                     && let Some(close_idx) = after_br.find(']')
                     && close_idx > 0
@@ -116,18 +113,13 @@ fn strip_subject_prefixes_preserve_case(subject: &str) -> (String, bool) {
                 {
                     after = &after_par[close_idx + 1..];
                 }
-                let after_ws = after.trim_start();
-                if let Some(after_colon) = after_ws.strip_prefix(':') {
-                    had_reply_or_fwd = true;
-                    rest = after_colon;
-                    stripped_prefix = true;
-                    break;
-                }
-            }
-        }
-        if !stripped_prefix {
+                after.trim_start().strip_prefix(':')
+            });
+        let Some(after_colon) = after_prefix else {
             break;
-        }
+        };
+        had_reply_or_fwd = true;
+        rest = after_colon;
     }
 
     (rest.trim().to_string(), had_reply_or_fwd)
@@ -235,23 +227,17 @@ pub fn compute_thread_id_for_sorted_members(
 /// Extract the covered individual member `external_key`s recorded in an imported thread
 /// document's Markdown header (`- **Message-Keys:** ...`).
 pub fn parse_thread_message_keys_from_header(header_snippet: &str) -> HashSet<String> {
-    let mut keys = HashSet::new();
-    for line in header_snippet.lines() {
-        let Some(rest) = line.trim().strip_prefix("- **Message-Keys:**") else {
-            continue;
-        };
-        for raw_token in rest.split([',', ' ', '\t']) {
-            let token = raw_token.trim().trim_matches('`').trim();
-            if token.starts_with("email:") && token.len() == 63 {
-                keys.insert(token.to_string());
-                if keys.len() >= 64 {
-                    return keys;
-                }
-            }
-        }
-        break;
-    }
-    keys
+    let mut seen = HashSet::new();
+    header_snippet
+        .lines()
+        .find_map(|line| line.trim().strip_prefix("- **Message-Keys:**"))
+        .into_iter()
+        .flat_map(|rest| rest.split([',', ' ', '\t']))
+        .map(|raw_token| raw_token.trim().trim_matches('`').trim())
+        .filter(|token| token.starts_with("email:") && token.len() == 63 && seen.insert(*token))
+        .take(64)
+        .map(str::to_string)
+        .collect()
 }
 
 /// Build a single `PreparedEmailThreadDocument` composing a chronological (`oldest -> newest`) email
@@ -307,22 +293,14 @@ pub fn prepare_email_thread_document_for_import(
     .into_inner();
 
     // Deduplicate safe attachments across replies by SHA-256 checksum, capped at <= 20 total.
-    let mut deduped_attachments = Vec::new();
     let mut seen_checksums = HashSet::new();
-    for (_, _, parsed) in &messages_oldest_first {
-        for att in &parsed.attachments {
-            if deduped_attachments.len() >= MAX_ATTACHMENTS_PER_THREAD {
-                break;
-            }
-            let checksum = hex::encode(Sha256::digest(&att.bytes));
-            if seen_checksums.insert(checksum) {
-                deduped_attachments.push(att.clone());
-            }
-        }
-        if deduped_attachments.len() >= MAX_ATTACHMENTS_PER_THREAD {
-            break;
-        }
-    }
+    let deduped_attachments: Vec<_> = messages_oldest_first
+        .iter()
+        .flat_map(|(_, _, parsed)| &parsed.attachments)
+        .filter(|att| seen_checksums.insert(hex::encode(Sha256::digest(&att.bytes))))
+        .take(MAX_ATTACHMENTS_PER_THREAD)
+        .cloned()
+        .collect();
 
     let starts_on = messages_oldest_first
         .iter()
@@ -367,15 +345,17 @@ fn format_email_thread_markdown(
     let mut folders = Vec::new();
     let mut seen_folders = HashSet::new();
 
-    for (folder, _, parsed) in messages_oldest_first {
-        let sender = short_sender_name(&parsed.from_display);
-        if seen_participants.insert(sender.to_lowercase()) && participants.len() < 25 {
-            participants.push(sender);
-        }
-        if seen_folders.insert(folder) {
-            folders.push(folder.as_str());
-        }
-    }
+    messages_oldest_first
+        .iter()
+        .for_each(|(folder, _, parsed)| {
+            let sender = short_sender_name(&parsed.from_display);
+            if seen_participants.insert(sender.to_lowercase()) && participants.len() < 25 {
+                participants.push(sender);
+            }
+            if seen_folders.insert(folder) {
+                folders.push(folder.as_str());
+            }
+        });
 
     let participants_line = if participants.is_empty() {
         "Unknown".to_string()
@@ -431,63 +411,70 @@ fn format_email_thread_markdown(
     append_attachments_line(&mut out, deduped_attachments);
 
     let mut used_chars = out.chars().count();
-    for (idx, (_, _, parsed)) in messages_oldest_first.iter().enumerate() {
-        let sender = short_sender_name(&parsed.from_display);
-        let date_label = parsed
-            .date
-            .map(|dt| dt.format("%Y-%m-%d %H:%M UTC").to_string())
-            .unwrap_or_else(|| "Unknown date".to_string());
+    let truncated = messages_oldest_first
+        .iter()
+        .enumerate()
+        .try_for_each(|(idx, (_, _, parsed))| {
+            let sender = short_sender_name(&parsed.from_display);
+            let date_label = parsed
+                .date
+                .map(|dt| dt.format("%Y-%m-%d %H:%M UTC").to_string())
+                .unwrap_or_else(|| "Unknown date".to_string());
 
-        let mut section = String::new();
-        section.push_str("\n---\n\n");
-        section.push_str(&format!("## {sender} ({date_label})\n\n"));
-        append_address_meta_lines(&mut section, parsed);
-        if let Some(dt) = parsed.date {
-            section.push_str(&format!(
-                "- **Date:** {}\n",
-                dt.to_rfc3339_opts(SecondsFormat::Secs, true)
-            ));
-        }
-        section.push_str(&format!("- **Subject:** {}\n", parsed.subject));
-        if let Some(ref mid) = parsed.message_id {
-            section.push_str(&format!(
-                "- **Message-ID:** `<{}>`\n",
-                clean_single_line(mid, 180)
-            ));
-        }
-        append_attachments_line(&mut section, &parsed.attachments);
-
-        let section_header_chars = section.chars().count();
-        if used_chars.saturating_add(section_header_chars) >= MAX_THREAD_BODY_CHARS {
-            out.push_str("\n\n[... remaining thread messages truncated ...]");
-            break;
-        }
-        out.push_str(&section);
-        used_chars = used_chars.saturating_add(section_header_chars);
-
-        let trimmed_body = parsed.body_text.trim();
-        if !trimmed_body.is_empty() {
-            let remaining_messages = count.saturating_sub(idx);
-            let remaining_budget = MAX_THREAD_BODY_CHARS.saturating_sub(used_chars);
-            // Reserve space so earlier huge messages cannot crowd out later replies.
-            let per_msg_budget = (remaining_budget / remaining_messages.max(1)).max(2_000);
-            let allowed = remaining_budget.min(per_msg_budget);
-            out.push('\n');
-            used_chars = used_chars.saturating_add(1);
-            let body_chars = trimmed_body.chars().count();
-            if body_chars > allowed {
-                let take = allowed.saturating_sub(32);
-                let truncated: String = trimmed_body.chars().take(take).collect();
-                out.push_str(&truncated);
-                out.push_str("\n\n[... truncated ...]");
-                used_chars = used_chars.saturating_add(take + 21);
-            } else {
-                out.push_str(trimmed_body);
-                used_chars = used_chars.saturating_add(body_chars);
+            let mut section = String::new();
+            section.push_str("\n---\n\n");
+            section.push_str(&format!("## {sender} ({date_label})\n\n"));
+            append_address_meta_lines(&mut section, parsed);
+            if let Some(dt) = parsed.date {
+                section.push_str(&format!(
+                    "- **Date:** {}\n",
+                    dt.to_rfc3339_opts(SecondsFormat::Secs, true)
+                ));
             }
-            out.push('\n');
-            used_chars = used_chars.saturating_add(1);
-        }
+            section.push_str(&format!("- **Subject:** {}\n", parsed.subject));
+            if let Some(ref mid) = parsed.message_id {
+                section.push_str(&format!(
+                    "- **Message-ID:** `<{}>`\n",
+                    clean_single_line(mid, 180)
+                ));
+            }
+            append_attachments_line(&mut section, &parsed.attachments);
+
+            let section_header_chars = section.chars().count();
+            if used_chars.saturating_add(section_header_chars) >= MAX_THREAD_BODY_CHARS {
+                return ControlFlow::Break(());
+            }
+            out.push_str(&section);
+            used_chars = used_chars.saturating_add(section_header_chars);
+
+            let trimmed_body = parsed.body_text.trim();
+            if !trimmed_body.is_empty() {
+                let remaining_messages = count.saturating_sub(idx);
+                let remaining_budget = MAX_THREAD_BODY_CHARS.saturating_sub(used_chars);
+                // Reserve space so earlier huge messages cannot crowd out later replies.
+                let per_msg_budget = (remaining_budget / remaining_messages.max(1)).max(2_000);
+                let allowed = remaining_budget.min(per_msg_budget);
+                out.push('\n');
+                used_chars = used_chars.saturating_add(1);
+                let body_chars = trimmed_body.chars().count();
+                if body_chars > allowed {
+                    let take = allowed.saturating_sub(32);
+                    let truncated: String = trimmed_body.chars().take(take).collect();
+                    out.push_str(&truncated);
+                    out.push_str("\n\n[... truncated ...]");
+                    used_chars = used_chars.saturating_add(take + 21);
+                } else {
+                    out.push_str(trimmed_body);
+                    used_chars = used_chars.saturating_add(body_chars);
+                }
+                out.push('\n');
+                used_chars = used_chars.saturating_add(1);
+            }
+            ControlFlow::Continue(())
+        })
+        .is_break();
+    if truncated {
+        out.push_str("\n\n[... remaining thread messages truncated ...]");
     }
 
     out

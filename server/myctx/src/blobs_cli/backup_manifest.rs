@@ -38,7 +38,7 @@ pub struct BackupManifest {
 impl BackupManifest {
     /// Write exact NUL-delimited (`\0`) validated backup paths for shell scripts (`restic/backup.sh`).
     pub fn write_null_delimited(&self, mut writer: impl std::io::Write) -> Result<()> {
-        for path in &self.backup_paths {
+        self.backup_paths.iter().try_for_each(|path| {
             #[cfg(unix)]
             {
                 use std::os::unix::ffi::OsStrExt as _;
@@ -55,7 +55,8 @@ impl BackupManifest {
                 writer.write_all(s.as_bytes())?;
             }
             writer.write_all(b"\0")?;
-        }
+            anyhow::Ok(())
+        })?;
         writer.flush()?;
         Ok(())
     }
@@ -65,10 +66,11 @@ impl BackupManifest {
         &self,
         mut writer: impl std::io::Write,
     ) -> Result<()> {
-        for pattern in &self.restic_excludes {
+        self.restic_excludes.iter().try_for_each(|pattern| {
             writer.write_all(pattern.as_bytes())?;
             writer.write_all(b"\0")?;
-        }
+            anyhow::Ok(())
+        })?;
         writer.flush()?;
         Ok(())
     }
@@ -78,15 +80,13 @@ impl BackupManifest {
 /// matched strictly as an anchored literal path rather than a glob pattern.
 pub fn escape_restic_pattern(raw: &str) -> String {
     let mut out = String::with_capacity(raw.len());
-    for ch in raw.chars() {
-        match ch {
-            '\\' | '*' | '?' | '[' | ']' => {
-                out.push('\\');
-                out.push(ch);
-            }
-            _ => out.push(ch),
+    raw.chars().for_each(|ch| match ch {
+        '\\' | '*' | '?' | '[' | ']' => {
+            out.push('\\');
+            out.push(ch);
         }
-    }
+        _ => out.push(ch),
+    });
     out
 }
 
@@ -100,21 +100,24 @@ fn is_identity_file_env_var(name: &str) -> bool {
 
 fn collect_identity_env_vars_from_process() -> Result<Vec<(String, String)>> {
     let mut vars = Vec::new();
-    for (key_os, val_os) in std::env::vars_os() {
-        let Some(key) = key_os.to_str() else {
-            continue;
-        };
-        if !is_identity_file_env_var(key) {
-            continue;
-        }
-        let val = val_os.to_str().with_context(|| {
-            format!("backup-manifest: private age identity path ({key}) is not valid UTF-8")
+    std::env::vars_os()
+        .into_iter()
+        .try_for_each(|(key_os, val_os)| {
+            let Some(key) = key_os.to_str() else {
+                return anyhow::Ok(());
+            };
+            if !is_identity_file_env_var(key) {
+                return anyhow::Ok(());
+            }
+            let val = val_os.to_str().with_context(|| {
+                format!("backup-manifest: private age identity path ({key}) is not valid UTF-8")
+            })?;
+            let trimmed = val.trim();
+            if !trimmed.is_empty() {
+                vars.push((key.to_string(), trimmed.to_string()));
+            }
+            anyhow::Ok(())
         })?;
-        let trimmed = val.trim();
-        if !trimmed.is_empty() {
-            vars.push((key.to_string(), trimmed.to_string()));
-        }
-    }
     vars.sort_by(|a, b| a.0.cmp(&b.0));
     Ok(vars)
 }
@@ -132,15 +135,16 @@ fn normalize_abs_path_strict(raw: &str, label: &str) -> Result<PathBuf> {
         bail!("{label} must be an absolute path: {raw}");
     }
     let mut parts = Vec::new();
-    for seg in raw.split('/') {
+    raw.split('/').try_for_each(|seg| {
         if seg.is_empty() {
-            continue;
+            return anyhow::Ok(());
         }
         if seg == "." || seg == ".." {
             bail!("{label} must not contain '.' or '..' path components: {raw}");
         }
         parts.push(seg);
-    }
+        anyhow::Ok(())
+    })?;
     if parts.is_empty() {
         bail!("{label} must not be root '/'");
     }
@@ -172,66 +176,72 @@ fn resolve_physical_path(norm: &Path) -> Result<PathBuf> {
     let mut hops = 0usize;
     let mut missing_tail = false;
 
-    while let Some(comp) = pending.pop_front() {
-        if comp == "." {
-            continue;
-        }
-        if comp == ".." {
-            resolved.pop();
-            missing_tail = false;
-            continue;
-        }
-        resolved.push(&comp);
-        if missing_tail {
-            continue;
-        }
-        match fs::symlink_metadata(&resolved) {
-            Ok(meta) if meta.file_type().is_symlink() => {
-                hops += 1;
-                if hops > MAX_SYMLINK_HOPS {
-                    bail!(
-                        "too many levels of symbolic links resolving path: {}",
-                        norm.display()
-                    );
-                }
-                let target = fs::read_link(&resolved).with_context(|| {
-                    format!(
-                        "failed reading symbolic link target: {}",
-                        resolved.display()
-                    )
-                })?;
-                if target.as_os_str().is_empty() {
-                    bail!("empty symbolic link target: {}", resolved.display());
-                }
-                if target.is_absolute() {
-                    resolved = PathBuf::from("/");
-                } else {
-                    resolved.pop();
-                }
-                for component in target.components().rev() {
-                    if matches!(
-                        component,
-                        Component::Normal(_) | Component::ParentDir | Component::CurDir
-                    ) {
-                        pending.push_front(component.as_os_str().to_owned());
+    std::iter::from_fn(|| {
+        let comp = pending.pop_front()?;
+        let mut visit = || {
+            if comp == "." {
+                return Ok(());
+            }
+            if comp == ".." {
+                resolved.pop();
+                missing_tail = false;
+                return Ok(());
+            }
+            resolved.push(&comp);
+            if missing_tail {
+                return Ok(());
+            }
+            match fs::symlink_metadata(&resolved) {
+                Ok(meta) if meta.file_type().is_symlink() => {
+                    hops += 1;
+                    if hops > MAX_SYMLINK_HOPS {
+                        bail!(
+                            "too many levels of symbolic links resolving path: {}",
+                            norm.display()
+                        );
                     }
+                    let target = fs::read_link(&resolved).with_context(|| {
+                        format!(
+                            "failed reading symbolic link target: {}",
+                            resolved.display()
+                        )
+                    })?;
+                    if target.as_os_str().is_empty() {
+                        bail!("empty symbolic link target: {}", resolved.display());
+                    }
+                    if target.is_absolute() {
+                        resolved = PathBuf::from("/");
+                    } else {
+                        resolved.pop();
+                    }
+                    target.components().rev().for_each(|component| {
+                        if matches!(
+                            component,
+                            Component::Normal(_) | Component::ParentDir | Component::CurDir
+                        ) {
+                            pending.push_front(component.as_os_str().to_owned());
+                        }
+                    });
+                }
+                Ok(_) => {}
+                Err(err) if err.kind() == ErrorKind::NotFound => {
+                    missing_tail = true;
+                }
+                Err(err) => {
+                    return Err(err).with_context(|| {
+                        format!(
+                            "failed inspecting {} while resolving {}",
+                            resolved.display(),
+                            norm.display()
+                        )
+                    });
                 }
             }
-            Ok(_) => {}
-            Err(err) if err.kind() == ErrorKind::NotFound => {
-                missing_tail = true;
-            }
-            Err(err) => {
-                return Err(err).with_context(|| {
-                    format!(
-                        "failed inspecting {} while resolving {}",
-                        resolved.display(),
-                        norm.display()
-                    )
-                });
-            }
-        }
-    }
+            Ok(())
+        };
+        Some(visit())
+    })
+    .collect::<Result<()>>()?;
     Ok(resolved)
 }
 
@@ -325,7 +335,7 @@ pub fn build_backup_manifest_with_env(
     let mut local_stores: Vec<BackupLocalStoreEntry> = Vec::new();
     let mut local_roots_for_overlap: Vec<(StoreName, PathBuf)> = Vec::new();
 
-    for (name, store_cfg) in &files.stores {
+    files.stores.iter().try_for_each(|(name, store_cfg)| {
         match store_cfg {
             StoreConfig::LocalCas(local) => {
                 check_local_cas_no_encrypted_artifacts(&local.blob_dir).with_context(|| {
@@ -390,7 +400,7 @@ pub fn build_backup_manifest_with_env(
                     )
                 })?;
 
-                for g in &enc.encryption.generations {
+                enc.encryption.generations.iter().try_for_each(|g| {
                     let filename = format!("gen-{}.age", g.id);
                     let key_path = enc.blob_dir.join("keys").join(&filename);
                     let opened =
@@ -428,7 +438,8 @@ pub fn build_backup_manifest_with_env(
                             key_path.display()
                         );
                     }
-                }
+                    anyhow::Ok(())
+                })?;
 
                 local_roots_for_overlap.push((name.clone(), enc.blob_dir.clone()));
                 backup_paths.push(enc.blob_dir.join(LOCAL_STORE_MARKER_FILE));
@@ -443,7 +454,8 @@ pub fn build_backup_manifest_with_env(
             }
             StoreConfig::S3Encrypted(_) => {}
         }
-    }
+        anyhow::Ok(())
+    })?;
 
     #[cfg(unix)]
     validate_local_store_dirfd_overlaps(&local_roots_for_overlap)
@@ -452,13 +464,13 @@ pub fn build_backup_manifest_with_env(
     // Validate all configured private age identity file env vars and check fail-closed containment
     // against every backup path (both lexical and physical/symlink-resolved).
     let mut identity_entries: Vec<(&str, PathBuf, PathBuf)> = Vec::new();
-    for &(var_name, raw_val) in env_vars {
+    env_vars.iter().try_for_each(|&(var_name, raw_val)| {
         if !is_identity_file_env_var(var_name) {
-            continue;
+            return anyhow::Ok(());
         }
         let trimmed = raw_val.trim();
         if trimmed.is_empty() {
-            continue;
+            return anyhow::Ok(());
         }
         let label = format!("private age identity path ({var_name})");
         let norm_id = normalize_abs_path_strict(trimmed, &label)?;
@@ -467,10 +479,10 @@ pub fn build_backup_manifest_with_env(
             bail!("{label} must not resolve to root '/'");
         }
         identity_entries.push((var_name, norm_id, phys_id));
-    }
+        anyhow::Ok(())
+    })?;
 
-    let mut normalized_backup_paths = Vec::with_capacity(backup_paths.len());
-    for raw_bp in backup_paths {
+    let normalized_backup_paths = backup_paths.into_iter().map(|raw_bp| {
         let bp_str = raw_bp.to_str().with_context(|| {
             format!(
                 "backup-manifest: path {} is not valid UTF-8",
@@ -493,7 +505,7 @@ pub fn build_backup_manifest_with_env(
                 norm_bp.display()
             );
         }
-        for (var_name, norm_id, phys_id) in &identity_entries {
+        identity_entries.iter().try_for_each(|(var_name, norm_id, phys_id)| {
             if norm_id.starts_with(&norm_bp) || phys_id.starts_with(&phys_bp) {
                 bail!(
                     "backup-manifest: refusing to back up path containing private age identity file ({var_name}={}): {}",
@@ -501,9 +513,10 @@ pub fn build_backup_manifest_with_env(
                     norm_bp.display()
                 );
             }
-        }
-        normalized_backup_paths.push(norm_bp);
-    }
+            anyhow::Ok(())
+        })?;
+        Ok(norm_bp)
+    }).collect::<Result<Vec<_>>>()?;
 
     // Build deduplicated restic glob-escaped exclude list (always includes runtime exclusions).
     let mut restic_excludes = vec![".tmp".to_string(), ".maintenance.lock".to_string()];
@@ -521,12 +534,15 @@ pub fn build_backup_manifest_with_env(
         }
         Ok(())
     };
-    for (_, norm_id, phys_id) in &identity_entries {
-        push_literal_exclude(norm_id)?;
-        if phys_id != norm_id {
-            push_literal_exclude(phys_id)?;
-        }
-    }
+    identity_entries
+        .iter()
+        .try_for_each(|(_, norm_id, phys_id)| {
+            push_literal_exclude(norm_id)?;
+            if phys_id != norm_id {
+                push_literal_exclude(phys_id)?;
+            }
+            anyhow::Ok(())
+        })?;
 
     Ok(BackupManifest {
         config_path: abs_config_path,

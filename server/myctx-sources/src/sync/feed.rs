@@ -155,7 +155,7 @@ pub async fn resolve_email_statuses(
                     .map_err(AppError::from_sqlx)?;
 
                     let mut map: HashMap<String, ExistingDocumentInfo> = HashMap::new();
-                    for row in rows {
+                    rows.into_iter().for_each(|row| {
                         let ek: String = row.get("external_key");
                         map.entry(ek).or_insert_with(|| {
                             let thread_header: Option<String> = row.get("thread_header");
@@ -170,7 +170,7 @@ pub async fn resolve_email_statuses(
                                 covered_keys,
                             }
                         });
-                    }
+                    });
                     Ok(map)
                 })
             })
@@ -413,12 +413,14 @@ impl SourceSyncEngine {
         let mut any_source_has_more = false;
         let mut all_sources_ok = true;
 
-        for (status, src_hits, src_more) in per_source_results {
-            all_sources_ok &= status.ok;
-            any_source_has_more |= src_more;
-            sources.push(status);
-            per_source_hits.push(src_hits);
-        }
+        per_source_results
+            .into_iter()
+            .for_each(|(status, src_hits, src_more)| {
+                all_sources_ok &= status.ok;
+                any_source_has_more |= src_more;
+                sources.push(status);
+                per_source_hits.push(src_hits);
+            });
 
         let (hits, truncated_by_limit) =
             merge_feed_hits_with_fair_quota(per_source_hits, filters.limit, apply_fair_quota);
@@ -805,9 +807,9 @@ pub fn trim_non_empty(raw: Option<&str>) -> Option<String> {
 fn collect_unique_lookup_keys(hits: &[RawFeedHit]) -> Vec<String> {
     let mut seen = HashSet::new();
     let mut keys = Vec::new();
-    for h in hits {
+    hits.iter().for_each(|h| {
         h.collect_lookup_keys(&mut seen, &mut keys);
-    }
+    });
     keys
 }
 
@@ -877,12 +879,16 @@ impl UnionFind {
         }
     }
 
-    fn find(&mut self, mut x: usize) -> usize {
-        while self.parent[x] != x {
-            self.parent[x] = self.parent[self.parent[x]];
-            x = self.parent[x];
-        }
-        x
+    fn find(&mut self, x: usize) -> usize {
+        std::iter::successors(Some(x), |&at| {
+            let parent = self.parent[at];
+            (parent != at).then(|| {
+                self.parent[at] = self.parent[parent];
+                self.parent[at]
+            })
+        })
+        .last()
+        .unwrap_or(x)
     }
 
     fn union(&mut self, a: usize, b: usize) {
@@ -948,7 +954,7 @@ pub fn group_source_imap_members(
 
     // Pass 1: Primary RFC 5322 Message-ID / In-Reply-To / References unioning.
     let mut token_owner: HashMap<String, usize> = HashMap::new();
-    for (idx, member) in members.iter().enumerate() {
+    members.iter().enumerate().for_each(|(idx, member)| {
         let mut tokens = Vec::with_capacity(2 + member.hit.references.len());
         if let Some(ref mid) = member.hit.message_id
             && let Some(norm) = normalize_message_id_token(mid)
@@ -960,79 +966,79 @@ pub fn group_source_imap_members(
         {
             tokens.push(norm);
         }
-        for r in &member.hit.references {
+        member.hit.references.iter().for_each(|r| {
             if let Some(norm) = normalize_message_id_token(r) {
                 tokens.push(norm);
             }
-        }
-        for tok in tokens {
+        });
+        tokens.into_iter().for_each(|tok| {
             if let Some(&first_idx) = token_owner.get(&tok) {
                 uf.union(idx, first_idx);
             } else {
                 token_owner.insert(tok, idx);
             }
-        }
-    }
+        });
+    });
 
     // Pass 2: Fallback subject grouping within the same `source_id`.
     let mut subject_buckets: HashMap<String, Vec<usize>> = HashMap::new();
-    for (idx, member) in members.iter().enumerate() {
+    members.iter().enumerate().for_each(|(idx, member)| {
         let norm_subj = normalize_thread_subject(&member.hit.subject);
         if norm_subj.chars().count() < 4 || norm_subj == "(no subject)" {
-            continue;
+            return;
         }
         subject_buckets.entry(norm_subj).or_default().push(idx);
-    }
+    });
 
     let max_window = chrono::Duration::days(30);
-    for bucket in subject_buckets.into_values() {
+    subject_buckets.into_values().for_each(|bucket| {
         if bucket.len() < 2 {
-            continue;
+            return;
         }
         let any_reply_prefix = bucket
             .iter()
             .any(|&idx| subject_has_reply_or_forward_prefix(&members[idx].hit.subject));
         if any_reply_prefix {
             let first = bucket[0];
-            for &other in &bucket[1..] {
+            bucket[1..].iter().for_each(|&other| {
                 uf.union(first, other);
-            }
+            });
         } else {
             // `members` is already sorted chronologically (`date ASC NULLS FIRST, uid ASC`).
-            for pair in bucket.windows(2) {
+            bucket.windows(2).for_each(|pair| {
                 let (a, b) = (pair[0], pair[1]);
                 if let (Some(da), Some(db)) = (members[a].hit.date, members[b].hit.date)
                     && (db - da) <= max_window
                 {
                     uf.union(a, b);
                 }
-            }
+            });
         }
-    }
+    });
 
     // Extract connected components while preserving chronological member order.
     let mut components: HashMap<usize, Vec<RawImapMember>> = HashMap::new();
-    for (idx, member) in members.into_iter().enumerate() {
+    members.into_iter().enumerate().for_each(|(idx, member)| {
         let root = uf.find(idx);
         components.entry(root).or_default().push(member);
-    }
+    });
 
     let trimmed_query = query.map(str::trim).filter(|q| !q.is_empty());
     let mut out = Vec::with_capacity(components.len());
 
-    for mut group in components.into_values() {
+    components.into_values().for_each(|mut group| {
         group.sort_by(cmp_imap_members_oldest_first);
 
         if let Some(q) = trimmed_query {
-            for m in &mut group {
+            group.iter_mut().for_each(|m| {
                 if !m.matched && header_matches_query(&m.hit, q) {
                     m.matched = true;
                 }
-            }
+            });
         }
 
         if filter_to_matched && !group.iter().any(|m| m.matched) {
-            continue;
+            return;
         }
 
         if group.len() == 1 {
@@ -1048,7 +1054,7 @@ pub fn group_source_imap_members(
                     external_key: single.external_key,
                 });
             }
-            continue;
+            return;
         }
 
         let id_members: Vec<ThreadIdMember<'_>> = group
@@ -1066,12 +1072,12 @@ pub fn group_source_imap_members(
 
         let mut participants = Vec::new();
         let mut seen_participants = HashSet::new();
-        for m in &group {
+        group.iter().for_each(|m| {
             let short = short_sender_name(&m.hit.from);
             if seen_participants.insert(short.to_lowercase()) && participants.len() < 25 {
                 participants.push(short);
             }
-        }
+        });
 
         let lead_external_key = group.last().and_then(|m| m.external_key.clone());
         out.push(RawFeedHit {
@@ -1084,7 +1090,7 @@ pub fn group_source_imap_members(
             },
             external_key: lead_external_key,
         });
-    }
+    });
 
     out.sort_by(cmp_raw_feed_hits);
     out
@@ -1102,41 +1108,41 @@ pub fn group_email_threads(hits: Vec<RawFeedHit>, query: Option<&str>) -> Vec<Ra
     let mut passthrough = Vec::new();
     let mut imap_by_source: HashMap<Uuid, (String, Vec<RawImapMember>)> = HashMap::new();
 
-    for raw in hits {
-        match raw.payload {
-            RawFeedHitPayload::Imap {
-                folder,
-                uidvalidity,
-                hit,
-            } => {
-                imap_by_source
-                    .entry(raw.source_id)
-                    .or_insert_with(|| (raw.source_name.clone(), Vec::new()))
-                    .1
-                    .push(RawImapMember {
-                        folder,
-                        uidvalidity,
-                        hit,
-                        external_key: raw.external_key,
-                        matched: false,
-                    });
-            }
-            RawFeedHitPayload::ImapThread { .. } | RawFeedHitPayload::Paperless(_) => {
-                passthrough.push(raw);
-            }
+    hits.into_iter().for_each(|raw| match raw.payload {
+        RawFeedHitPayload::Imap {
+            folder,
+            uidvalidity,
+            hit,
+        } => {
+            imap_by_source
+                .entry(raw.source_id)
+                .or_insert_with(|| (raw.source_name.clone(), Vec::new()))
+                .1
+                .push(RawImapMember {
+                    folder,
+                    uidvalidity,
+                    hit,
+                    external_key: raw.external_key,
+                    matched: false,
+                });
         }
-    }
+        RawFeedHitPayload::ImapThread { .. } | RawFeedHitPayload::Paperless(_) => {
+            passthrough.push(raw);
+        }
+    });
 
     let mut out = passthrough;
-    for (source_id, (source_name, members)) in imap_by_source {
-        out.extend(group_source_imap_members(
-            source_id,
-            &source_name,
-            members,
-            trimmed_query,
-            filter_to_matched,
-        ));
-    }
+    imap_by_source
+        .into_iter()
+        .for_each(|(source_id, (source_name, members))| {
+            out.extend(group_source_imap_members(
+                source_id,
+                &source_name,
+                members,
+                trimmed_query,
+                filter_to_matched,
+            ));
+        });
     out.sort_by(cmp_raw_feed_hits);
     out
 }
@@ -1162,7 +1168,7 @@ fn annotate_thread_members(
     let thread_info = existing_map.get(thread_id);
     let mut annotated_members = Vec::with_capacity(members.len());
 
-    for m in members {
+    members.iter().for_each(|m| {
         let (mut m_status, mut m_document_id, mut m_space) =
             classify_email_status(m.external_key.as_deref(), existing_map, dismissed_set);
 
@@ -1200,7 +1206,7 @@ fn annotate_thread_members(
             existing_space: m_space,
             matched: m.matched,
         });
-    }
+    });
 
     let any_new = annotated_members
         .iter()
@@ -1277,9 +1283,9 @@ pub fn merge_feed_hits_with_fair_quota(
     let total_hits: usize = per_source_hits.iter().map(Vec::len).sum();
     if !apply_fair_quota || total_hits <= limit {
         let mut all = Vec::with_capacity(total_hits);
-        for src_hits in per_source_hits {
+        per_source_hits.into_iter().for_each(|src_hits| {
             all.extend(src_hits);
-        }
+        });
         all.sort_by(cmp_raw_feed_hits);
         let truncated = all.len() > limit;
         if truncated {
@@ -1305,19 +1311,15 @@ pub fn merge_feed_hits_with_fair_quota(
     let mut selected = Vec::with_capacity(limit);
 
     // Phase 1: fair per-source floor (up to `floor` newest hits per source).
-    for _ in 0..floor {
-        if selected.len() >= limit {
-            break;
-        }
-        for q in &mut queues {
-            if selected.len() >= limit {
-                break;
-            }
-            if let Some(hit) = q.pop_front() {
-                selected.push(hit);
-            }
-        }
-    }
+    (0..floor).for_each(|_| {
+        let room = limit - selected.len();
+        selected.extend(
+            queues
+                .iter_mut()
+                .filter_map(|queue| queue.pop_front())
+                .take(room),
+        );
+    });
 
     // Phase 2: fill remaining slots by overall `(date DESC NULLS LAST, uid DESC)`.
     if selected.len() < limit {
@@ -1426,7 +1428,7 @@ pub fn annotate_feed_payload(
     let mut new_count_by_source: HashMap<Uuid, usize> = HashMap::new();
     let mut messages = Vec::with_capacity(hits.len());
 
-    for raw in hits {
+    hits.into_iter().for_each(|raw| {
         let hit = match raw.payload {
             RawFeedHitPayload::Paperless(doc) => {
                 let (import_status, existing_document_id, existing_space) =
@@ -1468,7 +1470,7 @@ pub fn annotate_feed_payload(
                 let Some((folder, uidvalidity, hit)) =
                     annotate_imap_hit(imap_payload, raw.external_key, existing_map, dismissed_set)
                 else {
-                    continue;
+                    return;
                 };
                 EmailFeedHit {
                     source_id: raw.source_id,
@@ -1516,9 +1518,9 @@ pub fn annotate_feed_payload(
         }
         counts.total += 1;
         messages.push(hit);
-    }
+    });
 
-    for src_status in &mut sources {
+    sources.iter_mut().for_each(|src_status| {
         if src_status.ok {
             src_status.hit_count = hit_count_by_source
                 .get(&src_status.source_id)
@@ -1532,7 +1534,7 @@ pub fn annotate_feed_payload(
             src_status.hit_count = 0;
             src_status.new_count = 0;
         }
-    }
+    });
 
     (sources, counts, messages)
 }

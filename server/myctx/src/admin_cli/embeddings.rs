@@ -122,13 +122,13 @@ pub async fn cmd_embeddings(pool: &PgPool, args: &EmbeddingsArgs) -> Result<()> 
     ).fetch_all(&mut *tx).await?;
     tx.commit().await?;
     println!("Enrolled spaces: {}", rows.len());
-    for (kind, name, files) in rows {
+    rows.into_iter().for_each(|(kind, name, files)| {
         let coverage = if files {
             "notes and files"
         } else {
             "notes only"
         };
         println!("{kind} {name} ({coverage})");
-    }
+    });
     Ok(())
 }

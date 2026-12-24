@@ -225,8 +225,8 @@ pub async fn list_dismissed_keys(
     .map_err(AppError::from_sqlx)?;
 
     let mut dismissed = HashSet::with_capacity(rows.len());
-    for row in rows {
+    rows.into_iter().for_each(|row| {
         dismissed.insert(row.get::<String, _>("external_key"));
-    }
+    });
     Ok(dismissed)
 }
