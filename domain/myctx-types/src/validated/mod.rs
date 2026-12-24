@@ -120,6 +120,8 @@ pub enum ValidationError {
     #[error(transparent)]
     SourceName(#[from] SourceNameError),
     #[error(transparent)]
+    SourcePrefix(#[from] SourcePrefixError),
+    #[error(transparent)]
     UploadFilename(#[from] UploadFilenameError),
     #[error(transparent)]
     ShortDescription(#[from] ShortDescriptionError),
@@ -205,6 +207,7 @@ impl_json_schema_delegate! {
     LinkRelation => String,
     ImapFolder => String,
     SourceName => String,
+    SourcePrefix => String,
     UploadFilename => String,
     ShortDescription => String,
     Sha256Hex => String,

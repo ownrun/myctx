@@ -1,0 +1,283 @@
+use myctx_wire::sources::{ImapTlsModeWire, SourceDraftView};
+
+use super::*;
+
+fn sample_source(id: Uuid, kind: SourceKindWire) -> SourceView {
+    SourceView {
+        id,
+        kind: kind.as_str().to_string(),
+        name: "Existing".to_string(),
+        host: "imap.example.com".to_string(),
+        port: 993,
+        tls_mode: ImapTlsModeWire::Implicit,
+        username: "alice@example.com".to_string(),
+        folders: vec!["INBOX".to_string()],
+        default_tags: vec!["email".to_string()],
+        sender_rules_text: String::new(),
+        only_matching_rules: false,
+        save_attachments: true,
+        max_initial_messages: 50,
+        poll_interval_secs: 300,
+        sync_mode: SyncModeWire::Manual,
+        base_url: (kind == SourceKindWire::Paperless)
+            .then(|| "https://paperless.example.com".to_string()),
+        include_tags: (kind == SourceKindWire::Paperless).then(Vec::new),
+        save_pdf: (kind == SourceKindWire::Paperless).then_some(false),
+        enabled: true,
+        last_sync_at: None,
+        last_success_at: None,
+        next_sync_at: None,
+        last_sync_count: 0,
+        consecutive_errors: 0,
+        last_error: None,
+    }
+}
+
+#[test]
+fn csv_presets_rules_and_url_helpers_work_cleanly() {
+    assert_eq!(
+        parse_csv_list(" Tax, medical, tax ,  ", true),
+        vec!["tax".to_string(), "medical".to_string()]
+    );
+    assert_eq!(
+        parse_csv_list("INBOX, Archive, inbox", false),
+        vec!["INBOX".to_string(), "Archive".to_string()]
+    );
+
+    assert_eq!(
+        detect_preset_from_email("alice@gmail.com"),
+        Some(ImapPreset::Gmail)
+    );
+    assert_eq!(
+        detect_preset_from_email("bob@fastmail.fm"),
+        Some(ImapPreset::Fastmail)
+    );
+    assert_eq!(
+        detect_preset_from_email("lee@icloud.com"),
+        Some(ImapPreset::Icloud)
+    );
+    assert_eq!(detect_preset_from_email("harvey@example.com"), None);
+
+    assert_eq!(
+        suggest_name_from_email("harvey@example.com", ImapPreset::Custom),
+        "Example Mail"
+    );
+    assert_eq!(
+        detect_preset_from_host("IMAP.FASTMAIL.COM"),
+        ImapPreset::Fastmail
+    );
+
+    // Round-trip server rule formats including matcher-only and subject-only lines.
+    let rules_text = "# comment\n\
+        billing@example.com=finance,receipts\n\
+        clinic@example.com|Lab=medical\n\
+        alerts@example.com\n\
+        |Invoice\n\
+        bank@example.com|Statement";
+    let rows = parse_rules_text_to_rows(rules_text);
+    assert_eq!(rows.len(), 5);
+    assert_eq!(rows[2].from, "alerts@example.com");
+    assert_eq!(rows[2].tags, "");
+    assert_eq!(rows[3].from, "");
+    assert_eq!(rows[3].subject, "Invoice");
+    assert_eq!(
+        serialize_rule_rows(&rows),
+        "billing@example.com=finance,receipts\n\
+         clinic@example.com|Lab=medical\n\
+         alerts@example.com\n\
+         |Invoice\n\
+         bank@example.com|Statement"
+    );
+
+    assert_eq!(
+        validate_paperless_url("https://paperless.example.com///"),
+        Ok("https://paperless.example.com".to_string())
+    );
+    assert_eq!(
+        validate_paperless_url("ftp://paperless.example.com"),
+        Err(SourceFormError::InvalidBaseUrlScheme)
+    );
+    assert_eq!(
+        validate_paperless_url("https://user:pass@paperless.example.com"),
+        Err(SourceFormError::InvalidBaseUrlHostOrCredentials)
+    );
+    assert_eq!(
+        validate_paperless_url("not a url"),
+        Err(SourceFormError::InvalidBaseUrlSyntax)
+    );
+
+    assert_eq!(
+        noisy_selected_folders("INBOX, Junk Mail, Work, Trash"),
+        vec!["Junk Mail".to_string(), "Trash".to_string()]
+    );
+}
+
+#[test]
+fn draft_binding_enforces_target_isolation_and_missing_source_errors() {
+    let existing_id = Uuid::from_u128(10);
+    let missing_id = Uuid::from_u128(99);
+    let sources = vec![sample_source(existing_id, SourceKindWire::Imap)];
+
+    // Creation draft binds to New.
+    let create_draft = SourceDraftView {
+        kind: Some(SourceKindWire::Paperless),
+        ..SourceDraftView::default()
+    };
+    let bound_new = bind_source_draft(create_draft, &sources);
+    assert!(bound_new.is_ok());
+    if let Ok(b) = bound_new {
+        assert_eq!(b.target, SourceRouteTarget::New);
+        assert_eq!(b.kind, SourceKindWire::Paperless);
+    }
+
+    // Edit draft for missing source must fail instead of falling back to creation.
+    let missing_draft = SourceDraftView {
+        source_id: Some(missing_id),
+        ..SourceDraftView::default()
+    };
+    assert_eq!(
+        bind_source_draft(missing_draft, &sources),
+        Err(SourceFormError::DraftSourceNotFound(missing_id))
+    );
+
+    // Edit draft with mismatched connector kind fails closed.
+    let mismatch_draft = SourceDraftView {
+        source_id: Some(existing_id),
+        kind: Some(SourceKindWire::Paperless),
+        ..SourceDraftView::default()
+    };
+    assert_eq!(
+        bind_source_draft(mismatch_draft, &sources),
+        Err(SourceFormError::DraftKindMismatch {
+            expected: SourceKindWire::Paperless,
+            actual: SourceKindWire::Imap,
+        })
+    );
+}
+
+#[test]
+fn imap_and_paperless_payload_builders_enforce_rules_and_redact_debug() {
+    let valid_imap = ImapFormInput {
+        is_edit: false,
+        connection_changed: false,
+        preset: ImapPreset::Gmail,
+        name: String::new(),
+        host: "imap.gmail.com".to_string(),
+        port_raw: "993".to_string(),
+        tls_mode: ImapTlsModeWire::Implicit,
+        username: "alice@gmail.com".to_string(),
+        password: "super-secret-app-password".to_string(),
+        folders_csv: String::new(),
+        default_tags_csv: "Email, Work".to_string(),
+        rules: vec![
+            RuleRow {
+                id: 1,
+                from: "bank@example.com".to_string(),
+                subject: "Statement".to_string(),
+                tags: "Finance".to_string(),
+            },
+            RuleRow {
+                id: 2,
+                from: "alerts@example.com".to_string(),
+                subject: String::new(),
+                tags: String::new(),
+            },
+        ],
+        only_matching_rules: true,
+        save_attachments: true,
+        max_initial_raw: "50".to_string(),
+        poll_interval_raw: "300".to_string(),
+        sync_mode: SyncModeWire::Manual,
+        enabled: true,
+    };
+    let imap_dbg = format!("{valid_imap:?}");
+    assert!(!imap_dbg.contains("super-secret-app-password"));
+    assert!(imap_dbg.contains("[REDACTED]"));
+
+    let payload = build_imap_payload(&valid_imap);
+    assert!(payload.is_ok());
+    if let Ok(p) = payload {
+        assert_eq!(p.name, "Personal Gmail");
+        assert_eq!(p.folders, vec!["INBOX".to_string()]);
+        assert_eq!(
+            p.default_tags,
+            vec!["email".to_string(), "work".to_string()]
+        );
+        assert_eq!(
+            p.sender_rules_text,
+            "bank@example.com|Statement=finance\nalerts@example.com"
+        );
+    }
+
+    // Tag-only rule without matcher is rejected.
+    let mut tag_only = valid_imap.clone();
+    tag_only.rules.push(RuleRow {
+        id: 3,
+        from: String::new(),
+        subject: String::new(),
+        tags: "orphan".to_string(),
+    });
+    assert_eq!(
+        build_imap_payload(&tag_only).err(),
+        Some(SourceFormError::RuleMissingMatcher)
+    );
+
+    let mut missing_pw = valid_imap;
+    missing_pw.password = String::new();
+    assert_eq!(
+        build_imap_payload(&missing_pw).err(),
+        Some(SourceFormError::MissingPasswordForCreate)
+    );
+
+    // Edit without connection change permits blank password.
+    let mut edit_keep_pw = missing_pw;
+    edit_keep_pw.is_edit = true;
+    assert!(build_imap_payload(&edit_keep_pw).is_ok());
+
+    // Edit WITH connection change requires password.
+    let mut edit_host_changed = edit_keep_pw;
+    edit_host_changed.connection_changed = true;
+    assert_eq!(
+        build_imap_payload(&edit_host_changed).err(),
+        Some(SourceFormError::MissingPasswordForConnectionChange)
+    );
+
+    let valid_pl = PaperlessFormInput {
+        is_edit: false,
+        existing_base_url: None,
+        name: "Home Paperless".to_string(),
+        base_url: "https://paperless.example.com/".to_string(),
+        api_token: "super-secret-pl-token".to_string(),
+        default_tags_csv: "Paperless".to_string(),
+        include_tags_csv: "Tax, Medical".to_string(),
+        save_pdf: true,
+        enabled: true,
+    };
+    let pl_dbg = format!("{valid_pl:?}");
+    assert!(!pl_dbg.contains("super-secret-pl-token"));
+    assert!(pl_dbg.contains("[REDACTED]"));
+
+    let pl = build_paperless_payload(&valid_pl);
+    assert!(pl.is_ok());
+    if let Ok(p) = pl {
+        assert_eq!(p.kind.as_deref(), Some("paperless"));
+        assert_eq!(p.base_url, "https://paperless.example.com");
+        assert_eq!(
+            p.include_tags,
+            vec!["tax".to_string(), "medical".to_string()]
+        );
+        assert!(p.save_pdf);
+    }
+
+    // Paperless edit with URL change requires re-entering API token.
+    let pl_url_changed = PaperlessFormInput {
+        is_edit: true,
+        existing_base_url: Some("https://old.example.com".to_string()),
+        api_token: String::new(),
+        ..valid_pl
+    };
+    assert_eq!(
+        build_paperless_payload(&pl_url_changed).err(),
+        Some(SourceFormError::MissingApiTokenForUrlChange)
+    );
+}

@@ -722,7 +722,7 @@ async fn handle_email_triage_mutation(
         .set_dismissed(
             &auth,
             source_id,
-            TriageTarget::Email(payload.external_key),
+            TriageTarget::Email(payload.external_key.into_inner()),
             dismiss,
             ui_audit(&auth),
         )

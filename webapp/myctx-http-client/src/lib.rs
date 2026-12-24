@@ -158,6 +158,7 @@ pub struct UploadCall<K = DocumentUpload> {
     client: ConsoleApi,
     target: K,
     file: web_sys::File,
+    filename: Option<String>,
     description: Option<String>,
     is_secret: bool,
     timeout: Timeout,
@@ -172,6 +173,14 @@ impl UploadCall<DocumentUpload> {
 }
 
 impl<K: UploadTarget> UploadCall<K> {
+    pub fn filename(mut self, filename: Option<&str>) -> Self {
+        self.filename = filename
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string);
+        self
+    }
+
     pub fn description(mut self, description: Option<&str>) -> Self {
         self.description = description
             .map(str::trim)
@@ -209,7 +218,11 @@ impl<K: UploadTarget> UploadCall<K> {
         let (document_id, replace_file_id) = self.target.upload_target();
         let path = build_single_shot_upload_path(document_id, self.is_secret, replace_file_id);
         let req = ApiRequest::post(path)
-            .multipart_file(&self.file, self.description.as_deref())
+            .multipart_file(
+                &self.file,
+                self.filename.as_deref(),
+                self.description.as_deref(),
+            )
             .route_group(RouteGroup::File)
             .expect_uploaded_file(&[201], document_id);
         ApiCall {
@@ -672,6 +685,7 @@ impl ConsoleApi {
                 replace_file_id: None,
             },
             file: file.clone(),
+            filename: None,
             description: None,
             is_secret: false,
             timeout: Timeout::Default,
@@ -684,6 +698,7 @@ impl ConsoleApi {
             client: self.clone(),
             target: PrivateUpload,
             file: file.clone(),
+            filename: None,
             description: None,
             is_secret: false,
             timeout: Timeout::Default,
@@ -1577,7 +1592,7 @@ mod tests {
         let email_dismiss = api.dismiss_source_email(
             src_id,
             &EmailTriagePayload {
-                external_key: "email:1".to_string(),
+                external_key: myctx_types::ExternalKey::try_new("email:1")?,
             },
         );
         assert_eq!(
@@ -1589,7 +1604,7 @@ mod tests {
         let email_undismiss = api.undismiss_source_email(
             src_id,
             &EmailTriagePayload {
-                external_key: "email:1".to_string(),
+                external_key: myctx_types::ExternalKey::try_new("email:1")?,
             },
         );
         assert_eq!(

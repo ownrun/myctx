@@ -1,5 +1,6 @@
 use std::fmt;
 
+use myctx_types::ExternalKey;
 use serde::{Deserialize, Deserializer, Serialize};
 use strum::{AsRefStr, Display, EnumString, IntoStaticStr, VariantArray};
 use uuid::Uuid;
@@ -438,7 +439,7 @@ pub struct PaperlessTriagePayload {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct EmailTriagePayload {
-    pub external_key: String,
+    pub external_key: ExternalKey,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

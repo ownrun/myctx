@@ -1,0 +1,297 @@
+use std::collections::HashMap;
+
+use myctx_wire::circles::{CircleMemberView, CircleView, CirclesListResponse};
+
+use super::*;
+
+fn sample_circle_named(name: &str, members: &[(&str, &str)], auto_co_own: bool) -> CircleView {
+    CircleView {
+        name: name.to_string(),
+        description: "Shared household docs".to_string(),
+        auto_co_own,
+        my_role: "owner".to_string(),
+        document_count: 3,
+        members: members
+            .iter()
+            .map(|(u, r)| CircleMemberView {
+                member: (*u).to_string(),
+                role: (*r).to_string(),
+                joined_at: "2026-12-20T00:00:00Z".to_string(),
+            })
+            .collect(),
+        created_at: "2026-12-20T00:00:00Z".to_string(),
+        archived_at: None,
+    }
+}
+
+fn sample_circle(members: &[(&str, &str)], auto_co_own: bool) -> CircleView {
+    sample_circle_named("family", members, auto_co_own)
+}
+
+#[test]
+fn enforces_iron_ownership_rule_and_last_owner_guards() {
+    // Sole owner cannot demote self or remove self via member row.
+    assert_eq!(
+        member_controls(true, false, 1, true, "owner"),
+        MemberControls {
+            can_change_role_to_any: false,
+            can_self_step_down: false,
+            can_remove: false,
+        }
+    );
+    // Co-owner can self-step-down when another owner exists, but cannot demote or remove other owner.
+    assert_eq!(
+        member_controls(true, false, 2, true, "owner"),
+        MemberControls {
+            can_change_role_to_any: false,
+            can_self_step_down: true,
+            can_remove: false,
+        }
+    );
+    assert_eq!(
+        member_controls(true, false, 2, false, "owner"),
+        MemberControls {
+            can_change_role_to_any: false,
+            can_self_step_down: false,
+            can_remove: false,
+        }
+    );
+    // Owner can change role or remove non-owner members, unless archived.
+    assert_eq!(
+        member_controls(true, false, 1, false, "write"),
+        MemberControls {
+            can_change_role_to_any: true,
+            can_self_step_down: false,
+            can_remove: true,
+        }
+    );
+    assert_eq!(
+        member_controls(true, true, 1, false, "write"),
+        MemberControls {
+            can_change_role_to_any: false,
+            can_self_step_down: false,
+            can_remove: false,
+        }
+    );
+    // Non-owner has no member management controls.
+    assert_eq!(
+        member_controls(false, false, 2, false, "read"),
+        MemberControls {
+            can_change_role_to_any: false,
+            can_self_step_down: false,
+            can_remove: false,
+        }
+    );
+}
+
+#[test]
+fn formats_summary_filters_invitees_and_validates_create_inputs()
+-> Result<(), Box<dyn std::error::Error>> {
+    let c = sample_circle(
+        &[
+            ("alice", "owner"),
+            ("bob", "write"),
+            ("lee", "read"),
+            ("harvey", "read"),
+        ],
+        true,
+    );
+    assert_eq!(
+        format_circle_summary(&c),
+        "alice, bob, lee +1 \u{00B7} Joint ownership"
+    );
+    let known = vec![
+        "alice".to_string(),
+        "bob".to_string(),
+        "mom".to_string(),
+        "dad".to_string(),
+    ];
+    assert_eq!(available_invitees(&c, &known), vec!["mom", "dad"]);
+
+    let (name, desc) = validate_create_inputs(" Tax-2026 ", "Household taxes")?;
+    assert_eq!(name.as_str(), "tax-2026");
+    assert_eq!(desc.as_str(), "Household taxes");
+    assert!(validate_create_inputs("1invalid", "").is_err());
+    assert!(validate_create_inputs("family", "line1\nline2").is_err());
+    Ok(())
+}
+
+#[test]
+fn builds_partial_circle_update_requests() -> Result<(), Box<dyn std::error::Error>> {
+    let shared = ShortDescription::try_new("Shared")?;
+    let updated = ShortDescription::try_new("Updated")?;
+
+    // No-op returns None.
+    assert!(build_circle_update_request("Shared", false, &shared, false).is_none());
+
+    // Changing description alone omits auto_co_own so concurrent toggles are preserved.
+    let desc_only = build_circle_update_request("Shared", false, &updated, false);
+    assert_eq!(
+        desc_only
+            .as_ref()
+            .and_then(|r| r.description.as_ref().map(ShortDescription::as_str)),
+        Some("Updated")
+    );
+    assert_eq!(desc_only.as_ref().and_then(|r| r.auto_co_own), None);
+
+    // Changing auto_co_own alone omits description.
+    let co_own_only = build_circle_update_request("Shared", false, &shared, true);
+    assert_eq!(
+        co_own_only.as_ref().and_then(|r| r.description.as_ref()),
+        None
+    );
+    assert_eq!(co_own_only.as_ref().and_then(|r| r.auto_co_own), Some(true));
+
+    // Changing both sends both.
+    let both = build_circle_update_request("Shared", false, &updated, true);
+    assert_eq!(
+        both.as_ref()
+            .and_then(|r| r.description.as_ref().map(ShortDescription::as_str)),
+        Some("Updated")
+    );
+    assert_eq!(both.as_ref().and_then(|r| r.auto_co_own), Some(true));
+    Ok(())
+}
+
+#[test]
+fn reconciles_circle_list_seeds_empty_snapshot_and_reconciles_invitees() {
+    let mut slot = None;
+    upsert_or_seed_circle_list(
+        &mut slot,
+        sample_circle(&[("alice", "owner")], false),
+        false,
+    );
+    assert_eq!(slot.as_ref().map(|r| r.circles.len()), Some(1));
+
+    let mut list = slot.map(|r| r.circles).unwrap_or_default();
+    let mut updated = sample_circle(&[("alice", "owner"), ("bob", "write")], true);
+    upsert_circle_in_list(&mut list, updated.clone(), false);
+    assert_eq!(list.len(), 1);
+    assert_eq!(list[0].members.len(), 2);
+    assert!(list[0].auto_co_own);
+
+    // Archiving removes the circle when archived items are hidden, keeps it when shown.
+    updated.archived_at = Some("2026-12-20T01:00:00Z".to_string());
+    upsert_circle_in_list(&mut list, updated.clone(), false);
+    assert!(list.is_empty());
+    upsert_circle_in_list(&mut list, updated, true);
+    assert_eq!(list.len(), 1);
+
+    remove_circle_from_list(&mut list, "family");
+    assert!(list.is_empty());
+
+    let known = vec!["alice".to_string(), "bob".to_string(), "lee".to_string()];
+    let available = vec!["lee".to_string()];
+    assert_eq!(
+        reconcile_invitee_selection("lee", &available, &known),
+        "lee"
+    );
+    assert_eq!(reconcile_invitee_selection("bob", &available, &known), "");
+    // Free-text fallback keeps typed input even when known_users is non-empty and all are members.
+    assert_eq!(reconcile_invitee_selection("harvey", &[], &[]), "harvey");
+    assert_eq!(reconcile_invitee_selection("harvey", &[], &known), "harvey");
+}
+
+#[test]
+fn mutation_state_serializes_per_circle_and_rejects_stale_envelopes_and_in_flight_gets() {
+    let mut state = CircleMutationState::default();
+
+    // Locking circle A prevents any second concurrent mutation (including creation) on A,
+    // while circle B can still mutate independently without overwriting A's lock.
+    let epoch_a1 = state.try_lock("family");
+    assert_eq!(epoch_a1, Some(1));
+    assert!(state.try_lock("family").is_none());
+
+    let epoch_b1 = state.try_lock("cabin");
+    assert_eq!(epoch_b1, Some(1));
+    assert!(state.is_locked("family"));
+    assert!(state.is_locked("cabin"));
+
+    // A GET started *while* family is in flight (started epoch == 1) must NOT overwrite
+    // family's newly applied state after family succeeds (applied epoch == 2).
+    let mid_mutation_get_epochs = state.snapshot_epochs();
+    assert!(state.finish_success("family", 1));
+    let local_after_mutation = CirclesListResponse {
+        circles: vec![sample_circle(
+            &[("alice", "owner"), ("bob", "write")],
+            false,
+        )],
+        known_users: vec!["alice".to_string(), "bob".to_string()],
+    };
+    let stale_fetched = CirclesListResponse {
+        circles: vec![sample_circle(&[("alice", "owner"), ("bob", "read")], false)],
+        known_users: vec!["alice".to_string(), "bob".to_string()],
+    };
+    let merged = state.reconcile_fetched_list(
+        &mid_mutation_get_epochs,
+        stale_fetched,
+        Some(&local_after_mutation),
+    );
+    assert_eq!(merged.circles[0].members[1].role, "write");
+
+    // A definitive error on cabin unlocks cabin without preventing a concurrent GET from updating it.
+    let pre_error_get_epochs = HashMap::new();
+    state.finish_definitive_error("cabin", 1);
+    assert!(!state.is_locked("cabin"));
+    let fresh_cabin = CirclesListResponse {
+        circles: vec![sample_circle_named("cabin", &[("alice", "owner")], true)],
+        known_users: vec!["alice".to_string()],
+    };
+    let merged_cabin = state.reconcile_fetched_list(&pre_error_get_epochs, fresh_cabin, None);
+    assert!(merged_cabin.circles[0].auto_co_own);
+
+    // A stale completion with an older epoch is ignored without unlocking the active epoch.
+    let epoch_a2 = state.try_lock("family");
+    assert_eq!(epoch_a2, Some(3));
+    assert!(!state.finish_success("family", 1));
+    assert!(state.is_locked("family"));
+    assert!(state.finish_success("family", 3));
+    assert!(!state.is_locked("family"));
+}
+
+#[test]
+fn ambiguous_failure_locks_circle_until_post_failure_refresh_reconciles() {
+    let mut state = CircleMutationState::default();
+    let epoch = state.try_lock("family");
+    assert_eq!(epoch, Some(1));
+    // Even a GET started *while* the request was in flight must not unlock after mark_ambiguous.
+    let in_flight_epochs = state.snapshot_epochs();
+
+    state.mark_ambiguous("family", 1, "Outcome uncertain".to_string());
+    assert!(state.is_locked("family"));
+    assert_eq!(state.reconciling_note("family"), Some("Outcome uncertain"));
+    assert!(state.try_lock("family").is_none());
+
+    let authoritative = CirclesListResponse {
+        circles: vec![sample_circle(
+            &[("alice", "owner"), ("bob", "owner")],
+            false,
+        )],
+        known_users: vec!["alice".to_string(), "bob".to_string()],
+    };
+    let _ = state.reconcile_fetched_list(&in_flight_epochs, authoritative.clone(), None);
+    assert!(state.is_locked("family"));
+    assert!(state.reconciling_note("family").is_some());
+
+    // A GET started AFTER mark_ambiguous reconciles, unlocks, and clears the uncertainty note.
+    let post_failure_epochs = state.snapshot_epochs();
+    let merged = state.reconcile_fetched_list(&post_failure_epochs, authoritative, None);
+    assert!(!state.is_locked("family"));
+    assert!(state.reconciling_note("family").is_none());
+    assert_eq!(merged.circles[0].members[1].role, "owner");
+}
+
+#[test]
+fn hydration_key_changes_when_editability_changes() {
+    let mut c = sample_circle(&[("alice", "owner"), ("bob", "owner")], false);
+    let owner_key = hydration_key_for_circle(&c);
+
+    c.my_role = "write".to_string();
+    let write_key = hydration_key_for_circle(&c);
+    assert_ne!(owner_key, write_key);
+
+    c.my_role = "owner".to_string();
+    c.archived_at = Some("2026-12-20T02:00:00Z".to_string());
+    let archived_key = hydration_key_for_circle(&c);
+    assert_ne!(owner_key, archived_key);
+}

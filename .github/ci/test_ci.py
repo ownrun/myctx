@@ -80,6 +80,7 @@ def path_cases():
         ("examples/demo/records.sql", {"preview"}),
         ("server/myctx-http/ui/tests/demo.browser.mjs", {"demo"}),
         ("server/myctx-http/ui/tests/wasm.browser.mjs", {"webapp"}),
+        ("server/myctx-http/ui/tests/wasm/feed.mjs", {"webapp"}),
         ("postgres/migrations/invalid.md", {"sql"}),
         ("postgres/tests/permissions.sql", {"sql"}),
         ("postgres/benchmarks/search_previews.sql", set()),

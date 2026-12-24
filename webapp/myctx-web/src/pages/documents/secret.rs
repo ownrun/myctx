@@ -30,33 +30,35 @@ struct SecretFieldRow {
 
 fn format_secret_val(val: &serde_json::Value) -> String {
     match val {
+        serde_json::Value::Null => String::new(),
         serde_json::Value::String(s) => s.clone(),
         other => other.to_string(),
     }
 }
 
-fn secret_data_to_rows(data: &serde_json::Value, next_id: &mut u64) -> Vec<SecretFieldRow> {
-    let mut rows = Vec::new();
+fn extract_secret_entries(data: &serde_json::Value) -> Vec<(String, String)> {
     match data {
-        serde_json::Value::Object(map) => {
-            for (k, v) in map {
-                *next_id += 1;
-                rows.push(SecretFieldRow {
-                    id: *next_id,
-                    key: k.clone(),
-                    value: format_secret_val(v),
-                });
-            }
-        }
-        other => {
-            *next_id += 1;
-            rows.push(SecretFieldRow {
-                id: *next_id,
-                key: "value".to_string(),
-                value: format_secret_val(other),
-            });
-        }
+        serde_json::Value::Object(map) => map
+            .iter()
+            .map(|(k, v)| (k.clone(), format_secret_val(v)))
+            .collect(),
+        serde_json::Value::Null => Vec::new(),
+        other => vec![("value".to_string(), format_secret_val(other))],
     }
+}
+
+fn secret_data_to_rows(data: &serde_json::Value, next_id: &mut u64) -> Vec<SecretFieldRow> {
+    let mut rows: Vec<SecretFieldRow> = extract_secret_entries(data)
+        .into_iter()
+        .map(|(key, value)| {
+            *next_id += 1;
+            SecretFieldRow {
+                id: *next_id,
+                key,
+                value,
+            }
+        })
+        .collect();
     if rows.is_empty() {
         *next_id += 1;
         rows.push(SecretFieldRow {
@@ -116,11 +118,7 @@ fn granted_agents_by_field(approvals: &[SecretApprovalView]) -> BTreeMap<String,
         ) {
             continue;
         }
-        let field_key = row
-            .key
-            .strip_prefix("secret.")
-            .unwrap_or(&row.key)
-            .to_string();
+        let field_key = row.key.clone();
         let name = row
             .custom_name
             .as_deref()
@@ -146,6 +144,10 @@ pub fn SecretPanel(
     api: ConsoleApi,
     doc: Signal<ContentDocumentDetailResponse>,
     highlight_secret_key: Signal<Option<String>>,
+    #[prop(optional)] shared_revealed: Option<ReadSignal<Option<SecretRevealResponse>>>,
+    #[prop(optional)] shared_countdown: Option<ReadSignal<u32>>,
+    #[prop(optional)] on_set_shared_revealed: Option<Callback<SecretRevealResponse>>,
+    #[prop(optional)] on_clear_shared_revealed: Option<Callback<()>>,
     on_dirty_change: Callback<bool>,
     on_reload_doc: Callback<()>,
     on_flash: Callback<String>,
@@ -158,9 +160,11 @@ pub fn SecretPanel(
     let tick_timer = StoredValue::new_local(Option::<IntervalHandle>::None);
     let copy_timer = StoredValue::new_local(Option::<TimeoutHandle>::None);
 
-    let (revealed, set_revealed) = signal(Option::<SecretRevealResponse>::None);
-    let (countdown_secs, set_countdown_secs) = signal(0u32);
-    let (unmasked_keys, set_unmasked_keys) = signal(BTreeSet::<String>::new());
+    let (own_revealed, set_own_revealed) = signal(Option::<SecretRevealResponse>::None);
+    let (own_countdown_secs, set_own_countdown_secs) = signal(0u32);
+    let revealed = shared_revealed.unwrap_or(own_revealed);
+    let countdown_secs = shared_countdown.unwrap_or(own_countdown_secs);
+    let (_unmasked_keys, set_unmasked_keys) = signal(BTreeSet::<String>::new());
     let (copied_key, set_copied_key) = signal(Option::<String>::None);
 
     let (versions, set_versions) =
@@ -172,21 +176,28 @@ pub fn SecretPanel(
     let (reason, set_reason) = signal(String::new());
     let (save_error, set_save_error) = signal(Option::<String>::None);
     let (busy, set_busy) = signal(false);
+    let (revealing_version, set_revealing_version) = signal(Option::<i32>::None);
+    let (reveal_error, set_reveal_error) = signal(Option::<String>::None);
+    let last_doc_key = StoredValue::new_local(Option::<(uuid::Uuid, Option<i32>, bool)>::None);
     let (confirm_restore_ver, set_confirm_restore_ver) = signal(Option::<i32>::None);
 
     let clear_revealed = move || {
-        tick_timer.update_value(|slot| {
-            if let Some(h) = slot.take() {
-                h.clear();
-            }
-        });
-        let _ = set_revealed.try_set(None);
-        let _ = set_countdown_secs.try_set(0);
+        if let Some(cb) = on_clear_shared_revealed {
+            let _ = cb.try_run(());
+        } else {
+            tick_timer.update_value(|slot| {
+                if let Some(h) = slot.take() {
+                    h.clear();
+                }
+            });
+            let _ = set_own_revealed.try_set(None);
+            let _ = set_own_countdown_secs.try_set(0);
+        }
         let _ = set_unmasked_keys.try_set(BTreeSet::new());
     };
 
     let start_autohide_countdown = move || {
-        let _ = set_countdown_secs.try_set(SECRET_AUTOHIDE_SECS);
+        let _ = set_own_countdown_secs.try_set(SECRET_AUTOHIDE_SECS);
         tick_timer.update_value(|slot| {
             if let Some(h) = slot.take() {
                 h.clear();
@@ -194,7 +205,7 @@ pub fn SecretPanel(
             if let Ok(h) = set_interval_with_handle(
                 move || {
                     let mut expired = false;
-                    let _ = set_countdown_secs.try_update(|s| {
+                    let _ = set_own_countdown_secs.try_update(|s| {
                         if *s <= 1 {
                             *s = 0;
                             expired = true;
@@ -213,6 +224,16 @@ pub fn SecretPanel(
         });
     };
 
+    let apply_revealed_secret = move |resp: SecretRevealResponse| {
+        let _ = set_unmasked_keys.try_set(BTreeSet::new());
+        if let Some(cb) = on_set_shared_revealed {
+            let _ = cb.try_run(resp);
+        } else {
+            let _ = set_own_revealed.try_set(Some(resp));
+            start_autohide_countdown();
+        }
+    };
+
     let is_dirty = Memo::new(move |_| {
         if !editing.get() {
             return false;
@@ -228,7 +249,9 @@ pub fn SecretPanel(
         let _ = on_dirty_change.try_run(is_dirty.get());
     });
     on_cleanup(move || {
-        clear_revealed();
+        if on_clear_shared_revealed.is_none() {
+            clear_revealed();
+        }
         copy_timer.update_value(|slot| {
             if let Some(h) = slot.take() {
                 h.clear();
@@ -239,7 +262,7 @@ pub fn SecretPanel(
 
     let load_versions = move || {
         let d = doc.get_untracked();
-        if !d.has_secret {
+        if d.secret_version.is_none() || !d.can_reveal_secret {
             set_versions.set(None);
             return;
         }
@@ -273,9 +296,21 @@ pub fn SecretPanel(
     // Auto-load secret version history and agent secret approvals whenever document changes.
     Effect::new(move || {
         let d = doc.get();
-        if d.has_secret {
+        let next_key = (d.id, d.secret_version, d.can_reveal_secret);
+        let key_changed = last_doc_key
+            .try_with_value(|prev| prev.as_ref() != Some(&next_key))
+            .unwrap_or(true);
+        if key_changed {
+            last_doc_key.set_value(Some(next_key));
+            set_editing.set(false);
+            set_edit_rows.set(Vec::new());
+            set_reason.set(String::new());
+            set_save_error.set(None);
+            set_reveal_error.set(None);
+        }
+        if d.secret_version.is_some() {
             load_versions();
-            if d.can_manage_secret
+            if d.can_reveal_secret
                 && let Some(client) = api_store.try_get_value()
                 && let Some(alive_tok) = alive.token()
             {
@@ -306,6 +341,8 @@ pub fn SecretPanel(
         };
         let doc_id = doc.get_untracked().id;
         set_busy.set(true);
+        set_revealing_version.set(version);
+        set_reveal_error.set(None);
         spawn_local(async move {
             let res = client
                 .reveal_document_secret(
@@ -320,6 +357,7 @@ pub fn SecretPanel(
                 return;
             }
             let _ = set_busy.try_set(false);
+            let _ = set_revealing_version.try_set(None);
             match res {
                 Ok(resp) => {
                     if open_editor_after {
@@ -331,15 +369,13 @@ pub fn SecretPanel(
                         let _ = set_save_error.try_set(None);
                         let _ = set_editing.try_set(true);
                     }
-                    let _ = set_revealed.try_set(Some(resp));
-                    let _ = set_unmasked_keys.try_set(BTreeSet::new());
-                    start_autohide_countdown();
+                    apply_revealed_secret(resp);
                 }
                 Err(err) => {
                     if err.is_unauthorized() || err.reauth_url.is_some() {
                         let _ = on_auth_err.try_run(err);
                     } else {
-                        let _ = on_flash.try_run(err.message);
+                        let _ = set_reveal_error.try_set(Some(err.message));
                     }
                 }
             }
@@ -351,7 +387,7 @@ pub fn SecretPanel(
         if !d.can_manage_secret {
             return;
         }
-        if !d.has_secret {
+        if d.secret_version.is_none() {
             let id = next_row_id.get_value() + 1;
             next_row_id.set_value(id);
             set_edit_rows.set(vec![SecretFieldRow {
@@ -547,409 +583,555 @@ pub fn SecretPanel(
     let shared_agents_map = Memo::new(move |_| granted_agents_by_field(&approvals.get()));
 
     view! {
-        <div class="panel-box">
-            <div class="sheet-header u-mb-10">
-                <h3 class="u-m-0">"Vault Secret"</h3>
-                <div class="pill-group">
-                    <Show when=move || doc.get().has_secret && doc.get().can_reveal_secret>
-                        <button
-                            type="button"
-                            class="btn btn-sm"
-                            disabled=move || busy.get()
-                            on:click=move |_| do_reveal(None, false)
-                        >
-                            <Icon name=IconName::Eye size=IconSize::Sm />
-                            <span>"Reveal secret"</span>
-                        </button>
-                    </Show>
-                    <Show when=move || doc.get().can_manage_secret && !editing.get()>
-                        <button
-                            type="button"
-                            class="btn btn-primary btn-sm"
-                            disabled=move || busy.get()
-                            on:click=open_new_or_edit
-                        >
-                            <Icon name=if doc.get().has_secret { IconName::Edit } else { IconName::Plus } size=IconSize::Sm />
-                            <span>{move || if doc.get().has_secret { "Edit secret" } else { "Add secret" }}</span>
-                        </button>
-                    </Show>
-                </div>
-            </div>
-
+        <div class="secret-panel">
             {move || highlight_secret_key.get().map(|key| view! {
                 <div class="banner banner-warn u-mb-10" role="status">
                     <span>
                         "Matched secret field: "
                         <code class="mono">{key}</code>
-                        " (use Reveal secret above to inspect encrypted values)."
+                        " (use Reveal secret below to inspect encrypted values)."
                     </span>
                 </div>
             })}
 
-            <p class="muted u-mt-0">
-                {move || {
-                    let d = doc.get();
-                    if d.has_secret {
-                        format!(
-                            "Encrypted vault secret stored (v{}). Revealing is explicitly audited and auto-hides after {SECRET_AUTOHIDE_SECS}s.",
-                            d.secret_version.unwrap_or(1)
-                        )
-                    } else {
-                        "No vault secret attached to this document yet.".to_string()
-                    }
-                }}
-            </p>
+            {move || reveal_error.get().map(|err| view! {
+                <div class="flash flash-err" role="alert">
+                    <span class="flash-content">
+                        <span class="flash-icon"><Icon name=IconName::Alert size=IconSize::Sm /></span>
+                        <span>{err}</span>
+                    </span>
+                </div>
+            })}
 
-            {move || revealed.get().map(|sec| {
-                let mut id_counter = 0u64;
-                let fields = secret_data_to_rows(&sec.data, &mut id_counter);
-                let matched_hl = highlight_secret_key.get();
-                let agents_map = shared_agents_map.get();
-                let when_rel = format_relative_past(Some(&sec.updated_at), &sec.updated_at);
+            {move || if editing.get() && doc.get().can_manage_secret {
+                let has_existing = doc.get().secret_version.is_some();
                 view! {
-                    <div class="subpanel u-mb-14">
-                        <div class="sheet-header u-mb-10">
-                            <div class="pill-group">
-                                <span class="badge badge-warn">
-                                    {format!("Secret v{} ({when_rel} by {})", sec.version, sec.updated_by)}
-                                </span>
-                                <span class="badge tabular">
-                                    {move || format!("Hides in {}s", countdown_secs.get())}
-                                </span>
-                            </div>
-                            <button
-                                type="button"
-                                class="btn btn-sm"
-                                on:click=move |_| {
-                                    reveal_gen.bump();
-                                    clear_revealed();
-                                }
-                            >
-                                <Icon name=IconName::EyeOff size=IconSize::Sm />
-                                <span>"Hide"</span>
-                            </button>
+                    <section class="flush-vault-section" aria-label="Edit vault secret">
+                        <div class="vault-revealed-head">
+                            <span class="vault-bar-title">
+                                {move || if has_existing {
+                                    let latest_v = versions
+                                        .get()
+                                        .and_then(Result::ok)
+                                        .and_then(|v| v.latest_version)
+                                        .or_else(|| doc.get().secret_version)
+                                        .unwrap_or(0);
+                                    format!("Edit vault secret (saving creates v{})", latest_v + 1)
+                                } else {
+                                    "Add vault secret".to_string()
+                                }}
+                            </span>
                         </div>
 
-                        <div class="inline-secret-fields">
-                            {fields.into_iter().map(|row| {
-                                let k = row.key;
-                                let v = row.value;
-                                let is_hl = matched_hl.as_deref() == Some(k.as_str());
-                                let granted_to = agents_map.get(&k).cloned().unwrap_or_default();
-                                let k_toggle = k.clone();
-                                let k_check = k.clone();
-                                let k_btn = k.clone();
-                                let k_copy = k.clone();
-                                let k_copied_lbl = k.clone();
-                                let v_copy = v.clone();
-                                let v_show = v;
-                                view! {
-                                    <div class="inline-secret-row" class:row-highlight=is_hl>
-                                        <div>
-                                            <code class="inline-secret-key">{k}</code>
-                                            {(!granted_to.is_empty()).then(|| view! {
-                                                <div class="u-mt-2">
-                                                    {granted_to.into_iter().map(|ag| view! {
-                                                        <span class="badge u-mr-4" title="Approved agent access">{ag}</span>
-                                                    }).collect_view()}
-                                                </div>
-                                            })}
-                                        </div>
-                                        <code class="inline-secret-val">
-                                            {move || if unmasked_keys.get().contains(&k_check) {
-                                                v_show.clone()
-                                            } else {
-                                                "********".to_string()
-                                            }}
-                                        </code>
-                                        <div class="pill-group">
+                        <form on:submit=save_secret class="vault-edit-body">
+                            {move || save_error.get().map(|err| view! {
+                                <div class="flash flash-err" role="alert">
+                                    <span class="flash-content">
+                                        <span class="flash-icon"><Icon name=IconName::Alert size=IconSize::Sm /></span>
+                                        <span>{err}</span>
+                                    </span>
+                                </div>
+                            })}
+
+                            <For
+                                each=move || edit_rows.get()
+                                key=|row| row.id
+                                children=move |row| {
+                                    let rid = row.id;
+                                    view! {
+                                        <div class="vault-edit-row">
+                                            <input
+                                                type="text"
+                                                class="vault-edit-key"
+                                                placeholder="field_name"
+                                                aria-label="Field name"
+                                                maxlength=MAX_KEY_CHARS.to_string()
+                                                autocomplete="off"
+                                                spellcheck="false"
+                                                disabled=move || busy.get()
+                                                prop:value=move || {
+                                                    edit_rows
+                                                        .get()
+                                                        .iter()
+                                                        .find(|r| r.id == rid)
+                                                        .map(|r| r.key.clone())
+                                                        .unwrap_or_default()
+                                                }
+                                                on:input=move |ev| {
+                                                    let val = event_target_value(&ev);
+                                                    set_edit_rows.update(|rows| {
+                                                        if let Some(r) = rows.iter_mut().find(|r| r.id == rid) {
+                                                            r.key = val;
+                                                        }
+                                                    });
+                                                }
+                                            />
+                                            <input
+                                                type="text"
+                                                class="vault-edit-val"
+                                                placeholder="Secret value"
+                                                aria-label="Field value"
+                                                autocomplete="off"
+                                                spellcheck="false"
+                                                disabled=move || busy.get()
+                                                prop:value=move || {
+                                                    edit_rows
+                                                        .get()
+                                                        .iter()
+                                                        .find(|r| r.id == rid)
+                                                        .map(|r| r.value.clone())
+                                                        .unwrap_or_default()
+                                                }
+                                                on:input=move |ev| {
+                                                    let val = event_target_value(&ev);
+                                                    set_edit_rows.update(|rows| {
+                                                        if let Some(r) = rows.iter_mut().find(|r| r.id == rid) {
+                                                            r.value = val;
+                                                        }
+                                                    });
+                                                }
+                                            />
                                             <button
                                                 type="button"
                                                 class="btn btn-ghost btn-sm"
+                                                disabled=move || busy.get()
                                                 on:click=move |_| {
-                                                    set_unmasked_keys.update(|set| {
-                                                        if !set.remove(&k_toggle) {
-                                                            set.insert(k_toggle.clone());
+                                                    set_edit_rows.update(|rows| {
+                                                        rows.retain(|r| r.id != rid);
+                                                        if rows.is_empty() {
+                                                            let id = next_row_id.get_value() + 1;
+                                                            next_row_id.set_value(id);
+                                                            rows.push(SecretFieldRow {
+                                                                id,
+                                                                key: String::new(),
+                                                                value: String::new(),
+                                                            });
                                                         }
                                                     });
                                                 }
                                             >
-                                                {move || if unmasked_keys.get().contains(&k_btn) { "Mask" } else { "Show" }}
-                                            </button>
-                                            <button
-                                                type="button"
-                                                class="btn btn-sm"
-                                                on:click=move |_| {
-                                                    let Some(alive_tok) = alive.token() else {
-                                                        return;
-                                                    };
-                                                    if let Some(w) = web_sys::window() {
-                                                        let p = w.navigator().clipboard().write_text(&v_copy);
-                                                        let key_mark = k_copy.clone();
-                                                        spawn_local(async move {
-                                                            let res = JsFuture::from(p).await;
-                                                            if !alive_tok.load(Ordering::Acquire) {
-                                                                return;
-                                                            }
-                                                            match res {
-                                                                Ok(_) => {
-                                                                    let _ = set_copied_key.try_set(Some(key_mark));
-                                                                    copy_timer.update_value(|slot| {
-                                                                        if let Some(h) = slot.take() {
-                                                                            h.clear();
-                                                                        }
-                                                                        if let Ok(h) = set_timeout_with_handle(
-                                                                            move || {
-                                                                                let _ = set_copied_key.try_set(None);
-                                                                            },
-                                                                            Duration::from_millis(1600),
-                                                                        ) {
-                                                                            *slot = Some(h);
-                                                                        }
-                                                                    });
-                                                                }
-                                                                Err(_) => {
-                                                                    let _ = on_flash.try_run("Clipboard permission denied.".to_string());
-                                                                }
-                                                            }
-                                                        });
-                                                    }
-                                                }
-                                            >
-                                                {move || if copied_key.get().as_deref() == Some(k_copied_lbl.as_str()) {
-                                                    "Copied"
-                                                } else {
-                                                    "Copy"
-                                                }}
+                                                "Remove"
                                             </button>
                                         </div>
-                                    </div>
+                                    }
                                 }
-                            }).collect_view()}
+                            />
+
+                            <div class="vault-edit-add-row">
+                                <button
+                                    type="button"
+                                    class="btn btn-sm"
+                                    disabled=move || {
+                                        busy.get() || edit_rows.get().len() >= MAX_SECRET_FIELDS
+                                    }
+                                    on:click=move |_| {
+                                        let id = next_row_id.get_value() + 1;
+                                        next_row_id.set_value(id);
+                                        set_edit_rows.update(|rows| {
+                                            rows.push(SecretFieldRow {
+                                                id,
+                                                key: String::new(),
+                                                value: String::new(),
+                                            });
+                                        });
+                                    }
+                                >
+                                    <Icon name=IconName::Plus size=IconSize::Sm />
+                                    <span>"Add field"</span>
+                                </button>
+                            </div>
+
+                            <input
+                                type="text"
+                                maxlength="500"
+                                placeholder="Reason for audit log (optional)..."
+                                aria-label="Audit reason (optional)"
+                                class="vault-edit-reason"
+                                disabled=move || busy.get()
+                                prop:value=move || reason.get()
+                                on:input=move |ev| set_reason.set(event_target_value(&ev))
+                            />
+
+                            <div class="vault-edit-footer">
+                                <span class="hint">
+                                    {if has_existing {
+                                        "Changing or deleting a field clears its agent approvals."
+                                    } else {
+                                        "Audit history records field names only."
+                                    }}
+                                </span>
+                                <div class="vault-bar-actions">
+                                    <button
+                                        type="button"
+                                        class="btn btn-sm"
+                                        disabled=move || busy.get()
+                                        on:click=discard_secret_draft
+                                    >
+                                        "Cancel"
+                                    </button>
+                                    <button type="submit" class="btn btn-primary btn-sm" disabled=move || busy.get()>
+                                        {move || if busy.get() {
+                                            "Saving...".to_string()
+                                        } else if has_existing {
+                                            let latest_v = versions
+                                                .get()
+                                                .and_then(Result::ok)
+                                                .and_then(|v| v.latest_version)
+                                                .or_else(|| doc.get().secret_version)
+                                                .unwrap_or(0);
+                                            format!("Save v{}", latest_v + 1)
+                                        } else {
+                                            "Save secret".to_string()
+                                        }}
+                                    </button>
+                                </div>
+                            </div>
+                        </form>
+                    </section>
+                }.into_any()
+            } else if doc.get().secret_version.is_none() {
+                let can_manage = doc.get().can_manage_secret;
+                view! {
+                    <section class="flush-empty-action" aria-label="No vault secret attached">
+                        <div class="flush-empty-copy">
+                            <span class="row-title">"No vault secret attached"</span>
+                            <p class="hint">
+                                "Keep raw passport numbers, SSNs, policy IDs, or lockbox PINs out of Markdown prose and inside the audited vault."
+                            </p>
                         </div>
-                    </div>
-                }
-            })}
-
-            <Show when=move || editing.get() && doc.get().can_manage_secret>
-                <form on:submit=save_secret class="subpanel u-mb-14">
-                    <div class="sheet-header u-mb-10">
-                        <strong>
-                            {move || if doc.get().has_secret { "Edit secret fields" } else { "New secret fields" }}
-                        </strong>
-                        <button
-                            type="button"
-                            class="btn btn-sm"
-                            disabled=move || {
-                                let at_max = edit_rows.get().len() >= MAX_SECRET_FIELDS;
-                                busy.get() || at_max
-                            }
-                            on:click=move |_| {
-                                let id = next_row_id.get_value() + 1;
-                                next_row_id.set_value(id);
-                                set_edit_rows.update(|rows| {
-                                    rows.push(SecretFieldRow {
-                                        id,
-                                        key: String::new(),
-                                        value: String::new(),
-                                    });
-                                });
-                            }
-                        >
-                            <Icon name=IconName::Plus size=IconSize::Sm />
-                            <span>"Add field"</span>
-                        </button>
-                    </div>
-
-                    {move || save_error.get().map(|err| view! {
-                        <div class="banner banner-err u-mb-10" role="alert">
-                            <span>{err}</span>
-                        </div>
-                    })}
-
-                    <div class="secret-kv-editor">
-                        <For
-                            each=move || edit_rows.get()
-                            key=|row| row.id
-                            children=move |row| {
-                                let rid = row.id;
-                                view! {
-                                    <div class="secret-kv-row">
-                                        <input
-                                            type="text"
-                                            class="text-input mono"
-                                            placeholder="Field name (e.g. password)"
-                                            aria-label="Secret field name"
-                                            maxlength=MAX_KEY_CHARS.to_string()
-                                            autocomplete="off"
-                                            spellcheck="false"
-                                            prop:value=move || {
-                                                edit_rows
-                                                    .get()
-                                                    .iter()
-                                                    .find(|r| r.id == rid)
-                                                    .map(|r| r.key.clone())
-                                                    .unwrap_or_default()
-                                            }
-                                            on:input=move |ev| {
-                                                let val = event_target_value(&ev);
-                                                set_edit_rows.update(|rows| {
-                                                    if let Some(r) = rows.iter_mut().find(|r| r.id == rid) {
-                                                        r.key = val;
-                                                    }
-                                                });
-                                            }
-                                        />
-                                        <input
-                                            type="text"
-                                            class="text-input mono"
-                                            placeholder="Secret value"
-                                            aria-label="Secret field value"
-                                            autocomplete="off"
-                                            spellcheck="false"
-                                            prop:value=move || {
-                                                edit_rows
-                                                    .get()
-                                                    .iter()
-                                                    .find(|r| r.id == rid)
-                                                    .map(|r| r.value.clone())
-                                                    .unwrap_or_default()
-                                            }
-                                            on:input=move |ev| {
-                                                let val = event_target_value(&ev);
-                                                set_edit_rows.update(|rows| {
-                                                    if let Some(r) = rows.iter_mut().find(|r| r.id == rid) {
-                                                        r.value = val;
-                                                    }
-                                                });
-                                            }
-                                        />
+                        {can_manage.then(|| view! {
+                            <button
+                                type="button"
+                                class="btn btn-primary btn-sm"
+                                disabled=move || busy.get()
+                                on:click=open_new_or_edit
+                            >
+                                <Icon name=IconName::Plus size=IconSize::Sm />
+                                <span>"Add secret"</span>
+                            </button>
+                        })}
+                    </section>
+                }.into_any()
+            } else if let Some(sec) = revealed.get().filter(|s| s.document_id == doc.get().id) {
+                let fields = extract_secret_entries(&sec.data);
+                let matched_hl = highlight_secret_key.get();
+                let agents_map = shared_agents_map.get();
+                let can_manage = doc.get().can_manage_secret;
+                view! {
+                    <section class="flush-vault-section" aria-label="Revealed vault secret">
+                        <div class="vault-revealed-head">
+                            <div class="vault-head-row-primary">
+                                <span class="vault-title-cluster">
+                                    <Icon name=IconName::Lock size=IconSize::Sm />
+                                    <span class="vault-bar-title">
+                                        "Vault secret "
+                                        <span class="micro-label tabular">
+                                            {if sec.is_historical {
+                                                format!("v{} (historical)", sec.version)
+                                            } else {
+                                                format!("v{}", sec.version)
+                                            }}
+                                        </span>
+                                    </span>
+                                </span>
+                                <button
+                                    type="button"
+                                    class="btn btn-sm vault-hide-mobile"
+                                    on:click=move |_| {
+                                        reveal_gen.bump();
+                                        clear_revealed();
+                                    }
+                                >
+                                    "Hide"
+                                </button>
+                            </div>
+                            <div class="vault-head-row-secondary">
+                                <span class="vault-countdown tabular">
+                                    {move || format!("Auto-hides in {}s", countdown_secs.get())}
+                                </span>
+                                <div class="vault-bar-actions">
+                                    {can_manage.then(|| view! {
                                         <button
                                             type="button"
-                                            class="icon-btn"
-                                            aria-label="Remove secret field"
-                                            on:click=move |_| {
-                                                set_edit_rows.update(|rows| {
-                                                    rows.retain(|r| r.id != rid);
-                                                    if rows.is_empty() {
-                                                        let id = next_row_id.get_value() + 1;
-                                                        next_row_id.set_value(id);
-                                                        rows.push(SecretFieldRow {
-                                                            id,
-                                                            key: String::new(),
-                                                            value: String::new(),
-                                                        });
-                                                    }
-                                                });
-                                            }
+                                            class="btn btn-sm"
+                                            disabled=move || busy.get()
+                                            on:click=open_new_or_edit
                                         >
-                                            <Icon name=IconName::Close size=IconSize::Sm />
+                                            "Edit"
                                         </button>
-                                    </div>
-                                }
-                            }
-                        />
-                    </div>
+                                    })}
+                                    <button
+                                        type="button"
+                                        class="btn btn-sm vault-hide-desktop"
+                                        on:click=move |_| {
+                                            reveal_gen.bump();
+                                            clear_revealed();
+                                        }
+                                    >
+                                        "Hide"
+                                    </button>
+                                </div>
+                            </div>
+                        </div>
 
-                    <div class="inline-form u-mt-10">
-                        <input
-                            type="text"
-                            placeholder="Optional audit reason..."
-                            aria-label="Secret change reason"
-                            class="text-input"
-                            prop:value=move || reason.get()
-                            on:input=move |ev| set_reason.set(event_target_value(&ev))
-                        />
-                        <button type="submit" class="btn btn-primary btn-sm" disabled=move || busy.get()>
-                            {move || if busy.get() { "Saving..." } else { "Save secret" }}
-                        </button>
-                        <button
-                            type="button"
-                            class="btn btn-sm"
-                            disabled=move || busy.get()
-                            on:click=discard_secret_draft
-                        >
-                            "Discard"
-                        </button>
-                    </div>
-                </form>
-            </Show>
+                        {if fields.is_empty() {
+                            view! { <div class="flush-empty">"Secret payload is empty."</div> }.into_any()
+                        } else {
+                            view! {
+                                <div class="vault-kv-list">
+                                    {fields.into_iter().map(|(k, v)| {
+                                        let is_hl = matched_hl.as_deref() == Some(k.as_str());
+                                        let granted_to = agents_map.get(&k).cloned().unwrap_or_default();
+                                        let k_copy = k.clone();
+                                        let k_copied_cls = k.clone();
+                                        let k_copied_icon = k.clone();
+                                        let k_copied_lbl = k.clone();
+                                        let v_copy = v.clone();
+                                        view! {
+                                            <div class="vault-kv-row" class:row-highlight=is_hl>
+                                                <div class="vault-kv-key">
+                                                    <code>{k}</code>
+                                                    {(!sec.is_historical && !granted_to.is_empty()).then(|| {
+                                                        let label = if granted_to.len() == 1 {
+                                                            format!("Your agent: {}", granted_to[0])
+                                                        } else {
+                                                            format!("{} of your agents", granted_to.len())
+                                                        };
+                                                        view! {
+                                                            <a class="shared" href="/?tab=secrets">{label}</a>
+                                                        }
+                                                    })}
+                                                </div>
+                                                <code class="vault-kv-val">{v}</code>
+                                                <button
+                                                    type="button"
+                                                    class="btn btn-sm secret-copy-btn"
+                                                    class:btn-active-subtle=move || copied_key.get().as_deref() == Some(k_copied_cls.as_str())
+                                                    on:click=move |_| {
+                                                        let Some(alive_tok) = alive.token() else {
+                                                            return;
+                                                        };
+                                                        if let Some(w) = web_sys::window() {
+                                                            let p = w.navigator().clipboard().write_text(&v_copy);
+                                                            let key_mark = k_copy.clone();
+                                                            spawn_local(async move {
+                                                                let res = JsFuture::from(p).await;
+                                                                if !alive_tok.load(Ordering::Acquire) {
+                                                                    return;
+                                                                }
+                                                                match res {
+                                                                    Ok(_) => {
+                                                                        let _ = set_copied_key.try_set(Some(key_mark));
+                                                                        copy_timer.update_value(|slot| {
+                                                                            if let Some(h) = slot.take() {
+                                                                                h.clear();
+                                                                            }
+                                                                            if let Ok(h) = set_timeout_with_handle(
+                                                                                move || {
+                                                                                    let _ = set_copied_key.try_set(None);
+                                                                                },
+                                                                                Duration::from_millis(1500),
+                                                                            ) {
+                                                                                *slot = Some(h);
+                                                                            }
+                                                                        });
+                                                                    }
+                                                                    Err(_) => {
+                                                                        let _ = on_flash.try_run("Clipboard permission denied.".to_string());
+                                                                    }
+                                                                }
+                                                            });
+                                                        }
+                                                    }
+                                                >
+                                                    {move || {
+                                                        if copied_key.get().as_deref() == Some(k_copied_icon.as_str()) {
+                                                            view! { <Icon name=IconName::Check size=IconSize::Sm /> }.into_any()
+                                                        } else {
+                                                            view! { <Icon name=IconName::Copy size=IconSize::Sm /> }.into_any()
+                                                        }
+                                                    }}
+                                                    <span>
+                                                        {move || if copied_key.get().as_deref() == Some(k_copied_lbl.as_str()) {
+                                                            "Copied"
+                                                        } else {
+                                                            "Copy"
+                                                        }}
+                                                    </span>
+                                                </button>
+                                            </div>
+                                        }
+                                    }).collect_view()}
+                                </div>
+                            }.into_any()
+                        }}
+                    </section>
+                }.into_any()
+            } else {
+                let d = doc.get();
+                let ver = d.secret_version.unwrap_or(1);
+                let can_reveal = d.can_reveal_secret;
+                let can_manage = d.can_manage_secret;
+                view! {
+                    <section class="flush-vault-section" aria-label="Locked vault secret">
+                        <div class="vault-bar">
+                            <div class="vault-bar-left">
+                                <span class="vault-icon-wrap" aria-hidden="true">
+                                    <Icon name=IconName::Lock size=IconSize::Sm />
+                                </span>
+                                <div class="vault-bar-copy">
+                                    <span class="vault-bar-title">"Vault secret locked"</span>
+                                    <span class="vault-bar-sub tabular">
+                                        {if can_reveal {
+                                            format!("v{ver} \u{00B7} Revealing logs an audited read")
+                                        } else {
+                                            format!("v{ver} \u{00B7} Vault reveal is unavailable for this account or server")
+                                        }}
+                                    </span>
+                                </div>
+                            </div>
+                            <div class="vault-bar-actions">
+                                {can_reveal.then(|| view! {
+                                    <button
+                                        type="button"
+                                        class="btn btn-primary btn-sm"
+                                        disabled=move || busy.get()
+                                        on:click=move |_| do_reveal(None, false)
+                                    >
+                                        {move || if busy.get() { "Revealing..." } else { "Reveal secret" }}
+                                    </button>
+                                })}
+                                {(can_manage && can_reveal).then(|| view! {
+                                    <button
+                                        type="button"
+                                        class="btn btn-sm"
+                                        disabled=move || busy.get()
+                                        on:click=open_new_or_edit
+                                    >
+                                        "Edit"
+                                    </button>
+                                })}
+                            </div>
+                        </div>
+                    </section>
+                }.into_any()
+            }}
 
-            {move || match versions.get() {
-                Some(Err(err)) => view! {
-                    <div class="banner banner-err">
-                        <span>{err.message}</span>
-                        <button type="button" class="btn btn-sm" on:click=move |_| load_versions()>
-                            "Retry"
-                        </button>
+            {move || {
+                let viewing_latest = revealed.get().is_some_and(|s| !s.is_historical);
+                let map = shared_agents_map.get();
+                ((!viewing_latest || editing.get()) && !map.is_empty()).then(|| view! {
+                    <div class="shared-fields">
+                        <span>"Your agents with access"</span>
+                        {map.into_iter().map(|(field, agents)| {
+                            let label = if agents.len() == 1 {
+                                format!("{field} \u{00B7} {}", agents[0])
+                            } else {
+                                format!("{field} \u{00B7} {} agents", agents.len())
+                            };
+                            view! { <a class="shared" href="/?tab=secrets">{label}</a> }
+                        }).collect_view()}
                     </div>
-                }.into_any(),
-                Some(Ok(vresp)) if !vresp.versions.is_empty() => {
-                    let current_v = vresp.latest_version;
-                    let can_manage = doc.get().can_manage_secret;
-                    let can_reveal = doc.get().can_reveal_secret;
-                    view! {
-                        <div class="subpanel">
-                            <div class="nav-label u-mb-8">"Secret version history"</div>
-                            <div class="table-card">
-                                <table>
-                                    <thead>
-                                        <tr>
-                                            <th>"Version"</th>
-                                            <th>"Updated"</th>
-                                            <th>"By"</th>
-                                            <th>"Actions"</th>
-                                        </tr>
-                                    </thead>
-                                    <tbody>
+                })
+            }}
+
+            {move || {
+                let d = doc.get();
+                if d.secret_version.is_none() {
+                    return view! { <span class="u-hidden"></span> }.into_any();
+                }
+                let can_manage = d.can_manage_secret;
+                let can_reveal = d.can_reveal_secret;
+                view! {
+                    <section class="section-block" aria-label="Secret versions">
+                        <div class="section-head">
+                            <h2>"Secret versions"</h2>
+                        </div>
+                        {match versions.get() {
+                            None if can_reveal => view! {
+                                <div class="loading-box" role="status">"Loading secret history..."</div>
+                            }.into_any(),
+                            Some(Err(err)) => view! {
+                                <div class="flash flash-err" role="alert">
+                                    <span class="flash-content">
+                                        <span class="flash-icon"><Icon name=IconName::Alert size=IconSize::Sm /></span>
+                                        <span>{err.message}</span>
+                                    </span>
+                                    <button type="button" class="btn btn-sm" on:click=move |_| load_versions()>
+                                        "Retry"
+                                    </button>
+                                </div>
+                            }.into_any(),
+                            Some(Ok(vresp)) if !vresp.versions.is_empty() => {
+                                let current_v = vresp.latest_version;
+                                view! {
+                                    <div class="flush-list">
                                         {vresp.versions.into_iter().map(|v| {
                                             let ver = v.version;
                                             let is_current = Some(ver) == current_v;
                                             let when_rel = format_relative_past(Some(&v.changed_at), &v.changed_at);
                                             view! {
-                                                <tr>
-                                                    <td class="mono">
-                                                        <span>{format!("v{ver}")}</span>
-                                                        {is_current.then(|| view! {
-                                                            <span class="badge badge-ok u-ml-6">"Current"</span>
-                                                        })}
-                                                    </td>
-                                                    <td class="muted u-text-12" title=v.changed_at>{when_rel}</td>
-                                                    <td class="muted u-text-12">{v.changed_by}</td>
-                                                    <td>
-                                                        <div class="pill-group">
-                                                            {can_reveal.then(|| view! {
-                                                                <button
-                                                                    type="button"
-                                                                    class="btn btn-sm"
-                                                                    disabled=move || busy.get()
-                                                                    on:click=move |_| do_reveal(Some(ver), false)
-                                                                >
-                                                                    "Reveal"
-                                                                </button>
-                                                            })}
-                                                            {(can_manage && !is_current).then(|| view! {
-                                                                <button
-                                                                    type="button"
-                                                                    class="btn btn-sm"
-                                                                    disabled=move || busy.get()
-                                                                    on:click=move |_| set_confirm_restore_ver.set(Some(ver))
-                                                                >
-                                                                    "Restore"
-                                                                </button>
+                                                <div class="flush-row">
+                                                    <div class="row-main">
+                                                        <div class="row-title-line">
+                                                            <span class="row-title tabular">{format!("v{ver}")}</span>
+                                                            {is_current.then(|| view! {
+                                                                <span class="micro-label">"Current"</span>
                                                             })}
                                                         </div>
-                                                    </td>
-                                                </tr>
+                                                        <div class="row-sub tabular" title=v.changed_at>
+                                                            {format!("{when_rel} \u{00B7} {}", v.changed_by)}
+                                                        </div>
+                                                    </div>
+                                                    <div class="vault-bar-actions">
+                                                        {move || {
+                                                            let is_viewing = revealed
+                                                                .get()
+                                                                .is_some_and(|s| s.document_id == doc.get().id && s.version == ver);
+                                                            if is_viewing {
+                                                                view! { <span class="role-static">"Viewing"</span> }.into_any()
+                                                            } else if can_reveal {
+                                                                view! {
+                                                                    <button
+                                                                        type="button"
+                                                                        class="btn btn-sm"
+                                                                        disabled=move || busy.get()
+                                                                        on:click=move |_| do_reveal(Some(ver), false)
+                                                                    >
+                                                                        {move || if revealing_version.get() == Some(ver) {
+                                                                            "Revealing..."
+                                                                        } else {
+                                                                            "Reveal"
+                                                                        }}
+                                                                    </button>
+                                                                }.into_any()
+                                                            } else {
+                                                                ().into_any()
+                                                            }
+                                                        }}
+                                                        {(can_manage && !is_current && can_reveal).then(|| view! {
+                                                            <button
+                                                                type="button"
+                                                                class="btn btn-sm"
+                                                                disabled=move || busy.get()
+                                                                on:click=move |_| set_confirm_restore_ver.set(Some(ver))
+                                                            >
+                                                                "Restore"
+                                                            </button>
+                                                        })}
+                                                    </div>
+                                                </div>
                                             }
                                         }).collect_view()}
-                                    </tbody>
-                                </table>
-                            </div>
-                        </div>
-                    }.into_any()
-                }
-                _ => view! { <span class="u-hidden"></span> }.into_any(),
+                                    </div>
+                                }.into_any()
+                            }
+                            _ => view! {
+                                <div class="flush-empty">"No historical secret versions visible."</div>
+                            }.into_any(),
+                        }}
+                    </section>
+                }.into_any()
             }}
 
             {move || restore_modal_spec.get().map(|spec| view! {

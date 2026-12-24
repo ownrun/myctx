@@ -10,7 +10,7 @@ use myctx_wire::content::{ContentFileTextResponse, ContentFileView};
 use uuid::Uuid;
 use wasm_bindgen::JsCast;
 
-use crate::format::{format_bytes, format_file_type_label};
+use crate::format::format_bytes;
 use crate::hooks::{AliveGuard, GenCounter, restore_focus_deferred, trap_dialog_tab};
 use crate::icon::{Icon, IconName, IconSize};
 
@@ -59,15 +59,13 @@ pub fn FilePreviewModal(
             .and_then(|el| el.dyn_into::<web_sys::HtmlElement>().ok()),
     );
 
-    let items: Vec<PreviewTarget> = if gallery.len() > 1 {
-        gallery
-    } else {
-        vec![target.clone()]
-    };
-    let initial_idx = items
+    let found_in_gallery = gallery
         .iter()
-        .position(|t| t.file.id == target.file.id && t.history_of == target.history_of)
-        .unwrap_or(0);
+        .position(|t| t.file.id == target.file.id && t.history_of == target.history_of);
+    let (items, initial_idx): (Vec<PreviewTarget>, usize) = match found_in_gallery {
+        Some(idx) if gallery.len() > 1 => (gallery, idx),
+        _ => (vec![target.clone()], 0),
+    };
     let items_store = StoredValue::new_local(items);
     let total_items = items_store.try_with_value(Vec::len).unwrap_or(1);
 
@@ -194,10 +192,15 @@ pub fn FilePreviewModal(
         if let Some(Ok(resp)) = text_data.get_untracked()
             && let Some(window) = web_sys::window()
         {
+            let alive_tok = alive.token();
             crate::copy_to_clipboard(
                 window.navigator().clipboard().write_text(&resp.text),
                 move |copied| {
-                    if !copied {
+                    if !copied
+                        || alive_tok
+                            .as_ref()
+                            .is_some_and(|t| !t.load(Ordering::Acquire))
+                    {
                         return;
                     }
                     let _ = set_copied.try_set(true);
@@ -209,7 +212,7 @@ pub fn FilePreviewModal(
                             move || {
                                 let _ = set_copied.try_set(false);
                             },
-                            Duration::from_millis(1600),
+                            Duration::from_millis(1500),
                         ) {
                             *slot = Some(h);
                         }
@@ -220,18 +223,34 @@ pub fn FilePreviewModal(
     };
 
     view! {
-        <div
-            class="modal-backdrop"
-            on:click=move |_| {
-                let _ = on_close.try_run(());
-            }
-        >
+        <div class="modal-layer lightbox-layer">
+            <button
+                type="button"
+                class="scrim"
+                tabindex="-1"
+                aria-label="Close file preview"
+                on:click=move |_| {
+                    let _ = on_close.try_run(());
+                }
+            ></button>
             <div
                 node_ref=dialog_ref
-                class="modal-card modal-preview"
+                class=move || {
+                    let is_pdf = current_target
+                        .get()
+                        .file
+                        .preview_kind
+                        .as_deref()
+                        == Some("pdf");
+                    if is_pdf {
+                        "lightbox-dialog file-preview-dialog file-preview-dialog-pdf"
+                    } else {
+                        "lightbox-dialog file-preview-dialog"
+                    }
+                }
                 role="dialog"
                 aria-modal="true"
-                aria-label=move || format!("Preview {}", current_target.get().file.filename)
+                aria-label=move || current_target.get().file.filename
                 on:click=move |ev: ev::MouseEvent| ev.stop_propagation()
             >
                 {move || {
@@ -249,73 +268,60 @@ pub fn FilePreviewModal(
                         base_inline_url
                     };
                     let download_url = build_file_download_url(file.id, false, history_of);
-                    let size_text = file
-                        .size_bytes
-                        .map_or_else(|| "-".to_string(), format_bytes);
-                    let type_label = format_file_type_label(
-                        &file.mime_type,
-                        &file.filename,
-                        file.downloadable,
-                        file.external_uri.is_some(),
-                    );
+                    let size_label = file.size_bytes.map(format_bytes);
                     let filename = file.filename.clone();
                     let desc = file.description.trim().to_string();
-                    let is_secret = file.is_secret;
+                    let img_alt = if desc.is_empty() {
+                        filename.clone()
+                    } else {
+                        desc.clone()
+                    };
                     let can_dl = file.downloadable;
+                    let is_pdf = kind == "pdf";
                     let is_text = kind == "text";
+                    let sub_text = {
+                        let mut parts = file.mime_type;
+                        if let Some(sz) = size_label {
+                            parts.push_str(" \u{00B7} ");
+                            parts.push_str(&sz);
+                        }
+                        if total_items > 1 {
+                            parts.push_str(&format!(" \u{00B7} {} / {total_items}", active_idx.get() + 1));
+                        }
+                        parts
+                    };
 
                     view! {
-                        <div>
-                            <div class="sheet-header u-mb-10">
-                                <div>
-                                    <div class="u-flex u-items-center u-gap-8 u-flex-wrap">
-                                        <strong>{filename.clone()}</strong>
-                                        {is_secret.then(|| view! { <span class="badge badge-warn">"Secret"</span> })}
-                                        {(total_items > 1).then(|| view! {
-                                            <span class="badge tabular">
-                                                {format!("{} / {total_items}", active_idx.get() + 1)}
-                                            </span>
-                                        })}
-                                    </div>
-                                    <div class="muted mono u-text-12 u-mt-2">
-                                        {format!("{type_label} ({}) - {size_text}", file.mime_type)}
-                                    </div>
+                        <>
+                            <div class="lightbox-head">
+                                <div class="lightbox-title-group">
+                                    <span class="lightbox-title mono-wrap">{filename.clone()}</span>
+                                    <span class="lightbox-sub tabular">{sub_text}</span>
                                 </div>
-                                <div class="pill-group">
+                                <div class="lightbox-actions">
                                     {(total_items > 1).then(|| view! {
                                         <>
                                             <button
                                                 type="button"
-                                                class="btn btn-sm"
+                                                class="icon-btn"
                                                 aria-label="Previous file"
-                                                title="Previous file (Left arrow)"
+                                                title="Previous (Left arrow)"
                                                 on:click=move |_| step_prev()
                                             >
                                                 <Icon name=IconName::ArrowLeft size=IconSize::Sm />
                                             </button>
                                             <button
                                                 type="button"
-                                                class="btn btn-sm"
+                                                class="icon-btn"
                                                 aria-label="Next file"
-                                                title="Next file (Right arrow)"
+                                                title="Next (Right arrow)"
                                                 on:click=move |_| step_next()
                                             >
                                                 <Icon name=IconName::ArrowRight size=IconSize::Sm />
                                             </button>
                                         </>
                                     })}
-                                    {is_text.then(|| view! {
-                                        <button
-                                            type="button"
-                                            class="btn btn-sm"
-                                            disabled=move || !matches!(text_data.get(), Some(Ok(_)))
-                                            on:click=copy_text_preview
-                                        >
-                                            <Icon name=if copied.get() { IconName::Check } else { IconName::Copy } size=IconSize::Sm />
-                                            <span>{move || if copied.get() { "Copied" } else { "Copy" }}</span>
-                                        </button>
-                                    })}
-                                    {(can_dl && !kind.is_empty()).then(|| view! {
+                                    {is_pdf.then(|| view! {
                                         <a
                                             href=inline_url.clone()
                                             target="_blank"
@@ -325,6 +331,25 @@ pub fn FilePreviewModal(
                                             <Icon name=IconName::External size=IconSize::Sm />
                                             <span>"New tab"</span>
                                         </a>
+                                    })}
+                                    {is_text.then(|| view! {
+                                        <Show when=move || matches!(text_data.get(), Some(Ok(_)))>
+                                            <button
+                                                type="button"
+                                                class="btn btn-sm"
+                                                class:btn-active-subtle=move || copied.get()
+                                                on:click=copy_text_preview
+                                            >
+                                                {move || {
+                                                    if copied.get() {
+                                                        view! { <Icon name=IconName::Check size=IconSize::Sm /> }.into_any()
+                                                    } else {
+                                                        view! { <Icon name=IconName::Copy size=IconSize::Sm /> }.into_any()
+                                                    }
+                                                }}
+                                                <span>{move || if copied.get() { "Copied" } else { "Copy" }}</span>
+                                            </button>
+                                        </Show>
                                     })}
                                     {can_dl.then(|| view! {
                                         <a
@@ -339,67 +364,62 @@ pub fn FilePreviewModal(
                                     <button
                                         node_ref=close_btn_ref
                                         type="button"
-                                        class="btn btn-sm"
-                                        aria-label="Close file preview"
+                                        class="icon-btn"
+                                        aria-label="Close preview"
                                         on:click=move |_| {
                                             let _ = on_close.try_run(());
                                         }
                                     >
                                         <Icon name=IconName::Close size=IconSize::Sm />
-                                        <span>"Close"</span>
                                     </button>
                                 </div>
                             </div>
 
-                            {(!desc.is_empty()).then(|| view! {
-                                <div class="muted u-text-13 u-mb-10">{desc}</div>
-                            })}
-
-                            {if kind == "image" {
-                                view! {
-                                    <div class="preview-stage">
-                                        <img src=inline_url alt=filename class="preview-image" />
-                                    </div>
-                                }
-                                .into_any()
-                            } else if kind == "pdf" {
-                                view! {
-                                    <div class="preview-stage">
-                                        <iframe src=inline_url title=filename class="preview-pdf"></iframe>
-                                    </div>
-                                }
-                                .into_any()
-                            } else if kind == "text" {
-                                view! {
-                                    <div class="preview-stage preview-text-stage">
+                            <div class="file-preview-stage">
+                                {if kind == "image" {
+                                    view! {
+                                        <img src=inline_url alt=img_alt class="lightbox-img" />
+                                    }
+                                    .into_any()
+                                } else if kind == "pdf" {
+                                    view! {
+                                        <iframe src=inline_url title=filename class="file-preview-pdf"></iframe>
+                                    }
+                                    .into_any()
+                                } else if kind == "text" {
+                                    view! {
                                         {move || match text_data.get() {
-                                            None => view! { <p class="muted">"Loading text preview..."</p> }.into_any(),
+                                            None => view! { <div class="preview-status">"Loading text preview..."</div> }.into_any(),
                                             Some(Err(err)) => view! {
-                                                <div class="banner banner-err"><span>{err.message}</span></div>
+                                                <div class="preview-status preview-status-err">{err.message}</div>
                                             }.into_any(),
                                             Some(Ok(resp)) => view! {
-                                                <div>
+                                                <div class="file-preview-text-wrap">
+                                                    <pre class="text-preview-pre file-preview-text"><code>{resp.text}</code></pre>
                                                     {resp.truncated.then(|| view! {
-                                                        <div class="banner banner-warn">
-                                                            <span>{format!("Showing first excerpt of {} total.", format_bytes(resp.total_bytes))}</span>
+                                                        <div class="preview-truncated-note tabular">
+                                                            {format!("Showing first 64 KB of {}. Download the file for complete contents.", format_bytes(resp.total_bytes))}
                                                         </div>
                                                     })}
-                                                    <pre class="preview-pre">{resp.text}</pre>
                                                 </div>
                                             }.into_any(),
                                         }}
-                                    </div>
-                                }
-                                .into_any()
-                            } else {
-                                view! {
-                                    <div class="preview-stage">
-                                        <p class="muted">"Inline preview is unavailable for this file type. Download to inspect locally."</p>
-                                    </div>
-                                }
-                                .into_any()
-                            }}
-                        </div>
+                                    }
+                                    .into_any()
+                                } else {
+                                    view! {
+                                        <div class="preview-status">
+                                            "Inline preview is unavailable for this file type. Download to inspect locally."
+                                        </div>
+                                    }
+                                    .into_any()
+                                }}
+                            </div>
+
+                            {(!desc.is_empty()).then(|| view! {
+                                <p class="lightbox-caption">{desc}</p>
+                            })}
+                        </>
                     }
                 }}
             </div>

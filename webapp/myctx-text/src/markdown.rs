@@ -110,6 +110,11 @@ fn sanitize_internal_query(query: &str) -> Option<String> {
     let mut space: Option<String> = None;
     let mut q: Option<String> = None;
     let mut kind: Option<String> = None;
+    let mut tags: Vec<String> = Vec::new();
+    let mut view: Option<String> = None;
+    let mut hmode: Option<String> = None;
+    let mut version: Option<i32> = None;
+    let mut compare_from: Option<i32> = None;
 
     for (key, value) in form_urlencoded::parse(query.as_bytes()) {
         let trimmed = value.trim();
@@ -123,6 +128,45 @@ fn sanitize_internal_query(query: &str) -> Option<String> {
             "space" => space = Some(trimmed.to_string()),
             "q" => q = Some(trimmed.to_string()),
             "kind" => kind = Some(trimmed.to_string()),
+            "tag" => {
+                let norm = trimmed.to_ascii_lowercase();
+                if tags.len() < 10 && !tags.contains(&norm) {
+                    tags.push(norm);
+                }
+            }
+            "tags" => {
+                for part in trimmed.split(',') {
+                    let clean = part.trim().to_ascii_lowercase();
+                    if !clean.is_empty() && tags.len() < 10 && !tags.contains(&clean) {
+                        tags.push(clean);
+                    }
+                }
+            }
+            "view" => {
+                let lower = trimmed.to_ascii_lowercase();
+                view = match lower.as_str() {
+                    "history" | "files" | "access" | "secret" => Some(lower),
+                    "links" | "relations" => Some("links".to_string()),
+                    _ => None,
+                };
+            }
+            "hmode" => {
+                if trimmed.eq_ignore_ascii_case("snapshot") {
+                    hmode = Some("snapshot".to_string());
+                }
+            }
+            "v" => {
+                version = trimmed
+                    .parse::<i32>()
+                    .ok()
+                    .filter(|n| (1..=100_000).contains(n));
+            }
+            "cmp" => {
+                compare_from = trimmed
+                    .parse::<i32>()
+                    .ok()
+                    .filter(|n| (1..=100_000).contains(n));
+            }
             _ => {}
         }
     }
@@ -131,6 +175,21 @@ fn sanitize_internal_query(query: &str) -> Option<String> {
     if let Some(id) = document.or(legacy_item) {
         if is_uuid_like(&id) {
             ser.append_pair("document", &id.to_ascii_lowercase());
+            if let Some(v) = view.as_deref() {
+                ser.append_pair("view", v);
+                if v == "history" {
+                    let is_snapshot = hmode.as_deref() == Some("snapshot");
+                    if is_snapshot {
+                        ser.append_pair("hmode", "snapshot");
+                    }
+                    if let Some(ver) = version {
+                        ser.append_pair("v", &ver.to_string());
+                    }
+                    if !is_snapshot && let Some(cmp) = compare_from {
+                        ser.append_pair("cmp", &cmp.to_string());
+                    }
+                }
+            }
             return Some(format!("/?{}", ser.finish()));
         }
         return None;
@@ -163,6 +222,11 @@ fn sanitize_internal_query(query: &str) -> Option<String> {
             }
             if let Some(qv) = q.as_deref() {
                 ser.append_pair("q", qv);
+            }
+            if tags.len() == 1 {
+                ser.append_pair("tag", &tags[0]);
+            } else if tags.len() > 1 {
+                ser.append_pair("tags", &tags.join(","));
             }
         }
         Some(_) => return None,
@@ -419,7 +483,7 @@ fn parse_inlines_inner(
             continue;
         }
 
-        // Angle-bracket autolinks: <https://...>, <http://...>, <mailto:...>
+        // Angle-bracket autolinks: <https://...>, <http://...>, <mailto:...>, </?...>
         if ch == '<'
             && !in_link
             && let Some(close_angle) = bounded_find(src, ">", i + 1, state)
@@ -429,27 +493,30 @@ fn parse_inlines_inner(
             let lower = inner.to_ascii_lowercase();
             if (lower.starts_with("https://")
                 || lower.starts_with("http://")
-                || lower.starts_with("mailto:"))
+                || lower.starts_with("mailto:")
+                || inner.starts_with("/?"))
                 && !inner.chars().any(char::is_whitespace)
                 && let Some(safe) = sanitize_link_with(inner, canonicalize_internal)
             {
-                let display = inner
-                    .strip_prefix("mailto:")
-                    .or_else(|| inner.strip_prefix("MAILTO:"))
-                    .unwrap_or(inner);
                 out.push(InlineNode::Link {
                     href: safe.href,
                     internal: safe.internal,
-                    children: vec![InlineNode::Text(display.to_string())],
+                    children: vec![InlineNode::Text(inner.to_string())],
                 });
                 i = close_angle + 1;
                 continue;
             }
         }
 
-        // Bare http:// or https:// autolinks
-        if !in_link
-            && (rest.starts_with("https://") || rest.starts_with("http://"))
+        // Bare http:// or https:// autolinks (ASCII case-insensitive)
+        let is_bare_url = !in_link
+            && (rest
+                .get(..8)
+                .is_some_and(|p| p.eq_ignore_ascii_case("https://"))
+                || rest
+                    .get(..7)
+                    .is_some_and(|p| p.eq_ignore_ascii_case("http://")));
+        if is_bare_url
             && (i == 0
                 || src[..i]
                     .chars()
@@ -471,7 +538,7 @@ fn parse_inlines_inner(
             let mut candidate = &src[i..end];
             // Trim trailing sentence punctuation and unmatched closing parens/brackets.
             while let Some(last) = candidate.chars().next_back() {
-                if matches!(last, '.' | ',' | ';' | ':' | '!' | '?') {
+                if matches!(last, '.' | ',' | ';' | ':' | '!' | '?' | '}') {
                     candidate = &candidate[..candidate.len() - last.len_utf8()];
                     continue;
                 }
@@ -522,16 +589,27 @@ fn parse_inlines_inner(
                 raw_href.split_whitespace().next().unwrap_or_default()
             };
             if let Some(safe) = sanitize_link_with(href_token, canonicalize_internal) {
-                let children =
-                    parse_inlines_inner(label, depth + 1, true, canonicalize_internal, state);
+                let effective_label = if label.is_empty() { href_token } else { label };
+                let children = parse_inlines_inner(
+                    effective_label,
+                    depth + 1,
+                    true,
+                    canonicalize_internal,
+                    state,
+                );
                 out.push(InlineNode::Link {
                     href: safe.href,
                     internal: safe.internal,
                     children,
                 });
-                i = close_paren + 1;
-                continue;
+            } else {
+                // Strip unsafe targets while still parsing inline formatting inside the label.
+                let children =
+                    parse_inlines_inner(label, depth + 1, in_link, canonicalize_internal, state);
+                out.extend(children);
             }
+            i = close_paren + 1;
+            continue;
         }
 
         // Strong: **...** or __...__
@@ -680,7 +758,11 @@ fn parse_fence_start(line: &str) -> Option<(char, usize, String)> {
     if count < 3 {
         return None;
     }
-    let lang = trimmed[count..].trim().to_string();
+    let lang = trimmed[count..]
+        .split_whitespace()
+        .next()
+        .unwrap_or_default()
+        .to_string();
     Some((marker, count, lang))
 }
 
@@ -848,12 +930,19 @@ fn parse_blocks(
         if let Some((level, content)) = parse_heading_line(line) {
             let inlines = parse_inlines_with(content, canonicalize_internal);
             let text = flatten_inline_text(&inlines);
-            let id = slugify_heading(&text, used_slugs);
-            headings.push(HeadingEntry {
-                id: id.clone(),
-                level,
-                text,
-            });
+            let id = if depth == 0 {
+                let slug = slugify_heading(&text, used_slugs);
+                if level <= 3 {
+                    headings.push(HeadingEntry {
+                        id: slug.clone(),
+                        level,
+                        text,
+                    });
+                }
+                slug
+            } else {
+                String::new()
+            };
             blocks.push(BlockNode::Heading { id, level, inlines });
             i += 1;
             continue;
@@ -972,6 +1061,19 @@ fn parse_blocks(
                     inlines: parse_inlines_with(&item_text, canonicalize_internal),
                     children,
                 });
+                // Continue loose list across blank lines if the next non-blank line is a sibling item.
+                let mut probe = i;
+                while probe < lines.len() && lines[probe].trim().is_empty() {
+                    probe += 1;
+                }
+                if probe > i
+                    && probe < lines.len()
+                    && let Some((next_indent, next_ordered, _)) = parse_list_marker(lines[probe])
+                    && next_indent == base_indent
+                    && next_ordered == ordered
+                {
+                    i = probe;
+                }
             }
             blocks.push(BlockNode::List { ordered, items });
             continue;
@@ -1120,5 +1222,37 @@ let x = 1;
             assert_eq!(flatten_inline_text(&rows[0][0]), "a | b");
             assert!(rows[0][1].is_empty());
         }
+    }
+
+    #[test]
+    fn strips_unsafe_link_targets_to_label_and_preserves_internal_query_params() {
+        assert_eq!(
+            parse_inlines("[Click me](javascript:alert(1))"),
+            vec![InlineNode::Text("Click me".to_string())]
+        );
+        assert_eq!(
+            sanitize_link("/?space=family&tags=travel"),
+            Some(SanitizedLink {
+                href: "/?space=family&tag=travel".to_string(),
+                internal: true,
+            })
+        );
+        assert_eq!(
+            sanitize_link(
+                "/?item=01960000-0000-7000-8000-000000000001&view=history&hmode=snapshot&v=3&cmp=2"
+            ),
+            Some(SanitizedLink {
+                href: "/?document=01960000-0000-7000-8000-000000000001&view=history&hmode=snapshot&v=3".to_string(),
+                internal: true,
+            })
+        );
+        assert_eq!(
+            sanitize_link("/?item=01960000-0000-7000-8000-000000000001&view=history&v=4&cmp=2"),
+            Some(SanitizedLink {
+                href: "/?document=01960000-0000-7000-8000-000000000001&view=history&v=4&cmp=2"
+                    .to_string(),
+                internal: true,
+            })
+        );
     }
 }

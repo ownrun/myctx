@@ -267,6 +267,7 @@ impl ContentDocumentSummary {
         self.external_key
             .as_deref()
             .is_some_and(|k| k.starts_with("email:"))
+            || self.tags.iter().any(|t| t.eq_ignore_ascii_case("email"))
     }
 }
 
@@ -365,13 +366,48 @@ pub struct ContentDocumentLinkMutationResponse {
     pub created_at: String,
 }
 
+#[derive(
+    Debug,
+    Clone,
+    Copy,
+    Default,
+    PartialEq,
+    Eq,
+    Hash,
+    Serialize,
+    Display,
+    AsRefStr,
+    IntoStaticStr,
+    EnumString,
+    VariantArray,
+)]
+#[serde(rename_all = "lowercase")]
+#[strum(serialize_all = "lowercase", ascii_case_insensitive)]
+pub enum DocumentLinkDirection {
+    #[default]
+    Outgoing,
+    Incoming,
+}
+
+impl<'de> Deserialize<'de> for DocumentLinkDirection {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        let raw = String::deserialize(deserializer)?;
+        raw.trim().parse::<Self>().map_err(|_| {
+            serde::de::Error::custom("Invalid `direction`: expected \"outgoing\" or \"incoming\".")
+        })
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct DeleteDocumentLinkRequest {
     pub to_id: Uuid,
     pub relation: LinkRelation,
     #[serde(default)]
-    pub direction: Option<String>,
+    pub direction: Option<DocumentLinkDirection>,
     #[serde(default)]
     pub reason: Option<String>,
 }

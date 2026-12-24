@@ -64,12 +64,11 @@ impl SaveBanner {
     pub fn label(&self) -> &'static str {
         match self {
             Self::Idle => "Ready",
-            Self::Dirty => "Unsaved...",
+            Self::Dirty => "Auto-saving...",
             Self::Saving => "Saving...",
             Self::Saved => "Saved",
-            Self::ValidationError(_) => "Fix validation",
-            Self::Conflict { .. } => "Conflict",
-            Self::Error { .. } => "Save failed",
+            Self::ValidationError(_) => "Title required",
+            Self::Conflict { .. } | Self::Error { .. } => "Not saved",
         }
     }
 }
@@ -169,23 +168,33 @@ impl EditorState {
     }
 
     pub fn add_tag(&mut self, raw: &str) -> Result<(), ValidationError> {
+        let cleaned = normalize_tag_input(raw);
+        if cleaned.is_empty() {
+            return Ok(());
+        }
+        let valid = Tag::try_new(&cleaned)?.into_inner();
+        if self
+            .draft_tags
+            .iter()
+            .any(|t| normalize_tag_input(t) == valid)
+        {
+            return Ok(());
+        }
         if self.draft_tags.len() >= Tag::MAX_PER_DOCUMENT {
             return Err(ValidationError::TooManyTags {
                 max_count: Tag::MAX_PER_DOCUMENT,
             });
         }
-        let valid = Tag::try_new(raw)?.into_inner();
-        if !self.draft_tags.iter().any(|t| t == &valid) {
-            self.draft_tags.push(valid);
-            self.tags_modified = true;
-            self.mark_dirty();
-        }
+        self.draft_tags.push(valid);
+        self.tags_modified = true;
+        self.mark_dirty();
         Ok(())
     }
 
     pub fn remove_tag(&mut self, tag: &str) {
+        let target = normalize_tag_input(tag);
         let before = self.draft_tags.len();
-        self.draft_tags.retain(|t| t != tag);
+        self.draft_tags.retain(|t| normalize_tag_input(t) != target);
         if self.draft_tags.len() != before {
             self.tags_modified = true;
             self.mark_dirty();
@@ -216,7 +225,11 @@ impl EditorState {
         {
             let mut normalized = Vec::with_capacity(self.draft_tags.len());
             for raw in &self.draft_tags {
-                let valid = Tag::try_new(raw)?.into_inner();
+                let cleaned = normalize_tag_input(raw);
+                if cleaned.is_empty() {
+                    continue;
+                }
+                let valid = Tag::try_new(&cleaned)?.into_inner();
                 if !normalized.contains(&valid) {
                     normalized.push(valid);
                 }
@@ -230,22 +243,13 @@ impl EditorState {
             return Ok(None);
         }
 
-        let mut parts: Vec<&'static str> = Vec::with_capacity(3);
-        if title_change.is_some() {
-            parts.push("title");
-        }
-        if body_change.is_some() {
-            parts.push("body");
-        }
-        if tags_change.is_some() {
-            parts.push("tags");
-        }
-        let reason_text = match parts.as_slice() {
-            [a] => format!("Updated {a}"),
-            [a, b] => format!("Updated {a} and {b}"),
-            [a, b, c] => format!("Updated {a}, {b}, and {c}"),
-            _ => "Updated document".to_string(),
-        };
+        let reason_text = build_auto_edit_reason(
+            title_change.as_deref(),
+            &self.acked_body,
+            body_change.as_deref(),
+            &self.acked_tags,
+            tags_change.as_deref(),
+        );
 
         Ok(Some(UpdateContentDocumentRequest {
             expected_version: self.acked_version,
@@ -383,11 +387,193 @@ impl EditorState {
     }
 }
 
-fn same_tag_set(a: &[String], b: &[String]) -> bool {
-    if a.len() != b.len() {
-        return false;
+pub fn normalize_tag_input(raw: &str) -> String {
+    raw.trim()
+        .trim_start_matches('#')
+        .trim()
+        .to_ascii_lowercase()
+}
+
+fn summarize_body_change(old_body: &str, new_body: &str) -> String {
+    if new_body.is_empty() {
+        return "Cleared body".to_string();
     }
-    a.iter().all(|item| b.contains(item))
+    let old_norm = old_body.replace("\r\n", "\n");
+    let new_norm = new_body.replace("\r\n", "\n");
+    let old_lines: Vec<&str> = if old_norm.is_empty() {
+        Vec::new()
+    } else {
+        old_norm.split('\n').collect()
+    };
+    let new_lines: Vec<&str> = new_norm.split('\n').collect();
+
+    let min_len = old_lines.len().min(new_lines.len());
+    let mut prefix = 0usize;
+    while prefix < min_len && old_lines[prefix] == new_lines[prefix] {
+        prefix += 1;
+    }
+    let mut suffix = 0usize;
+    while suffix < min_len - prefix
+        && old_lines[old_lines.len() - 1 - suffix] == new_lines[new_lines.len() - 1 - suffix]
+    {
+        suffix += 1;
+    }
+
+    let removed_count = old_lines.len() - prefix - suffix;
+    let added_slice = &new_lines[prefix..new_lines.len() - suffix];
+    let added_count = added_slice.len();
+
+    let extract_heading = |line: &str| -> Option<String> {
+        let hashes = line.bytes().take_while(|&b| b == b'#').count();
+        if !(1..=6).contains(&hashes) {
+            return None;
+        }
+        let rest = &line[hashes..];
+        if !rest.starts_with(' ') && !rest.starts_with('\t') {
+            return None;
+        }
+        let trimmed = rest.trim();
+        (!trimmed.is_empty()).then(|| trimmed.to_string())
+    };
+    let old_headings: std::collections::BTreeSet<String> = old_lines
+        .iter()
+        .filter_map(|l| extract_heading(l))
+        .collect();
+    let mut new_heading = String::new();
+    for line in added_slice {
+        if let Some(h) = extract_heading(line)
+            && !old_headings.contains(&h)
+        {
+            new_heading = if h.chars().count() > 48 {
+                let clipped: String = h.chars().take(45).collect();
+                format!("{}...", clipped.trim_end())
+            } else {
+                h
+            };
+            break;
+        }
+    }
+
+    let delta = if added_count > 0 && removed_count > 0 {
+        format!("+{added_count}, -{removed_count} lines")
+    } else if added_count > 0 {
+        format!(
+            "+{added_count} {}",
+            if added_count == 1 { "line" } else { "lines" }
+        )
+    } else if removed_count > 0 {
+        format!(
+            "-{removed_count} {}",
+            if removed_count == 1 { "line" } else { "lines" }
+        )
+    } else {
+        String::new()
+    };
+
+    let mut details = Vec::new();
+    if !delta.is_empty() {
+        details.push(delta);
+    }
+    if !new_heading.is_empty() {
+        details.push(format!("added \"{new_heading}\""));
+    }
+    if details.is_empty() {
+        "Updated body".to_string()
+    } else {
+        format!("Updated body ({})", details.join("; "))
+    }
+}
+
+fn build_auto_edit_reason(
+    title_change: Option<&str>,
+    old_body: &str,
+    body_change: Option<&str>,
+    old_tags: &[String],
+    tags_change: Option<&[String]>,
+) -> String {
+    const MAX_REASON_CHARS: usize = 500;
+    let mut parts: Vec<&'static str> = Vec::with_capacity(3);
+    if title_change.is_some() {
+        parts.push("title");
+    }
+    if body_change.is_some() {
+        parts.push("body");
+    }
+    if tags_change.is_some() {
+        parts.push("tags");
+    }
+    if parts.is_empty() {
+        return "Edited in web console".to_string();
+    }
+    if parts.len() == 1
+        && let Some(new_title) = title_change
+    {
+        let clean: String = new_title.split_whitespace().collect::<Vec<_>>().join(" ");
+        if !clean.is_empty() {
+            let clipped = if clean.chars().count() > 60 {
+                let head: String = clean.chars().take(57).collect();
+                format!("{}...", head.trim_end())
+            } else {
+                clean
+            };
+            return format!("Renamed to \"{clipped}\"");
+        }
+        return "Updated title".to_string();
+    }
+    if parts.len() == 1
+        && let Some(next_tags) = tags_change
+    {
+        let orig_set: std::collections::BTreeSet<String> = old_tags
+            .iter()
+            .map(|t| normalize_tag_input(t))
+            .filter(|t| !t.is_empty())
+            .collect();
+        let next_set: std::collections::BTreeSet<String> = next_tags.iter().cloned().collect();
+        let mut changes = Vec::new();
+        for t in next_tags {
+            if !orig_set.contains(t) {
+                changes.push(format!("+{t}"));
+            }
+        }
+        for t in &orig_set {
+            if !next_set.contains(t) {
+                changes.push(format!("-{t}"));
+            }
+        }
+        if !changes.is_empty() && changes.len() <= 4 {
+            let detail = format!("Updated tags ({})", changes.join(", "));
+            if detail.chars().count() <= MAX_REASON_CHARS {
+                return detail;
+            }
+        }
+        return "Updated tags".to_string();
+    }
+    if parts.len() == 1
+        && let Some(new_body) = body_change
+    {
+        let summary = summarize_body_change(old_body, new_body);
+        return summary.chars().take(MAX_REASON_CHARS).collect();
+    }
+    let label = match parts.as_slice() {
+        [a, b] => format!("Updated {a} and {b}"),
+        [a, b, c] => format!("Updated {a}, {b}, and {c}"),
+        _ => "Updated document".to_string(),
+    };
+    label.chars().take(MAX_REASON_CHARS).collect()
+}
+
+fn same_tag_set(a: &[String], b: &[String]) -> bool {
+    let norm_a: std::collections::BTreeSet<String> = a
+        .iter()
+        .map(|t| normalize_tag_input(t))
+        .filter(|t| !t.is_empty())
+        .collect();
+    let norm_b: std::collections::BTreeSet<String> = b
+        .iter()
+        .map(|t| normalize_tag_input(t))
+        .filter(|t| !t.is_empty())
+        .collect();
+    norm_a == norm_b
 }
 
 #[cfg(test)]
@@ -567,5 +753,51 @@ mod tests {
         assert!(!ed.unresolved_ambiguous);
         assert!(!ed.is_dirty());
         assert_eq!(ed.draft_body, "Body B");
+    }
+
+    #[test]
+    fn normalizes_hash_tags_and_builds_descriptive_auto_reasons() {
+        let doc = sample_doc(1, false);
+        let mut ed = EditorState::from_document(&doc);
+        ed.enter_edit(&doc);
+
+        assert!(ed.add_tag("  #Taxes  ").is_ok());
+        assert!(ed.add_tag("##taxes").is_ok());
+        assert_eq!(ed.draft_tags, vec!["review", "taxes"]);
+        ed.remove_tag("#TAXES");
+        assert_eq!(ed.draft_tags, vec!["review"]);
+
+        assert!(ed.add_tag("new-tag").is_ok());
+        ed.remove_tag("review");
+        let patch = ed.build_patch().ok().flatten();
+        assert_eq!(
+            patch.as_ref().and_then(|p| p.reason.as_deref()),
+            Some("Updated tags (+new-tag, -review)")
+        );
+
+        let mut ed_title = EditorState::from_document(&doc);
+        ed_title.enter_edit(&doc);
+        ed_title.set_title("Renamed Doc".to_string());
+        let patch = ed_title.build_patch().ok().flatten();
+        assert_eq!(
+            patch.as_ref().and_then(|p| p.reason.as_deref()),
+            Some("Renamed to \"Renamed Doc\"")
+        );
+
+        let mut ed_body = EditorState::from_document(&doc);
+        ed_body.enter_edit(&doc);
+        ed_body.set_body(String::new());
+        let patch = ed_body.build_patch().ok().flatten();
+        assert_eq!(
+            patch.as_ref().and_then(|p| p.reason.as_deref()),
+            Some("Cleared body")
+        );
+
+        ed_body.set_body("First 50000 chars\n\n## Action items\n- Call carrier".to_string());
+        let patch = ed_body.build_patch().ok().flatten();
+        assert_eq!(
+            patch.as_ref().and_then(|p| p.reason.as_deref()),
+            Some("Updated body (+3 lines; added \"Action items\")")
+        );
     }
 }

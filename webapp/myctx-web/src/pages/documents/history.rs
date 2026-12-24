@@ -6,8 +6,8 @@ use leptos::task::spawn_local;
 use myctx_http_client::{ApiClientError, ConsoleApi};
 use myctx_text::diff::{VersionMetaSnapshot, compute_line_diff, compute_metadata_changes};
 use myctx_ui::{
-    AliveGuard, DiffView, DropdownMenu, DropdownOption, DropdownSize, DropdownVariant, GenCounter,
-    MarkdownBodyView, format_relative_past,
+    AliveGuard, DiffView, DropdownAlign, DropdownMenu, DropdownOption, DropdownSize,
+    DropdownVariant, GenCounter, Icon, IconName, IconSize, MarkdownBodyView, format_relative_past,
 };
 use myctx_wire::content::{ContentDocumentVersionsResponse, ContentVersionDetailResponse};
 use uuid::Uuid;
@@ -48,6 +48,9 @@ pub fn HistoryPanel(
     initial_mode: HistoryMode,
     initial_version: Option<i32>,
     initial_compare_from: Option<i32>,
+    #[prop(optional)] inspector_open: Option<Signal<bool>>,
+    #[prop(optional)] is_wide_inspector: Option<Signal<bool>>,
+    #[prop(optional)] on_close_inspector: Option<Callback<()>>,
     #[prop(optional)] on_history_state: Option<Callback<HistoryStateUpdate>>,
     on_navigate_href: Callback<String>,
     on_close: Callback<()>,
@@ -84,7 +87,12 @@ pub fn HistoryPanel(
                 return;
             }
             match res {
-                Ok(resp) => {
+                Ok(mut resp) => {
+                    resp.versions.sort_by_key(|a| std::cmp::Reverse(a.version));
+                    let can_diff = resp.versions.len() >= 2;
+                    if !can_diff {
+                        let _ = set_view_mode.try_set(HistoryMode::Snapshot);
+                    }
                     let existing = selected_ver.get_untracked();
                     let chosen = existing
                         .filter(|v| resp.versions.iter().any(|row| row.version == *v))
@@ -92,7 +100,7 @@ pub fn HistoryPanel(
                     let existing_cmp = compare_from.get_untracked();
                     let chosen_cmp = chosen.and_then(|v| {
                         existing_cmp
-                            .filter(|c| *c < v && resp.versions.iter().any(|row| row.version == *c))
+                            .filter(|c| resp.versions.iter().any(|row| row.version == *c))
                             .or_else(|| {
                                 resp.versions
                                     .iter()
@@ -150,7 +158,7 @@ pub fn HistoryPanel(
             .and_then(Result::ok)
             .map(|list| {
                 let pv = explicit_cmp
-                    .filter(|c| *c < ver && list.versions.iter().any(|row| row.version == *c))
+                    .filter(|c| list.versions.iter().any(|row| row.version == *c))
                     .or_else(|| {
                         list.versions
                             .iter()
@@ -204,19 +212,19 @@ pub fn HistoryPanel(
                                 Some(p) => Ok(p),
                                 None => client.document_version_full(document_id, pv).await,
                             };
+                            if !alive_tok.load(Ordering::Acquire)
+                                || gen_arc.load(Ordering::Acquire) != req_gen
+                            {
+                                return;
+                            }
                             match prev_res {
                                 Ok(prev_doc) => {
-                                    snapshot_cache.update_value(|m| {
+                                    let _ = snapshot_cache.try_update_value(|m| {
                                         m.insert(pv, prev_doc.clone());
                                     });
                                     BaseVersionState::Loaded(Box::new(prev_doc))
                                 }
                                 Err(err) => {
-                                    if !alive_tok.load(Ordering::Acquire)
-                                        || gen_arc.load(Ordering::Acquire) != req_gen
-                                    {
-                                        return;
-                                    }
                                     if err.is_unauthorized() || err.reauth_url.is_some() {
                                         let _ = on_auth_err.try_run(err);
                                         return;
@@ -252,17 +260,39 @@ pub fn HistoryPanel(
     });
 
     let select_revision = move |vnum: i32| {
-        let default_prev = versions_res
-            .get_untracked()
-            .and_then(Result::ok)
-            .and_then(|list| {
+        if view_mode.get_untracked() == HistoryMode::Diff {
+            let list_opt = versions_res.get_untracked().and_then(Result::ok);
+            let default_prev = list_opt.as_ref().and_then(|list| {
                 list.versions
                     .iter()
                     .find(|row| row.version < vnum)
                     .map(|row| row.version)
             });
-        set_compare_from.set(default_prev);
-        set_selected_ver.set(Some(vnum));
+            if let Some(prev) = default_prev {
+                set_compare_from.set(Some(prev));
+                set_selected_ver.set(Some(vnum));
+            } else if let Some(next_up) = list_opt.as_ref().and_then(|list| {
+                list.versions
+                    .iter()
+                    .rev()
+                    .find(|row| row.version > vnum)
+                    .map(|row| row.version)
+            }) {
+                // Clicking the earliest revision in Compare mode compares v1 -> v2.
+                set_compare_from.set(Some(vnum));
+                set_selected_ver.set(Some(next_up));
+            } else {
+                set_compare_from.set(None);
+                set_selected_ver.set(Some(vnum));
+            }
+        } else {
+            set_selected_ver.set(Some(vnum));
+        }
+        if is_wide_inspector.is_some_and(|s| !s.get_untracked())
+            && let Some(cb) = on_close_inspector
+        {
+            let _ = cb.try_run(());
+        }
     };
 
     let to_version_options = Signal::derive(move || {
@@ -279,10 +309,12 @@ pub fn HistoryPanel(
                         } else {
                             ""
                         };
+                        let when = format_relative_past(Some(&v.changed_at), "");
                         DropdownOption::new(
                             v.version.to_string(),
                             format!("v{}{suffix}", v.version),
                         )
+                        .detail(when)
                         .checked(cur_sel == Some(v.version))
                     })
                     .collect::<Vec<_>>()
@@ -291,7 +323,6 @@ pub fn HistoryPanel(
     });
 
     let from_version_options = Signal::derive(move || {
-        let target_v = selected_ver.get().unwrap_or(i32::MAX);
         let cur_from = compare_from.get();
         versions_res
             .get()
@@ -299,152 +330,213 @@ pub fn HistoryPanel(
             .map(|resp| {
                 resp.versions
                     .into_iter()
-                    .filter(|v| v.version < target_v)
                     .map(|v| {
-                        DropdownOption::new(v.version.to_string(), format!("v{}", v.version))
-                            .checked(cur_from == Some(v.version))
+                        let suffix = if v.version == current_version {
+                            " (current)"
+                        } else {
+                            ""
+                        };
+                        let when = format_relative_past(Some(&v.changed_at), "");
+                        DropdownOption::new(
+                            v.version.to_string(),
+                            format!("v{}{suffix}", v.version),
+                        )
+                        .detail(when)
+                        .checked(cur_from == Some(v.version))
                     })
                     .collect::<Vec<_>>()
             })
             .unwrap_or_default()
     });
 
+    let version_count = Signal::derive(move || {
+        versions_res
+            .get()
+            .and_then(Result::ok)
+            .map(|r| r.versions.len())
+            .unwrap_or(0)
+    });
+    let can_compare = Signal::derive(move || version_count.get() >= 2);
+    let diff_stats = Signal::derive(move || {
+        if view_mode.get() != HistoryMode::Diff {
+            return None;
+        }
+        let Ok(detail) = selected_detail.get()? else {
+            return None;
+        };
+        let prev = match base_state.get() {
+            BaseVersionState::Loaded(p) => Some(*p),
+            _ => None,
+        };
+        let before_body = prev.as_ref().map(|p| p.body.as_str()).unwrap_or("");
+        let diff = compute_line_diff(before_body, &detail.body);
+        if diff.too_large {
+            None
+        } else {
+            Some((diff.added, diff.removed))
+        }
+    });
+
+    let switch_to_compare = move || {
+        set_view_mode.set(HistoryMode::Diff);
+        let Some(Ok(list)) = versions_res.get_untracked() else {
+            return;
+        };
+        if list.versions.len() < 2 {
+            return;
+        }
+        let cur_sel = selected_ver.get_untracked();
+        let cur_cmp = compare_from.get_untracked();
+        if cur_cmp.is_none() || cur_cmp == cur_sel {
+            let sel = cur_sel.unwrap_or(list.versions[0].version);
+            let older = list
+                .versions
+                .iter()
+                .find(|v| v.version < sel)
+                .map(|v| v.version);
+            if let Some(prev) = older {
+                set_compare_from.set(Some(prev));
+            } else {
+                // Selected is earliest version: compare earliest -> latest (or next newer)
+                set_compare_from.set(Some(sel));
+                set_selected_ver.set(Some(list.versions[0].version));
+            }
+        }
+    };
+
     view! {
-        <div class="history-split">
-            <div class="sheet history-detail-pane">
-                <div class="sheet-header">
-                    <div class="crumb-row">
-                        <strong>
-                            {move || selected_ver.get().map_or_else(
-                                || format!("History (current v{current_version})"),
-                                |v| format!("Revision v{v}"),
-                            )}
-                        </strong>
-                    </div>
-                    <div class="pill-group">
-                        <button
-                            type="button"
-                            class="btn btn-sm"
-                            class:btn-primary=move || view_mode.get() == HistoryMode::Diff
-                            on:click=move |_| set_view_mode.set(HistoryMode::Diff)
-                        >
-                            "Diff"
-                        </button>
-                        <button
-                            type="button"
-                            class="btn btn-sm"
-                            class:btn-primary=move || view_mode.get() == HistoryMode::Snapshot
-                            on:click=move |_| set_view_mode.set(HistoryMode::Snapshot)
-                        >
-                            "Snapshot"
-                        </button>
-                        <button
-                            type="button"
-                            class="btn btn-sm"
-                            on:click=move |_| {
-                                let _ = on_close.try_run(());
-                            }
-                        >
-                            "Close"
-                        </button>
-                    </div>
-                </div>
-
-                <Show when=move || view_mode.get() == HistoryMode::Diff && !from_version_options.get().is_empty()>
-                    <div class="history-compare-bar u-mb-12">
-                        <span class="muted u-text-12">"Compare"</span>
-                        <DropdownMenu
-                            label=Signal::derive(move || compare_from.get().map_or_else(|| "Base".to_string(), |v| format!("v{v}")))
-                            aria_label="Compare from version"
-                            options=from_version_options
-                            on_select=Callback::new(move |val: String| {
-                                if let Ok(v) = val.parse::<i32>() {
-                                    set_compare_from.set(Some(v));
-                                }
-                            })
-                            variant=DropdownVariant::Select
-                            size=DropdownSize::Sm
-                        />
-                        <span class="muted u-text-12">"to"</span>
-                        <DropdownMenu
-                            label=Signal::derive(move || selected_ver.get().map_or_else(|| "Target".to_string(), |v| format!("v{v}")))
-                            aria_label="Compare to version"
-                            options=to_version_options
-                            on_select=Callback::new(move |val: String| {
-                                if let Ok(v) = val.parse::<i32>() {
-                                    select_revision(v);
-                                }
-                            })
-                            variant=DropdownVariant::Select
-                            size=DropdownSize::Sm
-                        />
-                    </div>
-                </Show>
-
-                <Show
-                    when=move || !loading_ver.get()
-                    fallback=|| view! { <p class="muted">"Loading revision..."</p> }
-                >
-                    {move || match selected_detail.get() {
-                        None => view! { <p class="muted">"Select a revision from the panel on the right."</p> }.into_any(),
-                        Some(Err(err)) => view! {
-                            <div class="banner banner-err">
-                                <span>{err.message}</span>
-                                <button
-                                    type="button"
-                                    class="btn btn-sm"
-                                    on:click=move |_| set_retry_tick.update(|n| *n += 1)
-                                >
-                                    "Retry"
-                                </button>
-                            </div>
-                        }.into_any(),
-                        Some(Ok(detail)) => {
-                            let base = base_state.get();
-                            let mode = view_mode.get();
-                            let when_label = format_relative_past(Some(&detail.changed_at), &detail.changed_at);
-                            let prev_v_for_link = compare_from.get();
-                            view! {
-                                <div>
-                                    <div class="muted u-text-13 u-mb-12">
-                                        <span title=detail.changed_at.clone()>
-                                            {format!("{when_label} by {}", detail.changed_by)}
+        <>
+            <div class="reader-canvas">
+                <div class="reader-measure">
+                    <div class="reader-doc-sheet">
+                        {move || match versions_res.get() {
+                            None => view! {
+                                <div class="loading-box" role="status">"Loading version history..."</div>
+                            }.into_any(),
+                            Some(Err(err)) => view! {
+                                <div class="flush-error-block">
+                                    <div class="flash flash-err" role="alert">
+                                        <span class="flash-content">
+                                            <span class="flash-icon"><Icon name=IconName::Alert size=IconSize::Sm /></span>
+                                            <span>{err.message}</span>
                                         </span>
-                                        {detail.actor_app.as_ref().map(|a| view! { <span>{format!(" via {a}")}</span> })}
-                                        {detail.change_reason.as_ref().map(|r| view! { <span>{format!(" - {r}")}</span> })}
                                     </div>
-
-                                    {if mode == HistoryMode::Snapshot {
-                                        let body_sig = Signal::derive(move || detail.body.clone());
-                                        view! {
-                                            <div>
-                                                {prev_v_for_link.map(|pv| view! {
-                                                    <div class="u-mb-10">
-                                                        <button
-                                                            type="button"
-                                                            class="btn btn-sm"
-                                                            on:click=move |_| set_view_mode.set(HistoryMode::Diff)
-                                                        >
-                                                            {format!("Compare with v{pv}")}
-                                                        </button>
-                                                    </div>
-                                                })}
-                                                <h2 class="doc-title u-text-22">{detail.title.clone()}</h2>
-                                                <div class="tag-list">
-                                                    {detail.tags.iter().map(|t| view! { <span class="tag">{format!("#{t}")}</span> }).collect_view()}
-                                                </div>
-                                                <MarkdownBodyView
-                                                    source=body_sig
-                                                    on_navigate_href=on_navigate_href
-                                                    canonicalize_internal=ConsoleRoute::canonicalize_search
-                                                />
+                                    <button type="button" class="btn btn-sm" on:click=move |_| load_versions_list()>
+                                        <Icon name=IconName::Refresh size=IconSize::Sm />
+                                        <span>"Retry"</span>
+                                    </button>
+                                </div>
+                            }.into_any(),
+                            Some(Ok(list)) => {
+                                let hidden_earlier = list.hidden_earlier_versions;
+                                let is_empty_list = list.versions.is_empty();
+                                view! {
+                                    <>
+                                        {hidden_earlier.then(|| view! {
+                                            <div class="history-inline-notice">
+                                                <Icon name=IconName::Lock size=IconSize::Sm />
+                                                <span>"Earlier revisions before this item was shared with you are hidden by access policy."</span>
                                             </div>
+                                        })}
+                                        {if is_empty_list {
+                                            view! {
+                                                <p class="hint">
+                                                    {format!("This document is at v{current_version}. No earlier revisions are visible.")}
+                                                </p>
+                                            }.into_any()
+                                        } else {
+                                            view! {
+                        <Show
+                            when=move || !loading_ver.get()
+                            fallback=|| view! { <div class="loading-box" role="status">"Loading revision..."</div> }
+                        >
+                            {move || match selected_detail.get() {
+                                None => view! { <p class="hint">"Select a revision from the panel on the right."</p> }.into_any(),
+                                Some(Err(err)) => view! {
+                                    <div class="flush-error-block">
+                                        <div class="flash flash-err" role="alert">
+                                            <span class="flash-content">
+                                                <span class="flash-icon"><Icon name=IconName::Alert size=IconSize::Sm /></span>
+                                                <span>{err.message}</span>
+                                            </span>
+                                        </div>
+                                        <button
+                                            type="button"
+                                            class="btn btn-sm"
+                                            on:click=move |_| set_retry_tick.update(|n| *n += 1)
+                                        >
+                                            <Icon name=IconName::Refresh size=IconSize::Sm />
+                                            <span>"Retry"</span>
+                                        </button>
+                                    </div>
+                                }.into_any(),
+                                Some(Ok(detail)) => {
+                                    let base = base_state.get();
+                                    let mode = view_mode.get();
+                                    let when_label = format_relative_past(Some(&detail.changed_at), &detail.changed_at);
+                                    let is_cur = detail.version == current_version;
+                                    if mode == HistoryMode::Snapshot {
+                                        let body_is_empty = detail.body.trim().is_empty();
+                                        let body_sig = Signal::derive(move || detail.body.clone());
+                                        let _ = body_is_empty;
+                                        view! {
+                                            <>
+                                                <div class="history-doc-bar">
+                                                    <div class="history-doc-bar-meta tabular">
+                                                        <strong>{format!("v{}", detail.version)}</strong>
+                                                        {is_cur.then(|| view! { <span class="history-rev-badge">"Current"</span> })}
+                                                        <span aria-hidden="true">"\u{00B7}"</span>
+                                                        <span title=detail.changed_at.clone()>
+                                                            {format!("{when_label} by {}", detail.changed_by)}
+                                                        </span>
+                                                        {detail.change_reason.as_ref().map(|r| view! {
+                                                            <span aria-hidden="true">"\u{00B7}"</span>
+                                                            <span class="history-doc-bar-reason">{r.clone()}</span>
+                                                        })}
+                                                    </div>
+                                                    <button
+                                                        type="button"
+                                                        class="btn btn-sm"
+                                                        on:click=move |_| {
+                                                            let _ = on_close.try_run(());
+                                                        }
+                                                    >
+                                                        "Back to document"
+                                                    </button>
+                                                </div>
+
+                                                <header class="reader-doc-header">
+                                                    <div class="reader-title-row">
+                                                        <h1>{detail.title.clone()}</h1>
+                                                    </div>
+                                                    {(!detail.tags.is_empty()).then(|| view! {
+                                                        <div class="history-doc-tags">
+                                                            {detail.tags.iter().map(|t| view! {
+                                                                <span class="history-doc-tag">{format!("#{t}")}</span>
+                                                            }).collect_view()}
+                                                        </div>
+                                                    })}
+                                                </header>
+
+                                                <article class="reader-prose">
+                                                    <MarkdownBodyView
+                                                        source=body_sig
+                                                        on_navigate_href=on_navigate_href
+                                                        canonicalize_internal=ConsoleRoute::canonicalize_search
+                                                    />
+                                                </article>
+                                            </>
                                         }.into_any()
                                     } else {
                                         match base {
                                             BaseVersionState::Failed { version: pv, message } => view! {
-                                                <div class="banner banner-err">
-                                                    <span>{format!("Could not load base revision v{pv} for diff: {message}. Switch to Snapshot view to inspect v{}.", detail.version)}</span>
+                                                <div class="flush-error-block">
+                                                    <div class="flash flash-err" role="alert">
+                                                        <span class="flash-content">
+                                                            <span class="flash-icon"><Icon name=IconName::Alert size=IconSize::Sm /></span>
+                                                            <span>{format!("Could not load base revision v{pv} for diff: {message}. Switch to Version view to inspect v{}.", detail.version)}</span>
+                                                        </span>
+                                                    </div>
                                                     <button
                                                         type="button"
                                                         class="btn btn-sm"
@@ -455,8 +547,9 @@ pub fn HistoryPanel(
                                                 </div>
                                             }.into_any(),
                                             BaseVersionState::HiddenEarlier => view! {
-                                                <div class="banner banner-warn">
-                                                    <span>{format!("Earlier revisions before v{} are hidden, so no diff is available. Switch to Snapshot view to inspect v{}.", detail.version, detail.version)}</span>
+                                                <div class="history-inline-notice">
+                                                    <Icon name=IconName::Lock size=IconSize::Sm />
+                                                    <span>{format!("Earlier revisions before v{} are hidden, so no diff is available. Switch to Version view to inspect v{}.", detail.version, detail.version)}</span>
                                                 </div>
                                             }.into_any(),
                                             BaseVersionState::Initial | BaseVersionState::Loaded(_) => {
@@ -466,6 +559,8 @@ pub fn HistoryPanel(
                                                 };
                                                 let before_body = prev.as_ref().map(|p| p.body.as_str()).unwrap_or("");
                                                 let diff = compute_line_diff(before_body, &detail.body);
+                                                let added = diff.added;
+                                                let removed = diff.removed;
                                                 let meta_changes = prev.as_ref().map(|p| {
                                                     compute_metadata_changes(
                                                         &VersionMetaSnapshot {
@@ -486,83 +581,312 @@ pub fn HistoryPanel(
                                                         },
                                                     )
                                                 }).unwrap_or_default();
-                                                let label = match prev.as_ref() {
-                                                    Some(p) => format!("Comparing v{} -> v{}", p.version, detail.version),
+                                                let heading_text = match prev.as_ref() {
+                                                    Some(p) => format!("Comparing v{} \u{2192} v{}", p.version, detail.version),
                                                     None => format!("Initial revision v{}", detail.version),
                                                 };
+                                                let comparison_lbl = match prev.as_ref() {
+                                                    Some(p) => format!("v{} and v{}", p.version, detail.version),
+                                                    None => format!("v{}", detail.version),
+                                                };
+                                                let show_stats = !diff.too_large;
                                                 view! {
-                                                    <DiffView diff=diff meta_changes=meta_changes comparison_label=label />
+                                                    <>
+                                                        <div class="history-doc-bar">
+                                                            <div class="history-doc-bar-meta tabular">
+                                                                <strong>{heading_text}</strong>
+                                                                {show_stats.then(|| view! {
+                                                                    <>
+                                                                        <span aria-hidden="true">"\u{00B7}"</span>
+                                                                        <span class="diff-summary">
+                                                                            <span class="diff-stat-add">{format!("+{added}")}</span>
+                                                                            <span class="diff-stat-del">{format!("\u{2212}{removed}")}</span>
+                                                                        </span>
+                                                                    </>
+                                                                })}
+                                                                {detail.change_reason.as_ref().map(|r| view! {
+                                                                    <span aria-hidden="true">"\u{00B7}"</span>
+                                                                    <span class="history-doc-bar-reason">{r.clone()}</span>
+                                                                })}
+                                                            </div>
+                                                            <button
+                                                                type="button"
+                                                                class="btn btn-sm"
+                                                                on:click=move |_| {
+                                                                    let _ = on_close.try_run(());
+                                                                }
+                                                            >
+                                                                "Back to document"
+                                                            </button>
+                                                        </div>
+
+                                                        <header class="reader-doc-header">
+                                                            <div class="reader-title-row">
+                                                                <h1>{detail.title.clone()}</h1>
+                                                            </div>
+                                                        </header>
+
+                                                        <section class="flush-diff diff-card">
+                                                            <DiffView diff=diff meta_changes=meta_changes comparison_label=comparison_lbl />
+                                                        </section>
+                                                    </>
                                                 }.into_any()
                                             }
                                         }
-                                    }}
-                                </div>
-                            }.into_any()
-                        }
-                    }}
-                </Show>
+                                    }
+                                }
+                            }}
+                        </Show>
+                                            }.into_any()
+                                        }}
+                                    </>
+                                }.into_any()
+                            }
+                        }}
+                    </div>
+                </div>
             </div>
 
-            <aside class="sheet history-rail">
-                <div class="nav-label u-pb-8">"Revisions"</div>
-                {move || match versions_res.get() {
-                    None => view! { <p class="muted">"Loading revisions..."</p> }.into_any(),
-                    Some(Err(err)) => view! {
-                        <div class="banner banner-err">
-                            <span>{err.message}</span>
-                            <button
-                                type="button"
-                                class="btn btn-sm"
-                                on:click=move |_| load_versions_list()
-                            >
-                                "Retry"
-                            </button>
+            <Show when=move || inspector_open.is_none_or(|sig| sig.get())>
+                <div class=move || {
+                    if is_wide_inspector.is_none_or(|sig| sig.get()) {
+                        "u-contents"
+                    } else {
+                        "inspector-drawer-layer"
+                    }
+                }>
+                    <Show when=move || is_wide_inspector.is_some_and(|sig| !sig.get())>
+                        <button
+                            type="button"
+                            class="scrim"
+                            tabindex="-1"
+                            aria-label="Close version history"
+                            on:click=move |_| {
+                                if let Some(cb) = on_close_inspector {
+                                    let _ = cb.try_run(());
+                                }
+                            }
+                        ></button>
+                    </Show>
+                    <aside
+                        class=move || {
+                            if is_wide_inspector.is_none_or(|sig| sig.get()) {
+                                "reader-inspector"
+                            } else {
+                                "reader-inspector reader-inspector-drawer"
+                            }
+                        }
+                        aria-label="Version history"
+                    >
+                        <Show when=move || is_wide_inspector.is_some_and(|sig| !sig.get())>
+                            <div class="inspector-drawer-head">
+                                <span class="inspector-drawer-title">"Version history"</span>
+                                <button
+                                    type="button"
+                                    class="icon-btn"
+                                    aria-label="Close version history"
+                                    on:click=move |_| {
+                                        if let Some(cb) = on_close_inspector {
+                                            let _ = cb.try_run(());
+                                        }
+                                    }
+                                >
+                                    <Icon name=IconName::Close size=IconSize::Sm />
+                                </button>
+                            </div>
+                        </Show>
+                        <div class="history-rail-inner">
+                    <div class="history-rail-head">
+                        <div class="history-rail-title-row">
+                            <span class="insp-label">"Version history"</span>
+                            <Show when=move || version_count.get() != 0>
+                                <span class="insp-count tabular">{move || version_count.get()}</span>
+                            </Show>
                         </div>
-                    }.into_any(),
-                    Some(Ok(resp)) => view! {
-                        <div class="revision-list">
-                            {resp.hidden_earlier_versions.then(|| view! {
-                                <div class="muted u-text-12 u-mb-8">
-                                    "Earlier revisions before your access grant are hidden."
-                                </div>
-                            })}
-                            {resp.versions.into_iter().map(|ver| {
-                                let vnum = ver.version;
-                                let is_current = vnum == current_version;
-                                let when = format_relative_past(Some(&ver.changed_at), &ver.changed_at);
-                                let reason = ver.change_reason;
-                                let fields = if ver.changed_fields.is_empty() {
-                                    "updated".to_string()
-                                } else {
-                                    ver.changed_fields.join(", ")
-                                };
-                                view! {
+
+                        <Show when=move || can_compare.get()>
+                            <div class="reader-mode-switch history-rail-switch" role="group" aria-label="History view mode">
+                                <button
+                                    type="button"
+                                    class="reader-mode-btn"
+                                    class:reader-mode-btn-active=move || view_mode.get() == HistoryMode::Snapshot
+                                    aria-pressed=move || if view_mode.get() == HistoryMode::Snapshot { "true" } else { "false" }
+                                    on:click=move |_| set_view_mode.set(HistoryMode::Snapshot)
+                                >
+                                    "Version"
+                                </button>
+                                <button
+                                    type="button"
+                                    class="reader-mode-btn"
+                                    class:reader-mode-btn-active=move || view_mode.get() == HistoryMode::Diff
+                                    aria-pressed=move || if view_mode.get() == HistoryMode::Diff { "true" } else { "false" }
+                                    on:click=move |_| switch_to_compare()
+                                >
+                                    "Compare"
+                                </button>
+                            </div>
+                        </Show>
+
+                        <Show when=move || view_mode.get() == HistoryMode::Diff && can_compare.get()>
+                            <div class="history-rail-compare-bar">
+                                <DropdownMenu
+                                    label=Signal::derive(move || compare_from.get().map_or_else(|| "Select".to_string(), |v| format!("v{v}")))
+                                    aria_label="Base version"
+                                    sheet_title="Base version"
+                                    options=from_version_options
+                                    on_select=Callback::new(move |val: String| {
+                                        if let Ok(v) = val.parse::<i32>() {
+                                            set_compare_from.set(Some(v));
+                                        }
+                                    })
+                                    variant=DropdownVariant::Select
+                                    size=DropdownSize::Sm
+                                    align=DropdownAlign::Left
+                                />
+                                <span class="version-arrow" aria-hidden="true">"\u{2192}"</span>
+                                <DropdownMenu
+                                    label=Signal::derive(move || selected_ver.get().map_or_else(|| "Target".to_string(), |v| format!("v{v}")))
+                                    aria_label="Target version"
+                                    options=to_version_options
+                                    on_select=Callback::new(move |val: String| {
+                                        if let Ok(v) = val.parse::<i32>() {
+                                            set_selected_ver.set(Some(v));
+                                        }
+                                    })
+                                    variant=DropdownVariant::Select
+                                    size=DropdownSize::Sm
+                                    align=DropdownAlign::Right
+                                />
+                                {move || diff_stats.get().map(|(a, d)| view! {
+                                    <span class="diff-summary tabular history-rail-diff-stat">
+                                        <span class="diff-stat-add">{format!("+{a}")}</span>
+                                        <span class="diff-stat-del">{format!("\u{2212}{d}")}</span>
+                                    </span>
+                                })}
+                            </div>
+                        </Show>
+                    </div>
+
+                    <div class="history-rail-list" role="list" aria-label="Document revisions">
+                        {move || match versions_res.get() {
+                            None => view! { <div class="history-rail-empty">"Loading revisions..."</div> }.into_any(),
+                            Some(Err(err)) => view! {
+                                <div class="history-rail-empty">
+                                    <span>{err.message}</span>
                                     <button
                                         type="button"
-                                        class="revision-item"
-                                        class:active=move || selected_ver.get() == Some(vnum)
-                                        on:click=move |_| select_revision(vnum)
+                                        class="btn btn-sm u-mt-6"
+                                        on:click=move |_| load_versions_list()
                                     >
-                                        <div class="u-flex u-justify-between u-items-center u-gap-6">
-                                            <span class="u-flex u-items-center u-gap-4">
-                                                <strong class="mono">{format!("v{vnum}")}</strong>
-                                                {is_current.then(|| view! { <span class="badge badge-ok">"Current"</span> })}
-                                                <Show when=move || view_mode.get() == HistoryMode::Diff && compare_from.get() == Some(vnum)>
-                                                    <span class="badge">"Base"</span>
-                                                </Show>
-                                            </span>
-                                            <span class="muted u-text-11">{ver.changed_by}</span>
-                                        </div>
-                                        <div class="muted u-text-12 u-mt-2" title=ver.changed_at>{when}</div>
-                                        {reason.map(|r| view! { <div class="u-text-12 u-mt-2">{r}</div> })}
-                                        <div class="muted u-text-11 u-mt-2">{fields}</div>
+                                        "Retry"
                                     </button>
-                                }
-                            }).collect_view()}
-                        </div>
-                    }.into_any(),
-                }}
-            </aside>
-        </div>
+                                </div>
+                            }.into_any(),
+                            Some(Ok(resp)) => {
+                                let version_nums: Vec<i32> =
+                                    resp.versions.iter().map(|v| v.version).collect();
+                                view! {
+                                <>
+                                    {resp.versions.into_iter().enumerate().map(|(r_idx, ver)| {
+                                        let vnum = ver.version;
+                                        let prev_vnum = version_nums.get(r_idx + 1).copied();
+                                        let is_current = vnum == current_version;
+                                        let when = format_relative_past(Some(&ver.changed_at), &ver.changed_at);
+                                        let reason = ver.change_reason;
+                                        let body_chars = ver.body_chars;
+                                        let is_selected = move || {
+                                            if view_mode.get() == HistoryMode::Snapshot {
+                                                selected_ver.get() == Some(vnum)
+                                            } else {
+                                                selected_ver.get() == Some(vnum)
+                                                    || compare_from.get() == Some(vnum)
+                                            }
+                                        };
+                                        let is_base = move || {
+                                            view_mode.get() == HistoryMode::Diff
+                                                && compare_from.get() == Some(vnum)
+                                                && selected_ver.get() != Some(vnum)
+                                        };
+                                        view! {
+                                            <div
+                                                class="history-rev-item"
+                                                class:history-rev-item-active=is_selected
+                                                role="listitem"
+                                            >
+                                                <button
+                                                    type="button"
+                                                    class="history-rev-btn"
+                                                    aria-current=move || (selected_ver.get() == Some(vnum)).then_some("true")
+                                                    on:click=move |_| select_revision(vnum)
+                                                >
+                                                    <span class="history-rev-top">
+                                                        <span class="history-rev-ver tabular">
+                                                            <strong>{format!("v{vnum}")}</strong>
+                                                            {is_current.then(|| view! {
+                                                                <span class="history-rev-badge">"Current"</span>
+                                                            })}
+                                                            <Show when=move || !is_current && is_base()>
+                                                                <span class="history-rev-badge">"Base"</span>
+                                                            </Show>
+                                                        </span>
+                                                        <span class="history-rev-when tabular" title=ver.changed_at>{when}</span>
+                                                    </span>
+                                                    <span class="history-rev-meta">
+                                                        <span>{ver.changed_by}</span>
+                                                        {ver.actor_app.map(|a| view! {
+                                                            <span aria-hidden="true">"\u{00B7}"</span>
+                                                            <span>{a}</span>
+                                                        })}
+                                                        {(body_chars > 0).then(|| {
+                                                            let chars_lbl = if body_chars >= 1000 {
+                                                                format!("{:.1}k chars", f64::from(body_chars) / 1000.0)
+                                                            } else {
+                                                                format!("{body_chars} chars")
+                                                            };
+                                                            view! {
+                                                                <span aria-hidden="true">"\u{00B7}"</span>
+                                                                <span class="tabular">{chars_lbl}</span>
+                                                            }
+                                                        })}
+                                                    </span>
+                                                    {reason.map(|r| view! {
+                                                        <span class="history-rev-reason">{r}</span>
+                                                    })}
+                                                </button>
+                                                {prev_vnum.map(|pv| view! {
+                                                    <Show when=move || can_compare.get() && view_mode.get() == HistoryMode::Snapshot && is_selected()>
+                                                        <div class="history-rev-quick">
+                                                            <button
+                                                                type="button"
+                                                                class="history-rev-diff-link"
+                                                                on:click=move |_| {
+                                                                    set_compare_from.set(Some(pv));
+                                                                    set_selected_ver.set(Some(vnum));
+                                                                    set_view_mode.set(HistoryMode::Diff);
+                                                                    if is_wide_inspector.is_some_and(|s| !s.get_untracked())
+                                                                        && let Some(cb) = on_close_inspector
+                                                                    {
+                                                                        let _ = cb.try_run(());
+                                                                    }
+                                                                }
+                                                            >
+                                                                {format!("Compare with v{pv}")}
+                                                            </button>
+                                                        </div>
+                                                    </Show>
+                                                })}
+                                            </div>
+                                        }
+                                    }).collect_view()}
+                                </>
+                            }.into_any()
+                            }
+                        }}
+                    </div>
+                </div>
+                    </aside>
+                </div>
+            </Show>
+        </>
     }
 }

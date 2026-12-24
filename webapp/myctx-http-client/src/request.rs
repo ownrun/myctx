@@ -129,6 +129,7 @@ pub(crate) enum RequestBody {
     Blob(Blob),
     MultipartForm {
         file: web_sys::File,
+        filename: Option<String>,
         description: Option<String>,
     },
 }
@@ -296,9 +297,18 @@ impl<T> ApiRequest<T> {
         self
     }
 
-    pub fn multipart_file(mut self, file: &web_sys::File, description: Option<&str>) -> Self {
+    pub fn multipart_file(
+        mut self,
+        file: &web_sys::File,
+        filename: Option<&str>,
+        description: Option<&str>,
+    ) -> Self {
         self.body = RequestBody::MultipartForm {
             file: file.clone(),
+            filename: filename
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string),
             description: description
                 .map(str::trim)
                 .filter(|s| !s.is_empty())
