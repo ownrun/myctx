@@ -1,9 +1,10 @@
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use anyhow::Result;
 use myctx_browser_tests::fixtures::{
     content_file_view, document_detail, empty_documents_response, empty_overview,
-    signed_in_secrets_me, vault_overview,
+    empty_relations_response, signed_in_secrets_me, vault_overview,
 };
 use myctx_browser_tests::{NameMatch, RouteAction, WasmTestEnv};
 use myctx_wire::circles::{CircleMemberView, CircleView, CirclesListResponse};
@@ -14,7 +15,7 @@ use myctx_wire::content::{
 use myctx_wire::{DocumentCircleView, DocumentMemberView};
 use serde_json::{Value, json};
 use tokio::sync::{Mutex, watch};
-use uuid::Uuid;
+use uuid::{Uuid, uuid};
 
 fn household_vault_doc(doc_id: Uuid, file1: Uuid, file2: Uuid) -> ContentDocumentDetailResponse {
     let mut f1 = content_file_view(file1, "one.txt", "text/plain");
@@ -395,6 +396,142 @@ async fn secret_panel_auto_loads_versions_and_restores_v1_behind_confirm_modal()
             "expected_version": 2,
             "reason": "Restored secret from v1",
         })]
+    );
+
+    page.close().await
+}
+
+#[tokio::test]
+async fn secret_panel_creates_new_secret_validates_duplicate_keys_and_saves() -> Result<()> {
+    let env = WasmTestEnv::shared().await?;
+    let page = env.new_page().await?;
+    let doc_id = uuid!("01950000-0000-7000-8000-00000000c209");
+
+    page.route_json("**/api/me", signed_in_secrets_me()?)
+        .await?;
+    page.route_json("**/api/content/overview*", vault_overview())
+        .await?;
+    page.route_json("**/api/secret-approvals*", json!([]))
+        .await?;
+    page.route_json(
+        format!("**/api/content/documents/{doc_id}/relations*"),
+        empty_relations_response(doc_id),
+    )
+    .await?;
+
+    let has_secret = Arc::new(AtomicBool::new(false));
+    let has_secret_doc = Arc::clone(&has_secret);
+    page.route(format!("**/api/content/documents/{doc_id}*"), move |req| {
+        let has_secret_doc = Arc::clone(&has_secret_doc);
+        async move {
+            let path = req
+                .parsed_url()
+                .map(|u| u.path().to_string())
+                .unwrap_or_default();
+            if path != format!("/api/content/documents/{doc_id}") {
+                return RouteAction::Continue;
+            }
+            let saved = has_secret_doc.load(Ordering::Acquire);
+            let mut doc = document_detail(doc_id, "alice", "Bank Login", "Account details.");
+            doc.has_secret = saved;
+            doc.secret_version = saved.then_some(1);
+            doc.can_reveal_secret = true;
+            doc.can_manage_secret = true;
+            RouteAction::json(doc)
+        }
+    })
+    .await?;
+
+    let has_secret_ver = Arc::clone(&has_secret);
+    page.route(
+        format!("**/api/content/documents/{doc_id}/secret/versions*"),
+        move |_| {
+            let has_secret_ver = Arc::clone(&has_secret_ver);
+            async move {
+                let saved = has_secret_ver.load(Ordering::Acquire);
+                RouteAction::json(SecretVersionsResponse {
+                    document_id: doc_id,
+                    latest_version: saved.then_some(1),
+                    versions: if saved {
+                        vec![SecretVersionSummary {
+                            version: 1,
+                            changed_by: "alice".to_string(),
+                            changed_at: "2026-12-20T12:00:00Z".to_string(),
+                        }]
+                    } else {
+                        Vec::new()
+                    },
+                })
+            }
+        },
+    )
+    .await?;
+
+    let secret_puts: Arc<Mutex<Vec<Value>>> = Arc::new(Mutex::new(Vec::new()));
+    let secret_puts_route = Arc::clone(&secret_puts);
+    let has_secret_put = Arc::clone(&has_secret);
+    page.route(
+        format!("**/api/content/documents/{doc_id}/secret"),
+        move |req| {
+            let secret_puts_route = Arc::clone(&secret_puts_route);
+            let has_secret_put = Arc::clone(&has_secret_put);
+            async move {
+                if req.method == "PUT" {
+                    if let Ok(body) = req.post_data_json() {
+                        secret_puts_route.lock().await.push(body);
+                    }
+                    has_secret_put.store(true, Ordering::Release);
+                    return RouteAction::json(PutSecretResponse {
+                        document_id: doc_id,
+                        version: 1,
+                        updated_by: "alice".to_string(),
+                        updated_at: "2026-12-20T12:00:00Z".to_string(),
+                    });
+                }
+                RouteAction::Continue
+            }
+        },
+    )
+    .await?;
+
+    page.goto(&env.url(&format!("/?document={doc_id}&view=secret")))
+        .await?;
+    page.get_by_role("button", Some(NameMatch::exact("Add secret")))
+        .click()
+        .await?;
+
+    let key_inputs = page.get_by_label("Field name");
+    let val_inputs = page.get_by_label("Field value");
+    key_inputs.first().fill("pin").await?;
+    val_inputs.first().fill("4321").await?;
+    page.get_by_role("button", Some(NameMatch::exact("Add field")))
+        .click()
+        .await?;
+    key_inputs.nth(1).fill("pin").await?;
+    val_inputs.nth(1).fill("9999").await?;
+
+    // Duplicate field key fails validation inline without calling PUT.
+    page.get_by_role("button", Some(NameMatch::exact("Save secret")))
+        .click()
+        .await?;
+    page.get_by_text(NameMatch::regex(r#"Duplicate field key "pin""#))
+        .wait_for()
+        .await?;
+    assert!(secret_puts.lock().await.is_empty());
+
+    // Fix duplicate key and save cleanly.
+    key_inputs.nth(1).fill("backup_code").await?;
+    page.get_by_role("button", Some(NameMatch::exact("Save secret")))
+        .click()
+        .await?;
+    page.get_by_text(NameMatch::regex("Saved vault secret"))
+        .wait_for()
+        .await?;
+    let recorded = secret_puts.lock().await.clone();
+    assert_eq!(recorded.len(), 1);
+    assert_eq!(
+        recorded[0].get("data"),
+        Some(&json!({ "pin": "4321", "backup_code": "9999" }))
     );
 
     page.close().await

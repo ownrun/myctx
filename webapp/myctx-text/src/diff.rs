@@ -562,4 +562,33 @@ mod tests {
         assert_eq!(changes[3].before, "Active");
         assert_eq!(changes[3].after, "Archived");
     }
+
+    #[test]
+    fn handles_identical_empty_and_myers_fallback_inputs() {
+        let identical = compute_line_diff("same\nlines", "same\nlines");
+        assert!(!identical.too_large);
+        assert!(!identical.fallback_used);
+        assert_eq!(identical.added, 0);
+        assert_eq!(identical.removed, 0);
+
+        let from_empty = compute_line_diff("", "line 1\nline 2");
+        assert!(!from_empty.too_large);
+        assert_eq!(from_empty.added, 2);
+        assert_eq!(from_empty.removed, 0);
+
+        // Two completely disjoint 450-line inputs (edit distance 900) exceed MAX_MYERS_D (800).
+        let left = (0..450)
+            .map(|i| format!("old-{i}"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        let right = (0..450)
+            .map(|i| format!("new-{i}"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        let fallback = compute_line_diff(&left, &right);
+        assert!(!fallback.too_large);
+        assert!(fallback.fallback_used);
+        assert_eq!(fallback.added, 450);
+        assert_eq!(fallback.removed, 450);
+    }
 }

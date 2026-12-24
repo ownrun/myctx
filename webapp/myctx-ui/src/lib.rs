@@ -39,7 +39,7 @@ pub use hooks::{
 };
 pub use icon::{Icon, IconName, IconSize};
 pub use markdown_view::MarkdownBodyView;
-pub use mascot::{FolderMascot, MascotScene};
+pub use mascot::MascotScene;
 pub use modal::ModalShell;
 pub use quiet_controls::{FlushRadioRow, QuietCheckbox, SecretFileOption, ToggleSwitch};
 pub use section::{EmptyState, LoadingBox, SectionHead};

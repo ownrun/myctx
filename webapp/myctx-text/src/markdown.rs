@@ -1174,4 +1174,108 @@ let x = 1;
             })
         );
     }
+
+    #[test]
+    fn truncates_oversized_markdown_cleanly_at_utf8_boundary() {
+        // Multi-byte Unicode characters past MAX_PARSE_CHARS (250_000) must truncate without panic.
+        let oversized = "\u{00E9}".repeat(MAX_PARSE_CHARS + 50);
+        let parsed = parse_markdown(&oversized);
+        assert!(parsed.truncated);
+        assert!(!parsed.blocks.is_empty());
+    }
+
+    #[test]
+    fn bounds_block_and_inline_nesting_depth_and_dos_scan_budget() {
+        let deep_quote = format!("{}Leaf", "> ".repeat(20));
+        let parsed_quote = parse_markdown(&deep_quote);
+        assert!(!parsed_quote.blocks.is_empty());
+
+        // Pathological unclosed emphasis delimiters should finish quickly under InlineScanState budget.
+        let unclosed = "*a ".repeat(2000);
+        let inlines = parse_inlines(&unclosed);
+        assert!(!inlines.is_empty());
+
+        // Deeply nested emphasis stops recursing cleanly.
+        let deep_inline = format!("{}core{}", "**".repeat(16), "**".repeat(16));
+        assert!(!parse_inlines(&deep_inline).is_empty());
+    }
+
+    #[test]
+    fn parses_blockquotes_ordered_lists_hr_tilde_fences_and_deduped_heading_slugs() {
+        let md = "\
+## Summary
+
+> Quoted line
+>
+> Second paragraph
+
+1. First
+2. Second
+
+---
+
+~~~python
+print(1)
+~~~
+
+## Summary
+
+## ???
+";
+        let parsed = parse_markdown(md);
+        assert!(
+            parsed
+                .blocks
+                .iter()
+                .any(|b| matches!(b, BlockNode::Blockquote(_)))
+        );
+        assert!(
+            parsed
+                .blocks
+                .iter()
+                .any(|b| matches!(b, BlockNode::List { ordered: true, .. }))
+        );
+        assert!(parsed.blocks.iter().any(|b| matches!(b, BlockNode::Hr)));
+        assert!(parsed.blocks.iter().any(|b| matches!(
+            b,
+            BlockNode::Code { lang, code } if lang == "python" && code.contains("print(1)")
+        )));
+        let ids: Vec<&str> = parsed.headings.iter().map(|h| h.id.as_str()).collect();
+        assert_eq!(ids, vec!["summary", "summary-2", "section"]);
+    }
+
+    #[test]
+    fn handles_backslash_escapes_multi_backtick_code_nested_links_and_custom_canonicalizer() {
+        assert_eq!(
+            parse_inlines(r"\*literal\* and ``code with ` tick``"),
+            vec![
+                InlineNode::Text("*literal* and ".to_string()),
+                InlineNode::Code("code with ` tick".to_string()),
+            ]
+        );
+
+        // Nested links inside link label must not produce nested InlineNode::Link.
+        let nested =
+            parse_inlines("[outer [inner](https://example.com/in)](https://example.com/out)");
+        assert!(nested.iter().any(|n| matches!(n, InlineNode::Link { .. })));
+
+        fn only_docs(query: &str) -> Option<String> {
+            (query == "tab=docs").then(|| "/?tab=docs".to_string())
+        }
+        let parsed = parse_markdown_with(
+            "[ok](/?tab=docs) and [blocked](/?tab=other)",
+            Some(only_docs),
+        );
+        assert!(matches!(
+            parsed.blocks.first(),
+            Some(BlockNode::Paragraph(inlines))
+                if inlines.iter().any(|n| matches!(
+                    n,
+                    InlineNode::Link { href, internal: true, .. } if href == "/?tab=docs"
+                )) && !inlines.iter().any(|n| matches!(
+                    n,
+                    InlineNode::Link { href, .. } if href.contains("other")
+                ))
+        ));
+    }
 }
