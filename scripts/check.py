@@ -122,9 +122,10 @@ def check_wasm_bindgen_pins(root=Path(".")):
     locked = versions[0]
     errors = []
     dockerfile = root_path / "examples/integrations/docker/Dockerfile"
+    dockerfile_text = dockerfile.read_text(encoding="utf-8")
     match = re.search(
         r"^ARG WASM_BINDGEN_VERSION=([^\s]+)$",
-        dockerfile.read_text(encoding="utf-8"),
+        dockerfile_text,
         re.MULTILINE,
     )
     if not match or match.group(1) != locked:
@@ -133,16 +134,39 @@ def check_wasm_bindgen_pins(root=Path(".")):
             f"{dockerfile}: WASM_BINDGEN_VERSION={found} does not match Cargo.lock wasm-bindgen {locked}"
         )
     build_action = root_path / ".github/actions/build-web/action.yml"
+    action_text = build_action.read_text(encoding="utf-8")
     action_versions = set(
         re.findall(
             r"wasm-bindgen/releases/download/([0-9]+\.[0-9]+\.[0-9]+)/",
-            build_action.read_text(encoding="utf-8"),
+            action_text,
         )
     )
     if action_versions != {locked}:
         errors.append(
             f"{build_action}: wasm-bindgen CLI pin {sorted(action_versions)} does not match Cargo.lock wasm-bindgen {locked}"
         )
+    # Keep Trunk, Binaryen, and amd64 tool SHA-256 pins synchronized between Dockerfile and build-web action.
+    for arg_name, action_re in (
+        ("TRUNK_VERSION", r"trunk/releases/download/v([0-9]+\.[0-9]+\.[0-9]+)/"),
+        ("BINARYEN_VERSION", r"binaryen/releases/download/version_([0-9]+)/"),
+    ):
+        docker_val = re.search(rf"^ARG {arg_name}=([^\s]+)$", dockerfile_text, re.MULTILINE)
+        action_vals = set(re.findall(action_re, action_text))
+        if not docker_val or action_vals != {docker_val.group(1)}:
+            found_docker = docker_val.group(1) if docker_val else "missing"
+            errors.append(
+                f"{build_action}: {arg_name} {sorted(action_vals)} does not match {dockerfile} ({found_docker})"
+            )
+    amd64_block = re.search(r"amd64\)(.*?);;", dockerfile_text, re.S)
+    if amd64_block:
+        for sha_var in ("TRUNK_SHA256", "WBG_SHA256", "BINARYEN_SHA256"):
+            sha_match = re.search(rf'{sha_var}="([0-9a-f]{{64}})"', amd64_block.group(1))
+            if not sha_match:
+                errors.append(f"{dockerfile}: missing amd64 {sha_var}")
+            elif sha_match.group(1) not in action_text:
+                errors.append(
+                    f"{build_action}: missing amd64 {sha_var} ({sha_match.group(1)}) from {dockerfile}"
+                )
     return errors
 
 
@@ -266,6 +290,7 @@ def _strip_inline_test_modules(rust_source):
     )
     out = []
     pos = 0
+    n = len(rust_source)
     while True:
         match = pattern.search(rust_source, pos)
         if not match:
@@ -274,9 +299,35 @@ def _strip_inline_test_modules(rust_source):
         out.append(rust_source[pos : match.start()])
         depth = 1
         idx = match.end()
-        n = len(rust_source)
         while idx < n and depth > 0:
             ch = rust_source[idx]
+            nxt = rust_source[idx + 1] if idx + 1 < n else ""
+            if ch == "/" and nxt == "/":
+                nl = rust_source.find("\n", idx + 2)
+                idx = n if nl == -1 else nl + 1
+                continue
+            if ch == "/" and nxt == "*":
+                end = rust_source.find("*/", idx + 2)
+                idx = n if end == -1 else end + 2
+                continue
+            if ch == '"':
+                idx += 1
+                while idx < n:
+                    if rust_source[idx] == "\\":
+                        idx += 2
+                        continue
+                    if rust_source[idx] == '"':
+                        idx += 1
+                        break
+                    idx += 1
+                continue
+            if ch == "'" and idx + 2 < n:
+                if rust_source[idx + 1] == "\\" and idx + 3 < n and rust_source[idx + 3] == "'":
+                    idx += 4
+                    continue
+                if rust_source[idx + 1] != "'" and rust_source[idx + 2] == "'":
+                    idx += 3
+                    continue
             if ch == "{":
                 depth += 1
             elif ch == "}":

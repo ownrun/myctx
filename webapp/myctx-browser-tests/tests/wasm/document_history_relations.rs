@@ -278,7 +278,7 @@ async fn relations_panel_preloads_candidates_creates_custom_link_and_unlinks_wit
                     links_route.lock().await.clear();
                     return RouteAction::json(DeleteDocumentLinkResponse { deleted: true });
                 }
-                return RouteAction::json(json!({}));
+                return RouteAction::Continue;
             }
             RouteAction::Continue
         }

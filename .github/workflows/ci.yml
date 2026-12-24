@@ -163,7 +163,11 @@ jobs:
       - name: Cache lint dependencies and compiler driver
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
-          cache-directories: ~/.dylint_drivers
+          shared-key: ci-dylint
+          cache-on-failure: true
+          cache-directories: |
+            ~/.dylint_drivers
+            ~/.cargo/bin
       - name: Run workspace Dylint rules
         run: .github/ci/dylint.sh --install
 
@@ -232,7 +236,7 @@ jobs:
       - name: Cache Cargo artifacts
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
-          shared-key: ci-debug-${{ github.job }}-${{ matrix.suite }}
+          shared-key: ci-debug-${{ github.job }}-${{ matrix.suite }}-${{ github.event_name == 'pull_request' && 'pr' || 'full' }}
           cache-on-failure: true
 
       - name: Check Wasm and run host tests
@@ -362,7 +366,7 @@ jobs:
         if: needs.checks.outputs.demo == 'true'
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
-          shared-key: ci-debug-demo
+          shared-key: ci-debug-demo-${{ github.event_name == 'pull_request' && 'pr' || 'full' }}
           cache-on-failure: true
       - uses: ./.github/actions/build-web
         if: needs.checks.outputs.demo == 'true'

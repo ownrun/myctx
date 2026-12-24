@@ -2,7 +2,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::Duration;
 
-use anyhow::Result;
+use anyhow::{Context, Result};
 use myctx_browser_tests::fixtures::{empty_overview, signed_in_me_builder, space_summary};
 use myctx_browser_tests::{NameMatch, RouteAction, WasmTestEnv};
 use myctx_wire::DeletedResponse;
@@ -11,7 +11,7 @@ use myctx_wire::sources::{
     SourceEnvelope, SourceKindWire, SourcePayload, SourceToggleResponse, SourceView, SyncModeWire,
 };
 use serde_json::{Value, json};
-use tokio::sync::Mutex;
+use tokio::sync::{Mutex, Notify, watch};
 use url::Url;
 use uuid::uuid;
 
@@ -23,6 +23,8 @@ async fn sources_settings_consumes_draft_setup_link_connects_paperless_ngx_disco
 
     let created_id = uuid!("01950000-0000-7000-8000-00000000c001");
     let draft_consumed = Arc::new(AtomicBool::new(false));
+    let draft_requested = Arc::new(Notify::new());
+    let (release_draft_tx, release_draft_rx) = watch::channel(false);
     let created_payload: Arc<Mutex<Option<Value>>> = Arc::new(Mutex::new(None));
     let test_calls = Arc::new(AtomicUsize::new(0));
     let toggled = Arc::new(AtomicBool::new(false));
@@ -43,6 +45,7 @@ async fn sources_settings_consumes_draft_setup_link_connects_paperless_ngx_disco
     overview.spaces = vec![space_summary("alice", 0)];
 
     let draft_consumed_route = Arc::clone(&draft_consumed);
+    let draft_requested_route = Arc::clone(&draft_requested);
     let created_payload_route = Arc::clone(&created_payload);
     let test_calls_route = Arc::clone(&test_calls);
     let toggled_route = Arc::clone(&toggled);
@@ -50,6 +53,8 @@ async fn sources_settings_consumes_draft_setup_link_connects_paperless_ngx_disco
 
     page.route("**/api/**", move |req| {
         let draft_consumed_route = Arc::clone(&draft_consumed_route);
+        let draft_requested_route = Arc::clone(&draft_requested_route);
+        let mut release_draft_rx = release_draft_rx.clone();
         let created_payload_route = Arc::clone(&created_payload_route);
         let test_calls_route = Arc::clone(&test_calls_route);
         let toggled_route = Arc::clone(&toggled_route);
@@ -71,7 +76,14 @@ async fn sources_settings_consumes_draft_setup_link_connects_paperless_ngx_disco
             }
             if path == "/api/draft/tok-setup-123" && method == "GET" {
                 draft_consumed_route.store(true, Ordering::Release);
-                tokio::time::sleep(Duration::from_millis(150)).await;
+                draft_requested_route.notify_one();
+                if release_draft_rx
+                    .wait_for(|released| *released)
+                    .await
+                    .is_err()
+                {
+                    return RouteAction::Abort;
+                }
                 return RouteAction::json(DraftEnvelope {
                     draft: SourceDraftView {
                         kind: Some(SourceKindWire::Paperless),
@@ -143,7 +155,14 @@ async fn sources_settings_consumes_draft_setup_link_connects_paperless_ngx_disco
     .await?;
 
     page.goto(&env.url("/?draft=tok-setup-123")).await?;
-    // Draft token must be stripped synchronously BEFORE /api/draft resolves.
+    // Wait deterministically for the draft request to arrive before releasing its response,
+    // then verify `?draft=` is stripped from the URL as the form hydrates.
+    tokio::time::timeout(Duration::from_secs(10), draft_requested.notified())
+        .await
+        .context("timed out waiting for /api/draft/tok-setup-123 request")?;
+    assert!(draft_consumed.load(Ordering::Acquire));
+
+    release_draft_tx.send_modify(|released| *released = true);
     let _ = page
         .wait_for_function(
             "() => new URL(window.location.href).searchParams.get('draft') === null",
@@ -156,7 +175,6 @@ async fn sources_settings_consumes_draft_setup_link_connects_paperless_ngx_disco
     page.get_by_text("Pre-filled by your AI agent")
         .wait_for()
         .await?;
-    assert!(draft_consumed.load(Ordering::Acquire));
     let sources_url = Url::parse(&page.url().await?)?;
     let tab_param = sources_url
         .query_pairs()

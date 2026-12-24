@@ -4,7 +4,7 @@ use std::time::Duration;
 
 use anyhow::Result;
 use myctx_browser_tests::fixtures::{
-    api_error_with_code, content_file_view, document_detail, document_summary,
+    api_error, api_error_with_code, content_file_view, document_detail, document_summary,
     empty_documents_response, empty_overview, signed_in_me, space_summary,
 };
 use myctx_browser_tests::{NameMatch, RouteAction, WasmTestEnv};
@@ -390,8 +390,47 @@ async fn fake_clock_command_palette_and_inline_search_handle_gt_i32_timer_cancel
     let env = WasmTestEnv::shared().await?;
     let page = env.new_page().await?;
 
-    page.add_init_script(
-        r#"
+    let me_json = serde_json::to_string(&signed_in_me()?)?;
+    let mut overview = empty_overview();
+    overview.total_documents = 1;
+    overview.allowed_spaces = vec!["alice".to_string()];
+    overview.can_access_vault = true;
+    let overview_json = serde_json::to_string(&overview)?;
+
+    let mut browse_doc = document_summary(
+        uuid!("22222222-2222-4222-8222-222222222222"),
+        "alice",
+        "Recent",
+    );
+    browse_doc.snippet = "Example".to_string();
+    let browse_docs_json = serde_json::to_string(&ContentDocumentsResponse {
+        mode: ListingMode::Browse,
+        sort: "updated".to_string(),
+        documents: vec![browse_doc.clone()],
+        related_tags: Vec::new(),
+        has_more: false,
+        next_offset: None,
+    })?;
+    let search_docs_template_json = serde_json::to_string(&ContentDocumentsResponse {
+        mode: ListingMode::Search,
+        sort: "updated".to_string(),
+        documents: vec![browse_doc],
+        related_tags: Vec::new(),
+        has_more: false,
+        next_offset: None,
+    })?;
+    let search_error_json = serde_json::to_string(&api_error("Search unavailable"))?;
+
+    let init_script = format!(
+        "(() => {{\n\
+        const mePayload = {me_json};\n\
+        const overviewPayload = {overview_json};\n\
+        const browsePayload = {browse_docs_json};\n\
+        const searchTemplate = {search_docs_template_json};\n\
+        const searchErrorPayload = {search_error_json};\n\
+        {script_body}\n\
+        }})();",
+        script_body = r#"
         window.searches = [];
         const _origFetch = window.fetch.bind(window);
         window.fetch = async (input, options = {}) => {
@@ -400,61 +439,15 @@ async fn fake_clock_command_palette_and_inline_search_handle_gt_i32_timer_cancel
             const { pathname, searchParams } = new URL(reqUrl, location.href);
             if (!pathname.startsWith('/api/')) return _origFetch(input, options);
             if (pathname === '/api/me') {
-                return Response.json({
-                    authenticated: true,
-                    user_id: '01950000-0000-7000-8000-000000000001',
-                    user: 'alice',
-                    display_name: 'Alice',
-                    target_space: 'alice',
-                    csrf_token: 'tok',
-                    sources_enabled: false,
-                    allow_secrets: false,
-                    oidc_display_name: 'Dex',
-                    uploads: {
-                        multipart_enabled: false,
-                        single_shot_enabled: true,
-                        upload_cutoff_bytes: 5242880,
-                        max_blob_bytes: 26214400,
-                    },
-                    defaults: null,
-                    sources: [],
-                });
+                return Response.json(mePayload);
             }
             if (pathname === '/api/content/overview') {
-                return Response.json({
-                    spaces: [],
-                    circles: [],
-                    tags: [],
-                    total_documents: 1,
-                    allowed_spaces: ['alice'],
-                    can_access_vault: true,
-                    email_count: 0,
-                    archived_count: 0,
-                    expiring_soon_count: 0,
-                });
+                return Response.json(overviewPayload);
             }
             const q = searchParams.get('q');
-            const payload = {
-                mode: q ? 'search' : 'browse',
-                sort: 'updated',
-                related_tags: [],
-                has_more: false,
-                next_offset: null,
-                documents: [{
-                    id: '22222222-2222-4222-8222-222222222222',
-                    space: 'alice',
-                    tags: [],
-                    title: q ? `Result for ${q}` : 'Recent',
-                    snippet: 'Example',
-                    days_left: null,
-                    version: 1,
-                    file_count: 0,
-                    has_secret: false,
-                    my_access: 'owner',
-                    updated_at: '2026-01-01T00:00:00Z',
-                }],
-            };
-            if (!q) return Response.json(payload);
+            if (!q) return Response.json(browsePayload);
+            const payload = structuredClone(searchTemplate);
+            payload.documents[0].title = `Result for ${q}`;
             const { promise, resolve, reject } = Promise.withResolvers();
             if (!window.deliverLate) {
                 sig?.addEventListener('abort', () => reject(sig.reason), { once: true });
@@ -463,13 +456,13 @@ async fn fake_clock_command_palette_and_inline_search_handle_gt_i32_timer_cancel
                 q,
                 signal: sig,
                 finish: () => resolve(Response.json(payload)),
-                fail: () => resolve(Response.json({ error: { message: 'Search unavailable' } }, { status: 503 })),
+                fail: () => resolve(Response.json(searchErrorPayload, { status: 503 })),
             });
             return promise;
         };
-        "#,
-    )
-    .await?;
+        "#
+    );
+    page.add_init_script(&init_script).await?;
 
     // 2026-01-02T00:00:00Z and 2026-01-02T00:01:00Z in epoch milliseconds.
     page.clock().install(Some(1_767_312_000_000.0)).await?;

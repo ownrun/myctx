@@ -1,5 +1,6 @@
 use std::collections::HashMap;
 use std::future::Future;
+use std::panic::AssertUnwindSafe;
 use std::path::PathBuf;
 use std::pin::Pin;
 use std::sync::Arc;
@@ -9,7 +10,7 @@ use std::time::Duration;
 use anyhow::{Context, Result, bail};
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as BASE64;
-use futures_util::{StreamExt, TryStreamExt};
+use futures_util::{FutureExt, StreamExt, TryStreamExt};
 use serde_json::{Value, json};
 use tempfile::TempDir;
 use tokio::sync::{Mutex, broadcast};
@@ -74,12 +75,19 @@ impl RouteAction {
     }
 
     pub fn json_status(status: u16, value: impl serde::Serialize) -> Self {
-        let body = serde_json::to_vec(&value).unwrap_or_default();
-        Self::Fulfill {
-            status,
-            content_type: "application/json".to_string(),
-            headers: Vec::new(),
-            body,
+        match serde_json::to_vec(&value) {
+            Ok(body) => Self::Fulfill {
+                status,
+                content_type: "application/json".to_string(),
+                headers: Vec::new(),
+                body,
+            },
+            Err(err) => Self::Fulfill {
+                status: 500,
+                content_type: "text/plain; charset=utf-8".to_string(),
+                headers: Vec::new(),
+                body: format!("RouteAction::json_status serialization failed: {err}").into_bytes(),
+            },
         }
     }
 
@@ -280,9 +288,13 @@ impl Page {
                         let conn_req = Arc::clone(&conn_bg);
                         let sid_req = sid_bg.clone();
                         let routes_req = Arc::clone(&routes_bg);
+                        let errors_req = Arc::clone(&errors_bg);
                         let params = evt.params;
                         tokio::spawn(async move {
-                            handle_paused_request(conn_req, sid_req, routes_req, params).await;
+                            handle_paused_request(
+                                conn_req, sid_req, routes_req, errors_req, params,
+                            )
+                            .await;
                         });
                     }
                     _ => {}
@@ -671,7 +683,9 @@ impl Page {
                             let bytes = if body_res.get("base64Encoded").and_then(Value::as_bool)
                                 == Some(true)
                             {
-                                BASE64.decode(raw).unwrap_or_default()
+                                BASE64.decode(raw).with_context(|| {
+                                    format!("decode base64 CDP body for {url_str}")
+                                })?
                             } else {
                                 raw.as_bytes().to_vec()
                             };
@@ -1043,6 +1057,7 @@ async fn handle_paused_request(
     conn: Arc<CdpConnection>,
     session_id: String,
     routes: Arc<Mutex<Vec<RegisteredRoute>>>,
+    page_errors: Arc<Mutex<Vec<String>>>,
     params: Value,
 ) {
     let Some(request_id) = params.get("requestId").and_then(Value::as_str) else {
@@ -1094,13 +1109,32 @@ async fn handle_paused_request(
         return;
     };
 
+    let req_url = url.clone();
     let req = RouteRequest {
         url,
         method,
         headers,
         post_data,
     };
-    let action = handler(req).await;
+    let action = match AssertUnwindSafe(handler(req)).catch_unwind().await {
+        Ok(action) => action,
+        Err(payload) => {
+            let panic_msg = payload
+                .downcast_ref::<&str>()
+                .map(|s| (*s).to_string())
+                .or_else(|| payload.downcast_ref::<String>().cloned())
+                .unwrap_or_else(|| "unknown panic payload".to_string());
+            page_errors
+                .lock()
+                .await
+                .push(format!("Route handler panicked for {req_url}: {panic_msg}"));
+            RouteAction::text(
+                500,
+                "text/plain; charset=utf-8",
+                format!("Route handler panicked: {panic_msg}"),
+            )
+        }
+    };
     match action {
         RouteAction::Fulfill {
             status,
@@ -1319,6 +1353,26 @@ mod tests {
             body,
         };
         assert_eq!(wait_resp.json()?, json!({ "ok": true }));
+
+        struct FailingSerialize;
+        impl serde::Serialize for FailingSerialize {
+            fn serialize<S: serde::Serializer>(
+                &self,
+                _s: S,
+            ) -> std::result::Result<S::Ok, S::Error> {
+                Err(serde::ser::Error::custom("boom"))
+            }
+        }
+        let RouteAction::Fulfill {
+            status: err_status,
+            body: err_body,
+            ..
+        } = RouteAction::json_status(200, FailingSerialize)
+        else {
+            anyhow::bail!("expected Fulfill variant on serialization error");
+        };
+        assert_eq!(err_status, 500);
+        assert!(String::from_utf8_lossy(&err_body).contains("boom"));
         Ok(())
     }
 }

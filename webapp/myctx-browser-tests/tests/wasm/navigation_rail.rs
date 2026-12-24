@@ -2,9 +2,9 @@ use std::time::Duration;
 
 use anyhow::{Context, Result};
 use myctx_browser_tests::fixtures::{
-    auth_info_response, circle_summary, document_detail, empty_documents_response, empty_overview,
-    empty_relations_response, future_expiry_iso, signed_in_me, signed_in_secrets_me, space_summary,
-    tag_summary,
+    AGENT_1, CONN_1, FIELD_1, auth_info_response, circle_summary, document_detail,
+    empty_documents_response, empty_overview, empty_relations_response, future_expiry_iso,
+    signed_in_me, signed_in_secrets_me, space_summary, tag_summary,
 };
 use myctx_browser_tests::{NameMatch, RouteAction, WasmTestEnv};
 use myctx_types::{AgentId, ConnectionId, OidcProviderId, SecretFieldId};
@@ -13,10 +13,6 @@ use myctx_wire::auth::{AuthAuditEntryView, AuthProviderView, AuthProvidersRespon
 use myctx_wire::content::ContentDocumentVersionsResponse;
 use serde_json::{Value, json};
 use uuid::{Uuid, uuid};
-
-const AGENT_1: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
-const FIELD_1: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
-const CONN_1: &str = "fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210";
 
 fn demo_auth_providers() -> Result<AuthProvidersResponse> {
     Ok(AuthProvidersResponse {
@@ -152,7 +148,13 @@ async fn shortcuts_modal_sidebar_collapse_document_reader_shortcuts_and_mobile_n
         .await?;
     let drawer = page.locator(".drawer-panel .app-rail-drawer");
     drawer.wait_for().await?;
-    page.wait_for_timeout(Duration::from_millis(250)).await;
+    let _ = page
+        .wait_for_function(
+            "() => { const el = document.querySelector('.drawer-panel'); if (!el) return false; const r = el.getBoundingClientRect(); return r.x >= -1 && r.width >= 200; }",
+            Duration::from_millis(25),
+            None,
+        )
+        .await?;
     let drawer_box = drawer
         .bounding_box()
         .await?

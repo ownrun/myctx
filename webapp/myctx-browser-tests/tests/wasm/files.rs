@@ -1,12 +1,11 @@
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::time::Duration;
 
 use anyhow::Result;
 use myctx_browser_tests::fixtures::{
     api_error, circle_summary, content_file_view, document_summary, empty_documents_response,
-    empty_files_response, file_list_entry, signed_in_me, signed_in_me_builder, space_summary,
-    vault_overview,
+    empty_files_response, empty_overview, file_list_entry, signed_in_me, signed_in_me_builder,
+    space_summary, vault_overview,
 };
 use myctx_browser_tests::{FilePayload, NameMatch, RouteAction, WasmTestEnv};
 use myctx_wire::auth::UploadCapabilitiesView;
@@ -215,6 +214,7 @@ async fn files_inline_debounce_cancels_on_revert_and_retry_recovers_after_error(
     })
     .await?;
 
+    page.clock().install(None).await?;
     page.goto(&env.url("/")).await?;
     page.get_by_text("No documents saved yet")
         .wait_for()
@@ -230,17 +230,38 @@ async fn files_inline_debounce_cancels_on_revert_and_retry_recovers_after_error(
     let files_filter = page.locator(r#"input[data-inline-filter="true"]"#);
     files_filter.fill("tmp").await?;
     files_filter.fill("").await?;
-    page.wait_for_timeout(Duration::from_millis(260)).await;
+    page.clock().run_for(260).await?;
     let recorded_file_queries = file_queries.lock().await.clone();
     assert!(recorded_file_queries.is_empty());
 
     files_filter.fill("invoice").await?;
+    page.clock().run_for(200).await?;
     page.get_by_text("Files index busy").wait_for().await?;
     assert_eq!(page.get_by_text("No matching files").count().await?, 0);
     page.get_by_role("button", Some(NameMatch::exact("Retry")))
         .click()
         .await?;
     page.get_by_text(NameMatch::exact("invoice-2026.pdf"))
+        .wait_for()
+        .await?;
+
+    page.close().await
+}
+
+#[tokio::test]
+async fn files_capability_empty_state_reflects_vault_access() -> Result<()> {
+    let env = WasmTestEnv::shared().await?;
+    let page = env.new_page().await?;
+
+    // Vault-disabled Files view shows explicit vault notice.
+    page.route_json("**/api/me", signed_in_me()?).await?;
+    page.route_json("**/api/content/overview*", empty_overview())
+        .await?;
+    page.route_json("**/api/content/files*", empty_files_response())
+        .await?;
+
+    page.goto(&env.url("/?tab=files")).await?;
+    page.get_by_role("heading", Some(NameMatch::exact("Vault access required")))
         .wait_for()
         .await?;
 
