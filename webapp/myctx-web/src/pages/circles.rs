@@ -316,9 +316,9 @@ fn available_invitees(circle: &CircleView, known_users: &[String]) -> Vec<String
 fn validate_create_inputs(
     raw_name: &str,
     raw_desc: &str,
-) -> Result<(CircleName, ShortDescription), String> {
-    let name = CircleName::try_new(raw_name).map_err(|e| e.to_string())?;
-    let desc = ShortDescription::try_new(raw_desc).map_err(|e| e.to_string())?;
+) -> Result<(CircleName, ShortDescription), myctx_types::ValidationError> {
+    let name = CircleName::try_new(raw_name)?;
+    let desc = ShortDescription::try_new(raw_desc)?;
     Ok((name, desc))
 }
 
@@ -983,7 +983,7 @@ pub fn CirclesView(
         let (name, description) = match validate_create_inputs(&raw_name, &raw_desc) {
             Ok(v) => v,
             Err(msg) => {
-                set_create_error.set(Some(msg));
+                set_create_error.set(Some(msg.to_string()));
                 return;
             }
         };

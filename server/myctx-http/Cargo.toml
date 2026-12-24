@@ -12,6 +12,7 @@ chrono = { workspace = true }
 cookie = { workspace = true }
 futures-util = { workspace = true }
 html-escape = { workspace = true }
+http-body-util = { workspace = true }
 http-range-header = { workspace = true }
 myctx-blobs = { workspace = true }
 myctx-core = { workspace = true }
@@ -24,6 +25,7 @@ percent-encoding = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 subtle = { workspace = true }
+thiserror = { workspace = true }
 tokio = { workspace = true, features = ["io-util", "sync", "time"] }
 tokio-util = { workspace = true }
 tower = { workspace = true }

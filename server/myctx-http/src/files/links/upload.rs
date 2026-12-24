@@ -375,16 +375,11 @@ async fn upload_from_link(
 /// Classify an Axum body stream error, mapping `DefaultBodyLimit` / `LengthLimitError`
 /// to `413 Payload Too Large` and other transport failures to `400 Bad Request`.
 fn map_body_stream_error(err: axum::Error, max_bytes: u64) -> AppError {
-    let mut cur: Option<&(dyn std::error::Error + 'static)> = Some(&err);
-    while let Some(e) = cur {
-        let msg = e.to_string();
-        if msg.to_ascii_lowercase().contains("length limit exceeded") {
-            return AppError::PayloadTooLarge(format!(
-                "File exceeds maximum allowed size of {}.",
-                format_bytes(max_bytes)
-            ));
-        }
-        cur = e.source();
+    if crate::files::is_body_limit(&err) {
+        return AppError::PayloadTooLarge(format!(
+            "File exceeds maximum allowed size of {}.",
+            format_bytes(max_bytes)
+        ));
     }
     AppError::BadRequest(format!("Upload stream interrupted: {err}"))
 }

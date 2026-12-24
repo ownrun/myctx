@@ -98,14 +98,50 @@ const MAX_SECRET_VERSIONS_LIST_LIMIT: i64 = 50;
 // 10. POST /api/content/documents/bulk-archive
 // ============================================================================
 
-fn validate_bulk_archive_ids(ids: &[Uuid]) -> Result<Vec<Uuid>, String> {
+#[derive(Debug, thiserror::Error)]
+enum MutationError {
+    #[error("At least one document ID is required.")]
+    EmptyIds,
+    #[error("At most {MAX_BULK_ARCHIVE_IDS} document IDs may be archived in one request.")]
+    TooManyIds,
+    #[error("Invalid JSON request body: {0}")]
+    Json(#[from] serde_json::Error),
+    #[error("version must be >= 1.")]
+    Version,
+    #[error("expected_version must be >= 0.")]
+    ExpectedVersion,
+    #[error(transparent)]
+    Reason(#[from] myctx_core::error::AppError),
+    #[error(transparent)]
+    Key(#[from] myctx_core::validated::SecretFieldKeyError),
+    #[error("`data` must be a JSON object.")]
+    NotObject,
+    #[error("`data` must contain at least one field.")]
+    EmptyObject,
+    #[error("`data` cannot contain more than {MAX_SECRET_KEYS} fields.")]
+    TooManyKeys,
+    #[error("Duplicate secret field key after trimming.")]
+    DuplicateKey,
+    #[error("Secret values must not contain NUL bytes.")]
+    NullByte,
+    #[error("Secret payload could not be serialized.")]
+    Serialize(#[source] serde_json::Error),
+    #[error("`data` exceeds maximum serialized size of {MAX_SECRET_DATA_BYTES} bytes.")]
+    PayloadSize,
+    #[error("Invalid `direction`: expected \"outgoing\" or \"incoming\".")]
+    Direction,
+    #[error("Cannot link a document to itself.")]
+    SelfLink,
+    #[error("Cannot unlink a document from itself.")]
+    SelfUnlink,
+}
+
+fn validate_bulk_archive_ids(ids: &[Uuid]) -> Result<Vec<Uuid>, MutationError> {
     if ids.is_empty() {
-        return Err("At least one document ID is required.".to_string());
+        return Err(MutationError::EmptyIds);
     }
     if ids.len() > MAX_BULK_ARCHIVE_IDS {
-        return Err(format!(
-            "At most {MAX_BULK_ARCHIVE_IDS} document IDs may be archived in one request."
-        ));
+        return Err(MutationError::TooManyIds);
     }
     let mut seen = HashSet::with_capacity(ids.len());
     let mut out = Vec::with_capacity(ids.len());
@@ -152,8 +188,7 @@ async fn mutate_document_archive_state(
     } else {
         "Restored from web console"
     };
-    let reason = validate_reason(req.reason.as_deref(), default_reason)
-        .map_err(|e| bad_request(e.to_string()))?;
+    let reason = validate_reason(req.reason.as_deref(), default_reason).map_err(bad_request)?;
     let tx_ctx = state.write_tx(session.user_id, reason);
 
     let res = documents_domain::set_document_archived(
@@ -184,7 +219,7 @@ async fn post_api_content_bulk_archive(
     let req = parse_json(payload)?;
     let dedup_ids = validate_bulk_archive_ids(&req.ids).map_err(bad_request)?;
     let reason = validate_reason(req.reason.as_deref(), "Bulk archived from web console")
-        .map_err(|e| bad_request(e.to_string()))?;
+        .map_err(bad_request)?;
     let tx_ctx = state.write_tx(session.user_id, reason);
 
     let res =
@@ -203,20 +238,18 @@ async fn post_api_content_bulk_archive(
 // 11. POST /api/content/documents/{id}/secret/reveal (audited vault read)
 // ============================================================================
 
-fn parse_secret_reveal_body(body: &Bytes) -> Result<(Option<i32>, String), String> {
+fn parse_secret_reveal_body(body: &Bytes) -> Result<(Option<i32>, String), MutationError> {
     let req = if body.iter().all(u8::is_ascii_whitespace) {
         SecretRevealRequest::default()
     } else {
-        serde_json::from_slice::<SecretRevealRequest>(body)
-            .map_err(|e| format!("Invalid JSON request body: {e}"))?
+        serde_json::from_slice::<SecretRevealRequest>(body)?
     };
     if let Some(v) = req.version
         && v < 1
     {
-        return Err("version must be >= 1.".to_string());
+        return Err(MutationError::Version);
     }
-    let reason = validate_reason(req.reason.as_deref(), "Revealed secret in web console")
-        .map_err(|e| e.to_string())?;
+    let reason = validate_reason(req.reason.as_deref(), "Revealed secret in web console")?;
     Ok((req.version, reason))
 }
 
@@ -271,47 +304,42 @@ fn json_contains_nul(val: &serde_json::Value) -> bool {
 
 fn validate_put_secret_payload(
     req: &PutSecretRequest,
-) -> Result<(serde_json::Value, Option<i32>, String), String> {
+) -> Result<(serde_json::Value, Option<i32>, String), MutationError> {
     if let Some(exp) = req.expected_version
         && exp < 0
     {
-        return Err("expected_version must be >= 0.".to_string());
+        return Err(MutationError::ExpectedVersion);
     }
-    let reason = validate_reason(req.reason.as_deref(), "Updated secret in web console")
-        .map_err(|e| e.to_string())?;
+    let reason = validate_reason(req.reason.as_deref(), "Updated secret in web console")?;
 
     let Some(map) = req.data.as_object() else {
-        return Err("`data` must be a JSON object.".to_string());
+        return Err(MutationError::NotObject);
     };
     if map.is_empty() {
-        return Err("`data` must contain at least one field.".to_string());
+        return Err(MutationError::EmptyObject);
     }
     if map.len() > MAX_SECRET_KEYS {
-        return Err(format!(
-            "`data` cannot contain more than {MAX_SECRET_KEYS} fields."
-        ));
+        return Err(MutationError::TooManyKeys);
     }
 
     let mut normalized = serde_json::Map::with_capacity(map.len());
     for (raw_key, val) in map {
-        let key = SecretFieldKey::try_new(raw_key.trim()).map_err(|e| e.to_string())?;
+        let key = SecretFieldKey::try_new(raw_key.trim())?;
         if normalized.contains_key(key.as_str()) {
-            return Err("Duplicate secret field key after trimming.".to_string());
+            return Err(MutationError::DuplicateKey);
         }
         if json_contains_nul(val) {
-            return Err("Secret values must not contain NUL bytes.".to_string());
+            return Err(MutationError::NullByte);
         }
         normalized.insert(key.into_inner(), val.clone());
     }
 
     let normalized_value = serde_json::Value::Object(normalized);
     let serialized_len = serde_json::to_vec(&normalized_value)
-        .map_err(|_| "Secret payload could not be serialized.".to_string())?
+        .map_err(MutationError::Serialize)?
         .len();
     if serialized_len > MAX_SECRET_DATA_BYTES {
-        return Err(format!(
-            "`data` exceeds maximum serialized size of {MAX_SECRET_DATA_BYTES} bytes."
-        ));
+        return Err(MutationError::PayloadSize);
     }
 
     Ok((normalized_value, req.expected_version, reason))
@@ -391,14 +419,16 @@ enum DocumentLinkDirection {
     Incoming,
 }
 
-fn parse_document_link_direction(raw: Option<&str>) -> Result<DocumentLinkDirection, String> {
+fn parse_document_link_direction(
+    raw: Option<&str>,
+) -> Result<DocumentLinkDirection, MutationError> {
     let Some(s) = raw else {
         return Ok(DocumentLinkDirection::Outgoing);
     };
     match s.trim().to_ascii_lowercase().as_str() {
         "outgoing" => Ok(DocumentLinkDirection::Outgoing),
         "incoming" => Ok(DocumentLinkDirection::Incoming),
-        _ => Err("Invalid `direction`: expected \"outgoing\" or \"incoming\".".to_string()),
+        _ => Err(MutationError::Direction),
     }
 }
 
@@ -414,9 +444,9 @@ struct ValidatedCreateDocumentLink {
 fn validate_create_document_link(
     from_id: Uuid,
     req: &CreateDocumentLinkRequest,
-) -> Result<ValidatedCreateDocumentLink, String> {
+) -> Result<ValidatedCreateDocumentLink, MutationError> {
     if req.to_id == from_id {
-        return Err("Cannot link a document to itself.".to_string());
+        return Err(MutationError::SelfLink);
     }
     let relation = req.relation.as_str().to_string();
     let note = req
@@ -424,8 +454,7 @@ fn validate_create_document_link(
         .as_ref()
         .map(|n| n.as_str().to_string())
         .unwrap_or_default();
-    let reason = validate_reason(req.reason.as_deref(), "Linked document in web console")
-        .map_err(|e| e.to_string())?;
+    let reason = validate_reason(req.reason.as_deref(), "Linked document in web console")?;
     Ok(ValidatedCreateDocumentLink {
         from_id,
         to_id: req.to_id,
@@ -447,17 +476,16 @@ struct ValidatedDeleteDocumentLink {
 fn validate_delete_document_link(
     document_id: Uuid,
     req: &DeleteDocumentLinkRequest,
-) -> Result<ValidatedDeleteDocumentLink, String> {
+) -> Result<ValidatedDeleteDocumentLink, MutationError> {
     if req.to_id == document_id {
-        return Err("Cannot unlink a document from itself.".to_string());
+        return Err(MutationError::SelfUnlink);
     }
     let direction = parse_document_link_direction(req.direction.as_deref())?;
     let relation = req.relation.as_str().to_string();
     let reason = validate_reason(
         req.reason.as_deref(),
         "Removed document link in web console",
-    )
-    .map_err(|e| e.to_string())?;
+    )?;
     let (from_id, to_id) = match direction {
         DocumentLinkDirection::Outgoing => (document_id, req.to_id),
         DocumentLinkDirection::Incoming => (req.to_id, document_id),

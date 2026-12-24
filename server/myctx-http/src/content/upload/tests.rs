@@ -351,6 +351,16 @@ async fn single_shot_multipart_hygiene_limits_and_fragmented_prefix_replay() -> 
     assert!(over_limit_json["error"]["message"].as_str().is_some());
     assert!(over_limit_json["error"]["code"].as_str().is_some());
 
+    for text in ["length limit exceeded", "connection reset by peer"] {
+        let head = valid_body[..valid_body.len() / 2].to_vec();
+        let broken = futures_util::stream::iter(vec![
+            Ok::<bytes::Bytes, std::io::Error>(bytes::Bytes::from(head)),
+            Err(std::io::Error::new(std::io::ErrorKind::BrokenPipe, text)),
+        ]);
+        let resp = post_multipart(&app, &ct, Body::from_stream(broken)).await?;
+        assert_eq!(resp.status(), StatusCode::BAD_REQUEST, "{text}");
+    }
+
     // 5. Strict field hygiene rejections (400 Bad Request, or 413 for oversized text fields).
     let oversize_text = vec![b'x'; MAX_DESCRIPTION_BYTES + 1];
     let long_reason = "界".repeat(501);

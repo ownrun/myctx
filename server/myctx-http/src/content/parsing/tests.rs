@@ -46,8 +46,7 @@ fn clean_browse_snippet_cases(#[case] raw: &str, #[case] expected: &str) {
 
 #[test]
 fn documents_query_clamping_and_defaults() -> anyhow::Result<()> {
-    let defaults =
-        parse_documents_params(&DocumentsQuery::default()).map_err(|e| anyhow::anyhow!("{e}"))?;
+    let defaults = parse_documents_params(&DocumentsQuery::default())?;
     assert_eq!(defaults.query, None);
     assert_eq!(defaults.space, None);
     assert!(defaults.tags.is_empty());
@@ -72,8 +71,7 @@ fn documents_query_clamping_and_defaults() -> anyhow::Result<()> {
         sort: Some("  ".into()),
         limit: Some("".into()),
         offset: Some("".into()),
-    })
-    .map_err(|e| anyhow::anyhow!("{e}"))?;
+    })?;
     assert_eq!(empties, defaults);
 
     // Out-of-range values clamp cleanly; multi-tag merges legacy `tag` + `tags` with Unicode folding & dedup
@@ -89,8 +87,7 @@ fn documents_query_clamping_and_defaults() -> anyhow::Result<()> {
         sort: Some(" TITLE ".into()),
         limit: Some("999".into()),
         offset: Some("99999".into()),
-    })
-    .map_err(|e| anyhow::anyhow!("{e}"))?;
+    })?;
     assert_eq!(clamped_hi.query.as_deref(), Some("Passport"));
     assert_eq!(clamped_hi.space.as_deref(), Some("family"));
     assert_eq!(clamped_hi.tags, vec!["школа", "travel", "kid1"]);
@@ -111,8 +108,7 @@ fn documents_query_clamping_and_defaults() -> anyhow::Result<()> {
         limit: Some("0".into()),
         offset: Some("-5".into()),
         ..Default::default()
-    })
-    .map_err(|e| anyhow::anyhow!("{e}"))?;
+    })?;
     assert_eq!(clamped_lo.origin, Some(OriginFilter::Note));
     assert_eq!(clamped_lo.expiring_days, Some(1));
     assert_eq!(clamped_lo.limit, 1);
@@ -143,8 +139,7 @@ fn documents_query_rejects_invalid_tags_origin_and_source_prefix() -> anyhow::Re
         parse_documents_params(&DocumentsQuery {
             tags: Some(ten_tags),
             ..Default::default()
-        })
-        .map_err(|e| anyhow::anyhow!("{e}"))?
+        })?
         .tags
         .len(),
         MAX_FILTER_TAGS_COUNT
@@ -172,18 +167,25 @@ fn documents_query_rejects_invalid_tags_origin_and_source_prefix() -> anyhow::Re
     }
     // Valid 8-char and 32-char hex prefixes accepted
     assert_eq!(
-        parse_source_prefix(Some("deadbeef"))
-            .map_err(|e| anyhow::anyhow!("{e}"))?
-            .as_deref(),
+        parse_source_prefix(Some("deadbeef"))?.as_deref(),
         Some("email:deadbeef:")
     );
     let hex32 = "0123456789abcdef0123456789abcdef";
     assert_eq!(
-        parse_source_prefix(Some(hex32))
-            .map_err(|e| anyhow::anyhow!("{e}"))?
-            .as_deref(),
+        parse_source_prefix(Some(hex32))?.as_deref(),
         Some(format!("email:{hex32}:").as_str())
     );
+    Ok(())
+}
+
+#[test]
+fn invalid_integer_preserves_the_parse_error_without_echoing_the_input() -> anyhow::Result<()> {
+    let Err(err) = parse_opt_i64(Some("private text"), "limit") else {
+        anyhow::bail!("accepted an invalid limit");
+    };
+    assert!(matches!(err, QueryError::Integer { name: "limit", .. }));
+    assert!(std::error::Error::source(&err).is_some_and(|e| e.is::<std::num::ParseIntError>()));
+    assert!(!err.to_string().contains("private text"));
     Ok(())
 }
 
@@ -196,7 +198,7 @@ fn documents_query_rejects_oversized_q_and_malformed_numbers() -> anyhow::Result
     }) else {
         anyhow::bail!("expected error for oversized query");
     };
-    assert!(err.contains("maximum length"));
+    assert_eq!(err, QueryError::TooLong);
 
     let at_limit = "a".repeat(MAX_QUERY_CHARS);
     assert!(
@@ -234,23 +236,19 @@ fn documents_query_rejects_oversized_q_and_malformed_numbers() -> anyhow::Result
 #[case::expiring(Some("expiring"), Ok(Some(SortOrder::Expiring)))]
 #[case::version(Some("VERSION"), Ok(Some(SortOrder::Version)))]
 #[case::relevance(Some("relevance"), Ok(Some(SortOrder::Relevance)))]
-#[case::rejects_unknown(Some("drop_table"), Err("Invalid sort parameter."))]
-#[case::rejects_sql_injection(
-    Some("updated; DROP TABLE context.documents"),
-    Err("Invalid sort parameter.")
-)]
-#[case::rejects_desc_suffix(Some("updated_desc"), Err("Invalid sort parameter."))]
+#[case::rejects_unknown(Some("drop_table"), Err(QueryError::Sort))]
+#[case::rejects_sql_injection(Some("updated; DROP TABLE context.documents"), Err(QueryError::Sort))]
+#[case::rejects_desc_suffix(Some("updated_desc"), Err(QueryError::Sort))]
 fn parse_sort_param_cases(
     #[case] raw: Option<&str>,
-    #[case] expected: Result<Option<SortOrder>, &str>,
+    #[case] expected: Result<Option<SortOrder>, QueryError>,
 ) {
-    assert_eq!(parse_sort_param(raw), expected.map_err(str::to_string));
+    assert_eq!(parse_sort_param(raw), expected);
 }
 
 #[test]
 fn detail_query_clamping_and_pagination() -> anyhow::Result<()> {
-    let defaults =
-        parse_detail_params(&DocumentDetailQuery::default()).map_err(|e| anyhow::anyhow!("{e}"))?;
+    let defaults = parse_detail_params(&DocumentDetailQuery::default())?;
     assert_eq!(defaults.body_offset, 0);
     assert_eq!(defaults.max_body_chars, 50_000);
     assert!(!defaults.include_archived);
@@ -260,8 +258,7 @@ fn detail_query_clamping_and_pagination() -> anyhow::Result<()> {
         body_offset: Some("-50".into()),
         max_body_chars: Some("500".into()),
         include_archived: Some("1".into()),
-    })
-    .map_err(|e| anyhow::anyhow!("{e}"))?;
+    })?;
     assert_eq!(clamped.body_offset, 0);
     assert_eq!(clamped.max_body_chars, 1_000);
     assert!(clamped.include_archived);
@@ -271,8 +268,7 @@ fn detail_query_clamping_and_pagination() -> anyhow::Result<()> {
         body_offset: Some("1000".into()),
         max_body_chars: Some("999999".into()),
         include_archived: None,
-    })
-    .map_err(|e| anyhow::anyhow!("{e}"))?;
+    })?;
     assert_eq!(clamped_hi.body_offset, 1000);
     assert_eq!(clamped_hi.max_body_chars, 100_000);
 
@@ -281,8 +277,7 @@ fn detail_query_clamping_and_pagination() -> anyhow::Result<()> {
         body_offset: Some(i32::MAX.to_string()),
         max_body_chars: None,
         include_archived: None,
-    })
-    .map_err(|e| anyhow::anyhow!("{e}"))?;
+    })?;
     assert_eq!(max_offset.body_offset, i32::MAX - 1);
     assert_eq!(
         normalize_opt_filter(Some("  Школа ")).as_deref(),
@@ -370,16 +365,14 @@ fn classify_preview_kind_cases(
 
 #[test]
 fn version_detail_query_clamping() -> anyhow::Result<()> {
-    let defaults = parse_version_detail_params(&VersionDetailQuery::default())
-        .map_err(|e| anyhow::anyhow!("{e}"))?;
+    let defaults = parse_version_detail_params(&VersionDetailQuery::default())?;
     assert_eq!(defaults.body_offset, 0);
     assert_eq!(defaults.max_body_chars, 50_000);
 
     let clamped = parse_version_detail_params(&VersionDetailQuery {
         body_offset: Some(i32::MAX.to_string()),
         max_body_chars: Some("500".into()),
-    })
-    .map_err(|e| anyhow::anyhow!("{e}"))?;
+    })?;
     assert_eq!(clamped.body_offset, i32::MAX - 1);
     assert_eq!(clamped.max_body_chars, 1_000);
     Ok(())

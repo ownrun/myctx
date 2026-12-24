@@ -152,10 +152,12 @@ impl VersionConflictDetails {
 
 /// Error returned by optimistic-locked domain mutations so each adapter (MCP vs Console)
 /// formats recovery guidance appropriate for its surface while preserving structured details.
-#[derive(Debug)]
+#[derive(Debug, thiserror::Error)]
 pub enum VersionedMutationError {
+    #[error("Document version conflict")]
     VersionConflict(VersionConflictDetails),
-    Other(AppError),
+    #[error("{0}")]
+    Other(#[source] AppError),
 }
 
 impl VersionedMutationError {
@@ -488,6 +490,18 @@ pub struct FilePage {
     pub next_cursor: Option<String>,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+pub enum FileSearchError {
+    #[error("Invalid file page size.")]
+    PageSize,
+    #[error("Invalid file type filter.")]
+    FileType,
+    #[error("File search is too long.")]
+    QueryTooLong,
+    #[error("Invalid file cursor.")]
+    Cursor,
+}
+
 pub struct FileSearch {
     query: Option<String>,
     kind: Option<String>,
@@ -503,21 +517,21 @@ impl FileSearch {
         space: Option<String>,
         cursor: Option<String>,
         limit: i64,
-    ) -> Result<Self, &'static str> {
+    ) -> Result<Self, FileSearchError> {
         if !(1..=50).contains(&limit) {
-            return Err("Invalid file page size.");
+            return Err(FileSearchError::PageSize);
         }
         if !matches!(
             kind.as_deref(),
             None | Some("pdf" | "image" | "text" | "other")
         ) {
-            return Err("Invalid file type filter.");
+            return Err(FileSearchError::FileType);
         }
         if query
             .as_ref()
             .is_some_and(|q| q.chars().count() > myctx_core::types::MAX_QUERY_CHARS)
         {
-            return Err("File search is too long.");
+            return Err(FileSearchError::QueryTooLong);
         }
         let before = cursor
             .map(|s| {
@@ -525,7 +539,7 @@ impl FileSearch {
                     .and_then(|(ts, id)| {
                         Some((ts.parse::<DateTime<Utc>>().ok()?, id.parse::<Uuid>().ok()?))
                     })
-                    .ok_or("Invalid file cursor.")
+                    .ok_or(FileSearchError::Cursor)
             })
             .transpose()?;
         Ok(Self {
@@ -780,6 +794,16 @@ mod tests {
     use anyhow::Context as _;
 
     use super::*;
+
+    #[test]
+    fn file_search_errors_identify_the_invalid_input() {
+        let bad_limit = FileSearch::new(None, None, None, None, 0);
+        assert!(matches!(bad_limit, Err(FileSearchError::PageSize)));
+        let bad_kind = FileSearch::new(None, Some("unknown".into()), None, None, 1);
+        assert!(matches!(bad_kind, Err(FileSearchError::FileType)));
+        let bad_cursor = FileSearch::new(None, None, None, Some("broken".into()), 1);
+        assert!(matches!(bad_cursor, Err(FileSearchError::Cursor)));
+    }
 
     #[test]
     fn access_level_mapping_matches_sql_semantics() {

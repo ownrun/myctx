@@ -493,8 +493,11 @@ pub enum PartHashOutcome {
     Final(String),
 }
 
+#[derive(Debug, thiserror::Error)]
 pub enum ProducerError {
-    Client(AppError),
+    #[error("{0}")]
+    Client(#[source] AppError),
+    #[error("Upload channel closed")]
     ChannelClosed,
 }
 

@@ -60,18 +60,11 @@ pub async fn upload_part(
 }
 
 fn map_part_body_error(err: axum::Error, max_part_bytes: u64) -> AppError {
-    let mut cur: Option<&(dyn std::error::Error + 'static)> = Some(&err);
-    while let Some(e) = cur {
-        if e.to_string()
-            .to_ascii_lowercase()
-            .contains("length limit exceeded")
-        {
-            return AppError::PayloadTooLarge(format!(
-                "Part exceeds maximum allowed size of {}.",
-                format_bytes(max_part_bytes)
-            ));
-        }
-        cur = e.source();
+    if super::is_body_limit(&err) {
+        return AppError::PayloadTooLarge(format!(
+            "Part exceeds maximum allowed size of {}.",
+            format_bytes(max_part_bytes)
+        ));
     }
     AppError::BadRequest(format!("Part upload stream interrupted: {err}"))
 }
@@ -79,6 +72,23 @@ fn map_part_body_error(err: axum::Error, max_part_bytes: u64) -> AppError {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn part_limit_uses_the_error_cause_instead_of_the_message() -> anyhow::Result<()> {
+        let Err(limit) = axum::body::to_bytes(Body::from("ab"), 1).await else {
+            anyhow::bail!("expected a body limit error");
+        };
+        assert!(matches!(
+            map_part_body_error(axum::Error::new(limit), 1),
+            AppError::PayloadTooLarge(_)
+        ));
+        let interrupted = std::io::Error::other("length limit exceeded");
+        assert!(matches!(
+            map_part_body_error(axum::Error::new(interrupted), 1),
+            AppError::BadRequest(_)
+        ));
+        Ok(())
+    }
 
     #[test]
     fn completion_distinguishes_publication_from_retry() {

@@ -224,12 +224,12 @@ async fn raw_put_oversized_and_broken_stream_return_413_400_with_zero_orphan_blo
     assert_eq!(resp_huge.status(), StatusCode::PAYLOAD_TOO_LARGE);
     assert!(local_blobs.list_all_local().await?.is_empty());
 
-    // 3. Mid-stream network error after first chunk -> 400 Bad Request, zero partial orphan blobs
+    // A broken pipe remains a transport error even if its text mimics a body limit.
     let broken_chunks = futures_util::stream::iter(vec![
         Ok::<Bytes, std::io::Error>(Bytes::from(vec![b'p'; 256])),
         Err(std::io::Error::new(
             std::io::ErrorKind::BrokenPipe,
-            "connection reset by peer",
+            "length limit exceeded",
         )),
     ]);
     let resp_broken = app

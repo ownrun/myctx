@@ -164,21 +164,21 @@ mod tests {
     }
 
     #[rstest]
-    #[case::normal("scan-2026.pdf", Ok("scan-2026.pdf"))]
-    #[case::traversal("../../etc/report.csv", Ok("report.csv"))]
-    #[case::unicode_ru("паспорт 2026.pdf", Ok("паспорт 2026.pdf"))]
-    #[case::rejects_empty("", Err(()))]
-    #[case::rejects_whitespace("   \t  ", Err(()))]
-    #[case::rejects_dots_only("...", Err(()))]
-    #[case::rejects_traversal_only("../../..", Err(()))]
-    #[case::rejects_control_only("\r\n\0", Err(()))]
+    #[case::normal("scan-2026.pdf", Some("scan-2026.pdf"))]
+    #[case::traversal("../../etc/report.csv", Some("report.csv"))]
+    #[case::unicode_ru("паспорт 2026.pdf", Some("паспорт 2026.pdf"))]
+    #[case::rejects_empty("", None)]
+    #[case::rejects_whitespace("   \t  ", None)]
+    #[case::rejects_dots_only("...", None)]
+    #[case::rejects_traversal_only("../../..", None)]
+    #[case::rejects_control_only("\r\n\0", None)]
     fn extract_and_validate_filename_cases(
         #[case] raw: &str,
-        #[case] expected: Result<&str, ()>,
+        #[case] expected: Option<&str>,
     ) -> anyhow::Result<()> {
         match expected {
-            Ok(name) => assert_eq!(extract_and_validate_filename(raw)?, name),
-            Err(()) => assert!(matches!(
+            Some(name) => assert_eq!(extract_and_validate_filename(raw)?, name),
+            None => assert!(matches!(
                 extract_and_validate_filename(raw),
                 Err(AppError::Validation(_))
             )),

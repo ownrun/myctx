@@ -54,9 +54,11 @@ pub enum AttachmentSelection<'a> {
 }
 
 /// Error returned by `parse_rfc5322_with_selection`.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum ParseEmailWithSelectionError {
+    #[error("Malformed email message")]
     MalformedMessage,
+    #[error("Attachment index {index} is invalid for {count} attachments")]
     InvalidAttachmentIndex { index: usize, count: usize },
 }
 

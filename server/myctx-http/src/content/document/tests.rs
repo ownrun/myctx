@@ -51,8 +51,7 @@ fn update_document_request_validation_and_normalization() -> anyhow::Result<()> 
             "reason": "  Updated flight dates  "
         }"###,
     )?;
-    let validated =
-        validate_update_document_request(full_req).map_err(|e| anyhow::anyhow!("{e}"))?;
+    let validated = validate_update_document_request(full_req)?;
     assert_eq!(validated.expected_version, 4);
     assert_eq!(validated.title.as_deref(), Some("Family Travel Notes"));
     assert_eq!(
@@ -76,8 +75,7 @@ fn update_document_request_validation_and_normalization() -> anyhow::Result<()> 
         body: None,
         tags: None,
         reason: None,
-    })
-    .map_err(|e| anyhow::anyhow!("{e}"))?;
+    })?;
     assert_eq!(title_only.title.as_deref(), Some("Renamed"));
     assert_eq!(title_only.body, None);
     assert_eq!(title_only.tags, None);
@@ -89,8 +87,7 @@ fn update_document_request_validation_and_normalization() -> anyhow::Result<()> 
         body: Some(String::new()),
         tags: None,
         reason: Some("   ".to_string()),
-    })
-    .map_err(|e| anyhow::anyhow!("{e}"))?;
+    })?;
     assert_eq!(empty_body.body.as_deref(), Some(""));
     assert_eq!(empty_body.reason, "Edited in web console");
 
@@ -100,8 +97,7 @@ fn update_document_request_validation_and_normalization() -> anyhow::Result<()> 
         body: None,
         tags: Some(vec![]),
         reason: None,
-    })
-    .map_err(|e| anyhow::anyhow!("{e}"))?;
+    })?;
     assert_eq!(clear_tags.tags, Some(vec![]));
 
     // Unknown JSON fields rejected by deny_unknown_fields.

@@ -18,6 +18,7 @@ myctx-wire = { workspace = true }
 serde_json = { workspace = true }
 strum = { workspace = true }
 url = { workspace = true }
+thiserror = { workspace = true }
 uuid = { workspace = true }
 wasm-bindgen = { workspace = true }
 wasm-bindgen-futures = { workspace = true }

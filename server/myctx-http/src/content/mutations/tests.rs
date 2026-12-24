@@ -16,17 +16,15 @@ fn content_mutation_validation_and_access_level_mapping() -> anyhow::Result<()> 
 
     // Reason defaults, trims, enforces 500-char limit and blocks control chars
     assert_eq!(
-        validate_reason(None, "Archived from web console").map_err(|e| anyhow::anyhow!("{e}"))?,
+        validate_reason(None, "Archived from web console")?,
         "Archived from web console"
     );
     assert_eq!(
-        validate_reason(Some("   "), "Restored from web console")
-            .map_err(|e| anyhow::anyhow!("{e}"))?,
+        validate_reason(Some("   "), "Restored from web console")?,
         "Restored from web console"
     );
     assert_eq!(
-        validate_reason(Some("  Superseded by 2026 scan  "), "default")
-            .map_err(|e| anyhow::anyhow!("{e}"))?,
+        validate_reason(Some("  Superseded by 2026 scan  "), "default")?,
         "Superseded by 2026 scan"
     );
     assert!(validate_reason(Some(&"a".repeat(500)), "d").is_ok());
@@ -39,19 +37,11 @@ fn content_mutation_validation_and_access_level_mapping() -> anyhow::Result<()> 
     let a = Uuid::now_v7();
     let b = Uuid::now_v7();
     let c = Uuid::now_v7();
-    assert_eq!(
-        validate_bulk_archive_ids(&[a, b, a, c, b]).map_err(|e| anyhow::anyhow!("{e}"))?,
-        vec![a, b, c]
-    );
+    assert_eq!(validate_bulk_archive_ids(&[a, b, a, c, b])?, vec![a, b, c]);
     let over_limit: Vec<Uuid> = (0..101).map(|_| Uuid::now_v7()).collect();
     assert!(validate_bulk_archive_ids(&over_limit).is_err());
     let at_limit: Vec<Uuid> = (0..100).map(|_| Uuid::now_v7()).collect();
-    assert_eq!(
-        validate_bulk_archive_ids(&at_limit)
-            .map_err(|e| anyhow::anyhow!("{e}"))?
-            .len(),
-        100
-    );
+    assert_eq!(validate_bulk_archive_ids(&at_limit)?.len(), 100);
 
     // Request payloads reject unknown fields
     let ok_mut: ContentDocumentMutationRequest =
@@ -130,8 +120,7 @@ fn put_secret_request_validation_and_debug_redaction() -> anyhow::Result<()> {
     assert!(dbg.contains("expected_version: Some(0)"));
 
     // Valid normalization & default reason.
-    let (normalized, exp_ver, reason) =
-        validate_put_secret_payload(&req).map_err(|e| anyhow::anyhow!("{e}"))?;
+    let (normalized, exp_ver, reason) = validate_put_secret_payload(&req)?;
     assert_eq!(exp_ver, Some(0));
     assert_eq!(reason, "Updated secret in web console");
     assert_eq!(normalized["passport_number"], "AB1234567");
@@ -334,43 +323,26 @@ fn document_link_create_and_delete_validation() -> anyhow::Result<()> {
         "to_id": b,
         "relation": "related_to"
     }))?;
-    assert_eq!(
-        validate_create_document_link(a, &omitted)
-            .map_err(|e| anyhow::anyhow!("{e}"))?
-            .note,
-        ""
-    );
+    assert_eq!(validate_create_document_link(a, &omitted)?.note, "");
     let null_note: CreateDocumentLinkRequest = serde_json::from_value(serde_json::json!({
         "to_id": b,
         "relation": "related_to",
         "note": null
     }))?;
-    assert_eq!(
-        validate_create_document_link(a, &null_note)
-            .map_err(|e| anyhow::anyhow!("{e}"))?
-            .note,
-        ""
-    );
+    assert_eq!(validate_create_document_link(a, &null_note)?.note, "");
     let blank_note: CreateDocumentLinkRequest = serde_json::from_value(serde_json::json!({
         "to_id": b,
         "relation": "related_to",
         "note": "   "
     }))?;
-    assert_eq!(
-        validate_create_document_link(a, &blank_note)
-            .map_err(|e| anyhow::anyhow!("{e}"))?
-            .note,
-        ""
-    );
+    assert_eq!(validate_create_document_link(a, &blank_note)?.note, "");
     let trimmed_note: CreateDocumentLinkRequest = serde_json::from_value(serde_json::json!({
         "to_id": b,
         "relation": "related_to",
         "note": "  Joint lease exhibit A  "
     }))?;
     assert_eq!(
-        validate_create_document_link(a, &trimmed_note)
-            .map_err(|e| anyhow::anyhow!("{e}"))?
-            .note,
+        validate_create_document_link(a, &trimmed_note)?.note,
         "Joint lease exhibit A"
     );
     assert!(
@@ -399,15 +371,15 @@ fn document_link_create_and_delete_validation() -> anyhow::Result<()> {
 
     // Direction parsing: None defaults to Outgoing, case-insensitive, rejects unknown values.
     assert_eq!(
-        parse_document_link_direction(None).map_err(|e| anyhow::anyhow!("{e}"))?,
+        parse_document_link_direction(None)?,
         DocumentLinkDirection::Outgoing
     );
     assert_eq!(
-        parse_document_link_direction(Some(" outgoing ")).map_err(|e| anyhow::anyhow!("{e}"))?,
+        parse_document_link_direction(Some(" outgoing "))?,
         DocumentLinkDirection::Outgoing
     );
     assert_eq!(
-        parse_document_link_direction(Some("INCOMING")).map_err(|e| anyhow::anyhow!("{e}"))?,
+        parse_document_link_direction(Some("INCOMING"))?,
         DocumentLinkDirection::Incoming
     );
     assert!(parse_document_link_direction(Some("")).is_err());
@@ -422,8 +394,7 @@ fn document_link_create_and_delete_validation() -> anyhow::Result<()> {
             note: Some(ShortDescription::try_new("  Exhibit A ")?),
             reason: None,
         },
-    )
-    .map_err(|e| anyhow::anyhow!("{e}"))?;
+    )?;
     assert_eq!(created.from_id, a);
     assert_eq!(created.to_id, b);
     assert_eq!(created.relation, "evidence_for");
@@ -458,8 +429,7 @@ fn document_link_create_and_delete_validation() -> anyhow::Result<()> {
             direction: None,
             reason: None,
         },
-    )
-    .map_err(|e| anyhow::anyhow!("{e}"))?;
+    )?;
     assert_eq!(del_out.from_id, a);
     assert_eq!(del_out.to_id, b);
     assert_eq!(del_out.direction, DocumentLinkDirection::Outgoing);
@@ -474,8 +444,7 @@ fn document_link_create_and_delete_validation() -> anyhow::Result<()> {
             direction: Some("incoming".to_string()),
             reason: Some("  Cleanup duplicate link ".to_string()),
         },
-    )
-    .map_err(|e| anyhow::anyhow!("{e}"))?;
+    )?;
     assert_eq!(del_in.from_id, b);
     assert_eq!(del_in.to_id, a);
     assert_eq!(del_in.direction, DocumentLinkDirection::Incoming);
