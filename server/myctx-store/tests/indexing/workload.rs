@@ -571,7 +571,7 @@ async fn files_list(env: &StoreFixture) -> Result<()> {
             WHERE d.title='Review 1' RETURNING id,checksum,is_secret
          )
          INSERT INTO vault.file_pages(file_id,checksum,extractor,page_no,body)
-         SELECT id,checksum,$1,p,'wombat page '||p FROM added CROSS JOIN generate_series(1,2) p",
+         SELECT id,checksum,$1,p,'wombat page '||p FROM added CROSS JOIN generate_series(1,100) p",
     )
     .bind(FILE_EXTRACTOR_VERSION)
     .execute(&mut *tx)
