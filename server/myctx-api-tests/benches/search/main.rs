@@ -86,10 +86,11 @@ struct Args {
 /// Median milliseconds, then mean shared blocks and temporary blocks per request.
 type Results = BTreeMap<String, [f64; 3]>;
 
+// Separate runs of the same code on one CI machine have differed by 18%.
 const fn slower(old: f64, new: f64) -> bool {
-    new - old > 5.0 && new > old * 1.15
+    new - old > 5.0 && new > old * 1.25
 }
-const _: () = assert!(slower(100.0, 116.0) && !slower(100.0, 114.0) && !slower(10.0, 15.0));
+const _: () = assert!(slower(100.0, 126.0) && !slower(100.0, 124.0) && !slower(10.0, 15.0));
 
 #[tokio::main(flavor = "current_thread")]
 async fn main() -> Result<()> {
