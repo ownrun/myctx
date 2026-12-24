@@ -1,0 +1,8 @@
+id: prefer-functional-iteration
+language: Rust
+severity: error
+rule:
+  any:
+    - kind: for_expression
+    - kind: while_expression
+message: Use iterator or stream combinators instead of a for or while loop.

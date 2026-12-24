@@ -30,6 +30,7 @@ server:
 manifest: '**/Cargo.toml'
 format:
   - '**/*.rs'
+  - '.github/ci/{functional-iteration.yml,iteration.sh}'
   - rustfmt.toml
   - scripts/fmt.sh
 dependencies:

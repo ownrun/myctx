@@ -79,6 +79,22 @@ jobs:
           BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
         run: python3 -B .github/ci/history.py
 
+      - name: Check Rust iteration on added lines
+        if: steps.changes.outputs.format == 'true'
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before || 'HEAD^' }}
+        run: |
+          bin="$RUNNER_TEMP/iteration"
+          mkdir -p "$bin"
+          curl -fsSL --retry 3 https://github.com/ast-grep/ast-grep/releases/download/0.51.4/app-x86_64-unknown-linux-gnu.zip -o "$RUNNER_TEMP/ast-grep.zip"
+          echo "d45e3e09868fe7feda84a8d3ea507529c651b5a251e4a39b628a4030180b02e1  $RUNNER_TEMP/ast-grep.zip" | sha256sum -c -
+          unzip -oq "$RUNNER_TEMP/ast-grep.zip" ast-grep -d "$bin"
+          curl -fsSL --retry 3 https://github.com/reviewdog/reviewdog/releases/download/v0.21.3/reviewdog_0.21.3_Linux_x86_64.tar.gz -o "$RUNNER_TEMP/reviewdog.tar.gz"
+          echo "7029c2faf54e1237454cae8f1adf876c965b3d13d054f1a392206459091af4a1  $RUNNER_TEMP/reviewdog.tar.gz" | sha256sum -c -
+          tar xzf "$RUNNER_TEMP/reviewdog.tar.gz" -C "$bin" reviewdog
+          echo "$bin" >> "$GITHUB_PATH"
+          PATH="$bin:$PATH" bash .github/ci/iteration.sh
+
       - name: Prepare an isolated Git diff for routing tests
         run: python3 -B .github/ci/test_ci.py --fixtures "$RUNNER_TEMP/path-tests"
 

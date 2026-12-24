@@ -3,6 +3,7 @@ import gzip
 import json
 import os
 from pathlib import Path
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -26,6 +27,8 @@ def path_cases():
         ("docs/setup.md", set()),
         ("rustfmt.toml", {"format"}),
         ("scripts/fmt.sh", {"format"}),
+        (".github/ci/functional-iteration.yml", {"format"}),
+        (".github/ci/iteration.sh", {"format"}),
         ("server/myctx/src/main.rs", server | {"format"}),
         ("webapp/myctx-web/src/main.rs", {"format", "webapp"}),
         ("scripts/docs.py", set()),
@@ -197,6 +200,37 @@ class Routing(unittest.TestCase):
 
 
 class RepositoryChecks(unittest.TestCase):
+    @unittest.skipUnless(all(shutil.which(tool) for tool in ("ast-grep", "jq", "reviewdog")), "requires iteration tools")
+    def test_iteration_rejects_only_new_loop_headers(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            subprocess.run(["git", "init", "-q"], cwd=root, check=True)
+            source = root / "existing.rs"
+            source.write_text("fn f() {\n    for x in xs {\n        old(x);\n    }\n}\n")
+            subprocess.run(["git", "add", "."], cwd=root, check=True)
+            base = subprocess.check_output(["git", "write-tree"], cwd=root, text=True).strip()
+
+            def check_loops():
+                subprocess.run(["git", "add", "."], cwd=root, check=True)
+                return subprocess.run(
+                    ["bash", ROOT / ".github/ci/iteration.sh"], cwd=root, env=dict(os.environ, BASE_SHA=base),
+                    text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                )
+
+            source.write_text(source.read_text().replace("old(x);", "new(x);"))
+            added = root / "new file.rs"
+            added.write_text('fn g() { xs.iter().for_each(f); } // while ready {}\nconst S: &str = "for x in xs {}";\n')
+            clean = check_loops()
+            self.assertEqual(clean.returncode, 0, clean.stdout)
+
+            source.write_text(source.read_text().replace("new(x);", "while ready() { new(x); }"))
+            added.write_text("fn g() {\n    for x in xs { f(x); }\n    while let Some(x) = next() { f(x); }\n}\n")
+            result = check_loops()
+            self.assertEqual(result.returncode, 1, result.stdout)
+            self.assertEqual(result.stdout.count("prefer-functional-iteration"), 3, result.stdout)
+            for location in ("existing.rs:3:", "new file.rs:2:", "new file.rs:3:"):
+                self.assertIn(location, result.stdout)
+
     def test_latest_stable_git_tag(self):
         tags = ["v1.9.0", "v1.10.0", "v2.0.0-rc.1", "unrelated"]
         self.assertEqual(release.stable_tag(tags), "v1.10.0")
