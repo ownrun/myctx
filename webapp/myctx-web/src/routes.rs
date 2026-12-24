@@ -572,45 +572,43 @@ impl ConsoleRoute {
         let mut expiring = false;
         let mut archived = false;
 
-        for (k, v) in form_urlencoded::parse(raw.as_bytes()) {
-            match k.as_ref() {
-                "tab" => tab = Some(v.into_owned()),
-                "document" => document = Some(v.into_owned()),
-                "item" => legacy_item = Some(v.into_owned()),
-                "space" => space = Some(v.into_owned()),
-                "q" => query = Some(v.into_owned()),
-                "tag" => tag = Some(v.into_owned()),
-                "tags" => tags_csv = Some(v.into_owned()),
-                "origin" => origin = Some(v.into_owned()),
-                "src" => src_prefix = Some(v.into_owned()),
-                "sort" => sort = Some(v.into_owned()),
-                "hmode" => hmode = Some(v.into_owned()),
-                "v" => ver_param = Some(v.into_owned()),
-                "cmp" => cmp_param = Some(v.into_owned()),
-                "expiring" => {
-                    let norm = v.trim();
-                    expiring = norm == "1" || norm.eq_ignore_ascii_case("true");
-                }
-                "archived" => {
-                    let norm = v.trim();
-                    archived = norm == "1" || norm.eq_ignore_ascii_case("true");
-                }
-                "kind" => kind = Some(v.into_owned()),
-                "circle" => circle = Some(v.into_owned()),
-                "action" => action = Some(v.into_owned()),
-                "agent" => agent = Some(v.into_owned()),
-                "field" => field = Some(v.into_owned()),
-                "selected" => selected = Some(v.into_owned()),
-                "connection" => connection = Some(v.into_owned()),
-                "view" => view = Some(v.into_owned()),
-                "approval" => approval = Some(v.into_owned()),
-                "audit" => audit = Some(v.into_owned()),
-                "source" => source = Some(v.into_owned()),
-                "status" => status = Some(v.into_owned()),
-                "link" => link = Some(v.into_owned()),
-                _ => {}
+        form_urlencoded::parse(raw.as_bytes()).for_each(|(k, v)| match k.as_ref() {
+            "tab" => tab = Some(v.into_owned()),
+            "document" => document = Some(v.into_owned()),
+            "item" => legacy_item = Some(v.into_owned()),
+            "space" => space = Some(v.into_owned()),
+            "q" => query = Some(v.into_owned()),
+            "tag" => tag = Some(v.into_owned()),
+            "tags" => tags_csv = Some(v.into_owned()),
+            "origin" => origin = Some(v.into_owned()),
+            "src" => src_prefix = Some(v.into_owned()),
+            "sort" => sort = Some(v.into_owned()),
+            "hmode" => hmode = Some(v.into_owned()),
+            "v" => ver_param = Some(v.into_owned()),
+            "cmp" => cmp_param = Some(v.into_owned()),
+            "expiring" => {
+                let norm = v.trim();
+                expiring = norm == "1" || norm.eq_ignore_ascii_case("true");
             }
-        }
+            "archived" => {
+                let norm = v.trim();
+                archived = norm == "1" || norm.eq_ignore_ascii_case("true");
+            }
+            "kind" => kind = Some(v.into_owned()),
+            "circle" => circle = Some(v.into_owned()),
+            "action" => action = Some(v.into_owned()),
+            "agent" => agent = Some(v.into_owned()),
+            "field" => field = Some(v.into_owned()),
+            "selected" => selected = Some(v.into_owned()),
+            "connection" => connection = Some(v.into_owned()),
+            "view" => view = Some(v.into_owned()),
+            "approval" => approval = Some(v.into_owned()),
+            "audit" => audit = Some(v.into_owned()),
+            "source" => source = Some(v.into_owned()),
+            "status" => status = Some(v.into_owned()),
+            "link" => link = Some(v.into_owned()),
+            _ => {}
+        });
 
         if let Some(id) = document
             .or(legacy_item)
@@ -806,17 +804,16 @@ impl ConsoleRoute {
             _ => {
                 let mut parsed_tags: Vec<String> = Vec::new();
                 if let Some(csv) = tags_csv {
-                    for part in csv.split(',') {
-                        if parsed_tags.len() >= MAX_FILTER_TAGS {
-                            break;
-                        }
-                        if let Ok(valid) = Tag::try_new(part) {
+                    csv.split(',').for_each(|part| {
+                        if parsed_tags.len() < MAX_FILTER_TAGS
+                            && let Ok(valid) = Tag::try_new(part)
+                        {
                             let inner = valid.into_inner();
                             if !parsed_tags.contains(&inner) {
                                 parsed_tags.push(inner);
                             }
                         }
-                    }
+                    });
                 }
                 if let Some(single) = tag
                     && parsed_tags.len() < MAX_FILTER_TAGS
@@ -932,17 +929,17 @@ pub fn extract_url_flash(search: &str) -> Option<(FlashKind, String)> {
     let raw = search.strip_prefix('?').unwrap_or(search);
     let mut err_msg = None;
     let mut ok_msg = None;
-    for (k, v) in form_urlencoded::parse(raw.as_bytes()) {
+    form_urlencoded::parse(raw.as_bytes()).for_each(|(k, v)| {
         let trimmed = v.trim();
         if trimmed.is_empty() || trimmed.len() > 500 || trimmed.chars().any(char::is_control) {
-            continue;
+            return;
         }
         if k == "err" && err_msg.is_none() {
             err_msg = Some(trimmed.to_string());
         } else if k == "msg" && ok_msg.is_none() {
             ok_msg = Some(trimmed.to_string());
         }
-    }
+    });
     if let Some(msg) = err_msg {
         Some((FlashKind::Err, msg))
     } else {
@@ -965,16 +962,12 @@ pub fn is_auth_redirect_error(err: &ApiClientError) -> bool {
 /// `ConsoleRoute::canonicalize_search` never smuggle `?draft=` tokens.
 pub fn extract_draft_token(search: &str) -> Option<String> {
     let raw = search.strip_prefix('?').unwrap_or(search);
-    for (k, v) in form_urlencoded::parse(raw.as_bytes()) {
-        if k == "draft" {
-            let trimmed = v.trim();
-            if !trimmed.is_empty() && trimmed.len() <= 256 && !trimmed.chars().any(char::is_control)
-            {
-                return Some(trimmed.to_string());
-            }
-        }
-    }
-    None
+    form_urlencoded::parse(raw.as_bytes())
+        .filter(|(k, _)| k == "draft")
+        .map(|(_, v)| v.trim().to_string())
+        .find(|token| {
+            !token.is_empty() && token.len() <= 256 && !token.chars().any(char::is_control)
+        })
 }
 
 /// Build a canonical internal `return_to` path, preserving a pending `?draft=` token when present.

@@ -84,10 +84,10 @@ enum SecretFieldsError {
 
 fn validate_secret_rows(rows: &[SecretFieldRow]) -> Result<serde_json::Value, SecretFieldsError> {
     let mut map = serde_json::Map::new();
-    for row in rows {
+    rows.iter().try_for_each(|row| {
         let k = row.key.trim();
         if k.is_empty() {
-            continue;
+            return Ok(());
         }
         if k.chars().count() > MAX_KEY_CHARS {
             return Err(SecretFieldsError::KeyTooLong);
@@ -96,7 +96,8 @@ fn validate_secret_rows(rows: &[SecretFieldRow]) -> Result<serde_json::Value, Se
             return Err(SecretFieldsError::DuplicateKey(k.to_owned()));
         }
         map.insert(k.to_string(), serde_json::Value::String(row.value.clone()));
-    }
+        Ok(())
+    })?;
     if map.is_empty() {
         return Err(SecretFieldsError::Empty);
     }
@@ -108,15 +109,15 @@ fn validate_secret_rows(rows: &[SecretFieldRow]) -> Result<serde_json::Value, Se
 
 fn granted_agents_by_field(approvals: &[SecretApprovalView]) -> BTreeMap<String, Vec<String>> {
     let mut map: BTreeMap<String, Vec<String>> = BTreeMap::new();
-    for row in approvals {
+    approvals.iter().for_each(|row| {
         if row.file_id.is_some() {
-            continue;
+            return;
         }
         if !matches!(
             row.decision,
             ApprovalDecision::Always | ApprovalDecision::Once
         ) {
-            continue;
+            return;
         }
         let field_key = row.key.clone();
         let name = row
@@ -135,7 +136,7 @@ fn granted_agents_by_field(approvals: &[SecretApprovalView]) -> BTreeMap<String,
         if !list.contains(&name) {
             list.push(name);
         }
-    }
+    });
     map
 }
 

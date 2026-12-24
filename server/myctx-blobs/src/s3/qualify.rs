@@ -275,9 +275,9 @@ pub async fn run_s3_provider_qualification(
                 .await
                 .context("qualification: ListObjectsV2 failed")?;
             pages += 1;
-            for obj in page.objects {
+            page.objects.into_iter().for_each(|obj| {
                 listed_keys.push(obj.key);
-            }
+            });
             if !page.is_truncated {
                 break;
             }

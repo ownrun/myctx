@@ -40,7 +40,7 @@ fn merge_effective_people(
     current_username: &str,
 ) -> Vec<EffectivePerson> {
     let mut map: BTreeMap<String, EffectivePerson> = BTreeMap::new();
-    for m in &doc.members {
+    doc.members.iter().for_each(|m| {
         map.insert(
             m.member.clone(),
             EffectivePerson {
@@ -51,18 +51,18 @@ fn merge_effective_people(
                 via_circles: Vec::new(),
             },
         );
-    }
+    });
 
-    for linked in &doc.circles {
+    doc.circles.iter().for_each(|linked| {
         let Some(circle_info) = all_circles.iter().find(|c| c.name == linked.circle) else {
-            continue;
+            return;
         };
         let circle_cap = if linked.access == "write" {
             "write"
         } else {
             "read"
         };
-        for cm in &circle_info.members {
+        circle_info.members.iter().for_each(|cm| {
             let inherited = if cm.role == "read" {
                 "read"
             } else {
@@ -83,8 +83,8 @@ fn merge_effective_people(
             entry
                 .via_circles
                 .push((linked.circle.clone(), inherited.to_string()));
-        }
-    }
+        });
+    });
 
     let mut out: Vec<EffectivePerson> = map.into_values().collect();
     out.sort_by(|a, b| {
@@ -740,7 +740,7 @@ pub fn AccessPanel(
                     .checked(is_checked(&me)),
             );
         }
-        for c in &circles_list {
+        circles_list.iter().for_each(|c| {
             if c.archived_at.is_none()
                 && (matches!(c.my_role.as_str(), "owner" | "write") || c.name == cur)
                 && seen.insert(c.name.clone())
@@ -757,7 +757,7 @@ pub fn AccessPanel(
                         .checked(is_checked(&c.name)),
                 );
             }
-        }
+        });
         if !cur.is_empty() && seen.insert(cur.clone()) {
             opts.push(
                 DropdownOption::new(cur.clone(), cur.clone())

@@ -178,39 +178,47 @@ impl Lcb2StreamEncryptor {
     /// one subsequent byte follows and `is_final` is strictly `false`.
     pub fn push_plaintext(&mut self, mut data: &[u8], out: &mut Vec<u8>) -> Result<(), BlobError> {
         let chunk_len = LCB2_CHUNK_BYTES as usize;
-        while !data.is_empty() {
-            // Copy up to enough bytes to either fill `chunk_len + 1` or consume `data`.
-            let target = chunk_len + 1;
-            let take = if self.pending.len() < target {
-                (target - self.pending.len()).min(data.len())
-            } else {
-                0
-            };
-            if take > 0 {
-                let next_total = self.plaintext_len.checked_add(take as u64).ok_or_else(|| {
-                    BlobError::PayloadTooLarge("File exceeds maximum size.".to_string())
-                })?;
-                if next_total > self.max_bytes {
-                    return Err(BlobError::PayloadTooLarge(format!(
-                        "File exceeds maximum allowed size of {} bytes.",
-                        self.max_bytes
-                    )));
-                }
-                if lcb2_ciphertext_len(next_total).is_none() {
-                    return Err(BlobError::PayloadTooLarge(
-                        "File exceeds LCB2 maximum plaintext size.".to_string(),
-                    ));
-                }
-                self.plaintext_len = next_total;
-                self.pending.extend_from_slice(&data[..take]);
-                data = &data[take..];
+        std::iter::from_fn(|| {
+            if data.is_empty() {
+                return None;
             }
+            let mut push_next = || {
+                // Copy up to enough bytes to either fill `chunk_len + 1` or consume `data`.
+                let target = chunk_len + 1;
+                let take = if self.pending.len() < target {
+                    (target - self.pending.len()).min(data.len())
+                } else {
+                    0
+                };
+                if take > 0 {
+                    let next_total =
+                        self.plaintext_len.checked_add(take as u64).ok_or_else(|| {
+                            BlobError::PayloadTooLarge("File exceeds maximum size.".to_string())
+                        })?;
+                    if next_total > self.max_bytes {
+                        return Err(BlobError::PayloadTooLarge(format!(
+                            "File exceeds maximum allowed size of {} bytes.",
+                            self.max_bytes
+                        )));
+                    }
+                    if lcb2_ciphertext_len(next_total).is_none() {
+                        return Err(BlobError::PayloadTooLarge(
+                            "File exceeds LCB2 maximum plaintext size.".to_string(),
+                        ));
+                    }
+                    self.plaintext_len = next_total;
+                    self.pending.extend_from_slice(&data[..take]);
+                    data = &data[take..];
+                }
 
-            if self.pending.len() > chunk_len {
-                self.emit_one_non_final_chunk(out)?;
-            }
-        }
-        Ok(())
+                if self.pending.len() > chunk_len {
+                    self.emit_one_non_final_chunk(out)?;
+                }
+                Ok(())
+            };
+            Some(push_next())
+        })
+        .collect()
     }
 
     fn emit_one_non_final_chunk(&mut self, out: &mut Vec<u8>) -> Result<(), BlobError> {
@@ -242,9 +250,8 @@ impl Lcb2StreamEncryptor {
     /// footer into `out`.
     pub fn finish(mut self, out: &mut Vec<u8>) -> Result<Lcb2EncryptedStreamSummary, BlobError> {
         let chunk_len = LCB2_CHUNK_BYTES as usize;
-        while self.pending.len() > chunk_len {
-            self.emit_one_non_final_chunk(out)?;
-        }
+        let non_final_chunks = self.pending.len().saturating_sub(1) / chunk_len;
+        (0..non_final_chunks).try_for_each(|_| self.emit_one_non_final_chunk(out))?;
 
         self.hasher.update(&self.pending);
         let aad = build_record_aad(

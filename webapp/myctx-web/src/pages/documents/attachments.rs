@@ -1632,15 +1632,15 @@ pub fn AttachmentsPanel(
 
     let file_agents_map = Memo::new(move |_| {
         let mut map: BTreeMap<Uuid, Vec<String>> = BTreeMap::new();
-        for row in file_approvals.get() {
+        file_approvals.get().into_iter().for_each(|row| {
             let Some(fid) = row.file_id else {
-                continue;
+                return;
             };
             if !matches!(
                 row.decision,
                 ApprovalDecision::Always | ApprovalDecision::Once
             ) {
-                continue;
+                return;
             }
             let name = row
                 .custom_name
@@ -1658,7 +1658,7 @@ pub fn AttachmentsPanel(
             if !list.contains(&name) {
                 list.push(name);
             }
-        }
+        });
         map
     });
 
@@ -2213,7 +2213,7 @@ pub fn AttachmentsPanel(
                     let mut pdf_count = 0usize;
                     let mut img_count = 0usize;
                     let mut other_count = 0usize;
-                    for f in &list {
+                    list.iter().for_each(|f| {
                         let m = f.mime_type.to_ascii_lowercase();
                         if m == "application/pdf" || f.filename.to_ascii_lowercase().ends_with(".pdf") {
                             pdf_count += 1;
@@ -2222,7 +2222,7 @@ pub fn AttachmentsPanel(
                         } else {
                             other_count += 1;
                         }
-                    }
+                    });
                     view! {
                         <div class="files-toolbar">
                             <div class="files-filter-pills" role="group" aria-label="Filter by file type">

@@ -906,20 +906,20 @@ async fn s3_list_blobs_page(
         .map_err(|e| BlobError::Internal(anyhow::anyhow!("S3 ListObjectsV2 failed: {e}")))?;
 
     let mut entries = Vec::with_capacity(page.objects.len());
-    for obj in page.objects {
+    page.objects.into_iter().for_each(|obj| {
         let Some(rel) = obj.key.strip_prefix(&blobs_prefix) else {
-            continue;
+            return;
         };
         let parts: Vec<&str> = rel.split('/').collect();
         if parts.len() != 3 {
-            continue;
+            return;
         }
         let Ok(blob_id) = BlobId::parse_canonical(parts[2]) else {
-            continue;
+            return;
         };
         let (expected_hh, expected_jj) = blob_id.shard_components();
         if parts[0] != expected_hh || parts[1] != expected_jj {
-            continue;
+            return;
         }
         entries.push(BlobListEntry {
             blob_ref: BlobRef::StoreV1 {
@@ -930,7 +930,7 @@ async fn s3_list_blobs_page(
             size_bytes: obj.size,
             modified_at: obj.last_modified,
         });
-    }
+    });
 
     Ok(BlobListPage {
         entries,
@@ -946,13 +946,14 @@ async fn s3_delete_blobs_batch(
 ) -> Result<BlobDeleteBatchResult, BlobError> {
     let mut key_to_ref: HashMap<String, BlobRef> = HashMap::with_capacity(blobs.len());
     let mut keys: Vec<String> = Vec::with_capacity(blobs.len());
-    for b in blobs {
+    blobs.iter().try_for_each(|b| {
         let blob_id = extract_encrypted_blob_id(store_name, b)?;
         let key = store_config.blob_object_key(blob_id);
         if key_to_ref.insert(key.clone(), b.clone()).is_none() {
             keys.push(key);
         }
-    }
+        Ok::<_, BlobError>(())
+    })?;
 
     let mut out = BlobDeleteBatchResult::default();
     for chunk in keys.chunks(MAX_DELETE_OBJECTS_BATCH) {
@@ -962,20 +963,20 @@ async fn s3_delete_blobs_batch(
             .map_err(|e| BlobError::Internal(anyhow::anyhow!("S3 DeleteObjects failed: {e}")))?;
         let mut accounted: std::collections::HashSet<String> =
             std::collections::HashSet::with_capacity(res.deleted.len() + res.errors.len());
-        for del_key in res.deleted {
+        res.deleted.into_iter().for_each(|del_key| {
             accounted.insert(del_key.clone());
             if let Some(bref) = key_to_ref.get(&del_key) {
                 out.deleted.push(bref.clone());
             }
-        }
-        for err in res.errors {
+        });
+        res.errors.into_iter().for_each(|err| {
             accounted.insert(err.key.clone());
             if let Some(bref) = key_to_ref.get(&err.key) {
                 out.failed
                     .push((bref.clone(), format!("{}: {}", err.code, err.message)));
             }
-        }
-        for req_key in chunk {
+        });
+        chunk.iter().for_each(|req_key| {
             if !accounted.contains(req_key)
                 && let Some(bref) = key_to_ref.get(req_key)
             {
@@ -984,7 +985,7 @@ async fn s3_delete_blobs_batch(
                     "key omitted from S3 DeleteObjects response".to_string(),
                 ));
             }
-        }
+        });
     }
     Ok(out)
 }

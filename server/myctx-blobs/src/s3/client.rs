@@ -433,17 +433,19 @@ impl S3Client {
         }
         let mut sorted: Vec<CompletedPart> = parts.to_vec();
         sorted.sort_by_key(|p| p.part_number);
-        for pair in sorted.windows(2) {
+        sorted.windows(2).try_for_each(|pair| {
             if pair[0].part_number == pair[1].part_number {
                 return Err(S3Error::Protocol(format!(
                     "duplicate part_number {} in CompleteMultipartUpload",
                     pair[0].part_number
                 )));
             }
-        }
-        for part in &mut sorted {
+            Ok::<_, S3Error>(())
+        })?;
+        sorted.iter_mut().try_for_each(|part| {
             part.etag = normalize_etag(&part.etag)?;
-        }
+            Ok::<_, S3Error>(())
+        })?;
 
         let xml_body = build_complete_multipart_xml(&sorted)?;
         let extra_headers = vec![
@@ -637,14 +639,14 @@ impl S3Client {
                 .collect();
             encoded_pairs.sort();
             url.push('?');
-            for (idx, (k, v)) in encoded_pairs.iter().enumerate() {
+            encoded_pairs.iter().enumerate().for_each(|(idx, (k, v))| {
                 if idx > 0 {
                     url.push('&');
                 }
                 url.push_str(k);
                 url.push('=');
                 url.push_str(v);
-            }
+            });
         }
 
         Ok((url, host_header))
@@ -688,9 +690,9 @@ impl S3Client {
 
         let mut headers_to_sign: Vec<(&str, &str)> = Vec::with_capacity(extra_headers.len() + 1);
         headers_to_sign.push(("host", host_header));
-        for (k, v) in extra_headers {
+        extra_headers.iter().for_each(|(k, v)| {
             headers_to_sign.push((*k, v.as_str()));
-        }
+        });
 
         let signable_req = SignableRequest::new(
             method.as_str(),
@@ -705,14 +707,15 @@ impl S3Client {
             .into_parts();
 
         let mut header_map = HeaderMap::new();
-        for (k, v) in extra_headers {
+        extra_headers.iter().try_for_each(|(k, v)| {
             let name = HeaderName::from_bytes(k.as_bytes())
                 .map_err(|e| S3Error::Protocol(format!("invalid header name {k:?}: {e}")))?;
             let val = HeaderValue::from_str(v)
                 .map_err(|e| S3Error::Protocol(format!("invalid header value for {k:?}: {e}")))?;
             header_map.insert(name, val);
-        }
-        for (k, v) in instructions.headers() {
+            Ok::<_, S3Error>(())
+        })?;
+        instructions.headers().into_iter().try_for_each(|(k, v)| {
             let name = HeaderName::from_bytes(k.as_bytes())
                 .map_err(|e| S3Error::Signing(format!("invalid signed header name {k:?}: {e}")))?;
             let mut val = HeaderValue::from_str(v)
@@ -723,7 +726,8 @@ impl S3Client {
                 val.set_sensitive(true);
             }
             header_map.insert(name, val);
-        }
+            Ok::<_, S3Error>(())
+        })?;
         Ok(header_map)
     }
 

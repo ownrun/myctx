@@ -314,15 +314,15 @@ pub fn hit_sender_label(hit: &EmailFeedHitView) -> String {
                 .map(|m| extract_sender_display(&m.from))
                 .collect()
         };
-        for p in raw_list {
+        raw_list.into_iter().for_each(|p| {
             let clean = p.trim();
             if clean.is_empty() {
-                continue;
+                return;
             }
             if seen.insert(clean.to_ascii_lowercase()) {
                 names.push(clean.to_string());
             }
-        }
+        });
         if names.is_empty() {
             return extract_sender_display(&hit.from);
         }
@@ -383,10 +383,10 @@ pub fn apply_thread_import_result(
     space: &str,
 ) {
     let src_id = msg.source_id;
-    for m in &mut msg.thread_messages {
+    msg.thread_messages.iter_mut().for_each(|m| {
         let mk = member_preview_key(src_id, m);
         if !covered_keys.contains(&mk) {
-            continue;
+            return;
         }
         // Preserve already-imported member associations instead of overwriting them.
         if m.existing_document_id.is_none() {
@@ -394,7 +394,7 @@ pub fn apply_thread_import_result(
             m.existing_document_id = Some(doc_id);
             m.existing_space = Some(space.to_string());
         }
-    }
+    });
     recompute_thread_aggregate(msg);
     if msg.existing_document_id.is_none() {
         msg.existing_document_id = Some(doc_id);
@@ -431,14 +431,12 @@ pub fn compute_status_counts(messages: &[EmailFeedHitView]) -> EmailFeedCountsVi
         total: messages.len(),
         ..EmailFeedCountsView::default()
     };
-    for m in messages {
-        match m.import_status {
-            EmailImportStatusWire::New => counts.new += 1,
-            EmailImportStatusWire::Imported => counts.imported += 1,
-            EmailImportStatusWire::Dismissed => counts.dismissed += 1,
-            EmailImportStatusWire::Archived => counts.archived += 1,
-        }
-    }
+    messages.iter().for_each(|m| match m.import_status {
+        EmailImportStatusWire::New => counts.new += 1,
+        EmailImportStatusWire::Imported => counts.imported += 1,
+        EmailImportStatusWire::Dismissed => counts.dismissed += 1,
+        EmailImportStatusWire::Archived => counts.archived += 1,
+    });
     counts
 }
 

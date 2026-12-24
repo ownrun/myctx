@@ -144,20 +144,15 @@ impl CircleMutationState {
         mut fetched: CirclesListResponse,
         current: Option<&CirclesListResponse>,
     ) -> CirclesListResponse {
-        let reconciled: Vec<String> = self
-            .reconciling
-            .keys()
-            .filter(|name| {
-                let cur = self.active_epochs.get(*name).copied().unwrap_or(0);
-                let started = started_epochs.get(*name).copied().unwrap_or(0);
-                cur == started
-            })
-            .cloned()
-            .collect();
-        for name in reconciled {
-            self.reconciling.remove(&name);
-            self.locked.remove(&name);
-        }
+        self.reconciling.retain(|name, _| {
+            let cur = self.active_epochs.get(name).copied().unwrap_or(0);
+            let started = started_epochs.get(name).copied().unwrap_or(0);
+            let reconciled = cur == started;
+            if reconciled {
+                self.locked.remove(name);
+            }
+            !reconciled
+        });
 
         let Some(prev) = current else {
             return fetched;
@@ -165,15 +160,17 @@ impl CircleMutationState {
         let prev_by_name: HashMap<&str, &CircleView> =
             prev.circles.iter().map(|c| (c.name.as_str(), c)).collect();
 
-        for (name, &applied_epoch) in &self.applied_epochs {
-            let started_epoch = started_epochs.get(name).copied().unwrap_or(0);
-            if applied_epoch > started_epoch && !self.reconciling.contains_key(name) {
-                fetched.circles.retain(|c| c.name != *name);
-                if let Some(local) = prev_by_name.get(name.as_str()) {
-                    fetched.circles.push((*local).clone());
+        self.applied_epochs
+            .iter()
+            .for_each(|(name, &applied_epoch)| {
+                let started_epoch = started_epochs.get(name).copied().unwrap_or(0);
+                if applied_epoch > started_epoch && !self.reconciling.contains_key(name) {
+                    fetched.circles.retain(|c| c.name != *name);
+                    if let Some(local) = prev_by_name.get(name.as_str()) {
+                        fetched.circles.push((*local).clone());
+                    }
                 }
-            }
-        }
+            });
         fetched.circles.sort_by(|a, b| a.name.cmp(&b.name));
         fetched
     }

@@ -19,22 +19,20 @@ use super::dir::{DirIdentity, SafeDir, safe_dir_ancestor_identities};
 /// `symlink_metadata` so dangling symlinks are detected rather than skipped.
 #[cfg(unix)]
 fn nearest_existing_ancestor(path: &Path) -> Result<Option<&Path>> {
-    for anc in path.ancestors().skip(1) {
-        match fs::symlink_metadata(anc) {
-            Ok(_) => return Ok(Some(anc)),
-            Err(err) if err.kind() == ErrorKind::NotFound => {}
-            Err(err) => {
-                return Err(err).with_context(|| {
-                    format!(
-                        "failed inspecting ancestor {} of {}",
-                        anc.display(),
-                        path.display()
-                    )
-                });
-            }
-        }
-    }
-    Ok(None)
+    path.ancestors()
+        .skip(1)
+        .find_map(|anc| match fs::symlink_metadata(anc) {
+            Ok(_) => Some(Ok(anc)),
+            Err(err) if err.kind() == ErrorKind::NotFound => None,
+            Err(err) => Some(Err(err).with_context(|| {
+                format!(
+                    "failed inspecting ancestor {} of {}",
+                    anc.display(),
+                    path.display()
+                )
+            })),
+        })
+        .transpose()
 }
 
 /// Open an existing local store root for Stage 2 overlap inspection (`Ok(None)` strictly on
@@ -72,7 +70,7 @@ fn canonical_ancestor_identities(
         )
     })?;
     let mut ids = HashSet::new();
-    for anc in canon.ancestors() {
+    canon.ancestors().into_iter().try_for_each(|anc| {
         let meta = fs::metadata(anc).with_context(|| {
             format!(
                 "{stage} failed statting ancestor {} of local store {store_name:?} at {}",
@@ -81,7 +79,8 @@ fn canonical_ancestor_identities(
             )
         })?;
         ids.insert(DirIdentity::from_metadata(&meta));
-    }
+        anyhow::Ok(())
+    })?;
     Ok(ids)
 }
 
@@ -138,9 +137,9 @@ pub fn validate_local_store_dirfd_overlaps(stores: &[(StoreName, PathBuf)]) -> R
     }
 
     let mut opened: Vec<(&StoreName, SafeDir, Vec<DirIdentity>)> = Vec::with_capacity(stores.len());
-    for (name, path) in stores {
+    stores.iter().try_for_each(|(name, path)| {
         let Some(dir) = open_dir_for_overlap(name, path, "Stage 2 overlap check")? else {
-            continue;
+            return anyhow::Ok(());
         };
         let ancestors = safe_dir_ancestor_identities(&dir).with_context(|| {
             format!(
@@ -150,10 +149,11 @@ pub fn validate_local_store_dirfd_overlaps(stores: &[(StoreName, PathBuf)]) -> R
             )
         })?;
         opened.push((name, dir, ancestors));
-    }
+        anyhow::Ok(())
+    })?;
 
     let mut root_ids: HashMap<DirIdentity, (&StoreName, &Path)> = HashMap::new();
-    for (name, dir, _) in &opened {
+    opened.iter().try_for_each(|(name, dir, _)| {
         if let Some((other_name, other_path)) = root_ids.insert(dir.identity(), (*name, dir.path()))
         {
             bail!(
@@ -165,10 +165,11 @@ pub fn validate_local_store_dirfd_overlaps(stores: &[(StoreName, PathBuf)]) -> R
                 dir.identity()
             );
         }
-    }
+        anyhow::Ok(())
+    })?;
 
-    for (name, dir, ancestors) in &opened {
-        for anc in ancestors {
+    opened.iter().try_for_each(|(name, dir, ancestors)| {
+        ancestors.iter().try_for_each(|anc| {
             if let Some((parent_name, parent_path)) = root_ids.get(anc) {
                 bail!(
                     "local store {:?} ({}) is nested inside local store {:?} ({})",
@@ -178,8 +179,9 @@ pub fn validate_local_store_dirfd_overlaps(stores: &[(StoreName, PathBuf)]) -> R
                     parent_path.display()
                 );
             }
-        }
-    }
+            anyhow::Ok(())
+        })
+    })?;
 
     Ok(())
 }
@@ -219,14 +221,14 @@ pub fn validate_pre_create_local_store_dirfd_overlaps(
             target_root,
             "Stage 2 pre-create overlap check",
         )?;
-        for (other_name, other_path) in all_local_roots {
+        all_local_roots.iter().try_for_each(|(other_name, other_path)| {
             if other_name == target_store {
-                continue;
+                return anyhow::Ok(());
             }
             let Some(other_dir) =
                 open_dir_for_overlap(other_name, other_path, "Stage 2 pre-create overlap check")?
             else {
-                continue;
+                return anyhow::Ok(());
             };
             if nearest_ids.contains(&other_dir.identity()) {
                 bail!(
@@ -237,7 +239,8 @@ pub fn validate_pre_create_local_store_dirfd_overlaps(
                     other_path.display()
                 );
             }
-        }
+            anyhow::Ok(())
+        })?;
     }
 
     Ok(())
@@ -273,9 +276,9 @@ pub fn validate_opened_local_store_dirfd_overlaps(
         .into_iter()
         .collect();
 
-    for (other_name, other_path) in sibling_roots {
+    sibling_roots.iter().try_for_each(|(other_name, other_path)| {
         if other_name == target_store {
-            continue;
+            return anyhow::Ok(());
         }
         match open_dir_for_overlap(other_name, other_path, "Stage 2 post-open overlap check")? {
             Some(other_dir) => {
@@ -316,7 +319,8 @@ pub fn validate_opened_local_store_dirfd_overlaps(
                 }
             }
         }
-    }
+        anyhow::Ok(())
+    })?;
 
     Ok(())
 }

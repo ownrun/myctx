@@ -83,7 +83,7 @@ pub fn next_deadline_delay_ms(
     max_interval_ms: u32,
 ) -> Option<u32> {
     let mut soonest: Option<f64> = None;
-    for target in deadlines_ms {
+    deadlines_ms.into_iter().for_each(|target| {
         if target.is_finite() && target > now_ms {
             let delta = target - now_ms;
             soonest = Some(match soonest {
@@ -91,7 +91,7 @@ pub fn next_deadline_delay_ms(
                 None => delta,
             });
         }
-    }
+    });
     let delta = soonest?;
     // Add 50ms cushion so `Date::now()` is strictly past the deadline when the timer fires.
     let target_delay = (delta.ceil() + 50.0).clamp(50.0, f64::from(max_interval_ms));
@@ -223,33 +223,33 @@ where
     let mut order: Vec<Id> = Vec::new();
     let mut buckets: HashMap<Id, Vec<SecretApprovalView>> = HashMap::new();
 
-    for row in rows {
+    rows.iter().for_each(|row| {
         // For the shared-secrets field directory, ignore pending rows before grouping so
         // `first` always represents a granted secret key rather than a pending request.
         if !include_pending_only && row.decision.is_pending() {
-            continue;
+            return;
         }
         let key = key_fn(row);
         if !buckets.contains_key(&key) {
             order.push(key.clone());
         }
         buckets.entry(key).or_default().push(row.clone());
-    }
+    });
 
     let mut out = Vec::new();
-    for key in order {
+    order.into_iter().for_each(|key| {
         let Some(group_rows) = buckets.remove(&key) else {
-            continue;
+            return;
         };
         let Some(first) = group_rows.first().cloned() else {
-            continue;
+            return;
         };
         let mut granted = 0usize;
         let mut pending = 0usize;
         let mut related: Vec<SecretApprovalView> = Vec::new();
         let mut seen_related: Vec<RelId> = Vec::new();
 
-        for row in &group_rows {
+        group_rows.iter().for_each(|row| {
             if row.decision.is_pending() {
                 pending += 1;
             } else {
@@ -260,9 +260,9 @@ where
                     related.push(row.clone());
                 }
             }
-        }
+        });
         if !include_pending_only && granted == 0 {
-            continue;
+            return;
         }
         let label = label_fn(&group_rows, &first);
         out.push(ApprovalGroup {
@@ -274,7 +274,7 @@ where
             granted,
             pending,
         });
-    }
+    });
     out
 }
 
@@ -351,12 +351,14 @@ pub(super) fn format_deadline_iso(raw: &str) -> String {
     }
     let date = js_sys::Date::new(&JsValue::from_f64(ms));
     let opts = js_sys::Object::new();
-    for (key, val) in [("dateStyle", "medium"), ("timeStyle", "medium")] {
-        myctx_ui::report_browser_error(
-            js_sys::Reflect::set(&opts, &JsValue::from_str(key), &JsValue::from_str(val)),
-            "format deadline option",
-        );
-    }
+    [("dateStyle", "medium"), ("timeStyle", "medium")]
+        .into_iter()
+        .for_each(|(key, val)| {
+            myctx_ui::report_browser_error(
+                js_sys::Reflect::set(&opts, &JsValue::from_str(key), &JsValue::from_str(val)),
+                "format deadline option",
+            );
+        });
     date.to_locale_string("default", &opts)
         .as_string()
         .unwrap_or_else(|| raw.to_string())

@@ -276,19 +276,23 @@ impl StoreRegistry {
             local_roots.push((name.clone(), local_store.root().to_path_buf()));
             stores.insert(name, ManagedStore::LocalCas(local_store));
         }
-        for (name, enc) in local_encrypted_stores {
-            if stores.contains_key(&name) {
-                bail!("duplicate store name {name:?} in StoreRegistry");
-            }
-            local_roots.push((name.clone(), enc.root().to_path_buf()));
-            stores.insert(name, ManagedStore::LocalEncrypted(enc));
-        }
-        for (name, s3) in s3_stores {
+        local_encrypted_stores
+            .into_iter()
+            .try_for_each(|(name, enc)| {
+                if stores.contains_key(&name) {
+                    bail!("duplicate store name {name:?} in StoreRegistry");
+                }
+                local_roots.push((name.clone(), enc.root().to_path_buf()));
+                stores.insert(name, ManagedStore::LocalEncrypted(enc));
+                anyhow::Ok(())
+            })?;
+        s3_stores.into_iter().try_for_each(|(name, s3)| {
             if stores.contains_key(&name) {
                 bail!("duplicate store name {name:?} in StoreRegistry");
             }
             stores.insert(name, ManagedStore::S3Encrypted(s3));
-        }
+            anyhow::Ok(())
+        })?;
 
         #[cfg(unix)]
         validate_local_store_dirfd_overlaps(&local_roots)?;
@@ -414,7 +418,7 @@ impl StoreRegistry {
     /// and verifies `.myctx-store` readability + `store_id` on every `LocalEncrypted` store.
     /// Cheap and bounded; never decrypts keys or calls S3.
     pub fn verify_local_stores_health(&self) -> Result<(), BlobError> {
-        for (name, managed) in &self.stores {
+        self.stores.iter().try_for_each(|(name, managed)| {
             match managed {
                 ManagedStore::LocalCas(local) => {
                     local.verify_health().map_err(|e| {
@@ -432,7 +436,8 @@ impl StoreRegistry {
                 }
                 ManagedStore::S3Encrypted(_) => {}
             }
-        }
+            Ok::<_, BlobError>(())
+        })?;
         Ok(())
     }
 

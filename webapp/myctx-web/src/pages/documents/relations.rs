@@ -408,7 +408,7 @@ pub fn RelationsPanel(
                     let mut superseded: Vec<RelatedDocumentView> = Vec::new();
                     let mut mentioned: Vec<RelatedDocumentView> = Vec::new();
                     let mut similar: Vec<RelatedDocumentView> = Vec::new();
-                    for item in resp.related {
+                    resp.related.into_iter().for_each(|item| {
                         match item.relation_kind.as_str() {
                             "predecessor" | "supersedes" | "superseded_by" => superseded.push(item),
                             "reference" | "mention" | "mentioned_in" | "backlink" => {
@@ -417,7 +417,7 @@ pub fn RelationsPanel(
                             "shared_tags" => similar.push(item),
                             _ => {}
                         }
-                    }
+                    });
 
                     view! {
                         <>
