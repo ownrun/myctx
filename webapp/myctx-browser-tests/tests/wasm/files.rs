@@ -86,7 +86,7 @@ async fn files_view_shows_personal_circle_space_menu_details_type_filter_chips_a
                     content_file_view(file_id, "home-policy-2026.pdf", "application/pdf");
                 file.size_bytes = Some(245_760);
                 file.description = "Signed renewal".to_string();
-                file.preview_kind = Some("pdf".to_string());
+                file.preview_kind = Some(myctx_wire::content::PreviewKind::Pdf);
                 file.created_at = myctx_browser_tests::fixtures::utc_ts(2026, 12, 20, 0, 0, 0);
 
                 let mut entry = file_list_entry(file, doc_id, "Home insurance 2026", "household");
@@ -222,13 +222,13 @@ async fn files_inline_debounce_cancels_on_revert_and_retry_recovers_after_error(
                 let seed_id =
                     Uuid::parse_str("eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee").unwrap_or(file_id);
                 let mut seed = content_file_view(seed_id, "notes-2026.pdf", "application/pdf");
-                seed.preview_kind = Some("pdf".to_string());
+                seed.preview_kind = Some(myctx_wire::content::PreviewKind::Pdf);
                 seed.created_at = myctx_browser_tests::fixtures::utc_ts(2026, 12, 20, 0, 0, 0);
                 resp.files
                     .push(file_list_entry(seed, doc_id, "Notes Doc", "alice"));
             } else if q.as_deref() == Some("invoice") {
                 let mut file = content_file_view(file_id, "invoice-2026.pdf", "application/pdf");
-                file.preview_kind = Some("pdf".to_string());
+                file.preview_kind = Some(myctx_wire::content::PreviewKind::Pdf);
                 file.created_at = myctx_browser_tests::fixtures::utc_ts(2026, 12, 20, 0, 0, 0);
                 resp.files
                     .push(file_list_entry(file, doc_id, "Invoice Doc", "alice"));

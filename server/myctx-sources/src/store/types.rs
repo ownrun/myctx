@@ -3,6 +3,7 @@ use std::collections::BTreeSet;
 use jiff::Timestamp;
 use myctx_core::error::AppError;
 use myctx_core::types::AuthUser;
+pub use myctx_core::types::{ImapTlsMode, SourceKind, SyncMode};
 use myctx_core::validated::{ImapFolder, Tag, UserId};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
@@ -20,42 +21,10 @@ const MAX_FOLDERS: usize = 20;
 pub const MAX_TAGS: usize = 20;
 const MAX_SENDER_RULES: usize = 50;
 
-/// Supported ingestion source connector kinds persisted in `ingest.sources.kind`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum SourceKind {
-    #[default]
-    Imap,
-    Paperless,
-}
-
-impl SourceKind {
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            Self::Imap => SOURCE_KIND_IMAP,
-            Self::Paperless => SOURCE_KIND_PAPERLESS,
-        }
-    }
-
-    pub fn parse(raw: &str) -> Result<Self, AppError> {
-        match raw {
-            SOURCE_KIND_IMAP => Ok(Self::Imap),
-            SOURCE_KIND_PAPERLESS => Ok(Self::Paperless),
-            other => Err(AppError::Internal(anyhow::anyhow!(
-                "unsupported ingest source kind {other:?}"
-            ))),
-        }
-    }
-
-    pub fn parse_user_input(raw: &str) -> Result<Self, AppError> {
-        match raw.trim().to_ascii_lowercase().as_str() {
-            "" | SOURCE_KIND_IMAP => Ok(Self::Imap),
-            SOURCE_KIND_PAPERLESS => Ok(Self::Paperless),
-            other => Err(AppError::BadRequest(format!(
-                "Unsupported connector kind {other:?}; expected 'imap' or 'paperless'."
-            ))),
-        }
-    }
+pub fn parse_db_source_kind(raw: &str) -> Result<SourceKind, AppError> {
+    raw.parse::<SourceKind>().map_err(|_err| {
+        AppError::Internal(anyhow::anyhow!("unsupported ingest source kind {raw:?}"))
+    })
 }
 
 /// A source belongs to an immutable user ID. Audit records also carry the current username.
@@ -93,67 +62,6 @@ pub enum CredentialUpdate {
     KeepExistingPaperless,
     /// Replace Paperless-ngx credentials with a newly entered API token.
     ReplacePaperless(PaperlessCredentials),
-}
-
-/// Supported TLS transport modes for IMAP (plaintext IMAP is intentionally disallowed).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum ImapTlsMode {
-    /// Implicit TLS over port 993 (IMAPS).
-    #[default]
-    Implicit,
-    /// Opportunistic-forbidden mandatory STARTTLS upgrade (typically port 143).
-    StartTls,
-}
-
-impl ImapTlsMode {
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::Implicit => "implicit",
-            Self::StartTls => "starttls",
-        }
-    }
-
-    pub fn parse(raw: &str) -> Result<Self, AppError> {
-        match raw.trim().to_ascii_lowercase().as_str() {
-            "" | "implicit" | "imaps" | "tls" => Ok(Self::Implicit),
-            "starttls" => Ok(Self::StartTls),
-            other => Err(AppError::BadRequest(format!(
-                "unsupported TLS mode {other:?}; expected 'implicit' or 'starttls'"
-            ))),
-        }
-    }
-}
-
-/// Background polling mode persisted inside `ingest.sources.config.sync_mode`.
-/// - `Manual`: never auto-polled in the background; active for on-demand MCP `search_emails` /
-///   `get_email` / `import_email` and explicit manual syncs.
-/// - `Auto`: polled periodically by the background scheduler according to `poll_interval_secs`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum SyncMode {
-    Manual,
-    #[default]
-    Auto,
-}
-
-impl SyncMode {
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            Self::Manual => "manual",
-            Self::Auto => "auto",
-        }
-    }
-
-    pub fn parse(raw: &str) -> Result<Self, AppError> {
-        match raw.trim().to_ascii_lowercase().as_str() {
-            "" | "auto" => Ok(Self::Auto),
-            "manual" => Ok(Self::Manual),
-            other => Err(AppError::BadRequest(format!(
-                "unsupported sync_mode {other:?}; expected 'manual' or 'auto'"
-            ))),
-        }
-    }
 }
 
 /// Optional deterministic routing/tagging rule matched against email sender/subject.

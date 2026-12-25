@@ -104,7 +104,7 @@ impl InspectorState {
                                 if seen.insert(r.id) {
                                     let sub = format!(
                                         "{} \u{00B7} {}",
-                                        r.relation_kind.replace('_', " "),
+                                        r.relation_kind.as_str().replace('_', " "),
                                         r.space
                                     );
                                     rows.push((r.id, r.title, sub));

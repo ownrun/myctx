@@ -187,10 +187,9 @@ fn sync_mode_defaults_to_auto_and_roundtrips_manual_json() -> anyhow::Result<()>
         serde_json::json!("manual")
     );
 
-    assert_eq!(SyncMode::parse("manual")?, SyncMode::Manual);
-    assert_eq!(SyncMode::parse("AUTO")?, SyncMode::Auto);
-    assert_eq!(SyncMode::parse("")?, SyncMode::Auto);
-    assert!(SyncMode::parse("hourly").is_err());
+    assert_eq!("manual".parse::<SyncMode>()?, SyncMode::Manual);
+    assert_eq!("AUTO".parse::<SyncMode>()?, SyncMode::Auto);
+    assert!("hourly".parse::<SyncMode>().is_err());
     Ok(())
 }
 

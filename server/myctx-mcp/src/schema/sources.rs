@@ -1,6 +1,9 @@
 use jiff::Timestamp;
 use jiff::civil::Date;
 use myctx_core::error::{AppError, McpErrorCode};
+use myctx_core::types::{
+    EmailImportStatus, ImportEmailStatus, SourceKind, SourceStatusFilter, SyncMode,
+};
 use myctx_sources::sync::ImportThreadMessageInput;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -15,8 +18,7 @@ fn is_zero_u32(v: &u32) -> bool {
 pub struct SearchSourcesInput {
     /// Omit to search all enabled sources.
     pub source_id: Option<String>,
-    /// `imap` or `paperless`.
-    pub kind: Option<String>,
+    pub kind: Option<SourceKind>,
     pub query: Option<String>,
     /// IMAP only.
     pub folder: Option<String>,
@@ -26,8 +28,7 @@ pub struct SearchSourcesInput {
     pub since: Option<String>,
     /// IMAP `YYYY-MM-DD` (exclusive).
     pub before: Option<String>,
-    /// `new`, `imported`, `archived`, `dismissed`, `all`.
-    pub status: Option<String>,
+    pub status: Option<SourceStatusFilter>,
     /// 1..=30 (default 15).
     pub limit: Option<u32>,
 }
@@ -44,7 +45,7 @@ pub struct EmailSearchThreadMember {
     pub has_attachments: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub external_key: Option<String>,
-    pub import_status: &'static str,
+    pub import_status: EmailImportStatus,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub existing_document_id: Option<Uuid>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -56,10 +57,10 @@ pub struct EmailSearchThreadMember {
 pub struct SourceSearchHit {
     pub source_id: Uuid,
     pub source_name: String,
-    pub kind: &'static str,
+    pub kind: SourceKind,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub external_key: Option<String>,
-    pub import_status: &'static str,
+    pub import_status: EmailImportStatus,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub existing_document_id: Option<Uuid>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -116,7 +117,7 @@ pub struct SourceSearchHit {
 pub struct SearchSourceStatus {
     pub source_id: Uuid,
     pub source_name: String,
-    pub kind: &'static str,
+    pub kind: SourceKind,
     #[serde(skip_serializing_if = "String::is_empty")]
     pub folder: String,
     #[serde(skip_serializing_if = "is_zero_u32")]
@@ -173,12 +174,12 @@ pub struct EmailAttachmentSummary {
 pub struct GetSourceDocumentOutput {
     pub source_id: Uuid,
     pub source_name: String,
-    pub kind: &'static str,
+    pub kind: SourceKind,
     pub external_key: String,
     pub body: String,
     pub body_total_chars: usize,
     pub body_truncated: bool,
-    pub import_status: &'static str,
+    pub import_status: EmailImportStatus,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub existing_document_id: Option<Uuid>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -251,8 +252,8 @@ pub struct ImportSourceDocumentInput {
 
 #[derive(Debug, Serialize)]
 pub struct ImportSourceDocumentOutput {
-    pub kind: &'static str,
-    pub outcome: &'static str,
+    pub kind: SourceKind,
+    pub outcome: ImportEmailStatus,
     pub document_id: Uuid,
     pub space: String,
     pub title: String,
@@ -296,15 +297,15 @@ pub struct ManageSourceInput {
     pub action: ManageSourceAction,
     /// Optional for `setup_link`; required otherwise.
     pub source_id: Option<String>,
-    /// `imap` or `paperless` (`setup_link`).
-    pub kind: Option<String>,
+    /// For `setup_link`.
+    pub kind: Option<SourceKind>,
     pub name: Option<String>,
-    /// IMAP host or Paperless URL (`setup_link`; no secrets).
+    /// Host or URL (`setup_link`; no secrets).
     pub host_or_url: Option<String>,
-    /// IMAP login (`setup_link`; never passwords).
+    /// IMAP login (`setup_link`; no passwords).
     pub username: Option<String>,
-    /// `manual` (default: triage in Feed) or `auto` (auto-imports all emails straight to Documents; only set if user explicitly asks).
-    pub sync_mode: Option<String>,
+    /// Default `manual` (Feed triage); set `auto` only if user asks.
+    pub sync_mode: Option<SyncMode>,
     pub enabled: Option<bool>,
     /// Feed item key (`dismiss`/`undismiss`).
     pub external_key: Option<String>,
@@ -336,9 +337,9 @@ pub struct ManageSourceSyncOutput {
 pub struct ManageSourceUpdateOutput {
     pub action: &'static str,
     pub source_id: Uuid,
-    pub kind: &'static str,
+    pub kind: SourceKind,
     pub name: String,
-    pub sync_mode: &'static str,
+    pub sync_mode: SyncMode,
     pub enabled: bool,
 }
 
@@ -347,7 +348,7 @@ pub struct ManageSourceTriageOutput {
     pub action: &'static str,
     pub source_id: Uuid,
     pub external_key: String,
-    pub import_status: &'static str,
+    pub import_status: EmailImportStatus,
 }
 
 /// Parse a strict `YYYY-MM-DD` date filter for IMAP `SINCE` / `BEFORE`.
@@ -369,28 +370,6 @@ pub fn parse_opt_imap_date_filter(
         None => Ok(None),
         Some(s) if s.trim().is_empty() => Ok(None),
         Some(s) => Ok(Some(parse_imap_date_filter(s, field_name)?)),
-    }
-}
-
-/// Parse optional `search_emails.status` filter (`"all"`, `"new"`, `"imported"`, `"archived"`, `"dismissed"`).
-pub fn parse_email_status_filter(
-    raw: Option<&str>,
-) -> Result<Option<myctx_sources::EmailImportStatus>, AppError> {
-    let Some(s) = raw else {
-        return Ok(None);
-    };
-    match s.trim().to_ascii_lowercase().as_str() {
-        "" | "all" => Ok(None),
-        "new" => Ok(Some(myctx_sources::EmailImportStatus::New)),
-        "imported" => Ok(Some(myctx_sources::EmailImportStatus::Imported)),
-        "archived" => Ok(Some(myctx_sources::EmailImportStatus::Archived)),
-        "dismissed" => Ok(Some(myctx_sources::EmailImportStatus::Dismissed)),
-        other => Err(AppError::tool(
-            McpErrorCode::InvalidInput,
-            format!(
-                "Invalid `status` {other:?}: expected one of `all`, `new`, `imported`, `archived`, or `dismissed`."
-            ),
-        )),
     }
 }
 

@@ -1,6 +1,6 @@
 use jiff::Timestamp;
 use myctx_core::error::{AppError, McpErrorCode};
-use myctx_core::types::{AclRole, FileLinkInfo, SearchMatch, SecretFileRef};
+use myctx_core::types::{AclRole, FileLinkInfo, SearchMatch, SecretFileRef, SourceKind, SyncMode};
 use myctx_store::{DocumentCircleRow, DocumentMemberRow};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -202,9 +202,9 @@ pub struct ExpiringDocumentSummary {
 #[derive(Debug, Serialize)]
 pub struct OrientSourceSummary {
     pub id: Uuid,
-    pub kind: String,
+    pub kind: SourceKind,
     pub name: String,
-    pub sync_mode: String,
+    pub sync_mode: SyncMode,
     pub enabled: bool,
     pub imported_count: i64,
     #[serde(skip_serializing_if = "Option::is_none")]

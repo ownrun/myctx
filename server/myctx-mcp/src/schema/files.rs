@@ -3,7 +3,7 @@ use std::fmt;
 use base64::Engine as _;
 use jiff::Timestamp;
 use myctx_core::error::{AppError, McpErrorCode};
-use myctx_core::types::FileLinkInfo;
+use myctx_core::types::{FileKind, FileLinkInfo};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
@@ -24,7 +24,7 @@ pub const INLINE_IMAGE_MIME_TYPES: &[&str] =
 #[serde(deny_unknown_fields)]
 pub struct SearchFilesInput {
     pub query: Option<String>,
-    pub kind: Option<String>,
+    pub kind: Option<FileKind>,
     pub space: Option<String>,
     pub cursor: Option<String>,
     pub limit: Option<i64>,

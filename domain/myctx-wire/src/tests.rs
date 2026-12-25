@@ -551,17 +551,23 @@ fn strum_and_serde_enum_representations_stay_in_lockstep() -> Result<(), Box<dyn
         assert_lockstep_variants(T::VARIANTS)
     }
 
-    assert_lockstep::<SourceKindWire>()?;
-    assert_lockstep::<ImapTlsModeWire>()?;
-    assert_lockstep::<SyncModeWire>()?;
-    assert_lockstep::<EmailImportStatusWire>()?;
-    assert_lockstep::<ImportEmailStatusWire>()?;
+    assert_lockstep_variants(SourceKindWire::VARIANTS)?;
+    assert_lockstep_variants(ImapTlsModeWire::VARIANTS)?;
+    assert_lockstep_variants(SyncModeWire::VARIANTS)?;
+    assert_lockstep_variants(EmailImportStatusWire::VARIANTS)?;
+    assert_lockstep_variants(ImportEmailStatusWire::VARIANTS)?;
     assert_lockstep_variants(AclRole::VARIANTS)?;
     assert_lockstep_variants(CircleAccess::VARIANTS)?;
     assert_lockstep_variants(myctx_types::MultipartUploadStatus::VARIANTS)?;
     assert_lockstep_variants(myctx_types::ProviderRegistrationMode::VARIANTS)?;
     assert_lockstep_variants(myctx_types::StoreKind::VARIANTS)?;
     assert_lockstep_variants(myctx_types::OriginFilter::VARIANTS)?;
+    assert_lockstep_variants(myctx_types::FileKind::VARIANTS)?;
+    assert_lockstep_variants(myctx_types::PreviewKind::VARIANTS)?;
+    assert_lockstep_variants(myctx_types::DocumentSortOrder::VARIANTS)?;
+    assert_lockstep_variants(myctx_types::DocumentLinkDirection::VARIANTS)?;
+    assert_lockstep_variants(myctx_types::RelatedDocumentKind::VARIANTS)?;
+    assert_lockstep_variants(myctx_types::SourceStatusFilter::VARIANTS)?;
     assert_lockstep::<ApprovalAction>()?;
     assert_lockstep::<ApprovalDecision>()?;
     Ok(())

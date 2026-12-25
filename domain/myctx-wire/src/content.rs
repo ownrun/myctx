@@ -1,7 +1,10 @@
 use std::fmt;
 
 use jiff::Timestamp;
-pub use myctx_types::{AclRole, FileStorageKind, MultipartUploadStatus, SearchMatch};
+pub use myctx_types::{
+    AclRole, DocumentLinkDirection, DocumentSortOrder, FileKind, FileStorageKind,
+    MultipartUploadStatus, PreviewKind, RelatedDocumentKind, SearchMatch,
+};
 use myctx_types::{
     AgentName, LinkRelation, SecretFieldKey, Sha256Hex, ShortDescription, StoreName,
     UploadFilename, Username,
@@ -156,7 +159,7 @@ pub enum ListingMode {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ContentDocumentsResponse {
     pub mode: ListingMode,
-    pub sort: String,
+    pub sort: DocumentSortOrder,
     pub documents: Vec<ContentDocumentSummary>,
     pub related_tags: Vec<TagSummary>,
     pub has_more: bool,
@@ -313,41 +316,6 @@ pub struct ContentDocumentLinkMutationResponse {
     pub created_at: Timestamp,
 }
 
-#[derive(
-    Debug,
-    Clone,
-    Copy,
-    Default,
-    PartialEq,
-    Eq,
-    Hash,
-    Serialize,
-    Display,
-    AsRefStr,
-    IntoStaticStr,
-    EnumString,
-    VariantArray,
-)]
-#[serde(rename_all = "lowercase")]
-#[strum(serialize_all = "lowercase", ascii_case_insensitive)]
-pub enum DocumentLinkDirection {
-    #[default]
-    Outgoing,
-    Incoming,
-}
-
-impl<'de> Deserialize<'de> for DocumentLinkDirection {
-    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
-    where
-        D: serde::Deserializer<'de>,
-    {
-        let raw = String::deserialize(deserializer)?;
-        raw.trim().parse::<Self>().map_err(|_invalid| {
-            serde::de::Error::custom("Invalid `direction`: expected \"outgoing\" or \"incoming\".")
-        })
-    }
-}
-
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct DeleteDocumentLinkRequest {
@@ -480,7 +448,7 @@ pub struct ContentFileView {
     pub external_uri: Option<String>,
     pub size_bytes: Option<u64>,
     pub downloadable: bool,
-    pub preview_kind: Option<String>,
+    pub preview_kind: Option<PreviewKind>,
     pub created_at: Timestamp,
 }
 
@@ -636,7 +604,7 @@ pub struct ContentDocumentRelationsResponse {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ContentDocumentLinkView {
-    pub direction: String,
+    pub direction: DocumentLinkDirection,
     pub relation: String,
     pub note: String,
     pub created_by: String,
@@ -671,8 +639,8 @@ pub struct RelatedDocumentView {
     pub version: i32,
     pub updated_at: Timestamp,
     pub archived_at: Option<Timestamp>,
-    pub relation_kind: String,
-    pub direction: Option<String>,
+    pub relation_kind: RelatedDocumentKind,
+    pub direction: Option<DocumentLinkDirection>,
     pub shared_tags: Vec<String>,
 }
 

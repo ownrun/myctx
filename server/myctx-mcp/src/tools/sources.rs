@@ -29,8 +29,7 @@ use crate::schema::sources::{
     GetSourceDocumentOutput, ImportSourceDocumentInput, ImportSourceDocumentOutput,
     ManageSourceAction, ManageSourceInput, ManageSourceSetupLinkOutput, ManageSourceSyncOutput,
     ManageSourceTriageOutput, ManageSourceUpdateOutput, SearchSourceStatus, SearchSourcesInput,
-    SearchSourcesOutput, SourceSearchHit, parse_email_status_filter, parse_opt_imap_date_filter,
-    validate_imap_search_term,
+    SearchSourcesOutput, SourceSearchHit, parse_opt_imap_date_filter, validate_imap_search_term,
 };
 use crate::schema::{parse_opt_uuid, parse_uuid};
 
@@ -53,7 +52,7 @@ fn map_thread_member(m: EmailThreadMember) -> EmailSearchThreadMember {
         date: m.date,
         has_attachments: m.has_attachments,
         external_key: m.external_key,
-        import_status: m.import_status.as_str(),
+        import_status: m.import_status,
         existing_document_id: m.existing_document_id,
         existing_space: m.existing_space,
         matched: m.matched,
@@ -66,9 +65,9 @@ fn map_feed_hit(h: EmailFeedHit) -> SourceSearchHit {
         SourceKind::Imap => SourceSearchHit {
             source_id: h.source_id,
             source_name: h.source_name,
-            kind: "imap",
+            kind: SourceKind::Imap,
             external_key: h.external_key,
-            import_status: h.import_status.as_str(),
+            import_status: h.import_status,
             existing_document_id: h.existing_document_id,
             existing_space: h.existing_space,
             date,
@@ -101,9 +100,9 @@ fn map_feed_hit(h: EmailFeedHit) -> SourceSearchHit {
         SourceKind::Paperless => SourceSearchHit {
             source_id: h.source_id,
             source_name: h.source_name,
-            kind: "paperless",
+            kind: SourceKind::Paperless,
             external_key: h.external_key,
-            import_status: h.import_status.as_str(),
+            import_status: h.import_status,
             existing_document_id: h.existing_document_id,
             existing_space: h.existing_space,
             date,
@@ -140,10 +139,7 @@ pub async fn search_sources(
     let enabled = require_sources(deps)?;
     require_scopes(auth, &[AuthScope::SourcesRead])?;
     let source_id = parse_opt_uuid(input.source_id.as_deref(), "source_id")?;
-    let kind = match input.kind.as_deref() {
-        Some(raw) if !raw.trim().is_empty() => Some(SourceKind::parse_user_input(raw)?),
-        _ => None,
-    };
+    let kind = input.kind;
     let folder = ImapFolder::try_optional(input.folder.as_deref())?
         .map(ImapFolder::into_inner)
         .unwrap_or_default();
@@ -159,7 +155,9 @@ pub async fn search_sources(
             "`since` must be earlier than `before`.",
         ));
     }
-    let status_filter = parse_email_status_filter(input.status.as_deref())?;
+    let status_filter = input
+        .status
+        .and_then(myctx_core::types::SourceStatusFilter::into_status);
     let limit = input.limit.unwrap_or(15);
     if !(1..=30).contains(&limit) {
         return Err(AppError::tool(
@@ -230,9 +228,9 @@ pub async fn search_sources(
                 .map(|h| SourceSearchHit {
                     source_id: outcome.source_id,
                     source_name: outcome.source_name.clone(),
-                    kind: "imap",
+                    kind: SourceKind::Imap,
                     external_key: h.external_key,
-                    import_status: h.import_status.as_str(),
+                    import_status: h.import_status,
                     existing_document_id: h.existing_document_id,
                     existing_space: h.existing_space,
                     date: h.date,
@@ -267,7 +265,7 @@ pub async fn search_sources(
             let sources = vec![SearchSourceStatus {
                 source_id: outcome.source_id,
                 source_name: outcome.source_name.clone(),
-                kind: "imap",
+                kind: SourceKind::Imap,
                 folder: outcome.folder.clone(),
                 uidvalidity: outcome.uidvalidity,
                 ok: true,
@@ -315,7 +313,7 @@ pub async fn search_sources(
         .map(|s| SearchSourceStatus {
             source_id: s.source_id,
             source_name: s.source_name,
-            kind: s.kind.as_str(),
+            kind: s.kind,
             folder: s.folder,
             uidvalidity: s.uidvalidity,
             ok: s.ok,
@@ -413,12 +411,12 @@ pub async fn get_source_document(
             json_success(&GetSourceDocumentOutput {
                 source_id: outcome.source_id,
                 source_name: outcome.source_name,
-                kind: "imap",
+                kind: SourceKind::Imap,
                 external_key: outcome.external_key,
                 body: outcome.body,
                 body_total_chars: outcome.body_total_chars,
                 body_truncated: outcome.body_truncated,
-                import_status: outcome.import_status.as_str(),
+                import_status: outcome.import_status,
                 existing_document_id: outcome.existing_document_id,
                 existing_space: outcome.existing_space,
                 folder: Some(outcome.folder),
@@ -465,12 +463,12 @@ pub async fn get_source_document(
             json_success(&GetSourceDocumentOutput {
                 source_id: outcome.source_id,
                 source_name: outcome.source_name,
-                kind: "paperless",
+                kind: SourceKind::Paperless,
                 external_key: outcome.external_key,
                 body: outcome.content,
                 body_total_chars: outcome.content_total_chars,
                 body_truncated: outcome.content_truncated,
-                import_status: outcome.import_status.as_str(),
+                import_status: outcome.import_status,
                 existing_document_id: outcome.existing_document_id,
                 existing_space: outcome.existing_space,
                 folder: None,
@@ -577,8 +575,8 @@ pub async fn import_source_document(
                     .await?;
 
                 json_success(&ImportSourceDocumentOutput {
-                    kind: "imap",
-                    outcome: outcome.outcome.as_str(),
+                    kind: SourceKind::Imap,
+                    outcome: outcome.outcome,
                     document_id: outcome.document_id,
                     space: outcome.space,
                     title: outcome.title,
@@ -626,8 +624,8 @@ pub async fn import_source_document(
                     .await?;
 
                 json_success(&ImportSourceDocumentOutput {
-                    kind: "imap",
-                    outcome: outcome.outcome.as_str(),
+                    kind: SourceKind::Imap,
+                    outcome: outcome.outcome,
                     document_id: outcome.document_id,
                     space: outcome.space,
                     title: outcome.title,
@@ -674,8 +672,8 @@ pub async fn import_source_document(
                 .await?;
 
             json_success(&ImportSourceDocumentOutput {
-                kind: "paperless",
-                outcome: outcome.outcome.as_str(),
+                kind: SourceKind::Paperless,
+                outcome: outcome.outcome,
                 document_id: outcome.document_id,
                 space: outcome.space,
                 title: outcome.title,
@@ -736,10 +734,7 @@ async fn manage_source_setup_link(
         None
     };
 
-    let explicit_kind = match input.kind.as_deref() {
-        Some(raw) if !raw.trim().is_empty() => Some(SourceKind::parse_user_input(raw)?),
-        _ => None,
-    };
+    let explicit_kind = input.kind;
     let raw_host_or_url = input
         .host_or_url
         .as_deref()
@@ -816,9 +811,8 @@ async fn manage_source_setup_link(
 
     let name = SourceName::try_optional(input.name.as_deref())?.map(SourceName::into_inner);
 
-    let sync_mode = match input.sync_mode.as_deref() {
-        Some(raw) if !raw.trim().is_empty() => {
-            let parsed = SyncMode::parse(raw)?;
+    let sync_mode = match input.sync_mode {
+        Some(parsed) => {
             if is_paperless && parsed == SyncMode::Auto {
                 return Err(AppError::tool(
                     McpErrorCode::InvalidInput,
@@ -827,8 +821,8 @@ async fn manage_source_setup_link(
             }
             Some(parsed)
         }
-        _ if source_id.is_none() => Some(SyncMode::Manual),
-        _ => None,
+        None if source_id.is_none() => Some(SyncMode::Manual),
+        None => None,
     };
 
     let mode = if source_id.is_some() {
@@ -1027,10 +1021,7 @@ async fn manage_source_update(
         .map(SourceName::try_new)
         .transpose()?
         .map(SourceName::into_inner);
-    let parsed_sync_mode = match input.sync_mode.as_deref() {
-        Some(raw) => Some(SyncMode::parse(raw)?),
-        None => None,
-    };
+    let parsed_sync_mode = input.sync_mode;
     if parsed_name.is_none() && parsed_sync_mode.is_none() && input.enabled.is_none() {
         return Err(AppError::tool(
             McpErrorCode::InvalidInput,
@@ -1107,9 +1098,9 @@ async fn manage_source_update(
     json_success(&ManageSourceUpdateOutput {
         action: input.action.as_str(),
         source_id: updated.id,
-        kind: updated.kind.as_str(),
+        kind: updated.kind,
         name: updated.name,
-        sync_mode: updated.config.sync_mode().as_str(),
+        sync_mode: updated.config.sync_mode(),
         enabled: updated.enabled,
     })
 }
@@ -1182,6 +1173,6 @@ async fn manage_source_triage(
         action: action.as_str(),
         source_id,
         external_key,
-        import_status: status.as_str(),
+        import_status: status,
     })
 }

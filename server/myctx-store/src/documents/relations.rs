@@ -4,6 +4,7 @@ use std::collections::HashSet;
 use jiff::Timestamp;
 use myctx_core::RowTimestamp;
 use myctx_core::error::AppError;
+use myctx_core::types::{DocumentLinkDirection, RelatedDocumentKind};
 use serde::Serialize;
 use sqlx::{Postgres, Row, Transaction};
 use uuid::Uuid;
@@ -21,7 +22,7 @@ pub struct DocumentRelations {
 
 #[derive(Debug, Serialize)]
 pub struct DocumentLink {
-    pub direction: &'static str,
+    pub direction: DocumentLinkDirection,
     pub relation: String,
     pub note: String,
     pub created_by: String,
@@ -56,8 +57,8 @@ pub struct RelatedDocument {
     pub version: i32,
     pub updated_at: Timestamp,
     pub archived_at: Option<Timestamp>,
-    pub relation_kind: &'static str,
-    pub direction: Option<&'static str>,
+    pub relation_kind: RelatedDocumentKind,
+    pub direction: Option<DocumentLinkDirection>,
     pub shared_tags: Vec<String>,
 }
 const MAX_RELATED_DOCUMENTS: usize = 12;
@@ -97,26 +98,29 @@ pub async fn load(
     // Explicit typed directional links (`context.document_links` two-sided RLS).
     let (outgoing_links, incoming_links) =
         load_document_links_by_dir(tx, document_id, true).await?;
-    let links: Vec<DocumentLink> = [("outgoing", outgoing_links), ("incoming", incoming_links)]
-        .into_iter()
-        .flat_map(|(direction, rows)| rows.into_iter().map(move |l| (direction, l)))
-        .map(|(direction, l)| DocumentLink {
-            direction,
-            relation: l.relation,
-            note: l.note,
-            created_by: l.created_by,
-            created_at: l.created_at,
-            document: LinkTarget {
-                id: l.document_id,
-                space: l.space,
-                title: l.title,
-                external_key: l.external_key,
-                version: l.version,
-                updated_at: l.updated_at,
-                archived_at: l.archived_at,
-            },
-        })
-        .collect();
+    let links: Vec<DocumentLink> = [
+        (DocumentLinkDirection::Outgoing, outgoing_links),
+        (DocumentLinkDirection::Incoming, incoming_links),
+    ]
+    .into_iter()
+    .flat_map(|(direction, rows)| rows.into_iter().map(move |l| (direction, l)))
+    .map(|(direction, l)| DocumentLink {
+        direction,
+        relation: l.relation,
+        note: l.note,
+        created_by: l.created_by,
+        created_at: l.created_at,
+        document: LinkTarget {
+            id: l.document_id,
+            space: l.space,
+            title: l.title,
+            external_key: l.external_key,
+            version: l.version,
+            updated_at: l.updated_at,
+            archived_at: l.archived_at,
+        },
+    })
+    .collect();
 
     let mut seen: HashSet<Uuid> = HashSet::new();
     seen.insert(document_id);
@@ -125,8 +129,8 @@ pub async fn load(
     let push_related = |rows: Vec<sqlx::postgres::PgRow>,
                         related: &mut Vec<RelatedDocument>,
                         seen: &mut HashSet<Uuid>,
-                        relation_kind: &'static str,
-                        direction: Option<&'static str>,
+                        relation_kind: RelatedDocumentKind,
+                        direction: Option<DocumentLinkDirection>,
                         has_shared_tags: bool| {
         let room = MAX_RELATED_DOCUMENTS.saturating_sub(related.len());
         related.extend(
@@ -180,7 +184,7 @@ pub async fn load(
             pred_rows,
             &mut related,
             &mut seen,
-            "predecessor",
+            RelatedDocumentKind::Predecessor,
             None,
             false,
         );
@@ -210,8 +214,8 @@ pub async fn load(
                 out_rows,
                 &mut related,
                 &mut seen,
-                "reference",
-                Some("outgoing"),
+                RelatedDocumentKind::Reference,
+                Some(DocumentLinkDirection::Outgoing),
                 false,
             );
         }
@@ -240,8 +244,8 @@ pub async fn load(
             in_rows,
             &mut related,
             &mut seen,
-            "reference",
-            Some("incoming"),
+            RelatedDocumentKind::Reference,
+            Some(DocumentLinkDirection::Incoming),
             false,
         );
     }
@@ -281,7 +285,14 @@ pub async fn load(
             .fetch_all(&mut **tx)
             .await
             .map_err(AppError::from_sqlx)?;
-            push_related(tag_rows, &mut related, &mut seen, "shared_tags", None, true);
+            push_related(
+                tag_rows,
+                &mut related,
+                &mut seen,
+                RelatedDocumentKind::SharedTags,
+                None,
+                true,
+            );
         }
     }
 

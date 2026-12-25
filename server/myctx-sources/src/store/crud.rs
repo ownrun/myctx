@@ -24,7 +24,7 @@ fn parse_source_row(row: sqlx::postgres::PgRow) -> Result<SourceRecord, AppError
         UserId::from_non_nil(raw_owner_id).map_err(|e| AppError::Internal(e.into()))?;
     let aad_owner: String = row.get("aad_owner");
     let raw_kind: String = row.get("kind");
-    let kind = SourceKind::parse(&raw_kind)?;
+    let kind = super::types::parse_db_source_kind(&raw_kind)?;
     let raw_key_version: i16 = row.get("key_version");
     let key_version =
         CredentialKeyVersion::try_from(raw_key_version).map_err(AppError::Internal)?;
@@ -381,7 +381,7 @@ pub async fn update_source_tx(
 
     let existing_aad_owner: String = existing_row.get("aad_owner");
     let existing_kind_raw: String = existing_row.get("kind");
-    let existing_kind = SourceKind::parse(&existing_kind_raw)?;
+    let existing_kind = super::types::parse_db_source_kind(&existing_kind_raw)?;
     if existing_kind != effective_config.kind() {
         return Err(AppError::BadRequest(
             "Cannot change a source's connector kind.".to_string(),

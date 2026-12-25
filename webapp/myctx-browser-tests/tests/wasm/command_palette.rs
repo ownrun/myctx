@@ -83,7 +83,7 @@ async fn command_palette_live_search_hands_off_in_flight_preview_on_enter_reuses
             matched.match_type = Some("keyword".to_string());
             RouteAction::json(ContentDocumentsResponse {
                 mode: ListingMode::Search,
-                sort: "relevance".to_string(),
+                sort: myctx_wire::content::DocumentSortOrder::Relevance,
                 documents: vec![matched],
                 related_tags: Vec::new(),
                 has_more: false,
@@ -221,7 +221,7 @@ async fn command_palette_invalidates_stale_results_on_query_extension_and_opens_
         }]);
         RouteAction::json(ContentDocumentsResponse {
             mode: ListingMode::Search,
-            sort: "relevance".to_string(),
+            sort: myctx_wire::content::DocumentSortOrder::Relevance,
             documents: vec![doc],
             related_tags: Vec::new(),
             has_more: false,
@@ -232,7 +232,7 @@ async fn command_palette_invalidates_stale_results_on_query_extension_and_opens_
 
     let mut policy_file = content_file_view(file_id, "policy-2026.pdf", "application/pdf");
     policy_file.size_bytes = Some(2048);
-    policy_file.preview_kind = Some("pdf".to_string());
+    policy_file.preview_kind = Some(myctx_wire::content::PreviewKind::Pdf);
     let mut detail = document_detail(doc_id, "alice", "Home Insurance", "Policy body text");
     detail.tags = vec!["insurance".to_string()];
     detail.files = vec![policy_file];
@@ -334,7 +334,7 @@ async fn command_palette_transitions_to_sign_in_on_401_and_preserves_explicit_se
             guide.match_type = Some("keyword".to_string());
             RouteAction::json(ContentDocumentsResponse {
                 mode: ListingMode::Search,
-                sort: "relevance".to_string(),
+                sort: myctx_wire::content::DocumentSortOrder::Relevance,
                 documents: vec![guide],
                 related_tags: Vec::new(),
                 has_more: false,
@@ -408,7 +408,7 @@ async fn fake_clock_command_palette_and_inline_search_handle_gt_i32_timer_cancel
     browse_doc.snippet = "Example".to_string();
     let browse_docs_json = serde_json::to_string(&ContentDocumentsResponse {
         mode: ListingMode::Browse,
-        sort: "updated".to_string(),
+        sort: myctx_wire::content::DocumentSortOrder::Updated,
         documents: vec![browse_doc.clone()],
         related_tags: Vec::new(),
         has_more: false,
@@ -416,7 +416,7 @@ async fn fake_clock_command_palette_and_inline_search_handle_gt_i32_timer_cancel
     })?;
     let search_docs_template_json = serde_json::to_string(&ContentDocumentsResponse {
         mode: ListingMode::Search,
-        sort: "updated".to_string(),
+        sort: myctx_wire::content::DocumentSortOrder::Updated,
         documents: vec![browse_doc],
         related_tags: Vec::new(),
         has_more: false,
@@ -600,7 +600,7 @@ async fn command_palette_overflowing_results_do_not_squish_or_overlap_snippets()
                 RouteAction::json(ContentDocumentsResponse {
                     documents: docs,
                     mode: ListingMode::Search,
-                    sort: "relevance".to_string(),
+                    sort: myctx_wire::content::DocumentSortOrder::Relevance,
                     related_tags: Vec::new(),
                     has_more: false,
                     next_offset: None,

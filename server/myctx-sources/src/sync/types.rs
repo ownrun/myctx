@@ -4,6 +4,7 @@ use std::sync::Arc;
 use jiff::Timestamp;
 use jiff::civil::Date;
 use myctx_core::error::AppError;
+pub use myctx_core::types::{EmailImportStatus, ImportEmailStatus};
 use myctx_core::validated::{
     DocumentTitle, LinkRelation, McpAuditReason, ShortDescription, SpaceName, UserId,
 };
@@ -43,28 +44,6 @@ pub struct SyncOutcome {
     pub attached_files: u32,
     pub skipped_filtered: u32,
     pub skipped_oversized: u32,
-}
-
-/// Import status of an IMAP message relative to the caller's visible `context.documents`
-/// and per-user `ingest.email_triage` (`Imported > Archived > Dismissed > New`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum EmailImportStatus {
-    New,
-    Imported,
-    Archived,
-    Dismissed,
-}
-
-impl EmailImportStatus {
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            Self::New => "new",
-            Self::Imported => "imported",
-            Self::Archived => "archived",
-            Self::Dismissed => "dismissed",
-        }
-    }
 }
 
 /// One chronological member inside a grouped email conversation (`thread_count >= 2`).
@@ -368,25 +347,6 @@ pub struct ImportEmailRequest {
     /// When `Some`, imports only the attachments at those indices (`Some(vec![])` imports none);
     /// when `None`, preserves existing `save_attachments` behavior.
     pub attachment_indices: Option<Vec<usize>>,
-}
-
-/// Outcome classification returned by `SourceSyncEngine::import_source_email`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum ImportEmailStatus {
-    Created,
-    Existing,
-    ArchivedSkip,
-}
-
-impl ImportEmailStatus {
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            Self::Created => "created",
-            Self::Existing => "existing",
-            Self::ArchivedSkip => "archived_skip",
-        }
-    }
 }
 
 /// Result returned by `SourceSyncEngine::import_source_email`.

@@ -82,11 +82,7 @@ impl FeedState {
 
         let payload = EmailFeedPayload {
             source_id: src_id,
-            kind: if src_id.is_none() {
-                kind.map(|k| k.as_str().to_string())
-            } else {
-                None
-            },
+            kind: if src_id.is_none() { kind } else { None },
             folder: if src_id.is_some() && !folder.trim().is_empty() {
                 Some(folder)
             } else {

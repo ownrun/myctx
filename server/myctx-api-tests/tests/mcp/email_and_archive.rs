@@ -909,13 +909,24 @@ pub async fn on_demand_email(
     assert_eq!(new_hit["uidvalidity"], 9001);
     assert_eq!(json_arr(&unified_new, "sources")?.len(), 2);
 
-    env.tool_err(
-        alice_jwt,
-        "search_sources",
-        json!({ "status": "unknown_status" }),
-        "INVALID_INPUT",
-    )
-    .await?;
+    let bad_status = env
+        .mcp_call(
+            alice_jwt,
+            "tools/call",
+            json!({
+                "name": "search_sources",
+                "arguments": { "status": "unknown_status" }
+            }),
+        )
+        .await?;
+    assert_eq!(bad_status["result"]["isError"], true);
+    assert!(
+        bad_status["result"]["content"][0]["text"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("unknown_status"),
+        "expected schema deserialization error for unknown_status, got: {bad_status}"
+    );
 
     // Second identical feed call hits raw-header TTL cache
     let feed_cached = alice_web

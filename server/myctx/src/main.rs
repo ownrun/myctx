@@ -1511,8 +1511,14 @@ async fn cmd_upsert_source(args: UpsertSourceArgs) -> Result<()> {
         None
     };
     let name = SourceName::try_new(&args.name)?.into_inner();
-    let tls_mode = ImapTlsMode::parse(&args.tls_mode).map_err(|e| anyhow::anyhow!("{e}"))?;
-    let sync_mode = SyncMode::parse(&args.sync_mode).map_err(|e| anyhow::anyhow!("{e}"))?;
+    let tls_mode = args
+        .tls_mode
+        .parse::<ImapTlsMode>()
+        .map_err(|e| anyhow::anyhow!("{e}"))?;
+    let sync_mode = args
+        .sync_mode
+        .parse::<SyncMode>()
+        .map_err(|e| anyhow::anyhow!("{e}"))?;
 
     let mut raw_password = Zeroizing::new(String::new());
     std::io::stdin()

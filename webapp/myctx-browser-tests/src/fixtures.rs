@@ -17,8 +17,8 @@ use myctx_wire::circles::{CircleMemberView, CircleView, CirclesListResponse};
 use myctx_wire::content::{
     CircleSummary, ContentDocumentDetailResponse, ContentDocumentRelationsResponse,
     ContentDocumentSummary, ContentDocumentsResponse, ContentFileView, ContentOverviewResponse,
-    DocumentAccessSummary, FileListEntry, FilesResponse, ListingMode, SecretRevealResponse,
-    SpaceSummary, TagSummary,
+    DocumentAccessSummary, DocumentSortOrder, FileListEntry, FilesResponse, ListingMode,
+    PreviewKind, SecretRevealResponse, SpaceSummary, TagSummary,
 };
 use myctx_wire::sources::{
     ImapTlsModeWire, SourceDefaultsView, SourceKindWire, SourceView, SyncModeWire,
@@ -245,7 +245,7 @@ pub fn tag_summary(tag: impl Into<String>, document_count: i64) -> TagSummary {
 pub fn empty_documents_response() -> ContentDocumentsResponse {
     ContentDocumentsResponse {
         mode: ListingMode::Browse,
-        sort: "updated".to_string(),
+        sort: DocumentSortOrder::Updated,
         documents: Vec::new(),
         related_tags: Vec::new(),
         has_more: false,
@@ -538,13 +538,13 @@ pub fn household_vault_doc(
     let mut f1 = content_file_view(file1, "one.txt", "text/plain");
     f1.size_bytes = Some(23);
     f1.description = "First note".to_string();
-    f1.preview_kind = Some("text".to_string());
+    f1.preview_kind = Some(PreviewKind::Text);
     f1.created_at = Timestamp::constant(1_797_760_800, 0);
 
     let mut f2 = content_file_view(file2, "two.txt", "text/plain");
     f2.size_bytes = Some(24);
     f2.description = "Second note".to_string();
-    f2.preview_kind = Some("text".to_string());
+    f2.preview_kind = Some(PreviewKind::Text);
     f2.created_at = Timestamp::constant(1_797_760_860, 0);
 
     let mut doc = document_detail(

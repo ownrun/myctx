@@ -61,7 +61,7 @@ fn travel_dossier_doc(
 ) -> ContentDocumentDetailResponse {
     let mut file = content_file_view(file_id, "camping-list.txt", "text/plain");
     file.size_bytes = Some(21);
-    file.preview_kind = Some("text".to_string());
+    file.preview_kind = Some(myctx_wire::content::PreviewKind::Text);
     file.created_at = myctx_browser_tests::fixtures::utc_ts(2026, 12, 20, 0, 0, 0);
 
     let mut doc = document_detail(
@@ -132,7 +132,7 @@ async fn repeated_e_on_truncated_document_triggers_one_full_load_and_file_previe
 
             let mut file = content_file_view(file_id, "notes.txt", "text/plain");
             file.size_bytes = Some(26);
-            file.preview_kind = Some("text".to_string());
+            file.preview_kind = Some(myctx_wire::content::PreviewKind::Text);
             file.created_at = myctx_browser_tests::fixtures::utc_ts(2026, 12, 20, 0, 0, 0);
 
             let mut head = document_detail(doc_id, "alice", "Truncated Doc", "Initial head");
