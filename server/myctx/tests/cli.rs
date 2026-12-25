@@ -1,4 +1,6 @@
 use std::fs;
+use std::io::{Read as _, Write as _};
+use std::net::TcpListener;
 use std::process::Command;
 
 use anyhow::Result;
@@ -73,5 +75,27 @@ recipients = ["{recipient}"]
         "{stderr}"
     );
     assert!(output.stdout.is_empty());
+    Ok(())
+}
+
+#[test]
+fn healthcheck_ignores_the_proxy_environment() -> Result<()> {
+    let listener = TcpListener::bind("127.0.0.1:0")?;
+    let addr = listener.local_addr()?.to_string();
+    // Not joined: if the command goes to the proxy, no connection ever arrives.
+    std::thread::spawn(move || -> std::io::Result<()> {
+        let (mut stream, _) = listener.accept()?;
+        let _ = stream.read(&mut [0; 1024])?;
+        stream.write_all(b"HTTP/1.1 200 OK\r\ncontent-length: 0\r\nconnection: close\r\n\r\n")
+    });
+    let dir = TestTempDir::new("cli-healthcheck")?;
+    // Nothing listens on port 1, so a proxied request fails.
+    let output = Command::new(env!("CARGO_BIN_EXE_myctx"))
+        .env_clear()
+        .env("HTTP_PROXY", "http://127.0.0.1:1")
+        .current_dir(dir.path())
+        .args(["healthcheck", "--addr", &addr])
+        .output()?;
+    assert!(output.status.success(), "{output:?}");
     Ok(())
 }

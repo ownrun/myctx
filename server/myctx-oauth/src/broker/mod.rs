@@ -25,8 +25,7 @@ pub use self::oidc::{
 };
 #[cfg(any(test, feature = "test-util"))]
 pub use self::oidc::{
-    find_matching_jwk_for_algorithm, rewrite_oidc_backend_url_for_provider,
-    validate_jwk_for_algorithm, validate_oidc_endpoint_url,
+    find_matching_jwk_for_algorithm, validate_jwk_for_algorithm, validate_oidc_endpoint_url,
 };
 use self::repo::AuthRepo;
 pub use self::repo::InviteSummary;
