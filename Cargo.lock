@@ -2799,7 +2799,7 @@ checksum = "743fb55ba31b18fb1ecef6bdc9aa2743314978ac084044301a7eee33fb99a20d"
 
 [[package]]
 name = "myctx"
-version = "0.1.8"
+version = "0.1.9"
 dependencies = [
  "age",
  "anyhow",
@@ -2841,7 +2841,7 @@ dependencies = [
 
 [[package]]
 name = "myctx-api-tests"
-version = "0.1.8"
+version = "0.1.9"
 dependencies = [
  "age",
  "anyhow",
@@ -2872,7 +2872,7 @@ dependencies = [
 
 [[package]]
 name = "myctx-blobs"
-version = "0.1.8"
+version = "0.1.9"
 dependencies = [
  "age",
  "anyhow",
@@ -2915,7 +2915,7 @@ dependencies = [
 
 [[package]]
 name = "myctx-browser-tests"
-version = "0.1.8"
+version = "0.1.9"
 dependencies = [
  "anyhow",
  "axum",
@@ -2938,7 +2938,7 @@ dependencies = [
 
 [[package]]
 name = "myctx-config"
-version = "0.1.8"
+version = "0.1.9"
 dependencies = [
  "anyhow",
  "base16ct",
@@ -2959,7 +2959,7 @@ dependencies = [
 
 [[package]]
 name = "myctx-core"
-version = "0.1.8"
+version = "0.1.9"
 dependencies = [
  "anyhow",
  "base64 0.23.1",
@@ -2980,7 +2980,7 @@ dependencies = [
 
 [[package]]
 name = "myctx-files"
-version = "0.1.8"
+version = "0.1.9"
 dependencies = [
  "age",
  "anyhow",
@@ -3011,7 +3011,7 @@ dependencies = [
 
 [[package]]
 name = "myctx-http"
-version = "0.1.8"
+version = "0.1.9"
 dependencies = [
  "age",
  "anyhow",
@@ -3054,7 +3054,7 @@ dependencies = [
 
 [[package]]
 name = "myctx-http-client"
-version = "0.1.8"
+version = "0.1.9"
 dependencies = [
  "anyhow",
  "gloo-net 0.8.0",
@@ -3071,7 +3071,7 @@ dependencies = [
 
 [[package]]
 name = "myctx-mcp"
-version = "0.1.8"
+version = "0.1.9"
 dependencies = [
  "anyhow",
  "base64 0.23.1",
@@ -3098,7 +3098,7 @@ dependencies = [
 
 [[package]]
 name = "myctx-oauth"
-version = "0.1.8"
+version = "0.1.9"
 dependencies = [
  "anyhow",
  "base64 0.23.1",
@@ -3128,7 +3128,7 @@ dependencies = [
 
 [[package]]
 name = "myctx-postgres-tests"
-version = "0.1.8"
+version = "0.1.9"
 dependencies = [
  "anyhow",
  "futures-util",
@@ -3145,7 +3145,7 @@ dependencies = [
 
 [[package]]
 name = "myctx-sources"
-version = "0.1.8"
+version = "0.1.9"
 dependencies = [
  "aes-gcm",
  "anyhow",
@@ -3181,7 +3181,7 @@ dependencies = [
 
 [[package]]
 name = "myctx-store"
-version = "0.1.8"
+version = "0.1.9"
 dependencies = [
  "anyhow",
  "axum",
@@ -3206,7 +3206,7 @@ dependencies = [
 
 [[package]]
 name = "myctx-test-support"
-version = "0.1.8"
+version = "0.1.9"
 dependencies = [
  "anyhow",
  "axum",
@@ -3237,7 +3237,7 @@ dependencies = [
 
 [[package]]
 name = "myctx-text"
-version = "0.1.8"
+version = "0.1.9"
 dependencies = [
  "anyhow",
  "url",
@@ -3245,7 +3245,7 @@ dependencies = [
 
 [[package]]
 name = "myctx-types"
-version = "0.1.8"
+version = "0.1.9"
 dependencies = [
  "anyhow",
  "bech32",
@@ -3262,7 +3262,7 @@ dependencies = [
 
 [[package]]
 name = "myctx-ui"
-version = "0.1.8"
+version = "0.1.9"
 dependencies = [
  "anyhow",
  "js-sys",
@@ -3278,7 +3278,7 @@ dependencies = [
 
 [[package]]
 name = "myctx-web"
-version = "0.1.8"
+version = "0.1.9"
 dependencies = [
  "anyhow",
  "console_error_panic_hook",
@@ -3301,7 +3301,7 @@ dependencies = [
 
 [[package]]
 name = "myctx-wire"
-version = "0.1.8"
+version = "0.1.9"
 dependencies = [
  "jiff",
  "myctx-types",

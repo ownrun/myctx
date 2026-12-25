@@ -1,6 +1,6 @@
 # Give each person their own document keys
 
-**Proposed**
+**Accepted**
 
 ## 1. Context
 

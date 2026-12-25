@@ -115,4 +115,16 @@ Check [`CHANGELOG.md`](../CHANGELOG.md) and [releases](https://github.com/ownrun
 4. As [database owner](#run-administration-commands), run `myctx db status`, `myctx db migrate`, `myctx db check`.
 5. Start `myctx`; repeat the [checks](#check-the-service).
 
-On failure, keep writes paused and run `myctx db revert --dry-run`; if irreversible, restore the backup with its matching release.
+<a name="undo-an-upgrade"></a>
+
+### 3.1 Undo an upgrade
+
+Keep writes paused and use the new version, because the old one cannot undo newer migrations.
+
+1. Find the last migration that `myctx db status` showed as applied before the upgrade. For v0.1.8 it is `20261224000002`.
+2. As the database owner, run `myctx db revert --to VERSION --dry-run`. Without `--to`, only the newest migration is reverted.
+3. Repeat it with `--yes` instead of `--dry-run`, then install the old version.
+
+If a migration is irreversible, restore the backup with its matching release.
+
+Going back from v0.1.9 to v0.1.8 loses the **Limit new agents** setting and the start and end dates that the upgrade cleared. Each document keeps at most one key, and in a personal space only its owner's key. Restore the backup if you need the exact earlier state.
