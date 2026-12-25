@@ -929,7 +929,7 @@ async fn cmd_s3_qualify(args: S3QualifyArgs) -> Result<()> {
         "{}",
         serde_json::to_string_pretty(&serde_json::json!({
             "store_name": bundle.store_name.as_str(),
-            "endpoint": bundle.store.endpoint,
+            "endpoint": bundle.store.canonical_endpoint(),
             "bucket": bundle.store.bucket.as_str(),
             "probe_prefix": probe_prefix,
             "conditional_put": report.conditional_put,

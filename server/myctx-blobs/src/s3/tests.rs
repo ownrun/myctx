@@ -29,7 +29,7 @@ fn url_builder_handles_path_style_and_virtual_host_and_rfc3986_encoding() -> Res
     let pq_id = age::pq::Identity::generate();
     let recipient = AgeRecipient::try_new(pq_id.to_public().to_string())?;
     let base_cfg = S3StoreConfig {
-        endpoint: "https://s3.us-east-1.amazonaws.com".to_string(),
+        endpoint: "https://s3.us-east-1.amazonaws.com".parse()?,
         region: S3Region::try_new("us-east-1")?,
         bucket: S3Bucket::try_new("my-vault-bucket")?,
         prefix: S3Prefix::try_new("prod")?,
@@ -173,7 +173,7 @@ async fn conditional_put_object_does_not_retry_on_ambiguous_500() -> Result<()> 
     let pq_id = age::pq::Identity::generate();
     let recipient = AgeRecipient::try_new(pq_id.to_public().to_string())?;
     let cfg = S3StoreConfig {
-        endpoint: mock.endpoint(),
+        endpoint: mock.endpoint().parse()?,
         region: S3Region::try_new("us-east-1")?,
         bucket: S3Bucket::try_new(mock.bucket())?,
         prefix: S3Prefix::try_new("prod")?,
@@ -240,7 +240,7 @@ fn test_s3_config_and_creds(
     let pq_id = age::pq::Identity::generate();
     let recipient = AgeRecipient::try_new(pq_id.to_public().to_string())?;
     let cfg = S3StoreConfig {
-        endpoint,
+        endpoint: endpoint.parse()?,
         region: S3Region::try_new("us-east-1")?,
         bucket: S3Bucket::try_new(bucket)?,
         prefix: S3Prefix::try_new("prod")?,

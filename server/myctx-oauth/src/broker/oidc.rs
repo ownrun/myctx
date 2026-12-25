@@ -595,22 +595,10 @@ pub async fn verify_access_token_detailed(
         })
         .map(SecretString::from);
 
-    let subject = myctx_core::validated::OidcSubject::try_new(identity.subject).map_err(|err| {
-        AccessTokenVerifyError::InvalidToken(anyhow::anyhow!(
-            "invalid verified OIDC subject: {err}"
-        ))
-    })?;
-    let issuer =
-        myctx_core::validated::StoredOidcIssuer::try_new(identity.issuer).map_err(|err| {
-            AccessTokenVerifyError::InvalidToken(anyhow::anyhow!(
-                "invalid verified OIDC issuer: {err}"
-            ))
-        })?;
-
     Ok(AuthUser {
         user_id: identity.user.user_id,
-        subject,
-        issuer,
+        subject: identity.subject,
+        issuer: identity.issuer,
         db_role: identity.user.username,
         client_id,
         secret_client,
@@ -629,7 +617,8 @@ async fn verify_token_introspection(
 ) -> Result<()> {
     let introspect_url = ext
         .introspection_url
-        .as_deref()
+        .as_ref()
+        .map(Url::as_str)
         .or(doc.introspection_endpoint.as_deref())
         .context(
             "auth.external_as.introspect = true but neither introspection_url nor discovered introspection_endpoint is available",
@@ -1326,9 +1315,8 @@ pub fn rewrite_oidc_backend_url_for_provider(
         provider.internal_url.is_some(),
     )?;
 
-    if let Some(ref raw_internal) = provider.internal_url {
+    if let Some(ref internal_url) = provider.internal_url {
         if same_origin(&target_url, &issuer_url) {
-            let internal_url = Url::parse(raw_internal).context("invalid provider internal_url")?;
             let mut rewritten = target_url;
             rewritten
                 .set_scheme(internal_url.scheme())

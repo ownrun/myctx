@@ -1405,7 +1405,7 @@ mod tests {
 
         let store_name = StoreName::try_new("myb2")?;
         let store_cfg = S3StoreConfig {
-            endpoint: mock.endpoint(),
+            endpoint: mock.endpoint().parse()?,
             region: S3Region::try_new("auto")?,
             bucket: S3Bucket::try_new(mock.bucket())?,
             prefix: S3Prefix::try_new("prod")?,
@@ -1543,7 +1543,7 @@ mod tests {
 
         let store_name = StoreName::try_new("noetag")?;
         let store_cfg = S3StoreConfig {
-            endpoint: format!("http://{addr}"),
+            endpoint: format!("http://{addr}").parse()?,
             region: S3Region::try_new("auto")?,
             bucket: S3Bucket::try_new("noetag-bucket")?,
             prefix: S3Prefix::try_new("prod")?,

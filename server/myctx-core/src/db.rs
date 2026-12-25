@@ -17,14 +17,16 @@ use crate::types::{
     AuthTransactionPurpose, AuthTransactionRecord, BoxFuture, NewAuthTransaction,
     OidcIdentityRecord, WebSessionRecord,
 };
-use crate::validated::{CircleName, EffectiveScopes, UserId, Username};
+use crate::validated::{
+    CircleName, DisplayName, EffectiveScopes, OidcSubject, StoredOidcIssuer, UserId, Username,
+};
 
 /// Validated flat peer user record loaded from PostgreSQL `mcp.users_ro`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DbUser {
     pub user_id: UserId,
     pub username: DbRole,
-    pub display_name: String,
+    pub display_name: DisplayName,
     pub enabled: bool,
     pub tokens_valid_after: Option<Timestamp>,
     pub merged_into_user_id: Option<UserId>,
@@ -33,8 +35,8 @@ pub struct DbUser {
 /// Validated external OIDC identity joined with `mcp.users_ro`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct UserIdentity {
-    pub issuer: String,
-    pub subject: String,
+    pub issuer: StoredOidcIssuer,
+    pub subject: OidcSubject,
     pub email: String,
     pub email_verified: bool,
     pub tokens_valid_after: Option<Timestamp>,
@@ -95,7 +97,7 @@ pub struct ProvisionedUser {
 pub struct RedeemedInvite {
     pub user_id: UserId,
     pub username: DbRole,
-    pub display_name: String,
+    pub display_name: DisplayName,
 }
 
 /// Parameters for creating a durable Web Console session in `mcp.web_sessions`.
@@ -104,8 +106,8 @@ pub struct NewWebSession {
     pub id: Uuid,
     pub token_hash: [u8; 32],
     pub user_id: UserId,
-    pub identity_issuer: String,
-    pub identity_subject: String,
+    pub identity_issuer: StoredOidcIssuer,
+    pub identity_subject: OidcSubject,
     pub upstream_sid: Option<String>,
     pub csrf_secret: [u8; 32],
     pub authenticated_at: Timestamp,
@@ -667,11 +669,22 @@ impl DbPools {
             );
             AppError::Internal(err.into())
         })?;
-        let issuer = params.issuer.trim().to_string();
-        let subject = params.subject.trim().to_string();
+        let issuer = StoredOidcIssuer::try_new(params.issuer).map_err(|err| {
+            AppError::Internal(anyhow::anyhow!(
+                "invalid issuer passed to mcp.provision_oidc_user: {err}"
+            ))
+        })?;
+        let subject = OidcSubject::try_new(params.subject).map_err(|err| {
+            AppError::Internal(anyhow::anyhow!(
+                "invalid subject passed to mcp.provision_oidc_user: {err}"
+            ))
+        })?;
 
         if !created {
-            match self.lookup_identity_status(&issuer, &subject).await? {
+            match self
+                .lookup_identity_status(issuer.as_str(), subject.as_str())
+                .await?
+            {
                 IdentityLookupStatus::Enabled(identity) => {
                     return Ok(ProvisionedUser {
                         identity: *identity,
@@ -694,11 +707,17 @@ impl DbPools {
             String::new()
         };
         let email_verified = params.email_verified && !stored_email.is_empty();
+        let display_name =
+            DisplayName::try_new(row.get::<String, _>("display_name")).map_err(|err| {
+                AppError::Internal(anyhow::anyhow!(
+                    "invalid display_name returned by mcp.provision_oidc_user: {err}"
+                ))
+            })?;
 
         let user = DbUser {
             user_id,
             username,
-            display_name: row.get("display_name"),
+            display_name,
             enabled: row.get("enabled"),
             tokens_valid_after: None,
             merged_into_user_id: None,
@@ -744,10 +763,16 @@ impl DbPools {
         let raw_username: String = row.get("username");
         let username =
             DbRole::parse(&raw_username).map_err(|err| AppError::Internal(err.into()))?;
+        let display_name =
+            DisplayName::try_new(row.get::<String, _>("display_name")).map_err(|err| {
+                AppError::Internal(anyhow::anyhow!(
+                    "invalid display_name returned by mcp.redeem_invite: {err}"
+                ))
+            })?;
         Ok(RedeemedInvite {
             user_id,
             username,
-            display_name: row.get("display_name"),
+            display_name,
         })
     }
 
@@ -900,8 +925,8 @@ impl DbPools {
         .bind(session.id)
         .bind(session.token_hash.as_slice())
         .bind(session.user_id.as_uuid())
-        .bind(&session.identity_issuer)
-        .bind(&session.identity_subject)
+        .bind(session.identity_issuer.as_str())
+        .bind(session.identity_subject.as_str())
         .bind(session.upstream_sid.as_deref())
         .bind(session.csrf_secret.as_slice())
         .bind(session.authenticated_at.to_sqlx())
@@ -2074,10 +2099,16 @@ fn parse_db_user_row(row: PgRow) -> Result<DbUser, AppError> {
     let merged_into_user_id = raw_merged
         .map(|u| UserId::from_non_nil(u).map_err(|err| AppError::Internal(err.into())))
         .transpose()?;
+    let display_name =
+        DisplayName::try_new(row.get::<String, _>("display_name")).map_err(|err| {
+            AppError::Internal(anyhow::anyhow!(
+                "invalid display_name stored in mcp.users_ro: {err}"
+            ))
+        })?;
     Ok(DbUser {
         user_id,
         username,
-        display_name: row.get("display_name"),
+        display_name,
         enabled: row.get("enabled"),
         tokens_valid_after: row.opt_timestamp("tokens_valid_after"),
         merged_into_user_id,
@@ -2085,8 +2116,14 @@ fn parse_db_user_row(row: PgRow) -> Result<DbUser, AppError> {
 }
 
 fn parse_user_identity_row(row: PgRow) -> Result<UserIdentity, AppError> {
-    let issuer: String = row.get("issuer");
-    let subject: String = row.get("subject");
+    let issuer = StoredOidcIssuer::try_new(row.get::<String, _>("issuer")).map_err(|err| {
+        AppError::Internal(anyhow::anyhow!("invalid mcp.user_identities.issuer: {err}"))
+    })?;
+    let subject = OidcSubject::try_new(row.get::<String, _>("subject")).map_err(|err| {
+        AppError::Internal(anyhow::anyhow!(
+            "invalid mcp.user_identities.subject: {err}"
+        ))
+    })?;
     let email: String = row.get("email");
     let email_verified: bool = row.get("email_verified");
     let tokens_valid_after: Option<Timestamp> = row.opt_timestamp("identity_tokens_valid_after");

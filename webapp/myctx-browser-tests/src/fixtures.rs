@@ -118,13 +118,15 @@ impl SignedInMeBuilder {
     pub fn build(self) -> Result<MeResponse> {
         let user_id = UserId::from_non_nil(self.user_id).context("build fixture UserId")?;
         let user = Username::try_new(self.user).context("build fixture Username")?;
+        let display_name = myctx_types::DisplayName::try_new(self.display_name)
+            .context("build fixture DisplayName")?;
         Ok(MeResponse::SignedIn {
             authenticated: true,
             sources_enabled: self.sources_enabled,
             allow_secrets: self.allow_secrets,
             user_id,
             user,
-            display_name: self.display_name,
+            display_name,
             target_space: self.target_space,
             csrf_token: self.csrf_token,
             oidc_display_name: self.oidc_display_name,
@@ -179,7 +181,8 @@ pub fn auth_info_response(current_session_id: Uuid) -> Result<AuthInfoResponse> 
         user_id: UserId::from_non_nil(ALICE_USER_UUID).context("build fixture UserId")?,
         target_space: "alice".to_string(),
         mcp_url: "https://ctx.example.com/mcp".to_string(),
-        external_as_issuer: "https://auth.example.com".to_string(),
+        external_as_issuer: myctx_types::OidcIssuer::try_new("https://auth.example.com")
+            .context("build fixture OidcIssuer")?,
         current_session_id,
         authenticated_at: Timestamp::constant(1_797_760_800, 0),
         fresh_auth_until: Timestamp::constant(1_797_761_700, 0),

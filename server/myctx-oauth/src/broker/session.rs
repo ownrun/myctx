@@ -141,7 +141,7 @@ pub struct WebSessionUser {
     pub session_id: Uuid,
     pub user_id: UserId,
     pub db_role: DbRole,
-    pub display_name: String,
+    pub display_name: myctx_core::validated::DisplayName,
     pub provider_id: Option<OidcProviderId>,
     pub oidc_issuer: StoredOidcIssuer,
     pub subject: OidcSubject,

@@ -15,7 +15,7 @@ use myctx_core::error::McpErrorCode;
 use myctx_core::types::{
     AuthAuditAction, AuthTransactionRecord, NewAuthTransaction, WebSessionRecord,
 };
-use myctx_core::validated::{EffectiveScopes, UserId};
+use myctx_core::validated::{DisplayName, EffectiveScopes, OidcSubject, StoredOidcIssuer, UserId};
 use sqlx::Row as _;
 #[cfg(any(test, feature = "test-util"))]
 use tokio::sync::RwLock;
@@ -792,7 +792,7 @@ impl AuthRepoBackend for InMemoryAuthRepo {
             match store
                 .users
                 .iter()
-                .find(|u| u.issuer == issuer && u.subject == subject)
+                .find(|u| u.issuer.as_str() == issuer && u.subject.as_str() == subject)
             {
                 None => IdentityLookupStatus::NotFound,
                 Some(u) if !u.user.enabled => IdentityLookupStatus::Disabled,
@@ -813,8 +813,8 @@ impl AuthRepoBackend for InMemoryAuthRepo {
             .iter()
             .find(|u| {
                 u.user.user_id == user_id
-                    && u.issuer == issuer
-                    && u.subject == subject
+                    && u.issuer.as_str() == issuer
+                    && u.subject.as_str() == subject
                     && u.user.enabled
             })
             .cloned())
@@ -828,7 +828,7 @@ impl AuthRepoBackend for InMemoryAuthRepo {
         if let Some(existing) = store
             .users
             .iter()
-            .find(|u| u.issuer == params.issuer && u.subject == params.subject)
+            .find(|u| u.issuer.as_str() == params.issuer && u.subject.as_str() == params.subject)
             .cloned()
         {
             if !existing.user.enabled {
@@ -870,15 +870,18 @@ impl AuthRepoBackend for InMemoryAuthRepo {
             String::new()
         };
         let identity = UserIdentity {
-            issuer: params.issuer.to_string(),
-            subject: params.subject.to_string(),
+            issuer: StoredOidcIssuer::try_new(params.issuer)
+                .map_err(|err| AppError::Internal(err.into()))?,
+            subject: OidcSubject::try_new(params.subject)
+                .map_err(|err| AppError::Internal(err.into()))?,
             email: stored_email.clone(),
             email_verified: params.email_verified && !stored_email.is_empty(),
             tokens_valid_after: None,
             user: myctx_core::db::DbUser {
                 user_id,
                 username,
-                display_name: params.display_name.to_string(),
+                display_name: DisplayName::try_new(params.display_name)
+                    .map_err(|err| AppError::Internal(err.into()))?,
                 enabled: true,
                 tokens_valid_after: None,
                 merged_into_user_id: None,
@@ -936,14 +939,8 @@ impl AuthRepoBackend for InMemoryAuthRepo {
         let rec = WebSessionRecord {
             id: session.id,
             user_id: session.user_id,
-            identity_issuer: myctx_core::validated::StoredOidcIssuer::try_new(
-                session.identity_issuer.clone(),
-            )
-            .map_err(|err| anyhow::anyhow!("invalid test web session issuer: {err}"))?,
-            identity_subject: myctx_core::validated::OidcSubject::try_new(
-                session.identity_subject.clone(),
-            )
-            .map_err(|err| anyhow::anyhow!("invalid test web session subject: {err}"))?,
+            identity_issuer: session.identity_issuer.clone(),
+            identity_subject: session.identity_subject.clone(),
             upstream_sid: session.upstream_sid.clone(),
             csrf_secret: session.csrf_secret,
             authenticated_at: session.authenticated_at,
@@ -1046,7 +1043,7 @@ impl AuthRepoBackend for InMemoryAuthRepo {
             && let Some(identity) = store
                 .users
                 .iter_mut()
-                .find(|i| i.issuer == request.issuer && i.subject == subject)
+                .find(|i| i.issuer.as_str() == request.issuer && i.subject.as_str() == subject)
         {
             let cutoff = Timestamp::from_second(now.as_second() + 1).unwrap_or(now);
             identity.tokens_valid_after = Some(
@@ -1075,7 +1072,7 @@ impl AuthRepoBackend for InMemoryAuthRepo {
         if store
             .users
             .iter()
-            .any(|u| u.issuer == issuer && u.subject == subject)
+            .any(|u| u.issuer.as_str() == issuer && u.subject.as_str() == subject)
         {
             return Err(AppError::tool(
                 McpErrorCode::IdentityAlreadyLinked,
@@ -1121,10 +1118,12 @@ impl AuthRepoBackend for InMemoryAuthRepo {
             ));
         }
         inv.redeemed_at = Some(now);
+        let display_name = DisplayName::try_new(inv.display_name.clone())
+            .map_err(|err| AppError::Internal(err.into()))?;
         let out = RedeemedInvite {
             user_id: inv.user_id,
             username: inv.username.clone(),
-            display_name: inv.display_name.clone(),
+            display_name,
         };
         let stored_email = if email_verified {
             email.trim().to_string()
@@ -1132,8 +1131,9 @@ impl AuthRepoBackend for InMemoryAuthRepo {
             String::new()
         };
         store.users.push(UserIdentity {
-            issuer: issuer.to_string(),
-            subject: subject.to_string(),
+            issuer: StoredOidcIssuer::try_new(issuer)
+                .map_err(|err| AppError::Internal(err.into()))?,
+            subject: OidcSubject::try_new(subject).map_err(|err| AppError::Internal(err.into()))?,
             email: stored_email.clone(),
             email_verified: email_verified && !stored_email.is_empty(),
             tokens_valid_after: None,
@@ -1175,11 +1175,11 @@ impl AuthRepoBackend for InMemoryAuthRepo {
                 "User account is disabled.",
             ));
         }
-        if store
-            .users
-            .iter()
-            .any(|u| u.issuer == issuer && u.subject == subject && u.user.user_id != user_id)
-        {
+        if store.users.iter().any(|u| {
+            u.issuer.as_str() == issuer
+                && u.subject.as_str() == subject
+                && u.user.user_id != user_id
+        }) {
             return Err(AppError::tool(
                 McpErrorCode::IdentityAlreadyLinked,
                 "This OIDC identity is already linked to another user account.",
@@ -1202,7 +1202,7 @@ impl AuthRepoBackend for InMemoryAuthRepo {
         if !store
             .users
             .iter()
-            .any(|u| u.issuer == issuer && u.subject == subject)
+            .any(|u| u.issuer.as_str() == issuer && u.subject.as_str() == subject)
         {
             let stored_email = if email_verified {
                 trimmed_email.to_string()
@@ -1210,8 +1210,10 @@ impl AuthRepoBackend for InMemoryAuthRepo {
                 String::new()
             };
             store.users.push(UserIdentity {
-                issuer: issuer.to_string(),
-                subject: subject.to_string(),
+                issuer: StoredOidcIssuer::try_new(issuer)
+                    .map_err(|err| AppError::Internal(err.into()))?,
+                subject: OidcSubject::try_new(subject)
+                    .map_err(|err| AppError::Internal(err.into()))?,
                 email: stored_email.clone(),
                 email_verified: email_verified && !stored_email.is_empty(),
                 tokens_valid_after: None,
@@ -1240,9 +1242,11 @@ impl AuthRepoBackend for InMemoryAuthRepo {
             ));
         }
         let before = store.users.len();
-        store
-            .users
-            .retain(|u| !(u.user.user_id == user_id && u.issuer == issuer && u.subject == subject));
+        store.users.retain(|u| {
+            !(u.user.user_id == user_id
+                && u.issuer.as_str() == issuer
+                && u.subject.as_str() == subject)
+        });
         if store.users.len() == before {
             return Err(AppError::tool(
                 McpErrorCode::NotFound,

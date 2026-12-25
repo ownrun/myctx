@@ -1,6 +1,8 @@
 use jiff::Timestamp;
 pub use myctx_types::ProviderRegistrationMode;
-use myctx_types::{OidcProviderId, UserId, Username};
+use myctx_types::{
+    DisplayName, OidcIssuer, OidcProviderId, OidcSubject, StoredOidcIssuer, UserId, Username,
+};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
@@ -22,7 +24,7 @@ pub struct LoginQuery {
 pub struct WebSessionView {
     pub id: Uuid,
     pub provider_id: String,
-    pub issuer: String,
+    pub issuer: StoredOidcIssuer,
     pub user_agent: String,
     pub created_at: Timestamp,
     pub last_seen_at: Timestamp,
@@ -34,9 +36,9 @@ pub struct WebSessionView {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct UserIdentityView {
     pub id: String,
-    pub provider_id: Option<String>,
-    pub issuer: String,
-    pub subject: String,
+    pub provider_id: Option<OidcProviderId>,
+    pub issuer: StoredOidcIssuer,
+    pub subject: OidcSubject,
     pub email: String,
     pub email_verified: bool,
     pub created_at: Timestamp,
@@ -60,7 +62,7 @@ pub struct AuthInfoResponse {
     pub user_id: UserId,
     pub target_space: String,
     pub mcp_url: String,
-    pub external_as_issuer: String,
+    pub external_as_issuer: OidcIssuer,
     pub current_session_id: Uuid,
     pub authenticated_at: Timestamp,
     pub fresh_auth_until: Timestamp,
@@ -137,7 +139,7 @@ pub enum MeResponse {
         allow_secrets: bool,
         user_id: UserId,
         user: Username,
-        display_name: String,
+        display_name: DisplayName,
         target_space: String,
         csrf_token: String,
         oidc_display_name: String,

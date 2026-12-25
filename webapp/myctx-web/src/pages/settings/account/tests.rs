@@ -115,9 +115,9 @@ fn filters_linkable_providers_and_audit_entries() -> anyhow::Result<()> {
     ];
     let identities = vec![UserIdentityView {
         id: "id-1".to_string(),
-        provider_id: Some("dex".to_string()),
-        issuer: "https://idp.example.com".to_string(),
-        subject: "sub-1".to_string(),
+        provider_id: Some(OidcProviderId::try_new("dex")?),
+        issuer: myctx_types::StoredOidcIssuer::try_new("https://idp.example.com")?,
+        subject: myctx_types::OidcSubject::try_new("sub-1")?,
         email: "alice@example.com".to_string(),
         email_verified: true,
         created_at: "2026-12-20T00:00:00Z".parse()?,

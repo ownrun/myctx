@@ -1,6 +1,8 @@
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
+use crate::validated::{OidcSubject, StoredOidcIssuer};
+
 /// Structured hit explaining why a document matched a search query (attachment, secret file,
 /// or secret field key). Never contains secret values.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -100,8 +102,8 @@ pub struct SecretFileRef {
 /// Structurally omits `binding`, which `context.observe_agent` explicitly forbids.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AgentClientIdentity {
-    pub issuer: String,
-    pub subject: String,
+    pub issuer: StoredOidcIssuer,
+    pub subject: OidcSubject,
     pub client_id: String,
 }
 
@@ -177,8 +179,8 @@ mod tests {
         );
 
         let identity = AgentClientIdentity {
-            issuer: "https://idp.example.com".to_string(),
-            subject: "sub-alice".to_string(),
+            issuer: StoredOidcIssuer::try_new("https://idp.example.com")?,
+            subject: OidcSubject::try_new("sub-alice")?,
             client_id: "claude-mcp".to_string(),
         };
         let id_json = serde_json::to_value(&identity)?;

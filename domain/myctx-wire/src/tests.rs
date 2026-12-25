@@ -118,7 +118,7 @@ fn me_response_distinguishes_signed_in_and_signed_out() -> TestResult {
         allow_secrets: true,
         user_id: UserId::from_non_nil(Uuid::now_v7())?,
         user: Username::try_new("alice")?,
-        display_name: "Alice".to_string(),
+        display_name: myctx_types::DisplayName::try_new("Alice")?,
         target_space: "personal".to_string(),
         csrf_token: "tok".to_string(),
         oidc_display_name: "Dex".to_string(),
@@ -925,5 +925,124 @@ fn wire_timestamps_and_dates_roundtrip_and_reject_invalid_values() -> TestResult
     assert_eq!(encoded["updated_at"], "2026-12-20T12:34:56Z");
     let decoded: SecretRevealResponse = serde_json::from_value(encoded)?;
     assert_eq!(decoded.updated_at, ts);
+    Ok(())
+}
+
+#[test]
+fn auth_wire_views_validate_typed_oidc_and_display_fields() -> TestResult {
+    let session_id = Uuid::now_v7();
+    let user_id = UserId::from_non_nil(Uuid::now_v7())?;
+
+    let info: crate::auth::AuthInfoResponse = serde_json::from_value(serde_json::json!({
+        "user": "alice",
+        "user_id": user_id,
+        "target_space": "alice",
+        "mcp_url": "https://ctx.example.com/mcp",
+        "external_as_issuer": "https://auth.example.com/",
+        "current_session_id": session_id,
+        "authenticated_at": "2026-12-20T10:00:00Z",
+        "fresh_auth_until": "2026-12-20T10:15:00Z",
+        "sessions": [{
+            "id": session_id,
+            "provider_id": "dex",
+            "issuer": "https://auth.example.com",
+            "user_agent": "Chrome",
+            "created_at": "2026-12-20T10:00:00Z",
+            "last_seen_at": "2026-12-20T10:05:00Z",
+            "idle_expires_at": "2026-12-21T10:00:00Z",
+            "absolute_expires_at": "2026-12-27T10:00:00Z",
+            "is_current": true
+        }],
+        "identities": [{
+            "id": "id-1",
+            "provider_id": "Dex",
+            "issuer": "https://auth.example.com",
+            "subject": "sub-alice",
+            "email": "alice@example.com",
+            "email_verified": true,
+            "created_at": "2026-12-01T00:00:00Z",
+            "last_login_at": null
+        }],
+        "audit_log": []
+    }))?;
+    // OidcIssuer trims trailing slash, OidcProviderId normalizes lowercase.
+    assert_eq!(info.external_as_issuer.as_str(), "https://auth.example.com");
+    assert_eq!(info.sessions[0].issuer.as_str(), "https://auth.example.com");
+    assert_eq!(
+        info.identities[0]
+            .provider_id
+            .as_ref()
+            .map(myctx_types::OidcProviderId::as_str),
+        Some("dex")
+    );
+    assert_eq!(info.identities[0].subject.as_str(), "sub-alice");
+
+    // Non-URL external_as_issuer is rejected.
+    assert!(
+        serde_json::from_value::<crate::auth::AuthInfoResponse>(serde_json::json!({
+            "user": "alice",
+            "user_id": user_id,
+            "target_space": "alice",
+            "mcp_url": "https://ctx.example.com/mcp",
+            "external_as_issuer": "not-a-url",
+            "current_session_id": session_id,
+            "authenticated_at": "2026-12-20T10:00:00Z",
+            "fresh_auth_until": "2026-12-20T10:15:00Z",
+            "sessions": [],
+            "identities": [],
+            "audit_log": []
+        }))
+        .is_err()
+    );
+
+    // Invalid OidcProviderId or empty subject is rejected.
+    assert!(
+        serde_json::from_value::<crate::auth::UserIdentityView>(serde_json::json!({
+            "id": "id-1",
+            "provider_id": "bad provider!",
+            "issuer": "https://auth.example.com",
+            "subject": "sub-alice",
+            "email": "alice@example.com",
+            "email_verified": true,
+            "created_at": "2026-12-01T00:00:00Z",
+            "last_login_at": null
+        }))
+        .is_err()
+    );
+    assert!(
+        serde_json::from_value::<crate::auth::UserIdentityView>(serde_json::json!({
+            "id": "id-1",
+            "provider_id": "dex",
+            "issuer": "https://auth.example.com",
+            "subject": "   ",
+            "email": "alice@example.com",
+            "email_verified": true,
+            "created_at": "2026-12-01T00:00:00Z",
+            "last_login_at": null
+        }))
+        .is_err()
+    );
+
+    // Control characters in MeResponse::SignedIn.display_name prevent SignedIn deserialization.
+    let bad_me = serde_json::from_value::<MeResponse>(serde_json::json!({
+        "authenticated": true,
+        "sources_enabled": false,
+        "allow_secrets": false,
+        "user_id": user_id,
+        "user": "alice",
+        "display_name": "Alice\nInjected",
+        "target_space": "alice",
+        "csrf_token": "tok",
+        "oidc_display_name": "Dex",
+        "uploads": {
+            "multipart_enabled": false,
+            "single_shot_enabled": false,
+            "upload_cutoff_bytes": 0,
+            "max_blob_bytes": 0
+        },
+        "defaults": null,
+        "sources": []
+    }));
+    assert!(!matches!(bad_me, Ok(MeResponse::SignedIn { .. })));
     Ok(())
 }

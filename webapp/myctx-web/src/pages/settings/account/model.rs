@@ -1,5 +1,6 @@
 use std::collections::HashSet;
 
+use myctx_types::OidcProviderId;
 use myctx_wire::auth::{AuthAuditEntryView, AuthProviderView, UserIdentityView};
 use uuid::Uuid;
 
@@ -107,7 +108,7 @@ pub(super) fn linkable_providers(
 ) -> Vec<AuthProviderView> {
     let linked: HashSet<&str> = identities
         .iter()
-        .filter_map(|i| i.provider_id.as_deref())
+        .filter_map(|i| i.provider_id.as_ref().map(OidcProviderId::as_str))
         .collect();
     providers
         .iter()

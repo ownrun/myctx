@@ -27,7 +27,7 @@ fn test_s3_config(
     let store_id = StoreId::now_v7();
     let (_, _, commitment) = myctx_blobs::crypto::GenKekEnvelope::generate(store_id, 1)?;
     Ok(S3StoreConfig {
-        endpoint: "https://s3.example.test".to_string(),
+        endpoint: "https://s3.example.test".parse()?,
         region: S3Region::try_new("auto")?,
         bucket: S3Bucket::try_new("test-bucket")?,
         prefix: S3Prefix::try_new("prod")?,
