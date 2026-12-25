@@ -367,30 +367,30 @@ introspection_client_secret_env = "MYCTX_INTROSPECT_SECRET"
     let cutoff = Timestamp::from_second(now - 60).context("cutoff")?;
     let users = vec![
         UserIdentity {
-            issuer: public_issuer.to_string(),
-            subject: "rauthy-sub-alice".to_string(),
+            issuer: myctx_core::validated::StoredOidcIssuer::try_new(public_issuer)?,
+            subject: myctx_core::validated::OidcSubject::try_new("rauthy-sub-alice")?,
             email: "alice@example.com".to_string(),
             email_verified: true,
             tokens_valid_after: None,
             user: DbUser {
                 user_id: test_alice_id()?,
                 username: DbRole::parse("alice")?,
-                display_name: "Alice".to_string(),
+                display_name: myctx_core::validated::DisplayName::try_new("Alice")?,
                 enabled: true,
                 tokens_valid_after: Some(cutoff),
                 merged_into_user_id: None,
             },
         },
         UserIdentity {
-            issuer: public_issuer.to_string(),
-            subject: "rauthy-sub-disabled".to_string(),
+            issuer: myctx_core::validated::StoredOidcIssuer::try_new(public_issuer)?,
+            subject: myctx_core::validated::OidcSubject::try_new("rauthy-sub-disabled")?,
             email: "disabled@example.com".to_string(),
             email_verified: true,
             tokens_valid_after: None,
             user: DbUser {
                 user_id: test_disabled_id()?,
                 username: DbRole::parse("disabled_u")?,
-                display_name: "Disabled".to_string(),
+                display_name: myctx_core::validated::DisplayName::try_new("Disabled")?,
                 enabled: false,
                 tokens_valid_after: None,
                 merged_into_user_id: None,
@@ -701,15 +701,15 @@ required_scopes = ["context:read"]
     );
     let cfg = Arc::new(Config::from_toml_and_secrets(&toml, minimal_secrets())?);
     let initial_users = vec![UserIdentity {
-        issuer: public_issuer.to_string(),
-        subject: "sub-alice".to_string(),
+        issuer: myctx_core::validated::StoredOidcIssuer::try_new(public_issuer)?,
+        subject: myctx_core::validated::OidcSubject::try_new("sub-alice")?,
         email: "alice@example.com".to_string(),
         email_verified: true,
         tokens_valid_after: None,
         user: DbUser {
             user_id: test_alice_id()?,
             username: DbRole::parse("alice")?,
-            display_name: "Alice".to_string(),
+            display_name: myctx_core::validated::DisplayName::try_new("Alice")?,
             enabled: true,
             tokens_valid_after: None,
             merged_into_user_id: None,
@@ -846,7 +846,7 @@ required_scopes = ["context:read"]
     let min_user = snap
         .users
         .iter()
-        .find(|u| u.subject == "minimal-sub-99")
+        .find(|u| u.subject.as_str() == "minimal-sub-99")
         .context("minimal user provisioned")?;
     assert!(
         min_user.user.username.as_str().starts_with("u_")
@@ -915,15 +915,15 @@ default_scopes = ["context:read", "context:write", "vault:read", "vault:write", 
     );
     let cfg = Arc::new(Config::from_toml_and_secrets(&toml, minimal_secrets())?);
     let initial_users = vec![UserIdentity {
-        issuer: public_issuer.to_string(),
-        subject: "sub-alice".to_string(),
+        issuer: myctx_core::validated::StoredOidcIssuer::try_new(public_issuer)?,
+        subject: myctx_core::validated::OidcSubject::try_new("sub-alice")?,
         email: "alice@example.com".to_string(),
         email_verified: true,
         tokens_valid_after: None,
         user: DbUser {
             user_id: test_alice_id()?,
             username: DbRole::parse("alice")?,
-            display_name: "Alice".to_string(),
+            display_name: myctx_core::validated::DisplayName::try_new("Alice")?,
             enabled: true,
             tokens_valid_after: None,
             merged_into_user_id: None,
@@ -1592,7 +1592,7 @@ fresh_auth_ttl_secs = 300
     state
         .mutate_test_store(|s| {
             s.users.iter_mut().for_each(|u| {
-                if u.subject == "sub-demo" {
+                if u.subject.as_str() == "sub-demo" {
                     u.tokens_valid_after = Some(cutoff);
                 }
             });
@@ -1663,7 +1663,7 @@ fresh_auth_ttl_secs = 300
     state
         .mutate_test_store(|s| {
             s.users.iter_mut().for_each(|u| {
-                if u.subject == "sub-demo" {
+                if u.subject.as_str() == "sub-demo" {
                     u.tokens_valid_after = Some(Timestamp::now());
                 }
             });
@@ -2018,15 +2018,15 @@ required_scopes = ["context:read"]
 
     let now = Timestamp::now().as_second();
     let users = vec![UserIdentity {
-        issuer: issuer.clone(),
-        subject: "sub-alice".to_string(),
+        issuer: myctx_core::validated::StoredOidcIssuer::try_new(issuer.clone())?,
+        subject: myctx_core::validated::OidcSubject::try_new("sub-alice")?,
         email: "alice@example.com".to_string(),
         email_verified: true,
         tokens_valid_after: None,
         user: DbUser {
             user_id: test_alice_id()?,
             username: DbRole::parse("alice")?,
-            display_name: "Alice".to_string(),
+            display_name: myctx_core::validated::DisplayName::try_new("Alice")?,
             enabled: true,
             tokens_valid_after: None,
             merged_into_user_id: None,

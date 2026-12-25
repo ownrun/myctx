@@ -288,7 +288,7 @@ async fn managed_blob_head_ignores_range_with_zero_s3_calls_and_handles_zero_byt
     mock.put_raw_object("keys/gen-1.age", env_ct);
 
     let store_cfg = S3StoreConfig {
-        endpoint: mock.endpoint(),
+        endpoint: mock.endpoint().parse()?,
         region: S3Region::try_new("auto")?,
         bucket: S3Bucket::try_new("head-test")?,
         prefix: S3Prefix::try_new("")?,

@@ -173,8 +173,8 @@ impl StoreEncryptionConfig {
 /// Named S3-compatible remote blob store configuration (`[files.stores.<name>]` with `type = "s3"`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct S3StoreConfig {
-    /// Canonicalized endpoint URL (lowercase scheme/host, default port and trailing `/` stripped).
-    pub endpoint: String,
+    /// Validated endpoint URL (canonicalized scheme/host/path without default port or trailing `/`).
+    pub endpoint: Url,
     pub region: S3Region,
     pub bucket: S3Bucket,
     pub prefix: S3Prefix,
@@ -195,7 +195,7 @@ pub struct S3StoreConfig {
 impl S3StoreConfig {
     /// Canonicalized endpoint URL used for transport requests and namespace overlap checks.
     pub fn canonical_endpoint(&self) -> &str {
-        &self.endpoint
+        self.endpoint.as_str().trim_end_matches('/')
     }
 
     /// Maximum `LCB2` 1 MiB records fitting in a single S3 multipart part (including 160 B footer).
@@ -637,7 +637,7 @@ pub struct LocalStoreQualifyConfig {
     pub is_encrypted: bool,
 }
 
-fn canonicalize_s3_endpoint(raw: &str, allow_insecure_http: bool, label: &str) -> Result<String> {
+fn canonicalize_s3_endpoint(raw: &str, allow_insecure_http: bool, label: &str) -> Result<Url> {
     let trimmed = raw.trim();
     if trimmed.is_empty() {
         anyhow::bail!("{label}.endpoint must not be empty");
@@ -676,11 +676,12 @@ fn canonicalize_s3_endpoint(raw: &str, allow_insecure_http: bool, label: &str) -
         Some(port) => format!("{scheme}://{host}:{port}"),
         None => format!("{scheme}://{host}"),
     };
-    if path.is_empty() {
-        Ok(authority)
+    let canonical = if path.is_empty() {
+        authority
     } else {
-        Ok(format!("{authority}{path}"))
-    }
+        format!("{authority}{path}")
+    };
+    Url::parse(&canonical).with_context(|| format!("invalid {label}.endpoint URL: {trimmed:?}"))
 }
 
 fn prefixes_overlap(a: &S3Prefix, b: &S3Prefix) -> bool {
@@ -801,9 +802,16 @@ fn validate_store_namespaces(stores: &BTreeMap<StoreName, StoreConfig>) -> Resul
         match cfg {
             StoreConfig::S3Encrypted(s3) => {
                 let label = format!("files.stores.{name}");
-                let canonical =
-                    canonicalize_s3_endpoint(&s3.endpoint, s3.allow_insecure_http, &label)?;
-                s3_entries.push((name, s3.as_ref(), canonical));
+                let canonical = canonicalize_s3_endpoint(
+                    s3.canonical_endpoint(),
+                    s3.allow_insecure_http,
+                    &label,
+                )?;
+                s3_entries.push((
+                    name,
+                    s3.as_ref(),
+                    canonical.as_str().trim_end_matches('/').to_string(),
+                ));
             }
             StoreConfig::LocalCas(local) => {
                 let resolved = resolve_local_path_for_overlap(&local.blob_dir);

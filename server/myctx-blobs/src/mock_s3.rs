@@ -1144,7 +1144,7 @@ mod tests {
         let pq_id = age::pq::Identity::generate();
         let recipient = AgeRecipient::try_new(pq_id.to_public().to_string())?;
         let cfg = S3StoreConfig {
-            endpoint: mock.endpoint(),
+            endpoint: mock.endpoint().parse()?,
             region: S3Region::try_new("auto")?,
             bucket: S3Bucket::try_new(mock.bucket())?,
             prefix: S3Prefix::try_new("prod")?,

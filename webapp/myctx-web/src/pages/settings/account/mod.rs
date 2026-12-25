@@ -633,14 +633,20 @@ pub fn AccountSettingsView(
                                                     let ident_id = ident.id.clone();
                                                     let ident_id_label = ident.id.clone();
                                                     let title_name = provider_display_name(
-                                                        ident.provider_id.as_deref(),
-                                                        &ident.issuer,
+                                                        ident
+                                                            .provider_id
+                                                            .as_ref()
+                                                            .map(OidcProviderId::as_str),
+                                                        ident.issuer.as_str(),
                                                         &all_providers,
                                                     );
                                                     let label_confirm = identity_display_label(
-                                                        ident.provider_id.as_deref(),
+                                                        ident
+                                                            .provider_id
+                                                            .as_ref()
+                                                            .map(OidcProviderId::as_str),
                                                         &ident.email,
-                                                        &ident.subject,
+                                                        ident.subject.as_str(),
                                                     );
                                                     let mut meta_parts: Vec<String> = Vec::new();
                                                     if !ident.email.trim().is_empty() {
@@ -661,7 +667,7 @@ pub fn AccountSettingsView(
                                                     let tooltip = format!(
                                                         "{} (sub: {})",
                                                         ident.issuer,
-                                                        short_subject(&ident.subject)
+                                                        short_subject(ident.subject.as_str())
                                                     );
                                                     view! {
                                                         <div class="list-row">
@@ -756,7 +762,7 @@ pub fn AccountSettingsView(
                                                     let ua_confirm = ua.clone();
                                                     let prov_name = provider_display_name(
                                                         (!s.provider_id.is_empty()).then_some(s.provider_id.as_str()),
-                                                        &s.issuer,
+                                                        s.issuer.as_str(),
                                                         &all_providers,
                                                     );
                                                     let session_tooltip = format!(

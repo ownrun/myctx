@@ -572,12 +572,24 @@ async fn mint_callback_web_session(
         .take(MAX_USER_AGENT_CHARS)
         .collect();
 
+    let identity_issuer =
+        myctx_core::validated::StoredOidcIssuer::try_new(ctx.provider.config.issuer_trimmed())
+            .map_err(|err| {
+                tracing::error!(error = %err, "invalid provider issuer while minting web session");
+                retry(&ctx.tx.return_to, "Failed to create browser session.")
+            })?;
+    let identity_subject = myctx_core::validated::OidcSubject::try_new(&verified.claims.sub)
+        .map_err(|err| {
+            tracing::error!(error = %err, "invalid OIDC subject while minting web session");
+            retry(&ctx.tx.return_to, "Failed to create browser session.")
+        })?;
+
     let new_session = NewWebSession {
         id: session_id,
         token_hash: hash_token(&raw_session_token),
         user_id,
-        identity_issuer: ctx.provider.config.issuer_trimmed().to_string(),
-        identity_subject: verified.claims.sub.clone(),
+        identity_issuer,
+        identity_subject,
         upstream_sid: verified.claims.sid.clone(),
         csrf_secret: generate_random_bytes_32(),
         authenticated_at: verified.authenticated_at,

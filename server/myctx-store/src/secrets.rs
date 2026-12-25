@@ -376,7 +376,7 @@ pub async fn list_secret_versions(
 
 pub struct SecretRead {
     pub read_at: Timestamp,
-    pub person: String,
+    pub person: myctx_core::validated::Username,
     /// Missing for a file.
     pub keys: Option<Vec<String>>,
     pub filename: Option<String>,
@@ -425,9 +425,17 @@ pub async fn secret_reads(
                                         "invalid agent_id in vault.secret_reads: {err}"
                                     ))
                                 })?;
+                            let person = myctx_core::validated::Username::try_new(
+                                row.get::<String, _>("person"),
+                            )
+                            .map_err(|err| {
+                                AppError::Internal(anyhow::anyhow!(
+                                    "invalid person in vault.secret_reads: {err}"
+                                ))
+                            })?;
                             Ok(SecretRead {
                                 read_at: row.timestamp("read_at"),
-                                person: row.get("person"),
+                                person,
                                 keys: row.get("keys"),
                                 filename: row.get("filename"),
                                 in_console: row.get("in_console"),

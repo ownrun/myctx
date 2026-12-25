@@ -60,7 +60,7 @@ pub struct OidcProviderConfig {
     /// Include `logout_url` (from discovered `end_session_endpoint`) on Console `POST /api/auth/logout`.
     pub rp_initiated_logout: bool,
     /// Optional private/loopback URL origin for server-to-IdP calls (discovery, JWKS, token exchange).
-    pub internal_url: Option<String>,
+    pub internal_url: Option<Url>,
     /// Forward `Host`, `X-Forwarded-Proto`, and `X-Forwarded-For` from `issuer` onto `internal_url`.
     pub forward_public_host: bool,
 }
@@ -74,6 +74,13 @@ impl OidcProviderConfig {
     /// Canonical public OIDC issuer URL without trailing slash.
     pub fn issuer_trimmed(&self) -> &str {
         self.issuer.as_str()
+    }
+
+    /// Optional private/loopback origin URL without trailing slash.
+    pub fn internal_url_trimmed(&self) -> Option<&str> {
+        self.internal_url
+            .as_ref()
+            .map(|url| url.as_str().trim_end_matches('/'))
     }
 
     /// Host (and optional non-default port) from `issuer` (e.g. `auth.example.com`).
@@ -160,7 +167,7 @@ pub struct ExternalAsConfig {
     /// Optional RFC 7662 token introspection toggle for real-time revocation checks.
     pub introspect: bool,
     /// Optional explicit RFC 7662 introspection URL (otherwise discovered from AS metadata).
-    pub introspection_url: Option<String>,
+    pub introspection_url: Option<Url>,
     /// Client ID used for RFC 7662 introspection (required when `introspect = true`).
     pub introspection_client_id: Option<String>,
     /// Environment variable name holding the introspection client secret (required when `introspect = true`).
@@ -359,7 +366,7 @@ fn validate_and_build_oidc_provider(
                         "{label}.internal_url must be an origin (scheme + host[:port]) without path, userinfo, query, or fragment: {trimmed}"
                     );
                 }
-                Some(trimmed.trim_end_matches('/').to_string())
+                Some(parsed)
             }
         }
         None => None,
@@ -638,7 +645,7 @@ fn validate_and_build_external_as(
                     "auth.external_as.introspection_url must not contain userinfo or fragment: {trimmed}"
                 );
             }
-            Some(trimmed.to_string())
+            Some(parsed)
         }
         _ => None,
     };

@@ -78,7 +78,7 @@ pub struct RawServerConfig {
 #[derive(Debug, Clone)]
 pub struct ServerConfig {
     pub bind_addr: SocketAddr,
-    pub public_base_url: String,
+    pub public_base_url: Url,
     /// Enable Console secrets and approval-gated MCP reads.
     pub allow_secrets: bool,
     /// Answer MCP `initialize` and `tools/list` without a token. Tool calls still require one.
@@ -99,17 +99,16 @@ pub struct ServerConfig {
 impl ServerConfig {
     /// Canonical base URL without trailing slash (e.g. `https://ctx.example.com`).
     pub fn public_base_url_trimmed(&self) -> &str {
-        self.public_base_url.trim_end_matches('/')
+        self.public_base_url.as_str().trim_end_matches('/')
     }
 
     /// Host header value for `rmcp`'s `with_allowed_hosts` (e.g. `ctx.example.com` or `127.0.0.1:8090`).
     pub fn public_host(&self) -> Result<String> {
-        let parsed = Url::parse(&self.public_base_url)
-            .with_context(|| format!("invalid server.public_base_url: {}", self.public_base_url))?;
-        let host = parsed
+        let host = self
+            .public_base_url
             .host_str()
             .context("server.public_base_url missing host")?;
-        Ok(match parsed.port() {
+        Ok(match self.public_base_url.port() {
             Some(port) => format!("{host}:{port}"),
             None => host.to_string(),
         })
@@ -151,7 +150,9 @@ pub fn resolve_raw_server(raw: RawServerConfig) -> Result<ServerConfig> {
             raw.public_base_url
         );
     }
-    let public_base_url = raw.public_base_url.trim_end_matches('/').to_string();
+    let mut public_base_url = public_url;
+    let trimmed_path = public_base_url.path().trim_end_matches('/').to_string();
+    public_base_url.set_path(&trimmed_path);
 
     let mut allowed_origins = Vec::new();
     let mut seen_origins = HashSet::new();

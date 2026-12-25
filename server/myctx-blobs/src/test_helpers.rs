@@ -378,7 +378,7 @@ impl TestS3Fixture {
 
         let store_name = StoreName::try_new(store_name_str)?;
         let config = S3StoreConfig {
-            endpoint: mock.endpoint(),
+            endpoint: mock.endpoint().parse()?,
             region: S3Region::try_new("auto")?,
             bucket: S3Bucket::try_new(mock.bucket())?,
             prefix: S3Prefix::try_new(prefix)?,

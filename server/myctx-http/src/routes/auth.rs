@@ -58,7 +58,7 @@ fn web_session_view(
     WebSessionView {
         id: rec.id,
         provider_id,
-        issuer: rec.identity_issuer.into_inner(),
+        issuer: rec.identity_issuer,
         user_agent: rec.user_agent,
         created_at: rec.created_at,
         last_seen_at: rec.last_seen_at,
@@ -73,12 +73,12 @@ fn user_identity_view(rec: OidcIdentityRecord, config: &Config) -> UserIdentityV
     let provider_id = config
         .auth
         .provider_by_issuer(&rec.issuer)
-        .map(|p| p.id_str().to_string());
+        .map(|p| p.id.clone());
     UserIdentityView {
         id,
         provider_id,
-        issuer: rec.issuer.into_inner(),
-        subject: rec.subject.into_inner(),
+        issuer: rec.issuer,
+        subject: rec.subject,
         email: rec.email,
         email_verified: rec.email_verified,
         created_at: rec.created_at,
@@ -288,7 +288,7 @@ async fn get_api_auth(
             user_id: session.user_id,
             target_space: session.db_role.as_str().to_string(),
             mcp_url: state.config.server.mcp_resource_uri(),
-            external_as_issuer: state.config.auth.external_as.issuer.as_str().to_string(),
+            external_as_issuer: state.config.auth.external_as.issuer.clone(),
             current_session_id: session.session_id,
             authenticated_at: session.authenticated_at,
             fresh_auth_until,

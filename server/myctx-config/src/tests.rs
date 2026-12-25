@@ -43,7 +43,10 @@ registration = "group"
 allowed_groups = ["myctx"]
 "#;
     let cfg = Config::from_toml_and_secrets(toml, minimal_secrets())?;
-    assert_eq!(cfg.server.public_base_url, "https://ctx.example.com");
+    assert_eq!(
+        cfg.server.public_base_url_trimmed(),
+        "https://ctx.example.com"
+    );
     assert!(!cfg.server.allow_secrets);
     assert!(!cfg.server.public_tool_list);
     assert_eq!(
@@ -108,7 +111,7 @@ forward_public_host = true
     );
     assert_eq!(cfg.auth.providers[0].id_str(), DEFAULT_OIDC_PROVIDER_ID);
     assert_eq!(
-        cfg.auth.providers[0].internal_url.as_deref(),
+        cfg.auth.providers[0].internal_url_trimmed(),
         Some("http://rauthy:8085")
     );
     assert!(cfg.auth.providers[0].forward_public_host);
@@ -2508,4 +2511,49 @@ fn download_links_last_at_most_an_hour() {
     assert!(resolve(3600).is_ok());
     assert!(resolve(3601).is_err());
     assert!(resolve(0).is_err());
+}
+
+#[test]
+fn typed_url_config_fields_preserve_canonical_origin_and_host() -> Result<()> {
+    let toml = r#"
+[server]
+public_base_url = "https://Ctx.Example.com:8443///"
+
+[auth.provider]
+id = "rauthy"
+issuer = "https://id.example.com/auth/v1"
+internal_url = "http://127.0.0.1:8080/"
+client_id = "myctx-console"
+
+[auth.external_as]
+provider = "rauthy"
+introspect = true
+introspection_url = "http://127.0.0.1:8080/oauth/introspect"
+introspection_client_id = "myctx-rs"
+introspection_client_secret_env = "MYCTX_INTROSPECTION_CLIENT_SECRET"
+scopes_supported = ["openid", "email", "groups"]
+required_scopes = ["openid"]
+"#;
+    let mut secrets = minimal_secrets();
+    secrets.introspection_client_secret = Some(SecretString::from("introspect-sec".to_string()));
+    let cfg = Config::from_toml_and_secrets(toml, secrets)?;
+
+    assert_eq!(
+        cfg.server.public_base_url_trimmed(),
+        "https://ctx.example.com:8443"
+    );
+    assert_eq!(cfg.server.public_host()?, "ctx.example.com:8443");
+    assert_eq!(
+        cfg.auth.default_provider().internal_url_trimmed(),
+        Some("http://127.0.0.1:8080")
+    );
+    assert_eq!(
+        cfg.auth
+            .external_as
+            .introspection_url
+            .as_ref()
+            .map(url::Url::as_str),
+        Some("http://127.0.0.1:8080/oauth/introspect")
+    );
+    Ok(())
 }

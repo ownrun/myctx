@@ -9,7 +9,7 @@ use axum::extract::{Path, Query, State};
 use axum::http::StatusCode;
 use axum::routing::{get, post, put};
 use myctx_core::error::AppError;
-use myctx_core::validated::{AgentId, AgentName, SecretFieldKey, UploadFilename, Username};
+use myctx_core::validated::{AgentId, AgentName, SecretFieldKey, UploadFilename};
 use myctx_oauth::WebSessionUser;
 use myctx_store::agents::{self, AgentDocumentsFilter, AgentLimits};
 use myctx_store::documents as documents_domain;
@@ -425,7 +425,7 @@ fn secret_read_view(read: SecretRead) -> Result<SecretReadView, AppError> {
     };
     Ok(SecretReadView {
         read_at: read.read_at,
-        person: Username::try_new(read.person).map_err(|error| AppError::Internal(error.into()))?,
+        person: read.person,
         target,
         reader,
     })

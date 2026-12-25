@@ -796,7 +796,7 @@ mod tests {
         recipient: AgeRecipient,
     ) -> Result<S3StoreConfig> {
         Ok(S3StoreConfig {
-            endpoint,
+            endpoint: endpoint.parse()?,
             region: S3Region::try_new("auto")?,
             bucket: S3Bucket::try_new(bucket)?,
             prefix: S3Prefix::try_new(prefix)?,

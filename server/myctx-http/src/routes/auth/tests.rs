@@ -57,7 +57,7 @@ fn verify_csrf_cases(#[case] candidate: &str, #[case] expected: bool) -> anyhow:
         session_id: Uuid::now_v7(),
         user_id: UserId::from_non_nil(Uuid::now_v7())?,
         db_role: DbRole::parse("alice")?,
-        display_name: "Alice".to_string(),
+        display_name: myctx_core::validated::DisplayName::try_new("Alice")?,
         provider_id: Some(myctx_core::validated::OidcProviderId::try_new("rauthy")?),
         oidc_issuer: myctx_core::validated::StoredOidcIssuer::try_new(
             "https://id.ts.example.com/auth/v1",
@@ -84,7 +84,7 @@ async fn require_fresh_auth_returns_403_reauth_json_when_stale() -> anyhow::Resu
         session_id: Uuid::now_v7(),
         user_id: UserId::from_non_nil(Uuid::now_v7())?,
         db_role: DbRole::parse("alice")?,
-        display_name: "Alice".to_string(),
+        display_name: myctx_core::validated::DisplayName::try_new("Alice")?,
         provider_id: Some(myctx_core::validated::OidcProviderId::try_new("rauthy")?),
         oidc_issuer: myctx_core::validated::StoredOidcIssuer::try_new(
             "https://id.ts.example.com/auth/v1",

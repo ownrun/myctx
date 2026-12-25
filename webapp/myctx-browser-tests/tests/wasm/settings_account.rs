@@ -84,12 +84,13 @@ async fn verify_sign_out_clears_local_state(page: &Page, selector: &str) -> Resu
     Ok(())
 }
 
-fn two_sessions(current_session_id: Uuid, other_session_id: Uuid) -> Vec<WebSessionView> {
-    vec![
+fn two_sessions(current_session_id: Uuid, other_session_id: Uuid) -> Result<Vec<WebSessionView>> {
+    let issuer = myctx_types::StoredOidcIssuer::try_new("https://idp.example.com")?;
+    Ok(vec![
         WebSessionView {
             id: current_session_id,
             provider_id: "dex".to_string(),
-            issuer: "https://idp.example.com".to_string(),
+            issuer: issuer.clone(),
             user_agent: "Chrome Desktop".to_string(),
             created_at: myctx_browser_tests::fixtures::utc_ts(2026, 12, 20, 0, 0, 0),
             last_seen_at: myctx_browser_tests::fixtures::utc_ts(2026, 12, 20, 12, 0, 0),
@@ -100,7 +101,7 @@ fn two_sessions(current_session_id: Uuid, other_session_id: Uuid) -> Vec<WebSess
         WebSessionView {
             id: other_session_id,
             provider_id: "dex".to_string(),
-            issuer: "https://idp.example.com".to_string(),
+            issuer,
             user_agent: "Mobile Browser".to_string(),
             created_at: myctx_browser_tests::fixtures::utc_ts(2026, 12, 19, 0, 0, 0),
             last_seen_at: myctx_browser_tests::fixtures::utc_ts(2026, 12, 20, 10, 0, 0),
@@ -108,7 +109,7 @@ fn two_sessions(current_session_id: Uuid, other_session_id: Uuid) -> Vec<WebSess
             absolute_expires_at: myctx_browser_tests::fixtures::utc_ts(2026, 12, 26, 0, 0, 0),
             is_current: false,
         },
-    ]
+    ])
 }
 
 async fn setup_account_tab_routes(page: &Page) -> Result<AccountTabRoutes> {
@@ -120,22 +121,22 @@ async fn setup_account_tab_routes(page: &Page) -> Result<AccountTabRoutes> {
     let sessions = Arc::new(Mutex::new(two_sessions(
         CURRENT_SESSION_ID,
         OTHER_SESSION_ID,
-    )));
+    )?));
     let revoke_attempts = Arc::new(AtomicUsize::new(0));
     let revoke_requests = Arc::new(Mutex::new(Vec::<(String, Option<String>)>::new()));
     let logout_all_requests = Arc::new(Mutex::new(Vec::<(String, Option<String>)>::new()));
 
     let mut base_auth = auth_info_response(CURRENT_SESSION_ID)?;
     base_auth.mcp_url = "https://myctx.example.com/mcp".to_string();
-    base_auth.external_as_issuer = "https://idp.example.com".to_string();
+    base_auth.external_as_issuer = myctx_types::OidcIssuer::try_new("https://idp.example.com")?;
     base_auth.authenticated_at = myctx_browser_tests::fixtures::utc_ts(2026, 12, 20, 0, 0, 0);
     base_auth.fresh_auth_until = myctx_browser_tests::fixtures::utc_ts(2026, 12, 20, 13, 0, 0);
     base_auth.identities = vec![
         UserIdentityView {
             id: "id-1".to_string(),
-            provider_id: Some("dex".to_string()),
-            issuer: "https://idp.example.com".to_string(),
-            subject: "sub-alice".to_string(),
+            provider_id: Some(myctx_types::OidcProviderId::try_new("dex")?),
+            issuer: myctx_types::StoredOidcIssuer::try_new("https://idp.example.com")?,
+            subject: myctx_types::OidcSubject::try_new("sub-alice")?,
             email: "alice@example.com".to_string(),
             email_verified: true,
             created_at: myctx_browser_tests::fixtures::utc_ts(2026, 12, 1, 0, 0, 0),
@@ -143,9 +144,9 @@ async fn setup_account_tab_routes(page: &Page) -> Result<AccountTabRoutes> {
         },
         UserIdentityView {
             id: "id-2".to_string(),
-            provider_id: Some("backup".to_string()),
-            issuer: "https://backup.example.com".to_string(),
-            subject: "sub-alice-2".to_string(),
+            provider_id: Some(myctx_types::OidcProviderId::try_new("backup")?),
+            issuer: myctx_types::StoredOidcIssuer::try_new("https://backup.example.com")?,
+            subject: myctx_types::OidcSubject::try_new("sub-alice-2")?,
             email: "alice+backup@example.com".to_string(),
             email_verified: true,
             created_at: myctx_browser_tests::fixtures::utc_ts(2026, 12, 2, 0, 0, 0),
@@ -427,7 +428,7 @@ async fn settings_account_identities_audit_filter_renders_invite_and_provisioned
 
     let mut auth = auth_info_response(CURRENT_SESSION_ID)?;
     auth.mcp_url = "https://myctx.example.com/mcp".to_string();
-    auth.external_as_issuer = "https://idp.example.com".to_string();
+    auth.external_as_issuer = myctx_types::OidcIssuer::try_new("https://idp.example.com")?;
     auth.authenticated_at = myctx_browser_tests::fixtures::utc_ts(2026, 12, 20, 0, 0, 0);
     auth.fresh_auth_until = myctx_browser_tests::fixtures::future_expiry(3_600);
     auth.audit_log = vec![
