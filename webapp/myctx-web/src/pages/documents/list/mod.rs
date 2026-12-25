@@ -668,8 +668,7 @@ pub fn DocumentsView(
     });
     let show_space_menu = Signal::derive(move || {
         route.space.get().is_some()
-            || (show_doc_filters.get()
-                && overview.get().is_some_and(|o| o.allowed_spaces.len() > 1))
+            || (show_doc_filters.get() && overview.get().is_some_and(|o| o.spaces.len() > 1))
     });
 
     view! {

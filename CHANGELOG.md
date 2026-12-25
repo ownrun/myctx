@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased
+
+Text files that are not UTF-8 are now indexed as far as they can be read. A file that cannot be read at all, such as a damaged PDF, is tried again once a day instead of every minute.
+
+The space menus on Documents and Files offer the spaces of documents that others shared directly with you, also when you are in no circle. The filter on Files keeps its focus when you clear it.
+
+An upload link works again at once after a request with an invalid `expected_sha256`.
+
 ## v0.1.9
 
 This release fixes several security problems. Back up first and read the steps below, because some settings and permissions change.

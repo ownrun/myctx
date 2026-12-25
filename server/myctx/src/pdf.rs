@@ -1,7 +1,7 @@
 //! Isolated PDF extraction and bounded local text indexing. No database transaction spans a network call.
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result};
 use myctx_blobs::BlobStore;
@@ -11,13 +11,20 @@ use myctx_core::types::BlobRef;
 use myctx_core::validated::{AuthScope, EffectiveScopes, UserId};
 use myctx_files::download::load_legacy_inline_file_bytes;
 use myctx_store::FILE_EXTRACTOR_VERSION;
-use reqwest::{Client, Url};
+use reqwest::{Client, StatusCode, Url};
 use tokio::io::AsyncReadExt;
 use tokio::sync::watch;
 use uuid::Uuid;
 
 const MAX_BYTES: u64 = 25 * 1024 * 1024;
 const MAX_TEXT: usize = 2 * 1024 * 1024;
+
+/// The PDF sidecar answers 422 for a damaged file, but also for a full disk or a timeout.
+const RETRY_UNREADABLE: Duration = Duration::from_secs(24 * 60 * 60);
+
+/// Files whose content could not be read, by ID and checksum.
+/// Not stored as an empty page, because that would delete text imported from Paperless.
+pub type UnreadableFiles = HashSet<(Uuid, String)>;
 
 type FileCandidate = (Uuid, String, bool, Option<String>, Option<i64>, String);
 
@@ -62,18 +69,18 @@ impl Extractor {
         }))
     }
 
-    async fn pages(&self, mime: &str, bytes: Vec<u8>) -> Result<Vec<String>> {
+    /// `None` means that another try soon with the same content is pointless.
+    async fn pages(&self, mime: &str, bytes: Vec<u8>) -> Result<Option<Vec<String>>> {
         if mime != "application/pdf" {
-            anyhow::ensure!(
-                bytes.len() <= MAX_TEXT && !bytes.contains(&0),
-                "Invalid text"
-            );
-            return Ok(vec![String::from_utf8(bytes)?]);
+            // Index what the file preview shows for text in another encoding.
+            let mut text = String::from_utf8_lossy(&bytes).into_owned();
+            // A replacement character is longer than the byte it stands for.
+            text.truncate(text.floor_char_boundary(MAX_TEXT));
+            return Ok((!bytes.contains(&0)).then(|| vec![text]));
         }
-        anyhow::ensure!(
-            bytes.len() <= MAX_BYTES as usize && bytes.starts_with(b"%PDF-"),
-            "Invalid PDF"
-        );
+        if bytes.len() > MAX_BYTES as usize || !bytes.starts_with(b"%PDF-") {
+            return Ok(None);
+        }
         let mut response = self
             .client
             .post(
@@ -85,6 +92,12 @@ impl Extractor {
             .body(bytes)
             .send()
             .await?;
+        if matches!(
+            response.status(),
+            StatusCode::PAYLOAD_TOO_LARGE | StatusCode::UNPROCESSABLE_ENTITY
+        ) {
+            return Ok(None);
+        }
         anyhow::ensure!(response.status().is_success(), "Extraction failed");
         let mut body = Vec::new();
         while let Some(chunk) = response.chunk().await? {
@@ -101,15 +114,17 @@ impl Extractor {
                 && pages.iter().map(String::len).sum::<usize>() <= MAX_TEXT,
             "Invalid extracted pages"
         );
-        Ok(pages)
+        Ok(Some(pages))
     }
 
-    async fn index_one(
+    /// Index the next file after `cursor`. Returns false at the end of the list.
+    pub async fn index_one(
         &self,
         pools: &DbPools,
         blobs: &dyn BlobStore,
         user: UserId,
         cursor: &mut Option<Uuid>,
+        unreadable: &mut UnreadableFiles,
     ) -> Result<bool> {
         let scopes = if self.allow_secrets {
             EffectiveScopes::console_full()
@@ -128,6 +143,8 @@ impl Extractor {
             pools.file_statement_timeout_ms(),
         );
         let after = *cursor;
+        let (skip_ids, skip_checksums): (Vec<Uuid>, Vec<String>) =
+            unreadable.iter().cloned().unzip();
         let candidate = pools
             .with_user_tx(&ctx, move |tx| {
                 Box::pin(async move {
@@ -147,6 +164,8 @@ impl Extractor {
                        AND COALESCE(f.size_bytes, f.external_size_bytes, 0) <= $2
                        AND NOT EXISTS (SELECT FROM vault.file_pages p WHERE p.file_id = f.id
                            AND p.checksum = f.checksum AND p.extractor = $3)
+                       AND NOT EXISTS (SELECT FROM unnest($6::uuid[], $7::text[]) AS skip(id, checksum)
+                           WHERE skip.id = f.id AND skip.checksum = f.checksum)
                      ORDER BY f.id LIMIT 1",
                     )
                     .bind(after)
@@ -154,6 +173,8 @@ impl Extractor {
                     .bind(FILE_EXTRACTOR_VERSION)
                     .bind(pdf)
                     .bind(MAX_TEXT as i64)
+                    .bind(skip_ids)
+                    .bind(skip_checksums)
                     .fetch_optional(&mut **tx)
                     .await
                     .map_err(AppError::from_sqlx)
@@ -186,7 +207,11 @@ impl Extractor {
             anyhow::ensure!(bytes.len() as u64 == source.total_size, "Incomplete file");
             bytes
         };
-        let pages = self.pages(&mime, bytes).await?;
+        let Some(pages) = self.pages(&mime, bytes).await? else {
+            tracing::warn!(file_id = %id, "file text cannot be read; next try in a day or after a restart");
+            unreadable.insert((id, checksum));
+            return Ok(true);
+        };
         let write = TxContext::read_write(
             user,
             scopes,
@@ -240,7 +265,13 @@ impl Extractor {
         mut shutdown: watch::Receiver<bool>,
     ) {
         let mut cursors = HashMap::new();
+        let mut unreadable = UnreadableFiles::new();
+        let mut cleared = Instant::now();
         loop {
+            if cleared.elapsed() >= RETRY_UNREADABLE {
+                unreadable.clear();
+                cleared = Instant::now();
+            }
             let mut busy = false;
             let mut failed = false;
             match pools.list_enabled_users().await {
@@ -250,7 +281,7 @@ impl Extractor {
                         let mut cursor = cursors.remove(&u.user_id).flatten();
                         tokio::select! {
                             _ = shutdown.changed() => return,
-                            result = self.index_one(&pools, blobs.as_ref(), u.user_id, &mut cursor) => match result {
+                            result = self.index_one(&pools, blobs.as_ref(), u.user_id, &mut cursor, &mut unreadable) => match result {
                                 Ok(processed) => busy |= processed,
                                 Err(err) => {
                                     failed = true;
@@ -285,6 +316,8 @@ impl Extractor {
 
 #[cfg(test)]
 mod tests {
+    use tokio::io::AsyncWriteExt;
+
     use super::*;
 
     #[tokio::test]
@@ -295,9 +328,49 @@ mod tests {
             client: Client::new(),
         };
         let bytes = "résumé".as_bytes().to_vec();
-        assert_eq!(worker.pages("text/plain", bytes).await?, ["résumé"]);
-        for invalid in [vec![0xff], vec![0], vec![b'x'; MAX_TEXT + 1]] {
-            assert!(worker.pages("application/json", invalid).await.is_err());
+        assert_eq!(
+            worker.pages("text/plain", bytes).await?,
+            Some(vec!["résumé".to_string()])
+        );
+        let latin1 = b"r\xe9sum\xe9 2026".to_vec();
+        assert_eq!(
+            worker.pages("text/plain", latin1).await?,
+            Some(vec!["r\u{fffd}sum\u{fffd} 2026".to_string()])
+        );
+        assert_eq!(worker.pages("application/json", vec![0]).await?, None);
+        let long = worker
+            .pages("text/plain", vec![0xff; MAX_TEXT])
+            .await?
+            .context("long text")?;
+        assert!((MAX_TEXT - 2..=MAX_TEXT).contains(&long[0].len()));
+        assert_eq!(
+            worker.pages("application/pdf", b"text".to_vec()).await?,
+            None
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn only_rejected_pdfs_are_unreadable() -> Result<()> {
+        for (status, unreadable) in [("413", true), ("422", true), ("503", false)] {
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+            let worker = Extractor {
+                endpoint: Some(format!("http://{}/extract", listener.local_addr()?).parse()?),
+                allow_secrets: false,
+                client: Client::builder().no_proxy().build()?,
+            };
+            let sidecar = async {
+                let (mut socket, _) = listener.accept().await?;
+                let mut request = [0; 4096];
+                let _ = socket.read(&mut request).await?;
+                let response = format!("HTTP/1.1 {status} X\r\nContent-Length: 0\r\n\r\n");
+                socket.write_all(response.as_bytes()).await
+            };
+            let (served, pages) =
+                tokio::join!(sidecar, worker.pages("application/pdf", b"%PDF-".to_vec()));
+            served?;
+            assert_eq!(matches!(pages, Ok(None)), unreadable, "{status}");
+            assert_eq!(pages.is_err(), !unreadable, "{status}");
         }
         Ok(())
     }

@@ -1,0 +1,33 @@
+use std::collections::BTreeSet;
+
+use myctx_ui::{DropdownOption, IconName};
+use myctx_wire::content::ContentOverviewResponse;
+
+/// Every space with a document the person can see. `allowed_spaces` leaves out the spaces of
+/// documents shared directly with them.
+pub fn space_menu_options(
+    overview: Option<ContentOverviewResponse>,
+    selected: &str,
+) -> Vec<DropdownOption> {
+    let mut opts = vec![
+        DropdownOption::new("", "All spaces")
+            .icon(IconName::Layers)
+            .checked(selected.is_empty()),
+    ];
+    if let Some(ov) = overview {
+        let circles: BTreeSet<String> = ov.circles.into_iter().map(|c| c.circle).collect();
+        opts.extend(ov.spaces.into_iter().map(|sp| {
+            let is_circle = circles.contains(&sp.space);
+            let checked = selected == sp.space;
+            DropdownOption::new(sp.space.clone(), sp.space)
+                .detail(if is_circle { "Circle" } else { "Personal" })
+                .icon(if is_circle {
+                    IconName::Users
+                } else {
+                    IconName::User
+                })
+                .checked(checked)
+        }));
+    }
+    opts
+}

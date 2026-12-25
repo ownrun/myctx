@@ -17,7 +17,7 @@ use myctx_ui::{
     PreviewTarget, TimerSlot,
 };
 use myctx_wire::auth::UploadCapabilitiesView;
-use myctx_wire::content::{FileListEntry, FilesQuery};
+use myctx_wire::content::{ContentOverviewResponse, FileListEntry, FilesQuery};
 use uuid::Uuid;
 
 use self::table::FilesTable;
@@ -34,8 +34,7 @@ pub fn FilesView(
     kind: Signal<FileKindFilter>,
     space: Signal<Option<SpaceName>>,
     query: Signal<Option<String>>,
-    allowed_spaces: Signal<Vec<String>>,
-    personal_space: String,
+    overview: Signal<Option<ContentOverviewResponse>>,
     secrets_enabled: bool,
     can_access_vault: Signal<bool>,
     uploads: UploadCapabilitiesView,
@@ -46,7 +45,6 @@ pub fn FilesView(
 ) -> impl IntoView {
     let alive = AliveGuard::new();
     let files_gen = GenCounter::new();
-    let personal_space_store = StoredValue::new(personal_space);
     let fetch_abort = StoredValue::new_local(Option::<web_sys::AbortController>::None);
     let append_abort = StoredValue::new_local(Option::<web_sys::AbortController>::None);
     let inline_debounce = TimerSlot::new();
@@ -59,6 +57,13 @@ pub fn FilesView(
             .to_string(),
     );
     let last_failed = StoredValue::new(false);
+    // Known only after a load without filters. A reload empties `items`, so `items` alone would
+    // remove the text box while the person is typing in it.
+    let (no_files, set_no_files) = signal(
+        kind.get_untracked() == FileKindFilter::All
+            && space.with_untracked(Option::is_none)
+            && query.with_untracked(Option::is_none),
+    );
     let internal_commit = StoredValue::new(false);
 
     let (items, set_items) = signal(Vec::<FileListEntry>::new());
@@ -140,6 +145,7 @@ pub fn FilesView(
             set_error.set(None);
             set_loading.set(true);
         }
+        let unfiltered = req.q.is_none() && req.kind.is_none() && req.space.is_none();
         let controller = web_sys::AbortController::new().ok();
         let signal = controller.as_ref().map(|c| c.signal());
         if append {
@@ -157,6 +163,9 @@ pub fn FilesView(
                     last_failed.set_value(false);
                     let _ = set_error.try_set(None);
                     let _ = set_next_cursor.try_set(resp.next_cursor);
+                    if !append && (unfiltered || !resp.files.is_empty()) {
+                        let _ = set_no_files.try_set(resp.files.is_empty());
+                    }
                     if append {
                         let _ = set_items.try_update(|all| all.extend(resp.files));
                     } else {
@@ -293,8 +302,7 @@ pub fn FilesView(
         kind,
         space,
         query,
-        allowed_spaces,
-        personal_space_store,
+        overview,
         Signal::derive(move || upload_state.can_upload()),
         upload_state.picking_upload(),
         upload_state.uploading(),
@@ -315,12 +323,13 @@ pub fn FilesView(
     });
 
     let show_file_filters = Signal::derive(move || {
-        !items.with(Vec::is_empty) || has_any_filter.get() || !filter_input.get().is_empty()
+        !no_files.get() || has_any_filter.get() || !filter_input.get().is_empty()
     });
     let show_space_picker = Signal::derive(move || {
         can_access_vault.get()
             && (space.get().is_some()
-                || (show_file_filters.get() && allowed_spaces.with(|s| s.len() > 1)))
+                || (show_file_filters.get()
+                    && overview.with(|o| o.as_ref().is_some_and(|o| o.spaces.len() > 1))))
     });
 
     view! {
