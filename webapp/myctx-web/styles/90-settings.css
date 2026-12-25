@@ -639,33 +639,31 @@
 .approvals .request:hover .approval-request-cta { color: var(--fg); }
 
 .approvals .focused.approval-review-card {
-  padding: clamp(1.15rem, 3vw, 1.5rem);
+  padding: clamp(1.25rem, 3vw, 1.6rem);
   background: var(--surface);
   border: 1px solid var(--border);
   border-radius: var(--radius);
   margin-top: 0.75rem;
   display: flex;
   flex-direction: column;
-  gap: 14px;
+  gap: 16px;
 }
 .approvals .approval-review-head {
   display: flex;
   align-items: center;
+  justify-content: space-between;
   gap: 10px;
   flex-wrap: wrap;
 }
-.approvals .approval-expiry-pill {
-  margin-left: auto;
-  display: inline-flex;
-  align-items: center;
-  padding: 2px 8px;
-  border-radius: 999px;
-  border: 1px solid var(--border);
-  background: var(--surface-subtle);
+.approvals .approval-expiry {
+  font-size: 12.5px;
   color: var(--muted);
-  font-size: 12px;
-  font-weight: 500;
   white-space: nowrap;
+}
+.approvals .approval-subject {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
 }
 .approvals .approval-headline {
   margin: 0;
@@ -682,61 +680,41 @@
   padding: 1px 6px;
   border-radius: var(--radius-sm);
   background: var(--surface-subtle);
-  border: 1px solid var(--border);
   font-size: 0.88em;
   font-weight: 600;
   color: var(--fg);
 }
-.approvals .approval-summary-box {
-  padding: 10px 12px;
-  border-radius: var(--radius-sm);
-  border: 1px solid var(--border);
-  background: var(--surface-elevated);
-}
 .approvals .approval-origin-row {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: 6px;
   flex-wrap: wrap;
   font-size: 13px;
   color: var(--muted);
 }
 .approvals .approval-doc-link {
-  font-weight: 500;
-  color: var(--fg);
+  color: var(--muted);
   min-width: 0;
 }
-.approvals .approval-space-chip {
-  padding: 1px 6px;
-  border-radius: var(--radius-sm);
-  background: var(--surface-subtle);
-  border: 1px solid var(--border);
-  font-size: 11.5px;
-  font-weight: 500;
-  color: var(--muted);
-}
+.approvals .approval-doc-link:hover { color: var(--fg); }
+.approvals .approval-origin-sep { opacity: 0.6; }
 .approvals .approval-review-card .banner { margin: 0; }
 .approvals .approval-next-step {
+  margin: 0;
   display: flex;
-  align-items: flex-start;
-  gap: 8px;
-  padding: 10px 12px;
-  border-radius: var(--radius-sm);
-  border: 1px solid color-mix(in srgb, var(--diff-add-fg) 24%, var(--border));
-  background: var(--diff-add-bg);
-  color: var(--diff-add-fg);
+  align-items: center;
+  gap: 6px;
   font-size: 13px;
   line-height: 1.45;
+  color: var(--muted);
 }
-.approvals .approval-next-step p { margin: 0; color: inherit; }
 .approvals .approval-next-icon {
   display: inline-flex;
-  margin-top: 2px;
   flex-shrink: 0;
-  color: currentColor;
+  color: var(--diff-add-fg);
 }
 .approvals .approval-review-card .actions {
-  margin-top: 2px;
+  margin-top: 0;
   gap: 8px;
 }
 .approvals .scope-note {
@@ -746,11 +724,35 @@
   line-height: 1.45;
   color: var(--muted);
 }
-.approvals .approval-details { margin-top: 2px; }
+.approvals .approval-details {
+  border-top: 1px solid var(--border);
+  padding-top: 12px;
+}
+.approvals .approval-details summary {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  cursor: pointer;
+  list-style: none;
+  font-size: 12.5px;
+  font-weight: 500;
+  color: var(--muted);
+  user-select: none;
+}
+.approvals .approval-details summary::-webkit-details-marker { display: none; }
+.approvals .approval-details summary:hover { color: var(--fg); }
+.approvals .approval-details-chevron {
+  display: inline-flex;
+  transition: transform 0.14s ease;
+}
+.approvals .approval-details[open] .approval-details-chevron {
+  transform: rotate(90deg);
+}
 .approvals .approval-detail-grid {
   display: flex;
   flex-direction: column;
   gap: 8px;
+  margin-top: 12px;
 }
 .approvals .approval-detail-row {
   display: grid;
@@ -835,7 +837,6 @@
   .approvals .actions button,
   .approvals .actions .btn { width: 100%; }
   .approvals .approval-detail-row { grid-template-columns: 1fr; gap: 2px; }
-  .approvals .approval-expiry-pill { margin-left: 0; }
 }
 @container (max-width: 630px) {
   .approvals .approval-filter-wrap { width: 100%; flex: 1 1 100%; }

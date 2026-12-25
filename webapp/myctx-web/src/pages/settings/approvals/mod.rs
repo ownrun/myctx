@@ -614,8 +614,6 @@ pub fn SecretApprovalsView(
                         let agent_href = format!("/?tab=agents&agent={}", agent_id_link.as_str());
                         let field_id_link = row.field_id.clone();
                         let field_href = format!("/?tab=secrets&field={}", field_id_link.as_str());
-                        let field_id_grants = field_id_link.clone();
-                        let field_href_grants = field_href.clone();
                         let doc_href = format!("/?document={doc_id}");
                         let conn_agent_link = access_agent_id(&row).clone();
                         let conn_id_link = row.connection_id.clone();
@@ -643,12 +641,6 @@ pub fn SecretApprovalsView(
                             <>
                                 <article class="focused approval-review-card">
                                     <div class="approval-review-head">
-                                        <span class="symbol">
-                                            <Icon
-                                                name=if is_file { IconName::Paperclip } else { IconName::Lock }
-                                                size=IconSize::Md
-                                            />
-                                        </span>
                                         {if pending_read && row.available {
                                             view! { <span class="status status-pending">"Approval required"</span> }.into_any()
                                         } else if pending_read {
@@ -663,58 +655,57 @@ pub fn SecretApprovalsView(
                                                 .as_deref()
                                                 .and_then(|ts| time_left_iso(ts, now_ms.get()))
                                                 .map(|left| view! {
-                                                    <span class="approval-expiry-pill tabular">
+                                                    <span class="approval-expiry tabular">
                                                         {format!("{left} left")}
                                                     </span>
                                                 })
                                         }}
                                     </div>
 
-                                    <p class="approval-headline">
-                                        <a
-                                            class="approval-agent-link"
-                                            href=agent_href
-                                            on:click=move |ev: ev::MouseEvent| {
-                                                if !myctx_ui::consume_spa_click(&ev) {
-                                                    return;
-                                                }
-                                                let _ = on_select_route.try_run(SettingsRoute::agents(Some(agent_id_link.clone())));
-                                            }
-                                        >
-                                            <bdi>{label}</bdi>
-                                        </a>
-                                        {if is_file {
-                                            if pending_read { " wants to download " } else { " can download " }
-                                        } else if pending_read {
-                                            " wants to read "
-                                        } else {
-                                            " can read "
-                                        }}
-                                        {if pending_read {
-                                            view! { <code class="approval-key-chip"><bdi>{key_label}</bdi></code> }.into_any()
-                                        } else {
-                                            view! {
-                                                <a
-                                                    href=field_href
-                                                    on:click=move |ev: ev::MouseEvent| {
-                                                        if !myctx_ui::consume_spa_click(&ev) {
-                                                            return;
-                                                        }
-                                                        let _ = on_select_route.try_run(SettingsRoute::secrets(
-                                                            Some(field_id_link.clone()),
-                                                            None,
-                                                        ));
+                                    <div class="approval-subject">
+                                        <p class="approval-headline">
+                                            <a
+                                                class="approval-agent-link"
+                                                href=agent_href
+                                                on:click=move |ev: ev::MouseEvent| {
+                                                    if !myctx_ui::consume_spa_click(&ev) {
+                                                        return;
                                                     }
-                                                >
-                                                    <code class="approval-key-chip"><bdi>{key_label}</bdi></code>
-                                                </a>
-                                            }.into_any()
-                                        }}
-                                    </p>
+                                                    let _ = on_select_route.try_run(SettingsRoute::agents(Some(agent_id_link.clone())));
+                                                }
+                                            >
+                                                <bdi>{label}</bdi>
+                                            </a>
+                                            {if is_file {
+                                                if pending_read { " wants to download " } else { " can download " }
+                                            } else if pending_read {
+                                                " wants to read "
+                                            } else {
+                                                " can read "
+                                            }}
+                                            {if pending_read {
+                                                view! { <code class="approval-key-chip"><bdi>{key_label}</bdi></code> }.into_any()
+                                            } else {
+                                                view! {
+                                                    <a
+                                                        href=field_href
+                                                        on:click=move |ev: ev::MouseEvent| {
+                                                            if !myctx_ui::consume_spa_click(&ev) {
+                                                                return;
+                                                            }
+                                                            let _ = on_select_route.try_run(SettingsRoute::secrets(
+                                                                Some(field_id_link.clone()),
+                                                                None,
+                                                            ));
+                                                        }
+                                                    >
+                                                        <code class="approval-key-chip"><bdi>{key_label}</bdi></code>
+                                                    </a>
+                                                }.into_any()
+                                            }}
+                                        </p>
 
-                                    <div class="approval-summary-box">
                                         <div class="approval-origin-row">
-                                            <Icon name=IconName::FileText size=IconSize::Sm />
                                             {match row.title.clone() {
                                                 Some(title) => {
                                                     let sp = row.space.clone();
@@ -733,7 +724,10 @@ pub fn SecretApprovalsView(
                                                                 <bdi>{title}</bdi>
                                                             </a>
                                                             {sp.filter(|s| !s.trim().is_empty()).map(|s| view! {
-                                                                <code class="approval-space-chip"><bdi>{s}</bdi></code>
+                                                                <>
+                                                                    <span class="approval-origin-sep" aria-hidden="true">"/"</span>
+                                                                    <span><bdi>{s}</bdi></span>
+                                                                </>
                                                             })}
                                                         </>
                                                     }.into_any()
@@ -767,18 +761,12 @@ pub fn SecretApprovalsView(
                                     }}
 
                                     {(!pending_read && row.available).then(|| view! {
-                                        <div class="approval-next-step">
+                                        <p class="approval-next-step">
                                             <span class="approval-next-icon" aria-hidden="true">
                                                 <Icon name=IconName::Check size=IconSize::Sm />
                                             </span>
-                                            <p>
-                                                {if row.decision == ApprovalDecision::Once {
-                                                    "Approved for one read. Return to your agent and reply to continue."
-                                                } else {
-                                                    "Always allowed for this agent on all devices using this account. Return to your agent and reply to continue."
-                                                }}
-                                            </p>
-                                        </div>
+                                            <span>"Return to your agent and reply to continue."</span>
+                                        </p>
                                     })}
 
                                     <div class="actions">
@@ -819,31 +807,14 @@ pub fn SecretApprovalsView(
                                             }.into_any()
                                         } else {
                                             view! {
-                                                <>
-                                                    <button
-                                                        type="button"
-                                                        class="btn btn-sm btn-danger"
-                                                        disabled=move || busy.get()
-                                                        on:click=move |_| decide(row_id, ApprovalAction::Revoke)
-                                                    >
-                                                        "Revoke access"
-                                                    </button>
-                                                    <a
-                                                        class="btn btn-sm btn-ghost"
-                                                        href=field_href_grants
-                                                        on:click=move |ev: ev::MouseEvent| {
-                                                            if !myctx_ui::consume_spa_click(&ev) {
-                                                                return;
-                                                            }
-                                                            let _ = on_select_route.try_run(SettingsRoute::secrets(
-                                                                Some(field_id_grants.clone()),
-                                                                None,
-                                                            ));
-                                                        }
-                                                    >
-                                                        "View all grants"
-                                                    </a>
-                                                </>
+                                                <button
+                                                    type="button"
+                                                    class="btn btn-sm btn-danger"
+                                                    disabled=move || busy.get()
+                                                    on:click=move |_| decide(row_id, ApprovalAction::Revoke)
+                                                >
+                                                    "Revoke access"
+                                                </button>
                                             }.into_any()
                                         }}
                                     </div>
@@ -861,7 +832,7 @@ pub fn SecretApprovalsView(
                                         view! {
                                             <small class="scope-note">
                                                 {format!(
-                                                    "Access ends if you revoke it, {} changes or you lose document access.",
+                                                    "Applies on all devices using this account until revoked, {} changes or you lose document access.",
                                                     if is_file { "this file" } else { "this field" }
                                                 )}
                                             </small>
@@ -870,14 +841,14 @@ pub fn SecretApprovalsView(
                                         ().into_any()
                                     }}
 
-                                    <details class="disclosure approval-details">
+                                    <details class="approval-details">
                                         <summary>
-                                            <span class="disclosure-chevron" aria-hidden="true">
+                                            <span class="approval-details-chevron" aria-hidden="true">
                                                 <Icon name=IconName::Chevron size=IconSize::Sm />
                                             </span>
                                             <span>"Details"</span>
                                         </summary>
-                                        <div class="disclosure-body approval-detail-grid">
+                                        <div class="approval-detail-grid">
                                             {row.expires_at.clone().map(|exp| {
                                                 let formatted = format_deadline_iso(&exp);
                                                 view! {
