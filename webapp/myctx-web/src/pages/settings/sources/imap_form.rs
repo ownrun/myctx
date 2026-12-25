@@ -340,12 +340,15 @@ pub(super) fn ImapSourceEditor(
                 let _ = on_submit.try_run((edit_id, payload));
             }
             Err(err) => {
-                let msg = err.to_string();
-                let lower = msg.to_ascii_lowercase();
-                if lower.contains("host") || lower.contains("port") || lower.contains("server") {
+                if matches!(
+                    err,
+                    SourceFormError::MissingHost
+                        | SourceFormError::InvalidPort
+                        | SourceFormError::MissingPasswordForConnectionChange
+                ) {
                     set_server_settings_open.set(true);
                 }
-                set_validation_error.set(Some(msg));
+                set_validation_error.set(Some(err.to_string()));
             }
         }
     };

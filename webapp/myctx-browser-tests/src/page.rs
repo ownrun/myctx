@@ -1222,6 +1222,10 @@ async fn resolve_route_action(
 
 /// Return `true` when a CDP error was caused by a concurrent page navigation/redirect
 /// tearing down the execution context mid-poll (retryable until the locator/page deadline).
+#[cfg_attr(
+    dylint_lib = "error_text",
+    allow(error_text_matching, reason = "Chrome reports these only as text")
+)]
 pub(crate) fn is_transient_nav_error(err: &anyhow::Error) -> bool {
     let msg = err.to_string();
     msg.contains("Execution context was destroyed")
