@@ -51,6 +51,10 @@ Approvals and version history stay as they are. If the command stops early, for 
 
 Secret values, including their earlier versions, are now encrypted in the database. A copy of the database no longer reveals them. Servers that use secrets need a [new key](docs/operations/secrets.md) and one extra step during the upgrade.
 
+`auth.external_as.introspection_url` may now be on a private address. Before, the server accepted the setting but then rejected every token.
+
+`myctx healthcheck` no longer goes through a proxy set with `HTTP_PROXY`.
+
 Text files that are not UTF-8 are now indexed as far as they can be read. A file that cannot be read at all, such as a damaged PDF, is tried again once a day instead of every minute.
 
 The space menus on Documents and Files offer the spaces of documents that others shared directly with you, also when you are in no circle. The filter on Files keeps its focus when you clear it.
@@ -70,10 +74,6 @@ A resumable upload no longer stays blocked for up to five minutes when the conne
 The server now starts only if the database has exactly the migrations of its version. Otherwise it names the first one that is missing, failed or changed, or the newest one that it does not know. Run `myctx db migrate` before you start a new version.
 
 Mail and Paperless sources and sign-in endpoints now also refuse four newer or rarely used reserved IPv6 ranges: `2001::/23`, `3fff::/20`, `5f00::/16` and `100:0:0:1::/64`. `sources.allowed_private_hosts` accepts IPv6 addresses with or without brackets for both source types.
-
-`auth.external_as.introspection_url` may now be on a private address. Before, the server accepted the setting but then rejected every token.
-
-`myctx healthcheck` no longer goes through a proxy set with `HTTP_PROXY`.
 
 The server now also refuses to start when it holds only some of the table permissions it needs. Before, one of them was enough to pass the check, and saving or signing in could fail later.
 

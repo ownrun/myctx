@@ -657,6 +657,117 @@ introspection_client_secret_env = "MYCTX_INTROSPECT_SECRET"
 }
 
 #[tokio::test]
+async fn configured_introspection_url_may_be_private() -> anyhow::Result<()> {
+    let issuer = "https://id.example.com";
+    let (key, mut jwk) = ed25519_test_key(56)?;
+    jwk.common.key_id = Some("key-1".to_string());
+    let discovery = serde_json::json!({
+        "issuer": issuer,
+        "authorization_endpoint": format!("{issuer}/authorize"),
+        "token_endpoint": format!("{issuer}/token"),
+        "jwks_uri": format!("{issuer}/certs")
+    });
+    let jwks = serde_json::json!({ "keys": [jwk] });
+    let active = Arc::new(std::sync::atomic::AtomicBool::new(true));
+    let is_active = active.clone();
+    let idp = Router::new()
+        .route(
+            "/.well-known/openid-configuration",
+            get(move || async move { Json(discovery) }),
+        )
+        .route("/certs", get(move || async move { Json(jwks) }))
+        .route(
+            "/introspect",
+            post(move || async move {
+                let active = is_active.load(std::sync::atomic::Ordering::SeqCst);
+                Json(serde_json::json!({ "active": active }))
+            }),
+        );
+    let listener = TcpListener::bind("127.0.0.1:0").await?;
+    let addr = listener.local_addr()?;
+    let server = tokio::spawn(async move { axum::serve(listener, idp).await });
+
+    let toml = format!(
+        r#"
+[server]
+public_base_url = "http://localhost:8090"
+
+[auth.provider]
+id = "oidc"
+issuer = "{issuer}"
+internal_url = "http://{addr}"
+client_id = "myctx-console"
+registration = "invite_only"
+
+[auth.external_as]
+scopes_supported = ["context:read"]
+required_scopes = ["context:read"]
+introspect = true
+introspection_url = "http://{addr}/introspect"
+introspection_client_id = "myctx-rs"
+introspection_client_secret_env = "MYCTX_INTROSPECT_SECRET"
+"#
+    );
+    let mut secrets = minimal_secrets();
+    secrets.introspection_client_secret = Some(SecretString::from("introspect-sec"));
+    let user = UserIdentity {
+        issuer: myctx_core::validated::StoredOidcIssuer::try_new(issuer)?,
+        subject: myctx_core::validated::OidcSubject::try_new("alice")?,
+        email: "alice@example.com".to_string(),
+        email_verified: true,
+        tokens_valid_after: None,
+        user: DbUser {
+            user_id: test_alice_id()?,
+            username: DbRole::parse("alice")?,
+            display_name: myctx_core::validated::DisplayName::try_new("Alice")?,
+            enabled: true,
+            tokens_valid_after: None,
+            merged_into_user_id: None,
+        },
+    };
+    let state = Arc::new(OAuthState::with_test_users(
+        Arc::new(Config::from_toml_and_secrets(&toml, secrets)?),
+        lazy_pools()?,
+        vec![user],
+    )?);
+    let app = Router::new()
+        .route("/mcp", get(|| async {}))
+        .layer(middleware::from_fn_with_state(
+            state,
+            bearer_auth_middleware,
+        ));
+    let now = Timestamp::now().as_second();
+    let token = sign_jwt(
+        Algorithm::EdDSA,
+        "key-1",
+        Some("at+jwt"),
+        &key,
+        &serde_json::json!({
+            "iss": issuer,
+            "sub": "alice",
+            "aud": "http://localhost:8090/mcp",
+            "exp": now + 300,
+            "iat": now,
+            "scope": "context:read",
+            "client_id": "test-client"
+        }),
+    )?;
+    let status = || async {
+        let request = Request::builder()
+            .uri("/mcp")
+            .header(header::AUTHORIZATION, format!("Bearer {token}"))
+            .body(Body::empty())?;
+        anyhow::Ok(app.clone().oneshot(request).await?.status())
+    };
+
+    assert_eq!(status().await?, StatusCode::OK);
+    active.store(false, std::sync::atomic::Ordering::SeqCst);
+    assert_eq!(status().await?, StatusCode::UNAUTHORIZED);
+    server.abort();
+    Ok(())
+}
+
+#[tokio::test]
 async fn external_as_group_gate_jit_and_verified_email_guard() -> anyhow::Result<()> {
     let (ed_enc, mut ed_jwk) = ed25519_test_key(66)?;
     ed_jwk.common.key_id = Some("rauthy-ed-jit".to_string());
