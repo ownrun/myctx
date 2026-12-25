@@ -220,6 +220,7 @@ pub struct DocumentDetailRecord {
     pub secret_version: Option<i32>,
     pub has_secret: Option<bool>,
     pub secret_files: Vec<SecretFileRef>,
+    pub secret_fields: Vec<String>,
     pub members: Vec<DocumentMemberRow>,
     pub circles: Vec<DocumentCircleRow>,
     pub outgoing_links: Vec<DocumentLinkDetailRow>,
@@ -1030,7 +1031,8 @@ pub async fn get_document_detail_in_tx(
                    context.my_document_access(id) AS my_access_level,
                    (pg_catalog.has_schema_privilege(current_user, 'vault', 'USAGE')
                     AND context.has_scope('vault:read')) AS can_access_vault,
-                   context.document_has_secret(id) AS has_secret, context.secret_file_names(id) AS secret_files
+                   context.document_has_secret(id) AS has_secret, context.secret_file_names(id) AS secret_files,
+                   context.secret_field_names(id) AS secret_fields
                  FROM ",
                 $from_where
             )
@@ -1164,6 +1166,7 @@ pub async fn get_document_detail_in_tx(
         secret_version,
         has_secret,
         secret_files,
+        secret_fields: row.get("secret_fields"),
         members,
         circles,
         outgoing_links,

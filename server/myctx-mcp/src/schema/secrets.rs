@@ -11,7 +11,7 @@ use super::parse_uuid;
 pub struct GetSecretInput {
     /// Document ID.
     pub id: String,
-    /// Exact top-level field name from search_documents.matches. Provide either key or file_id.
+    /// Exact top-level field name from search_documents.matches or get_document.secret_fields. Provide either key or file_id.
     pub key: Option<String>,
     /// Protected file ID from search_documents.matches or get_document.secret_files.
     pub file_id: Option<String>,

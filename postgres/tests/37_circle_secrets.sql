@@ -28,12 +28,16 @@ BEGIN
   PERFORM set_config('myctx.user_id', v_mom::text, true);
   IF NOT context.circle_has_secret('s_home') THEN RAISE EXCEPTION 'FAIL: missed a secret in an active circle'; END IF;
 
+  PERFORM set_config('myctx.user_id', v_lee::text, true);
+  IF context.secret_field_names(v_doc) <> '{code}' THEN RAISE EXCEPTION 'FAIL: a circle reader cannot list field names'; END IF;
+  PERFORM set_config('myctx.user_id', v_mom::text, true);
   UPDATE context.circles SET archived_at = now() WHERE name = 's_home';
   IF context.my_document_access(v_doc) <> 0 THEN RAISE EXCEPTION 'FAIL: the owner can still open the document'; END IF;
   IF NOT context.circle_has_secret('s_home') THEN RAISE EXCEPTION 'FAIL: missed a secret in an archived circle'; END IF;
 
   PERFORM set_config('myctx.user_id', v_lee::text, true);
   IF context.circle_has_secret('s_home') THEN RAISE EXCEPTION 'FAIL: told a member who is not an owner'; END IF;
+  IF context.secret_field_names(v_doc) <> '{}' THEN RAISE EXCEPTION 'FAIL: listed field names through an archived circle'; END IF;
   PERFORM set_config('myctx.user_id', v_mom::text, true);
   PERFORM set_config('myctx.scopes', 'context:read,context:write', true);
   IF context.circle_has_secret('s_home') THEN RAISE EXCEPTION 'FAIL: answered without sharing:write'; END IF;

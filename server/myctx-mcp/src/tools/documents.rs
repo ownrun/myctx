@@ -518,6 +518,10 @@ pub async fn get_document(
             && !rec.is_historical
             && !rec.secret_files.is_empty())
         .then_some(rec.secret_files),
+        secret_fields: (deps.config.server.allow_secrets
+            && !rec.is_historical
+            && !rec.secret_fields.is_empty())
+        .then_some(rec.secret_fields),
         members: rec.members,
         circles: rec.circles,
         links,

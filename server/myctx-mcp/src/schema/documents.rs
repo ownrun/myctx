@@ -331,6 +331,8 @@ pub struct GetDocumentOutput {
     pub has_secret: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub secret_files: Option<Vec<SecretFileRef>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub secret_fields: Option<Vec<String>>,
     pub members: Vec<DocumentMemberRow>,
     pub circles: Vec<DocumentCircleRow>,
     #[serde(skip_serializing_if = "Option::is_none")]

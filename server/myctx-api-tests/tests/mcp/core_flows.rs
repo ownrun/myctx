@@ -1,3 +1,5 @@
+use std::sync::Arc;
+
 use anyhow::{Context, Result};
 use http::{Method, StatusCode, header};
 use myctx::types::parse_blob_sha256_uri;
@@ -420,6 +422,26 @@ pub async fn tools_and_rls(
             json!({"passport_number":"RAW-SECRET-999994821","mrz_line1":"P<USAALICE<<<"}),
         )
         .await?;
+    // The names of the current fields come with the document while secrets are enabled.
+    let get = json!({"id":document_id});
+    let shown = env.tool_ok(alice_jwt, "get_document", get.clone()).await?;
+    assert_eq!(shown["secret_fields"], json!(["mrz_line1", key]));
+    assert!(!shown.to_string().contains("RAW-SECRET"));
+    let old = env
+        .tool_ok(
+            alice_jwt,
+            "get_document",
+            json!({"id":document_id,"version":1}),
+        )
+        .await?;
+    assert!(old.get("secret_fields").is_none());
+    let mut config = (*env.config).clone();
+    config.server.allow_secrets = false;
+    let hidden = env
+        .tool_on_replica(Arc::new(config), alice_jwt, "get_document", get)
+        .await?;
+    assert_eq!(hidden["has_secret"], true);
+    assert!(hidden.get("secret_fields").is_none());
     let pending = env.tool_ok(alice_jwt, "get_secret", args.clone()).await?;
     alice.decide_secret(&pending, "always").await?;
     for _ in 0..2 {
@@ -692,12 +714,15 @@ pub async fn tools_and_rls(
         "{effective}"
     );
     assert!(!effective.to_string().contains("vault:"));
-    let result = env.tool_ok(alice_jwt, "search_documents", fields).await?;
-    assert_eq!(
-        result["documents"][0]["matches"],
-        json!([{"kind":"secret_field","key":"mrz_line1"}])
-    );
-    assert!(!result.to_string().contains("P<USAALICE"));
+    // The field name alone, then words from the title and the name.
+    for query in [fields, json!({"query":"mrz us passport"})] {
+        let result = env.tool_ok(alice_jwt, "search_documents", query).await?;
+        assert_eq!(
+            result["documents"][0]["matches"],
+            json!([{"kind":"secret_field","key":"mrz_line1"}])
+        );
+        assert!(!result.to_string().contains("P<USAALICE"));
+    }
     // Normal note permissions, no separate secret permission or file grant.
     let ask = env.tool_ok(alice_jwt, "get_secret", args.clone()).await?;
     assert_eq!(ask["status"], "pending");
@@ -915,6 +940,7 @@ pub async fn tools_and_rls(
         .tool_ok(kid_jwt, "get_document", json!({ "id": document_id }))
         .await?;
     assert_eq!(kid_fam["has_secret"], true);
+    assert_eq!(kid_fam["secret_fields"], json!(["mrz_line1", key]));
     assert_eq!(json_arr(&kid_fam, "files")?.len(), 0);
 
     env.tool_err(
@@ -1448,6 +1474,18 @@ pub async fn inline_files_and_archive(
     assert_eq!(blocks[1]["type"], "image");
     assert_eq!(blocks[1]["mimeType"], "image/png");
 
+    env.alice_web()
+        .await?
+        .put_secret(
+            priv_document_id,
+            0,
+            json!({"door_code":"RAW-SECRET-ARCHIVED"}),
+        )
+        .await?;
+    let get = json!({"id":priv_document_id,"include_archived":true});
+    let shown = env.tool_ok(alice_jwt, "get_document", get.clone()).await?;
+    assert_eq!(shown["secret_fields"], json!(["door_code"]));
+
     // Soft-archive the private document + idempotent replay
     let arch_document = env
         .tool_ok(
@@ -1459,6 +1497,9 @@ pub async fn inline_files_and_archive(
     assert_eq!(arch_document["target"], "document");
     assert_eq!(arch_document["archived"], true);
     assert_eq!(arch_document["changed"], true);
+    let shown = env.tool_ok(alice_jwt, "get_document", get).await?;
+    assert_eq!(shown["has_secret"], true);
+    assert!(shown.get("secret_fields").is_none());
 
     let arch_again = env
         .tool_ok(
