@@ -118,6 +118,15 @@ BEGIN
   WHERE document_id = v_home_doc AND role = 'owner' AND user_id IN (v_alice_uid, v_bob_uid);
   IF v_cnt <> 2 THEN RAISE EXCEPTION 'FAIL: auto_co_own did not stamp both owners (got %)', v_cnt; END IF;
 
+  -- The audit log names the owner who was added, not the creator.
+  SELECT count(*) INTO v_cnt FROM context.audit_log
+  WHERE table_name = 'context.document_members' AND document_id = v_home_doc
+    AND action = 'INSERT' AND new_data->>'user_id' = v_bob_uid::text AND new_data->>'role' = 'owner';
+  IF v_cnt <> 1 THEN RAISE EXCEPTION 'FAIL: joint ownership left % audit entries for bob', v_cnt; END IF;
+  SELECT count(*) INTO v_cnt FROM context.audit_log
+  WHERE table_name = 'context.document_members' AND document_id = v_home_doc;
+  IF v_cnt <> 1 THEN RAISE EXCEPTION 'FAIL: expected one ownership entry, got %', v_cnt; END IF;
+
   -- Neither co-owner can demote or remove the other on the document
   UPDATE context.document_members SET role = 'read' WHERE document_id = v_home_doc AND user_id = v_bob_uid;
   GET DIAGNOSTICS v_cnt = ROW_COUNT;

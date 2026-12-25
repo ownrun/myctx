@@ -162,7 +162,7 @@ Select **One read** or **Always** to open a grant. Expand **Details** to find ot
 
 If the app cannot be identified, only **Allow once** and **Deny** are available. A client may retain values already delivered. See [the approval design](decisions/0005-secret-read-approvals.md).
 
-- MCP tools reject sharing or moving a `has_secret: true` document without `confirm_share_secret`.
+- MCP tools reject sharing or moving a `has_secret: true` document without `confirm_share_secret`. The same applies to inviting someone to a circle that holds such a document, or restoring it.
 - Filenames become titles on new private uploads; avoid sensitive names.
 - `vault:read` without `context:read` reaches permitted attachments, not note bodies or parent titles.
 

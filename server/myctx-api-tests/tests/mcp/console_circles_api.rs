@@ -29,6 +29,114 @@ pub async fn circles_and_access_ui(
 
     run_flow_15e_document_links_api(env, alice_jwt, bob_jwt, &alice, &bob).await?;
 
+    circle_with_secret_asks_before_opening(env, alice_jwt, bob_jwt, &alice, &bob).await
+}
+
+async fn circle_with_secret_asks_before_opening(
+    env: &TestServer,
+    alice_jwt: &str,
+    bob_jwt: &str,
+    alice: &WebClient<'_>,
+    bob: &WebClient<'_>,
+) -> Result<()> {
+    const ASK: &str = "SECRET_SHARE_CONFIRMATION_REQUIRED";
+    const ASK_WEB: &str = "secret_share_confirmation_required";
+    let circle = "flow15-secrets";
+    let members = format!("/api/circles/{circle}/members");
+    let restore = format!("/api/circles/{circle}/restore");
+    let invite_kid = json!({ "member": env.kid_role, "role": "read" });
+    let confirmed = |mut body: Value| {
+        body["confirm_share_secret"] = json!(true);
+        body
+    };
+
+    alice
+        .post_json(
+            "/api/circles",
+            json!({ "name": circle }),
+            StatusCode::CREATED,
+        )
+        .await?;
+    alice
+        .post_status(
+            &members,
+            json!({ "member": env.bob_role, "role": "write" }),
+            StatusCode::CREATED,
+        )
+        .await?;
+    let document = env
+        .tool_ok(
+            bob_jwt,
+            "save_document",
+            json!({ "title": "Bob's locker", "body": "Locker code.", "reason": "test" }),
+        )
+        .await?;
+    let id = json_str(&document, "id")?;
+    bob.put_secret(id, 0, json!({ "code": "FLOW15-LOCKER" }))
+        .await?;
+    bob.post_status(
+        &format!("/api/content/documents/{id}/circles"),
+        json!({ "circle": circle, "access": "read", "confirm_share_secret": true }),
+        StatusCode::CREATED,
+    )
+    .await?;
+
+    alice
+        .expect_err(
+            Method::POST,
+            &members,
+            Some(invite_kid.clone()),
+            StatusCode::CONFLICT,
+            ASK_WEB,
+        )
+        .await?;
+    let invite = json!({
+        "action": "invite", "circle": circle, "member": env.kid_role, "role": "read", "reason": "test"
+    });
+    env.tool_err(alice_jwt, "manage_circle", invite, ASK)
+        .await?;
+
+    // Archiving takes access away, so it does not ask, and the owner can no longer open the document.
+    alice
+        .post_json(
+            &format!("/api/circles/{circle}/archive"),
+            json!({}),
+            StatusCode::OK,
+        )
+        .await?;
+    alice
+        .get_status(
+            &format!("/api/content/documents/{id}"),
+            StatusCode::NOT_FOUND,
+        )
+        .await?;
+    alice
+        .expect_err(Method::POST, &restore, None, StatusCode::CONFLICT, ASK_WEB)
+        .await?;
+    let restore_tool = json!({ "action": "restore", "circle": circle, "reason": "test" });
+    env.tool_err(alice_jwt, "manage_circle", restore_tool.clone(), ASK)
+        .await?;
+    env.tool_ok(alice_jwt, "manage_circle", confirmed(restore_tool.clone()))
+        .await?;
+    // Nothing changes for an active circle, so there is nothing to ask.
+    env.tool_ok(alice_jwt, "manage_circle", restore_tool)
+        .await?;
+    alice
+        .post_status(&members, confirmed(invite_kid), StatusCode::CREATED)
+        .await?;
+
+    let archive = json!({ "action": "archive", "circle": circle, "reason": "test" });
+    env.tool_err(
+        alice_jwt,
+        "manage_circle",
+        confirmed(archive.clone()),
+        "INVALID_INPUT",
+    )
+    .await?;
+    env.tool_ok(alice_jwt, "manage_circle", archive).await?;
+    alice
+        .post_json(&restore, confirmed(json!({})), StatusCode::OK)
+        .await?;
     Ok(())
 }
 

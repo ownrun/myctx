@@ -43,6 +43,14 @@ pub(super) enum PendingCircleAction {
     ArchiveCircle {
         circle: String,
     },
+    InviteWithSecret {
+        circle: String,
+        member: String,
+        role: String,
+    },
+    RestoreWithSecret {
+        circle: String,
+    },
 }
 
 impl PendingCircleAction {
@@ -51,7 +59,9 @@ impl PendingCircleAction {
             Self::InviteOwner { circle, .. }
             | Self::ChangeRole { circle, .. }
             | Self::RemoveMember { circle, .. }
-            | Self::ArchiveCircle { circle } => circle,
+            | Self::ArchiveCircle { circle }
+            | Self::InviteWithSecret { circle, .. }
+            | Self::RestoreWithSecret { circle } => circle,
         }
     }
 }

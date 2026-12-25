@@ -19,9 +19,10 @@ use myctx_wire::circles::{
     CirclesListQuery, CirclesListResponse, CreateCircleRequest, DocumentAclMutationResponse,
     InviteCircleMemberRequest, LinkDocumentCircleRequest, MoveDocumentSpaceRequest,
     MoveDocumentSpaceResponse, OptionalReasonRequest, RemoveCircleMemberResponse,
-    SetCircleAccessRequest, SetRoleRequest, UpdateCircleRequest,
+    RestoreCircleRequest, SetCircleAccessRequest, SetRoleRequest, UpdateCircleRequest,
 };
 use serde::Deserialize;
+use serde::de::DeserializeOwned;
 
 use crate::ConsoleState;
 use crate::content::{document_circle_view, document_member_view};
@@ -198,6 +199,8 @@ struct RawInviteCircleMemberInput {
     member: String,
     role: String,
     #[serde(default)]
+    confirm_share_secret: Option<bool>,
+    #[serde(default)]
     reason: Option<String>,
 }
 
@@ -208,6 +211,7 @@ impl TryFrom<RawInviteCircleMemberInput> for InviteCircleMemberRequest {
         Ok(Self {
             member: Username::parse_normalized(&raw.member)?,
             role: parse_acl_role_enum(&raw.role)?,
+            confirm_share_secret: raw.confirm_share_secret,
             reason: raw.reason,
         })
     }
@@ -327,16 +331,20 @@ fn parse_circle_access_enum(raw: &str) -> Result<CircleAccess, AppError> {
     })
 }
 
-fn parse_optional_reason_body(body: &Bytes, default: &'static str) -> Result<String, AppError> {
+fn parse_optional_body<T: Default + DeserializeOwned>(body: &Bytes) -> Result<T, AppError> {
     if body.iter().all(u8::is_ascii_whitespace) {
-        return Ok(default.to_string());
+        return Ok(T::default());
     }
-    let parsed: OptionalReasonRequest = serde_json::from_slice(body).map_err(|e| {
+    serde_json::from_slice(body).map_err(|e| {
         AppError::tool(
             McpErrorCode::InvalidInput,
             format!("Invalid JSON request body: {e}"),
         )
-    })?;
+    })
+}
+
+fn parse_optional_reason_body(body: &Bytes, default: &'static str) -> Result<String, AppError> {
+    let parsed: OptionalReasonRequest = parse_optional_body(body)?;
     validate_reason(parsed.reason.as_deref(), default)
 }
 
@@ -453,7 +461,8 @@ async fn post_api_archive_circle(
     Session(session): Session,
     body: Bytes,
 ) -> ApiResult {
-    mutate_circle_archive_state(state, raw_name, session, body, true).await
+    let reason = parse_optional_reason_body(&body, "Archived circle from web console")?;
+    mutate_circle_archive_state(state, raw_name, session, reason, true, false).await
 }
 
 async fn post_api_restore_circle(
@@ -462,29 +471,28 @@ async fn post_api_restore_circle(
     Session(session): Session,
     body: Bytes,
 ) -> ApiResult {
-    mutate_circle_archive_state(state, raw_name, session, body, false).await
+    let req: RestoreCircleRequest = parse_optional_body(&body)?;
+    let reason = validate_reason(req.reason.as_deref(), "Restored circle from web console")?;
+    let confirmed = req.confirm_share_secret.unwrap_or(false);
+    mutate_circle_archive_state(state, raw_name, session, reason, false, confirmed).await
 }
 
 async fn mutate_circle_archive_state(
     state: Arc<ConsoleState>,
     raw_name: String,
     session: WebSessionUser,
-    body: Bytes,
+    reason: String,
     archive: bool,
+    confirm_share_secret: bool,
 ) -> ApiResult {
     let name = normalize_circle_name(&raw_name)?;
-    let default_reason = if archive {
-        "Archived circle from web console"
-    } else {
-        "Restored circle from web console"
-    };
-    let reason = parse_optional_reason_body(&body, default_reason)?;
     let tx_ctx = state.write_tx(session.user_id, reason);
     let circle = circles_domain::set_circle_archived(
         &state.pools,
         &tx_ctx,
         name,
         archive,
+        confirm_share_secret,
         CONSOLE_CIRCLE_DETAIL,
     )
     .await?;
@@ -515,10 +523,13 @@ async fn post_api_invite_circle_member(
     let circle = circles_domain::invite_circle_member(
         &state.pools,
         &tx_ctx,
-        name,
-        member,
-        role,
-        McpErrorCode::DocumentArchived,
+        circles_domain::InviteCircleMemberParams {
+            circle: name,
+            member,
+            role,
+            confirm_share_secret: req.confirm_share_secret.unwrap_or(false),
+            archived_circle_code: McpErrorCode::DocumentArchived,
+        },
         CONSOLE_CIRCLE_DETAIL,
     )
     .await?;

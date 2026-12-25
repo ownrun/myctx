@@ -1,6 +1,6 @@
 # Ask before access to secrets grows
 
-**Accepted**, not built yet
+**Accepted.** The changes to mail sync, circles and joint owners are built. The others are not
 
 ## 1. Context
 

@@ -33,6 +33,12 @@ The migration gives each existing key to the user who last set it. It drops a ke
 
 Commands for the database owner now refuse a `postgres` login. Use `context`. `roles.sql` no longer applies object grants, so run `myctx db migrate` after it, as the upgrade steps already say.
 
+Inviting someone to a circle or restoring it now asks first when a document in the circle has a secret. Assistants get `SECRET_SHARE_CONFIRMATION_REQUIRED` and repeat the call with `confirm_share_secret` after the person agrees.
+
+An assistant needs `context:write` to sync mail or turn on automatic sync, and `vault:write` if the source saves attachments. Sign in again with these scopes if an assistant should sync mail.
+
+Each person who becomes a joint owner of a document now has an entry in the audit log.
+
 `myctx users merge` keeps the dates on which the old account got access. Before, the merged account could lose sight of older versions.
 
 Startup no longer reads the whole audit log, which could stop a server with a long history from restarting.

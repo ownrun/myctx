@@ -3,11 +3,14 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 use anyhow::Result;
 use myctx_browser_tests::fixtures::{
-    api_error, circle_member_view, circle_view, empty_circles_response, empty_overview,
-    signed_in_me,
+    api_error, api_error_with_code, circle_member_view, circle_view, empty_circles_response,
+    empty_overview, signed_in_me,
 };
 use myctx_browser_tests::{NameMatch, RouteAction, WasmTestEnv};
-use myctx_wire::circles::{CircleEnvelope, CircleView, CirclesListResponse, CreateCircleRequest};
+use myctx_wire::circles::{
+    CircleEnvelope, CircleView, CirclesListResponse, CreateCircleRequest,
+    InviteCircleMemberRequest, RestoreCircleRequest,
+};
 use tokio::sync::{Mutex, watch};
 
 fn single_owner_family_circles(description: &str) -> CirclesListResponse {
@@ -265,6 +268,33 @@ async fn circles_crud_creates_circle_archives_toggles_archived_list_and_restores
                     });
                 }
             }
+            let confirmed = match path.as_str() {
+                "/api/circles/cabin/restore" => req
+                    .post_data_as::<RestoreCircleRequest>()
+                    .map(|r| r.confirm_share_secret),
+                "/api/circles/cabin/members" => req
+                    .post_data_as::<InviteCircleMemberRequest>()
+                    .map(|r| r.confirm_share_secret),
+                _ => Ok(Some(true)),
+            };
+            if req.method == "POST" && !matches!(confirmed, Ok(Some(true))) {
+                return RouteAction::json_status(
+                    409,
+                    api_error_with_code("Has a secret", "secret_share_confirmation_required"),
+                );
+            }
+            if req.method == "POST" && path == "/api/circles/cabin/members" {
+                let mut guard = circles_route.lock().await;
+                if let Some(circle) = guard.iter_mut().find(|c| c.name == "cabin") {
+                    circle.members.push(circle_member_view("bob", "write"));
+                    return RouteAction::json_status(
+                        201,
+                        CircleEnvelope {
+                            circle: circle.clone(),
+                        },
+                    );
+                }
+            }
             if req.method == "POST" && path == "/api/circles/cabin/restore" {
                 let mut guard = circles_route.lock().await;
                 if let Some(circle) = guard.iter_mut().find(|c| c.name == "cabin") {
@@ -343,15 +373,35 @@ async fn circles_crud_creates_circle_archives_toggles_archived_list_and_restores
         .filter_has_text(NameMatch::contains("cabin"));
     archived_row.wait_for().await?;
 
-    // 4. Open archived circle and restore it.
+    // 4. Open archived circle and restore it. It holds a secret, so the console asks first.
     archived_row.click().await?;
     page.get_by_role("button", Some(NameMatch::exact("Restore")))
+        .click()
+        .await?;
+    page.get_by_role("button", Some(NameMatch::exact("Restore & share secrets")))
         .click()
         .await?;
     page.get_by_text(NameMatch::contains("Restored circle \"cabin\""))
         .wait_for()
         .await?;
     page.get_by_role("button", Some(NameMatch::exact("Archive")))
+        .wait_for()
+        .await?;
+
+    // 5. An invitation asks too.
+    page.get_by_role("button", Some(NameMatch::contains("Select user to invite")))
+        .click()
+        .await?;
+    page.get_by_role("option", Some(NameMatch::contains("bob")))
+        .click()
+        .await?;
+    page.get_by_role("button", Some(NameMatch::exact("Invite")))
+        .click()
+        .await?;
+    page.get_by_role("button", Some(NameMatch::exact("Invite & share secrets")))
+        .click()
+        .await?;
+    page.get_by_text(NameMatch::contains("Added bob to \"cabin\" as write"))
         .wait_for()
         .await?;
 

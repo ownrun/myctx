@@ -15,7 +15,7 @@ use myctx_ui::{
     LoadingBox, MascotScene, SectionHead, ToggleSwitch,
 };
 use myctx_wire::circles::{
-    AclRole, CreateCircleRequest, InviteCircleMemberRequest, SetRoleRequest,
+    AclRole, CreateCircleRequest, InviteCircleMemberRequest, RestoreCircleRequest, SetRoleRequest,
 };
 
 pub use self::model::CirclesCoordinator;
@@ -266,7 +266,20 @@ pub fn CirclesView(
         }
     };
 
-    let execute_invite = move |circle_name: String, member: String, role: String| {
+    // The server asks before a circle with a secret opens to more people.
+    let ask_about_secret = move |epoch: u64, show: bool, pending: PendingConfirm| {
+        let _ = coordinator
+            .state
+            .try_update(|m| m.finish_definitive_error(pending.action.circle_name(), epoch));
+        if show {
+            let _ = set_confirm_modal.try_set(Some(pending));
+        }
+    };
+
+    let execute_invite = move |circle_name: String,
+                               member: String,
+                               role: String,
+                               confirm_share_secret: bool| {
         let Ok(typed_circle) = CircleName::try_new(&circle_name) else {
             set_member_error.set(Some("Invalid circle name.".to_string()));
             return;
@@ -299,6 +312,7 @@ pub fn CirclesView(
                     &InviteCircleMemberRequest {
                         member: typed_member.clone(),
                         role: typed_role,
+                        confirm_share_secret: confirm_share_secret.then_some(true),
                         reason: None,
                     },
                 )
@@ -326,6 +340,27 @@ pub fn CirclesView(
                     let _ = on_flash.try_run(FlashMessage::ok(format!(
                         "Added {typed_member} to \"{typed_circle}\" as {typed_role}."
                     )));
+                }
+                Err(err) if err.requires_secret_share_confirm() && !confirm_share_secret => {
+                    ask_about_secret(
+                        epoch,
+                        same_selection,
+                        PendingConfirm {
+                            spec: ConfirmDialogSpec {
+                                title: format!("Share secrets with {typed_member}?"),
+                                body: format!(
+                                    "\"{typed_circle}\" holds a document with a vault secret. Adding {typed_member} will allow them to reveal it."
+                                ),
+                                confirm_label: "Invite & share secrets".to_string(),
+                                danger: true,
+                            },
+                            action: PendingCircleAction::InviteWithSecret {
+                                circle: typed_circle.to_string(),
+                                member: typed_member.to_string(),
+                                role: typed_role.to_string(),
+                            },
+                        },
+                    );
                 }
                 Err(err) => {
                     handle_mutation_error(
@@ -509,81 +544,102 @@ pub fn CirclesView(
         });
     };
 
-    let execute_archive_toggle = move |circle_name: String, archive: bool| {
-        let Ok(typed_circle) = CircleName::try_new(&circle_name) else {
-            set_member_error.set(Some("Invalid circle name.".to_string()));
-            return;
-        };
-        let Some(client) = api_store.try_get_value() else {
-            return;
-        };
-        let Some(alive_tok) = alive.token() else {
-            return;
-        };
-        let Some((sel_gen, sel_arc)) = selection_gen.current_token() else {
-            return;
-        };
-        let Some(epoch) = try_lock_circle(typed_circle.as_str()) else {
-            return;
-        };
-        set_member_error.set(None);
-        spawn_local(async move {
-            let res = if archive {
-                client.archive_circle(&typed_circle, None).await
-            } else {
-                client.restore_circle(&typed_circle, None).await
+    let execute_archive_toggle =
+        move |circle_name: String, archive: bool, confirm_share_secret: bool| {
+            let Ok(typed_circle) = CircleName::try_new(&circle_name) else {
+                set_member_error.set(Some("Invalid circle name.".to_string()));
+                return;
             };
-            let is_alive = alive_tok.load(Ordering::Acquire);
-            if is_alive {
-                let _ = set_confirm_modal.try_set(None);
-            }
-            let same_selection = is_alive && sel_arc.load(Ordering::Acquire) == sel_gen;
-            match res {
-                Ok(env) => {
-                    let mut should_apply = false;
-                    let _ = coordinator.state.try_update(|m| {
-                        should_apply = m.finish_success(typed_circle.as_str(), epoch);
-                    });
-                    if should_apply {
-                        coordinator.apply_circle_update(env.circle);
-                    }
-                    let _ = on_mutated.try_run(());
-                    coordinator.notify_changed();
-                    if archive && !coordinator.include_archived.get_untracked() && same_selection {
-                        let _ = on_unsaved.try_run(false);
-                        navigate_target(None);
-                    }
-                    let _ = on_flash.try_run(FlashMessage::ok(if archive {
-                        format!("Archived circle \"{typed_circle}\".")
-                    } else {
-                        format!("Restored circle \"{typed_circle}\".")
-                    }));
+            let Some(client) = api_store.try_get_value() else {
+                return;
+            };
+            let Some(alive_tok) = alive.token() else {
+                return;
+            };
+            let Some((sel_gen, sel_arc)) = selection_gen.current_token() else {
+                return;
+            };
+            let Some(epoch) = try_lock_circle(typed_circle.as_str()) else {
+                return;
+            };
+            set_member_error.set(None);
+            spawn_local(async move {
+                let res = if archive {
+                    client.archive_circle(&typed_circle, None).await
+                } else {
+                    let req = RestoreCircleRequest {
+                        confirm_share_secret: confirm_share_secret.then_some(true),
+                        reason: None,
+                    };
+                    client.restore_circle(&typed_circle, &req).await
+                };
+                let is_alive = alive_tok.load(Ordering::Acquire);
+                if is_alive {
+                    let _ = set_confirm_modal.try_set(None);
                 }
-                Err(err) => {
-                    let verb = if archive { "Archiving" } else { "Restoring" };
-                    handle_mutation_error(
-                        typed_circle.as_str(),
+                let same_selection = is_alive && sel_arc.load(Ordering::Acquire) == sel_gen;
+                match res {
+                    Ok(env) => {
+                        let mut should_apply = false;
+                        let _ = coordinator.state.try_update(|m| {
+                            should_apply = m.finish_success(typed_circle.as_str(), epoch);
+                        });
+                        if should_apply {
+                            coordinator.apply_circle_update(env.circle);
+                        }
+                        let _ = on_mutated.try_run(());
+                        coordinator.notify_changed();
+                        if archive
+                            && !coordinator.include_archived.get_untracked()
+                            && same_selection
+                        {
+                            let _ = on_unsaved.try_run(false);
+                            navigate_target(None);
+                        }
+                        let _ = on_flash.try_run(FlashMessage::ok(if archive {
+                            format!("Archived circle \"{typed_circle}\".")
+                        } else {
+                            format!("Restored circle \"{typed_circle}\".")
+                        }));
+                    }
+                    Err(err) if err.requires_secret_share_confirm() && !confirm_share_secret => {
+                        ask_about_secret(
                         epoch,
-                        err,
-                        is_alive,
                         same_selection,
-                        set_member_error,
-                        &format!("{verb} circle \"{typed_circle}\""),
+                        PendingConfirm {
+                            spec: ConfirmDialogSpec {
+                                title: format!("Restore \"{typed_circle}\" and its secrets?"),
+                                body: "This circle holds a document with a vault secret. Restoring the circle will allow its members to reveal it again.".to_string(),
+                                confirm_label: "Restore & share secrets".to_string(),
+                                danger: true,
+                            },
+                            action: PendingCircleAction::RestoreWithSecret {
+                                circle: typed_circle.to_string(),
+                            },
+                        },
                     );
+                    }
+                    Err(err) => {
+                        let verb = if archive { "Archiving" } else { "Restoring" };
+                        handle_mutation_error(
+                            typed_circle.as_str(),
+                            epoch,
+                            err,
+                            is_alive,
+                            same_selection,
+                            set_member_error,
+                            &format!("{verb} circle \"{typed_circle}\""),
+                        );
+                    }
                 }
-            }
-        });
-    };
+            });
+        };
 
     let confirm_busy = Signal::derive(move || {
         confirm_modal.get().is_some_and(|pending| {
-            let circle_name = match &pending.action {
-                PendingCircleAction::InviteOwner { circle, .. }
-                | PendingCircleAction::ChangeRole { circle, .. }
-                | PendingCircleAction::RemoveMember { circle, .. }
-                | PendingCircleAction::ArchiveCircle { circle } => circle.as_str(),
-            };
-            coordinator.state.with(|m| m.is_locked(circle_name))
+            coordinator
+                .state
+                .with(|m| m.is_locked(pending.action.circle_name()))
         })
     });
 
@@ -593,7 +649,7 @@ pub fn CirclesView(
         };
         match pending.action {
             PendingCircleAction::InviteOwner { circle, member } => {
-                execute_invite(circle, member, "owner".to_string());
+                execute_invite(circle, member, "owner".to_string(), false);
             }
             PendingCircleAction::ChangeRole {
                 circle,
@@ -610,7 +666,17 @@ pub fn CirclesView(
                 execute_remove_member(circle, member, is_self);
             }
             PendingCircleAction::ArchiveCircle { circle } => {
-                execute_archive_toggle(circle, true);
+                execute_archive_toggle(circle, true, false);
+            }
+            PendingCircleAction::InviteWithSecret {
+                circle,
+                member,
+                role,
+            } => {
+                execute_invite(circle, member, role, true);
+            }
+            PendingCircleAction::RestoreWithSecret { circle } => {
+                execute_archive_toggle(circle, false, true);
             }
         }
     };
@@ -830,7 +896,7 @@ pub fn CirclesView(
                 },
             });
         } else {
-            execute_invite(circle.name, member, role);
+            execute_invite(circle.name, member, role, false);
         }
     };
 
@@ -1554,7 +1620,7 @@ pub fn CirclesView(
                                                         type="button"
                                                         class="btn btn-sm"
                                                         disabled=move || is_circle_busy.get()
-                                                        on:click=move |_| execute_archive_toggle(cname_restore.clone(), false)
+                                                        on:click=move |_| execute_archive_toggle(cname_restore.clone(), false, false)
                                                     >
                                                         {move || if is_circle_busy.get() { "Restoring..." } else { "Restore" }}
                                                     </button>
