@@ -752,6 +752,10 @@ async fn mixed_evidence(env: &StoreFixture) -> Result<()> {
     Ok(())
 }
 
+#[expect(
+    clippy::print_stderr,
+    reason = "timings shown when the test fails, it has no log subscriber"
+)]
 async fn rank(
     env: &StoreFixture,
     chunks: i32,

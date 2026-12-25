@@ -1017,6 +1017,10 @@ async fn cmd_doctor() -> Result<()> {
     Ok(())
 }
 
+#[expect(
+    clippy::print_stderr,
+    reason = "command output for the operator, stdout stays machine-readable"
+)]
 async fn cmd_keys(args: KeysArgs) -> Result<()> {
     let store_name = StoreName::parse_strict(&args.store)
         .map_err(|e| anyhow::anyhow!("invalid --store {:?}: {e}", args.store))?;
@@ -1397,6 +1401,10 @@ async fn cmd_recover_blob(args: RecoverBlobArgs) -> Result<()> {
     Ok(())
 }
 
+#[expect(
+    clippy::print_stderr,
+    reason = "command output for the operator, stdout stays machine-readable"
+)]
 async fn cmd_sync_sources(args: SyncSourcesArgs) -> Result<()> {
     init_tracing();
 

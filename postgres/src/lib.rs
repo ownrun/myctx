@@ -74,6 +74,10 @@ async fn with_database(
     )
 }
 
+#[expect(
+    clippy::print_stderr,
+    reason = "tests using this crate have no log subscriber"
+)]
 fn finish(outcome: std::thread::Result<Result<()>>, cleanup: Result<()>) -> Result<()> {
     match outcome {
         Ok(Ok(())) => cleanup,

@@ -153,7 +153,7 @@ impl MockMultiIdp {
 
         let task = tokio::spawn(async move {
             if let Err(err) = axum::serve(listener, app).await {
-                eprintln!("mock server failed: {err}");
+                tracing::error!("mock server failed: {err}");
             }
         });
 
@@ -315,7 +315,7 @@ blob_dir = "{blob_dir}"
 
         let task = tokio::spawn(async move {
             if let Err(err) = axum::serve(listener, app).await {
-                eprintln!("mock server failed: {err}");
+                tracing::error!("mock server failed: {err}");
             }
         });
 
