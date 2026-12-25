@@ -7,6 +7,7 @@ use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
 use hmac::{Hmac, KeyInit, Mac};
 use ipnet::{Ipv4Net, Ipv6Net};
+use jiff::Timestamp;
 use jsonwebtoken::jwk::{
     AlgorithmParameters, EllipticCurve, Jwk, JwkSet, KeyAlgorithm, KeyOperations, PublicKeyUse,
 };
@@ -39,7 +40,7 @@ pub const DISCOVERY_CACHE_TTL: StdDuration = StdDuration::from_secs(3600);
 pub const DISCOVERY_REFRESH_COOLDOWN: StdDuration = StdDuration::from_secs(60);
 pub const JWKS_CACHE_TTL: StdDuration = StdDuration::from_secs(600);
 pub const JWKS_REFRESH_COOLDOWN: StdDuration = StdDuration::from_secs(60);
-pub const JWT_CLOCK_SKEW_SECS: u64 = 30;
+pub const JWT_CLOCK_SKEW: StdDuration = StdDuration::from_secs(30);
 
 /// Validated OIDC Discovery metadata (`/.well-known/openid-configuration`).
 #[derive(Debug, Clone, Deserialize)]
@@ -309,7 +310,7 @@ pub async fn verify_access_token_detailed(
     let mcp_resource = state.config.server.mcp_resource_uri();
 
     let mut validation = Validation::new(header.alg);
-    validation.leeway = JWT_CLOCK_SKEW_SECS;
+    validation.leeway = JWT_CLOCK_SKEW.as_secs();
     validation.validate_nbf = true;
     validation.set_issuer(&[issuer_no_slash, issuer_with_slash.as_str()]);
     validation.set_audience(&[mcp_resource.as_str()]);
@@ -530,13 +531,16 @@ pub async fn verify_access_token_detailed(
     let actor = derive_external_as_actor(&client_id);
     // Never use the self-reported MCP name for access. Ambiguous registrations
     // share a ceiling for this sign-in, but never a persistent secret grant.
+    let token_expiry = Timestamp::from_second(claims.exp)
+        .context("access token exp out of supported timestamp range")
+        .map_err(AccessTokenVerifyError::InvalidToken)?;
     let registered = !claims
         .client_id
         .as_deref()
         .is_some_and(|id| id != client_id)
         && !claims.azp.as_deref().is_some_and(|id| id != client_id)
         && !client_id.chars().any(char::is_control)
-        && (1..=253402300799).contains(&claims.exp);
+        && (1..=253402300799).contains(&token_expiry.as_second());
     #[derive(serde::Serialize)]
     struct SecretClientBinding<'a> {
         #[serde(flatten)]
@@ -561,7 +565,7 @@ pub async fn verify_access_token_detailed(
             identity.user.user_id,
             effective_scopes,
             verified.clone(),
-            claims.exp,
+            token_expiry,
         )
         .await
         .map_err(AccessTokenVerifyError::InvalidToken)?;
@@ -806,7 +810,7 @@ pub async fn verify_oidc_id_token(
     let decoding_key = get_oidc_decoding_key(state, provider, jwks_uri, &kid, header.alg).await?;
 
     let mut validation = Validation::new(header.alg);
-    validation.leeway = JWT_CLOCK_SKEW_SECS;
+    validation.leeway = JWT_CLOCK_SKEW.as_secs();
     validation.validate_nbf = true;
     let issuer_no_slash = provider.config.issuer_trimmed();
     let issuer_with_slash = format!("{issuer_no_slash}/");
@@ -887,7 +891,7 @@ pub async fn verify_backchannel_logout_token(
     let decoding_key = get_oidc_decoding_key(state, provider, jwks_uri, &kid, header.alg).await?;
 
     let mut validation = Validation::new(header.alg);
-    validation.leeway = JWT_CLOCK_SKEW_SECS;
+    validation.leeway = JWT_CLOCK_SKEW.as_secs();
     validation.validate_nbf = true;
     // OIDC Back-Channel Logout 1.0 Sec 2.4: `exp` MAY be present (validated if present) or omitted.
     validation.validate_exp = true;

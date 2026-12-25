@@ -14,10 +14,10 @@ use tokio_util::io::StreamReader;
 pub const MAX_RETRY_ATTEMPTS: usize = 4;
 
 /// Base backoff duration for transient S3 retries (`100 ms`).
-pub const BASE_BACKOFF_MS: u64 = 100;
+pub const BASE_BACKOFF: Duration = Duration::from_millis(100);
 
 /// Cap on Retry-After / backoff delay (`10 s`).
-pub const MAX_BACKOFF_SECS: u64 = 10;
+pub const MAX_BACKOFF: Duration = Duration::from_secs(10);
 
 /// Maximum XML error/metadata response body size (`2 MiB`) to prevent OOM from rogue endpoints.
 pub const MAX_XML_BODY_BYTES: usize = 2 * 1024 * 1024;

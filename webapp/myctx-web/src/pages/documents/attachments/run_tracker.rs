@@ -11,7 +11,7 @@ use wasm_bindgen_futures::JsFuture;
 
 use super::model::{ActiveUploadKind, UploadAbortReason, UploadUiState};
 use crate::api::upload::{
-    LeasePollErrorClass, PendingInitAction, classify_lease_poll_error, compute_retry_delay_ms,
+    LeasePollErrorClass, PendingInitAction, classify_lease_poll_error, compute_retry_delay,
 };
 use crate::api::{ApiClientError, ConsoleApi};
 
@@ -171,7 +171,7 @@ pub(super) fn abort_run<C: AbortHandle>(
 
 type AbortCallbackSlot = Rc<RefCell<Option<Closure<dyn FnMut()>>>>;
 
-pub(super) async fn sleep_abortable(ms: u32, signal: &web_sys::AbortSignal) -> bool {
+pub(super) async fn sleep_abortable(delay: Duration, signal: &web_sys::AbortSignal) -> bool {
     if signal.aborted() {
         return false;
     }
@@ -201,7 +201,7 @@ pub(super) async fn sleep_abortable(ms: u32, signal: &web_sys::AbortSignal) -> b
                     "finish upload delay",
                 );
             },
-            Duration::from_millis(u64::from(ms)),
+            delay,
         ) else {
             // Never leave the promise unsettled if timer registration fails.
             crate::ui::report_browser_error(
@@ -285,7 +285,7 @@ pub(super) async fn poll_status_until_idle(
                     s.status_note =
                         Some("Waiting for previous part attempt to finish...".to_string());
                 });
-                let delay = compute_retry_delay_ms(poll, None, js_sys::Math::random());
+                let delay = compute_retry_delay(poll, None, js_sys::Math::random());
                 if !sleep_abortable(delay, &run.signal).await {
                     return LeasePollOutcome::Aborted;
                 }
@@ -302,7 +302,7 @@ pub(super) async fn poll_status_until_idle(
                         return LeasePollOutcome::MissingSession(err);
                     }
                     LeasePollErrorClass::Transient => {
-                        let delay = compute_retry_delay_ms(
+                        let delay = compute_retry_delay(
                             poll,
                             err.retry_after.as_deref(),
                             js_sys::Math::random(),

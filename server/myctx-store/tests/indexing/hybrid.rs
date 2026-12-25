@@ -157,7 +157,7 @@ fn console_context(env: &StoreFixture) -> TxContext {
         env.alice_id,
         EffectiveScopes::console_full(),
         "search-test".into(),
-        env.pools.default_statement_timeout_ms(),
+        env.pools.default_statement_timeout(),
     )
 }
 
@@ -416,7 +416,7 @@ async fn check_revocation(
         EffectiveScopes::from_external_scope_str("context:read")?
             .with_agent(Some(myctx_core::validated::AgentId::try_new(&agent)?)),
         "search-test".into(),
-        env.pools.default_statement_timeout_ms(),
+        env.pools.default_statement_timeout(),
     );
     let search =
         |text: &str| query_search_documents(&env.pools, &ctx, config, search_query(text, 2), 0..2);
@@ -483,7 +483,7 @@ async fn check_search_timing(
         env.alice_id,
         EffectiveScopes::console_full(),
         "search-test".into(),
-        pools.default_statement_timeout_ms(),
+        pools.default_statement_timeout(),
     );
     let hits = query_search_documents(pools, &ctx, config, search_query(text, 1), 0..1)
         .with_subscriber(subscriber)

@@ -1,10 +1,11 @@
 use std::collections::BTreeMap;
+use std::time::Duration;
 
 use myctx_wire::agents::{ApprovalDecision, SecretApprovalView};
 
 pub(super) const MAX_SECRET_FIELDS: usize = 64;
 pub(super) const MAX_KEY_CHARS: usize = 128;
-pub(super) const SECRET_AUTOHIDE_SECS: u32 = 60;
+pub(super) const SECRET_AUTOHIDE: Duration = Duration::from_secs(60);
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct SecretFieldRow {

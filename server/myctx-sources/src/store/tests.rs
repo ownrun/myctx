@@ -38,7 +38,7 @@ teacher@school.edu
         only_matching_rules: false,
         save_attachments: true,
         max_initial_messages: 999,
-        poll_interval_secs: 10,
+        poll_interval: std::time::Duration::from_secs(10),
         sync_mode: SyncMode::Auto,
     };
     cfg.validate_and_normalize(100)?;
@@ -46,7 +46,7 @@ teacher@school.edu
     assert_eq!(cfg.folders, vec!["INBOX"]);
     assert_eq!(cfg.default_tags, vec!["email", "personal"]);
     assert_eq!(cfg.max_initial_messages, 100);
-    assert_eq!(cfg.poll_interval_secs, 60);
+    assert_eq!(cfg.poll_interval, std::time::Duration::from_secs(60));
     assert!(
         cfg.format_rules_lines()
             .contains("school-portal.example=kids,school")
@@ -66,7 +66,7 @@ fn config_rejects_bad_host_and_empty_matching_rules() {
         only_matching_rules: false,
         save_attachments: true,
         max_initial_messages: 50,
-        poll_interval_secs: 300,
+        poll_interval: std::time::Duration::from_secs(300),
         sync_mode: SyncMode::Auto,
     };
     assert!(bad_host.validate_and_normalize(50).is_err());
@@ -81,7 +81,7 @@ fn config_rejects_bad_host_and_empty_matching_rules() {
         only_matching_rules: true,
         save_attachments: true,
         max_initial_messages: 50,
-        poll_interval_secs: 300,
+        poll_interval: std::time::Duration::from_secs(300),
         sync_mode: SyncMode::Auto,
     };
     assert!(bad_only.validate_and_normalize(50).is_err());
@@ -110,7 +110,7 @@ fn config_deduplicates_inbox_case_insensitively_enforces_max_tags_and_folds_unic
         only_matching_rules: false,
         save_attachments: true,
         max_initial_messages: 50,
-        poll_interval_secs: 300,
+        poll_interval: std::time::Duration::from_secs(300),
         sync_mode: SyncMode::Auto,
     };
     cfg.validate_and_normalize(50)?;
@@ -151,20 +151,23 @@ fn config_deduplicates_inbox_case_insensitively_enforces_max_tags_and_folds_unic
 #[case::base300_err_max(300, i16::MAX, 19_200)]
 // 600s base hits the 6h (21_600s) cap at 6 consecutive errors
 #[case::base600_err5(600, 5, 19_200)]
-#[case::base600_err6_capped(600, 6, MAX_ERROR_BACKOFF_SECS)]
-#[case::base600_err50_capped(600, 50, MAX_ERROR_BACKOFF_SECS)]
+#[case::base600_err6_capped(600, 6, MAX_ERROR_BACKOFF.as_secs())]
+#[case::base600_err50_capped(600, 50, MAX_ERROR_BACKOFF.as_secs())]
 // Clamps low base (< 60s), defensive negative counts, and high base
 #[case::low_base_clamped(10, 0, 60)]
 #[case::negative_errors_clamped(300, -5, 300)]
-#[case::high_base_capped(86_400, 0, MAX_ERROR_BACKOFF_SECS)]
+#[case::high_base_capped(86_400, 0, MAX_ERROR_BACKOFF.as_secs())]
 fn compute_error_backoff_cases(
     #[case] base_secs: u64,
     #[case] consecutive_errors: i16,
     #[case] expected: u64,
 ) {
     assert_eq!(
-        compute_error_backoff_secs(base_secs, consecutive_errors),
-        expected
+        compute_error_backoff(
+            std::time::Duration::from_secs(base_secs),
+            consecutive_errors
+        ),
+        std::time::Duration::from_secs(expected)
     );
 }
 
@@ -320,7 +323,7 @@ fn source_record_endpoint_bindings_preserve_legacy_and_uuid_aad_owner() -> anyho
         only_matching_rules: false,
         save_attachments: true,
         max_initial_messages: 50,
-        poll_interval_secs: 300,
+        poll_interval: std::time::Duration::from_secs(300),
         sync_mode: SyncMode::Auto,
     };
     let creds = ImapCredentials {

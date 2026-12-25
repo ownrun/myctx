@@ -611,7 +611,7 @@ async fn store_direct_upload_inner(
         auth.user_id,
         auth.scopes.clone(),
         auth.actor.clone(),
-        pools.default_statement_timeout_ms(),
+        pools.default_statement_timeout(),
     )
     .with_credential_id(auth.credential_id.clone());
     let document_id = req.document_id;
@@ -662,7 +662,7 @@ async fn store_direct_upload_inner(
         auth.scopes.clone(),
         auth.actor.clone(),
         Some(reason.into_inner()),
-        pools.file_statement_timeout_ms(),
+        pools.file_statement_timeout(),
     )
     .with_credential_id(auth.credential_id.clone());
     let result = commit_staged_upload(
@@ -741,7 +741,12 @@ mod tests {
             PgPoolOptions::new().connect_lazy("postgres://myctx_mcp:pw@127.0.0.1:5432/context")?;
         let file_pool =
             PgPoolOptions::new().connect_lazy("postgres://myctx_mcp:pw@127.0.0.1:5432/context")?;
-        let pools = DbPools::from_pools(main_pool, file_pool, 10_000, 30_000);
+        let pools = DbPools::from_pools(
+            main_pool,
+            file_pool,
+            std::time::Duration::from_secs(10),
+            std::time::Duration::from_secs(30),
+        );
         let root = myctx_blobs::test_helpers::TestTempDir::uncreated("upload-test");
         let blobs = Arc::new(LocalFsBlobStore::open(root.path().to_path_buf())?);
         let toml = format!(

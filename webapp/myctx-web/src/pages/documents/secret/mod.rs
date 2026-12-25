@@ -19,8 +19,8 @@ use myctx_wire::content::{
 
 pub(in crate::pages::documents) use self::model::extract_secret_entries;
 use self::model::{
-    MAX_KEY_CHARS, MAX_SECRET_FIELDS, SECRET_AUTOHIDE_SECS, SecretFieldRow,
-    granted_agents_by_field, secret_data_to_rows, validate_secret_rows,
+    MAX_KEY_CHARS, MAX_SECRET_FIELDS, SECRET_AUTOHIDE, SecretFieldRow, granted_agents_by_field,
+    secret_data_to_rows, validate_secret_rows,
 };
 use self::reads::SecretReads;
 use crate::api::{ApiClientError, ConsoleApi};
@@ -91,7 +91,7 @@ pub fn SecretPanel(
     };
 
     let start_autohide_countdown = move || {
-        let _ = set_own_countdown_secs.try_set(SECRET_AUTOHIDE_SECS);
+        let _ = set_own_countdown_secs.try_set(SECRET_AUTOHIDE.as_secs() as u32);
         tick_timer.update_value(|slot| {
             if let Some(h) = slot.take() {
                 h.clear();

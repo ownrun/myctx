@@ -1,3 +1,5 @@
+use std::time::Duration;
+
 use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use jiff::Timestamp;
@@ -99,9 +101,10 @@ impl<'a> FileLinks<'a> {
         kind: &str,
         target: Uuid,
         payload: T,
-        lifetime: u64,
+        lifetime: Duration,
     ) -> Result<(String, Timestamp), AppError> {
         let token = generate_token_256();
+        let lifetime_secs = i64::try_from(lifetime.as_secs()).unwrap_or(i64::MAX);
         let expiry: Option<jiff_sqlx::Timestamp> =
             sqlx::query_scalar("SELECT mcp.issue_file_link($1,$2,$3,$4,$5,$6,$7)")
                 .bind(hash_capability_token(&token).as_slice())
@@ -109,7 +112,7 @@ impl<'a> FileLinks<'a> {
                 .bind(kind)
                 .bind(target)
                 .bind(Json(payload))
-                .bind(lifetime as i64)
+                .bind(lifetime_secs)
                 .bind(self.config.max_capabilities as i64)
                 .fetch_one(self.pool)
                 .await?;
@@ -148,7 +151,7 @@ impl<'a> FileLinks<'a> {
             kind,
             file_id.as_uuid(),
             payload,
-            self.config.download_ttl_secs,
+            self.config.download_ttl,
         )
         .await
     }
@@ -175,7 +178,7 @@ impl<'a> FileLinks<'a> {
             "upload",
             req.document_id.as_uuid(),
             payload,
-            self.config.upload_ttl_secs,
+            self.config.upload_ttl,
         )
         .await
     }

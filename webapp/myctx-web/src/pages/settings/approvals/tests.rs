@@ -112,18 +112,29 @@ fn rounds_up_remaining_approval_time_and_schedules_nearest_deadline() {
         Some("1 day 1 hr")
     );
 
-    assert_eq!(next_deadline_delay_ms([], 1_000.0, 10_000), None);
     assert_eq!(
-        next_deadline_delay_ms([500.0, 1_000.0], 1_000.0, 10_000),
+        next_deadline_delay([], 1_000.0, std::time::Duration::from_secs(10)),
         None
     );
     assert_eq!(
-        next_deadline_delay_ms([4_000.0, 50_000.0], 1_000.0, 10_000),
-        Some(3_050)
+        next_deadline_delay(
+            [500.0, 1_000.0],
+            1_000.0,
+            std::time::Duration::from_secs(10)
+        ),
+        None
     );
     assert_eq!(
-        next_deadline_delay_ms([50_000.0], 1_000.0, 10_000),
-        Some(10_000)
+        next_deadline_delay(
+            [4_000.0, 50_000.0],
+            1_000.0,
+            std::time::Duration::from_secs(10)
+        ),
+        Some(std::time::Duration::from_millis(3_050))
+    );
+    assert_eq!(
+        next_deadline_delay([50_000.0], 1_000.0, std::time::Duration::from_secs(10)),
+        Some(std::time::Duration::from_secs(10))
     );
 }
 

@@ -5,8 +5,8 @@ use bytes::Bytes;
 use futures_util::StreamExt as _;
 use http::{HeaderMap, HeaderValue, StatusCode};
 use myctx_config::{
-    DEFAULT_S3_CONNECT_TIMEOUT_SECS, DEFAULT_S3_PROVIDER_MAX_OBJECT_BYTES,
-    DEFAULT_S3_PROVIDER_MAX_PART_BYTES, DEFAULT_S3_REQUEST_TIMEOUT_SECS, EncryptionMode,
+    DEFAULT_S3_CONNECT_TIMEOUT, DEFAULT_S3_PROVIDER_MAX_OBJECT_BYTES,
+    DEFAULT_S3_PROVIDER_MAX_PART_BYTES, DEFAULT_S3_REQUEST_TIMEOUT, EncryptionMode,
     RecipientPolicy, S3Credentials, S3SseMode, S3StoreConfig, StoreEncryptionConfig,
 };
 use myctx_types::validated::{AgeRecipient, S3Bucket, S3Prefix, S3Region, StoreId};
@@ -40,8 +40,8 @@ fn url_builder_handles_path_style_and_virtual_host_and_rfc3986_encoding() -> Res
         provider_max_part_bytes: DEFAULT_S3_PROVIDER_MAX_PART_BYTES,
         provider_max_object_bytes: DEFAULT_S3_PROVIDER_MAX_OBJECT_BYTES,
         sse: S3SseMode::None,
-        request_timeout_secs: DEFAULT_S3_REQUEST_TIMEOUT_SECS,
-        connect_timeout_secs: DEFAULT_S3_CONNECT_TIMEOUT_SECS,
+        request_timeout: DEFAULT_S3_REQUEST_TIMEOUT,
+        connect_timeout: DEFAULT_S3_CONNECT_TIMEOUT,
         encryption: StoreEncryptionConfig {
             mode: EncryptionMode::Encrypted,
             store_id: Some(StoreId::now_v7()),
@@ -184,8 +184,8 @@ async fn conditional_put_object_does_not_retry_on_ambiguous_500() -> Result<()> 
         provider_max_part_bytes: DEFAULT_S3_PROVIDER_MAX_PART_BYTES,
         provider_max_object_bytes: DEFAULT_S3_PROVIDER_MAX_OBJECT_BYTES,
         sse: S3SseMode::None,
-        request_timeout_secs: DEFAULT_S3_REQUEST_TIMEOUT_SECS,
-        connect_timeout_secs: DEFAULT_S3_CONNECT_TIMEOUT_SECS,
+        request_timeout: DEFAULT_S3_REQUEST_TIMEOUT,
+        connect_timeout: DEFAULT_S3_CONNECT_TIMEOUT,
         encryption: StoreEncryptionConfig {
             mode: EncryptionMode::Encrypted,
             store_id: Some(StoreId::now_v7()),
@@ -251,8 +251,8 @@ fn test_s3_config_and_creds(
         provider_max_part_bytes: DEFAULT_S3_PROVIDER_MAX_PART_BYTES,
         provider_max_object_bytes: DEFAULT_S3_PROVIDER_MAX_OBJECT_BYTES,
         sse: S3SseMode::None,
-        request_timeout_secs,
-        connect_timeout_secs: DEFAULT_S3_CONNECT_TIMEOUT_SECS,
+        request_timeout: Duration::from_secs(request_timeout_secs),
+        connect_timeout: DEFAULT_S3_CONNECT_TIMEOUT,
         encryption: StoreEncryptionConfig {
             mode: EncryptionMode::Encrypted,
             store_id: Some(StoreId::now_v7()),

@@ -144,7 +144,7 @@ fn source_view(src: &SourceRecord, username: String) -> SourceView {
             only_matching_rules: cfg.only_matching_rules,
             save_attachments: cfg.save_attachments,
             max_initial_messages: cfg.max_initial_messages,
-            poll_interval_secs: cfg.poll_interval_secs,
+            poll_interval_secs: cfg.poll_interval.as_secs(),
             sync_mode: cfg.sync_mode,
             base_url: None,
             include_tags: None,
@@ -205,7 +205,7 @@ fn source_draft_view(draft: SourceDraft) -> SourceDraftView {
         only_matching_rules: draft.only_matching_rules,
         save_attachments: draft.save_attachments,
         max_initial_messages: draft.max_initial_messages,
-        poll_interval_secs: draft.poll_interval_secs,
+        poll_interval_secs: draft.poll_interval.map(|d| d.as_secs()),
         sync_mode: draft.sync_mode,
         enabled: draft.enabled,
     }

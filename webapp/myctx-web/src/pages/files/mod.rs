@@ -6,6 +6,7 @@ mod toolbar;
 mod upload_picker;
 
 use std::sync::atomic::Ordering;
+use std::time::Duration;
 
 use leptos::ev;
 use leptos::prelude::*;
@@ -227,7 +228,7 @@ pub fn FilesView(
             return;
         }
         let alive_tok = alive.token();
-        inline_debounce.schedule(180, move || {
+        inline_debounce.schedule(Duration::from_millis(180), move || {
             if alive_tok
                 .as_ref()
                 .is_some_and(|t| !t.load(Ordering::Acquire))

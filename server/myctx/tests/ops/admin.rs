@@ -24,7 +24,7 @@ fn console_ctx(env: &TestServer, user: UserId) -> TxContext {
         EffectiveScopes::console_full(),
         "test".into(),
         None,
-        env.pools.default_statement_timeout_ms(),
+        env.pools.default_statement_timeout(),
     )
 }
 
@@ -252,7 +252,7 @@ pub async fn users_and_ownership(env: &TestServer) -> Result<()> {
         only_matching_rules: false,
         save_attachments: true,
         max_initial_messages: 50,
-        poll_interval_secs: 300,
+        poll_interval: std::time::Duration::from_secs(300),
         sync_mode: SyncMode::Manual,
     };
     let creds = ImapCredentials {

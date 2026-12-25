@@ -35,10 +35,10 @@ pub(crate) fn plain_text(query: &str) -> bool {
 /// Durations are absent for stages the request skipped.
 #[derive(Default)]
 pub(crate) struct QueryTimes {
-    pub readiness_us: Option<u64>,
-    pub budget_us: Option<u64>,
-    pub encode_us: Option<u64>,
-    pub scoring_us: Option<u64>,
+    pub readiness: Option<Duration>,
+    pub budget: Option<Duration>,
+    pub encode: Option<Duration>,
+    pub scoring: Option<Duration>,
     pub outcome: Option<&'static str>,
     pub profile: Option<String>,
 }
@@ -145,7 +145,7 @@ async fn try_search(
             })
         })
         .await;
-    times.readiness_us = Some(started.elapsed().as_micros() as u64);
+    times.readiness = Some(started.elapsed());
     let ready = ready.map_err(|e| unavailable("readiness", None, &e)).ok()?;
     times.outcome = Some("ineligible");
     let (name, model_key, trusted) = ready?;
@@ -167,7 +167,7 @@ async fn try_search(
     times.outcome = Some("budget_error");
     let started = Instant::now();
     let reservation = pools.reserve_embedding_bytes(ctx, None, query.len()).await;
-    times.budget_us = Some(started.elapsed().as_micros() as u64);
+    times.budget = Some(started.elapsed());
     let reserved = reservation
         .map_err(|e| unavailable("budget", Some(&name), &e))
         .ok()?;
@@ -178,7 +178,7 @@ async fn try_search(
     let started = Instant::now();
     let encoded =
         tokio::time::timeout(QUERY_TIMEOUT, provider.encode(&[query], QUERY_TIMEOUT)).await;
-    times.encode_us = Some(started.elapsed().as_micros() as u64);
+    times.encode = Some(started.elapsed());
     drop(permit);
     // The HTTP client and the outer deadline can expire on the same poll.
     let encoded = encoded.ok().filter(|result| {
@@ -220,7 +220,7 @@ async fn try_search(
             })
         })
         .await;
-    times.scoring_us = Some(started.elapsed().as_micros() as u64);
+    times.scoring = Some(started.elapsed());
     let rows = rows
         .map_err(|e| unavailable("ranking", Some(&name), &e))
         .ok()?;

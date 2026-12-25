@@ -1,3 +1,5 @@
+use std::time::Duration;
+
 use jiff::Timestamp;
 use jiff_sqlx::ToSqlx;
 use myctx_core::audit::{AuditEvent, SourceAuditAction, SourceAuditMeta, insert_audit_event_in_tx};
@@ -16,7 +18,7 @@ use crate::crypto::{
     SourceCipher,
 };
 
-pub const MAX_ERROR_BACKOFF_SECS: u64 = 21_600;
+pub const MAX_ERROR_BACKOFF: Duration = Duration::from_secs(21_600);
 /// Advisory xact lock namespace salt for per-user source quota serialization (`"lcsq"`).
 const SOURCE_QUOTA_LOCK_SALT: i64 = 0x6c63_7371;
 
@@ -643,13 +645,12 @@ pub async fn delete_source_with_audit(
     Ok(true)
 }
 
-/// Compute exponential retry backoff (in seconds) after a failed sync attempt:
-/// `base_poll_secs * 2^(min(consecutive_errors, 6))`, capped at 6 hours (`21_600` seconds).
-pub fn compute_error_backoff_secs(base_poll_secs: u64, consecutive_errors: i16) -> u64 {
-    let base = base_poll_secs.clamp(60, 86_400);
+/// Compute exponential retry backoff after a failed sync attempt:
+/// `base_poll * 2^(min(consecutive_errors, 6))`, capped at 6 hours (`21_600` seconds).
+pub fn compute_error_backoff(base_poll: Duration, consecutive_errors: i16) -> Duration {
+    let base = base_poll.clamp(Duration::from_secs(60), Duration::from_secs(86_400));
     let shift = u32::try_from(consecutive_errors.max(0)).unwrap_or(0).min(6);
-    base.saturating_mul(1u64 << shift)
-        .min(MAX_ERROR_BACKOFF_SECS)
+    base.saturating_mul(1u32 << shift).min(MAX_ERROR_BACKOFF)
 }
 
 pub async fn record_sync_success(
@@ -658,7 +659,11 @@ pub async fn record_sync_success(
     source: &SourceRecord,
     imported_count: u32,
 ) -> Result<(), AppError> {
-    let interval_secs = source.config.poll_interval_secs().clamp(60, 86_400) as f64;
+    let interval_secs = source
+        .config
+        .poll_interval()
+        .clamp(Duration::from_secs(60), Duration::from_secs(86_400))
+        .as_secs() as f64;
     let mut tx = pools.begin_user_tx(ctx).await?;
     let updated = sqlx::query(
         "UPDATE ingest.sources
@@ -689,10 +694,9 @@ pub async fn record_sync_error(
     error_message: &str,
 ) -> Result<(), AppError> {
     let bounded: String = error_message.chars().take(500).collect();
-    let backoff_secs = compute_error_backoff_secs(
-        source.config.poll_interval_secs(),
-        source.consecutive_errors,
-    ) as f64;
+    let backoff_secs =
+        compute_error_backoff(source.config.poll_interval(), source.consecutive_errors).as_secs()
+            as f64;
     let mut tx = pools.begin_user_tx(ctx).await?;
     let updated = sqlx::query(
         "UPDATE ingest.sources

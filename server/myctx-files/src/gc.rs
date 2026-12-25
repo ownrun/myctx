@@ -80,12 +80,12 @@ pub async fn assert_db_owner_context(pool: &PgPool) -> Result<()> {
     Ok(())
 }
 
-/// Compute the minimum safe orphan GC grace period (`max(24h, files.multipart_session_ttl_secs)`).
+/// Compute the minimum safe orphan GC grace period (`max(24h, files.multipart_session_ttl)`).
 ///
 /// Ensures GC cannot delete in-flight or recently completed multipart objects whose provider
 /// `LastModified` timestamp reflects `CreateMultipartUpload` initiation time.
 pub fn min_safe_gc_grace_period(files: &FilesConfig) -> Duration {
-    GC_GRACE_PERIOD.max(Duration::from_secs(files.multipart_session_ttl_secs))
+    GC_GRACE_PERIOD.max(files.multipart_session_ttl)
 }
 
 /// Options governing offline orphan blob garbage collection ([`run_gc_blobs_with_options`]).
@@ -96,7 +96,7 @@ pub struct GcBlobsOptions {
     /// Explicitly sweep all configured stores (mutually exclusive with `store: Some(_)`).
     pub all_stores: bool,
     /// Optional override for minimum orphan age before deletion. When `None`, defaults to
-    /// [`min_safe_gc_grace_period`] (`max(24h, files.multipart_session_ttl_secs)`).
+    /// [`min_safe_gc_grace_period`] (`max(24h, files.multipart_session_ttl)`).
     pub grace_period: Option<Duration>,
     /// Explicitly permit `grace_period < min_safe_gc_grace_period` (ONLY after quiescing live
     /// uploads, `migrate-blobs`, and `rotate-gen`, e.g. Playbook B cleanup).
@@ -208,7 +208,7 @@ impl PreparedGcAdmin {
 /// `S3Encrypted` stores (RFC 0006 Section 7.4, RFC 0008 Section 6.1).
 ///
 /// **Safety invariants:**
-/// 1. Validates `grace_period >= max(24h, files.multipart_session_ttl_secs)` unless
+/// 1. Validates `grace_period >= max(24h, files.multipart_session_ttl)` unless
 ///    `allow_short_grace == true`, and validates non-overlapping store namespaces (Stage 1 + Stage 2
 ///    dirfd overlap checks) before touching DB or deleting objects.
 /// 2. Opens all targeted admin handles BEFORE connecting to PostgreSQL (validating
@@ -232,13 +232,13 @@ pub async fn run_gc_blobs_with_options(
         anyhow::bail!("gc-blobs options cannot specify both a single store and all_stores");
     }
 
-    // Enforce safe minimum grace floor (`max(24h, multipart_session_ttl_secs)`) unless explicitly overridden.
+    // Enforce safe minimum grace floor (`max(24h, multipart_session_ttl)`) unless explicitly overridden.
     let min_safe_grace = min_safe_gc_grace_period(&config.files);
     let effective_grace = opts.grace_period.unwrap_or(min_safe_grace);
     if effective_grace < min_safe_grace && !opts.allow_short_grace {
         anyhow::bail!(
             "gc-blobs refused: requested grace period ({}s) is below the minimum safe grace floor \
-             ({}s = max(24h, files.multipart_session_ttl_secs)); pass --allow-short-grace ONLY \
+             ({}s = max(24h, files.multipart_session_ttl)); pass --allow-short-grace ONLY \
              after quiescing live uploads, migrate-blobs, and rotate-gen",
             effective_grace.as_secs(),
             min_safe_grace.as_secs()
@@ -774,8 +774,8 @@ mod tests {
     use myctx_blobs::mock_s3::MockS3Server;
     use myctx_blobs::s3_store::S3BlobStore;
     use myctx_core::config::{
-        DEFAULT_S3_CONNECT_TIMEOUT_SECS, DEFAULT_S3_PROVIDER_MAX_OBJECT_BYTES,
-        DEFAULT_S3_PROVIDER_MAX_PART_BYTES, DEFAULT_S3_REQUEST_TIMEOUT_SECS, EncryptionMode,
+        DEFAULT_S3_CONNECT_TIMEOUT, DEFAULT_S3_PROVIDER_MAX_OBJECT_BYTES,
+        DEFAULT_S3_PROVIDER_MAX_PART_BYTES, DEFAULT_S3_REQUEST_TIMEOUT, EncryptionMode,
         FilesConfig, GenerationConfig, RecipientPolicy, RuntimeSecrets, S3Credentials, S3SseMode,
         S3StoreConfig, StoreConfig, StoreEncryptionConfig,
     };
@@ -807,8 +807,8 @@ mod tests {
             provider_max_part_bytes: DEFAULT_S3_PROVIDER_MAX_PART_BYTES,
             provider_max_object_bytes: DEFAULT_S3_PROVIDER_MAX_OBJECT_BYTES,
             sse: S3SseMode::None,
-            request_timeout_secs: DEFAULT_S3_REQUEST_TIMEOUT_SECS,
-            connect_timeout_secs: DEFAULT_S3_CONNECT_TIMEOUT_SECS,
+            request_timeout: DEFAULT_S3_REQUEST_TIMEOUT,
+            connect_timeout: DEFAULT_S3_CONNECT_TIMEOUT,
             encryption: StoreEncryptionConfig {
                 mode: EncryptionMode::Encrypted,
                 store_id: Some(store_id),

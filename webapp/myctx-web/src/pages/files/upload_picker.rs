@@ -1,4 +1,5 @@
 use std::sync::atomic::Ordering;
+use std::time::Duration;
 
 use leptos::ev;
 use leptos::prelude::*;
@@ -174,7 +175,11 @@ impl UploadPickerState {
     pub(super) fn schedule_attach_doc_search(self, raw: String) {
         self.doc_picker_timer.clear();
         let trimmed = raw.trim().to_string();
-        let delay = if trimmed.is_empty() { 0 } else { 200 };
+        let delay = if trimmed.is_empty() {
+            Duration::ZERO
+        } else {
+            Duration::from_millis(200)
+        };
         self.set_attach_doc_loading.set(true);
         let alive_tok = self.alive.token();
         self.doc_picker_timer.schedule(delay, move || {

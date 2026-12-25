@@ -283,10 +283,10 @@ scopes_supported = ["openid", "context:read", "context:write", "vault:read", "va
 required_scopes = ["context:read"]
 
 [auth.sessions]
-idle_ttl_secs = 3600
-absolute_ttl_secs = 86400
-eligibility_recheck_ttl_secs = 600
-fresh_auth_ttl_secs = 300
+idle_ttl = "1h"
+absolute_ttl = "24h"
+eligibility_recheck_ttl = "10m"
+fresh_auth_ttl = "5m"
 
 [files]
 blob_dir = "{blob_dir}"

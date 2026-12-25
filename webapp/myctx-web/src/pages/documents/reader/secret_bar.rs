@@ -10,7 +10,7 @@ use myctx_wire::content::{
     ContentDocumentDetailResponse, SecretRevealRequest, SecretRevealResponse,
 };
 
-use super::model::{DocPanel, SECRET_AUTOHIDE_SECS, SECRET_VISIBLE_CAP};
+use super::model::{DocPanel, SECRET_AUTOHIDE, SECRET_VISIBLE_CAP};
 use crate::api::{ApiClientError, ConsoleApi};
 use crate::routes::{ConsoleRoute, FlashMessage, SettingsRoute};
 use crate::ui::{
@@ -99,7 +99,9 @@ impl InlineSecretController {
 
     pub(super) fn apply_shared_secret(self, resp: SecretRevealResponse) {
         let _ = self.set_inline_secret.try_set(Some(resp));
-        let _ = self.set_inline_secret_secs.try_set(SECRET_AUTOHIDE_SECS);
+        let _ = self
+            .set_inline_secret_secs
+            .try_set(SECRET_AUTOHIDE.as_secs() as u32);
         let _ = self.set_unmasked_keys.try_set(BTreeSet::new());
         let _ = self.set_show_all_secret_fields.try_set(false);
         self.secret_tick_timer.update_value(|slot| {

@@ -585,7 +585,7 @@ async fn upload_to(
         EffectiveScopes::console_full(),
         AUDIT_ACTOR_UI.to_string(),
         Some(parsed.reason.clone()),
-        state.pools.file_statement_timeout_ms(),
+        state.pools.file_statement_timeout(),
     );
 
     let result = match commit_single_shot_upload(

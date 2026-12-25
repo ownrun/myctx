@@ -1,10 +1,11 @@
 use std::collections::{BTreeMap, HashSet};
+use std::time::Duration;
 
 use myctx_types::DocumentUuid;
 use myctx_wire::Timestamp;
 use myctx_wire::content::ContentDocumentSummary;
 
-pub(super) const INLINE_DEBOUNCE_MS: u64 = 180;
+pub(super) const INLINE_DEBOUNCE: Duration = Duration::from_millis(180);
 pub(super) const MAX_FILTER_TAGS: usize = 10;
 pub(super) const MAX_BULK_SELECT: usize = 100;
 

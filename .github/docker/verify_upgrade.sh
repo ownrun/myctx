@@ -87,6 +87,21 @@ while read -r tag digest <&3; do
   echo "${digest#sha256:}  $scratch/$binary" | sha256sum -c -
   gh api "repos/{owner}/{repo}/contents/examples/config/config.toml?ref=$tag" \
     -H 'Accept: application/vnd.github.raw+json' > "$scratch/config.toml"
+  case "$tag" in
+    v0.1.[0-9])
+      # v0.1.10 replaced integer *_secs duration keys with unitless duration strings.
+      python3 -c '
+import pathlib, re, sys
+p = pathlib.Path(sys.argv[1])
+p.write_text(re.sub(
+    r"^([a-z_]+)_secs(\s*=\s*)([0-9]+)",
+    lambda m: f"{m.group(1)}{m.group(2)}\"{m.group(3)}s\"",
+    p.read_text(),
+    flags=re.M,
+))
+' "$scratch/config.toml"
+      ;;
+  esac
   chmod 755 "$scratch/$binary"
   chmod 644 "$scratch/config.toml"
   verify_installation "$scratch/$binary" "$scratch/config.toml"

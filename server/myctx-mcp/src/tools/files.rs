@@ -170,7 +170,7 @@ pub async fn get_file(
                         auth.user_id,
                         auth.scopes.clone(),
                         auth.actor.clone(),
-                        deps.pools.file_statement_timeout_ms(),
+                        deps.pools.file_statement_timeout(),
                     )
                     .with_credential_id(auth.credential_id.clone());
                     let cap_i32 = max_bytes.min(i32::MAX as usize) as i32;
@@ -406,7 +406,7 @@ pub async fn create_upload_link(
             deps.config.server.public_base_url_trimmed()
         ),
         expires_at,
-        ttl_secs: deps.config.files.upload_ttl_secs,
+        ttl_secs: deps.config.files.upload_ttl.as_secs(),
         document_id,
         document_title,
         space,

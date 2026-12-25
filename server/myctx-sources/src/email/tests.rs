@@ -70,7 +70,7 @@ fn parses_plain_email_with_pdf_attachment_and_rules() -> anyhow::Result<()> {
         only_matching_rules: true,
         save_attachments: true,
         max_initial_messages: 50,
-        poll_interval_secs: 300,
+        poll_interval: std::time::Duration::from_secs(300),
         sync_mode: crate::store::SyncMode::Auto,
     };
 
@@ -297,7 +297,7 @@ fn only_matching_rules_filters_out_non_matching_email() -> anyhow::Result<()> {
         only_matching_rules: true,
         save_attachments: false,
         max_initial_messages: 50,
-        poll_interval_secs: 300,
+        poll_interval: std::time::Duration::from_secs(300),
         sync_mode: crate::store::SyncMode::Auto,
     };
     assert!(
@@ -480,7 +480,7 @@ fn matches_subject_only_cyrillic_and_list_id_rules() -> anyhow::Result<()> {
         only_matching_rules: true,
         save_attachments: false,
         max_initial_messages: 50,
-        poll_interval_secs: 300,
+        poll_interval: std::time::Duration::from_secs(300),
         sync_mode: crate::store::SyncMode::Auto,
     };
 
@@ -683,7 +683,7 @@ fn filters_oversized_disallowed_and_excess_attachments_and_truncates_80k_body() 
         only_matching_rules: false,
         save_attachments: false,
         max_initial_messages: 50,
-        poll_interval_secs: 300,
+        poll_interval: std::time::Duration::from_secs(300),
         sync_mode: crate::store::SyncMode::Auto,
     };
     let document = prepare_email_document(
@@ -1043,7 +1043,7 @@ fn prepare_email_thread_composes_chronological_markdown_and_deduplicates_attachm
         only_matching_rules: false,
         save_attachments: true,
         max_initial_messages: 50,
-        poll_interval_secs: 300,
+        poll_interval: std::time::Duration::from_secs(300),
         sync_mode: crate::store::SyncMode::Manual,
     };
 

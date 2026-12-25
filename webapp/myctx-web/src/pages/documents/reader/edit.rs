@@ -1,4 +1,5 @@
 use std::sync::atomic::Ordering;
+use std::time::Duration;
 
 use leptos::ev;
 use leptos::prelude::*;
@@ -264,17 +265,18 @@ impl EditorController {
 
     pub(super) fn schedule_autosave(self) {
         self.persist_draft_snapshot();
-        self.debounce_timer.schedule(800, move || {
-            let mut to_send = None;
-            let _ = self.set_editor.try_update(|slot| {
-                if let Some(ed) = slot.as_mut() {
-                    to_send = ed.begin_save();
+        self.debounce_timer
+            .schedule(Duration::from_millis(800), move || {
+                let mut to_send = None;
+                let _ = self.set_editor.try_update(|slot| {
+                    if let Some(ed) = slot.as_mut() {
+                        to_send = ed.begin_save();
+                    }
+                });
+                if let Some((rev, req)) = to_send {
+                    self.dispatch_patch(rev, req);
                 }
             });
-            if let Some((rev, req)) = to_send {
-                self.dispatch_patch(rev, req);
-            }
-        });
     }
 
     pub(super) fn commit_pending_tag(self) -> bool {

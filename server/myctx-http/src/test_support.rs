@@ -13,7 +13,12 @@ use crate::ConsoleState;
 pub fn test_state(config: Config) -> anyhow::Result<ConsoleState> {
     let config = Arc::new(config);
     let pool = PgPoolOptions::new().connect_lazy("postgres://myctx_mcp:pw@127.0.0.1/context")?;
-    let pools = DbPools::from_pools(pool.clone(), pool, 5_000, 30_000);
+    let pools = DbPools::from_pools(
+        pool.clone(),
+        pool,
+        std::time::Duration::from_secs(5),
+        std::time::Duration::from_secs(30),
+    );
     Ok(ConsoleState {
         oauth: Arc::new(OAuthState::new(config.clone(), pools.clone())?),
         sources: None,

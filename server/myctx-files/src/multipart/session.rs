@@ -193,7 +193,7 @@ impl FileTransfers {
             caller.user_id,
             caller.scopes.clone(),
             caller.actor.clone(),
-            self.pools.default_statement_timeout_ms(),
+            self.pools.default_statement_timeout(),
         )
     }
 
@@ -368,9 +368,9 @@ impl FileTransfers {
         .map_err(AppError::Internal)?;
         drop(per_blob_dek);
 
-        let ttl_secs =
-            i64::try_from(self.config.files.multipart_session_ttl_secs).unwrap_or(86_400);
-        let expires_at = Timestamp::now() + jiff::SignedDuration::from_secs(ttl_secs);
+        let ttl = jiff::SignedDuration::try_from(self.config.files.multipart_session_ttl)
+            .unwrap_or(jiff::SignedDuration::from_hours(24));
+        let expires_at = Timestamp::now() + ttl;
         let total_size_i64 = i64::try_from(input.total_size_bytes).map_err(|_out_of_range| {
             AppError::PayloadTooLarge("File size exceeds BIGINT maximum.".to_string())
         })?;
@@ -1348,7 +1348,7 @@ impl FileTransfers {
             caller.scopes.clone(),
             session.actor.clone(),
             Some(reason),
-            self.pools.file_statement_timeout_ms(),
+            self.pools.file_statement_timeout(),
         );
 
         let commit_res = commit_staged_upload_with_file_id(

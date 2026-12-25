@@ -105,7 +105,12 @@ fn lazy_pools() -> anyhow::Result<DbPools> {
         PgPoolOptions::new().connect_lazy("postgres://myctx_mcp:pw@127.0.0.1:5432/context")?;
     let file =
         PgPoolOptions::new().connect_lazy("postgres://myctx_mcp:pw@127.0.0.1:5432/context")?;
-    Ok(DbPools::from_pools(main, file, 10_000, 30_000))
+    Ok(DbPools::from_pools(
+        main,
+        file,
+        std::time::Duration::from_secs(10),
+        std::time::Duration::from_secs(30),
+    ))
 }
 
 fn sign_jwt(
@@ -1185,10 +1190,10 @@ registration = "invite_only"
 provider = "rauthy"
 
 [auth.sessions]
-idle_ttl_secs = 3600
-absolute_ttl_secs = 86400
-eligibility_recheck_ttl_secs = 600
-fresh_auth_ttl_secs = 300
+idle_ttl = "1h"
+absolute_ttl = "24h"
+eligibility_recheck_ttl = "10m"
+fresh_auth_ttl = "5m"
 "#
     );
     let cfg = Arc::new(Config::from_toml_and_secrets(&toml, minimal_secrets())?);
@@ -1259,7 +1264,7 @@ fresh_auth_ttl_secs = 300
         .await
         .map_err(|e| anyhow::anyhow!("expected valid session, got {e:?}"))?;
     assert_eq!(sess.db_role.as_str(), "demo");
-    assert!(sess.is_fresh(300));
+    assert!(sess.is_fresh(std::time::Duration::from_secs(300)));
     assert!(sess.verify_csrf(&sess.csrf_token));
     assert!(!sess.verify_csrf("wrong-csrf"));
 
@@ -1637,7 +1642,7 @@ fresh_auth_ttl_secs = 300
     })?;
     // Fresh-auth still follows the IdP auth_time.
     assert_eq!(reused.authenticated_at.as_second(), old_auth_time);
-    assert!(!reused.is_fresh(30));
+    assert!(!reused.is_fresh(std::time::Duration::from_secs(30)));
     // Created before the cutoff: dead even with no revoked_at and a newer auth_time.
     state
         .mutate_test_store(|s| {

@@ -1,4 +1,5 @@
 use std::collections::{HashMap, HashSet};
+use std::time::Duration;
 
 use leptos::prelude::*;
 use myctx_types::{DocumentUuid, SourceUuid};
@@ -447,9 +448,10 @@ impl FeedState {
         let has_toast = next.is_some();
         let _ = self.set_toast_raw.try_set(next);
         if has_toast {
-            self.toast_timer.schedule(6500, move || {
-                let _ = self.set_toast_raw.try_set(None);
-            });
+            self.toast_timer
+                .schedule(Duration::from_millis(6500), move || {
+                    let _ = self.set_toast_raw.try_set(None);
+                });
         }
     }
 

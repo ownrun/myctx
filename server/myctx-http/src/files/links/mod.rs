@@ -42,7 +42,7 @@ pub fn router(state: Arc<FilesState>) -> Router {
 }
 
 /// Split file gateway routes into `(standard_routes, multipart_part_route)` so callers such as
-/// `server.rs` can attach an extended timeout (`>= max(file_request_timeout_secs, 360)`) to
+/// `server.rs` can attach an extended timeout (`>= max(file_request_timeout, 360s)`) to
 /// `PUT /u/{tok}/multipart/{upload_id}/parts/{part_number}` without extending non-part routes.
 pub fn split_routers(state: Arc<FilesState>) -> (Router, Router) {
     let max_body_bytes = usize::try_from(state.config.files.max_blob_bytes)

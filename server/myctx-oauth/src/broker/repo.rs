@@ -371,7 +371,7 @@ impl AuthRepoBackend for PgAuthRepo {
             EffectiveScopes::console_full(),
             "console-ui".to_string(),
             Some("user requested logout-all".to_string()),
-            self.pools.default_statement_timeout_ms(),
+            self.pools.default_statement_timeout(),
         )
         .with_credential_id(Some(session.session_id.to_string()));
 
@@ -488,7 +488,7 @@ impl AuthRepo {
         uid: UserId,
         scopes: EffectiveScopes,
         client: myctx_core::types::AgentClientIdentity,
-        expiry: i64,
+        expiry: Timestamp,
     ) -> Result<EffectiveScopes> {
         let pg = match self {
             Self::Pg(pg) => pg,
@@ -500,7 +500,7 @@ impl AuthRepo {
             scopes,
             "mcp".into(),
             None,
-            pg.pools.default_statement_timeout_ms(),
+            pg.pools.default_statement_timeout(),
         );
         let (id, effective): (String, Vec<String>) = pg
             .pools
@@ -508,7 +508,7 @@ impl AuthRepo {
                 Box::pin(async move {
                     sqlx::query_as("SELECT id,effective FROM context.observe_agent($1,$2)")
                         .bind(sqlx::types::Json(client))
-                        .bind(expiry)
+                        .bind(expiry.as_second())
                         .fetch_one(&mut **tx)
                         .await
                         .map_err(AppError::from_sqlx)

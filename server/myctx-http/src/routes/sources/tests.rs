@@ -28,7 +28,7 @@ fn source_view_serializes_expected_fields_without_credentials() -> anyhow::Resul
             only_matching_rules: false,
             save_attachments: true,
             max_initial_messages: 50,
-            poll_interval_secs: 300,
+            poll_interval: std::time::Duration::from_secs(300),
             sync_mode: SyncMode::Manual,
         }),
         credentials_enc: b"ciphertext".to_vec(),

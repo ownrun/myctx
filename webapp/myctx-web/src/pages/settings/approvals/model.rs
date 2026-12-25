@@ -1,5 +1,6 @@
 use std::collections::HashMap;
 use std::hash::Hash;
+use std::time::Duration;
 
 use leptos::prelude::*;
 use myctx_types::{AgentId, ApprovalUuid, SecretFieldId};
@@ -23,13 +24,13 @@ pub struct SharedApprovals {
     pub refresh: Callback<()>,
 }
 
-/// Compute the delay in milliseconds until the next clock update given future expiry timestamps
+/// Compute the delay until the next clock update given future expiry timestamps
 /// (in ms since epoch) and `now_ms`. Returns `None` when no future expiry exists.
-pub fn next_deadline_delay_ms(
+pub fn next_deadline_delay(
     deadlines_ms: impl IntoIterator<Item = f64>,
     now_ms: f64,
-    max_interval_ms: u32,
-) -> Option<u32> {
+    max_interval: Duration,
+) -> Option<Duration> {
     let mut soonest: Option<f64> = None;
     deadlines_ms.into_iter().for_each(|target| {
         if target.is_finite() && target > now_ms {
@@ -41,9 +42,10 @@ pub fn next_deadline_delay_ms(
         }
     });
     let delta = soonest?;
+    let max_ms = max_interval.as_millis().min(u128::from(u32::MAX)) as f64;
     // Add 50ms cushion so `Date::now()` is strictly past the deadline when the timer fires.
-    let target_delay = (delta.ceil() + 50.0).clamp(50.0, f64::from(max_interval_ms));
-    Some(target_delay as u32)
+    let target_delay = (delta.ceil() + 50.0).clamp(50.0, max_ms.max(50.0));
+    Some(Duration::from_millis(target_delay as u64))
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

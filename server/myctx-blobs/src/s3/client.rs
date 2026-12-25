@@ -21,10 +21,10 @@ use secrecy::ExposeSecret as _;
 use url::Url;
 
 use super::types::{
-    BASE_BACKOFF_MS, CompleteMultipartOutput, CompletedPart, ContentRangeHeader,
-    DeleteObjectsOutput, GetObjectOutput, HeadObjectOutput, ListObjectsV2Output, MAX_BACKOFF_SECS,
-    MAX_DELETE_OBJECTS_BATCH, MAX_RETRY_ATTEMPTS, MAX_XML_BODY_BYTES, PutCondition,
-    PutObjectOutput, S3Error, new_get_object_output,
+    BASE_BACKOFF, CompleteMultipartOutput, CompletedPart, ContentRangeHeader, DeleteObjectsOutput,
+    GetObjectOutput, HeadObjectOutput, ListObjectsV2Output, MAX_BACKOFF, MAX_DELETE_OBJECTS_BATCH,
+    MAX_RETRY_ATTEMPTS, MAX_XML_BODY_BYTES, PutCondition, PutObjectOutput, S3Error,
+    new_get_object_output,
 };
 use super::xml::{
     build_complete_multipart_xml, build_delete_objects_xml, parse_complete_multipart_xml,
@@ -75,12 +75,12 @@ impl S3Client {
         let endpoint_url = Url::parse(config.canonical_endpoint()).with_context(|| {
             format!("invalid S3 endpoint URL: {:?}", config.canonical_endpoint())
         })?;
-        let request_timeout = Duration::from_secs(config.request_timeout_secs);
+        let request_timeout = config.request_timeout;
         let streaming_upload_timeout = request_timeout.max(MIN_STREAMING_UPLOAD_TIMEOUT);
         let http = reqwest::Client::builder()
-            .connect_timeout(Duration::from_secs(config.connect_timeout_secs))
+            .connect_timeout(config.connect_timeout)
             // Use `read_timeout` (per-chunk idle timeout) on the shared client so large streaming
-            // `GetObject` downloads are never cut off at `request_timeout_secs`; bounded control
+            // `GetObject` downloads are never cut off at `request_timeout`; bounded control
             // operations still enforce a total per-request `.timeout(self.request_timeout)`.
             .read_timeout(request_timeout)
             .redirect(reqwest::redirect::Policy::none())
@@ -873,17 +873,17 @@ fn encode_s3_key_path(key: &str) -> String {
 }
 
 fn compute_retry_delay(attempt: usize, retry_after: Option<Duration>) -> Duration {
-    let cap = Duration::from_secs(MAX_BACKOFF_SECS);
     if let Some(ra) = retry_after {
-        return ra.min(cap);
+        return ra.min(MAX_BACKOFF);
     }
-    let exp_ms = BASE_BACKOFF_MS.saturating_mul(1u64 << attempt.min(6));
+    let exp = BASE_BACKOFF.saturating_mul(1u32 << attempt.min(6));
+    let exp_ms = u64::try_from(exp.as_millis()).unwrap_or(u64::MAX);
     let jitter_ms = if exp_ms > 0 {
         rand::rng().random_range(0..=exp_ms)
     } else {
         0
     };
-    Duration::from_millis((exp_ms / 2).saturating_add(jitter_ms / 2)).min(cap)
+    Duration::from_millis((exp_ms / 2).saturating_add(jitter_ms / 2)).min(MAX_BACKOFF)
 }
 
 fn extract_optional_etag(headers: &HeaderMap) -> Result<Option<String>, S3Error> {
@@ -919,7 +919,7 @@ fn parse_retry_after(headers: &HeaderMap) -> Option<Duration> {
     let s = val.to_str().ok()?.trim();
     s.parse::<u64>()
         .ok()
-        .map(|secs| Duration::from_secs(secs.min(MAX_BACKOFF_SECS)))
+        .map(|secs| Duration::from_secs(secs).min(MAX_BACKOFF))
 }
 
 pub fn parse_last_modified(headers: &HeaderMap) -> Option<SystemTime> {

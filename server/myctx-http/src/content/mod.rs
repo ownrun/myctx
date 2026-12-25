@@ -7,7 +7,6 @@ mod read;
 mod upload;
 
 use std::sync::Arc;
-use std::time::Duration;
 
 use axum::routing::get;
 use myctx_store::RawFileRow;
@@ -31,7 +30,7 @@ pub fn public_routes() -> ConsoleRouter {
 }
 
 pub fn transfers(state: &Arc<ConsoleState>) -> ConsoleRouter {
-    let timeout = Duration::from_secs(state.config.server.file_request_timeout_secs);
+    let timeout = state.config.server.file_request_timeout;
     limited(protected(files::router(), state), 16, timeout).merge(upload::router(state, timeout))
 }
 

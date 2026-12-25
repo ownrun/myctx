@@ -4,12 +4,11 @@ use myctx_core::types::AuthAuditAction;
 
 use super::OAuthState;
 use super::oidc::{
-    JWT_CLOCK_SKEW_SECS, OidcProviderRuntime, discover_oidc_provider,
-    verify_backchannel_logout_token,
+    JWT_CLOCK_SKEW, OidcProviderRuntime, discover_oidc_provider, verify_backchannel_logout_token,
 };
 use super::repo::LogoutRequest;
 
-const BCL_JTI_RETENTION_SECS: i64 = 86_400;
+const BCL_JTI_RETENTION: SignedDuration = SignedDuration::from_hours(24);
 
 #[derive(Debug, thiserror::Error)]
 pub enum LogoutError {
@@ -65,12 +64,11 @@ impl Backchannel<'_> {
         };
 
         let canonical_issuer = provider.config.issuer_trimmed();
+        let skew = SignedDuration::try_from(JWT_CLOCK_SKEW).unwrap_or(SignedDuration::ZERO);
         let jti_expires_at = claims
             .exp
-            .and_then(|ts| Timestamp::from_second(ts + JWT_CLOCK_SKEW_SECS as i64).ok())
-            .unwrap_or_else(|| {
-                Timestamp::now() + SignedDuration::from_secs(BCL_JTI_RETENTION_SECS)
-            });
+            .and_then(|ts| Timestamp::from_second(ts).ok()?.checked_add(skew).ok())
+            .unwrap_or_else(|| Timestamp::now() + BCL_JTI_RETENTION);
 
         let request = LogoutRequest {
             issuer: canonical_issuer,

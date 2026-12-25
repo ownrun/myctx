@@ -340,16 +340,16 @@ required_scopes = ["context:read"]
 blob_dir = "{blob_dir}"
 inline_threshold_bytes = 0
 max_blob_bytes = 10485760
-download_ttl_secs = 900
-upload_ttl_secs = 600
+download_ttl = "15m"
+upload_ttl = "10m"
 max_inline_image_bytes = 1572864
 max_concurrent_transfers = 2
 allow_inline_images = true
 
 [sources]
 enabled = true
-poll_tick_secs = 60
-default_poll_interval_secs = 300
+poll_tick = "1m"
+default_poll_interval = "5m"
 max_initial_messages = 25
 
 {extra_config}

@@ -1,13 +1,14 @@
 use std::sync::atomic::Ordering;
+use std::time::Duration;
 
 use leptos::prelude::*;
 
 use crate::ui::hooks::{AliveGuard, GenCounter, TimerSlot};
 use crate::ui::icon::{Icon, IconName, IconSize};
 
-pub const DEFAULT_COPY_FEEDBACK_MS: u32 = 1500;
+pub const DEFAULT_COPY_FEEDBACK: Duration = Duration::from_millis(1500);
 
-/// Single-target timed clipboard copy feedback hook (clears after `DEFAULT_COPY_FEEDBACK_MS`).
+/// Single-target timed clipboard copy feedback hook (clears after `DEFAULT_COPY_FEEDBACK`).
 #[derive(Clone, Copy)]
 pub struct CopyFeedback {
     copied: ReadSignal<bool>,
@@ -40,7 +41,7 @@ impl CopyFeedback {
     pub fn mark_copied(self) {
         let _ = self.set_copied.try_set(true);
         let set_copied = self.set_copied;
-        self.timer.schedule(DEFAULT_COPY_FEEDBACK_MS, move || {
+        self.timer.schedule(DEFAULT_COPY_FEEDBACK, move || {
             let _ = set_copied.try_set(false);
         });
     }
@@ -132,7 +133,7 @@ impl KeyedCopyFeedback {
             }
             if ok {
                 let _ = set_copied_key.try_set(Some(key));
-                timer.schedule(DEFAULT_COPY_FEEDBACK_MS, move || {
+                timer.schedule(DEFAULT_COPY_FEEDBACK, move || {
                     let _ = set_copied_key.try_set(None);
                 });
             } else {

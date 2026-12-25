@@ -266,8 +266,8 @@ async fn managed_blob_head_ignores_range_with_zero_s3_calls_and_handles_zero_byt
     use myctx_blobs::mock_s3::MockS3Server;
     use myctx_blobs::s3_store::S3BlobStore;
     use myctx_core::config::{
-        DEFAULT_S3_CONNECT_TIMEOUT_SECS, DEFAULT_S3_PROVIDER_MAX_OBJECT_BYTES,
-        DEFAULT_S3_PROVIDER_MAX_PART_BYTES, DEFAULT_S3_REQUEST_TIMEOUT_SECS, EncryptionMode,
+        DEFAULT_S3_CONNECT_TIMEOUT, DEFAULT_S3_PROVIDER_MAX_OBJECT_BYTES,
+        DEFAULT_S3_PROVIDER_MAX_PART_BYTES, DEFAULT_S3_REQUEST_TIMEOUT, EncryptionMode,
         FilesConfig, GenerationConfig, RecipientPolicy, S3Credentials, S3SseMode, S3StoreConfig,
         StoreEncryptionConfig,
     };
@@ -298,8 +298,8 @@ async fn managed_blob_head_ignores_range_with_zero_s3_calls_and_handles_zero_byt
         provider_max_part_bytes: DEFAULT_S3_PROVIDER_MAX_PART_BYTES,
         provider_max_object_bytes: DEFAULT_S3_PROVIDER_MAX_OBJECT_BYTES,
         sse: S3SseMode::None,
-        request_timeout_secs: DEFAULT_S3_REQUEST_TIMEOUT_SECS,
-        connect_timeout_secs: DEFAULT_S3_CONNECT_TIMEOUT_SECS,
+        request_timeout: DEFAULT_S3_REQUEST_TIMEOUT,
+        connect_timeout: DEFAULT_S3_CONNECT_TIMEOUT,
         encryption: StoreEncryptionConfig {
             mode: EncryptionMode::Encrypted,
             store_id: Some(store_id),
@@ -626,7 +626,7 @@ async fn gateway_multipart_checks_framing_and_final_filename() -> anyhow::Result
 #[test]
 fn render_upload_page_interpolates_all_placeholders_without_leftovers() {
     let html = render_upload_page(&UploadPageRenderParams {
-        remaining_mins: 15,
+        remaining: jiff::SignedDuration::from_mins(15),
         max_label: "25 MiB",
         format_hint: "PDF, JPEG, PNG, GIF, WebP, HEIC",
         replace_notice: "",

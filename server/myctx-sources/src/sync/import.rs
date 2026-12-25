@@ -713,7 +713,7 @@ pub async fn query_source_import_stats(
         auth.user_id,
         auth.scopes.clone(),
         auth.actor.clone(),
-        pools.default_statement_timeout_ms(),
+        pools.default_statement_timeout(),
     )
     .with_credential_id(auth.credential_id.clone());
 

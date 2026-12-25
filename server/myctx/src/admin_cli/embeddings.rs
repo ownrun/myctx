@@ -59,7 +59,9 @@ async fn check() -> Result<()> {
                 failed += usize::from(check.same_model == Some(false));
                 println!(
                     "{name} {status} provider={} model={} query_ms={}{note}",
-                    check.provider, check.model, check.query_ms
+                    check.provider,
+                    check.model,
+                    check.query_duration.as_millis()
                 );
             }
             Err(error) => {

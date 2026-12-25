@@ -136,7 +136,7 @@ pub struct TxContext {
     pub actor: String,
     pub reason: Option<String>,
     pub mode: TxMode,
-    pub statement_timeout_ms: u64,
+    pub statement_timeout: Duration,
 }
 
 impl TxContext {
@@ -144,7 +144,7 @@ impl TxContext {
         user_id: UserId,
         scopes: EffectiveScopes,
         actor: String,
-        statement_timeout_ms: u64,
+        statement_timeout: Duration,
     ) -> Self {
         Self {
             user_id,
@@ -154,7 +154,7 @@ impl TxContext {
             actor,
             reason: None,
             mode: TxMode::ReadOnly,
-            statement_timeout_ms,
+            statement_timeout,
         }
     }
 
@@ -163,7 +163,7 @@ impl TxContext {
         scopes: EffectiveScopes,
         actor: String,
         reason: Option<String>,
-        statement_timeout_ms: u64,
+        statement_timeout: Duration,
     ) -> Self {
         Self {
             user_id,
@@ -173,7 +173,7 @@ impl TxContext {
             actor,
             reason,
             mode: TxMode::ReadWrite,
-            statement_timeout_ms,
+            statement_timeout,
         }
     }
 
@@ -242,8 +242,8 @@ pub struct DbPools {
     quota_policy: Arc<str>,
     limit_embeddings: bool,
     limit_files: bool,
-    default_statement_timeout_ms: u64,
-    file_statement_timeout_ms: u64,
+    default_statement_timeout: Duration,
+    file_statement_timeout: Duration,
 }
 
 impl DbPools {
@@ -326,8 +326,8 @@ impl DbPools {
             quota_policy,
             limit_embeddings: quotas.any_limit(|l| l.embedding_bytes),
             limit_files: quotas.any_limit(|l| l.file_bytes),
-            default_statement_timeout_ms: config.server.db_statement_timeout_ms,
-            file_statement_timeout_ms: config.server.db_file_statement_timeout_ms,
+            default_statement_timeout: config.server.db_statement_timeout,
+            file_statement_timeout: config.server.db_file_statement_timeout,
         })
     }
 
@@ -335,8 +335,8 @@ impl DbPools {
     pub fn from_pools(
         main: PgPool,
         file: PgPool,
-        default_statement_timeout_ms: u64,
-        file_statement_timeout_ms: u64,
+        default_statement_timeout: Duration,
+        file_statement_timeout: Duration,
     ) -> Self {
         Self {
             main,
@@ -346,8 +346,8 @@ impl DbPools {
             quota_policy: Arc::from(""),
             limit_embeddings: false,
             limit_files: false,
-            default_statement_timeout_ms,
-            file_statement_timeout_ms,
+            default_statement_timeout,
+            file_statement_timeout,
         }
     }
 
@@ -377,12 +377,12 @@ impl DbPools {
         &self.main
     }
 
-    pub fn default_statement_timeout_ms(&self) -> u64 {
-        self.default_statement_timeout_ms
+    pub fn default_statement_timeout(&self) -> Duration {
+        self.default_statement_timeout
     }
 
-    pub fn file_statement_timeout_ms(&self) -> u64 {
-        self.file_statement_timeout_ms
+    pub fn file_statement_timeout(&self) -> Duration {
+        self.file_statement_timeout
     }
 
     /// Execute a closure inside an explicit RLS-isolated, scope-gated user transaction on the main pool.
@@ -2170,7 +2170,7 @@ async fn begin_user_tx(
         .begin_with(begin_sql)
         .await
         .map_err(AppError::from_sqlx)?;
-    let timeout_str = format!("{}ms", ctx.statement_timeout_ms);
+    let timeout_str = format!("{}ms", ctx.statement_timeout.as_millis());
     // Only approval calls and their verified client-name binding use
     // secret_client. Keep the original scopes so file RLS remains unchanged.
     let target_role = if ctx.scopes.needs_vault_role() || ctx.secret_client.is_some() {

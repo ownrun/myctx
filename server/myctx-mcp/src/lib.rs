@@ -914,7 +914,12 @@ required_scopes = ["context:read"]
             PgPoolOptions::new().connect_lazy("postgres://myctx_mcp:pw@127.0.0.1/context")?;
         let file_pool =
             PgPoolOptions::new().connect_lazy("postgres://myctx_mcp:pw@127.0.0.1/context")?;
-        let pools = DbPools::from_pools(main_pool, file_pool, 10_000, 30_000);
+        let pools = DbPools::from_pools(
+            main_pool,
+            file_pool,
+            std::time::Duration::from_secs(10),
+            std::time::Duration::from_secs(30),
+        );
         let blob_dir = tempfile::Builder::new().prefix("lc-mcp-info-").tempdir()?;
         let blobs: Arc<dyn BlobStore> = Arc::new(myctx_blobs::LocalFsBlobStore::open(
             blob_dir.path().to_path_buf(),

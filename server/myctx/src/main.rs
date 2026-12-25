@@ -275,10 +275,10 @@ struct GcBlobsArgs {
     /// Sweep all configured local and S3 stores (default when neither flag is supplied)
     #[arg(long, conflicts_with = "store")]
     all_stores: bool,
-    /// Minimum orphan age in hours before deletion (defaults to `max(24h, files.multipart_session_ttl_secs)`)
+    /// Minimum orphan age in hours before deletion (defaults to `max(24h, files.multipart_session_ttl)`)
     #[arg(long)]
     grace_hours: Option<u64>,
-    /// Explicitly permit `--grace-hours` below `max(24h, files.multipart_session_ttl_secs)` ONLY after quiescing live uploads, `migrate-blobs`, and `rotate-gen`
+    /// Explicitly permit `--grace-hours` below `max(24h, files.multipart_session_ttl)` ONLY after quiescing live uploads, `migrate-blobs`, and `rotate-gen`
     #[arg(long)]
     allow_short_grace: bool,
     /// Report eligible orphan counts and bytes without deleting anything
@@ -1579,7 +1579,7 @@ async fn cmd_upsert_source(args: UpsertSourceArgs) -> Result<()> {
         only_matching_rules: false,
         save_attachments: args.save_attachments,
         max_initial_messages: config.sources.max_initial_messages,
-        poll_interval_secs: config.sources.default_poll_interval_secs,
+        poll_interval: config.sources.default_poll_interval,
         sync_mode,
     };
     imap_cfg
@@ -1606,7 +1606,7 @@ async fn cmd_upsert_source(args: UpsertSourceArgs) -> Result<()> {
         EffectiveScopes::console_full(),
         "sync-cli".into(),
         Some("myctx upsert-source".into()),
-        pools.default_statement_timeout_ms(),
+        pools.default_statement_timeout(),
     );
     let existing = list_user_sources(&pools, &ctx)
         .await
@@ -1630,7 +1630,7 @@ async fn cmd_upsert_source(args: UpsertSourceArgs) -> Result<()> {
         imap_cfg.sender_rules = prev_imap.sender_rules.clone();
         imap_cfg.only_matching_rules = prev_imap.only_matching_rules;
         imap_cfg.max_initial_messages = prev_imap.max_initial_messages;
-        imap_cfg.poll_interval_secs = prev_imap.poll_interval_secs;
+        imap_cfg.poll_interval = prev_imap.poll_interval;
         let cfg_enum = SourceConfig::Imap(imap_cfg);
         let updated = update_source_tx(
             pools

@@ -1,5 +1,6 @@
 use std::collections::HashSet;
 use std::net::SocketAddr;
+use std::time::Duration;
 
 use anyhow::{Context, Result};
 use myctx_types::validated::is_loopback_url;
@@ -7,11 +8,11 @@ use serde::Deserialize;
 use url::Url;
 
 use crate::defaults::{
-    default_bind_addr, default_db_file_pool_connections, default_db_file_statement_timeout_ms,
-    default_db_max_connections, default_db_statement_timeout_ms, default_file_request_timeout_secs,
-    default_mcp_max_concurrent, default_mcp_max_request_body_bytes,
-    default_mcp_request_timeout_secs,
+    default_bind_addr, default_db_file_pool_connections, default_db_file_statement_timeout,
+    default_db_max_connections, default_db_statement_timeout, default_file_request_timeout,
+    default_mcp_max_concurrent, default_mcp_max_request_body_bytes, default_mcp_request_timeout,
 };
+use crate::duration::deserialize_duration;
 
 /// Built-in browser origins allowed for `/mcp` CORS and `rmcp` Origin validation when
 /// `[server.origins].base = "bundled"` (the default).
@@ -61,18 +62,30 @@ pub struct RawServerConfig {
     db_max_connections: u32,
     #[serde(default = "default_db_file_pool_connections")]
     db_file_pool_connections: u32,
-    #[serde(default = "default_db_statement_timeout_ms")]
-    db_statement_timeout_ms: u64,
-    #[serde(default = "default_db_file_statement_timeout_ms")]
-    db_file_statement_timeout_ms: u64,
+    #[serde(
+        default = "default_db_statement_timeout",
+        deserialize_with = "deserialize_duration"
+    )]
+    db_statement_timeout: Duration,
+    #[serde(
+        default = "default_db_file_statement_timeout",
+        deserialize_with = "deserialize_duration"
+    )]
+    db_file_statement_timeout: Duration,
     #[serde(default = "default_mcp_max_concurrent")]
     mcp_max_concurrent: usize,
     #[serde(default = "default_mcp_max_request_body_bytes")]
     mcp_max_request_body_bytes: usize,
-    #[serde(default = "default_mcp_request_timeout_secs")]
-    mcp_request_timeout_secs: u64,
-    #[serde(default = "default_file_request_timeout_secs")]
-    file_request_timeout_secs: u64,
+    #[serde(
+        default = "default_mcp_request_timeout",
+        deserialize_with = "deserialize_duration"
+    )]
+    mcp_request_timeout: Duration,
+    #[serde(
+        default = "default_file_request_timeout",
+        deserialize_with = "deserialize_duration"
+    )]
+    file_request_timeout: Duration,
 }
 
 #[derive(Debug, Clone)]
@@ -88,12 +101,12 @@ pub struct ServerConfig {
     pub allowed_origins: Vec<String>,
     pub db_max_connections: u32,
     pub db_file_pool_connections: u32,
-    pub db_statement_timeout_ms: u64,
-    pub db_file_statement_timeout_ms: u64,
+    pub db_statement_timeout: Duration,
+    pub db_file_statement_timeout: Duration,
     pub mcp_max_concurrent: usize,
     pub mcp_max_request_body_bytes: usize,
-    pub mcp_request_timeout_secs: u64,
-    pub file_request_timeout_secs: u64,
+    pub mcp_request_timeout: Duration,
+    pub file_request_timeout: Duration,
 }
 
 impl ServerConfig {
@@ -173,6 +186,13 @@ pub fn resolve_raw_server(raw: RawServerConfig) -> Result<ServerConfig> {
         anyhow::Ok(())
     })?;
 
+    if !raw.db_statement_timeout.is_zero() && raw.db_statement_timeout.as_millis() == 0 {
+        anyhow::bail!("server.db_statement_timeout must be at least 1ms (or 0s)");
+    }
+    if !raw.db_file_statement_timeout.is_zero() && raw.db_file_statement_timeout.as_millis() == 0 {
+        anyhow::bail!("server.db_file_statement_timeout must be at least 1ms (or 0s)");
+    }
+
     Ok(ServerConfig {
         bind_addr: raw.bind_addr,
         public_base_url,
@@ -182,12 +202,12 @@ pub fn resolve_raw_server(raw: RawServerConfig) -> Result<ServerConfig> {
         allowed_origins,
         db_max_connections: raw.db_max_connections,
         db_file_pool_connections: raw.db_file_pool_connections,
-        db_statement_timeout_ms: raw.db_statement_timeout_ms,
-        db_file_statement_timeout_ms: raw.db_file_statement_timeout_ms,
+        db_statement_timeout: raw.db_statement_timeout,
+        db_file_statement_timeout: raw.db_file_statement_timeout,
         mcp_max_concurrent: raw.mcp_max_concurrent,
         mcp_max_request_body_bytes: raw.mcp_max_request_body_bytes,
-        mcp_request_timeout_secs: raw.mcp_request_timeout_secs,
-        file_request_timeout_secs: raw.file_request_timeout_secs,
+        mcp_request_timeout: raw.mcp_request_timeout,
+        file_request_timeout: raw.file_request_timeout,
     })
 }
 

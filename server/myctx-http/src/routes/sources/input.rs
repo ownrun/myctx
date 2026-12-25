@@ -1,3 +1,5 @@
+use std::time::Duration;
+
 use myctx_core::config::Config;
 use myctx_core::error::AppError;
 use myctx_core::validated::{
@@ -265,9 +267,10 @@ pub fn parse_source_payload(
             let max_initial_messages = payload
                 .max_initial_messages
                 .unwrap_or(config.sources.max_initial_messages);
-            let poll_interval_secs = payload
+            let poll_interval = payload
                 .poll_interval_secs
-                .unwrap_or(config.sources.default_poll_interval_secs);
+                .map(Duration::from_secs)
+                .unwrap_or(config.sources.default_poll_interval);
 
             let mut cfg = ImapSourceConfig {
                 host: payload.host.clone(),
@@ -279,7 +282,7 @@ pub fn parse_source_payload(
                 only_matching_rules: payload.only_matching_rules,
                 save_attachments: payload.save_attachments,
                 max_initial_messages,
-                poll_interval_secs,
+                poll_interval,
                 sync_mode,
             };
             cfg.validate_and_normalize(config.sources.max_initial_messages)?;

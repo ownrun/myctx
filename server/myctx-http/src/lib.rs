@@ -40,7 +40,7 @@ impl ConsoleState {
             user_id,
             EffectiveScopes::console_full(),
             AUDIT_ACTOR_UI.to_string(),
-            self.pools.default_statement_timeout_ms(),
+            self.pools.default_statement_timeout(),
         )
     }
 
@@ -50,7 +50,7 @@ impl ConsoleState {
             EffectiveScopes::console_full(),
             AUDIT_ACTOR_UI.to_string(),
             Some(reason),
-            self.pools.default_statement_timeout_ms(),
+            self.pools.default_statement_timeout(),
         )
     }
 }

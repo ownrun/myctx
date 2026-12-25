@@ -106,7 +106,7 @@ async fn serve_link(
         cap.user_id,
         cap.scopes.clone(),
         cap.actor.clone(),
-        state.pools.default_statement_timeout_ms(),
+        state.pools.default_statement_timeout(),
     );
     let file_id = cap.file_id;
     let meta_res = state.download_metadata(&tx_ctx, file_id).await;
@@ -172,7 +172,7 @@ async fn serve_link(
             cap.user_id,
             cap.scopes.clone(),
             cap.actor.clone(),
-            state.pools.file_statement_timeout_ms(),
+            state.pools.file_statement_timeout(),
         );
         let bytes_res = load_legacy_inline_file_bytes(&state.pools, &file_tx_ctx, file_id).await;
 

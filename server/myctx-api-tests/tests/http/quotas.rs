@@ -44,8 +44,14 @@ pub async fn run(env: &TestServer) -> Result<()> {
     env.tool_err(&alice, "upload_file", file("x"), "QUOTA_EXCEEDED")
         .await?;
 
-    let ctx =
-        |user| TxContext::read_only(user, EffectiveScopes::console_full(), "test".into(), 5000);
+    let ctx = |user| {
+        TxContext::read_only(
+            user,
+            EffectiveScopes::console_full(),
+            "test".into(),
+            std::time::Duration::from_secs(5),
+        )
+    };
     let a = ctx(env.alice_id);
     let b = ctx(env.bob_id);
     let second = DbPools::connect(&env.config).await?;

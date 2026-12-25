@@ -143,8 +143,8 @@ max_direct_upload_bytes = 1048576
 upload_cutoff_bytes = 2097152
 multipart_chunks_per_part = {PART_CHUNKS}
 max_proxied_chunks_per_part = 16
-download_ttl_secs = 900
-upload_ttl_secs = 600
+download_ttl = "15m"
+upload_ttl = "10m"
 max_inline_image_bytes = 1572864
 max_concurrent_transfers = 4
 allow_inline_images = true
@@ -1728,7 +1728,7 @@ async fn publisher_and_sweeper(env: &TestServer, fixture: UploadFixture) -> Resu
         EffectiveScopes::console_full(),
         "console".to_string(),
         Some("late publisher race test".to_string()),
-        env.pools.default_statement_timeout_ms(),
+        env.pools.default_statement_timeout(),
     );
     let late_res = commit_staged_upload_with_file_id(
         &env.pools,

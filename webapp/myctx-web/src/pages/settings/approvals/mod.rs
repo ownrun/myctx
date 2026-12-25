@@ -3,6 +3,7 @@ mod model;
 mod tests;
 
 use std::sync::atomic::Ordering;
+use std::time::Duration;
 
 use leptos::ev;
 use leptos::prelude::*;
@@ -169,7 +170,7 @@ pub fn SecretApprovalsView(
                 .filter_map(|r| r.expires_at)
                 .map(|ts| ts.as_millisecond() as f64)
                 .collect();
-            if let Some(delay) = next_deadline_delay_ms(deadlines, cur_now, 10_000) {
+            if let Some(delay) = next_deadline_delay(deadlines, cur_now, Duration::from_secs(10)) {
                 timer_slot.schedule(delay, move || {
                     let next_now = js_sys::Date::now();
                     // Check if a currently focused approval just expired.
