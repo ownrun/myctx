@@ -536,7 +536,7 @@ async fn verify_document_dates(pool: &sqlx::PgPool) -> Result<()> {
     let before_dates = RevertArgs {
         database_url: None,
         steps: None,
-        to: Some(20261224000006),
+        to: Some(20261224000007),
         dry_run: false,
         yes: true,
     };
