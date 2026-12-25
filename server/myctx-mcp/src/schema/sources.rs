@@ -352,7 +352,7 @@ pub struct ManageSourceTriageOutput {
 /// Parse a strict `YYYY-MM-DD` date filter for IMAP `SINCE` / `BEFORE`.
 pub fn parse_imap_date_filter(raw: &str, field_name: &str) -> Result<NaiveDate, AppError> {
     let trimmed = raw.trim();
-    NaiveDate::parse_from_str(trimmed, "%Y-%m-%d").map_err(|_| {
+    NaiveDate::parse_from_str(trimmed, "%Y-%m-%d").map_err(|_not_a_date| {
         AppError::tool(
             McpErrorCode::InvalidInput,
             format!("Invalid `{field_name}`: expected ISO date `YYYY-MM-DD`."),

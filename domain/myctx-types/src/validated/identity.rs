@@ -36,7 +36,7 @@ impl UserId {
         if trimmed.is_empty() {
             return Err(UserIdError::Empty);
         }
-        let parsed = Uuid::parse_str(trimmed).map_err(|_| UserIdError::InvalidUuid)?;
+        let parsed = Uuid::parse_str(trimmed).map_err(|_not_a_uuid| UserIdError::InvalidUuid)?;
         Self::from_non_nil(parsed)
     }
 

@@ -1052,7 +1052,7 @@ async fn manage_source_update(
     let cred_update = match &src.config {
         SourceConfig::Imap(_) => CredentialUpdate::KeepExisting {
             // `source_username` logs the cause.
-            username: enabled.sync.source_username(&src).map_err(|_| {
+            username: enabled.sync.source_username(&src).map_err(|_logged| {
                 AppError::tool(
                     McpErrorCode::InternalError,
                     "Unable to unlock saved mailbox credentials; re-enter them in /?tab=sources.",

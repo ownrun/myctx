@@ -427,7 +427,7 @@ async fn cancelled_fixture_releases_databases_and_roles() -> Result<()> {
         db.with_sibling(async |other| {
             ready
                 .send(vec![db.name.clone(), other.name.clone()])
-                .map_err(|_| anyhow::anyhow!("fixture receiver closed"))?;
+                .map_err(|_closed| anyhow::anyhow!("fixture receiver closed"))?;
             std::future::pending().await
         })
         .await

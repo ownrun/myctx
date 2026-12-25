@@ -77,7 +77,7 @@ impl OidcIssuer {
         if s.chars().any(char::is_control) {
             return Err(OidcIssuerError::ControlCharacters);
         }
-        let parsed = Url::parse(s).map_err(|_| OidcIssuerError::InvalidUrl)?;
+        let parsed = Url::parse(s).map_err(|_not_a_url| OidcIssuerError::InvalidUrl)?;
         if !matches!(parsed.scheme(), "https" | "http") || parsed.host_str().is_none() {
             return Err(OidcIssuerError::InvalidScheme);
         }
@@ -272,10 +272,11 @@ impl InviteTtlSeconds {
     }
 
     pub fn from_u32(raw: u32) -> Result<Self, InviteTtlSecondsError> {
-        let secs_i32 = i32::try_from(raw).map_err(|_| InviteTtlSecondsError::Overflow {
-            max: Self::MAX,
-            actual: raw,
-        })?;
+        let secs_i32 =
+            i32::try_from(raw).map_err(|_out_of_range| InviteTtlSecondsError::Overflow {
+                max: Self::MAX,
+                actual: raw,
+            })?;
         Self::try_new(secs_i32)
     }
 
@@ -529,7 +530,7 @@ impl OidcEmail {
             return Ok(());
         }
         EmailDomain::validate(&domain.to_ascii_lowercase())
-            .map_err(|_| AllowedEmailError::InvalidFormat)
+            .map_err(|_invalid| AllowedEmailError::InvalidFormat)
     }
 
     pub fn as_str(&self) -> &str {
@@ -565,7 +566,7 @@ impl AllowedEmail {
 
     fn validate(s: &str) -> Result<(), AllowedEmailError> {
         let domain = Self::checked_domain(s)?;
-        EmailDomain::validate(domain).map_err(|_| AllowedEmailError::InvalidFormat)
+        EmailDomain::validate(domain).map_err(|_invalid| AllowedEmailError::InvalidFormat)
     }
 
     fn checked_domain(s: &str) -> Result<&str, AllowedEmailError> {

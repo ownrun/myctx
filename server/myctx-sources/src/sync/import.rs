@@ -665,7 +665,7 @@ pub async fn stage_attachments_for_import(
                     engine.config.files.max_blob_bytes,
                 )
                 .await?;
-            let external_size_bytes = i64::try_from(put.size_bytes).map_err(|_| {
+            let external_size_bytes = i64::try_from(put.size_bytes).map_err(|_out_of_range| {
                 AppError::PayloadTooLarge("Attachment size exceeds BIGINT maximum.".to_string())
             })?;
             staged.push(StagedAttachment::Blob {

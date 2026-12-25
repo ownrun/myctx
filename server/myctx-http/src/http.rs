@@ -102,7 +102,7 @@ pub fn parse_json<T>(payload: Result<Json<T>, JsonRejection>) -> Result<T, ApiEr
 }
 
 pub fn parse_query<T>(query: Result<Query<T>, QueryRejection>) -> Result<T, ApiErr> {
-    query.map(|Query(q)| q).map_err(|_| {
+    query.map(|Query(q)| q).map_err(|_invalid| {
         ApiErr(api_error(
             StatusCode::BAD_REQUEST,
             "Invalid query parameters.",
@@ -140,7 +140,7 @@ pub fn bad_request(msg: impl std::fmt::Display) -> ApiErr {
 }
 
 pub fn parse_uuid(raw: &str, label: &str) -> Result<Uuid, ApiErr> {
-    Uuid::parse_str(raw).map_err(|_| bad_request(format!("Invalid {label} ID.")))
+    Uuid::parse_str(raw).map_err(|_not_a_uuid| bad_request(format!("Invalid {label} ID.")))
 }
 
 pub fn no_cache_json<T: Serialize>(body: &T) -> Response {

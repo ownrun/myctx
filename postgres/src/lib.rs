@@ -100,11 +100,11 @@ pub fn replace_db_and_creds(
     let mut url = Url::parse(&normalized).context("invalid MYCTX_TEST_ADMIN_URL")?;
     if let Some(u) = user {
         url.set_username(u)
-            .map_err(|_| anyhow::anyhow!("failed to set username on DB URL"))?;
+            .map_err(|_invalid| anyhow::anyhow!("failed to set username on DB URL"))?;
     }
     if let Some(pw) = password {
         url.set_password(Some(pw))
-            .map_err(|_| anyhow::anyhow!("failed to set password on DB URL"))?;
+            .map_err(|_invalid| anyhow::anyhow!("failed to set password on DB URL"))?;
     }
     url.set_path(&format!("/{database}"));
     Ok(url.to_string())

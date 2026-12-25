@@ -70,7 +70,7 @@ fn parse_opt_iso_date(raw: Option<&str>, field_name: &str) -> Result<Option<Naiv
     }
     NaiveDate::parse_from_str(trimmed, "%Y-%m-%d")
         .map(Some)
-        .map_err(|_| {
+        .map_err(|_not_a_date| {
             AppError::BadRequest(format!(
                 "Invalid `{field_name}`: expected ISO date `YYYY-MM-DD`."
             ))

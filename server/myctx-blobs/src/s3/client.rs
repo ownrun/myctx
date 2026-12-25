@@ -239,7 +239,7 @@ impl S3Client {
                 let content_length = parse_content_length(headers)?;
                 let content_range = match headers.get(http::header::CONTENT_RANGE) {
                     Some(v) => {
-                        let s = v.to_str().map_err(|_| {
+                        let s = v.to_str().map_err(|_not_text| {
                             S3Error::Protocol("non-ASCII Content-Range header".to_string())
                         })?;
                         Some(ContentRangeHeader::parse(s)?)
@@ -893,7 +893,7 @@ fn extract_optional_etag(headers: &HeaderMap) -> Result<Option<String>, S3Error>
     };
     let s = val
         .to_str()
-        .map_err(|_| S3Error::Protocol("non-ASCII ETag header".to_string()))?;
+        .map_err(|_not_text| S3Error::Protocol("non-ASCII ETag header".to_string()))?;
     normalize_etag(s).map(Some)
 }
 
@@ -908,11 +908,10 @@ fn parse_content_length(headers: &HeaderMap) -> Result<Option<u64>, S3Error> {
     };
     let s = val
         .to_str()
-        .map_err(|_| S3Error::Protocol("non-ASCII Content-Length header".to_string()))?;
-    let parsed = s
-        .trim()
-        .parse::<u64>()
-        .map_err(|_| S3Error::Protocol(format!("invalid Content-Length header: {s:?}")))?;
+        .map_err(|_not_text| S3Error::Protocol("non-ASCII Content-Length header".to_string()))?;
+    let parsed = s.trim().parse::<u64>().map_err(|_not_a_number| {
+        S3Error::Protocol(format!("invalid Content-Length header: {s:?}"))
+    })?;
     Ok(Some(parsed))
 }
 
@@ -949,11 +948,12 @@ async fn read_bounded_xml_body(
             }
             out.extend_from_slice(&chunk);
         }
-        String::from_utf8(out)
-            .map_err(|_| S3Error::Protocol("S3 XML response is not valid UTF-8".to_string()))
+        String::from_utf8(out).map_err(|_not_text| {
+            S3Error::Protocol("S3 XML response is not valid UTF-8".to_string())
+        })
     })
     .await
-    .map_err(|_| {
+    .map_err(|_elapsed| {
         S3Error::Protocol(format!(
             "S3 XML response body timed out after {}ms",
             body_timeout.as_millis()

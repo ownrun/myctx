@@ -345,7 +345,7 @@ pub fn compute_multipart_framing(
         )));
     }
 
-    let chunks_per_part = u32::try_from(k).map_err(|_| {
+    let chunks_per_part = u32::try_from(k).map_err(|_out_of_range| {
         AppError::PayloadTooLarge("Computed chunks_per_part exceeds u32 maximum.".to_string())
     })?;
     let part_size_bytes = k.checked_mul(LCB2_CHUNK_BYTES).ok_or_else(|| {
@@ -357,12 +357,12 @@ pub fn compute_multipart_framing(
             "Upload requires {total_parts_u64} parts, exceeding S3 limit of {MAX_S3_MULTIPART_PARTS}."
         )));
     }
-    let total_parts = u32::try_from(total_parts_u64).map_err(|_| {
+    let total_parts = u32::try_from(total_parts_u64).map_err(|_out_of_range| {
         AppError::PayloadTooLarge("Computed total_parts exceeds u32 maximum.".to_string())
     })?;
     let final_plaintext_bytes = total_size_bytes - (total_parts_u64 - 1) * part_size_bytes;
     let final_chunks_u64 = ((final_plaintext_bytes - 1) / LCB2_CHUNK_BYTES) + 1;
-    let final_chunks = u32::try_from(final_chunks_u64).map_err(|_| {
+    let final_chunks = u32::try_from(final_chunks_u64).map_err(|_out_of_range| {
         AppError::PayloadTooLarge("Computed final_chunks exceeds u32 maximum.".to_string())
     })?;
 
@@ -451,28 +451,33 @@ impl UploadSessionRow {
     }
 
     pub fn total_size_u64(&self) -> Result<u64, AppError> {
-        u64::try_from(self.total_size_bytes)
-            .map_err(|_| AppError::Internal(anyhow::anyhow!("negative total_size_bytes in DB row")))
+        u64::try_from(self.total_size_bytes).map_err(|_out_of_range| {
+            AppError::Internal(anyhow::anyhow!("negative total_size_bytes in DB row"))
+        })
     }
 
     pub fn part_size_u64(&self) -> Result<u64, AppError> {
-        u64::try_from(self.part_size_bytes)
-            .map_err(|_| AppError::Internal(anyhow::anyhow!("negative part_size_bytes in DB row")))
+        u64::try_from(self.part_size_bytes).map_err(|_out_of_range| {
+            AppError::Internal(anyhow::anyhow!("negative part_size_bytes in DB row"))
+        })
     }
 
     pub fn total_parts_u32(&self) -> Result<u32, AppError> {
-        u32::try_from(self.total_parts)
-            .map_err(|_| AppError::Internal(anyhow::anyhow!("invalid total_parts in DB row")))
+        u32::try_from(self.total_parts).map_err(|_out_of_range| {
+            AppError::Internal(anyhow::anyhow!("invalid total_parts in DB row"))
+        })
     }
 
     pub fn next_part_u32(&self) -> Result<u32, AppError> {
-        u32::try_from(self.next_part_number)
-            .map_err(|_| AppError::Internal(anyhow::anyhow!("invalid next_part_number in DB row")))
+        u32::try_from(self.next_part_number).map_err(|_out_of_range| {
+            AppError::Internal(anyhow::anyhow!("invalid next_part_number in DB row"))
+        })
     }
 
     pub fn chunks_per_part_u32(&self) -> Result<u32, AppError> {
-        u32::try_from(self.chunks_per_part)
-            .map_err(|_| AppError::Internal(anyhow::anyhow!("invalid chunks_per_part in DB row")))
+        u32::try_from(self.chunks_per_part).map_err(|_out_of_range| {
+            AppError::Internal(anyhow::anyhow!("invalid chunks_per_part in DB row"))
+        })
     }
 
     pub fn uploaded_bytes(&self) -> u64 {
@@ -607,7 +612,7 @@ pub fn parse_completed_parts(
     rows.iter()
         .map(|row| {
             let part_num_i32: i32 = row.get("part_number");
-            let part_number = u32::try_from(part_num_i32).map_err(|_| {
+            let part_number = u32::try_from(part_num_i32).map_err(|_out_of_range| {
                 AppError::Internal(anyhow::anyhow!(
                     "invalid part_number {part_num_i32} in mcp.blob_upload_parts"
                 ))

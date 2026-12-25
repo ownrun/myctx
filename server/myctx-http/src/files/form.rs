@@ -73,8 +73,9 @@ pub async fn read_bounded_multipart_text_field(
         }
         buf.extend_from_slice(&chunk);
     }
-    let text = String::from_utf8(buf)
-        .map_err(|_| AppError::BadRequest(format!("Field `{field_name}` must be valid UTF-8.")))?;
+    let text = String::from_utf8(buf).map_err(|_not_text| {
+        AppError::BadRequest(format!("Field `{field_name}` must be valid UTF-8."))
+    })?;
     if text.contains('\0') {
         return Err(AppError::BadRequest(format!(
             "Field `{field_name}` contains invalid NUL characters."

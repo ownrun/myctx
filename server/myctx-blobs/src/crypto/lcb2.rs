@@ -111,7 +111,7 @@ pub fn encrypt_lcb2_record_with_nonce(
                 aad: aad.as_slice(),
             },
         )
-        .map_err(|_| anyhow::anyhow!("XChaCha20-Poly1305 record encryption failed"))?;
+        .context("XChaCha20-Poly1305 record encryption failed")?;
     let mut out = Vec::with_capacity(LCB2_NONCE_BYTES + ct.len());
     out.extend_from_slice(nonce);
     out.extend_from_slice(&ct);
@@ -148,7 +148,7 @@ pub fn decrypt_lcb2_record(
         );
     }
     let nonce = XNonce::try_from(&record[0..LCB2_NONCE_BYTES])
-        .map_err(|_| anyhow::anyhow!("invalid LCB2 record nonce length"))?;
+        .context("invalid LCB2 record nonce length")?;
     let ct_and_tag = &record[LCB2_NONCE_BYTES..];
     let cipher = XChaCha20Poly1305::new(stream_key.into());
     cipher
@@ -159,7 +159,7 @@ pub fn decrypt_lcb2_record(
                 aad: aad.as_slice(),
             },
         )
-        .map_err(|_| anyhow::anyhow!("LCB2 record authentication failed"))
+        .context("LCB2 record authentication failed")
 }
 
 /// Unauthenticated header fields parsed from bytes `0..52` of a 160-byte `LCB2` EOF footer.
@@ -323,7 +323,7 @@ pub fn seal_lcb2_footer_with_nonce(
                 aad: &footer[0..LCB2_FOOTER_AAD_BYTES],
             },
         )
-        .map_err(|_| anyhow::anyhow!("XChaCha20-Poly1305 footer encryption failed"))?;
+        .context("XChaCha20-Poly1305 footer encryption failed")?;
     if wrapped.len() != LCB2_WRAPPED_DEK_AND_HASH_BYTES {
         anyhow::bail!(
             "unexpected wrapped_dek_and_hash length {} (expected {LCB2_WRAPPED_DEK_AND_HASH_BYTES})",
@@ -389,8 +389,8 @@ where
 
     let gen_kek = lookup_kek(header.gen_id)?;
     let cipher = XChaCha20Poly1305::new((&*gen_kek).into());
-    let footer_nonce = XNonce::try_from(&footer_bytes[52..76])
-        .map_err(|_| anyhow::anyhow!("invalid LCB2 footer nonce length"))?;
+    let footer_nonce =
+        XNonce::try_from(&footer_bytes[52..76]).context("invalid LCB2 footer nonce length")?;
     let decrypted = Zeroizing::new(
         cipher
             .decrypt(
@@ -400,7 +400,7 @@ where
                     aad: &footer_bytes[0..LCB2_FOOTER_AAD_BYTES],
                 },
             )
-            .map_err(|_| anyhow::anyhow!("LCB2 EOF footer authentication failed"))?,
+            .context("LCB2 EOF footer authentication failed")?,
     );
     if decrypted.len() != 64 {
         anyhow::bail!(

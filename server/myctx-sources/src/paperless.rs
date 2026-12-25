@@ -156,7 +156,7 @@ impl PaperlessTransport for LivePaperlessTransport {
             let docs_url = format!("{base}/api/documents/?page_size=1");
             let docs_bytes = fetch_json_bytes(&client, &docs_url, &auth).await?;
             let docs_page: PaperlessPage<RawPaperlessDoc> = serde_json::from_slice(&docs_bytes)
-                .map_err(|_| {
+                .map_err(|_may_contain_content| {
                     AppError::BadGateway(
                         "Paperless-ngx returned an unexpected documents response.".to_string(),
                     )
@@ -200,7 +200,7 @@ impl PaperlessTransport for LivePaperlessTransport {
             } else {
                 Some(fetch_tags(&client, &base, &auth, None).await?)
             };
-            let mut url = Url::parse(&format!("{base}/api/documents/")).map_err(|_| {
+            let mut url = Url::parse(&format!("{base}/api/documents/")).map_err(|_not_a_url| {
                 AppError::BadRequest("Invalid Paperless-ngx server URL.".to_string())
             })?;
             {
@@ -242,7 +242,7 @@ impl PaperlessTransport for LivePaperlessTransport {
             let corr_map = names_or_empty("correspondents", corr_res);
             let types_map = names_or_empty("document_types", types_res);
             let page: PaperlessPage<RawPaperlessDoc> =
-                serde_json::from_slice(&raw_bytes).map_err(|_| {
+                serde_json::from_slice(&raw_bytes).map_err(|_may_contain_content| {
                     AppError::BadGateway(
                         "Paperless-ngx returned an unexpected documents list response.".to_string(),
                     )
@@ -302,11 +302,13 @@ impl PaperlessTransport for LivePaperlessTransport {
             );
 
             let doc_bytes = doc_bytes_res?;
-            let raw: RawPaperlessDoc = serde_json::from_slice(&doc_bytes).map_err(|_| {
-                AppError::BadGateway(
-                    "Paperless-ngx returned an unexpected document detail response.".to_string(),
-                )
-            })?;
+            let raw: RawPaperlessDoc =
+                serde_json::from_slice(&doc_bytes).map_err(|_may_contain_content| {
+                    AppError::BadGateway(
+                        "Paperless-ngx returned an unexpected document detail response."
+                            .to_string(),
+                    )
+                })?;
 
             let ids = raw.tags.iter().copied().collect();
             let tags_map = fetch_tags(&client, &base, &auth, Some(ids)).await?;
@@ -379,7 +381,7 @@ pub fn validate_and_normalize_base_url(raw: &str) -> Result<String, AppError> {
         ));
     }
 
-    let parsed = Url::parse(trimmed).map_err(|_| {
+    let parsed = Url::parse(trimmed).map_err(|_not_a_url| {
         AppError::BadRequest(
             "Paperless server URL must be a valid http:// or https:// URL.".to_string(),
         )
@@ -425,7 +427,7 @@ pub async fn resolve_and_validate_paperless_addr(
     allowed_private_hosts: &[String],
 ) -> Result<(String, Vec<SocketAddr>), AppError> {
     let normalized = validate_and_normalize_base_url(base_url)?;
-    let parsed = Url::parse(&normalized).map_err(|_| {
+    let parsed = Url::parse(&normalized).map_err(|_not_a_url| {
         AppError::BadRequest("Paperless server URL must be a valid URL.".to_string())
     })?;
     let raw_host = parsed
@@ -449,8 +451,13 @@ pub async fn resolve_and_validate_paperless_addr(
         tokio::net::lookup_host((host.as_str(), port)),
     )
     .await
-    .map_err(|_| AppError::BadGateway(format!("Paperless DNS resolution for {host} timed out.")))?
-    .map_err(|_| AppError::BadGateway(format!("Paperless DNS resolution for {host} failed.")))?
+    .map_err(|_elapsed| {
+        AppError::BadGateway(format!("Paperless DNS resolution for {host} timed out."))
+    })?
+    .map_err(|e| {
+        tracing::warn!(%host, error = %e, "Paperless DNS resolution failed");
+        AppError::BadGateway(format!("Paperless DNS resolution for {host} failed."))
+    })?
     .collect();
 
     if addrs.is_empty() {
@@ -516,10 +523,11 @@ fn build_auth_header(creds: &PaperlessCredentials) -> Result<HeaderValue, AppErr
     creds
         .validate()
         .map_err(|e| AppError::BadRequest(e.to_string()))?;
-    let mut val =
-        HeaderValue::from_str(&format!("Token {}", creds.api_token.trim())).map_err(|_| {
+    let mut val = HeaderValue::from_str(&format!("Token {}", creds.api_token.trim())).map_err(
+        |_invalid| {
             AppError::BadRequest("Paperless API token contains invalid HTTP header bytes.".into())
-        })?;
+        },
+    )?;
     val.set_sensitive(true);
     Ok(val)
 }
@@ -629,7 +637,7 @@ async fn fetch_named_page(
 ) -> Result<(PaperlessPage<RawNamedObject>, usize), AppError> {
     let url = format!("{base_url}/api/{resource}/?page_size=100&page={page}");
     let bytes = fetch_json_bytes(client, &url, auth).await?;
-    let page = serde_json::from_slice(&bytes).map_err(|_| {
+    let page = serde_json::from_slice(&bytes).map_err(|_may_contain_content| {
         AppError::BadGateway(format!(
             "Paperless-ngx returned an unexpected {resource} response."
         ))
@@ -699,7 +707,7 @@ async fn fetch_tags(
         }
     })
     .await
-    .map_err(|_| AppError::BadGateway("Paperless-ngx tag lookup timed out.".into()))?
+    .map_err(|_elapsed| AppError::BadGateway("Paperless-ngx tag lookup timed out.".into()))?
 }
 
 #[derive(Debug, Deserialize)]

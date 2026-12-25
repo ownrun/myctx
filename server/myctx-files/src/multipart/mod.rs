@@ -108,7 +108,7 @@ impl FileTransfers {
                 "S3 store registry is not available for this upload session.",
             ));
         };
-        let store_name = StoreName::try_new(&session.store_name).map_err(|_| {
+        let store_name = StoreName::try_new(&session.store_name).map_err(|_invalid| {
             AppError::upload(
                 UploadErrorCode::GenerationRevoked,
                 "Upload store name is invalid or no longer configured.",
@@ -138,7 +138,7 @@ impl FileTransfers {
                 "Upload store_id no longer matches live store configuration.",
             ));
         }
-        let gen_id = u32::try_from(session.gen_id).map_err(|_| {
+        let gen_id = u32::try_from(session.gen_id).map_err(|_out_of_range| {
             AppError::upload(
                 UploadErrorCode::GenerationRevoked,
                 "Upload generation id is invalid.",
@@ -151,7 +151,7 @@ impl FileTransfers {
             ));
         };
         let expected_commitment =
-            GenerationCommitment::try_new(&session.gen_commitment).map_err(|_| {
+            GenerationCommitment::try_new(&session.gen_commitment).map_err(|_invalid| {
                 AppError::upload(
                     UploadErrorCode::GenerationRevoked,
                     "Upload generation commitment is invalid.",

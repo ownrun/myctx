@@ -526,7 +526,7 @@ impl MockRauthy {
                                 let mut h = Header::new(Algorithm::ES256);
                                 h.kid = Some("rauthy-es256-kid".to_string());
                                 let e = EncodingKey::from_ec_pem(TEST_E2E_ES256_PEM.as_bytes())
-                                    .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+                                    .map_err(|_invalid| StatusCode::INTERNAL_SERVER_ERROR)?;
                                 (h, e)
                             } else {
                                 let mut h = Header::new(Algorithm::EdDSA);
@@ -548,7 +548,7 @@ impl MockRauthy {
                                 }),
                                 &enc,
                             )
-                            .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+                            .map_err(|_invalid| StatusCode::INTERNAL_SERVER_ERROR)?;
 
                             Ok::<_, StatusCode>(Json(json!({
                                 "access_token": "unused-rauthy-at",

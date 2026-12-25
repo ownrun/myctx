@@ -31,7 +31,7 @@ fn password(name: &str) -> Result<SecretString> {
         (None, None) => anyhow::bail!("missing {name} or {name}_FILE"),
         (Some(raw), None) => raw
             .into_string()
-            .map_err(|_| anyhow::anyhow!("invalid {name}"))?,
+            .map_err(|_secret| anyhow::anyhow!("invalid {name}"))?,
         (None, Some(path)) => fs::read_to_string(path)
             .with_context(|| format!("cannot read {name}_FILE"))?
             .trim_end_matches(['\r', '\n'])
@@ -118,7 +118,7 @@ async fn prepare(admin: &mut PgConnection, owner: &str, runtime: &str) -> Result
                    EXECUTE format('ALTER ROLE context PASSWORD %L', current_setting('myctx.owner_pw'));
                    EXECUTE format('ALTER ROLE myctx_mcp PASSWORD %L', current_setting('myctx.runtime_pw'));
                  END $$"
-            ).execute(&mut *tx).await.map_err(|_| anyhow::anyhow!("failed to initialize role passwords"))?;
+            ).execute(&mut *tx).await.map_err(|_may_contain_passwords| anyhow::anyhow!("failed to initialize role passwords"))?;
         }
         (Some("pending"), true, Some(false)) => {}
         (Some("ready"), true, Some(true)) => {

@@ -365,16 +365,17 @@ impl FileTransfers {
         let ttl_secs =
             i64::try_from(self.config.files.multipart_session_ttl_secs).unwrap_or(86_400);
         let expires_at = Utc::now() + chrono::Duration::seconds(ttl_secs);
-        let total_size_i64 = i64::try_from(input.total_size_bytes).map_err(|_| {
+        let total_size_i64 = i64::try_from(input.total_size_bytes).map_err(|_out_of_range| {
             AppError::PayloadTooLarge("File size exceeds BIGINT maximum.".to_string())
         })?;
-        let part_size_i64 = i64::try_from(framing.part_size_bytes).map_err(|_| {
+        let part_size_i64 = i64::try_from(framing.part_size_bytes).map_err(|_out_of_range| {
             AppError::PayloadTooLarge("Part size exceeds BIGINT maximum.".to_string())
         })?;
-        let chunks_per_part_i32 = i32::try_from(framing.chunks_per_part).map_err(|_| {
-            AppError::PayloadTooLarge("chunks_per_part exceeds INTEGER maximum.".to_string())
-        })?;
-        let total_parts_i32 = i32::try_from(framing.total_parts).map_err(|_| {
+        let chunks_per_part_i32 =
+            i32::try_from(framing.chunks_per_part).map_err(|_out_of_range| {
+                AppError::PayloadTooLarge("chunks_per_part exceeds INTEGER maximum.".to_string())
+            })?;
+        let total_parts_i32 = i32::try_from(framing.total_parts).map_err(|_out_of_range| {
             AppError::PayloadTooLarge("total_parts exceeds INTEGER maximum.".to_string())
         })?;
         let max_open = self.config.files.max_open_uploads_per_user as i64;

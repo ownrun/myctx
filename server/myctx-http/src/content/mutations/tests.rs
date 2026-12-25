@@ -509,7 +509,7 @@ async fn raw_approval_decision_rejects_enum_object_and_preserves_unknown_action_
         let raw: RawApprovalDecisionInput =
             serde_json::from_str(&format!(r#"{{"action":"{raw_str}"}}"#))?;
         let parsed = parse_approval_decision(raw)
-            .map_err(|_| anyhow::anyhow!("expected `{raw_str}` to parse"))?;
+            .map_err(|_invalid| anyhow::anyhow!("expected `{raw_str}` to parse"))?;
         assert_eq!(parsed.action, expected);
         anyhow::Ok(())
     })?;

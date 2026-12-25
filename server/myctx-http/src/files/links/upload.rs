@@ -237,11 +237,9 @@ enum LinkBody {
 impl LinkBody {
     fn raw(headers: &HeaderMap, query: RawUploadQuery, body: Body) -> Result<Self, AppError> {
         let name = match headers.get("x-filename") {
-            Some(value) => {
-                decode_header_filename(std::str::from_utf8(value.as_bytes()).map_err(|_| {
-                    AppError::BadRequest("X-Filename header must be valid UTF-8.".into())
-                })?)
-            }
+            Some(value) => decode_header_filename(std::str::from_utf8(value.as_bytes()).map_err(
+                |_not_text| AppError::BadRequest("X-Filename header must be valid UTF-8.".into()),
+            )?),
             None => query.filename.ok_or_else(|| {
                 AppError::BadRequest(
                     "Missing filename: provide X-Filename header or ?filename= query parameter."
@@ -256,7 +254,7 @@ impl LinkBody {
                     "X-Description header exceeds maximum allowed size of {MAX_DESCRIPTION_BYTES} bytes."
                 )));
             }
-            let text = std::str::from_utf8(value.as_bytes()).map_err(|_| {
+            let text = std::str::from_utf8(value.as_bytes()).map_err(|_not_text| {
                 AppError::BadRequest("X-Description header must be valid UTF-8.".into())
             })?;
             Some(ShortDescription::try_truncated(text)?)
@@ -267,7 +265,7 @@ impl LinkBody {
             Some(value) => {
                 let text = value
                     .to_str()
-                    .map_err(|_| {
+                    .map_err(|_not_text| {
                         AppError::BadRequest("Content-Type header must be valid ASCII.".into())
                     })?
                     .trim();
