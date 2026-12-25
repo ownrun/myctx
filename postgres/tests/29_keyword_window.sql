@@ -43,7 +43,7 @@ BEGIN
     INSERT INTO vault.file_pages(file_id,checksum,extractor,page_no,body)
         SELECT f.id,f.checksum,1,n,CASE WHEN f.id=secret THEN 'protectedwords' ELSE 'needle '||n END
         FROM vault.files f CROSS JOIN generate_series(1,2) n WHERE f.id IN (secret,attachment);
-    INSERT INTO vault.secrets(document_id,data) VALUES (selected,'{"fieldname":"valueonly"}');
+    INSERT INTO vault.secrets(document_id,data) VALUES (selected,'{"fieldname":"v1:0000000000000000:valueonly"}');
     -- Ensure the page probe runs, including with the forced generic plan.
     INSERT INTO context.documents(space,title)
         SELECT 'window_owner','Memo '||n FROM generate_series(1,80) n;

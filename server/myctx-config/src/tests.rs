@@ -22,6 +22,8 @@ fn minimal_secrets() -> RuntimeSecrets {
         introspection_client_secret_path: None,
         sources_key: None,
         sources_key_path: None,
+        secrets_key: None,
+        secrets_key_path: None,
         embedding_profiles: Default::default(),
         store_secrets: HashMap::new(),
     }
@@ -2681,5 +2683,37 @@ required_scopes = ["openid"]
             .map(url::Url::as_str),
         Some("http://127.0.0.1:8080/oauth/introspect")
     );
+    Ok(())
+}
+
+#[test]
+fn a_malformed_secrets_key_is_refused() -> Result<()> {
+    let blob_dir = tempfile::tempdir()?;
+    let config = |allow_secrets: bool, key: Option<&str>| {
+        let toml = format!(
+            r#"
+[server]
+public_base_url = "https://ctx.example.com"
+allow_secrets = {allow_secrets}
+
+[auth.provider]
+issuer = "https://auth.example.com/auth/v1"
+client_id = "myctx-console"
+
+[files]
+blob_dir = "{}"
+"#,
+            blob_dir.path().display()
+        );
+        let mut secrets = minimal_secrets();
+        secrets.secrets_key = key.map(SecretString::from);
+        Config::from_toml_and_secrets(&toml, secrets)?.verify_runtime_prereqs()
+    };
+    config(false, None)?;
+    config(true, Some(&"a5".repeat(32)))?;
+    // Commands such as `sync-sources` do not need it. `serve` and `doctor` check for it.
+    config(true, None)?;
+    assert!(config(true, Some("too-short")).is_err());
+    assert!(config(false, Some("too-short")).is_err());
     Ok(())
 }

@@ -359,7 +359,7 @@ max_initial_messages = 25
         );
 
         let sources_key_hex = "a5".repeat(32);
-        let mut secrets = RuntimeSecrets::empty_for_db_url(proxy_url.clone());
+        let mut secrets = default_test_runtime_secrets(proxy_url.clone(), HashMap::new());
         secrets.sources_key = Some(SecretString::from(sources_key_hex));
         secrets.embedding_profiles = profiles;
         let config = Arc::new(Config::from_toml_and_secrets(&toml, secrets)?);
@@ -716,6 +716,7 @@ pub fn default_test_runtime_secrets(
     store_secrets: HashMap<StoreName, StoreSecrets>,
 ) -> RuntimeSecrets {
     let mut secrets = RuntimeSecrets::empty_for_db_url(db_url);
+    secrets.secrets_key = Some(SecretString::from("5e".repeat(32)));
     secrets.store_secrets = store_secrets;
     secrets
 }

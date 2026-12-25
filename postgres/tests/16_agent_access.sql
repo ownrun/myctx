@@ -39,7 +39,7 @@ BEGIN
   INSERT INTO context.document_circles(document_id,circle,access) VALUES
     (shared,'agent_selected','read'),(shared,'agent_hidden','read'),(hidden,'agent_hidden','read');
   INSERT INTO context.document_links(from_id,to_id,relation) VALUES(direct,hidden,'evidence_for');
-  INSERT INTO vault.secrets(document_id,data) VALUES(direct,'{"pin":"123","sibling":"abc"}'),(hidden,'{"pin":"456"}'),(shared,'{"pin":"789"}');
+  INSERT INTO vault.secrets(document_id,data) VALUES(direct,'{"pin":"v1:0000000000000000:123","sibling":"v1:0000000000000000:abc"}'),(hidden,'{"pin":"v1:0000000000000000:456"}'),(shared,'{"pin":"v1:0000000000000000:789"}');
   INSERT INTO vault.files(document_id,filename,mime_type,data) VALUES
     (direct,'visible.txt','text/plain','visible'),(hidden,'hidden.txt','text/plain','hidden');
 
@@ -121,7 +121,7 @@ BEGIN
   PERFORM set_config('myctx.agent_id',aid,true);
   PERFORM set_config('myctx.scopes','context:read',true);
   answer := vault.request_secret_key(direct,'pin',(pending->>'request_id')::uuid);
-  IF answer IS DISTINCT FROM '{"status":"approved","key":"pin","value":"123"}'::jsonb
+  IF answer IS DISTINCT FROM '{"status":"approved","key":"pin","value":"v1:0000000000000000:123"}'::jsonb
      OR vault.request_secret_key(direct,'sibling',NULL)->>'status' <> 'pending' THEN
     RAISE EXCEPTION 'approval did not release exactly one key'; END IF;
 

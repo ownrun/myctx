@@ -1,7 +1,7 @@
 # Keep access rules in PostgreSQL, move the rest out
 
 **Accepted.** Built so far: the refusal of a missing assistant, the list of
-allowed functions and the rules for sources
+allowed functions, the rules for sources and the encryption of secret values
 
 ## 1. Context
 
@@ -18,8 +18,8 @@ Should the rules leave the database as well?
   documents, lists, links and approval requests to other users.
 - They do not protect against someone who controls the server or its database
   password. The server tells PostgreSQL who the user is.
-- Secret values and their history are stored as readable JSON. A database backup
-  contains them, wherever access is checked.
+- Secret values and their history were stored as readable JSON. A database backup
+  contained them, wherever access is checked.
 
 ## 2. Decision
 
@@ -53,6 +53,11 @@ Should the rules leave the database as well?
     compares it to decide which approvals end. If Rust encrypted every field
     again, all approvals on the document would end and people would have to
     approve again.
+  - PostgreSQL refuses a value that is not encrypted, and the server does not
+    start while one remains. An owner command converts existing values. This
+    leaves one way to store and read them.
+  - Each value names its key, and the server does not start with a different
+    one. Replacing the key is not possible yet.
 
 ## 3. Alternatives
 

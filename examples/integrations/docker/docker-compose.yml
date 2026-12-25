@@ -48,6 +48,7 @@ services:
       MYCTX_CONFIG: /etc/myctx/config.toml
       MYCTX_DB_URL_FILE: /etc/myctx/db_url
       # Set provider client_secret_env / introspection_client_secret_env vars as needed.
+      # MYCTX_SECRETS_KEY_FILE: /etc/myctx/secrets_key
       # MYCTX_SOURCES_KEY_FILE: /etc/myctx/sources_key
       RUST_LOG: info,myctx=info,sqlx=warn
     volumes:
@@ -57,6 +58,8 @@ services:
       # Use an explicit target outside Podman's /run/secrets on a read-only root.
       - source: db_url
         target: /etc/myctx/db_url
+      # - source: secrets_key
+      #   target: /etc/myctx/secrets_key
       # - source: sources_key
       #   target: /etc/myctx/sources_key
     read_only: true
@@ -78,6 +81,8 @@ secrets:
     file: ./secrets/owner_url
   db_url:
     file: ./secrets/db_url
+  # secrets_key:
+  #   file: ./secrets/secrets_key
   # sources_key:
   #   file: ./secrets/sources_key
 

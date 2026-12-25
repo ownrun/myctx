@@ -84,15 +84,15 @@ BEGIN
     END IF;
 
     SET LOCAL ROLE myctx_vault;
-    INSERT INTO vault.secrets(document_id,data) VALUES (personal,'{"one":"a"}');
+    INSERT INTO vault.secrets(document_id,data) VALUES (personal,'{"one":"v1:0000000000000000:a"}');
     RESET ROLE;
     PERFORM pg_temp.take_jobs(ARRAY[personal]);
     SET LOCAL ROLE myctx_vault;
-    UPDATE vault.secrets SET data='{"one":"b"}' WHERE document_id=personal;
+    UPDATE vault.secrets SET data='{"one":"v1:0000000000000000:b"}' WHERE document_id=personal;
     RESET ROLE;
     PERFORM pg_temp.take_jobs('{}');
     SET LOCAL ROLE myctx_vault;
-    UPDATE vault.secrets SET data='{"one":"b","two":"c"}' WHERE document_id=personal;
+    UPDATE vault.secrets SET data='{"one":"v1:0000000000000000:b","two":"v1:0000000000000000:c"}' WHERE document_id=personal;
     RESET ROLE;
     PERFORM pg_temp.take_jobs(ARRAY[personal]);
 

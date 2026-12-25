@@ -19,8 +19,8 @@ BEGIN
   INSERT INTO context.documents(space,title) VALUES('search_author','Home') RETURNING id INTO doc;
   INSERT INTO context.documents(space,title) VALUES('search_author','Other') RETURNING id INTO restricted;
   INSERT INTO vault.secrets(document_id,data) VALUES
-    (doc,'{"wifi_password":"hiddenvalue", "router":{"privatekey":"nested"}}'),
-    (restricted,'{"wifi_code":"hiddenvalue"}');
+    (doc,'{"wifi_password":"v1:0000000000000000:hiddenvalue", "router":"v1:0000000000000000:privatekey"}'),
+    (restricted,'{"wifi_code":"v1:0000000000000000:hiddenvalue"}');
   INSERT INTO vault.files(document_id,filename,mime_type,data,is_secret) VALUES
     (doc,'wifi.pdf','application/pdf','ordinary',false) RETURNING id INTO pdf;
   INSERT INTO vault.files(document_id,filename,mime_type,data,is_secret) VALUES

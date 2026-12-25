@@ -203,10 +203,10 @@ BEGIN
 
   PERFORM pg_catalog.set_config('myctx.reason', 'secret v1', true);
   INSERT INTO vault.secrets (document_id, data)
-  VALUES (v_priv_doc, '{"passport":"OLD-V1-NUM"}'::jsonb);
+  VALUES (v_priv_doc, '{"passport":"v1:0000000000000000:OLD-V1-NUM"}'::jsonb);
 
   PERFORM pg_catalog.set_config('myctx.reason', 'secret v2', true);
-  UPDATE vault.secrets SET data = '{"passport":"CURR-V2-NUM"}'::jsonb WHERE document_id = v_priv_doc;
+  UPDATE vault.secrets SET data = '{"passport":"v1:0000000000000000:CURR-V2-NUM"}'::jsonb WHERE document_id = v_priv_doc;
 
   INSERT INTO vault.files (document_id, filename, mime_type, data)
   VALUES (v_priv_doc, 'scan.pdf', 'application/pdf', decode('255044462d312e34', 'hex'));
@@ -278,7 +278,7 @@ BEGIN
   GET DIAGNOSTICS v_cnt = ROW_COUNT;
   IF v_cnt <> 0 THEN RAISE EXCEPTION 'FAIL: read-only user updated context.documents'; END IF;
 
-  UPDATE vault.secrets SET data = '{"passport":"HACKED"}'::jsonb WHERE document_id = v_priv_doc;
+  UPDATE vault.secrets SET data = '{"passport":"v1:0000000000000000:HACKED"}'::jsonb WHERE document_id = v_priv_doc;
   GET DIAGNOSTICS v_cnt = ROW_COUNT;
   IF v_cnt <> 0 THEN RAISE EXCEPTION 'FAIL: read-only user updated vault.secrets'; END IF;
 
@@ -309,7 +309,7 @@ BEGIN
   RETURNING version INTO v_ver;
   IF v_ver <> 3 THEN RAISE EXCEPTION 'FAIL: direct write member could not edit shared personal doc'; END IF;
 
-  UPDATE vault.secrets SET data = '{"passport":"POST-SHARE-V3"}'::jsonb WHERE document_id = v_priv_doc
+  UPDATE vault.secrets SET data = '{"passport":"v1:0000000000000000:POST-SHARE-V3"}'::jsonb WHERE document_id = v_priv_doc
   RETURNING version INTO v_ver;
   IF v_ver <> 3 THEN RAISE EXCEPTION 'FAIL: direct write member could not update vault.secrets'; END IF;
 

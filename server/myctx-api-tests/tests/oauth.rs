@@ -9,7 +9,7 @@ use http::{StatusCode, header};
 use jiff::Timestamp;
 use jsonwebtoken::jwk::JwkSet;
 use jsonwebtoken::{Algorithm, EncodingKey, Header, encode};
-use myctx::config::{Config, RuntimeSecrets};
+use myctx::config::Config;
 use myctx::files::{FilesState, run_gc_blobs};
 use myctx::oauth::{OAuthState, encode_identity_id, hash_token};
 use myctx::revoke_user_sessions;
@@ -18,8 +18,8 @@ use myctx::validated::UserId;
 use myctx_blobs::{BlobStore, LocalPlaintextBlobStore};
 use myctx_core::RowTimestamp;
 use myctx_test_support::fixtures::{
-    TestServer, extract_html_input_value, extract_location_url, extract_query_params,
-    extract_set_cookie_pair, header_str,
+    TestServer, default_test_runtime_secrets, extract_html_input_value, extract_location_url,
+    extract_query_params, extract_set_cookie_pair, header_str,
 };
 use myctx_test_support::mocks::ed25519_test_key;
 use reqwest::Client;
@@ -295,7 +295,7 @@ blob_dir = "{blob_dir}"
             iss2 = idp.issuer2,
             blob_dir = env.blob_dir.display(),
         );
-        let secrets = RuntimeSecrets::empty_for_db_url(env.proxy_url.clone());
+        let secrets = default_test_runtime_secrets(env.proxy_url.clone(), HashMap::new());
         let config = Arc::new(Config::from_toml_and_secrets(&toml, secrets)?);
 
         let oauth = Arc::new(OAuthState::new(config.clone(), env.pools.clone())?);

@@ -95,6 +95,8 @@ fn minimal_secrets() -> RuntimeSecrets {
         introspection_client_secret_path: None,
         sources_key: None,
         sources_key_path: None,
+        secrets_key: None,
+        secrets_key_path: None,
         embedding_profiles: Default::default(),
         store_secrets: HashMap::new(),
     }

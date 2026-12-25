@@ -86,6 +86,14 @@ impl Config {
             check_private_key_file_mode(key_path, "sources encryption key file")?;
         }
 
+        // Only `serve` and `doctor` require this key. Other commands do not read secrets.
+        let _ = self.secrets.parse_secrets_key()?;
+
+        #[cfg(unix)]
+        if let Some(ref key_path) = self.secrets.secrets_key_path {
+            check_private_key_file_mode(key_path, "secrets encryption key file")?;
+        }
+
         self.secrets
             .store_secrets
             .iter()

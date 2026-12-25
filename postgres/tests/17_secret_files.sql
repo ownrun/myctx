@@ -26,7 +26,7 @@ BEGIN
   INSERT INTO vault.files(document_id,filename,mime_type,data,is_secret)
     VALUES(doc,'pin','text/plain','second',true) RETURNING id INTO second_file;
   IF NOT context.document_has_secret(doc) THEN RAISE EXCEPTION 'missing sharing confirmation'; END IF;
-  INSERT INTO vault.secrets(document_id,data) VALUES(doc,'{"pin":"unrelated"}');
+  INSERT INTO vault.secrets(document_id,data) VALUES(doc,'{"pin":"v1:0000000000000000:unrelated"}');
 
   PERFORM set_config('myctx.scopes','vault:read,vault:write',true);
   IF EXISTS(SELECT FROM vault.files WHERE id=first_file) OR EXISTS(SELECT FROM vault.active_files WHERE id=first_file)
@@ -50,7 +50,7 @@ BEGIN
      NOT vault.decide_secret_request((field->>'review_id')::uuid,'deny') OR
      NOT vault.decide_secret_request((sibling->>'review_id')::uuid,'deny') THEN
     RAISE EXCEPTION 'mixed approvals'; END IF;
-  UPDATE vault.secrets SET data='{"pin":"updated"}' WHERE document_id=doc;
+  UPDATE vault.secrets SET data='{"pin":"v1:0000000000000000:updated"}' WHERE document_id=doc;
   PERFORM set_config('myctx.scopes','context:read',true);
   PERFORM set_config('myctx.secret_client',(ident || '{"client_id":"other"}')::text,true);
   IF EXISTS(SELECT FROM vault.redeem_secret_file(first_file,grant_id)) THEN RAISE EXCEPTION 'other client'; END IF;

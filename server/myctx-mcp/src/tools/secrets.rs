@@ -2,7 +2,9 @@ use myctx_core::error::{AppError, McpErrorCode};
 use myctx_core::types::AuthUser;
 use myctx_core::validated::{AuthScope, McpAuditReason};
 use myctx_files::ApprovedDownload;
-use myctx_store::secrets::{ApprovedSecret, SecretReply, SecretTarget, request_target};
+use myctx_store::secrets::{
+    ApprovedSecret, SecretCipher, SecretReply, SecretTarget, request_target,
+};
 use rmcp::model::CallToolResult;
 use serde_json::json;
 
@@ -37,7 +39,8 @@ pub async fn get_secret(
         )
     })?;
     ctx.secret_client = Some(client.clone());
-    let reply = request_target(&deps.pools, &ctx, document, &target, request).await?;
+    let cipher = SecretCipher::from_config(&deps.config).map_err(AppError::Internal)?;
+    let reply = request_target(&deps.pools, cipher, &ctx, document, &target, request).await?;
     let base = deps.config.server.public_base_url_trimmed();
     let result = match reply {
         SecretReply::Denied => json!({"status":"denied"}),

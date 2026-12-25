@@ -52,7 +52,7 @@ BEGIN
   VALUES ('sc_alice', 'Alice Vaulted Note', 'Has secret and file', ARRAY['vault'])
   RETURNING id INTO v_priv_secret_id;
   INSERT INTO vault.secrets (document_id, data)
-  VALUES (v_priv_secret_id, '{"api_key":"top-secret-1"}'::jsonb);
+  VALUES (v_priv_secret_id, '{"api_key":"v1:0000000000000000:top-secret-1"}'::jsonb);
   INSERT INTO vault.files (document_id, filename, mime_type, data)
   VALUES (v_priv_secret_id, 'id.pdf', 'application/pdf', decode('255044462d312e34', 'hex'));
 
@@ -70,7 +70,7 @@ BEGIN
   VALUES ('sc_alice', 'Shared RO Doc', 'Bob can read only')
   RETURNING id INTO v_shared_ro_id;
   INSERT INTO vault.secrets (document_id, data)
-  VALUES (v_shared_ro_id, '{"code":"RO-SECRET"}'::jsonb);
+  VALUES (v_shared_ro_id, '{"code":"v1:0000000000000000:RO-SECRET"}'::jsonb);
   INSERT INTO context.document_members (document_id, user_id, role)
   VALUES (v_shared_ro_id, v_bob_uid, 'read');
 
@@ -80,7 +80,7 @@ BEGIN
   VALUES ('sc_bob', 'Bob Private Secret Doc', 'Alice must never see')
   RETURNING id INTO v_bob_priv_id;
   INSERT INTO vault.secrets (document_id, data)
-  VALUES (v_bob_priv_id, '{"pin":"9999"}'::jsonb);
+  VALUES (v_bob_priv_id, '{"pin":"v1:0000000000000000:9999"}'::jsonb);
 
   -- ==========================================================================
   -- 2. acting_scopes() & has_scope(TEXT) Write-Requires-Read Lattice
@@ -363,7 +363,7 @@ BEGIN
   IF v_cnt <> 0 THEN RAISE EXCEPTION 'FAIL: vault:read saw non-vault audit_log rows (%)', v_cnt; END IF;
 
   -- Vault writes blocked under vault:read alone AND under bare vault:write!
-  UPDATE vault.secrets SET data = '{"api_key":"blocked"}'::jsonb WHERE document_id = v_priv_secret_id;
+  UPDATE vault.secrets SET data = '{"api_key":"v1:0000000000000000:blocked"}'::jsonb WHERE document_id = v_priv_secret_id;
   GET DIAGNOSTICS v_rows = ROW_COUNT;
   IF v_rows <> 0 THEN RAISE EXCEPTION 'FAIL: vault:read updated vault.secrets'; END IF;
 
@@ -378,13 +378,13 @@ BEGIN
   PERFORM pg_catalog.set_config('myctx.scopes', 'vault:write', true);
   SELECT count(*) INTO v_cnt FROM vault.secrets WHERE document_id = v_priv_secret_id;
   IF v_cnt <> 0 THEN RAISE EXCEPTION 'FAIL: bare vault:write read vault.secrets without vault:read'; END IF;
-  UPDATE vault.secrets SET data = '{"api_key":"blocked"}'::jsonb WHERE document_id = v_priv_secret_id;
+  UPDATE vault.secrets SET data = '{"api_key":"v1:0000000000000000:blocked"}'::jsonb WHERE document_id = v_priv_secret_id;
   GET DIAGNOSTICS v_rows = ROW_COUNT;
   IF v_rows <> 0 THEN RAISE EXCEPTION 'FAIL: bare vault:write updated vault.secrets without vault:read'; END IF;
 
   -- 3f. vault:read,vault:write on myctx_vault -> CAN write files only, STILL sees 0 context.documents!
   PERFORM pg_catalog.set_config('myctx.scopes', 'vault:read,vault:write', true);
-  UPDATE vault.secrets SET data = '{"api_key":"rotated-v2"}'::jsonb WHERE document_id = v_priv_secret_id;
+  UPDATE vault.secrets SET data = '{"api_key":"v1:0000000000000000:rotated-v2"}'::jsonb WHERE document_id = v_priv_secret_id;
   GET DIAGNOSTICS v_rows = ROW_COUNT;
   IF v_rows <> 0 THEN RAISE EXCEPTION 'FAIL: vault:read,vault:write updated vault.secrets'; END IF;
   SELECT count(*) INTO v_cnt FROM context.documents;
