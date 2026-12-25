@@ -79,7 +79,8 @@ More: `myctx users --help`, `myctx ownership --help`, [`config.toml`](../example
 
 1. Set `enabled = true` under `[sources]` in `config.toml`.
 2. Set `MYCTX_SOURCES_KEY_FILE` to a `0600` file holding a random 32-byte key (hex or base64), backed up separately.
-3. Restart, run `doctor`, and [verify one import](using.md#import) before automatic sync.
+3. If a mail or Paperless server has a private address, for example on your local network or Tailscale, add its host to `allowed_private_hosts` under `[sources]`, exactly as users enter it. Every user can then connect to any port on that host.
+4. Restart, run `doctor`, and [verify one import](using.md#import) before automatic sync.
 
 <a name="if-the-server-does-not-start"></a>
 

@@ -619,14 +619,6 @@ async fn verify_token_introspection(
     ext: &ExternalAsConfig,
     token: &str,
 ) -> Result<()> {
-    let introspect_url = ext
-        .introspection_url
-        .as_ref()
-        .map(Url::as_str)
-        .or(doc.introspection_endpoint.as_deref())
-        .context(
-            "auth.external_as.introspect = true but neither introspection_url nor discovered introspection_endpoint is available",
-        )?;
     let client_id = ext
         .introspection_client_id
         .as_deref()
@@ -650,11 +642,11 @@ async fn verify_token_introspection(
         Zeroizing::new(form.finish())
     };
 
-    let resp = build_oidc_request(
+    let resp = build_introspection_request(
         &state.http_client,
         &provider.config,
-        reqwest::Method::POST,
-        introspect_url,
+        ext,
+        doc.introspection_endpoint.as_deref(),
     )?
     .header(header::AUTHORIZATION, auth_hdr.as_str())
     .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
@@ -1234,18 +1226,12 @@ pub fn validate_oidc_endpoint_url(
     Ok(parsed)
 }
 
-pub fn rewrite_oidc_backend_url_for_provider(
-    target_raw: &str,
+fn rewrite_oidc_backend_url_for_provider(
+    target_url: Url,
     provider: &OidcProviderConfig,
 ) -> Result<(Url, bool)> {
     let issuer_url =
         Url::parse(provider.issuer_trimmed()).context("invalid provider issuer URL")?;
-    let target_url = validate_oidc_endpoint_url(
-        target_raw,
-        "OIDC endpoint",
-        &issuer_url,
-        provider.internal_url.is_some(),
-    )?;
 
     if let Some(ref internal_url) = provider.internal_url {
         if same_origin(&target_url, &issuer_url) {
@@ -1275,6 +1261,41 @@ pub fn build_oidc_request(
     provider: &OidcProviderConfig,
     method: reqwest::Method,
     target_url: &str,
+) -> Result<reqwest::RequestBuilder> {
+    let issuer_url =
+        Url::parse(provider.issuer_trimmed()).context("invalid provider issuer URL")?;
+    let target_url = validate_oidc_endpoint_url(
+        target_url,
+        "OIDC endpoint",
+        &issuer_url,
+        provider.internal_url.is_some(),
+    )?;
+    build_trusted_oidc_request(client, provider, method, target_url)
+}
+
+/// The operator's own `introspection_url` was validated with the configuration and may be on a
+/// private address. A discovered endpoint gets the checks for discovered URLs.
+fn build_introspection_request(
+    client: &reqwest::Client,
+    provider: &OidcProviderConfig,
+    ext: &ExternalAsConfig,
+    discovered: Option<&str>,
+) -> Result<reqwest::RequestBuilder> {
+    let method = reqwest::Method::POST;
+    if let Some(url) = &ext.introspection_url {
+        return build_trusted_oidc_request(client, provider, method, url.clone());
+    }
+    let url = discovered.context(
+        "auth.external_as.introspect = true but neither introspection_url nor discovered introspection_endpoint is available",
+    )?;
+    build_oidc_request(client, provider, method, url)
+}
+
+fn build_trusted_oidc_request(
+    client: &reqwest::Client,
+    provider: &OidcProviderConfig,
+    method: reqwest::Method,
+    target_url: Url,
 ) -> Result<reqwest::RequestBuilder> {
     let (url, forward_host) = rewrite_oidc_backend_url_for_provider(target_url, provider)?;
     let mut req = client.request(method, url);
@@ -1468,7 +1489,57 @@ pub async fn probe_oidc_discovery_and_jwks(config: &Config) -> Result<OidcProbeS
 
 #[cfg(test)]
 mod tests {
+    use myctx_core::config::RuntimeSecrets;
+
     use super::*;
+
+    #[test]
+    fn introspection_trusts_the_configured_url_but_checks_a_discovered_one() -> Result<()> {
+        let client = reqwest::Client::new();
+        let target = |configured: Option<&str>, discovered: Option<&str>| -> Result<String> {
+            let url = configured.map_or_else(String::new, |u| format!("introspection_url = {u:?}"));
+            let mut secrets = RuntimeSecrets::empty_for_db_url("postgres://127.0.0.1/context");
+            secrets.introspection_client_secret = Some(SecretString::from("test"));
+            let config = Config::from_toml_and_secrets(
+                &format!(
+                    r#"
+[server]
+public_base_url = "https://ctx.example.com"
+[auth.provider]
+id = "oidc"
+issuer = "https://id.example.com"
+internal_url = "http://login:8080"
+client_id = "myctx"
+registration = "invite_only"
+[auth.external_as]
+scopes_supported = ["context:read"]
+required_scopes = ["context:read"]
+introspect = true
+introspection_client_id = "myctx-rs"
+introspection_client_secret_env = "MYCTX_INTROSPECT_SECRET"
+{url}
+"#
+                ),
+                secrets,
+            )?;
+            let provider = config.auth.external_as_provider();
+            let ext = &config.auth.external_as;
+            let request = build_introspection_request(&client, provider, ext, discovered)?;
+            Ok(request.build()?.url().to_string())
+        };
+
+        let private = "https://10.0.0.5/introspect";
+        let loopback = "http://127.0.0.1:8080/introspect";
+        assert_eq!(target(Some(private), None)?, private);
+        assert_eq!(target(Some(loopback), None)?, loopback);
+        assert_eq!(
+            target(Some("https://id.example.com/introspect"), Some(private))?,
+            "http://login:8080/introspect"
+        );
+        assert!(target(None, Some(private)).is_err());
+        assert!(target(None, None).is_err());
+        Ok(())
+    }
 
     #[test]
     fn verified_email_preserves_complete_addresses_and_requires_a_boolean_claim() -> Result<()> {
