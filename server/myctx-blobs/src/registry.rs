@@ -9,32 +9,32 @@ use myctx_types::blob::{BlobError, BlobMeta, BlobPutResult, BlobRef, BoxFuture};
 use myctx_types::validated::StoreName;
 use tokio::io::AsyncRead;
 
-use crate::blob_store::{BlobRangeStream, BlobStore, BlobStoreAdmin, LocalFsBlobStore};
+use crate::blob_store::{BlobRangeStream, BlobStore, BlobStoreGc, LocalPlaintextBlobStore};
 use crate::encrypted_store::EncryptedStore;
 use crate::local_encrypted_store::LocalEncryptedBlobStore;
-use crate::s3_store::S3BlobStore;
+use crate::s3_store::S3EncryptedBlobStore;
 use crate::safe_fs::{StoreLockGuard, validate_local_store_dirfd_overlaps};
 
 /// Concrete backend entry managed by [`StoreRegistry`].
 #[derive(Clone, Debug)]
 enum ManagedStore {
-    LocalCas(Arc<LocalFsBlobStore>),
+    LocalPlaintext(Arc<LocalPlaintextBlobStore>),
     LocalEncrypted(Arc<LocalEncryptedBlobStore>),
-    S3Encrypted(Arc<S3BlobStore>),
+    S3Encrypted(Arc<S3EncryptedBlobStore>),
 }
 
 impl ManagedStore {
     fn as_blob_store(&self) -> Arc<dyn BlobStore> {
         match self {
-            Self::LocalCas(s) => s.clone(),
+            Self::LocalPlaintext(s) => s.clone(),
             Self::LocalEncrypted(s) => s.clone(),
             Self::S3Encrypted(s) => s.clone(),
         }
     }
 
-    fn as_admin(&self) -> Arc<dyn BlobStoreAdmin> {
+    fn as_gc(&self) -> Arc<dyn BlobStoreGc> {
         match self {
-            Self::LocalCas(s) => s.clone(),
+            Self::LocalPlaintext(s) => s.clone(),
             Self::LocalEncrypted(s) => s.clone(),
             Self::S3Encrypted(s) => s.clone(),
         }
@@ -42,7 +42,7 @@ impl ManagedStore {
 
     fn as_encrypted(&self) -> Option<EncryptedStore> {
         match self {
-            Self::LocalCas(_) => None,
+            Self::LocalPlaintext(_) => None,
             Self::LocalEncrypted(s) => Some(EncryptedStore::Local(s.clone())),
             Self::S3Encrypted(s) => Some(EncryptedStore::S3(s.clone())),
         }
@@ -50,7 +50,7 @@ impl ManagedStore {
 
     fn encryption(&self) -> Option<&StoreEncryptionConfig> {
         match self {
-            Self::LocalCas(_) => None,
+            Self::LocalPlaintext(_) => None,
             Self::LocalEncrypted(s) => Some(&s.store_config().encryption),
             Self::S3Encrypted(s) => Some(&s.store_config().encryption),
         }
@@ -58,7 +58,7 @@ impl ManagedStore {
 }
 
 /// URI-routed multi-backend blob store registry supporting permanent coexistence of at most one
-/// legacy plaintext `blob:sha256/<64-hex>` (`LocalCas`) store plus `0..N` named
+/// legacy plaintext `blob:sha256/<64-hex>` (`LocalPlaintext`) store plus `0..N` named
 /// `store:<name>/v1/<uuidv7>` encrypted stores (`LocalEncrypted` and `S3Encrypted`).
 #[derive(Clone, Debug)]
 pub struct StoreRegistry {
@@ -72,7 +72,7 @@ impl StoreRegistry {
     ///
     /// - Validates Stage 1 & Stage 2 (dirfd `(st_dev, st_ino)` + ancestor chain) namespace
     ///   non-overlap across all configured local stores.
-    /// - Opens `LocalFsBlobStore` ONLY if a `LocalCas` store is configured.
+    /// - Opens `LocalPlaintextBlobStore` ONLY if a `LocalPlaintext` store is configured.
     /// - Opens every `LocalEncrypted` store (never auto-initializing; fails closed on missing
     ///   `.myctx-store` or `store_id` mismatch) and every `S3Encrypted` store, eagerly
     ///   decrypting & commitment-verifying every generation in each store's allowlist and
@@ -82,9 +82,9 @@ impl StoreRegistry {
     }
 
     /// Open every configured store in `config.files.stores` for `migrate-blobs`: uses
-    /// [`LocalFsBlobStore::open_readonly`] for any plaintext `LocalCas` store when `dry_run` is
+    /// [`LocalPlaintextBlobStore::open_readonly`] for any `LocalPlaintext` store when `dry_run` is
     /// `true` or when that store is not the migration destination (`to_store`), ensuring
-    /// `--dry-run` and read-only source migrations never mutate a `LocalCas` directory.
+    /// `--dry-run` and read-only source migrations never mutate a `LocalPlaintext` directory.
     pub async fn open_from_config_for_migration(
         config: &Config,
         to_store: &StoreName,
@@ -94,7 +94,7 @@ impl StoreRegistry {
     }
 
     /// Open every configured encrypted store (`LocalEncrypted` and `S3Encrypted`) in `config`
-    /// without opening or mutating any plaintext `LocalCas` store (used by `verify-blobs --all-stores`).
+    /// without opening or mutating any `LocalPlaintext` store (used by `verify-blobs --all-stores`).
     pub async fn open_encrypted_stores_from_config(
         config: &Config,
     ) -> Result<Vec<(StoreName, EncryptedStore)>> {
@@ -106,7 +106,7 @@ impl StoreRegistry {
         let mut local_roots: Vec<(StoreName, PathBuf)> = Vec::new();
         for (name, store_cfg) in &config.files.stores {
             match store_cfg {
-                StoreConfig::LocalCas(local_cfg) => {
+                StoreConfig::LocalPlaintext(local_cfg) => {
                     local_roots.push((name.clone(), local_cfg.blob_dir.clone()));
                 }
                 StoreConfig::LocalEncrypted(enc_cfg) => {
@@ -135,7 +135,7 @@ impl StoreRegistry {
                     let identities = config.secrets.store_identities(name).with_context(|| {
                         format!("missing age private identities for configured store {name:?}")
                     })?;
-                    let s3 = S3BlobStore::open(
+                    let s3 = S3EncryptedBlobStore::open(
                         name.clone(),
                         (**s3_cfg).clone(),
                         &config.files,
@@ -168,14 +168,14 @@ impl StoreRegistry {
 
         for (name, store_cfg) in &config.files.stores {
             match store_cfg {
-                StoreConfig::LocalCas(local_cfg) => {
+                StoreConfig::LocalPlaintext(local_cfg) => {
                     if legacy_cas_store_name.is_some() {
-                        anyhow::bail!("multiple plaintext LocalCas stores are not supported");
+                        anyhow::bail!("multiple LocalPlaintext stores are not supported");
                     }
                     let local = if cas_readonly_for(name) {
-                        LocalFsBlobStore::open_readonly(local_cfg.blob_dir.clone())
+                        LocalPlaintextBlobStore::open_readonly(local_cfg.blob_dir.clone())
                     } else {
-                        LocalFsBlobStore::open(local_cfg.blob_dir.clone())
+                        LocalPlaintextBlobStore::open(local_cfg.blob_dir.clone())
                     }
                     .with_context(|| {
                         format!(
@@ -186,7 +186,7 @@ impl StoreRegistry {
                     })?;
                     legacy_cas_store_name = Some(name.clone());
                     local_roots.push((name.clone(), local.root().to_path_buf()));
-                    stores.insert(name.clone(), ManagedStore::LocalCas(Arc::new(local)));
+                    stores.insert(name.clone(), ManagedStore::LocalPlaintext(Arc::new(local)));
                 }
                 StoreConfig::LocalEncrypted(enc_cfg) => {
                     let identities = config.secrets.store_identities(name).with_context(|| {
@@ -217,7 +217,7 @@ impl StoreRegistry {
                     let identities = config.secrets.store_identities(name).with_context(|| {
                         format!("missing age private identities for configured store {name:?}")
                     })?;
-                    let s3 = S3BlobStore::open(
+                    let s3 = S3EncryptedBlobStore::open(
                         name.clone(),
                         (**s3_cfg).clone(),
                         &config.files,
@@ -249,32 +249,32 @@ impl StoreRegistry {
         })
     }
 
-    /// Construct a `StoreRegistry` directly from already-opened `LocalCas` and `S3Encrypted`
+    /// Construct a `StoreRegistry` directly from already-opened `LocalPlaintext` and `S3Encrypted`
     /// stores (retained for compatibility with existing callers/tests).
     pub fn from_parts(
         default_store: StoreName,
-        local: Option<(StoreName, Arc<LocalFsBlobStore>)>,
-        s3_stores: impl IntoIterator<Item = (StoreName, Arc<S3BlobStore>)>,
+        local: Option<(StoreName, Arc<LocalPlaintextBlobStore>)>,
+        s3_stores: impl IntoIterator<Item = (StoreName, Arc<S3EncryptedBlobStore>)>,
     ) -> Result<Self> {
         Self::from_all_parts(default_store, local, std::iter::empty(), s3_stores)
     }
 
-    /// Construct a `StoreRegistry` from all 3 store backend kinds (`LocalCas`, `LocalEncrypted`,
+    /// Construct a `StoreRegistry` from all 3 store backend kinds (`LocalPlaintext`, `LocalEncrypted`,
     /// and `S3Encrypted`), running Stage 2 dirfd overlap checks across local roots.
     pub fn from_all_parts(
         default_store: StoreName,
-        local_cas: Option<(StoreName, Arc<LocalFsBlobStore>)>,
+        local_plaintext: Option<(StoreName, Arc<LocalPlaintextBlobStore>)>,
         local_encrypted_stores: impl IntoIterator<Item = (StoreName, Arc<LocalEncryptedBlobStore>)>,
-        s3_stores: impl IntoIterator<Item = (StoreName, Arc<S3BlobStore>)>,
+        s3_stores: impl IntoIterator<Item = (StoreName, Arc<S3EncryptedBlobStore>)>,
     ) -> Result<Self> {
         let mut stores = BTreeMap::new();
         let mut legacy_cas_store_name = None;
         let mut local_roots: Vec<(StoreName, PathBuf)> = Vec::new();
 
-        if let Some((name, local_store)) = local_cas {
+        if let Some((name, local_store)) = local_plaintext {
             legacy_cas_store_name = Some(name.clone());
             local_roots.push((name.clone(), local_store.root().to_path_buf()));
-            stores.insert(name, ManagedStore::LocalCas(local_store));
+            stores.insert(name, ManagedStore::LocalPlaintext(local_store));
         }
         local_encrypted_stores
             .into_iter()
@@ -321,17 +321,17 @@ impl StoreRegistry {
         self.stores.contains_key(name)
     }
 
-    /// Return `true` when `name` is registered as the legacy plaintext `LocalCas` store
+    /// Return `true` when `name` is registered as the legacy `LocalPlaintext` store
     /// (`blob:sha256/*`).
     pub fn uses_legacy_cas(&self, name: &StoreName) -> bool {
-        matches!(self.stores.get(name), Some(ManagedStore::LocalCas(_)))
+        matches!(self.stores.get(name), Some(ManagedStore::LocalPlaintext(_)))
     }
 
-    /// Return `true` when `name` is backed by local disk (`LocalCas` or `LocalEncrypted`).
+    /// Return `true` when `name` is backed by local disk (`LocalPlaintext` or `LocalEncrypted`).
     pub fn is_local(&self, name: &StoreName) -> bool {
         matches!(
             self.stores.get(name),
-            Some(ManagedStore::LocalCas(_) | ManagedStore::LocalEncrypted(_))
+            Some(ManagedStore::LocalPlaintext(_) | ManagedStore::LocalEncrypted(_))
         )
     }
 
@@ -366,7 +366,7 @@ impl StoreRegistry {
                 "Blob store {name:?} is not registered on this server."
             )));
         };
-        if let ManagedStore::LocalCas(local) = managed
+        if let ManagedStore::LocalPlaintext(local) = managed
             && local.is_read_only()
         {
             return Err(BlobError::Forbidden(format!(
@@ -389,7 +389,7 @@ impl StoreRegistry {
     /// - For `LocalEncrypted`: acquires a shared flock on `<blob_dir>/.maintenance.lock` via
     ///   bounded async retry (MUST be acquired BEFORE `BlobStore::put` and held until AFTER the
     ///   PostgreSQL `vault.files` transaction commits).
-    /// - For `LocalCas` and `S3Encrypted`: returns `Ok(None)`.
+    /// - For `LocalPlaintext` and `S3Encrypted`: returns `Ok(None)`.
     pub async fn acquire_write_lock(
         &self,
         store: &StoreName,
@@ -399,7 +399,7 @@ impl StoreRegistry {
                 let guard = local_enc.acquire_write_lock().await?;
                 Ok(Some(guard))
             }
-            Some(ManagedStore::LocalCas(_) | ManagedStore::S3Encrypted(_)) => Ok(None),
+            Some(ManagedStore::LocalPlaintext(_) | ManagedStore::S3Encrypted(_)) => Ok(None),
             None => Err(BlobError::BadRequest(format!(
                 "Blob store {store:?} is not registered on this server."
             ))),
@@ -411,7 +411,7 @@ impl StoreRegistry {
         self.acquire_write_lock(&self.default_store).await
     }
 
-    /// Mount-aware readiness check across ALL registered local stores (`LocalCas` and
+    /// Mount-aware readiness check across ALL registered local stores (`LocalPlaintext` and
     /// `LocalEncrypted`) for `/readyz` (RFC 0008 Section 6.3).
     ///
     /// Re-stats every local root to confirm `(st_dev, st_ino)` matches the pinned boot descriptor,
@@ -420,7 +420,7 @@ impl StoreRegistry {
     pub fn verify_local_stores_health(&self) -> Result<(), BlobError> {
         self.stores.iter().try_for_each(|(name, managed)| {
             match managed {
-                ManagedStore::LocalCas(local) => {
+                ManagedStore::LocalPlaintext(local) => {
                     local.verify_health().map_err(|e| {
                         BlobError::Internal(anyhow::anyhow!(
                             "local CAS store {name:?} health check failed: {e:#}"
@@ -453,16 +453,16 @@ impl StoreRegistry {
         target.put(reader, max_bytes).await
     }
 
-    /// Return the single configured `LocalFsBlobStore` (`LocalCas`), if any.
-    pub fn local_store(&self) -> Option<(&StoreName, Arc<LocalFsBlobStore>)> {
+    /// Return the single configured `LocalPlaintextBlobStore` (`LocalPlaintext`), if any.
+    pub fn local_store(&self) -> Option<(&StoreName, Arc<LocalPlaintextBlobStore>)> {
         self.legacy_cas_store()
     }
 
-    /// Explicit alias for [`Self::local_store`] returning the single `LocalCas` store, if any.
-    pub fn legacy_cas_store(&self) -> Option<(&StoreName, Arc<LocalFsBlobStore>)> {
+    /// Explicit alias for [`Self::local_store`] returning the single `LocalPlaintext` store, if any.
+    pub fn legacy_cas_store(&self) -> Option<(&StoreName, Arc<LocalPlaintextBlobStore>)> {
         let name = self.legacy_cas_store_name.as_ref()?;
         match self.stores.get(name) {
-            Some(ManagedStore::LocalCas(local)) => Some((name, local.clone())),
+            Some(ManagedStore::LocalPlaintext(local)) => Some((name, local.clone())),
             _ => None,
         }
     }
@@ -481,23 +481,23 @@ impl StoreRegistry {
     ) -> impl Iterator<Item = (&StoreName, &Arc<LocalEncryptedBlobStore>)> {
         self.stores.iter().filter_map(|(name, store)| match store {
             ManagedStore::LocalEncrypted(local_enc) => Some((name, local_enc)),
-            ManagedStore::LocalCas(_) | ManagedStore::S3Encrypted(_) => None,
+            ManagedStore::LocalPlaintext(_) | ManagedStore::S3Encrypted(_) => None,
         })
     }
 
-    /// Look up a named `S3BlobStore`.
-    pub fn s3_store(&self, name: &StoreName) -> Option<Arc<S3BlobStore>> {
+    /// Look up a named `S3EncryptedBlobStore`.
+    pub fn s3_store(&self, name: &StoreName) -> Option<Arc<S3EncryptedBlobStore>> {
         match self.stores.get(name) {
             Some(ManagedStore::S3Encrypted(s3)) => Some(s3.clone()),
             _ => None,
         }
     }
 
-    /// Iterate over all registered `S3BlobStore` instances in deterministic order.
-    pub fn s3_stores(&self) -> impl Iterator<Item = (&StoreName, &Arc<S3BlobStore>)> {
+    /// Iterate over all registered `S3EncryptedBlobStore` instances in deterministic order.
+    pub fn s3_stores(&self) -> impl Iterator<Item = (&StoreName, &Arc<S3EncryptedBlobStore>)> {
         self.stores.iter().filter_map(|(name, store)| match store {
             ManagedStore::S3Encrypted(s3) => Some((name, s3)),
-            ManagedStore::LocalCas(_) | ManagedStore::LocalEncrypted(_) => None,
+            ManagedStore::LocalPlaintext(_) | ManagedStore::LocalEncrypted(_) => None,
         })
     }
 
@@ -514,9 +514,9 @@ impl StoreRegistry {
             .collect()
     }
 
-    /// Look up the [`BlobStoreAdmin`] handle for any named store (for paginated GC / CLI).
-    pub fn admin(&self, name: &StoreName) -> Option<Arc<dyn BlobStoreAdmin>> {
-        self.stores.get(name).map(ManagedStore::as_admin)
+    /// Look up the [`BlobStoreGc`] handle for any named store (for paginated GC / CLI).
+    pub fn gc(&self, name: &StoreName) -> Option<Arc<dyn BlobStoreGc>> {
+        self.stores.get(name).map(ManagedStore::as_gc)
     }
 
     fn resolve_for_ref(&self, blob_ref: &BlobRef) -> Result<Arc<dyn BlobStore>, BlobError> {
@@ -524,7 +524,7 @@ impl StoreRegistry {
             BlobRef::LocalSha256(_) => {
                 let Some(ref local_name) = self.legacy_cas_store_name else {
                     return Err(BlobError::Internal(anyhow::anyhow!(
-                        "cannot access local blob:sha256 URI because no plaintext LocalCas store is configured"
+                        "cannot access local blob:sha256 URI because no LocalPlaintext store is configured"
                     )));
                 };
                 self.store(local_name).ok_or_else(|| {
@@ -648,7 +648,7 @@ mod tests {
             .await?;
         assert_eq!(s3_put.blob_ref.store_name(), Some(&s3_fx.store_name));
 
-        // Pre-existing local blob written directly to LocalFsBlobStore is readable via registry!
+        // Pre-existing local blob written directly to LocalPlaintextBlobStore is readable via registry!
         let (_, local_store) = registry
             .local_store()
             .context("local store must be registered")?;
@@ -709,13 +709,13 @@ mod tests {
         let enc_fx =
             TestLocalEncFixture::open_new("reg3-enc", "local_enc", RecipientPolicy::PqRequired)
                 .await?;
-        let local_cas_dir = TestTempDir::uncreated("reg3-cas");
-        let local_cas_name = StoreName::try_new("local")?;
+        let local_plaintext_dir = TestTempDir::uncreated("reg3-cas");
+        let local_plaintext_name = StoreName::try_new("local")?;
 
         let toml = test_config_toml(&format!(
             "[files]\ndefault_store = \"local_enc\"\n\n\
              [files.stores.local]\ntype = \"local\"\nblob_dir = \"{}\"\n\n{}\n{}",
-            local_cas_dir.path().display(),
+            local_plaintext_dir.path().display(),
             enc_fx.toml_block(),
             s3_fx.toml_block(),
         ));
@@ -727,7 +727,7 @@ mod tests {
         let registry = StoreRegistry::open_from_config(&config).await?;
 
         assert_eq!(registry.default_store_name(), &enc_fx.store_name);
-        assert!(registry.uses_legacy_cas(&local_cas_name));
+        assert!(registry.uses_legacy_cas(&local_plaintext_name));
         assert!(!registry.uses_legacy_cas(&enc_fx.store_name));
         assert!(registry.is_local_encrypted(&enc_fx.store_name));
         assert!(registry.is_encrypted(&enc_fx.store_name));
@@ -735,10 +735,10 @@ mod tests {
         assert!(registry.encrypted_store(&enc_fx.store_name).is_some());
         assert!(registry.encrypted_store(&s3_fx.store_name).is_some());
 
-        // Write lock returns Some for LocalEncrypted, None for LocalCas and S3Encrypted
+        // Write lock returns Some for LocalEncrypted, None for LocalPlaintext and S3Encrypted
         assert!(
             registry
-                .acquire_write_lock(&local_cas_name)
+                .acquire_write_lock(&local_plaintext_name)
                 .await?
                 .is_none()
         );
@@ -758,10 +758,10 @@ mod tests {
             .await?;
         assert_eq!(enc_put.blob_ref.store_name(), Some(&enc_fx.store_name));
 
-        // Explicit puts to LocalCas and S3 also work and read back seamlessly
+        // Explicit puts to LocalPlaintext and S3 also work and read back seamlessly
         let cas_put = registry
             .put_to_store(
-                &local_cas_name,
+                &local_plaintext_name,
                 Box::pin(Cursor::new(b"hello-cas".to_vec())),
                 1024,
             )

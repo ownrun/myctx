@@ -16,7 +16,7 @@ use tokio::io::{AsyncRead, AsyncReadExt, AsyncSeekExt, AsyncWriteExt};
 use uuid::Uuid;
 
 use crate::safe_fs::{
-    SafeDir, check_local_cas_no_encrypted_artifacts, checked_metadata_effective_timestamp,
+    SafeDir, check_local_plaintext_no_encrypted_artifacts, checked_metadata_effective_timestamp,
     invalid_timestamp_sentinel,
 };
 
@@ -94,8 +94,8 @@ pub trait BlobStore: Send + Sync {
     fn delete(&self, blob_ref: &BlobRef) -> BoxFuture<'_, Result<bool, BlobError>>;
 }
 
-/// Administrative / GC paginated blob enumeration and batched cleanup interface (offline CLI only).
-pub trait BlobStoreAdmin: Send + Sync {
+/// Garbage-collection interface: paginated blob enumeration and batched cleanup (offline CLI only).
+pub trait BlobStoreGc: Send + Sync {
     /// Enumerate one page of blobs (never buffers unbounded key lists in memory).
     fn list_page(
         &self,
@@ -112,14 +112,14 @@ pub trait BlobStoreAdmin: Send + Sync {
 
 /// Server-owned local filesystem content-addressed blob store (`<root>/sha256/<hh>/<jj>/<64-hex>`).
 #[derive(Debug, Clone)]
-pub struct LocalFsBlobStore {
+pub struct LocalPlaintextBlobStore {
     root: PathBuf,
     #[cfg(unix)]
     root_dir: SafeDir,
     read_only: bool,
 }
 
-impl LocalFsBlobStore {
+impl LocalPlaintextBlobStore {
     /// Open (creating if missing) `<root>/sha256` and `<root>/.tmp` with `0700` permissions,
     /// and sweep stale `.tmp/*.part` files older than 1 hour.
     ///
@@ -127,7 +127,7 @@ impl LocalFsBlobStore {
     /// permissions, or sweeping `.tmp/`, failing closed if `.myctx-store`, `keys`, or
     /// `blobs` exists (including dangling symlinks).
     pub fn open(root: PathBuf) -> Result<Self> {
-        check_local_cas_no_encrypted_artifacts(&root)?;
+        check_local_plaintext_no_encrypted_artifacts(&root)?;
         ensure_dir_0700(&root)?;
         #[cfg(unix)]
         let root_dir = SafeDir::open_root(&root, true).with_context(|| {
@@ -148,20 +148,20 @@ impl LocalFsBlobStore {
     /// Open an existing local CAS root strictly read-only WITHOUT creating directories, changing
     /// permissions, or sweeping `.tmp/*.part`.
     ///
-    /// Enforces [`check_local_cas_no_encrypted_artifacts`] before opening and rejects all write
+    /// Enforces [`check_local_plaintext_no_encrypted_artifacts`] before opening and rejects all write
     /// or delete calls (`put`, `delete`, `delete_batch`).
     pub fn open_readonly(root: PathBuf) -> Result<Self> {
         Self::open_existing_inner(root, true)
     }
 
-    /// Open an existing local CAS root for administrative GC without creating directories,
+    /// Open an existing local CAS root for offline GC without creating directories,
     /// changing permissions, or sweeping `.tmp/*.part` prior to PostgreSQL validation.
     pub fn open_existing_for_gc(root: PathBuf) -> Result<Self> {
         Self::open_existing_inner(root, false)
     }
 
     fn open_existing_inner(root: PathBuf, read_only: bool) -> Result<Self> {
-        check_local_cas_no_encrypted_artifacts(&root)?;
+        check_local_plaintext_no_encrypted_artifacts(&root)?;
         #[cfg(unix)]
         let root_dir = SafeDir::open_root(&root, false).with_context(|| {
             format!(
@@ -205,7 +205,7 @@ impl LocalFsBlobStore {
     pub fn verify_health(&self) -> Result<()> {
         #[cfg(unix)]
         self.root_dir.verify_mount_identity()?;
-        check_local_cas_no_encrypted_artifacts(&self.root)?;
+        check_local_plaintext_no_encrypted_artifacts(&self.root)?;
         Ok(())
     }
 
@@ -235,7 +235,7 @@ impl LocalFsBlobStore {
         match blob_ref {
             BlobRef::LocalSha256(sha) => Ok(sha.as_str()),
             BlobRef::StoreV1 { store, .. } => Err(BlobError::BadRequest(format!(
-                "Remote store blob reference ({store}) cannot be served by LocalFsBlobStore."
+                "Remote store blob reference ({store}) cannot be served by LocalPlaintextBlobStore."
             ))),
         }
     }
@@ -288,7 +288,7 @@ impl Drop for TempPartGuard {
     }
 }
 
-impl BlobStore for LocalFsBlobStore {
+impl BlobStore for LocalPlaintextBlobStore {
     fn put(
         &self,
         mut reader: Pin<Box<dyn AsyncRead + Send>>,
@@ -297,7 +297,8 @@ impl BlobStore for LocalFsBlobStore {
         Box::pin(async move {
             if self.read_only {
                 return Err(BlobError::Forbidden(
-                    "LocalFsBlobStore was opened read-only and cannot accept writes.".to_string(),
+                    "LocalPlaintextBlobStore was opened read-only and cannot accept writes."
+                        .to_string(),
                 ));
             }
             let tmp_path = self.tmp_dir().join(format!("{}.part", Uuid::now_v7()));
@@ -533,7 +534,8 @@ impl BlobStore for LocalFsBlobStore {
         Box::pin(async move {
             if self.read_only {
                 return Err(BlobError::Forbidden(
-                    "LocalFsBlobStore was opened read-only and cannot delete blobs.".to_string(),
+                    "LocalPlaintextBlobStore was opened read-only and cannot delete blobs."
+                        .to_string(),
                 ));
             }
             let sha256_hex = Self::extract_local_sha256(&blob_ref)?;
@@ -547,7 +549,7 @@ impl BlobStore for LocalFsBlobStore {
     }
 }
 
-impl BlobStoreAdmin for LocalFsBlobStore {
+impl BlobStoreGc for LocalPlaintextBlobStore {
     fn list_page(
         &self,
         cursor: Option<&str>,
@@ -855,7 +857,7 @@ mod tests {
     #[tokio::test]
     async fn put_dedup_stat_range_and_delete() -> anyhow::Result<()> {
         let root = temp_root("crud");
-        let store = LocalFsBlobStore::open(root.path().to_path_buf())?;
+        let store = LocalPlaintextBlobStore::open(root.path().to_path_buf())?;
 
         let payload = b"%PDF-1.7 hello world content-addressed blob!";
         let res1 = store
@@ -909,7 +911,7 @@ mod tests {
     #[tokio::test]
     async fn put_enforces_max_bytes_and_cleans_part_file() -> anyhow::Result<()> {
         let root = temp_root("maxbytes");
-        let store = LocalFsBlobStore::open(root.path().to_path_buf())?;
+        let store = LocalPlaintextBlobStore::open(root.path().to_path_buf())?;
 
         let big = vec![b'A'; 200];
         let err = store
@@ -929,7 +931,7 @@ mod tests {
     #[tokio::test]
     async fn open_range_and_stat_reject_path_traversal_and_symlinks() -> anyhow::Result<()> {
         let root = temp_root("security");
-        let store = LocalFsBlobStore::open(root.path().to_path_buf())?;
+        let store = LocalPlaintextBlobStore::open(root.path().to_path_buf())?;
 
         // Path traversal / invalid hex rejected at BlobRef parse & blob_path boundary
         assert!(BlobRef::parse("blob:sha256/../../etc/passwd").is_none());
@@ -983,8 +985,8 @@ mod tests {
                     fs::create_dir_all(root.join(artifact))?;
                 }
                 assert!(
-                    LocalFsBlobStore::open(root.path().to_path_buf()).is_err(),
-                    "LocalFsBlobStore::open must fail closed when {artifact} exists"
+                    LocalPlaintextBlobStore::open(root.path().to_path_buf()).is_err(),
+                    "LocalPlaintextBlobStore::open must fail closed when {artifact} exists"
                 );
                 assert!(
                     !root.join("sha256").exists(),
@@ -1000,8 +1002,8 @@ mod tests {
                 fs::create_dir_all(sym_root.path())?;
                 symlink("/nonexistent/dangling-target", sym_root.join(artifact))?;
                 assert!(
-                    LocalFsBlobStore::open(sym_root.path().to_path_buf()).is_err(),
-                    "LocalFsBlobStore::open must fail closed on dangling symlink {artifact}"
+                    LocalPlaintextBlobStore::open(sym_root.path().to_path_buf()).is_err(),
+                    "LocalPlaintextBlobStore::open must fail closed on dangling symlink {artifact}"
                 );
                 assert!(!sym_root.join("sha256").exists());
                 assert!(!sym_root.join(".tmp").exists());
@@ -1011,7 +1013,7 @@ mod tests {
         // Mount/inode replacement detection via verify_health()
         let mount_root = temp_root("health-mount");
         let moved_root = temp_root("health-mount-moved");
-        let store = LocalFsBlobStore::open(mount_root.path().to_path_buf())?;
+        let store = LocalPlaintextBlobStore::open(mount_root.path().to_path_buf())?;
         store.verify_health()?;
         fs::rename(mount_root.path(), moved_root.path())?;
         fs::create_dir_all(mount_root.path())?;
@@ -1029,7 +1031,7 @@ mod tests {
         use std::os::unix::fs::PermissionsExt as _;
 
         let root = temp_root("readonly-0500");
-        let writable = LocalFsBlobStore::open(root.path().to_path_buf())?;
+        let writable = LocalPlaintextBlobStore::open(root.path().to_path_buf())?;
         let payload = b"immutable plaintext cas blob for readonly check";
         let put = writable
             .put(Box::pin(Cursor::new(payload.to_vec())), 1024)
@@ -1051,7 +1053,7 @@ mod tests {
         fs::set_permissions(&sha_dir, fs::Permissions::from_mode(0o500))?;
         fs::set_permissions(root.path(), fs::Permissions::from_mode(0o500))?;
 
-        let ro = LocalFsBlobStore::open_readonly(root.path().to_path_buf())?;
+        let ro = LocalPlaintextBlobStore::open_readonly(root.path().to_path_buf())?;
         assert!(ro.is_read_only());
 
         // Permissions and stale .tmp file MUST remain completely untouched.
@@ -1107,7 +1109,7 @@ mod tests {
 
         // Pre-mutation downgrade guard still rejects encrypted artifacts on open_readonly.
         fs::write(root.join(".myctx-store"), b"{}")?;
-        assert!(LocalFsBlobStore::open_readonly(root.path().to_path_buf()).is_err());
+        assert!(LocalPlaintextBlobStore::open_readonly(root.path().to_path_buf()).is_err());
 
         Ok(())
     }
@@ -1115,7 +1117,7 @@ mod tests {
     #[tokio::test]
     async fn put_dedup_fails_closed_when_existing_cas_file_is_damaged() -> anyhow::Result<()> {
         let root = temp_root("dedup-corrupt");
-        let store = LocalFsBlobStore::open(root.path().to_path_buf())?;
+        let store = LocalPlaintextBlobStore::open(root.path().to_path_buf())?;
         let payload = b"original healthy cas blob content 0123456789";
         let put = store
             .put(Box::pin(Cursor::new(payload.to_vec())), 1024)

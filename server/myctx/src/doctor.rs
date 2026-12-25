@@ -5,14 +5,14 @@ use std::path::{Path, PathBuf};
 use anyhow::{Context, Result};
 use myctx_blobs::{
     KeyEnvelopeBackend, LocalKeyEnvelopeBackend, MAINTENANCE_LOCK_FILE, ParsedIdentities, S3Client,
-    S3KeyEnvelopeBackend, SafeDir, check_local_cas_no_encrypted_artifacts,
-    check_local_encrypted_no_cas_artifacts, decrypt_gen_kek_envelope, read_and_validate_marker,
-    validate_local_store_dirfd_overlaps,
+    S3KeyEnvelopeBackend, SafeDir, check_local_encrypted_no_cas_artifacts,
+    check_local_plaintext_no_encrypted_artifacts, decrypt_gen_kek_envelope,
+    read_and_validate_marker, validate_local_store_dirfd_overlaps,
 };
 use secrecy::ExposeSecret as _;
 
 use crate::config::{
-    ClientAuthMethod, Config, LocalCasConfig, LocalEncryptedConfig, ProviderRegistrationMode,
+    ClientAuthMethod, Config, LocalEncryptedConfig, LocalPlaintextConfig, ProviderRegistrationMode,
     RecipientPolicy, S3StoreConfig, StoreConfig, StoreEncryptionConfig,
     verify_s3_credentials_file_modes,
 };
@@ -296,7 +296,7 @@ async fn check_postgres_and_rls(config: &Config) -> DoctorCheck {
 
 /// `[3]` Strictly read-only verification of every configured blob store in `config.files.stores`
 /// (RFC 0008 Section 6.3): NEVER creates, chmods, writes, or deletes any files.
-/// - `LocalCas`: verifies `root`, `sha256/`, `.tmp/` exist as non-symlink `0700` dirs and contain
+/// - `LocalPlaintext`: verifies `root`, `sha256/`, `.tmp/` exist as non-symlink `0700` dirs and contain
 ///   no encrypted store artifacts (`.myctx-store`, `keys`, `blobs`).
 /// - `LocalEncrypted`: verifies `root`, `keys/`, `blobs/`, `.tmp/` exist as non-symlink `0700`
 ///   dirs, no `sha256` artifact, valid `.myctx-store` (`store_id` match; warns on
@@ -330,7 +330,7 @@ pub async fn check_blob_stores(config: &Config) -> DoctorCheck {
             ""
         };
         match store_cfg {
-            StoreConfig::LocalCas(local) => match check_local_cas_store(local) {
+            StoreConfig::LocalPlaintext(local) => match check_local_plaintext_store(local) {
                 Ok(msg) => {
                     local_roots.push((store_name.clone(), local.blob_dir.clone()));
                     details.push(format!("[{store_name}{default_tag}] type=local {msg}"));
@@ -402,9 +402,9 @@ pub async fn check_blob_stores(config: &Config) -> DoctorCheck {
     }
 }
 
-fn check_local_cas_store(local: &LocalCasConfig) -> Result<String> {
+fn check_local_plaintext_store(local: &LocalPlaintextConfig) -> Result<String> {
     let root = &local.blob_dir;
-    check_local_cas_no_encrypted_artifacts(root)?;
+    check_local_plaintext_no_encrypted_artifacts(root)?;
     let root_dir = SafeDir::open_root(root, true).with_context(|| {
         format!(
             "directory {} missing, symlinked, or not mode 0700",
@@ -1268,12 +1268,12 @@ recipients = ["{pub_rec}"]
         assert_eq!(fs::read_dir(cas_dir.join(".tmp"))?.count(), 0);
         fs::set_permissions(cas_dir.join(".tmp"), fs::Permissions::from_mode(0o700))?;
 
-        // 5. Plaintext downgrade artifact (`.myctx-store` inside `LocalCas`) fails closed
+        // 5. Plaintext downgrade artifact (`.myctx-store` inside `LocalPlaintext`) fails closed
         fs::write(cas_dir.join(LOCAL_STORE_MARKER_FILE), b"{}")?;
         let c_downgrade = check_blob_stores(&cfg_clean).await;
         assert!(
             !c_downgrade.passed,
-            "encrypted marker inside LocalCas must fail closed"
+            "encrypted marker inside LocalPlaintext must fail closed"
         );
         fs::remove_file(cas_dir.join(LOCAL_STORE_MARKER_FILE))?;
 

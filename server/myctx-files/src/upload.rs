@@ -720,7 +720,7 @@ mod tests {
     use std::collections::HashMap;
 
     use anyhow::Context as _;
-    use myctx_blobs::LocalFsBlobStore;
+    use myctx_blobs::LocalPlaintextBlobStore;
     use myctx_blobs::test_helpers::test_runtime_secrets;
     use myctx_core::config::{Config, DbRole};
     use myctx_core::validated::{AuthScope, EffectiveScopes};
@@ -730,7 +730,7 @@ mod tests {
 
     type DummyUploadEnv = (
         DbPools,
-        Arc<LocalFsBlobStore>,
+        Arc<LocalPlaintextBlobStore>,
         FilesConfig,
         AuthUser,
         myctx_blobs::test_helpers::TestTempDir,
@@ -748,7 +748,7 @@ mod tests {
             std::time::Duration::from_secs(30),
         );
         let root = myctx_blobs::test_helpers::TestTempDir::uncreated("upload-test");
-        let blobs = Arc::new(LocalFsBlobStore::open(root.path().to_path_buf())?);
+        let blobs = Arc::new(LocalPlaintextBlobStore::open(root.path().to_path_buf())?);
         let toml = format!(
             r#"
 [server]

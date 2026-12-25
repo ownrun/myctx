@@ -31,7 +31,7 @@ pub mod safe_fs;
 pub mod test_helpers;
 
 pub use blob_store::{
-    BlobRangeStream, BlobStore, BlobStoreAdmin, LocalFsBlobStore, encode_hex_lower,
+    BlobRangeStream, BlobStore, BlobStoreGc, LocalPlaintextBlobStore, encode_hex_lower,
 };
 pub use crypto::{
     AuthenticatedLcb2Footer, GEN_KEK_COMMITMENT_DOMAIN, GEN_KEK_ENVELOPE_ALGORITHM,
@@ -62,7 +62,7 @@ pub use lcb2_codec::{
 };
 #[cfg(unix)]
 pub use local_encrypted_store::{
-    LOCAL_MARKER_FORMAT, LOCAL_MARKER_VERSION, LocalEncryptedAdminStore, LocalEncryptedBlobStore,
+    LOCAL_MARKER_FORMAT, LOCAL_MARKER_VERSION, LocalEncryptedBlobStore, LocalEncryptedGcStore,
     LocalInspectResult, LocalKeyEnvelopeBackend, LocalQualifyCheck, LocalQualifyReport,
     LocalRecoverResult, LocalStoreMarker, TmpSweepStats, init_local_encrypted_store,
     inspect_local_encrypted_store, open_local_key_envelope_backend_for_maintenance,
@@ -79,12 +79,12 @@ pub use s3::{
     MAX_DELETE_OBJECTS_BATCH, PutCondition, PutObjectOutput, S3Client, S3Error, S3ListedObject,
     S3QualificationReport, normalize_etag, run_s3_provider_qualification,
 };
-pub use s3_store::{S3AdminStore, S3BlobStore};
+pub use s3_store::{S3EncryptedBlobStore, S3EncryptedGcStore};
 pub use safe_fs::{
     DEFAULT_LOCK_TIMEOUT, DirIdentity, MAINTENANCE_LOCK_FILE, OpenedOrCreatedRootDir,
     PublishMethod, SafeDir, SafeEntryGuard, StoreLockGuard, StoreLockHandle, StoreLockMode,
-    WeakStoreLock, acquire_store_lock, check_local_cas_no_encrypted_artifacts,
-    check_local_encrypted_no_cas_artifacts, checked_metadata_effective_timestamp,
+    WeakStoreLock, acquire_store_lock, check_local_encrypted_no_cas_artifacts,
+    check_local_plaintext_no_encrypted_artifacts, checked_metadata_effective_timestamp,
     checked_stat_effective_timestamp, create_root_dir_0700_and_sync_parent,
     invalid_timestamp_sentinel, open_or_create_root_dir_and_sync_parent, sync_fd,
     try_acquire_shared_store_lock_sync, validate_local_store_dirfd_overlaps,

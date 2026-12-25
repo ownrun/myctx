@@ -67,7 +67,7 @@ pub fn read_marker_from_dir(root: &SafeDir) -> Result<Option<LocalStoreMarker>> 
 
 /// Read and validate `<root>/.myctx-store` against expected `store_id` and `store_name`.
 ///
-/// When `strict_store_name` is `true` (destructive `gc-blobs` via [`LocalEncryptedAdminStore`]),
+/// When `strict_store_name` is `true` (destructive `gc-blobs` via [`LocalEncryptedGcStore`]),
 /// a mismatch between `marker.initial_store_name` and `expected_store_name` fails closed.
 /// When `false` (`serve`, `verify-blobs`, `doctor`), emits a prominent warning while still
 /// requiring exact `store_id` match.

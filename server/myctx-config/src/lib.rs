@@ -28,7 +28,7 @@ pub use files::{
     DEFAULT_S3_PROVIDER_MAX_OBJECT_BYTES, DEFAULT_S3_PROVIDER_MAX_PART_BYTES,
     DEFAULT_S3_REQUEST_TIMEOUT, DEFAULT_UPLOAD_CUTOFF_BYTES, EncryptedStoreBootstrapConfig,
     EncryptedStoreCliConfig, EncryptedStoreCliTarget, EncryptionMode, FilesConfig,
-    GenerationConfig, LOCAL_STORE_MARKER_FILE, LocalCasConfig, LocalEncryptedConfig,
+    GenerationConfig, LOCAL_STORE_MARKER_FILE, LocalEncryptedConfig, LocalPlaintextConfig,
     LocalStoreQualifyConfig, MAX_IDENTITIES_BYTES, MAX_MULTIPART_CHUNKS_PER_PART,
     MAX_MULTIPART_SESSION_TTL, MAX_STORE_RECIPIENTS, MAX_UPLOAD_CUTOFF_BYTES,
     MIN_MULTIPART_CHUNKS_PER_PART, MIN_MULTIPART_SESSION_TTL, RecipientPolicy, S3SseMode,
@@ -37,7 +37,7 @@ pub use files::{
 use myctx_types::validated::StoreName;
 pub use myctx_types::validated::{DbRole, Username};
 pub use prereqs::{
-    check_local_cas_no_encrypted_artifacts, check_local_encrypted_no_cas_artifacts,
+    check_local_encrypted_no_cas_artifacts, check_local_plaintext_no_encrypted_artifacts,
     check_owner_only_file_mode, verify_s3_credentials_file_modes,
 };
 pub use quotas::{QuotaLimits, QuotaPeriod, QuotasConfig};

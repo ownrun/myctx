@@ -11,7 +11,7 @@ use myctx::http::file_links::router;
 use myctx::types::{ApprovedDownload, MintUploadRequest, UploadState, UploadTarget};
 use myctx::validated::{AgentId, AuthScope, EffectiveScopes};
 use myctx_api_tests::with_server;
-use myctx_blobs::LocalFsBlobStore;
+use myctx_blobs::LocalPlaintextBlobStore;
 use myctx_test_support::fixtures::{TestServer, with_fixture};
 use rstest::rstest;
 use tower::ServiceExt as _;
@@ -24,7 +24,7 @@ async fn replica(env: &TestServer) -> anyhow::Result<Arc<FilesState>> {
     Ok(Arc::new(FilesState::new(
         Arc::new(cfg),
         DbPools::connect(&env.config).await?,
-        Arc::new(LocalFsBlobStore::open(env.blob_dir.clone())?),
+        Arc::new(LocalPlaintextBlobStore::open(env.blob_dir.clone())?),
     )))
 }
 
