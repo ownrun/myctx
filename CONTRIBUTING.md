@@ -17,24 +17,46 @@ For substantial changes, outline the problem, alternatives, trade-offs and open 
 <a name="rust"></a>
 <a name="21-rust"></a>
 
-Build with stable Rust. Debug builds work without the web console and embed placeholder files instead. To use the console, run browser tests or make a release build, [build the console](#web-console) first. For formatting, use the pinned nightly formatter from the [verification commands](AGENTS.md#verification-commands). It leaves the default toolchain unchanged.
+Build with stable Rust. A debug build works without the web console and embeds placeholder files instead:
 
 ```sh
 cargo build --locked -p myctx
 ./target/debug/myctx --help
 ```
 
-Follow the [project rules](AGENTS.md#hard-rules) and run the [verification commands](AGENTS.md#verification-commands).
+Follow the [project rules](AGENTS.md#hard-rules). Then run the steps of the [CI](.github/workflows/ci.yml) jobs that match your change. The Backend and Frontend steps are single commands you can copy.
 
-<a name="postgresql"></a>
+| You changed | CI jobs | You need |
+| --- | --- | --- |
+| Any Rust code | Format and project rules | rustup, which installs the nightly toolchains these checks use |
+| `server/` or `postgres/` | Backend | `rustup target add wasm32-unknown-unknown` |
+| | Backend (database) | [PostgreSQL](#postgresql) |
+| `webapp/` | Frontend (lint-and-test) | The same target |
+| | Frontend (browser) | [Trunk](#web-console) and Google Chrome |
+| `domain/` | Backend and Frontend | The server and the console share this code |
+| `Cargo.toml` or `Cargo.lock` | Dependencies | `cargo-machete` and `cargo-deny` |
+| Docs or workflows | Repository | `rumdl`, Python 3.11+ and `uv` |
+
+Three checks run differently on your machine:
+
+- To fix formatting instead of only checking it, leave out `-- --check`.
+- To check characters, run `uvx --from git+https://github.com/ownrun/charlint charlint`.
+- To check that you did not edit an applied migration, run `BASE_SHA=origin/main python3 -B .github/ci/history.py`.
+
 <a name="22-postgresql"></a>
 
-- **Docs** - Keep each topic in [one guide](AGENTS.md#docs-ssot-ownership-map). Preserve anchors and run `rumdl check .` to check headings and links.
-- **Dependencies** - Run `cargo machete --with-metadata`.
-- **Database** - [Prepare a disposable PostgreSQL cluster](docs/setup.md#prepare-postgresql). Tests create databases and change cluster roles. Run SQL tests as a cluster administrator.
-- **Live tests** - Use a disposable PostgreSQL cluster. See [verification commands](AGENTS.md#verification-commands) for the baseline and pgvector suites.
-- **Search performance** - [Compare search revisions](server/myctx-api-tests/benches/README.md) using synthetic data and a local encoder.
-- **Migrations** - Check [migration reversibility](postgres/tests/postgres.rs). Test both allowed and denied access.
+### PostgreSQL
+
+The database tests create databases and change cluster roles, so use a [disposable PostgreSQL 18 cluster](docs/setup.md#prepare-postgresql) with a UTF-8 `LC_CTYPE`, such as `en_US.UTF-8`. Connect over TCP as an administrator, and run one Cargo command at a time:
+
+```sh
+export MYCTX_TEST_ADMIN_URL=postgresql://postgres:postgres@127.0.0.1:5432/postgres
+cargo test --locked -p myctx-postgres-tests -p myctx-api-tests -p myctx-files -p myctx-sources -p myctx-store --test '*' -- --include-ignored
+```
+
+- The upgrade and vector tests need pgvector. Without it, run `cargo test --locked -p myctx-postgres-tests --test postgres`.
+- For backup and restore, set `MYCTX_TEST_POSTGRES_CONTAINER` to the cluster's container ID and run `cargo test --locked -p myctx --test operations -- --ignored`.
+- To compare search speed, see the [benchmark guide](server/myctx-api-tests/benches/README.md).
 
 <a name="23-web-console"></a>
 
@@ -56,11 +78,7 @@ Build the console, then the server. Rebuild both after changing the console:
 cargo build --locked -p myctx
 ```
 
-With the console built, run the browser tests. They need Google Chrome:
-
-```sh
-cargo test --locked -p myctx-browser-tests --test wasm
-```
+Release builds and browser tests need the console built first.
 
 <a name="send-the-change"></a>
 
@@ -68,7 +86,7 @@ cargo test --locked -p myctx-browser-tests --test wasm
 
 Open a focused pull request against `main`. Include regression tests and updated guides for behavior changes. Maintainers squash-merge after CI passes.
 
-**Keep personal context out of the repository.** Never include real names, handles, email addresses, domains, hostnames, IP addresses, account IDs, encryption recipients/keys, or excerpts from live records in code, tests, docs, examples, screenshots, commit messages, or PR descriptions. Reuse the fictional [demo cast](examples/demo/dex.yaml) (`Mom`, `Dad`, `Lee`, `Harvey`) or `alice`/`bob` with reserved domains (`example.com`, `*.example`). Check `git diff` before pushing; if personal data enters a branch, rewrite it out before merging rather than hiding it in a later commit.
+This repository is public. [Keep personal data out of it](AGENTS.md#hard-rules), including commit messages and PR descriptions.
 
 ## 4. Publish a release
 
