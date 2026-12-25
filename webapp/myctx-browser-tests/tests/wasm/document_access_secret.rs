@@ -1,5 +1,5 @@
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 use anyhow::Result;
 use myctx_browser_tests::fixtures::{
@@ -8,10 +8,11 @@ use myctx_browser_tests::fixtures::{
     secret_reveal_response, signed_in_secrets_me, vault_overview,
 };
 use myctx_browser_tests::{NameMatch, RouteAction, WasmTestEnv};
+use myctx_types::{AgentName, SecretFieldKey, Username};
 use myctx_wire::circles::CirclesListResponse;
 use myctx_wire::content::{
-    PutSecretRequest, PutSecretResponse, SecretRevealRequest, SecretVersionSummary,
-    SecretVersionsResponse,
+    PutSecretRequest, PutSecretResponse, SecretReadTarget, SecretReadView, SecretReader,
+    SecretRevealRequest, SecretVersionSummary, SecretVersionsResponse,
 };
 use serde_json::json;
 use tokio::sync::{Mutex, watch};
@@ -220,6 +221,29 @@ async fn secret_panel_auto_loads_versions_and_restores_v1_behind_confirm_modal()
     )
     .await?;
 
+    let read_at = "2026-12-20T12:00:00Z".parse()?;
+    let person = Username::try_new("bob")?;
+    let key = SecretFieldKey::try_new("pin")?;
+    let agent = AgentName::try_new("Console")?;
+    let reads_loaded = Arc::new(AtomicUsize::new(0));
+    let reads_route = Arc::clone(&reads_loaded);
+    page.route(
+        format!("**/api/content/documents/{doc_id}/secret/reads"),
+        move |_| {
+            reads_route.fetch_add(1, Ordering::AcqRel);
+            let (person, key, agent) = (person.clone(), key.clone(), agent.clone());
+            async move {
+                RouteAction::json(vec![SecretReadView {
+                    read_at,
+                    person,
+                    target: SecretReadTarget::Fields(vec![key]),
+                    reader: SecretReader::Agent(agent),
+                }])
+            }
+        },
+    )
+    .await?;
+
     let secret_puts_route = Arc::clone(&secret_puts);
     page.route(
         format!("**/api/content/documents/{doc_id}/secret"),
@@ -316,6 +340,12 @@ async fn secret_panel_auto_loads_versions_and_restores_v1_behind_confirm_modal()
         .click()
         .await?;
     page.get_by_text("Secret versions").wait_for().await?;
+    page.get_by_text("Who read the secrets").wait_for().await?;
+    // An app that calls itself "Console" must not look like a read in the console.
+    page.get_by_text(NameMatch::regex("Agent: Console"))
+        .wait_for()
+        .await?;
+    assert_eq!(reads_loaded.load(Ordering::Acquire), 1);
     page.get_by_role("button", Some(NameMatch::exact("Restore")))
         .click()
         .await?;
@@ -331,6 +361,8 @@ async fn secret_panel_auto_loads_versions_and_restores_v1_behind_confirm_modal()
     page.get_by_text(NameMatch::regex("Restored vault secret from v1 as v3"))
         .wait_for()
         .await?;
+    // Restoring reads the old version, so the list loads again.
+    assert_eq!(reads_loaded.load(Ordering::Acquire), 2);
     let recorded_puts = secret_puts.lock().await.clone();
     assert_eq!(
         recorded_puts,

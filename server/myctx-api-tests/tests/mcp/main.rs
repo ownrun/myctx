@@ -2,6 +2,7 @@ mod circles_and_links;
 mod console_circles_api;
 mod core_flows;
 mod email_and_archive;
+mod secret_visibility;
 mod sources_and_preview;
 
 use anyhow::Result;
@@ -37,6 +38,21 @@ async fn tools_and_row_level_access() -> Result<()> {
         core_flows::tools_and_rls(env, &env.alice_jwt()?, &env.bob_jwt()?, &env.kid_jwt()?).await
     })
     .await
+}
+
+#[tokio::test]
+async fn secret_requests_and_reads() -> Result<()> {
+    with_server(async |env| secret_visibility::requests_and_reads(env).await).await
+}
+
+#[tokio::test]
+async fn secret_requests_skip_old_history() -> Result<()> {
+    with_server(async |env| secret_visibility::requests_skip_old_history(env).await).await
+}
+
+#[tokio::test]
+async fn new_agents_start_limited() -> Result<()> {
+    with_server(async |env| secret_visibility::new_agents_start_limited(env).await).await
 }
 
 #[tokio::test]

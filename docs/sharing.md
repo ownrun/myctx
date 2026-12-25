@@ -58,6 +58,8 @@ Open **Agents** and choose an assistant. If it is missing, run `orient` in that 
 
 A selection never gives the assistant more access than you have. It can still edit selected documents if permitted. Creating documents, changing sharing and using external sources are disabled while a selection is in effect. Existing copies and earlier chat responses remain available to their recipients.
 
+Turn on **Limit new agents** to start every agent that connects for the first time with an empty selection. It finds nothing until you select documents for it. Agents that already connected keep their access.
+
 Limits apply across devices using the same sign-in and client registration. Use **Rename** for a label you recognize. A new registration starts with its own sign-in permissions. **Unidentified apps** share one limit per sign-in and can only receive single-use secret approvals.
 
 <a name="3-record-roles-and-circle-roles"></a>
@@ -143,13 +145,15 @@ Ask your assistant to open the file. Check the filename, document and assistant 
 
 ### 4.2 Approve a field
 
-When you ask for a secret field, the agent requests one top-level key with `get_secret`. Follow the approval link or open **Secrets** and choose **Review**. Check that the agent, document and field match your request. An object or array includes all its nested values. Choose **Deny** to stop the request. After **Allow once**, have the agent retry with the same `id`, `key` and returned `request_id`. Each successful read is audited.
+When you ask for a secret field, the agent requests one top-level key with `get_secret`. Follow the approval link or open **Secrets** and choose **Review**. Check that the agent, document and field match your request. If the document was renamed since the secret was saved or shared with you, the request also shows the earlier title. An object or array includes all its nested values. Choose **Deny** to stop the request. After **Allow once**, have the agent retry with the same `id`, `key` and returned `request_id`. Each successful read is audited.
 
 **Always allow** lets the same OAuth client read that field across chats, token renewals and server restarts. This includes every device where you use the same account and client ID. Later reads omit the original `request_id`. Each read still requires a valid token and access to the document. Revoking the grant, changing that field or losing your last route to the document ends access. Editing another field preserves access. Deleting and recreating a field or restoring an earlier value requires a new decision. Sharing the document again requires a fresh approval. Revocation cannot erase an answer already delivered.
 
 Open **Details** to check the client ID, provider and self-reported name. Two registrations with the same reported name get separate defaults, such as **Pi** and **Pi 2**. Linked sign-ins get separate entries even when they use the same client ID. The number cannot tell you which machine sent a request.
 
 Open **Agents**, select an agent and choose **Rename** to give it a name you recognize. Names are private to your account. Renaming does not change access. **Forget** releases an unused name when the agent has no unexpired tokens, limits, requests or grants left. Its audit history stays intact.
+
+If you own a document, open its **Vault secret** panel to see who read its secrets, when, and whether they used the console or an agent. It shows the latest reads since you got access. Opening a secret file in the console is not recorded. Other owners of the document see your reads too.
 
 You can review your approvals from either direction. Neither view reveals secret values.
 

@@ -39,6 +39,12 @@ Inviting someone to a circle or restoring it now asks first when a document in t
 
 An assistant needs `context:write` to sync mail or turn on automatic sync, and `vault:write` if the source saves attachments. Sign in again with these scopes if an assistant should sync mail.
 
+A request to read a secret now also shows the document's earlier title if it was renamed since the secret was saved or shared with you.
+
+Owners of a document now see who read its secrets, when and through which agent. This includes reads from before the upgrade that are still in the logs. Opening a secret file in the console is not recorded.
+
+Turn on **Limit new agents** under **Agents** to give agents that connect for the first time no access until you select documents for them.
+
 Each person who becomes a joint owner of a document now has an entry in the audit log.
 
 `myctx users merge` keeps the dates on which the old account got access. Before, the merged account could lose sight of older versions.

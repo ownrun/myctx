@@ -14,7 +14,7 @@ use std::time::Duration;
 use myctx_types::{AgentId, AgentName, CircleName, OidcProviderId, Username};
 use myctx_wire::agents::{
     AgentDocumentsPage, AgentDocumentsQuery, AgentLimitsRequest, AgentView, InactiveAgentView,
-    SecretApprovalView,
+    NewAgentDefaults, SecretApprovalView,
 };
 use myctx_wire::auth::{
     AuthInfoResponse, AuthProvidersResponse, LinkIdentityPayload, LinkIdentityResponse,
@@ -37,7 +37,7 @@ use myctx_wire::content::{
     DocumentDetailQuery, DocumentsQuery, FileProtectionRequest, FileVersionsResponse, FilesQuery,
     FilesResponse, MultipartInitRequest, MultipartInitResponse, MultipartPartResponse,
     MultipartStatusResponse, PutSecretRequest, PutSecretResponse, RestoreFileVersionResponse,
-    SecretRevealRequest, SecretRevealResponse, SecretVersionsResponse,
+    SecretReadView, SecretRevealRequest, SecretRevealResponse, SecretVersionsResponse,
     UpdateContentDocumentRequest, UploadedFileView, VersionDetailQuery,
 };
 use myctx_wire::sources::{
@@ -635,6 +635,12 @@ impl ConsoleApi {
         )))
     }
 
+    pub fn document_secret_reads(&self, id: Uuid) -> ApiCall<Vec<SecretReadView>> {
+        self.call(ApiRequest::get(format!(
+            "/api/content/documents/{id}/secret/reads"
+        )))
+    }
+
     pub fn files(&self, query: &FilesQuery) -> ApiCall<FilesResponse> {
         self.call(ApiRequest::get(build_files_path(query)))
     }
@@ -898,6 +904,14 @@ impl ConsoleApi {
 
     pub fn agents(&self) -> ApiCall<Vec<AgentView>> {
         self.call(ApiRequest::get("/api/agents"))
+    }
+
+    pub fn agent_defaults(&self) -> ApiCall<NewAgentDefaults> {
+        self.call(ApiRequest::get("/api/agent-defaults"))
+    }
+
+    pub fn set_agent_defaults(&self, req: &NewAgentDefaults) -> ApiCall<NewAgentDefaults> {
+        self.call(ApiRequest::put("/api/agent-defaults").json(req))
     }
 
     pub fn agent_documents(

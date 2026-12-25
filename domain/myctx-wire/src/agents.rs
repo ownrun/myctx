@@ -101,6 +101,13 @@ pub struct AgentLimitsRequest {
     pub circles: Vec<CircleName>,
 }
 
+/// Whether agents that connect for the first time start without access to any document.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct NewAgentDefaults {
+    pub limited: bool,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct InactiveAgentView {
     pub agent_id: AgentId,
@@ -137,4 +144,7 @@ pub struct SecretApprovalView {
     pub available: bool,
     #[serde(default)]
     pub nested: Option<bool>,
+    /// The title when the secret was saved or shared with this person, if it changed since.
+    #[serde(default)]
+    pub earlier_title: Option<String>,
 }

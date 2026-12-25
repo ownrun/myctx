@@ -1,4 +1,5 @@
 mod model;
+mod reads;
 #[cfg(test)]
 mod tests;
 
@@ -25,6 +26,7 @@ use self::model::{
     MAX_KEY_CHARS, MAX_SECRET_FIELDS, SECRET_AUTOHIDE_SECS, SecretFieldRow,
     granted_agents_by_field, secret_data_to_rows, validate_secret_rows,
 };
+use self::reads::SecretReads;
 use crate::routes::FlashMessage;
 
 #[component]
@@ -240,6 +242,21 @@ pub fn SecretPanel(
         }
     });
 
+    // Load the reads again after each read made here.
+    let (reads_made, set_reads_made) = signal(0_u32);
+    Effect::new(move |before: Option<()>| {
+        if revealed.get().is_some() && before.is_some() {
+            set_reads_made.update(|n| *n += 1);
+        }
+    });
+    let owned_secret = Memo::new(move |_| {
+        let read_here = reads_made.get();
+        doc.with(|d| {
+            (d.has_secret && d.can_reveal_secret && d.my_access == "owner")
+                .then_some((d.id, read_here))
+        })
+    });
+
     let do_reveal = move |version: Option<i32>, open_editor_after: bool| {
         let Some(client) = api_store.try_get_value() else {
             return;
@@ -431,7 +448,10 @@ pub fn SecretPanel(
                         },
                     )
                     .await
-                    .map(|r| r.data)
+                    .map(|r| {
+                        let _ = set_reads_made.try_update(|n| *n += 1);
+                        r.data
+                    })
             };
             if !alive_tok.load(Ordering::Acquire) {
                 return;
@@ -981,6 +1001,10 @@ pub fn SecretPanel(
                     </section>
                 }.into_any()
             }}
+
+            {move || owned_secret.get().and_then(|(document_id, _)| {
+                api_store.try_get_value().map(|api| view! { <SecretReads api document_id on_auth_err /> })
+            })}
 
             {move || restore_modal_spec.get().map(|spec| view! {
                 <ConfirmModal

@@ -1,7 +1,10 @@
 use std::fmt;
 
+use jiff::Timestamp;
 pub use myctx_types::FileStorageKind;
-use myctx_types::{AgentName, LinkRelation, Sha256Hex, ShortDescription, UploadFilename};
+use myctx_types::{
+    AgentName, LinkRelation, SecretFieldKey, Sha256Hex, ShortDescription, UploadFilename, Username,
+};
 use serde::{Deserialize, Serialize};
 use strum::{AsRefStr, Display, EnumString, IntoStaticStr, VariantArray};
 use uuid::Uuid;
@@ -465,6 +468,33 @@ pub struct SecretVersionsResponse {
     pub document_id: Uuid,
     pub latest_version: Option<i32>,
     pub versions: Vec<SecretVersionSummary>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SecretReadTarget {
+    Fields(Vec<SecretFieldKey>),
+    /// The name is missing once the file is gone.
+    File(Option<UploadFilename>),
+}
+
+/// How a person read a secret. An app chooses its own name, so the other cases are not names.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SecretReader {
+    Console,
+    Agent(AgentName),
+    RemovedAgent,
+    UnidentifiedApp,
+}
+
+/// One read of a secret, for the document's owners.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SecretReadView {
+    pub read_at: Timestamp,
+    pub person: Username,
+    pub target: SecretReadTarget,
+    pub reader: SecretReader,
 }
 
 #[derive(Clone, PartialEq, Serialize, Deserialize)]

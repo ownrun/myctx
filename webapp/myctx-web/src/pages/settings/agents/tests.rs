@@ -203,6 +203,7 @@ fn formats_independent_direct_and_circle_inclusion_and_merges_approval_only_agen
         expires_at: None,
         available: true,
         nested: None,
+        earlier_title: None,
     };
     let merged = merge_directory_entries(&[agent], &[approval_only]);
     assert_eq!(merged.len(), 2);

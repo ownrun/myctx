@@ -2,6 +2,7 @@ use std::fmt;
 
 use jiff::Timestamp;
 use myctx_core::RowTimestamp;
+use myctx_core::audit::AUDIT_ACTOR_UI;
 use myctx_core::db::{DbPools, TxContext};
 use myctx_core::error::{AppError, McpErrorCode};
 use myctx_core::validated::SecretFieldKey;
@@ -372,6 +373,63 @@ pub async fn list_secret_versions(
         .await
 }
 
+pub struct SecretRead {
+    pub read_at: Timestamp,
+    pub person: String,
+    /// Missing for a file.
+    pub keys: Option<Vec<String>>,
+    pub filename: Option<String>,
+    pub in_console: bool,
+    pub agent_id: Option<String>,
+    pub agent_name: Option<String>,
+}
+
+/// List who read the document's secrets. Only its owners may see this.
+pub async fn secret_reads(
+    pools: &DbPools,
+    ctx: &TxContext,
+    document_id: Uuid,
+) -> Result<Vec<SecretRead>, AppError> {
+    pools
+        .with_user_tx(ctx, move |tx| {
+            Box::pin(async move {
+                let access: i16 = sqlx::query_scalar("SELECT context.my_document_access($1)")
+                    .bind(document_id)
+                    .fetch_one(&mut **tx)
+                    .await
+                    .map_err(AppError::from_sqlx)?;
+                match access {
+                    0 => Err(AppError::tool(
+                        McpErrorCode::NotFound,
+                        "Document not found.",
+                    )),
+                    1 | 2 => Err(AppError::tool(
+                        McpErrorCode::OwnerAccessRequired,
+                        "Only a document owner can see who read its secrets.",
+                    )),
+                    _ => Ok(sqlx::query("SELECT * FROM vault.secret_reads($1,$2)")
+                        .bind(document_id)
+                        .bind(AUDIT_ACTOR_UI)
+                        .fetch_all(&mut **tx)
+                        .await
+                        .map_err(AppError::from_sqlx)?
+                        .into_iter()
+                        .map(|row| SecretRead {
+                            read_at: row.timestamp("read_at"),
+                            person: row.get("person"),
+                            keys: row.get("keys"),
+                            filename: row.get("filename"),
+                            in_console: row.get("in_console"),
+                            agent_id: row.get("agent_id"),
+                            agent_name: row.get("agent_name"),
+                        })
+                        .collect()),
+                }
+            })
+        })
+        .await
+}
+
 /// Create or update a document's vault secret with write-access check, `FOR SHARE` parent lock,
 /// optional optimistic version check (supporting `expected_version == Some(0)` for create-only),
 /// and metadata-only return value.
@@ -673,17 +731,8 @@ pub async fn remember_client_name(
         .await
 }
 
-/// Console-only metadata. Never return the MCP nonce, token binding, or a secret value.
-pub async fn approvals(
-    pools: &DbPools,
-    ctx: &TxContext,
-    document_id: Option<Uuid>,
-) -> Result<Vec<Value>, AppError> {
-    pools
-        .with_user_tx(ctx, move |tx| {
-            Box::pin(async move {
-                sqlx::query_scalar(
-                    "SELECT jsonb_build_object(
+/// Pending and granted reads. The tests check how many history entries it reads.
+pub const APPROVALS: &str = "SELECT jsonb_build_object(
                 'id', a.id, 'document_id', a.document_id, 'title', i.title, 'space', i.space,
                 'key', coalesce(a.key_name,f.filename,'Unavailable file'), 'file_id',a.file_id, 'issuer', n.issuer, 'client_id', n.client_id,
                 'connection_id', encode(sha256(convert_to(a.binding,'UTF8')),'hex'),
@@ -698,7 +747,8 @@ pub async fn approvals(
                 'granted_at', a.granted_at,
                 'expires_at', CASE WHEN a.decision <> 'always' THEN a.request_until END,
                 'available', (f.id IS NOT NULL OR coalesce(s.data ? a.key_name, false)) AND i.archived_at IS NULL,
-                'nested', jsonb_typeof(s.data -> a.key_name) IN ('object', 'array'))
+                'nested', jsonb_typeof(s.data -> a.key_name) IN ('object', 'array'),
+                'earlier_title', CASE WHEN a.decision = 'pending' THEN nullif(past.title,i.title) END)
                 || CASE WHEN a.reported_name IS NULL THEN '{}'::jsonb
                         ELSE jsonb_build_object('reported_name', a.reported_name) END
              FROM vault.secret_approvals a
@@ -707,15 +757,37 @@ pub async fn approvals(
              LEFT JOIN context.documents i ON i.id = a.document_id
              LEFT JOIN vault.secrets s ON s.document_id = i.id AND coalesce((s.key_versions ->> a.key_name)::integer,s.version) = a.secret_version
              LEFT JOIN vault.files f ON f.document_id=i.id AND f.id=a.file_id AND f.is_secret AND f.archived_at IS NULL
+             -- The first change after the secret was saved, or after this person got access, still has
+             -- the title from before it. Later renames cannot hide it. The start time is a
+             -- subquery so that the index skips older entries, which an agent could pile up.
+             LEFT JOIN LATERAL (
+               SELECT coalesce(l.old_data ->> 'title', l.new_data ->> 'title') AS title
+               FROM context.audit_log l
+               WHERE a.decision = 'pending' AND l.document_id = i.id AND l.table_name = 'context.documents'
+                 AND l.action = 'UPDATE' AND l.changed_at > (SELECT greatest(context.my_document_added_at(i.id), f.created_at,
+                   (SELECT v.changed_at FROM vault.secret_versions v
+                    WHERE v.document_id = i.id AND v.version = a.secret_version)))
+                 AND coalesce(l.old_data ->> 'title', l.new_data ->> 'title') IS NOT NULL
+               ORDER BY l.changed_at, l.id LIMIT 1) past ON true
              WHERE (a.decision = 'always' OR a.request_until > now())
                AND ($1::uuid IS NULL OR (a.document_id = $1 AND a.decision <> 'pending'))
                AND (a.decision = 'pending' OR f.id IS NOT NULL OR s.version IS NOT NULL OR i.id IS NULL)
-             ORDER BY (a.decision = 'pending') DESC, a.requested_at DESC",
-                )
-                .bind(document_id)
-                .fetch_all(&mut **tx)
-                .await
-                .map_err(AppError::from_sqlx)
+             ORDER BY (a.decision = 'pending') DESC, a.requested_at DESC";
+
+/// Console-only metadata. Never return the MCP nonce, token binding, or a secret value.
+pub async fn approvals(
+    pools: &DbPools,
+    ctx: &TxContext,
+    document_id: Option<Uuid>,
+) -> Result<Vec<Value>, AppError> {
+    pools
+        .with_user_tx(ctx, move |tx| {
+            Box::pin(async move {
+                sqlx::query_scalar(APPROVALS)
+                    .bind(document_id)
+                    .fetch_all(&mut **tx)
+                    .await
+                    .map_err(AppError::from_sqlx)
             })
         })
         .await
@@ -726,7 +798,10 @@ pub async fn inactive_agents(pools: &DbPools, ctx: &TxContext) -> Result<Vec<Val
     pools.with_user_tx(ctx, |tx| Box::pin(async move {
         sqlx::query_scalar(
             "SELECT jsonb_build_object('agent_id',g.agent_id,'name',coalesce(g.custom_name,g.default_name))
-             FROM vault.agents g WHERE g.default_name IS NOT NULL AND NOT g.selected_only
+             FROM vault.agents g WHERE g.default_name IS NOT NULL AND NOT (g.selected_only AND NOT (
+               vault.new_agents_limited()
+               AND NOT EXISTS (SELECT FROM vault.agent_documents d WHERE d.user_id = g.user_id AND d.agent_id = g.agent_id)
+               AND NOT EXISTS (SELECT FROM vault.agent_circles c WHERE c.user_id = g.user_id AND c.agent_id = g.agent_id)))
              AND g.files_enabled AND NOT EXISTS (
                SELECT FROM vault.agent_scopes s WHERE s.user_id = g.user_id
                  AND s.agent_id = g.agent_id AND s.expires_at > now()

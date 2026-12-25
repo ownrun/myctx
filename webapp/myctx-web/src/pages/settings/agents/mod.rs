@@ -1,3 +1,4 @@
+mod defaults;
 mod model;
 #[cfg(test)]
 mod tests;
@@ -20,6 +21,7 @@ use myctx_wire::agents::{
 };
 use uuid::Uuid;
 
+use self::defaults::NewAgentLimit;
 use self::model::*;
 use super::approvals::{
     SecretApprovalsView, SharedApprovals, access_agent_id, agent_label, group_approvals_by_agent,
@@ -882,6 +884,10 @@ pub fn AgentsSettingsView(
                         })
                     />
                 }))}
+
+                <Show when=move || selected_agent_id.get().is_none()>
+                    {move || api_store.try_get_value().map(|api| view! { <NewAgentLimit api on_auth_err /> })}
+                </Show>
 
                 {move || action_error.get().map(|err| view! {
                     <FlashError
