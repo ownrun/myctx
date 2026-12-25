@@ -2,6 +2,7 @@
 -- test administrator. Keep the same candidates for every page size.
 \set ON_ERROR_STOP on
 BEGIN;
+SET LOCAL myctx.caller = 'background';
 SELECT context.search_set_languages(ARRAY['english']::regconfig[]);
 INSERT INTO context.users(username) VALUES ('preview_reader') RETURNING id AS reader \gset
 -- Simulate persisting offsets and lexical vectors on writes. This table

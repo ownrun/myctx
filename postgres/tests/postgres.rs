@@ -109,6 +109,8 @@ async fn transactional_sql() -> Result<()> {
                         .as_ref(),
                 )
                 .env("PGDATABASE", &db.name)
+                // Most suites use ordinary scopes without an assistant.
+                .env("PGOPTIONS", "-c myctx.caller=background")
                 .args(["-X", "-v", "ON_ERROR_STOP=1", "-f"])
                 .arg(&suite)
                 .output()

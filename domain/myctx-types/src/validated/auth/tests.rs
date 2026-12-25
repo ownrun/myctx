@@ -348,3 +348,12 @@ fn effective_scopes_tracks_validated_agent_id() -> Result<(), Box<dyn std::error
     assert!(AgentId::try_new("not-hex").is_err());
     Ok(())
 }
+
+#[test]
+fn only_an_explicit_label_marks_background_work() -> Result<(), InvalidScopeCombination> {
+    let scopes = EffectiveScopes::from_external_scope_str("context:read")?;
+    assert!(!scopes.is_background());
+    assert!(!EffectiveScopes::console_full().is_background());
+    assert!(scopes.for_background().is_background());
+    Ok(())
+}

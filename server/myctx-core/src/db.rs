@@ -1776,6 +1776,7 @@ impl DbPools {
                    pg_catalog.set_config('role', 'myctx_vault', true),
                    pg_catalog.set_config('myctx.user_id', $1, true),
                    pg_catalog.set_config('myctx.scopes', $2, true),
+                   pg_catalog.set_config('myctx.caller', 'background', true),
                    pg_catalog.set_config('search_path', 'pg_catalog, context, public', true)",
             )
             .bind(bad_guc)
@@ -2232,7 +2233,8 @@ where
            pg_catalog.set_config('myctx.reason', COALESCE($7, ''), true),
            pg_catalog.set_config('myctx.quotas', $8, true) IS NOT NULL,
            pg_catalog.set_config('myctx.secret_client', $9, true),
-           pg_catalog.set_config('myctx.agent_id', COALESCE($10, ''), true)
+           pg_catalog.set_config('myctx.agent_id', COALESCE($10, ''), true),
+           pg_catalog.set_config('myctx.caller', $11, true)
          FROM mcp.users_ro u
          WHERE u.user_id = $1 AND u.enabled = TRUE
          LIMIT 1",
@@ -2252,6 +2254,11 @@ where
             .unwrap_or_default(),
     )
     .bind(ctx.scopes.agent_id().map(crate::validated::AgentId::as_str))
+    .bind(if ctx.scopes.is_background() {
+        "background"
+    } else {
+        ""
+    })
     .fetch_optional(&mut *tx)
     .await
     {

@@ -187,7 +187,8 @@ async fn index_one(
     user: UserId,
     ticket: Uuid,
 ) -> Result<Progress> {
-    let scopes = EffectiveScopes::from_scopes([AuthScope::ContextRead, AuthScope::ContextWrite])?;
+    let scopes = EffectiveScopes::from_scopes([AuthScope::ContextRead, AuthScope::ContextWrite])?
+        .for_background();
     let ctx = TxContext::read_write(
         user,
         scopes,
@@ -269,7 +270,7 @@ async fn index_target(
 ) -> Result<Progress> {
     let ctx = TxContext::read_write(
         user,
-        EffectiveScopes::console_full(),
+        EffectiveScopes::console_full().for_background(),
         "embedding-worker".into(),
         Some("Index searchable attachment metadata and passages".into()),
         pools.default_statement_timeout_ms(),

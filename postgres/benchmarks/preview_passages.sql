@@ -2,6 +2,7 @@
 -- ranked page, including ordinary and deliberately scattered matches.
 \set ON_ERROR_STOP on
 BEGIN;
+SET LOCAL myctx.caller = 'background';
 SET LOCAL track_functions = 'all';
 SELECT context.search_set_languages(ARRAY['english']::regconfig[]);
 INSERT INTO context.users(username) VALUES ('passage_reader') RETURNING id AS reader \gset

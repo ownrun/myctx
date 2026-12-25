@@ -591,9 +591,21 @@ pub struct EffectiveScopes {
     grants: BTreeSet<AuthScope>,
     // Preserve the verified registration when narrowing scopes for a file link.
     agent_id: Option<AgentId>,
+    background: bool,
 }
 
 impl EffectiveScopes {
+    /// Mark work a server worker does for a person without an assistant.
+    /// PostgreSQL refuses ordinary scopes that have neither this label nor an agent ID.
+    pub fn for_background(mut self) -> Self {
+        self.background = true;
+        self
+    }
+
+    pub fn is_background(&self) -> bool {
+        self.background
+    }
+
     pub fn with_agent(mut self, id: Option<AgentId>) -> Self {
         self.agent_id = id;
         self
@@ -616,6 +628,7 @@ impl EffectiveScopes {
         Self {
             grants: set,
             agent_id: None,
+            background: false,
         }
     }
 
@@ -631,6 +644,7 @@ impl EffectiveScopes {
         Ok(Self {
             grants: set,
             agent_id: None,
+            background: false,
         })
     }
 
@@ -653,6 +667,7 @@ impl EffectiveScopes {
         Ok(Self {
             grants: set,
             agent_id: None,
+            background: false,
         })
     }
 

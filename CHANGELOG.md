@@ -10,6 +10,8 @@ An upload link works again at once after a request with an invalid `expected_sha
 
 With `RUST_LOG` set to `trace`, or to `trace` for `async_imap`, the server wrote IMAP passwords to its log in plain text, and could write emails too. It no longer can at any level. The default and the documented settings were not affected. If you used trace logging with an email source, delete those logs and change the mailbox password.
 
+PostgreSQL now refuses an assistant when the server does not pass on its ID. Before, such a mistake in the server would have lifted the assistant's limits. No such mistake is known. Stop myctx before you upgrade the database, because mail sync and indexing in older versions fail with the new rule.
+
 ## v0.1.9
 
 This release fixes several security problems. Back up first and read the steps below, because some settings and permissions change.
