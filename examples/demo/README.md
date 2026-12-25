@@ -4,10 +4,6 @@ Web Console, sharing, PDFs, history, and semantic search as **Mom**, **Dad**, **
 
 > **Browser only:** Dex cannot register MCP clients; for MCP use the [Rauthy demo](../integrations/rauthy-external-as/README.md).
 
-<!-- contents -->
-**Contents** &nbsp; [1. Static preview](#1-static-preview) | [2. Compose demo](#2-compose-demo) | [3. SQL walkthrough](#3-sql-walkthrough)
-<!-- /contents -->
-
 <a name="read-only-preview"></a>
 
 ## 1. Static preview

@@ -31,7 +31,7 @@ Follow the [project rules](AGENTS.md#hard-rules) and run the [verification comma
 <a name="web-console"></a>
 <a name="23-web-console"></a>
 
-- **Docs** - Keep each topic in [one guide](AGENTS.md#docs-ssot-ownership-map). Preserve anchors and run `python3 scripts/docs.py --write` before checking links.
+- **Docs** - Keep each topic in [one guide](AGENTS.md#docs-ssot-ownership-map). Preserve anchors and run `rumdl check .` to check headings and links.
 - **Dependencies** - Run `cargo machete --with-metadata`.
 - **Console** - Build the Leptos WebAssembly bundle into the gitignored `webapp/myctx-web/dist/` directory with `./scripts/build-web.sh`. Run browser tests with `cargo test --locked -p myctx-browser-tests --test wasm`.
 - **Database** - [Prepare a disposable PostgreSQL cluster](docs/setup.md#prepare-postgresql). Tests create databases and change cluster roles. Run SQL tests as a cluster administrator.

@@ -6,10 +6,6 @@
 >
 > **Allow once** | **Always allow** | **Deny**
 
-<!-- contents -->
-**Contents** &nbsp; [1. Context](#1-context) | [2. Decision](#2-decision) | [3. Connection identity](#3-connection-identity) | [4. Approval flow](#4-approval-flow) | [5. Enforcement](#5-enforcement) | [6. Alternatives and release checks](#6-alternatives-and-release-checks)
-<!-- /contents -->
-
 ## 1. Context
 
 Before this change, enabling [secrets](../sharing.md#vault-access-and-attachments) let an existing PDF reader call

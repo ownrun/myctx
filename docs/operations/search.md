@@ -2,10 +2,6 @@
 
 [Operations hub](../operations.md) | [Architecture](../architecture.md#search-and-version-history) | [Trust boundaries](../architecture.md#trust-boundaries)
 
-<!-- contents -->
-**Contents** &nbsp; [1. Choose search languages](#1-choose-search-languages) | [2. Add multilingual search terms](#2-add-multilingual-search-terms) | [3. Index PDF text and scans](#3-index-pdf-text-and-scans) | [4. Optional semantic search](#4-optional-semantic-search) | [5. Measure search latency](#5-measure-search-latency)
-<!-- /contents -->
-
 <a name="choose-search-languages"></a>
 
 ## 1. Choose search languages

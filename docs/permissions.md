@@ -10,10 +10,6 @@ The words used here:
 - A **circle** is a group of people. A document lives in one **space**: a person's own space or one circle, its home circle. It can be shared with more circles.
 - A **source** is a mailbox or Paperless server that a person connected.
 
-<!-- contents -->
-**Contents** &nbsp; [1. The whole path](#1-the-whole-path) | [2. How a person is recognized](#2-how-a-person-is-recognized) | [3. Database roles](#3-database-roles) | [4. Documents, circles and sharing](#4-documents-circles-and-sharing) | [5. Files and secrets](#5-files-and-secrets) | [6. Assistants](#6-assistants) | [7. Links, uploads and background work](#7-links-uploads-and-background-work) | [8. Audit logs](#8-audit-logs) | [9. Checked only by the server](#9-checked-only-by-the-server)
-<!-- /contents -->
-
 <a name="the-whole-path"></a>
 
 ## 1. The whole path

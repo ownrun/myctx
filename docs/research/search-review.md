@@ -8,10 +8,6 @@ keeping earlier versions and from matching attachment text differently
 from everything else. Both are now fixed. See the
 [design](../decisions/0006-search-execution.md) for how search works.
 
-<!-- contents -->
-**Contents** &nbsp; [1. Fixed: two keyword rankers](#1-fixed-two-keyword-rankers) | [2. Fixed: attachment pages needed the exact text](#2-fixed-attachment-pages-needed-the-exact-text) | [3. Fixed: the Files list was slow](#3-fixed-the-files-list-was-slow) | [4. Fixed: one cutoff for every embedding model](#4-fixed-one-cutoff-for-every-embedding-model) | [5. Fixed: previews of long files](#5-fixed-previews-of-long-files) | [6. Later](#6-later) | [7. Checking relevance](#7-checking-relevance)
-<!-- /contents -->
-
 ## 1. Fixed: two keyword rankers
 
 The app ranked with `context.keyword_window`. An older copy of the same

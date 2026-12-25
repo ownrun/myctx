@@ -4,10 +4,6 @@ Review date 2026-12-19, at commit `23b9f5f` (v0.1.0-rc.2)
 
 Some weaknesses described here are not fixed yet. See the [open items](#3-open-items).
 
-<!-- contents -->
-**Contents** &nbsp; [1. What was reviewed](#1-what-was-reviewed) | [2. Status of the high and medium findings](#2-status-of-the-high-and-medium-findings) | [3. Open items](#3-open-items) | [4. Lessons from checking the fixes](#4-lessons-from-checking-the-fixes) | [5. All findings](#5-all-findings) | [6. Not reviewed](#6-not-reviewed)
-<!-- /contents -->
-
 ## 1. What was reviewed
 
 The whole workspace was read for security issues, logic errors, broken flows and security-relevant behaviour without a test. Line numbers refer to the commit above.

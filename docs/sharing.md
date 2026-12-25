@@ -1,9 +1,5 @@
 # Sharing and access
 
-<!-- contents -->
-**Contents** &nbsp; [1. Share one note](#1-share-one-note) | [2. Spaces and circles](#2-spaces-and-circles) | [3. Permissions for agents](#3-permissions-for-agents) | [4. Files and secrets](#4-files-and-secrets) | [5. Links and visibility](#5-links-and-visibility) | [6. What new members can see](#6-what-new-members-can-see)
-<!-- /contents -->
-
 <a name="share-one-note"></a>
 
 ## 1. Share one note

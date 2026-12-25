@@ -6,10 +6,6 @@ This guide sets up a persistent instance with Docker Compose on Linux. Start wit
 
 **Check sign-in first.** For the manual installation below, Compose runs myctx and PostgreSQL. You supply a stable HTTPS address and an [OpenID Connect (OIDC) provider that supports MCP](#register-the-oidc-client). Confirm that your provider meets those requirements before renting a VM.
 
-<!-- contents -->
-**Contents** &nbsp; [1. Prepare the host and DNS](#1-prepare-the-host-and-dns) | [2. Register the OIDC client](#2-register-the-oidc-client) | [3. Docker Compose](#3-docker-compose) | [4. Enable HTTPS](#4-enable-https) | [5. First sign-in](#5-first-sign-in) | [6. Linux with systemd](#6-linux-with-systemd) | [7. Optional features](#7-optional-features)
-<!-- /contents -->
-
 ![DNS points to an HTTPS reverse proxy in front of myctx. The app uses an identity provider and private PostgreSQL. For semantic search, an optional embedding service converts text and queries into vectors that myctx compares using pgvector.](assets/setup.svg)
 
 <a name="prepare-the-host-and-dns"></a>

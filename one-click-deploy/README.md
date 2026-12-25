@@ -13,10 +13,6 @@ Start with empty volumes. Choose a guide below. These stacks run a dedicated Pos
 [![Coolify](buttons/coolify.svg)](#4-dokploy-and-coolify)
 [![Portainer or Dockge](buttons/stacks.svg)](#3-portainer-and-dockge)
 
-<!-- contents -->
-**Contents** &nbsp; [1. Linux VM](#1-linux-vm) | [2. Cloud-init](#2-cloud-init) | [3. Portainer and Dockge](#3-portainer-and-dockge) | [4. Dokploy and Coolify](#4-dokploy-and-coolify) | [5. Railway](#5-railway) | [6. First access and recovery](#6-first-access-and-recovery) | [7. Template maintenance](#7-template-maintenance)
-<!-- /contents -->
-
 <a name="image-compatibility"></a>
 
 **Check the image before provisioning.** Run `docker run --rm --pull always ghcr.io/ownrun/myctx:latest serve --help` locally. Look for `MYCTX_CONFIG_TOML`. If missing, use [manual installation](../docs/setup.md) until a compatible release is available. The installer checks this before starting the stack. For a platform import, check the image yourself.
