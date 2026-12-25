@@ -8,7 +8,10 @@ use ipnet::{Ipv4Net, Ipv6Net};
 pub fn is_non_public_ip(ip: IpAddr) -> bool {
     match ip.to_canonical() {
         IpAddr::V4(ip) => NON_PUBLIC_IPV4_NETS.iter().any(|net| net.contains(&ip)),
-        IpAddr::V6(ip) => NON_PUBLIC_IPV6_NETS.iter().any(|net| net.contains(&ip)),
+        IpAddr::V6(ip) => {
+            !GLOBAL_UNICAST_IPV6_NET.contains(&ip)
+                || NON_PUBLIC_IPV6_NETS.iter().any(|net| net.contains(&ip))
+        }
     }
 }
 
@@ -45,19 +48,13 @@ const NON_PUBLIC_IPV4_NETS: &[Ipv4Net] = &[
     Ipv4Net::new_assert(Ipv4Addr::new(240, 0, 0, 0), 4),
 ];
 
+/// The only block IANA assigns public IPv6 addresses from. Everything outside it is refused, so a
+/// newly reserved range there needs no change here.
+const GLOBAL_UNICAST_IPV6_NET: Ipv6Net =
+    Ipv6Net::new_assert(Ipv6Addr::new(0x2000, 0, 0, 0, 0, 0, 0, 0), 3);
+
+/// Special-purpose ranges inside [`GLOBAL_UNICAST_IPV6_NET`].
 const NON_PUBLIC_IPV6_NETS: &[Ipv6Net] = &[
-    // ::/96 (deprecated IPv4-compatible, includes unspecified :: and loopback ::1)
-    Ipv6Net::new_assert(Ipv6Addr::new(0, 0, 0, 0, 0, 0, 0, 0), 96),
-    // ::ffff:0:0:0/96 (IPv4-translated addresses, RFC 2765)
-    Ipv6Net::new_assert(Ipv6Addr::new(0, 0, 0, 0, 0xffff, 0, 0, 0), 96),
-    // 64:ff9b::/96 (NAT64 well-known prefix, RFC 6052)
-    Ipv6Net::new_assert(Ipv6Addr::new(0x0064, 0xff9b, 0, 0, 0, 0, 0, 0), 96),
-    // 64:ff9b:1::/48 (NAT64 local-use prefix, RFC 8215)
-    Ipv6Net::new_assert(Ipv6Addr::new(0x0064, 0xff9b, 0x0001, 0, 0, 0, 0, 0), 48),
-    // 100::/64 (discard-only prefix, RFC 6666)
-    Ipv6Net::new_assert(Ipv6Addr::new(0x0100, 0, 0, 0, 0, 0, 0, 0), 64),
-    // 100:0:0:1::/64 (dummy prefix, RFC 9780)
-    Ipv6Net::new_assert(Ipv6Addr::new(0x0100, 0, 0, 1, 0, 0, 0, 0), 64),
     // 2001::/23 (IETF protocol assignments, RFC 2928, includes Teredo and benchmarking)
     Ipv6Net::new_assert(Ipv6Addr::new(0x2001, 0, 0, 0, 0, 0, 0, 0), 23),
     // 2001:db8::/32 (documentation, RFC 3849)
@@ -66,16 +63,6 @@ const NON_PUBLIC_IPV6_NETS: &[Ipv6Net] = &[
     Ipv6Net::new_assert(Ipv6Addr::new(0x2002, 0, 0, 0, 0, 0, 0, 0), 16),
     // 3fff::/20 (documentation, RFC 9637)
     Ipv6Net::new_assert(Ipv6Addr::new(0x3fff, 0, 0, 0, 0, 0, 0, 0), 20),
-    // 5f00::/16 (Segment Routing SIDs, RFC 9602)
-    Ipv6Net::new_assert(Ipv6Addr::new(0x5f00, 0, 0, 0, 0, 0, 0, 0), 16),
-    // fc00::/7 (Unique Local)
-    Ipv6Net::new_assert(Ipv6Addr::new(0xfc00, 0, 0, 0, 0, 0, 0, 0), 7),
-    // fe80::/10 (Link-Local)
-    Ipv6Net::new_assert(Ipv6Addr::new(0xfe80, 0, 0, 0, 0, 0, 0, 0), 10),
-    // fec0::/10 (Deprecated Site-Local)
-    Ipv6Net::new_assert(Ipv6Addr::new(0xfec0, 0, 0, 0, 0, 0, 0, 0), 10),
-    // ff00::/8 (Multicast)
-    Ipv6Net::new_assert(Ipv6Addr::new(0xff00, 0, 0, 0, 0, 0, 0, 0), 8),
 ];
 
 #[cfg(test)]
@@ -122,6 +109,10 @@ mod tests {
     #[case::v6_documentation_2024("3fff:fff::1", true)]
     #[case::v6_above_documentation_2024("3fff:1000::1", false)]
     #[case::v6_segment_routing("5f00::1", true)]
+    #[case::v6_below_global_unicast("1fff:ffff::1", true)]
+    #[case::v6_global_unicast_start("2000::1", false)]
+    #[case::v6_global_unicast_end("3fff:ffff::1", false)]
+    #[case::v6_above_global_unicast("4000::1", true)]
     #[case::v6_multicast("ff02::1", true)]
     #[case::v6_mapped_public("::ffff:8.8.8.8", false)]
     #[case::v6_documentation("2001:db8::1", true)]
