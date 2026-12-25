@@ -12,7 +12,7 @@ Repo conventions and verification gates for contributors and coding agents worki
 - `server/myctx/tests/` - CLI, administrative operations and storage recovery tests.
 - `server/myctx-{files,sources,store}/tests/` - live file link, source draft and indexing tests.
 - `server/myctx-config/` - configuration parsing, validation, and runtime prerequisite checks (zero `axum`/`sqlx`/`tokio`).
-- `server/myctx-core/` - PostgreSQL pools (`with_user_tx`), audit, runtime types, and error mapping.
+- `server/myctx-core/` - PostgreSQL pools (`with_user_tx`), audit, runtime types, error mapping, and the list of non-public IP ranges.
 - `server/myctx-mcp/` - Streamable HTTP `/mcp` protocol and tool handlers (library only).
 - `server/myctx-{oauth,blobs,files,sources,store,http}/` - OAuth 2.1/OIDC broker, PQ-encrypted blob storage engine, file transfers and capability links, external source connectors, PostgreSQL RLS domain store, and HTTP routes embedding the Leptos WebAssembly Console (`webapp/myctx-web/dist/`).
 - `webapp/` - Leptos CSR WebAssembly frontend split into `myctx-text` (pure Markdown AST + diff), `myctx-web` (Trunk CSR binary using `domain/myctx-types` and `domain/myctx-wire`, with the `/api/*` client in `src/api/` and shared widgets in `src/ui/`), and `myctx-browser-tests` (pure-Rust Chrome DevTools Protocol browser E2E test suite).
@@ -31,7 +31,7 @@ Repo conventions and verification gates for contributors and coding agents worki
 - **Rust errors:** Never use `String` or `&str` as the error type in new APIs. Return a typed error that implements `std::error::Error` or use `anyhow::Result` for application-level context. Preserve underlying errors and match variants instead of parsing messages. [Dylint](https://github.com/ownrun/rust-lints) rejects functions that return `String`, `&str` or `()` errors, and code outside tests that matches on the text of an error.
 - **Rust macros:** Call the macros listed in [`dylint.toml`](dylint.toml) by full path, such as `anyhow::bail!`. [Dylint](https://github.com/ownrun/rust-lints) rejects bare calls.
 - **Formatting & imports:** Use the pinned nightly formatter from the [verification commands](#verification-commands). Keep import groups in order (`std`/`core`/`alloc` -> external crates -> `crate`/`super`/`self`, separated by one blank line).
-- **Printable characters:** Do not use em-dashes, smart quotes, arrows, emoji, or invisible characters in git-tracked files. Letters of any language are fine. [CI](.github/workflows/ci.yml) runs the `git grep` check.
+- **Printable characters:** Do not use em-dashes, smart quotes, arrows, emoji, or invisible characters in git-tracked files. Letters of any language are fine. [charlint](https://github.com/ownrun/charlint) checks this in CI.
 - **No personal context leaks:** Never put real names, handles, personal domains/hosts, IPs, account IDs, keys, or live `myctx` records into code, tests, docs, examples, screenshots, commit messages, or PR descriptions. Use fictional names (`Mom`, `Dad`, `Lee`, `Harvey`, `alice`, `bob`) and reserved domains (`example.com`, `*.example`) per [`CONTRIBUTING.md`](CONTRIBUTING.md#send-the-change).
 - **Licenses & supply chain:** `deny.toml` enforces permissive Apache-2.0-compatible licenses (anti-GPL/AGPL), crates.io-only sources, and RustSec advisories. Never add copyleft-only crates.
 - **SQL & RLS invariants:** All `postgres/migrations/` files must be paired `<ts>_<desc>.up.sql` + `<ts>_<desc>.down.sql`; never modify already-applied `.up.sql` files. New migrations must pass CI `up -> down -> up` (genuinely irreversible data rewrites must fail closed in `.down.sql` with `ERRCODE = '0A000'`). Enforce all access control inside PostgreSQL RLS under `myctx_user` / `myctx_vault` via `with_user_tx` (never app-only checks, never grant `myctx_mcp` `USAGE` on `context` or `vault`). Add static grants by renaming and wrapping `context.grant_static_roles()`, so parallel branches cannot overwrite each other's grants. Before dropping a function, replace the layer that names it.
@@ -103,6 +103,7 @@ bash .github/ci/dependencies.sh
 cargo deny check bans licenses sources advisories
 
 # Repository checks (Python 3.11+ and rumdl, see CI for the pinned version):
+uvx --from git+https://github.com/ownrun/charlint@956b1bd5d80d2ae6e6d23d651644e1cd00a66f72 charlint # v0.2.0, needs uv
 rumdl check .
 BASE_SHA=origin/main python3 -B .github/ci/history.py
 python3 -B -m unittest discover -s .github/ci

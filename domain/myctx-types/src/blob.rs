@@ -207,7 +207,7 @@ pub struct BlobEntry {
     pub modified_at: SystemTime,
 }
 
-/// Single entry returned by paginated `BlobStoreAdmin::list_page` enumeration.
+/// Single entry returned by paginated `BlobStoreGc::list_page` enumeration.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BlobListEntry {
     pub blob_ref: BlobRef,
@@ -217,7 +217,7 @@ pub struct BlobListEntry {
     pub modified_at: SystemTime,
 }
 
-/// Single page returned by `BlobStoreAdmin::list_page`.
+/// Single page returned by `BlobStoreGc::list_page`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BlobListPage {
     pub entries: Vec<BlobListEntry>,
@@ -225,7 +225,7 @@ pub struct BlobListPage {
     pub next_cursor: Option<String>,
 }
 
-/// Batch deletion report returned by `BlobStoreAdmin::delete_batch`.
+/// Batch deletion report returned by `BlobStoreGc::delete_batch`.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct BlobDeleteBatchResult {
     pub deleted: Vec<BlobRef>,

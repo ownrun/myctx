@@ -13,7 +13,7 @@ use tokio::io::AsyncReadExt as _;
 
 use super::store::{PutPublishTestHooks, put_with_resolved_gen_for_test};
 use super::*;
-use crate::blob_store::{BlobStore, BlobStoreAdmin};
+use crate::blob_store::{BlobStore, BlobStoreGc};
 use crate::crypto::{
     GenKekEnvelope, ParsedIdentities, decrypt_gen_kek_envelope_bootstrap,
     decrypt_lcb2_reader_to_writer, encrypt_gen_kek_envelope,
@@ -279,7 +279,7 @@ async fn rewrap_cas_enforces_version_and_local_qualify_passes() -> Result<()> {
 }
 
 #[tokio::test]
-async fn fail_closed_on_missing_marker_sha256_mismatched_store_id_and_admin_rename() -> Result<()> {
+async fn fail_closed_on_missing_marker_sha256_mismatched_store_id_and_gc_rename() -> Result<()> {
     let fx = TestLocalEncFixture::open_new(
         "local-enc-failclosed",
         "local_enc",
@@ -319,9 +319,9 @@ async fn fail_closed_on_missing_marker_sha256_mismatched_store_id_and_admin_rena
         .is_err()
     );
 
-    // Renamed store_name: AdminStore (GC) FAILS CLOSED, while runtime opener succeeds with warning
+    // Renamed store_name: GcStore FAILS CLOSED, while runtime opener succeeds with warning
     let renamed = StoreName::try_new("renamed_store")?;
-    assert!(LocalEncryptedAdminStore::open(renamed.clone(), fx.config.clone()).is_err());
+    assert!(LocalEncryptedGcStore::open(renamed.clone(), fx.config.clone()).is_err());
     let opened_renamed =
         LocalEncryptedBlobStore::open(renamed, fx.config.clone(), &files_cfg, &fx.identities_raw)
             .await?;
@@ -349,9 +349,9 @@ async fn fail_closed_on_missing_marker_sha256_mismatched_store_id_and_admin_rena
 }
 
 #[tokio::test]
-async fn admin_store_sorted_pagination_and_tmp_orphan_sweep() -> Result<()> {
+async fn gc_store_sorted_pagination_and_tmp_orphan_sweep() -> Result<()> {
     let fx = TestLocalEncFixture::open_new(
-        "local-enc-admin-page",
+        "local-enc-gc-page",
         "local_enc",
         RecipientPolicy::PqRequired,
     )
@@ -377,12 +377,12 @@ async fn admin_store_sorted_pagination_and_tmp_orphan_sweep() -> Result<()> {
         shard.join(fake_id.to_string()),
     )?;
 
-    // Open identity-free AdminStore and paginate with page size 2
-    let admin = LocalEncryptedAdminStore::open(fx.store_name.clone(), fx.config.clone())?;
+    // Open identity-free GcStore and paginate with page size 2
+    let gc_store = LocalEncryptedGcStore::open(fx.store_name.clone(), fx.config.clone())?;
     let mut cursor: Option<String> = None;
     let mut seen_keys = Vec::new();
     loop {
-        let page = admin.list_page(cursor.as_deref(), 2).await?;
+        let page = gc_store.list_page(cursor.as_deref(), 2).await?;
         page.entries.into_iter().for_each(|e| {
             assert!(
                 expected_refs.remove(&e.blob_ref),
@@ -404,11 +404,11 @@ async fn admin_store_sorted_pagination_and_tmp_orphan_sweep() -> Result<()> {
     // .tmp/*.part orphan sweep with dry_run, future cutoff, and zero grace
     let part_path = fx.root.join(".tmp").join("orphan.part");
     fs::write(&part_path, b"partial-ciphertext")?;
-    let lock = admin.acquire_exclusive_lock().await?;
+    let lock = gc_store.acquire_exclusive_lock().await?;
 
     // Cutoff in the past (file appears to have future timestamp) -> skipped even at zero grace!
     let past_cutoff = SystemTime::now() - Duration::from_secs(3600);
-    let future_stats = admin
+    let future_stats = gc_store
         .sweep_tmp_orphans(&lock, Duration::ZERO, past_cutoff, false)
         .await?;
     assert_eq!(future_stats.scanned, 1);
@@ -418,7 +418,7 @@ async fn admin_store_sorted_pagination_and_tmp_orphan_sweep() -> Result<()> {
 
     // Dry run past grace -> reports would_delete without deleting
     let later_cutoff = SystemTime::now() + Duration::from_secs(7200);
-    let dry_stats = admin
+    let dry_stats = gc_store
         .sweep_tmp_orphans(&lock, Duration::from_secs(3600), later_cutoff, true)
         .await?;
     assert_eq!(dry_stats.would_delete, 1);
@@ -426,7 +426,7 @@ async fn admin_store_sorted_pagination_and_tmp_orphan_sweep() -> Result<()> {
     assert!(part_path.exists());
 
     // Real sweep past grace -> deletes .part file
-    let real_stats = admin
+    let real_stats = gc_store
         .sweep_tmp_orphans(&lock, Duration::from_secs(3600), later_cutoff, false)
         .await?;
     assert_eq!(real_stats.deleted, 1);
@@ -711,19 +711,19 @@ async fn maintenance_mutations_fail_closed_after_exclusive_lock_dropped() -> Res
         .put(Box::pin(Cursor::new(b"lock-bound-blob".to_vec())), 1024)
         .await?;
 
-    // 1. LocalEncryptedAdminStore::delete_batch requires an active exclusive lock.
-    let admin = LocalEncryptedAdminStore::open(fx.store_name.clone(), fx.config.clone())?;
+    // 1. LocalEncryptedGcStore::delete_batch requires an active exclusive lock.
+    let gc_store = LocalEncryptedGcStore::open(fx.store_name.clone(), fx.config.clone())?;
     assert!(
-        admin
+        gc_store
             .delete_batch(std::slice::from_ref(&put.blob_ref))
             .await
             .is_err(),
         "delete_batch without acquiring exclusive lock must fail closed"
     );
-    let admin_lock = admin.acquire_exclusive_lock().await?;
-    drop(admin_lock);
+    let gc_lock = gc_store.acquire_exclusive_lock().await?;
+    drop(gc_lock);
     assert!(
-        admin
+        gc_store
             .delete_batch(std::slice::from_ref(&put.blob_ref))
             .await
             .is_err(),
@@ -739,7 +739,7 @@ async fn maintenance_mutations_fail_closed_after_exclusive_lock_dropped() -> Res
     drop(maint_lock);
 
     // Dropping maint_lock while backend is idle must release flock immediately.
-    let reacquired = admin
+    let reacquired = gc_store
         .acquire_exclusive_lock_with_timeout(Duration::from_secs(1))
         .await?;
     drop(reacquired);
@@ -909,7 +909,7 @@ async fn put_cancellation_unlinks_staging_and_holds_shared_lock_until_blocking_p
         fx.store.key_runtime(),
         None,
     )?;
-    let admin = fx.store.admin_store()?;
+    let gc_store = fx.store.gc_store()?;
 
     // 1. Holding an exclusive maintenance lock MUST fail `put` closed before publishing.
     let excl = fx.store.acquire_exclusive_lock().await?;
@@ -926,7 +926,7 @@ async fn put_cancellation_unlinks_staging_and_holds_shared_lock_until_blocking_p
     );
     drop(excl);
     assert!(
-        admin.list_page(None, 10).await?.entries.is_empty(),
+        gc_store.list_page(None, 10).await?.entries.is_empty(),
         "failed put must not publish any blob"
     );
     assert!(
@@ -1018,7 +1018,7 @@ async fn put_cancellation_unlinks_staging_and_holds_shared_lock_until_blocking_p
         .await?;
     drop(excl_after);
     assert!(
-        admin.list_page(None, 10).await?.entries.is_empty(),
+        gc_store.list_page(None, 10).await?.entries.is_empty(),
         "cancelled put before publish must not publish any blob"
     );
     assert!(

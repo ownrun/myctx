@@ -300,10 +300,10 @@ struct MigrateBlobsArgs {
     /// Run preflight checks and count candidate rows without copying blobs or modifying PostgreSQL
     #[arg(long)]
     dry_run: bool,
-    /// Perform full destination readback verification (decryption and/or SHA-256 check) after each copy (defaults to true for plaintext -> encrypted and for LocalCas destinations; disable with --no-verify)
+    /// Perform full destination readback verification (decryption and/or SHA-256 check) after each copy (defaults to true for plaintext -> encrypted and for LocalPlaintext destinations; disable with --no-verify)
     #[arg(long, conflicts_with = "no_verify")]
     verify: bool,
-    /// Skip destination readback verification after each copy (overrides default verification for plaintext -> encrypted and LocalCas destinations)
+    /// Skip destination readback verification after each copy (overrides default verification for plaintext -> encrypted and LocalPlaintext destinations)
     #[arg(long, conflicts_with = "verify")]
     no_verify: bool,
     /// Bounded concurrent row migration workers (`1..=16`, default `4`)
@@ -325,7 +325,7 @@ struct S3QualifyArgs {
 
 #[derive(Args)]
 struct LocalQualifyArgs {
-    /// Configured local store name (`LocalCas` or `LocalEncrypted`) from `[files.stores.<name>]`
+    /// Configured local store name (`LocalPlaintext` or `LocalEncrypted`) from `[files.stores.<name>]`
     #[arg(long)]
     store: String,
 }

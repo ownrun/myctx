@@ -6,7 +6,7 @@ use myctx_blobs::registry::StoreRegistry;
 use myctx_core::config::FilesConfig;
 use myctx_core::db::{DbPools, TxContext};
 use myctx_core::error::{AppError, McpErrorCode, UploadErrorCode};
-use myctx_core::types::{AuthUser, BlobRef, FileLinkInfo, FileStorageKind};
+use myctx_core::types::{AuthUser, BlobRef, FileStorageKind};
 use myctx_core::validated::{
     AuditReason, DocumentUuid, FileUuid, Sha256Hex, ShortDescription, UploadFilename,
 };
@@ -65,25 +65,6 @@ pub struct UploadedFileResult {
     pub replaced_file_id: Option<FileUuid>,
     pub created_by: String,
     pub created_at: Timestamp,
-}
-
-impl UploadedFileResult {
-    /// Convert this upload result into the shared `FileLinkInfo` metadata summary.
-    pub fn to_file_link_info(&self) -> FileLinkInfo {
-        FileLinkInfo {
-            id: self.file_id,
-            document_id: self.document_id,
-            filename: self.filename.clone(),
-            description: self.description.clone(),
-            mime_type: self.mime_type.clone(),
-            storage: self.storage,
-            size_bytes: Some(self.size_bytes),
-            checksum: self.checksum.clone(),
-            external_uri: self.external_uri.clone(),
-            created_by: self.created_by.clone(),
-            created_at: self.created_at,
-        }
-    }
 }
 
 /// Controls how `verify_upload_preflight` reports a missing or already-archived `replace_file_id`.
@@ -720,7 +701,7 @@ mod tests {
     use std::collections::HashMap;
 
     use anyhow::Context as _;
-    use myctx_blobs::LocalFsBlobStore;
+    use myctx_blobs::LocalPlaintextBlobStore;
     use myctx_blobs::test_helpers::test_runtime_secrets;
     use myctx_core::config::{Config, DbRole};
     use myctx_core::validated::{AuthScope, EffectiveScopes};
@@ -730,7 +711,7 @@ mod tests {
 
     type DummyUploadEnv = (
         DbPools,
-        Arc<LocalFsBlobStore>,
+        Arc<LocalPlaintextBlobStore>,
         FilesConfig,
         AuthUser,
         myctx_blobs::test_helpers::TestTempDir,
@@ -748,7 +729,7 @@ mod tests {
             std::time::Duration::from_secs(30),
         );
         let root = myctx_blobs::test_helpers::TestTempDir::uncreated("upload-test");
-        let blobs = Arc::new(LocalFsBlobStore::open(root.path().to_path_buf())?);
+        let blobs = Arc::new(LocalPlaintextBlobStore::open(root.path().to_path_buf())?);
         let toml = format!(
             r#"
 [server]

@@ -6,12 +6,14 @@ use axum::body::Body;
 use http::{Method, Request, StatusCode, header};
 use myctx::config::DbRole;
 use myctx::db::DbPools;
-use myctx::files::{FilesState, hash_capability_token};
+use myctx::files::{
+    ApprovedDownload, FilesState, MintUploadRequest, UploadLinkTarget, UploadState,
+    hash_capability_token,
+};
 use myctx::http::file_links::router;
-use myctx::types::{ApprovedDownload, MintUploadRequest, UploadState, UploadTarget};
 use myctx::validated::{AgentId, AuthScope, EffectiveScopes};
 use myctx_api_tests::with_server;
-use myctx_blobs::LocalFsBlobStore;
+use myctx_blobs::LocalPlaintextBlobStore;
 use myctx_test_support::fixtures::{TestServer, with_fixture};
 use rstest::rstest;
 use tower::ServiceExt as _;
@@ -24,7 +26,7 @@ async fn replica(env: &TestServer) -> anyhow::Result<Arc<FilesState>> {
     Ok(Arc::new(FilesState::new(
         Arc::new(cfg),
         DbPools::connect(&env.config).await?,
-        Arc::new(LocalFsBlobStore::open(env.blob_dir.clone())?),
+        Arc::new(LocalPlaintextBlobStore::open(env.blob_dir.clone())?),
     )))
 }
 
@@ -116,7 +118,7 @@ async fn put_upload_raw_enforces_origin_headers_and_token_checks(
             myctx::validated::AuthScope::VaultWrite,
         ])?,
         description: "Scan".to_string(),
-        target: UploadTarget::AttachNew,
+        target: UploadLinkTarget::AttachNew,
         reason: "Upload".to_string(),
     };
     let (tok, _) = caps.mint_upload(request).await?;
@@ -285,7 +287,7 @@ async fn cap_multipart_init_route_enforces_csrf_schema_and_reverts_cap_on_local_
                 myctx::validated::AuthScope::VaultWrite,
             ])?,
             description: "Clip".to_string(),
-            target: UploadTarget::AttachNew,
+            target: UploadLinkTarget::AttachNew,
             reason: "Upload".to_string(),
         })
         .await?;

@@ -57,7 +57,7 @@ mod upload;
 use std::sync::{Arc, Weak};
 
 use myctx_blobs::crypto::verify_gen_kek_commitment;
-use myctx_blobs::s3_store::S3BlobStore;
+use myctx_blobs::s3_store::S3EncryptedBlobStore;
 use myctx_core::config::RecipientPolicy;
 use myctx_core::error::{AppError, UploadErrorCode};
 use myctx_core::validated::GenerationCommitment;
@@ -90,7 +90,7 @@ impl FileTransfers {
         }
     }
 
-    fn default_s3_store(&self) -> Option<Arc<S3BlobStore>> {
+    fn default_s3_store(&self) -> Option<Arc<S3EncryptedBlobStore>> {
         let registry = self.registry.as_ref()?;
         let s3 = registry.s3_store(registry.default_store_name())?;
         if s3.store_config().encryption.recipient_policy == RecipientPolicy::LegacyReadOnly {

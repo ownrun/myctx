@@ -15,7 +15,7 @@ use myctx::oauth::{OAuthState, encode_identity_id, hash_token};
 use myctx::revoke_user_sessions;
 use myctx::server::{ServerComponents, build_app};
 use myctx::validated::UserId;
-use myctx_blobs::{BlobStore, LocalFsBlobStore};
+use myctx_blobs::{BlobStore, LocalPlaintextBlobStore};
 use myctx_core::RowTimestamp;
 use myctx_test_support::fixtures::{
     TestServer, extract_html_input_value, extract_location_url, extract_query_params,
@@ -299,7 +299,8 @@ blob_dir = "{blob_dir}"
         let config = Arc::new(Config::from_toml_and_secrets(&toml, secrets)?);
 
         let oauth = Arc::new(OAuthState::new(config.clone(), env.pools.clone())?);
-        let blobs: Arc<dyn BlobStore> = Arc::new(LocalFsBlobStore::open(env.blob_dir.clone())?);
+        let blobs: Arc<dyn BlobStore> =
+            Arc::new(LocalPlaintextBlobStore::open(env.blob_dir.clone())?);
         let files = Arc::new(FilesState::new(
             config.clone(),
             env.pools.clone(),

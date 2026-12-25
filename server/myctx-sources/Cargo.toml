@@ -15,7 +15,6 @@ async-imap = { workspace = true }
 futures-util = { workspace = true }
 hex = { workspace = true }
 html-escape = { workspace = true }
-ipnet = { workspace = true }
 jiff = { workspace = true }
 jiff-sqlx = { workspace = true }
 log = { workspace = true }

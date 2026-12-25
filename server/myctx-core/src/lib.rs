@@ -1,6 +1,7 @@
 pub mod audit;
 pub mod db;
 pub mod error;
+pub mod net;
 pub mod time;
 pub mod types;
 pub mod uuids;

@@ -19,8 +19,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::config::DbRole;
 use crate::validated::{
-    ApprovalUuid, AuditReason, AuthTxUuid, DocumentUuid, EffectiveScopes, FileUuid, OidcProviderId,
-    OidcSubject, SessionUuid, ShortDescription, StoredOidcIssuer, UserId, Username,
+    AuthTxUuid, EffectiveScopes, OidcProviderId, OidcSubject, SessionUuid, StoredOidcIssuer,
+    UserId, Username,
 };
 
 /// Authenticated caller extracted from a verified external-AS Bearer JWT on `/mcp`.
@@ -187,113 +187,6 @@ pub struct AuthAuditRow {
     pub provider_id: Option<String>,
     pub session_id: Option<SessionUuid>,
     pub details: serde_json::Value,
-}
-
-/// Safe metadata summary for a file attached to a `context.documents` row (never contains raw bytes).
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct FileLinkInfo {
-    pub id: FileUuid,
-    pub document_id: DocumentUuid,
-    pub filename: String,
-    pub description: String,
-    pub mime_type: String,
-    pub storage: FileStorageKind,
-    pub size_bytes: Option<u64>,
-    pub checksum: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub external_uri: Option<String>,
-    pub created_by: String,
-    pub created_at: Timestamp,
-}
-
-/// Stored with the link. Never expose the grant or sign-in binding in a URL.
-#[derive(Debug, Clone)]
-pub struct ApprovedDownload {
-    pub grant: ApprovalUuid,
-    pub client: secrecy::SecretString,
-}
-
-/// Short-lived download capability bound to a specific file, user UUID, and scopes
-/// (`/f/raw` and `/f/<tok>/secret`).
-#[derive(Debug, Clone)]
-pub struct DownloadCap {
-    pub approval: Option<ApprovedDownload>,
-    pub file_id: FileUuid,
-    pub user_id: UserId,
-    pub db_role: DbRole,
-    pub actor: String,
-    pub scopes: EffectiveScopes,
-    pub issued_at: Timestamp,
-    pub expires_at: Timestamp,
-}
-
-/// 2-phase upload lock state preventing double-tap races while bounding retries.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum UploadState {
-    Idle { failed_attempts: u8 },
-    InFlight { failed_attempts: u8 },
-    Consumed,
-    Multipart,
-    Exhausted,
-}
-
-/// Whether an upload link attaches a new file or replaces an existing attachment.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-pub enum UploadTarget {
-    AttachNew,
-    ReplaceExisting { file_id: FileUuid },
-}
-
-impl UploadTarget {
-    pub fn replace_file_id(self) -> Option<FileUuid> {
-        match self {
-            Self::AttachNew => None,
-            Self::ReplaceExisting { file_id } => Some(file_id),
-        }
-    }
-}
-
-/// Parameters required to mint a new short-lived upload capability (`/u/<tok>`).
-#[derive(Debug, Clone)]
-pub struct MintUploadRequest {
-    pub document_id: DocumentUuid,
-    pub document_title: String,
-    pub space: String,
-    pub user_id: UserId,
-    pub db_role: DbRole,
-    pub actor: String,
-    pub scopes: EffectiveScopes,
-    pub description: String,
-    pub target: UploadTarget,
-    pub reason: String,
-}
-
-/// Active upload capability stored in PostgreSQL (`/u/<tok>`).
-#[derive(Debug, Clone)]
-pub struct UploadCap {
-    pub document_id: DocumentUuid,
-    pub document_title: String,
-    pub space: String,
-    pub user_id: UserId,
-    pub db_role: DbRole,
-    pub actor: String,
-    pub scopes: EffectiveScopes,
-    pub issued_at: Timestamp,
-    pub description: ShortDescription,
-    pub target: UploadTarget,
-    pub reason: Option<AuditReason>,
-    pub state: UploadState,
-    pub expires_at: Timestamp,
-}
-
-impl UploadCap {
-    /// The gateway chooses a default only when the link was minted without a reason.
-    pub fn reason_or(&self, default: &'static str) -> String {
-        self.reason
-            .as_ref()
-            .map_or(default, AuditReason::as_str)
-            .to_owned()
-    }
 }
 
 /// Maximum character length for full-text search queries across MCP and Console APIs.

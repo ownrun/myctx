@@ -144,7 +144,7 @@ impl Config {
                     credentials: Box::new(credentials),
                 }
             }
-            StoreConfig::LocalCas(_) => {
+            StoreConfig::LocalPlaintext(_) => {
                 if opts.files_mode == FilesValidationMode::Bootstrap {
                     anyhow::bail!(
                         "store {store_name:?} is a plaintext local store without [encryption]; add [files.stores.{store_name}.encryption] or choose an encrypted store"
@@ -178,7 +178,7 @@ impl Config {
         resolve_raw_files(raw.files, FilesValidationMode::Strict)
     }
 
-    /// Load a local store (`LocalCas` or `LocalEncrypted`) in bootstrap mode for `myctx local-qualify --store <name>`.
+    /// Load a local store (`LocalPlaintext` or `LocalEncrypted`) in bootstrap mode for `myctx local-qualify --store <name>`.
     /// Works pre-init and post-init without requiring DB URLs, OAuth signing keys, S3 credentials, or `age` identities.
     pub fn load_for_local_qualify(store_name: &StoreName) -> Result<LocalStoreQualifyConfig> {
         let toml_str = Self::read_config_toml()?.contents;
@@ -194,7 +194,7 @@ impl Config {
             toml::from_str(toml_str).context("failed to parse [files] in config.toml")?;
         let files = resolve_raw_files(raw.files, FilesValidationMode::Bootstrap)?;
         let (blob_dir, is_encrypted) = match files.store(store_name) {
-            Some(StoreConfig::LocalCas(local)) => (local.blob_dir.clone(), false),
+            Some(StoreConfig::LocalPlaintext(local)) => (local.blob_dir.clone(), false),
             Some(StoreConfig::LocalEncrypted(local)) => (local.blob_dir.clone(), true),
             Some(StoreConfig::S3Encrypted(_)) => {
                 anyhow::bail!(

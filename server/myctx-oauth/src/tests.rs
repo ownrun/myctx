@@ -63,6 +63,7 @@ fn validate_oidc_endpoint_url_blocks_rfc6890_non_public_ips_on_non_issuer_origin
         "https://[64:ff9b::127.0.0.1]/jwks",
         "https://[2001::1]/jwks",
         "https://[2002:7f00:1::1]/jwks",
+        "https://[5f00::1]/jwks",
         "https://localhost/jwks",
     ]
     .into_iter()
@@ -72,6 +73,13 @@ fn validate_oidc_endpoint_url_blocks_rfc6890_non_public_ips_on_non_issuer_origin
             "expected SSRF guard to block {blocked}"
         );
     });
+    // Hostnames are not resolved, so a provider may use a private address behind a name.
+    broker::validate_oidc_endpoint_url(
+        "https://keys.example.net/jwks",
+        "jwks_uri",
+        &issuer,
+        false,
+    )?;
     assert!(
         broker::validate_oidc_endpoint_url(
             "https://142.250.185.109/jwks",
