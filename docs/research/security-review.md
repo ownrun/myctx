@@ -80,7 +80,7 @@ Added and fixed 2026-12-24. Up to v0.1.8, someone who controls the database owne
 - **Running `myctx db bootstrap` again.** It called a function without naming its schema.
 - **Checking for `pgvector` as the setup guide described.** The query ran as `postgres`. Reproduced on PostgreSQL 18.7.
 
-`roles.sql` and bootstrap now use only built-in functions and call nothing that `context` owns. Owner commands refuse any login except `context`, and backups are restored as `context`. [Decision 0010](../decisions/0010-database-setup.md) proposes to stop using the administrator after setup.
+`roles.sql` and bootstrap now use only built-in functions and call nothing that `context` owns. Owner commands refuse any login except `context`, and backups are restored as `context`. [Decision 0010](../decisions/0010-database-setup.md) goes further and stops using the administrator after setup.
 
 One step is left: adding `pgvector` to an installed database runs `CREATE EXTENSION` as `postgres` in a schema that `context` controls. This was not tested for misuse.
 
