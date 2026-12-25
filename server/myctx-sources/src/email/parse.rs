@@ -1,4 +1,4 @@
-use chrono::{DateTime, TimeZone, Utc};
+use jiff::Timestamp;
 use mail_parser::{AddressList, MessageParser, PartRole};
 use myctx_types::mime::{enforce_mime_extension, sanitize_filename, sniff_mime};
 use myctx_types::validated::{DocumentTitle, Tag, ValidationError};
@@ -76,7 +76,7 @@ pub struct ParsedEmail {
     pub to_display: String,
     pub cc_display: Option<String>,
     pub list_id: Option<String>,
-    pub date: Option<DateTime<Utc>>,
+    pub date: Option<Timestamp>,
     pub body_text: String,
     pub attachments: Vec<EmailAttachment>,
 }
@@ -88,7 +88,7 @@ pub struct PreparedEmailDocument {
     pub title: String,
     pub body: String,
     pub tags: Vec<String>,
-    pub starts_on: Option<DateTime<Utc>>,
+    pub starts_on: Option<Timestamp>,
     pub attachments: Vec<EmailAttachment>,
 }
 
@@ -429,7 +429,7 @@ pub fn compute_external_key(source_id: Uuid, parsed: &ParsedEmail) -> String {
     hasher.update(key_subject.to_lowercase().as_bytes());
     hasher.update(b"\0");
     if let Some(dt) = parsed.date {
-        hasher.update(dt.timestamp().to_string().as_bytes());
+        hasher.update(dt.as_second().to_string().as_bytes());
     }
     hasher.update(b"\0");
     let snippet: String = parsed.body_text.chars().take(256).collect();
@@ -446,7 +446,7 @@ pub struct EmailHeaderPreview {
     pub from: String,
     pub to: String,
     pub subject: String,
-    pub date: Option<DateTime<Utc>>,
+    pub date: Option<Timestamp>,
     pub message_id: Option<String>,
     pub in_reply_to: Option<String>,
     pub references: Vec<String>,
@@ -511,8 +511,8 @@ fn extract_subject(raw: Option<&str>) -> String {
     }
 }
 
-fn extract_date(raw: Option<mail_parser::DateTime>) -> Option<DateTime<Utc>> {
-    raw.and_then(|dt| Utc.timestamp_opt(dt.to_timestamp(), 0).single())
+fn extract_date(raw: Option<mail_parser::DateTime>) -> Option<Timestamp> {
+    raw.and_then(|dt| Timestamp::from_second(dt.to_timestamp()).ok())
 }
 
 fn extract_message_id(raw: Option<&str>) -> Option<String> {
@@ -580,7 +580,11 @@ fn format_email_markdown(source: EmailSource<'_>, folder: &str, parsed: &ParsedE
     append_source_meta_lines(&mut out, source, folder);
     append_address_meta_lines(&mut out, parsed);
     if let Some(dt) = parsed.date {
-        out.push_str(&format!("- **Date:** {}\n", dt.to_rfc3339()));
+        // Part of the stored text. Another format would make unchanged emails look edited.
+        out.push_str(&format!(
+            "- **Date:** {}\n",
+            dt.strftime("%Y-%m-%dT%H:%M:%S+00:00")
+        ));
     }
     if let Some(ref mid) = parsed.message_id {
         out.push_str(&format!(

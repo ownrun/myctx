@@ -178,9 +178,7 @@ impl ImapTransport for MockImapTransport {
                     from: from.to_string(),
                     to: "Alice <alice@gmail.com>".to_string(),
                     subject: subject.to_string(),
-                    date: chrono::DateTime::parse_from_rfc2822("Sat, 12 Dec 2026 10:15:00 +0000")
-                        .ok()
-                        .map(|d| d.with_timezone(&chrono::Utc)),
+                    date: "2026-12-12T10:15:00Z".parse().ok(),
                     message_id: Some("<uscis-receipt-202@uscis.dhs.gov>".to_string()),
                     in_reply_to: None,
                     references: Vec::new(),
@@ -357,9 +355,7 @@ impl PaperlessTransport for MockPaperlessTransport {
                     correspondent: Some("Oakwood Realty".to_string()),
                     document_type: Some("Contract".to_string()),
                     tags: vec!["housing".to_string(), "lease".to_string()],
-                    created: chrono::DateTime::parse_from_rfc3339("2026-12-10T09:00:00Z")
-                        .ok()
-                        .map(|d| d.with_timezone(&chrono::Utc)),
+                    created: "2026-12-10T09:00:00Z".parse().ok(),
                     archive_serial_number: Some(42),
                     original_file_name: Some("lease-2026.pdf".to_string()),
                 });
@@ -391,9 +387,7 @@ impl PaperlessTransport for MockPaperlessTransport {
                 correspondent: Some("Oakwood Realty".to_string()),
                 document_type: Some("Contract".to_string()),
                 tags: vec!["housing".to_string(), "lease".to_string()],
-                created: chrono::DateTime::parse_from_rfc3339("2026-12-10T09:00:00Z")
-                    .ok()
-                    .map(|d| d.with_timezone(&chrono::Utc)),
+                created: "2026-12-10T09:00:00Z".parse().ok(),
                 archive_serial_number: Some(42),
                 original_file_name: Some("lease-2026.pdf".to_string()),
             })
@@ -521,7 +515,7 @@ impl MockRauthy {
                                 let guard = next_identity.lock().await;
                                 (guard.sub.clone(), guard.email.clone(), guard.use_es256)
                             };
-                            let now = chrono::Utc::now().timestamp();
+                            let now = jiff::Timestamp::now().as_second();
                             let (hdr, enc) = if use_es256 {
                                 let mut h = Header::new(Algorithm::ES256);
                                 h.kid = Some("rauthy-es256-kid".to_string());
@@ -588,7 +582,7 @@ impl MockRauthy {
         scope: &str,
         client_id: &str,
     ) -> Result<String> {
-        let now = chrono::Utc::now().timestamp();
+        let now = jiff::Timestamp::now().as_second();
         let mut hdr = Header::new(Algorithm::EdDSA);
         hdr.kid = Some("rauthy-e2e-kid".to_string());
         hdr.typ = Some("at+jwt".to_string());

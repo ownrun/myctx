@@ -1,7 +1,9 @@
 use std::collections::{HashMap, HashSet};
 use std::time::Instant;
 
-use chrono::{DateTime, NaiveDate, Utc};
+use jiff::Timestamp;
+use jiff::civil::Date;
+use jiff::tz::TimeZone;
 use myctx_core::db::TxContext;
 use myctx_core::error::{AppError, McpErrorCode};
 use myctx_core::types::AuthUser;
@@ -41,8 +43,8 @@ struct FeedFilterParams {
     query: Option<String>,
     from: Option<String>,
     subject: Option<String>,
-    since: Option<NaiveDate>,
-    before: Option<NaiveDate>,
+    since: Option<Date>,
+    before: Option<Date>,
     unseen_only: bool,
     refresh: bool,
 }
@@ -609,26 +611,26 @@ impl SourceSyncEngine {
             .await
         {
             Ok(list) => {
-                let raw_hits: Vec<RawFeedHit> = list
-                    .documents
-                    .into_iter()
-                    .filter(|doc| {
-                        filters.since.is_none_or(|since| {
-                            doc.created.is_none_or(|dt| dt.date_naive() >= since)
-                        }) && filters.before.is_none_or(|before| {
-                            doc.created.is_none_or(|dt| dt.date_naive() < before)
+                let raw_hits: Vec<RawFeedHit> =
+                    list.documents
+                        .into_iter()
+                        .filter(|doc| {
+                            filters.since.is_none_or(|since| {
+                                doc.created.is_none_or(|dt| utc_date(dt) >= since)
+                            }) && filters.before.is_none_or(|before| {
+                                doc.created.is_none_or(|dt| utc_date(dt) < before)
+                            })
                         })
-                    })
-                    .map(|doc| {
-                        let external_key = format_paperless_external_key(src.id, doc.doc_id);
-                        RawFeedHit {
-                            source_id: src.id,
-                            source_name: src.name.clone(),
-                            payload: RawFeedHitPayload::Paperless(doc),
-                            external_key: Some(external_key),
-                        }
-                    })
-                    .collect();
+                        .map(|doc| {
+                            let external_key = format_paperless_external_key(src.id, doc.doc_id);
+                            RawFeedHit {
+                                source_id: src.id,
+                                source_name: src.name.clone(),
+                                payload: RawFeedHitPayload::Paperless(doc),
+                                external_key: Some(external_key),
+                            }
+                        })
+                        .collect();
                 let hit_count = raw_hits.len();
                 (
                     EmailFeedSourceStatus::ok(
@@ -821,8 +823,8 @@ fn collect_unique_lookup_keys(hits: &[RawFeedHit]) -> Vec<String> {
 }
 
 pub fn cmp_opt_dates_oldest_first(
-    a: Option<DateTime<Utc>>,
-    b: Option<DateTime<Utc>>,
+    a: Option<Timestamp>,
+    b: Option<Timestamp>,
 ) -> std::cmp::Ordering {
     match (a, b) {
         (Some(da), Some(db)) => da.cmp(&db),
@@ -997,7 +999,7 @@ pub fn group_source_imap_members(
         subject_buckets.entry(norm_subj).or_default().push(idx);
     });
 
-    let max_window = chrono::Duration::days(30);
+    let max_window = jiff::SignedDuration::from_hours(30 * 24);
     subject_buckets.into_values().for_each(|bucket| {
         if bucket.len() < 2 {
             return;
@@ -1546,17 +1548,21 @@ pub fn annotate_feed_payload(
     (sources, counts, messages)
 }
 
+fn utc_date(ts: Timestamp) -> Date {
+    TimeZone::UTC.to_datetime(ts).date()
+}
+
 /// Compute day-granular IMAP `BEFORE` pagination cursor (`next_before`, `has_more`).
 /// Guarantees strict monotonic progress (`oldest_date < requested_before`) so pagination can never loop.
 pub fn compute_feed_pagination(
-    dates: impl IntoIterator<Item = Option<DateTime<Utc>>>,
-    requested_before: Option<NaiveDate>,
+    dates: impl IntoIterator<Item = Option<Timestamp>>,
+    requested_before: Option<Date>,
     more_available: bool,
-) -> (Option<NaiveDate>, bool) {
+) -> (Option<Date>, bool) {
     if !more_available {
         return (None, false);
     }
-    let Some(oldest_date) = dates.into_iter().flatten().map(|dt| dt.date_naive()).min() else {
+    let Some(oldest_date) = dates.into_iter().flatten().map(utc_date).min() else {
         return (None, false);
     };
     if requested_before.is_some_and(|b| oldest_date >= b) {

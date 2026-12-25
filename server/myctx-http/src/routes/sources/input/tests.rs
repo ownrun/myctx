@@ -1,6 +1,6 @@
 use anyhow::Context as _;
 use axum::http::StatusCode;
-use chrono::NaiveDate;
+use jiff::civil::date;
 use myctx_sources::store::{ImapSourceConfig, ImapTlsMode, SourceKind, SyncMode};
 use uuid::Uuid;
 
@@ -212,8 +212,8 @@ fn parse_email_search_payload_validates_clamps_and_rejects_bad_inputs() -> anyho
     assert_eq!(req_low.query.as_deref(), Some("airline"));
     assert_eq!(req_low.from.as_deref(), Some("ita@example.com"));
     assert_eq!(req_low.subject.as_deref(), Some("Flight"));
-    assert_eq!(req_low.since, NaiveDate::from_ymd_opt(2026, 5, 1));
-    assert_eq!(req_low.before, NaiveDate::from_ymd_opt(2026, 6, 1));
+    assert_eq!(req_low.since, Some(date(2026, 5, 1)));
+    assert_eq!(req_low.before, Some(date(2026, 6, 1)));
     assert!(req_low.unseen_only);
     assert_eq!(req_low.limit, 1);
 

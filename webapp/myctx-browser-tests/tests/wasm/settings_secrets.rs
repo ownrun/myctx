@@ -2,7 +2,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use anyhow::{Context, Result};
-use chrono::{DateTime, SecondsFormat};
+use jiff::Timestamp;
 use myctx_browser_tests::fixtures::{
     AGENT_2, FIELD_1, api_error, empty_overview, future_expiry_iso, secret_approval_view,
     signed_in_secrets_me,
@@ -39,9 +39,9 @@ async fn setup_deep_link_approval_routes(page: &Page) -> Result<DeepLinkApproval
     page.route_json("**/api/content/overview*", empty_overview())
         .await?;
 
-    let short_expiry = DateTime::from_timestamp_millis(FIXED_NOW_MS + 4_000)
+    let short_expiry = Timestamp::from_millisecond(FIXED_NOW_MS + 4_000)
         .context("build fixed expiry timestamp")?
-        .to_rfc3339_opts(SecondsFormat::Millis, true);
+        .to_string();
 
     let mut base_pending = secret_approval_view(
         DEEP_LINK_APPROVAL_ID,

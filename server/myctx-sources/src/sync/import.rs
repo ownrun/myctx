@@ -1,8 +1,10 @@
 use std::collections::HashMap;
 use std::io::Cursor;
 
-use chrono::{DateTime, Utc};
+use jiff::Timestamp;
+use jiff_sqlx::ToSqlx;
 use myctx_blobs::StoreLockGuard;
+use myctx_core::RowTimestamp;
 use myctx_core::db::{DbPools, TxContext, UploadTarget};
 use myctx_core::error::{AppError, McpErrorCode};
 use myctx_core::types::AuthUser;
@@ -787,7 +789,7 @@ pub async fn query_source_import_stats(
                             id: row.get("id"),
                             title: row.get("title"),
                             space: row.get("space"),
-                            updated_at: row.get("updated_at"),
+                            updated_at: row.timestamp("updated_at"),
                             link_count: row.get("link_count"),
                         });
                 });
@@ -854,7 +856,7 @@ pub struct OnDemandDocumentMeta<'a> {
     pub title: &'a str,
     pub body: &'a str,
     pub tags: &'a [String],
-    pub starts_on: Option<DateTime<Utc>>,
+    pub starts_on: Option<Timestamp>,
     pub external_key: &'a str,
     pub link: Option<&'a ImportLink>,
     pub existing_document_label: &'static str,
@@ -1099,7 +1101,7 @@ pub async fn upsert_on_demand_document_in_tx(
     .bind(meta.title)
     .bind(meta.body)
     .bind(meta.tags)
-    .bind(meta.starts_on)
+    .bind(meta.starts_on.map(ToSqlx::to_sqlx))
     .bind(meta.external_key)
     .fetch_optional(&mut **tx)
     .await
@@ -1155,7 +1157,7 @@ struct OnDemandEmailInsert {
     title: String,
     body: String,
     tags: Vec<String>,
-    pub starts_on: Option<DateTime<Utc>>,
+    pub starts_on: Option<Timestamp>,
     external_key: String,
     attachments: Vec<StagedAttachment>,
     link: Option<ImportLink>,
@@ -1270,7 +1272,7 @@ struct ExistingThreadUpdate {
     title: String,
     body: String,
     tags: Vec<String>,
-    pub starts_on: Option<DateTime<Utc>>,
+    pub starts_on: Option<Timestamp>,
     external_key: String,
     attachments: Vec<StagedAttachment>,
     link: Option<ImportLink>,
@@ -1382,7 +1384,7 @@ async fn update_existing_thread_in_tx(
     .bind(&payload.title)
     .bind(&payload.body)
     .bind(&payload.tags)
-    .bind(payload.starts_on)
+    .bind(payload.starts_on.map(ToSqlx::to_sqlx))
     .bind(payload.version)
     .fetch_optional(&mut **tx)
     .await

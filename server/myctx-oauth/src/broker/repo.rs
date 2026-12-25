@@ -1,5 +1,7 @@
 use anyhow::{Context, Result};
-use chrono::{DateTime, Utc};
+use jiff::Timestamp;
+use jiff_sqlx::ToSqlx;
+use myctx_core::RowTimestamp;
 use myctx_core::audit::{NewAuthAuditEvent, insert_auth_audit_event};
 #[cfg(any(test, feature = "test-util"))]
 use myctx_core::config::DbRole;
@@ -25,13 +27,13 @@ pub struct InviteSummary {
     pub username: String,
     pub display_name: String,
     pub allowed_issuer: Option<String>,
-    pub expires_at: DateTime<Utc>,
+    pub expires_at: Timestamp,
 }
 
 pub struct LogoutRequest<'a> {
     pub issuer: &'a str,
     pub jti: &'a str,
-    pub expires_at: DateTime<Utc>,
+    pub expires_at: Timestamp,
     pub sid: Option<&'a str>,
     pub subject: Option<&'a str>,
 }
@@ -87,8 +89,8 @@ trait AuthRepoBackend {
     async fn touch_web_session_row(
         &self,
         session_id: Uuid,
-        last_seen_at: DateTime<Utc>,
-        idle_expires_at: DateTime<Utc>,
+        last_seen_at: Timestamp,
+        idle_expires_at: Timestamp,
     );
 
     async fn revoke_web_session_by_id(&self, session_id: Uuid) -> Result<bool>;
@@ -123,10 +125,7 @@ trait AuthRepoBackend {
         subject: &str,
     ) -> std::result::Result<(), AppError>;
 
-    async fn revoke_all_user_sessions(
-        &self,
-        session: &WebSessionUser,
-    ) -> Result<(u64, DateTime<Utc>)>;
+    async fn revoke_all_user_sessions(&self, session: &WebSessionUser) -> Result<(u64, Timestamp)>;
 
     async fn lookup_pending_invite_summary(
         &self,
@@ -233,8 +232,8 @@ impl AuthRepoBackend for PgAuthRepo {
     async fn touch_web_session_row(
         &self,
         session_id: Uuid,
-        last_seen_at: DateTime<Utc>,
-        idle_expires_at: DateTime<Utc>,
+        last_seen_at: Timestamp,
+        idle_expires_at: Timestamp,
     ) {
         if let Err(err) = self
             .pools
@@ -273,7 +272,7 @@ impl AuthRepoBackend for PgAuthRepo {
         )
         .bind(request.issuer)
         .bind(request.jti)
-        .bind(request.expires_at)
+        .bind(request.expires_at.to_sqlx())
         .execute(&mut *tx)
         .await?;
         if fresh.rows_affected() == 0 {
@@ -356,10 +355,7 @@ impl AuthRepoBackend for PgAuthRepo {
             .await
     }
 
-    async fn revoke_all_user_sessions(
-        &self,
-        session: &WebSessionUser,
-    ) -> Result<(u64, DateTime<Utc>)> {
+    async fn revoke_all_user_sessions(&self, session: &WebSessionUser) -> Result<(u64, Timestamp)> {
         let ctx = TxContext::read_write(
             session.user_id,
             EffectiveScopes::console_full(),
@@ -376,16 +372,16 @@ impl AuthRepoBackend for PgAuthRepo {
             .map(|v| v.len() as u64)
             .unwrap_or(0);
 
-        let cutoff: DateTime<Utc> = self
+        let cutoff: Timestamp = self
             .pools
             .with_user_tx(&ctx, |tx| {
                 Box::pin(async move {
-                    let ts: DateTime<Utc> =
+                    let ts: jiff_sqlx::Timestamp =
                         sqlx::query_scalar("SELECT context.revoke_my_sessions()")
                             .fetch_one(&mut **tx)
                             .await
                             .map_err(AppError::from_sqlx)?;
-                    Ok(ts)
+                    Ok(ts.to_jiff())
                 })
             })
             .await
@@ -418,7 +414,7 @@ impl AuthRepoBackend for PgAuthRepo {
             username: r.get("username"),
             display_name: r.get("display_name"),
             allowed_issuer: r.get("allowed_issuer"),
-            expires_at: r.get("expires_at"),
+            expires_at: r.timestamp("expires_at"),
         }))
     }
 
@@ -641,8 +637,8 @@ impl AuthRepo {
     pub async fn touch_web_session_row(
         &self,
         session_id: Uuid,
-        last_seen_at: DateTime<Utc>,
-        idle_expires_at: DateTime<Utc>,
+        last_seen_at: Timestamp,
+        idle_expires_at: Timestamp,
     ) {
         dispatch_repo!(
             self,
@@ -706,7 +702,7 @@ impl AuthRepo {
     pub async fn revoke_all_user_sessions(
         &self,
         session: &WebSessionUser,
-    ) -> Result<(u64, DateTime<Utc>)> {
+    ) -> Result<(u64, Timestamp)> {
         dispatch_repo!(self, revoke_all_user_sessions(session))
     }
 
@@ -732,9 +728,9 @@ pub struct TestInvite {
     pub enabled: bool,
     pub allowed_issuer: Option<String>,
     pub expected_email: Option<String>,
-    pub expires_at: DateTime<Utc>,
-    pub redeemed_at: Option<DateTime<Utc>>,
-    pub revoked_at: Option<DateTime<Utc>>,
+    pub expires_at: Timestamp,
+    pub redeemed_at: Option<Timestamp>,
+    pub revoked_at: Option<Timestamp>,
 }
 
 #[cfg(any(test, feature = "test-util"))]
@@ -743,7 +739,7 @@ pub struct TestAuthStore {
     pub users: Vec<UserIdentity>,
     pub sessions: Vec<([u8; 32], WebSessionRecord)>,
     pub auth_txs: Vec<([u8; 32], [u8; 32], AuthTransactionRecord)>,
-    pub logout_jtis: Vec<(String, String, DateTime<Utc>)>,
+    pub logout_jtis: Vec<(String, String, Timestamp)>,
     pub invites: Vec<TestInvite>,
     pub audit_actions: Vec<AuthAuditAction>,
 }
@@ -795,7 +791,7 @@ impl AuthRepoBackend for InMemoryAuthRepo {
             {
                 None => IdentityLookupStatus::NotFound,
                 Some(u) if !u.user.enabled => IdentityLookupStatus::Disabled,
-                Some(u) => IdentityLookupStatus::Enabled(u.clone()),
+                Some(u) => IdentityLookupStatus::Enabled(Box::new(u.clone())),
             },
         )
     }
@@ -903,7 +899,7 @@ impl AuthRepoBackend for InMemoryAuthRepo {
             invite_token_hash: tx.invite_token_hash,
             link_user_id: tx.link_user_id,
             require_fresh_auth: tx.require_fresh_auth,
-            created_at: Utc::now(),
+            created_at: Timestamp::now(),
             expires_at: tx.expires_at,
             consumed_at: None,
         };
@@ -921,7 +917,7 @@ impl AuthRepoBackend for InMemoryAuthRepo {
         state_hash: &[u8; 32],
     ) -> Result<Option<AuthTransactionRecord>> {
         let mut store = self.store.write().await;
-        let now = Utc::now();
+        let now = Timestamp::now();
         let found = store.auth_txs.iter_mut().find(|(th, sh, rec)| {
             th == tx_hash && sh == state_hash && rec.consumed_at.is_none() && rec.expires_at > now
         });
@@ -946,7 +942,7 @@ impl AuthRepoBackend for InMemoryAuthRepo {
             absolute_expires_at: session.absolute_expires_at,
             revoked_at: None,
             user_agent: session.user_agent.clone(),
-            created_at: Utc::now(),
+            created_at: Timestamp::now(),
         };
         self.store
             .write()
@@ -968,8 +964,8 @@ impl AuthRepoBackend for InMemoryAuthRepo {
     async fn touch_web_session_row(
         &self,
         session_id: Uuid,
-        last_seen_at: DateTime<Utc>,
-        idle_expires_at: DateTime<Utc>,
+        last_seen_at: Timestamp,
+        idle_expires_at: Timestamp,
     ) {
         let mut store = self.store.write().await;
         store
@@ -989,7 +985,7 @@ impl AuthRepoBackend for InMemoryAuthRepo {
             .iter_mut()
             .find(|(_, s)| s.id == session_id && s.revoked_at.is_none());
         Ok(session
-            .map(|(_, s)| s.revoked_at = Some(Utc::now()))
+            .map(|(_, s)| s.revoked_at = Some(Timestamp::now()))
             .is_some())
     }
 
@@ -1000,7 +996,7 @@ impl AuthRepoBackend for InMemoryAuthRepo {
             .iter_mut()
             .find(|(_, s)| s.id == session_id && s.user_id == user_id && s.revoked_at.is_none());
         Ok(session
-            .map(|(_, s)| s.revoked_at = Some(Utc::now()))
+            .map(|(_, s)| s.revoked_at = Some(Timestamp::now()))
             .is_some())
     }
 
@@ -1018,7 +1014,7 @@ impl AuthRepoBackend for InMemoryAuthRepo {
             request.jti.into(),
             request.expires_at,
         ));
-        let now = Utc::now();
+        let now = Timestamp::now();
         let revoked_sessions = store
             .sessions
             .iter_mut()
@@ -1041,7 +1037,7 @@ impl AuthRepoBackend for InMemoryAuthRepo {
                 .iter_mut()
                 .find(|i| i.issuer == request.issuer && i.subject == subject)
         {
-            let cutoff = DateTime::from_timestamp(now.timestamp() + 1, 0).unwrap_or(now);
+            let cutoff = Timestamp::from_second(now.as_second() + 1).unwrap_or(now);
             identity.tokens_valid_after = Some(
                 identity
                     .tokens_valid_after
@@ -1064,7 +1060,7 @@ impl AuthRepoBackend for InMemoryAuthRepo {
         email_verified: bool,
     ) -> std::result::Result<RedeemedInvite, AppError> {
         let mut store = self.store.write().await;
-        let now = Utc::now();
+        let now = Timestamp::now();
         if store
             .users
             .iter()
@@ -1251,17 +1247,14 @@ impl AuthRepoBackend for InMemoryAuthRepo {
                     && s.identity_subject == subject
                     && s.revoked_at.is_none()
             })
-            .for_each(|(_, s)| s.revoked_at = Some(Utc::now()));
+            .for_each(|(_, s)| s.revoked_at = Some(Timestamp::now()));
         Ok(())
     }
 
-    async fn revoke_all_user_sessions(
-        &self,
-        session: &WebSessionUser,
-    ) -> Result<(u64, DateTime<Utc>)> {
+    async fn revoke_all_user_sessions(&self, session: &WebSessionUser) -> Result<(u64, Timestamp)> {
         let mut store = self.store.write().await;
-        let now = Utc::now();
-        let cutoff = DateTime::from_timestamp(now.timestamp() + 1, 0).unwrap_or(now);
+        let now = Timestamp::now();
+        let cutoff = Timestamp::from_second(now.as_second() + 1).unwrap_or(now);
         let count = store
             .sessions
             .iter_mut()
@@ -1283,7 +1276,7 @@ impl AuthRepoBackend for InMemoryAuthRepo {
         token_hash: &[u8; 32],
     ) -> Result<Option<InviteSummary>> {
         let store = self.store.read().await;
-        let now = Utc::now();
+        let now = Timestamp::now();
         Ok(store
             .invites
             .iter()

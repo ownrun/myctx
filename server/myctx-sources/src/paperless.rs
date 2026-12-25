@@ -2,7 +2,9 @@ use std::collections::{BTreeSet, HashMap};
 use std::net::{IpAddr, SocketAddr};
 use std::time::Duration;
 
-use chrono::{DateTime, NaiveDate, NaiveDateTime, Utc};
+use jiff::Timestamp;
+use jiff::civil::DateTime;
+use jiff::tz::TimeZone;
 use myctx_core::error::AppError;
 use myctx_core::types::BoxFuture;
 use myctx_types::mime::enforce_mime_extension;
@@ -45,7 +47,7 @@ pub struct PaperlessDocumentSummary {
     pub correspondent: Option<String>,
     pub document_type: Option<String>,
     pub tags: Vec<String>,
-    pub created: Option<DateTime<Utc>>,
+    pub created: Option<Timestamp>,
     pub archive_serial_number: Option<i64>,
     pub original_file_name: Option<String>,
 }
@@ -66,7 +68,7 @@ pub struct PaperlessDocumentDetail {
     pub correspondent: Option<String>,
     pub document_type: Option<String>,
     pub tags: Vec<String>,
-    pub created: Option<DateTime<Utc>>,
+    pub created: Option<Timestamp>,
     pub archive_serial_number: Option<i64>,
     pub original_file_name: Option<String>,
     pub content: String,
@@ -86,7 +88,7 @@ pub struct PreparedPaperlessDocument {
     pub title: String,
     pub body: String,
     pub tags: Vec<String>,
-    pub starts_on: Option<DateTime<Utc>>,
+    pub starts_on: Option<Timestamp>,
     pub external_key: String,
     pub external_uri: String,
     pub filename: String,
@@ -751,29 +753,17 @@ struct RawPaperlessDoc {
 }
 
 /// Parse Paperless-ngx `created` / `created_date` timestamps (RFC 3339, naive datetime, or YYYY-MM-DD).
-pub fn parse_paperless_datetime(raw: &str) -> Option<DateTime<Utc>> {
+pub fn parse_paperless_datetime(raw: &str) -> Option<Timestamp> {
     let trimmed = raw.trim();
     if trimmed.is_empty() {
         return None;
     }
-    if let Ok(dt) = DateTime::parse_from_rfc3339(trimmed) {
-        return Some(dt.with_timezone(&Utc));
-    }
-    let naive = [
-        "%Y-%m-%dT%H:%M:%S%.f",
-        "%Y-%m-%d %H:%M:%S%.f",
-        "%Y-%m-%dT%H:%M:%S",
-        "%Y-%m-%d %H:%M:%S",
-    ]
-    .into_iter()
-    .find_map(|fmt| NaiveDateTime::parse_from_str(trimmed, fmt).ok());
-    if let Some(ndt) = naive {
-        return Some(ndt.and_utc());
-    }
-    if let Ok(d) = NaiveDate::parse_from_str(trimmed, "%Y-%m-%d") {
-        return d.and_hms_opt(0, 0, 0).map(|ndt| ndt.and_utc());
-    }
-    None
+    // A civil date and time, or a date alone, has no offset and counts as UTC.
+    trimmed.parse().ok().or_else(|| {
+        TimeZone::UTC
+            .to_timestamp(trimmed.parse::<DateTime>().ok()?)
+            .ok()
+    })
 }
 
 fn resolve_tag_names(tag_ids: &[u64], tags_map: &HashMap<u64, String>) -> Vec<String> {
@@ -906,7 +896,7 @@ pub fn prepare_paperless_document_for_import(
         summary_parts.push(format!("type {dtype}"));
     }
     if let Some(created) = doc.created {
-        summary_parts.push(format!("dated {}", created.format("%Y-%m-%d")));
+        summary_parts.push(format!("dated {}", created.strftime("%Y-%m-%d")));
     }
 
     let mut body = String::new();
@@ -921,7 +911,10 @@ pub fn prepare_paperless_document_for_import(
         body.push_str(&format!("- **Document Type:** {dtype}\n"));
     }
     if let Some(created) = doc.created {
-        body.push_str(&format!("- **Created:** {}\n", created.format("%Y-%m-%d")));
+        body.push_str(&format!(
+            "- **Created:** {}\n",
+            created.strftime("%Y-%m-%d")
+        ));
     }
     if let Some(asn) = doc.archive_serial_number {
         body.push_str(&format!("- **Archive Serial Number:** {asn}\n"));
@@ -1085,13 +1078,19 @@ mod tests {
     #[test]
     fn parse_paperless_datetime_handles_rfc3339_and_date_only() -> anyhow::Result<()> {
         let dt1 = parse_paperless_datetime("2026-03-15T14:30:00Z").context("rfc3339")?;
-        assert_eq!(dt1.format("%Y-%m-%d %H:%M").to_string(), "2026-03-15 14:30");
+        assert_eq!(
+            dt1.strftime("%Y-%m-%d %H:%M").to_string(),
+            "2026-03-15 14:30"
+        );
 
         let dt2 = parse_paperless_datetime("2026-03-15").context("date-only")?;
-        assert_eq!(dt2.format("%Y-%m-%d").to_string(), "2026-03-15");
+        assert_eq!(dt2.strftime("%Y-%m-%d").to_string(), "2026-03-15");
 
         let dt3 = parse_paperless_datetime("2026-03-15T08:15:22").context("naive")?;
-        assert_eq!(dt3.format("%Y-%m-%d %H:%M").to_string(), "2026-03-15 08:15");
+        assert_eq!(
+            dt3.strftime("%Y-%m-%d %H:%M").to_string(),
+            "2026-03-15 08:15"
+        );
 
         assert!(parse_paperless_datetime("").is_none());
         assert!(parse_paperless_datetime("not-a-date").is_none());

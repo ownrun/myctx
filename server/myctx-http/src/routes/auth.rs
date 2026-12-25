@@ -6,9 +6,9 @@ use axum::extract::{Query, State};
 use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::response::Response;
 use axum::routing::{any, get, post};
-use chrono::SecondsFormat;
 use myctx_core::audit::list_user_auth_audit_log;
 use myctx_core::config::{Config, ProviderRegistrationMode};
+use myctx_core::format_ts;
 use myctx_core::types::{AuthAuditRow, OidcIdentityRecord, WebSessionRecord};
 use myctx_oauth::{ConsoleSessionError, WebSessionUser, encode_identity_id};
 use myctx_wire::auth::{
@@ -61,14 +61,10 @@ fn web_session_view(
         provider_id,
         issuer: rec.identity_issuer,
         user_agent: rec.user_agent,
-        created_at: rec.created_at.to_rfc3339_opts(SecondsFormat::Secs, true),
-        last_seen_at: rec.last_seen_at.to_rfc3339_opts(SecondsFormat::Secs, true),
-        idle_expires_at: rec
-            .idle_expires_at
-            .to_rfc3339_opts(SecondsFormat::Secs, true),
-        absolute_expires_at: rec
-            .absolute_expires_at
-            .to_rfc3339_opts(SecondsFormat::Secs, true),
+        created_at: format_ts(rec.created_at),
+        last_seen_at: format_ts(rec.last_seen_at),
+        idle_expires_at: format_ts(rec.idle_expires_at),
+        absolute_expires_at: format_ts(rec.absolute_expires_at),
         is_current: rec.id == current_session_id,
     }
 }
@@ -86,10 +82,8 @@ fn user_identity_view(rec: OidcIdentityRecord, config: &Config) -> UserIdentityV
         subject: rec.subject,
         email: rec.email,
         email_verified: rec.email_verified,
-        created_at: rec.created_at.to_rfc3339_opts(SecondsFormat::Secs, true),
-        last_login_at: rec
-            .last_login_at
-            .map(|ts| ts.to_rfc3339_opts(SecondsFormat::Secs, true)),
+        created_at: format_ts(rec.created_at),
+        last_login_at: rec.last_login_at.map(format_ts),
     }
 }
 
@@ -108,7 +102,7 @@ fn auth_audit_entry_view(mut r: AuthAuditRow) -> AuthAuditEntryView {
     }
     AuthAuditEntryView {
         id: r.id,
-        occurred_at: r.occurred_at.to_rfc3339_opts(SecondsFormat::Secs, true),
+        occurred_at: format_ts(r.occurred_at),
         action: r.action,
         actor: r.actor,
         provider_id: r.provider_id,
@@ -293,9 +287,8 @@ async fn get_api_auth(
         .collect();
     let audit_log: Vec<AuthAuditEntryView> =
         audit_rows.into_iter().map(auth_audit_entry_view).collect();
-    let fresh_auth_until = session
-        .fresh_auth_until(state.config.auth.sessions.fresh_auth_ttl_secs)
-        .to_rfc3339_opts(SecondsFormat::Secs, true);
+    let fresh_auth_until =
+        format_ts(session.fresh_auth_until(state.config.auth.sessions.fresh_auth_ttl_secs));
 
     Ok(api_json(
         StatusCode::OK,
@@ -306,9 +299,7 @@ async fn get_api_auth(
             mcp_url: state.config.server.mcp_resource_uri(),
             external_as_issuer: state.config.auth.external_as.issuer.clone(),
             current_session_id: session.session_id,
-            authenticated_at: session
-                .authenticated_at
-                .to_rfc3339_opts(SecondsFormat::Secs, true),
+            authenticated_at: format_ts(session.authenticated_at),
             fresh_auth_until,
             sessions,
             identities,

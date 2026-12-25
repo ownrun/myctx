@@ -1,5 +1,4 @@
 use anyhow::Result;
-use chrono::{DateTime, Utc};
 use myctx::oauth::hash_token;
 use myctx::sources::store::{SourceChange, SourceOwner, create_source_with_limit};
 use myctx::sources::{
@@ -531,7 +530,7 @@ pub async fn users_and_ownership(env: &TestServer) -> Result<()> {
         "[M-1] merge --dry-run must report actual pending invites count"
     );
 
-    let started = async |user: UserId| -> Result<(DateTime<Utc>, DateTime<Utc>)> {
+    let started = async |user: UserId| -> Result<(jiff_sqlx::Timestamp, jiff_sqlx::Timestamp)> {
         Ok(sqlx::query_as(
             "SELECT added_at, joined_at FROM context.document_members d
              JOIN context.circle_members c ON c.user_id = d.user_id AND c.circle = 'old_circle'

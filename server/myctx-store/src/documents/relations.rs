@@ -1,6 +1,7 @@
 //! Explicit document links and ranked, deduplicated related documents.
 use std::collections::HashSet;
 
+use myctx_core::RowTimestamp;
 use myctx_core::error::AppError;
 use serde::Serialize;
 use sqlx::{Postgres, Row, Transaction};
@@ -141,8 +142,8 @@ pub async fn load(
                     tags: r.get("tags"),
                     external_key: r.get("external_key"),
                     version: r.get("version"),
-                    updated_at: format_ts(r.get("updated_at")),
-                    archived_at: format_opt_ts(r.get("archived_at")),
+                    updated_at: format_ts(r.timestamp("updated_at")),
+                    archived_at: format_opt_ts(r.opt_timestamp("archived_at")),
                     relation_kind,
                     direction,
                     shared_tags: if has_shared_tags {

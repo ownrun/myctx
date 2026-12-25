@@ -195,7 +195,7 @@ pub async fn mint_web_cookie(
 ) -> Result<String> {
     let raw_tok = format!("lc_ws_{}", generate_random_token());
     let token_hash = hash_token(&raw_tok);
-    let now = chrono::Utc::now();
+    let now = jiff::Timestamp::now();
     pools
         .create_web_session(&NewWebSession {
             id: Uuid::now_v7(),
@@ -208,8 +208,8 @@ pub async fn mint_web_cookie(
             authenticated_at: now,
             eligibility_checked_at: now,
             last_seen_at: now,
-            idle_expires_at: now + chrono::Duration::hours(24),
-            absolute_expires_at: now + chrono::Duration::days(7),
+            idle_expires_at: now + jiff::SignedDuration::from_hours(24),
+            absolute_expires_at: now + jiff::SignedDuration::from_hours(7 * 24),
             user_agent: "e2e-test".to_string(),
         })
         .await

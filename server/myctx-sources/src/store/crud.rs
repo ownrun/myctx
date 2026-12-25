@@ -1,3 +1,5 @@
+use jiff_sqlx::ToSqlx;
+use myctx_core::RowTimestamp;
 use myctx_core::audit::{AuditEvent, SourceAuditAction, SourceAuditMeta, insert_audit_event_in_tx};
 use myctx_core::error::AppError;
 use myctx_core::validated::UserId;
@@ -40,14 +42,14 @@ fn parse_source_row(row: sqlx::postgres::PgRow) -> Result<SourceRecord, AppError
         credentials_nonce: row.get("credentials_nonce"),
         key_version,
         enabled: row.get("enabled"),
-        last_sync_at: row.get("last_sync_at"),
-        last_success_at: row.get("last_success_at"),
-        next_sync_at: row.get("next_sync_at"),
+        last_sync_at: row.opt_timestamp("last_sync_at"),
+        last_success_at: row.opt_timestamp("last_success_at"),
+        next_sync_at: row.opt_timestamp("next_sync_at"),
         last_sync_count: row.get("last_sync_count"),
         consecutive_errors: row.get("consecutive_errors"),
         last_error: row.get("last_error"),
-        created_at: row.get("created_at"),
-        updated_at: row.get("updated_at"),
+        created_at: row.timestamp("created_at"),
+        updated_at: row.timestamp("updated_at"),
     })
 }
 
@@ -706,7 +708,7 @@ pub async fn record_sync_success(
     .bind(source.id)
     .bind(i32::try_from(imported_count).unwrap_or(i32::MAX))
     .bind(interval_secs)
-    .bind(source.updated_at)
+    .bind(source.updated_at.to_sqlx())
     .execute(pool)
     .await
     .map_err(AppError::from_sqlx)?;
@@ -735,7 +737,7 @@ pub async fn record_sync_error(
     .bind(source.id)
     .bind(bounded)
     .bind(backoff_secs)
-    .bind(source.updated_at)
+    .bind(source.updated_at.to_sqlx())
     .execute(pool)
     .await
     .map_err(AppError::from_sqlx)?;
@@ -798,7 +800,7 @@ pub async fn advance_imap_cursor(
         "SELECT 1 FROM ingest.sources WHERE id=$1 AND enabled AND updated_at=$2 FOR UPDATE",
     )
     .bind(source.id)
-    .bind(source.updated_at)
+    .bind(source.updated_at.to_sqlx())
     .fetch_optional(&mut *tx)
     .await?;
     require_current_source(current.is_some())?;

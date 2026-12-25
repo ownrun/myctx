@@ -1,6 +1,6 @@
 use std::collections::BTreeSet;
 
-use chrono::{DateTime, Utc};
+use jiff::Timestamp;
 use myctx_core::error::AppError;
 use myctx_core::types::AuthUser;
 use myctx_core::validated::{ImapFolder, Tag, UserId};
@@ -535,14 +535,14 @@ pub struct SourceRecord {
     pub credentials_nonce: Vec<u8>,
     pub key_version: CredentialKeyVersion,
     pub enabled: bool,
-    pub last_sync_at: Option<DateTime<Utc>>,
-    pub last_success_at: Option<DateTime<Utc>>,
-    pub next_sync_at: Option<DateTime<Utc>>,
+    pub last_sync_at: Option<Timestamp>,
+    pub last_success_at: Option<Timestamp>,
+    pub next_sync_at: Option<Timestamp>,
     pub last_sync_count: i32,
     pub consecutive_errors: i16,
     pub last_error: Option<String>,
-    pub created_at: DateTime<Utc>,
-    pub updated_at: DateTime<Utc>,
+    pub created_at: Timestamp,
+    pub updated_at: Timestamp,
 }
 
 impl SourceRecord {

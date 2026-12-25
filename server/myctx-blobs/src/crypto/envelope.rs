@@ -9,7 +9,7 @@ use age::{Decryptor, Encryptor};
 use anyhow::{Context, Result};
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as BASE64_STANDARD;
-use chrono::{DateTime, Utc};
+use jiff::Timestamp;
 use myctx_config::{MAX_IDENTITIES_BYTES, MAX_STORE_RECIPIENTS, RecipientPolicy};
 use myctx_types::validated::{
     AgeRecipient, GenerationCommitment, GenerationCommitmentError, StoreId,
@@ -41,7 +41,7 @@ pub struct GenKekEnvelope {
     pub store_id: StoreId,
     pub gen_id: u32,
     pub algorithm: String,
-    pub created_at: DateTime<Utc>,
+    pub created_at: Timestamp,
     pub kek_b64: String,
 }
 
@@ -75,7 +75,7 @@ impl GenKekEnvelope {
             store_id,
             gen_id,
             algorithm: GEN_KEK_ENVELOPE_ALGORITHM.to_string(),
-            created_at: Utc::now(),
+            created_at: Timestamp::now(),
             kek_b64: BASE64_STANDARD.encode(gen_kek),
         })
     }

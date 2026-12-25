@@ -5,8 +5,8 @@ use std::time::Duration;
 use anyhow::{Context, Result};
 use axum::routing::{get, post};
 use axum::{Form, Json, Router};
-use chrono::{DateTime, Utc};
 use http::{StatusCode, header};
+use jiff::Timestamp;
 use jsonwebtoken::jwk::JwkSet;
 use jsonwebtoken::{Algorithm, EncodingKey, Header, encode};
 use myctx::config::{Config, RuntimeSecrets};
@@ -16,6 +16,7 @@ use myctx::revoke_user_sessions;
 use myctx::server::{ServerComponents, build_app};
 use myctx::validated::UserId;
 use myctx_blobs::{BlobStore, LocalFsBlobStore};
+use myctx_core::RowTimestamp;
 use myctx_test_support::fixtures::{
     TestServer, extract_html_input_value, extract_location_url, extract_query_params,
     extract_set_cookie_pair, header_str,
@@ -175,7 +176,7 @@ impl MockMultiIdp {
         scope: &str,
         groups: &[&str],
     ) -> Result<String> {
-        let now = Utc::now().timestamp();
+        let now = Timestamp::now().as_second();
         sign_jwt(
             &self.kid,
             Some("at+jwt"),
@@ -198,7 +199,7 @@ impl MockMultiIdp {
     }
 
     fn sign_id_token(&self, p: &IdTokenParams<'_>) -> Result<String> {
-        let now = Utc::now().timestamp();
+        let now = Timestamp::now().as_second();
         let mut claims = json!({
             "iss": p.issuer,
             "sub": p.sub,
@@ -634,7 +635,7 @@ pub async fn console_providers(env: &TestServer) -> Result<()> {
     let srv = MultiIdpServer::start(env, false).await?;
 
     // 1. Browser OIDC login under group gate creates durable `mcp.web_sessions` row.
-    let now = Utc::now().timestamp();
+    let now = Timestamp::now().as_second();
     let session_cookie = srv
         .complete_web_login(&WebLoginParams {
             provider_id: "rauthy",
@@ -687,7 +688,7 @@ pub async fn console_providers(env: &TestServer) -> Result<()> {
     .fetch_one(&env.ephemeral_admin_pool)
     .await?;
     let sess_id: Uuid = before_row.get("id");
-    let orig_auth_at: DateTime<Utc> = before_row.get("authenticated_at");
+    let orig_auth_at: Timestamp = before_row.timestamp("authenticated_at");
     sqlx::query(
         "UPDATE mcp.web_sessions
          SET last_seen_at = now() - interval '6 minutes',
@@ -709,10 +710,10 @@ pub async fn console_providers(env: &TestServer) -> Result<()> {
             .bind(sess_id)
             .fetch_one(&env.ephemeral_admin_pool)
             .await?;
-    let after_auth_at: DateTime<Utc> = after_row.get("authenticated_at");
-    let after_idle: DateTime<Utc> = after_row.get("idle_expires_at");
+    let after_auth_at: Timestamp = after_row.timestamp("authenticated_at");
+    let after_idle: Timestamp = after_row.timestamp("idle_expires_at");
     assert_eq!(after_auth_at, orig_auth_at);
-    assert!(after_idle > Utc::now() + chrono::Duration::minutes(30));
+    assert!(after_idle > Timestamp::now() + jiff::SignedDuration::from_mins(30));
 
     // 4. Stale `eligibility_checked_at` triggers `401 eligibility_recheck_required`.
     sqlx::query(
@@ -765,7 +766,7 @@ pub async fn console_providers(env: &TestServer) -> Result<()> {
             groups: &["myctx"],
             sid: Some("sid-carol-2"),
             fresh: true,
-            auth_time: Some(Utc::now().timestamp()),
+            auth_time: Some(Timestamp::now().as_second()),
         })
         .await?;
     let fresh_me: Value = srv
@@ -808,7 +809,7 @@ pub async fn console_providers(env: &TestServer) -> Result<()> {
         nonce: link_params.get("nonce").context("nonce")?,
         groups: &[],
         sid: None,
-        auth_time: Some(Utc::now().timestamp()),
+        auth_time: Some(Timestamp::now().as_second()),
     })?;
     let link_cb = srv
         .http
@@ -872,7 +873,7 @@ pub async fn console_providers(env: &TestServer) -> Result<()> {
             "sub": "sub-carol",
             "sid": "sid-carol-2",
             "aud": "lc-p1",
-            "iat": Utc::now().timestamp(),
+            "iat": Timestamp::now().as_second(),
             "jti": "e2e-bcl-jti-1",
             "events": { "http://schemas.openid.net/event/backchannel-logout": {} }
         }),
@@ -1072,7 +1073,7 @@ pub async fn console_providers(env: &TestServer) -> Result<()> {
         nonce: &inv_qp["nonce"],
         groups: &[],
         sid: None,
-        auth_time: Some(Utc::now().timestamp()),
+        auth_time: Some(Timestamp::now().as_second()),
     })?;
     let inv_cb = srv
         .http

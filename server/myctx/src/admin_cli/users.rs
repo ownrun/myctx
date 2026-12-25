@@ -2,9 +2,12 @@ use std::collections::HashMap;
 use std::fs;
 
 use anyhow::{Context, Result};
-use chrono::{DateTime, Utc};
 use clap::{Args, Subcommand, ValueEnum};
+use jiff::Timestamp;
+use jiff_sqlx::ToSqlx;
+use myctx_core::RowTimestamp;
 use myctx_core::config::parse_32_byte_key;
+use myctx_core::format_ts;
 use myctx_core::validated::{CircleName, DisplayName, OidcIssuer, OidcSubject, UserId, Username};
 use myctx_sources::{CredentialKeyVersion, SourceCipher, SourceConfig, SourceKind, SourceRecord};
 use serde::Serialize;
@@ -188,12 +191,12 @@ pub struct UserListItem {
     pub display_name: String,
     pub enabled: bool,
     pub merged_into_user_id: Option<UserId>,
-    pub tokens_valid_after: Option<DateTime<Utc>>,
+    pub tokens_valid_after: Option<Timestamp>,
     pub identity_count: i64,
     pub active_session_count: i64,
     pub pending_invite_count: i64,
-    pub created_at: DateTime<Utc>,
-    pub updated_at: DateTime<Utc>,
+    pub created_at: Timestamp,
+    pub updated_at: Timestamp,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -427,12 +430,12 @@ pub async fn list_users(pool: &PgPool) -> Result<Vec<UserListItem>> {
                 display_name: r.get("display_name"),
                 enabled: r.get("enabled"),
                 merged_into_user_id,
-                tokens_valid_after: r.get("tokens_valid_after"),
+                tokens_valid_after: r.opt_timestamp("tokens_valid_after"),
                 identity_count: r.get("identity_count"),
                 active_session_count: r.get("active_session_count"),
                 pending_invite_count: r.get("pending_invite_count"),
-                created_at: r.get("created_at"),
-                updated_at: r.get("updated_at"),
+                created_at: r.timestamp("created_at"),
+                updated_at: r.timestamp("updated_at"),
             })
         })
         .collect()
@@ -626,7 +629,7 @@ pub async fn disable_user(pool: &PgPool, raw_user: &str) -> Result<u64> {
     for inv in revoked_invites {
         let inv_id: Uuid = inv.get("id");
         let starter_circles: Vec<String> = inv.get("starter_circles");
-        let expires_at: DateTime<Utc> = inv.get("expires_at");
+        let expires_at: Timestamp = inv.timestamp("expires_at");
         sqlx::query(
             "INSERT INTO context.audit_log (
                table_name, action, document_id, document_version, space,
@@ -650,7 +653,7 @@ pub async fn disable_user(pool: &PgPool, raw_user: &str) -> Result<u64> {
         .bind(&owner)
         .bind(inv_id)
         .bind(&starter_circles)
-        .bind(expires_at)
+        .bind(expires_at.to_sqlx())
         .bind(target.id.as_uuid())
         .execute(&mut *tx)
         .await?;
@@ -711,21 +714,21 @@ fn decode_source_row(row: &sqlx::postgres::PgRow) -> Result<SourceRecord> {
         credentials_nonce: row.get("credentials_nonce"),
         key_version,
         enabled: row.get("enabled"),
-        last_sync_at: row.get("last_sync_at"),
-        last_success_at: row.get("last_success_at"),
-        next_sync_at: row.get("next_sync_at"),
+        last_sync_at: row.opt_timestamp("last_sync_at"),
+        last_success_at: row.opt_timestamp("last_success_at"),
+        next_sync_at: row.opt_timestamp("next_sync_at"),
         last_sync_count: row.get("last_sync_count"),
         consecutive_errors: row.get("consecutive_errors"),
         last_error: row.get("last_error"),
-        created_at: row.get("created_at"),
-        updated_at: row.get("updated_at"),
+        created_at: row.timestamp("created_at"),
+        updated_at: row.timestamp("updated_at"),
     })
 }
 
 struct SrcCircleMembership {
     circle: String,
     role: String,
-    joined_at: DateTime<Utc>,
+    joined_at: Timestamp,
 }
 
 struct SrcDocumentMembership {
@@ -733,16 +736,16 @@ struct SrcDocumentMembership {
     role: String,
     from_version: i32,
     from_secret_version: i32,
-    added_at: DateTime<Utc>,
+    added_at: Timestamp,
 }
 
 struct MergeMembershipPlan {
     personal_documents_affected: i64,
     src_circles: Vec<SrcCircleMembership>,
-    dst_circle_roles: HashMap<String, (String, DateTime<Utc>)>,
+    dst_circle_roles: HashMap<String, (String, Timestamp)>,
     circle_role_upgrades: Vec<RoleUpgrade>,
     src_documents: Vec<SrcDocumentMembership>,
-    dst_document_roles: HashMap<Uuid, (String, i32, i32, DateTime<Utc>)>,
+    dst_document_roles: HashMap<Uuid, (String, i32, i32, Timestamp)>,
     document_role_upgrades: Vec<RoleUpgrade>,
     identities_count: i64,
     active_web_sessions_count: i64,
@@ -951,18 +954,18 @@ async fn load_merge_membership_plan(
     .map(|r| SrcCircleMembership {
         circle: r.get("circle"),
         role: r.get("role"),
-        joined_at: r.get("joined_at"),
+        joined_at: r.timestamp("joined_at"),
     })
     .collect();
 
-    let dst_circle_roles: HashMap<String, (String, DateTime<Utc>)> = sqlx::query(
+    let dst_circle_roles: HashMap<String, (String, Timestamp)> = sqlx::query(
         "SELECT circle, role, joined_at FROM context.circle_members WHERE user_id = $1",
     )
     .bind(dst.id.as_uuid())
     .fetch_all(&mut **tx)
     .await?
     .into_iter()
-    .map(|r| (r.get("circle"), (r.get("role"), r.get("joined_at"))))
+    .map(|r| (r.get("circle"), (r.get("role"), r.timestamp("joined_at"))))
     .collect();
 
     let mut circle_role_upgrades = Vec::new();
@@ -1001,11 +1004,11 @@ async fn load_merge_membership_plan(
         role: r.get("role"),
         from_version: r.get("from_version"),
         from_secret_version: r.get("from_secret_version"),
-        added_at: r.get("added_at"),
+        added_at: r.timestamp("added_at"),
     })
     .collect();
 
-    let dst_document_roles: HashMap<Uuid, (String, i32, i32, DateTime<Utc>)> = sqlx::query(
+    let dst_document_roles: HashMap<Uuid, (String, i32, i32, Timestamp)> = sqlx::query(
         "SELECT document_id, role, from_version, from_secret_version, added_at
          FROM context.document_members
          WHERE user_id = $1",
@@ -1021,7 +1024,7 @@ async fn load_merge_membership_plan(
                 r.get("role"),
                 r.get("from_version"),
                 r.get("from_secret_version"),
-                r.get("added_at"),
+                r.timestamp("added_at"),
             ),
         )
     })
@@ -1136,7 +1139,7 @@ async fn reconcile_merge_memberships(
             .bind(best_role)
             .bind(m.from_version.min(*d_fv))
             .bind(m.from_secret_version.min(*d_fsv))
-            .bind(m.added_at.min(*d_added))
+            .bind(m.added_at.min(*d_added).to_sqlx())
             .execute(&mut **tx)
             .await?;
         } else {
@@ -1151,7 +1154,7 @@ async fn reconcile_merge_memberships(
             .bind(m.from_version)
             .bind(m.from_secret_version)
             .bind(owner)
-            .bind(m.added_at)
+            .bind(m.added_at.to_sqlx())
             .execute(&mut **tx)
             .await?;
         }
@@ -1173,7 +1176,7 @@ async fn reconcile_merge_memberships(
             .bind(&m.circle)
             .bind(dst.id.as_uuid())
             .bind(best_role)
-            .bind(m.joined_at.min(*d_joined))
+            .bind(m.joined_at.min(*d_joined).to_sqlx())
             .execute(&mut **tx)
             .await?;
         } else {
@@ -1185,7 +1188,7 @@ async fn reconcile_merge_memberships(
             .bind(dst.id.as_uuid())
             .bind(&m.role)
             .bind(owner)
-            .bind(m.joined_at)
+            .bind(m.joined_at.to_sqlx())
             .execute(&mut **tx)
             .await?;
         }
@@ -2005,7 +2008,7 @@ pub async fn run_users_cmd(args: UsersArgs, fallback_url: Option<&str>) -> Resul
             if !inv.starter_circles.is_empty() {
                 println!("Starter circles:      {}", inv.starter_circles.join(", "));
             }
-            println!("Expires at:           {}", inv.expires_at.to_rfc3339());
+            println!("Expires at:           {}", format_ts(inv.expires_at));
             println!("One-time invite URL:  {}", inv.invite_url);
             Ok(())
         }

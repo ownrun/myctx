@@ -1,4 +1,5 @@
-use chrono::{DateTime, Duration, Utc};
+use jiff::SignedDuration;
+use jiff::Timestamp;
 use myctx_core::config::ProviderRegistrationMode;
 use myctx_core::db::{IdentityLookupStatus, NewWebSession, ProvisionOidcUserParams};
 use myctx_core::error::AppError;
@@ -70,8 +71,8 @@ struct VerifiedCallbackTx<'a> {
 struct VerifiedCallbackId {
     claims: OidcIdTokenClaims,
     oidc_kid: String,
-    authenticated_at: DateTime<Utc>,
-    now: DateTime<Utc>,
+    authenticated_at: Timestamp,
+    now: Timestamp,
 }
 
 impl VerifiedCallbackId {
@@ -319,7 +320,7 @@ async fn exchange_callback_code_for_claims(
         }
     };
 
-    let now = Utc::now();
+    let now = Timestamp::now();
     // Strict fresh-auth check: when `require_fresh_auth = true` (from `/login?fresh=1`),
     // `auth_time` MUST be present and recent (NEVER falls back to `iat`).
     let authenticated_at = if ctx.tx.require_fresh_auth {
@@ -334,19 +335,19 @@ async fn exchange_callback_code_for_claims(
             ));
         };
         let max_age = (state.config.auth.sessions.fresh_auth_ttl_secs + JWT_CLOCK_SKEW_SECS) as i64;
-        if now.timestamp() - auth_time_ts > max_age {
+        if now.as_second() - auth_time_ts > max_age {
             return Err(CallbackError::Denied(
                 "Fresh authentication required",
                 "Your sign-in was not recent enough. Please authenticate again.",
             ));
         }
-        DateTime::from_timestamp(auth_time_ts, 0)
+        Timestamp::from_second(auth_time_ts)
             .map(|ts| ts.min(now))
             .unwrap_or(now)
     } else {
         id_claims
             .auth_time
-            .and_then(|ts| DateTime::from_timestamp(ts, 0))
+            .and_then(|ts| Timestamp::from_second(ts).ok())
             .map(|ts| ts.min(now))
             .unwrap_or(now)
     };
@@ -560,9 +561,10 @@ async fn mint_callback_web_session(
     let session_id = Uuid::now_v7();
     let sessions_cfg = state.config.auth.sessions;
     let absolute_expires_at =
-        verified.now + Duration::seconds(sessions_cfg.absolute_ttl_secs as i64);
-    let idle_expires_at = (verified.now + Duration::seconds(sessions_cfg.idle_ttl_secs as i64))
-        .min(absolute_expires_at);
+        verified.now + SignedDuration::from_secs(sessions_cfg.absolute_ttl_secs as i64);
+    let idle_expires_at = (verified.now
+        + SignedDuration::from_secs(sessions_cfg.idle_ttl_secs as i64))
+    .min(absolute_expires_at);
     let user_agent: String = user_agent
         .unwrap_or("")
         .chars()

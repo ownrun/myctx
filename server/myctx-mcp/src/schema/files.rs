@@ -1,7 +1,7 @@
 use std::fmt;
 
 use base64::Engine as _;
-use chrono::{DateTime, Utc};
+use jiff::Timestamp;
 use myctx_core::error::{AppError, McpErrorCode};
 use myctx_core::types::FileLinkInfo;
 use schemars::JsonSchema;
@@ -101,7 +101,7 @@ pub struct GetFileOutput {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub raw_download_header: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub download_expires_at: Option<DateTime<Utc>>,
+    pub download_expires_at: Option<Timestamp>,
     pub inline_image_included: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub inline_image_skipped_reason: Option<&'static str>,
@@ -118,7 +118,7 @@ pub struct ReplacingFileInfo {
 pub struct CreateUploadLinkOutput {
     pub upload_url: String,
     pub raw_upload_url: String,
-    pub expires_at: DateTime<Utc>,
+    pub expires_at: Timestamp,
     pub ttl_secs: u64,
     pub document_id: Uuid,
     #[serde(skip_serializing_if = "Option::is_none")]

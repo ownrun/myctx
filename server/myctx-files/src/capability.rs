@@ -1,6 +1,6 @@
 use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
-use chrono::{DateTime, Utc};
+use jiff::Timestamp;
 use myctx_core::config::{DbRole, FilesConfig};
 use myctx_core::db::DbPools;
 use myctx_core::error::AppError;
@@ -97,9 +97,9 @@ impl<'a> FileLinks<'a> {
         target: Uuid,
         payload: T,
         lifetime: u64,
-    ) -> Result<(String, DateTime<Utc>), AppError> {
+    ) -> Result<(String, Timestamp), AppError> {
         let token = generate_token_256();
-        let expiry: Option<DateTime<Utc>> =
+        let expiry: Option<jiff_sqlx::Timestamp> =
             sqlx::query_scalar("SELECT mcp.issue_file_link($1,$2,$3,$4,$5,$6,$7)")
                 .bind(hash_capability_token(&token).as_slice())
                 .bind(uid.as_uuid())
@@ -112,9 +112,13 @@ impl<'a> FileLinks<'a> {
                 .await?;
         Ok((
             token,
-            expiry.ok_or_else(|| {
-                AppError::TooManyRequests("File link limit reached. Please retry shortly.".into())
-            })?,
+            expiry
+                .ok_or_else(|| {
+                    AppError::TooManyRequests(
+                        "File link limit reached. Please retry shortly.".into(),
+                    )
+                })?
+                .to_jiff(),
         ))
     }
 
@@ -126,7 +130,7 @@ impl<'a> FileLinks<'a> {
         actor: String,
         scopes: EffectiveScopes,
         approval: Option<ApprovedDownload>,
-    ) -> Result<(String, DateTime<Utc>), AppError> {
+    ) -> Result<(String, Timestamp), AppError> {
         let (kind, allowed): (&str, &[AuthScope]) = if approval.is_some() {
             ("secret", &[AuthScope::ContextRead, AuthScope::VaultRead])
         } else {
@@ -149,7 +153,7 @@ impl<'a> FileLinks<'a> {
     pub async fn mint_upload(
         &self,
         req: MintUploadRequest,
-    ) -> Result<(String, DateTime<Utc>), AppError> {
+    ) -> Result<(String, Timestamp), AppError> {
         let payload = Upload {
             identity: Identity::new(
                 req.db_role,
@@ -210,8 +214,12 @@ impl<'a> FileLinks<'a> {
             actor: identity.actor,
             user_id: UserId::from_non_nil(row.try_get("owner_id")?)?,
             file_id: row.try_get("target_id")?,
-            issued_at: row.try_get("issued_at")?,
-            expires_at: row.try_get("expires_at")?,
+            issued_at: row
+                .try_get::<jiff_sqlx::Timestamp, _>("issued_at")?
+                .to_jiff(),
+            expires_at: row
+                .try_get::<jiff_sqlx::Timestamp, _>("expires_at")?
+                .to_jiff(),
             approval: approval.map(|(grant, client)| ApprovedDownload {
                 grant,
                 client: client.into(),
@@ -236,8 +244,12 @@ impl<'a> FileLinks<'a> {
             description: payload.description,
             reason: payload.reason,
             target: payload.target,
-            issued_at: row.try_get("issued_at")?,
-            expires_at: row.try_get("expires_at")?,
+            issued_at: row
+                .try_get::<jiff_sqlx::Timestamp, _>("issued_at")?
+                .to_jiff(),
+            expires_at: row
+                .try_get::<jiff_sqlx::Timestamp, _>("expires_at")?
+                .to_jiff(),
             state: match row.try_get::<Option<&str>, _>("outcome")? {
                 Some("published") => UploadState::Consumed,
                 Some("multipart") => UploadState::Multipart,

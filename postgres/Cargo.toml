@@ -16,6 +16,8 @@ url = { workspace = true }
 uuid = { workspace = true }
 
 [dev-dependencies]
+jiff = { workspace = true }
+jiff-sqlx = { workspace = true }
 myctx = { workspace = true }
 percent-encoding = { workspace = true }
 

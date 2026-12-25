@@ -1,8 +1,11 @@
 use std::collections::{HashMap, HashSet};
 
-use chrono::{DateTime, SecondsFormat, Utc};
+use jiff::Timestamp;
+use jiff_sqlx::ToSqlx;
+use myctx_core::RowTimestamp;
 use myctx_core::db::TxContext;
 use myctx_core::error::{AppError, McpErrorCode};
+use myctx_core::format_ts;
 use myctx_core::types::{AuthUser, FileLinkInfo, MAX_QUERY_CHARS};
 use myctx_core::validated::{
     AuthScope, DocumentTitle, ExternalKey, McpAuditReason, SpaceName, Tag,
@@ -138,8 +141,8 @@ pub async fn orient(
                         space: r.get("space"),
                         tag: r.get("tag"),
                         document_count: r.get("document_count"),
-                        latest_update: r.get("latest_update"),
-                        next_expiry: r.get("next_expiry"),
+                        latest_update: r.opt_timestamp("latest_update"),
+                        next_expiry: r.opt_timestamp("next_expiry"),
                     })
                     .collect();
 
@@ -172,9 +175,9 @@ pub async fn orient(
                         title: r.get("title"),
                         tags: r.get("tags"),
                         external_key: r.get("external_key"),
-                        ends_on: r.get("ends_on"),
+                        ends_on: r.opt_timestamp("ends_on"),
                         version: r.get("version"),
-                        updated_at: r.get("updated_at"),
+                        updated_at: r.timestamp("updated_at"),
                     })
                     .collect()
                 } else {
@@ -211,10 +214,10 @@ pub async fn orient(
                         space: r.get("space"),
                         title: r.get("title"),
                         tags: r.get("tags"),
-                        starts_on: r.get("starts_on"),
-                        ends_on: r.get("ends_on"),
+                        starts_on: r.opt_timestamp("starts_on"),
+                        ends_on: r.timestamp("ends_on"),
                         days_left: r.get("days_left"),
-                        updated_at: r.get("updated_at"),
+                        updated_at: r.timestamp("updated_at"),
                     })
                     .collect();
 
@@ -258,9 +261,7 @@ pub async fn orient(
                     sync_mode: src.config.sync_mode().as_str().to_string(),
                     enabled: src.enabled,
                     imported_count,
-                    last_sync_at: src
-                        .last_sync_at
-                        .map(|ts| ts.to_rfc3339_opts(SecondsFormat::Secs, true)),
+                    last_sync_at: src.last_sync_at.map(format_ts),
                     last_error: src.last_error,
                 }
             })
@@ -594,8 +595,8 @@ pub async fn get_document(
 
 struct ValidatedSaveFields {
     title: Option<DocumentTitle>,
-    starts_on: Option<DateTime<Utc>>,
-    ends_on: Option<DateTime<Utc>>,
+    starts_on: Option<Timestamp>,
+    ends_on: Option<Timestamp>,
     external_key: Option<ExternalKey>,
     tags: Option<Vec<String>>,
     aliases: Option<Vec<String>>,
@@ -724,8 +725,8 @@ fn saved_document(deps: &ToolDeps, saved: SavedRow) -> Result<CallToolResult, Ap
         title: row.get("title"),
         tags,
         external_key: saved.external_key,
-        starts_on: row.get("starts_on"),
-        ends_on: row.get("ends_on"),
+        starts_on: row.opt_timestamp("starts_on"),
+        ends_on: row.opt_timestamp("ends_on"),
         version: row.get("version"),
         outcome: if row.get("created") {
             "created"
@@ -735,8 +736,8 @@ fn saved_document(deps: &ToolDeps, saved: SavedRow) -> Result<CallToolResult, Ap
             "unchanged"
         },
         changed,
-        created_at: row.get("created_at"),
-        updated_at: row.get("updated_at"),
+        created_at: row.timestamp("created_at"),
+        updated_at: row.timestamp("updated_at"),
         updated_by: row.get("updated_by"),
     })
 }
@@ -835,8 +836,8 @@ async fn update_existing_document(
                 .bind(title.as_ref().map(DocumentTitle::as_str))
                 .bind(body.as_deref())
                 .bind(tags.as_deref())
-                .bind(starts_on)
-                .bind(ends_on)
+                .bind(starts_on.map(ToSqlx::to_sqlx))
+                .bind(ends_on.map(ToSqlx::to_sqlx))
                 .bind(external_key.as_ref().filter(|key| key.is_import()).map(ExternalKey::as_str))
                 .bind(clear_starts_on)
                 .bind(clear_ends_on)
@@ -881,7 +882,7 @@ async fn update_existing_document(
                                 "You only have read access to this document and cannot edit it.",
                             ));
                         }
-                        let archived_at: Option<DateTime<Utc>> = r.get("archived_at");
+                        let archived_at: Option<Timestamp> = r.opt_timestamp("archived_at");
                         if archived_at.is_some() {
                             return Err(AppError::tool(
                                 McpErrorCode::DocumentArchived,
@@ -890,7 +891,7 @@ async fn update_existing_document(
                         }
                         let current_version: i32 = r.get("version");
                         let updated_by: String = r.get("updated_by");
-                        let updated_at: DateTime<Utc> = r.get("updated_at");
+                        let updated_at: Timestamp = r.timestamp("updated_at");
                         Err(AppError::tool_with_details(
                             McpErrorCode::VersionConflict,
                             format!(
@@ -1148,8 +1149,8 @@ async fn create_or_upsert_document(
                     .bind(title.as_str())
                     .bind(&body)
                     .bind(&tags)
-                    .bind(starts_on)
-                    .bind(ends_on)
+                    .bind(starts_on.map(ToSqlx::to_sqlx))
+                    .bind(ends_on.map(ToSqlx::to_sqlx))
                     .fetch_optional(&mut **tx)
                     .await
                     .map_err(AppError::from_sqlx)?
@@ -1182,8 +1183,8 @@ async fn create_or_upsert_document(
                 .bind(title.as_str())
                 .bind(&body)
                 .bind(&tags)
-                .bind(starts_on)
-                .bind(ends_on)
+                .bind(starts_on.map(ToSqlx::to_sqlx))
+                .bind(ends_on.map(ToSqlx::to_sqlx))
                 .bind(external_key.as_ref().filter(|key| key.is_import()).map(ExternalKey::as_str))
                 .fetch_one(&mut **tx)
                 .await
@@ -1442,7 +1443,7 @@ async fn archive_document(
                             version: None,
                             archived: true,
                             changed: true,
-                            archived_at: row.get("archived_at"),
+                            archived_at: row.timestamp("archived_at"),
                         });
                     }
 
@@ -1468,7 +1469,7 @@ async fn archive_document(
                                     "You only have read access to this document and cannot archive its files.",
                                 ));
                             }
-                            let archived_at: Option<DateTime<Utc>> = row.get("archived_at");
+                            let archived_at: Option<Timestamp> = row.opt_timestamp("archived_at");
                             if let Some(ts) = archived_at {
                                 Ok(ArchiveDocumentOutput {
                                     target: "file",
@@ -1524,7 +1525,7 @@ async fn archive_document(
     )
     .await
     .map_err(|e| e.into_app_error("Call `get_document` to reload before retrying."))?;
-    let archived_at = res.archived_at.unwrap_or_else(Utc::now);
+    let archived_at = res.archived_at.unwrap_or_else(Timestamp::now);
     json_success(&ArchiveDocumentOutput {
         target: "document",
         id: res.id,
@@ -1618,7 +1619,7 @@ async fn restore_document(
 
                         let document_id: Uuid = existing.get("document_id");
                         let filename: String = existing.get("filename");
-                        let file_archived_at: Option<DateTime<Utc>> = existing.get("archived_at");
+                        let file_archived_at: Option<Timestamp> = existing.opt_timestamp("archived_at");
                         if file_archived_at.is_none() {
                             return Ok(RestoreDocumentOutput {
                                 target: "file",

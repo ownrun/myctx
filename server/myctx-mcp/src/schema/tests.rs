@@ -23,14 +23,12 @@ use super::sources::{
 use super::*;
 
 #[rstest]
-#[case::date_only("2026-05-01", "starts_on", Some("2026-05-01T00:00:00+00:00"))]
-#[case::rfc3339_offset(
-    "2026-05-01T14:30:00-04:00",
-    "ends_on",
-    Some("2026-05-01T18:30:00+00:00")
-)]
-#[case::rfc3339_utc("2026-12-13T00:00:00Z", "starts_on", Some("2026-12-13T00:00:00+00:00"))]
+#[case::date_only("2026-05-01", "starts_on", Some("2026-05-01T00:00:00Z"))]
+#[case::rfc3339_offset("2026-05-01T14:30:00-04:00", "ends_on", Some("2026-05-01T18:30:00Z"))]
+#[case::rfc3339_utc("2026-12-13T00:00:00Z", "starts_on", Some("2026-12-13T00:00:00Z"))]
 #[case::rejects_us_slash_date("05/01/2026", "starts_on", None)]
+#[case::rejects_never("9999-12-31", "ends_on", None)]
+#[case::rejects_never_with_time("9999-12-31T00:00:00Z", "ends_on", None)]
 #[case::rejects_garbage("not-a-date", "ends_on", None)]
 #[case::rejects_empty("", "starts_on", None)]
 fn parse_iso_timestamp_cases(
@@ -40,7 +38,7 @@ fn parse_iso_timestamp_cases(
 ) {
     let parsed = parse_iso_timestamp(input, field)
         .ok()
-        .map(|d| d.to_rfc3339());
+        .map(|d| d.to_string());
     assert_eq!(parsed.as_deref(), expected_rfc3339);
 }
 

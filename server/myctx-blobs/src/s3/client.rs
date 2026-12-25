@@ -11,7 +11,6 @@ use aws_sigv4::sign::v4;
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as BASE64_STANDARD;
 use bytes::Bytes;
-use chrono::{DateTime, Utc};
 use futures_util::TryStreamExt as _;
 use http::{HeaderMap, HeaderName, HeaderValue, Method, StatusCode};
 use md5::{Digest as _, Md5};
@@ -926,11 +925,9 @@ fn parse_retry_after(headers: &HeaderMap) -> Option<Duration> {
 pub fn parse_last_modified(headers: &HeaderMap) -> Option<SystemTime> {
     let val = headers.get(http::header::LAST_MODIFIED)?;
     let s = val.to_str().ok()?.trim();
-    httpdate::parse_http_date(s).ok().or_else(|| {
-        DateTime::parse_from_rfc3339(s)
-            .ok()
-            .map(|dt| SystemTime::from(dt.with_timezone(&Utc)))
-    })
+    httpdate::parse_http_date(s)
+        .ok()
+        .or_else(|| s.parse::<jiff::Timestamp>().ok()?.try_into().ok())
 }
 
 async fn read_bounded_xml_body(

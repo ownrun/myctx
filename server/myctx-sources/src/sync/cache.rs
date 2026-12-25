@@ -1,7 +1,8 @@
 use std::collections::{HashMap, HashSet};
 use std::time::{Duration, Instant};
 
-use chrono::{DateTime, NaiveDate, Utc};
+use jiff::Timestamp;
+use jiff::civil::Date;
 use myctx_core::validated::UserId;
 use uuid::Uuid;
 
@@ -16,7 +17,7 @@ pub const FEED_CACHE_MAX_PER_OWNER: usize = 16;
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct FeedCacheKey {
-    pub revisions: Vec<(Uuid, DateTime<Utc>)>,
+    pub revisions: Vec<(Uuid, Timestamp)>,
     pub owner_user_id: UserId,
     pub source_id: Option<Uuid>,
     pub kind: Option<SourceKind>,
@@ -24,8 +25,8 @@ pub struct FeedCacheKey {
     pub query: Option<String>,
     pub from: Option<String>,
     pub subject: Option<String>,
-    pub since: Option<NaiveDate>,
-    pub before: Option<NaiveDate>,
+    pub since: Option<Date>,
+    pub before: Option<Date>,
     pub unseen_only: bool,
     pub limit: usize,
 }
@@ -74,7 +75,7 @@ pub struct RawFeedHit {
 }
 
 impl RawFeedHit {
-    pub fn date(&self) -> Option<DateTime<Utc>> {
+    pub fn date(&self) -> Option<Timestamp> {
         match &self.payload {
             RawFeedHitPayload::Imap { hit, .. } => hit.date,
             RawFeedHitPayload::ImapThread { members, .. } => {

@@ -1,4 +1,4 @@
-use chrono::NaiveDate;
+use jiff::civil::Date;
 use myctx_core::error::{AppError, McpErrorCode};
 use myctx_sources::sync::ImportThreadMessageInput;
 use schemars::JsonSchema;
@@ -350,9 +350,9 @@ pub struct ManageSourceTriageOutput {
 }
 
 /// Parse a strict `YYYY-MM-DD` date filter for IMAP `SINCE` / `BEFORE`.
-pub fn parse_imap_date_filter(raw: &str, field_name: &str) -> Result<NaiveDate, AppError> {
+pub fn parse_imap_date_filter(raw: &str, field_name: &str) -> Result<Date, AppError> {
     let trimmed = raw.trim();
-    NaiveDate::parse_from_str(trimmed, "%Y-%m-%d").map_err(|_not_a_date| {
+    Date::strptime("%Y-%m-%d", trimmed).map_err(|_not_a_date| {
         AppError::tool(
             McpErrorCode::InvalidInput,
             format!("Invalid `{field_name}`: expected ISO date `YYYY-MM-DD`."),
@@ -363,7 +363,7 @@ pub fn parse_imap_date_filter(raw: &str, field_name: &str) -> Result<NaiveDate, 
 pub fn parse_opt_imap_date_filter(
     raw: Option<&str>,
     field_name: &str,
-) -> Result<Option<NaiveDate>, AppError> {
+) -> Result<Option<Date>, AppError> {
     match raw {
         None => Ok(None),
         Some(s) if s.trim().is_empty() => Ok(None),

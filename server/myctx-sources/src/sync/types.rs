@@ -1,7 +1,8 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use chrono::{DateTime, NaiveDate, Utc};
+use jiff::Timestamp;
+use jiff::civil::Date;
 use myctx_core::error::AppError;
 use myctx_core::validated::{
     DocumentTitle, LinkRelation, McpAuditReason, ShortDescription, SpaceName, UserId,
@@ -74,7 +75,7 @@ pub struct EmailThreadMember {
     pub folder: String,
     pub from: String,
     pub subject: String,
-    pub date: Option<DateTime<Utc>>,
+    pub date: Option<Timestamp>,
     pub has_attachments: bool,
     pub external_key: Option<String>,
     pub import_status: EmailImportStatus,
@@ -90,7 +91,7 @@ pub struct SearchEmailHit {
     pub from: String,
     pub to: String,
     pub subject: String,
-    pub date: Option<DateTime<Utc>>,
+    pub date: Option<Timestamp>,
     pub message_id: Option<String>,
     pub size_bytes: u32,
     pub unseen: bool,
@@ -126,8 +127,8 @@ pub struct EmailFeedRequest {
     pub query: Option<String>,
     pub from: Option<String>,
     pub subject: Option<String>,
-    pub since: Option<NaiveDate>,
-    pub before: Option<NaiveDate>,
+    pub since: Option<Date>,
+    pub before: Option<Date>,
     pub unseen_only: bool,
     pub limit: usize,
     pub refresh: bool,
@@ -230,7 +231,7 @@ pub struct EmailFeedHit {
     pub from: String,
     pub to: String,
     pub subject: String,
-    pub date: Option<DateTime<Utc>>,
+    pub date: Option<Timestamp>,
     pub message_id: Option<String>,
     pub size_bytes: u32,
     pub unseen: bool,
@@ -267,7 +268,7 @@ pub struct EmailFeedOutcome {
     pub sources: Vec<EmailFeedSourceStatus>,
     pub counts: EmailFeedCounts,
     pub messages: Vec<EmailFeedHit>,
-    pub next_before: Option<NaiveDate>,
+    pub next_before: Option<Date>,
     pub has_more: bool,
 }
 
@@ -297,7 +298,7 @@ pub struct GetEmailOutcome {
     pub cc: Option<String>,
     pub reply_to: Option<String>,
     pub subject: String,
-    pub date: Option<DateTime<Utc>>,
+    pub date: Option<Timestamp>,
     pub message_id: Option<String>,
     pub external_key: String,
     pub import_status: EmailImportStatus,
@@ -481,7 +482,7 @@ pub struct PaperlessPreviewOutcome {
     pub correspondent: Option<String>,
     pub document_type: Option<String>,
     pub tags: Vec<String>,
-    pub created: Option<DateTime<Utc>>,
+    pub created: Option<Timestamp>,
     pub archive_serial_number: Option<i64>,
     pub original_file_name: Option<String>,
     pub external_key: String,
@@ -533,7 +534,7 @@ pub struct SourceImportedEmailSummary {
     pub id: Uuid,
     pub title: String,
     pub space: String,
-    pub updated_at: DateTime<Utc>,
+    pub updated_at: Timestamp,
     pub link_count: i64,
 }
 

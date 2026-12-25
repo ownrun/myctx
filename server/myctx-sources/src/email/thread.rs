@@ -1,7 +1,7 @@
 use std::collections::{BTreeSet, HashSet};
 use std::ops::ControlFlow;
 
-use chrono::SecondsFormat;
+use myctx_core::format_ts;
 use myctx_types::validated::{DocumentTitle, ValidationError};
 use sha2::{Digest as _, Sha256};
 use uuid::Uuid;
@@ -382,15 +382,12 @@ fn format_email_thread_markdown(
         (Some(e), Some(l)) if e != l => {
             out.push_str(&format!(
                 "- **Messages:** {count} ({} to {})\n",
-                e.to_rfc3339_opts(SecondsFormat::Secs, true),
-                l.to_rfc3339_opts(SecondsFormat::Secs, true)
+                format_ts(e),
+                format_ts(l)
             ));
         }
         (Some(d), _) | (_, Some(d)) => {
-            out.push_str(&format!(
-                "- **Messages:** {count} ({})\n",
-                d.to_rfc3339_opts(SecondsFormat::Secs, true)
-            ));
+            out.push_str(&format!("- **Messages:** {count} ({})\n", format_ts(d)));
         }
         (None, None) => {
             out.push_str(&format!("- **Messages:** {count}\n"));
@@ -418,7 +415,7 @@ fn format_email_thread_markdown(
             let sender = short_sender_name(&parsed.from_display);
             let date_label = parsed
                 .date
-                .map(|dt| dt.format("%Y-%m-%d %H:%M UTC").to_string())
+                .map(|dt| dt.strftime("%Y-%m-%d %H:%M UTC").to_string())
                 .unwrap_or_else(|| "Unknown date".to_string());
 
             let mut section = String::new();
@@ -426,10 +423,7 @@ fn format_email_thread_markdown(
             section.push_str(&format!("## {sender} ({date_label})\n\n"));
             append_address_meta_lines(&mut section, parsed);
             if let Some(dt) = parsed.date {
-                section.push_str(&format!(
-                    "- **Date:** {}\n",
-                    dt.to_rfc3339_opts(SecondsFormat::Secs, true)
-                ));
+                section.push_str(&format!("- **Date:** {}\n", format_ts(dt)));
             }
             section.push_str(&format!("- **Subject:** {}\n", parsed.subject));
             if let Some(ref mid) = parsed.message_id {

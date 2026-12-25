@@ -1,7 +1,6 @@
 use std::time::{Duration, SystemTime};
 
 use bytes::Bytes;
-use chrono::{DateTime, Utc};
 use http::StatusCode;
 use serde::{Deserialize, Serialize};
 
@@ -227,12 +226,15 @@ pub fn parse_list_objects_v2_xml(xml: &str) -> Result<ListObjectsV2Output, S3Err
                 entry.key
             ))
         })?;
-        let dt = DateTime::parse_from_rfc3339(last_modified_raw.trim()).map_err(|_not_a_date| {
-            S3Error::Protocol(format!(
-                "invalid <LastModified> in ListObjectsV2: {last_modified_raw:?}"
-            ))
-        })?;
-        let last_modified = SystemTime::from(dt.with_timezone(&Utc));
+        let last_modified = last_modified_raw
+            .trim()
+            .parse::<jiff::Timestamp>()
+            .and_then(SystemTime::try_from)
+            .map_err(|_not_a_date| {
+                S3Error::Protocol(format!(
+                    "invalid <LastModified> in ListObjectsV2: {last_modified_raw:?}"
+                ))
+            })?;
 
         objects.push(S3ListedObject {
             key: entry.key,

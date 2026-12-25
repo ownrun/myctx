@@ -14,7 +14,7 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::{any, get};
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as BASE64_STANDARD;
-use chrono::{DateTime, Utc};
+use jiff::Timestamp;
 use md5::{Digest as _, Md5};
 use serde::{Deserialize, Serialize};
 use sha2::Sha256;
@@ -625,8 +625,8 @@ fn handle_get_object(state: &MockS3State, key: &str, headers: &HeaderMap) -> Res
         if let Ok(hv) = HeaderValue::from_str(&slice_len.to_string()) {
             resp.headers_mut().insert(header::CONTENT_LENGTH, hv);
         }
-        let lm: DateTime<Utc> = obj.last_modified.into();
-        if let Ok(hv) = HeaderValue::from_str(&lm.to_rfc2822()) {
+        let lm = httpdate::fmt_http_date(obj.last_modified);
+        if let Ok(hv) = HeaderValue::from_str(&lm) {
             resp.headers_mut().insert(header::LAST_MODIFIED, hv);
         }
         return resp;
@@ -639,8 +639,8 @@ fn handle_get_object(state: &MockS3State, key: &str, headers: &HeaderMap) -> Res
     if let Ok(hv) = HeaderValue::from_str(&total.to_string()) {
         resp.headers_mut().insert(header::CONTENT_LENGTH, hv);
     }
-    let lm: DateTime<Utc> = obj.last_modified.into();
-    if let Ok(hv) = HeaderValue::from_str(&lm.to_rfc2822()) {
+    let lm = httpdate::fmt_http_date(obj.last_modified);
+    if let Ok(hv) = HeaderValue::from_str(&lm) {
         resp.headers_mut().insert(header::LAST_MODIFIED, hv);
     }
     resp
@@ -660,8 +660,8 @@ fn handle_head_object(state: &MockS3State, key: &str) -> Response {
     if let Ok(hv) = HeaderValue::from_str(&obj.etag) {
         resp.headers_mut().insert(header::ETAG, hv);
     }
-    let lm: DateTime<Utc> = obj.last_modified.into();
-    if let Ok(hv) = HeaderValue::from_str(&lm.to_rfc2822()) {
+    let lm = httpdate::fmt_http_date(obj.last_modified);
+    if let Ok(hv) = HeaderValue::from_str(&lm) {
         resp.headers_mut().insert(header::LAST_MODIFIED, hv);
     }
     resp
@@ -926,10 +926,10 @@ fn handle_list_objects_v2(state: &MockS3State, params: &HashMap<String, String>)
     let contents = page
         .iter()
         .map(|(k, obj)| {
-            let lm: DateTime<Utc> = obj.last_modified.into();
+            let lm = Timestamp::try_from(obj.last_modified).unwrap_or(Timestamp::UNIX_EPOCH);
             MockListContentsXml {
                 key: k.as_str(),
-                last_modified: lm.to_rfc3339(),
+                last_modified: lm.to_string(),
                 etag: obj.etag.as_str(),
                 size: obj.bytes.len(),
             }

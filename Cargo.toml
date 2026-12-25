@@ -47,7 +47,6 @@ base64 = "0.23"
 bech32 = { version = "0.12", default-features = false, features = ["alloc"] }
 bytes = "1"
 chacha20poly1305 = { version = "0.11", features = ["zeroize"] }
-chrono = { version = "0.4", features = ["serde"] }
 clap = { version = "4", features = ["derive", "env"] }
 console_error_panic_hook = "0.1"
 cookie = { version = "0.18", default-features = false }
@@ -62,6 +61,8 @@ http-body-util = "0.1"
 http-range-header = "1"
 httpdate = "1"
 ipnet = "2"
+jiff = { version = "1", default-features = false, features = ["serde", "std"] }
+jiff-sqlx = { version = "1", features = ["postgres"] }
 js-sys = "0.3"
 jsonwebtoken = { version = "12", default-features = false, features = ["rust_crypto", "use_pem"] }
 leptos = { version = "0.8", features = ["csr"] }

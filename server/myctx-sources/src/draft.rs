@@ -1,4 +1,4 @@
-use chrono::{DateTime, Utc};
+use jiff::Timestamp;
 use myctx_core::error::AppError;
 use myctx_core::types::generate_random_token;
 use myctx_core::validated::UserId;
@@ -54,13 +54,9 @@ pub struct SourceDraft {
 }
 
 impl SourceDraft {
-    pub async fn mint(
-        self,
-        pool: &PgPool,
-        owner: UserId,
-    ) -> Result<(String, DateTime<Utc>), AppError> {
+    pub async fn mint(self, pool: &PgPool, owner: UserId) -> Result<(String, Timestamp), AppError> {
         let token = generate_random_token();
-        let expiry = sqlx::query_scalar::<_, Option<DateTime<Utc>>>(
+        let expiry = sqlx::query_scalar::<_, Option<jiff_sqlx::Timestamp>>(
             "SELECT mcp.issue_setup_draft($1,$2,$3)",
         )
         .bind(hash_draft_token(&token).as_slice())
@@ -71,7 +67,7 @@ impl SourceDraft {
         .ok_or_else(|| {
             AppError::TooManyRequests("Too many setup links. Try again later.".into())
         })?;
-        Ok((token, expiry))
+        Ok((token, expiry.to_jiff()))
     }
 
     pub async fn consume(

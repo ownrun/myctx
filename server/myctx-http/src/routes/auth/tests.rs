@@ -2,7 +2,7 @@ use std::sync::Arc;
 
 use axum::http::StatusCode;
 use axum::http::header;
-use chrono::Utc;
+use jiff::Timestamp;
 use myctx_core::config::DbRole;
 use myctx_core::types::AuthAuditRow;
 use myctx_core::validated::UserId;
@@ -20,7 +20,7 @@ fn activity_uses_document_keys_for_old_and_current_events() {
     let details = |action: &str, details| {
         auth_audit_entry_view(AuthAuditRow {
             id: 1,
-            occurred_at: Utc::now(),
+            occurred_at: Timestamp::now(),
             user_id: None,
             action: action.into(),
             actor: "console".into(),
@@ -52,7 +52,7 @@ fn activity_uses_document_keys_for_old_and_current_events() {
 #[case::rejects_last_char_diff("token-abc-124", false)]
 #[case::rejects_short("short", false)]
 fn verify_csrf_cases(#[case] candidate: &str, #[case] expected: bool) -> anyhow::Result<()> {
-    let now = Utc::now();
+    let now = Timestamp::now();
     let session = WebSessionUser {
         session_id: Uuid::now_v7(),
         user_id: UserId::from_non_nil(Uuid::now_v7())?,
@@ -65,8 +65,8 @@ fn verify_csrf_cases(#[case] candidate: &str, #[case] expected: bool) -> anyhow:
         authenticated_at: now,
         eligibility_checked_at: now,
         last_seen_at: now,
-        idle_expires_at: now + chrono::Duration::days(7),
-        absolute_expires_at: now + chrono::Duration::days(30),
+        idle_expires_at: now + jiff::SignedDuration::from_hours(7 * 24),
+        absolute_expires_at: now + jiff::SignedDuration::from_hours(30 * 24),
     };
     assert_eq!(verify_csrf(&session, candidate), expected);
     Ok(())
@@ -77,7 +77,7 @@ async fn require_fresh_auth_returns_403_reauth_json_when_stale() -> anyhow::Resu
     use axum::body::to_bytes;
 
     let state = test_state(test_config()?)?;
-    let now = Utc::now();
+    let now = Timestamp::now();
     let fresh_session = WebSessionUser {
         session_id: Uuid::now_v7(),
         user_id: UserId::from_non_nil(Uuid::now_v7())?,
@@ -90,13 +90,13 @@ async fn require_fresh_auth_returns_403_reauth_json_when_stale() -> anyhow::Resu
         authenticated_at: now,
         eligibility_checked_at: now,
         last_seen_at: now,
-        idle_expires_at: now + chrono::Duration::days(7),
-        absolute_expires_at: now + chrono::Duration::days(30),
+        idle_expires_at: now + jiff::SignedDuration::from_hours(7 * 24),
+        absolute_expires_at: now + jiff::SignedDuration::from_hours(30 * 24),
     };
     assert!(require_fresh_auth(&state, &fresh_session).is_ok());
 
     let mut stale_session = fresh_session;
-    stale_session.authenticated_at = now - chrono::Duration::hours(2);
+    stale_session.authenticated_at = now - jiff::SignedDuration::from_hours(2);
     let Err(resp) = require_fresh_auth(&state, &stale_session) else {
         anyhow::bail!("expected 403 fresh_auth_required");
     };

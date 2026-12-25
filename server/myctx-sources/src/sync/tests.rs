@@ -3,7 +3,8 @@ use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 use anyhow::Context as _;
-use chrono::{DateTime, NaiveDate, Utc};
+use jiff::Timestamp;
+use jiff::civil::date;
 use myctx_core::error::{AppError, McpErrorCode};
 use myctx_core::validated::UserId;
 use uuid::Uuid;
@@ -203,10 +204,11 @@ fn feed_header_cache_enforces_tenant_isolation_ttl_caps_and_invalidation() -> Re
     cache.insert(bob_k.clone(), dummy_cached_payload("bob-src"), t0);
 
     let mut edited = alice_k.clone();
-    edited.revisions.push((Uuid::now_v7(), Utc::now()));
+    edited.revisions.push((Uuid::now_v7(), Timestamp::now()));
     assert!(cache.get(&edited, t0).is_none());
     cache.insert(edited.clone(), dummy_cached_payload("new mailbox"), t0);
-    edited.revisions[0].1 += chrono::Duration::seconds(1);
+    let later = edited.revisions[0].1 + jiff::SignedDuration::from_secs(1);
+    edited.revisions[0].1 = later;
     assert!(cache.get(&edited, t0).is_none());
 
     let alice_cached = cache
@@ -285,8 +287,8 @@ fn feed_header_cache_enforces_tenant_isolation_ttl_caps_and_invalidation() -> Re
 
 #[test]
 fn compute_feed_pagination_advances_strictly_and_prevents_loops() -> Result<()> {
-    let d_dec12 = DateTime::parse_from_rfc3339("2026-12-12T10:00:00Z")?.with_timezone(&Utc);
-    let d_dec10 = DateTime::parse_from_rfc3339("2026-12-10T08:00:00Z")?.with_timezone(&Utc);
+    let d_dec12 = "2026-12-12T10:00:00Z".parse::<Timestamp>()?;
+    let d_dec10 = "2026-12-10T08:00:00Z".parse::<Timestamp>()?;
 
     // No more available -> None, false
     assert_eq!(
@@ -297,18 +299,18 @@ fn compute_feed_pagination_advances_strictly_and_prevents_loops() -> Result<()> 
     // First page with more available -> oldest date
     assert_eq!(
         compute_feed_pagination([Some(d_dec12), Some(d_dec10)], None, true),
-        (NaiveDate::from_ymd_opt(2026, 12, 10), true)
+        (Some(date(2026, 12, 10)), true)
     );
 
     // Subsequent page strictly earlier than requested_before -> advances
     assert_eq!(
-        compute_feed_pagination([Some(d_dec10)], NaiveDate::from_ymd_opt(2026, 12, 12), true,),
-        (NaiveDate::from_ymd_opt(2026, 12, 10), true)
+        compute_feed_pagination([Some(d_dec10)], Some(date(2026, 12, 12)), true,),
+        (Some(date(2026, 12, 10)), true)
     );
 
     // Guard against loop: oldest_date >= requested_before -> (None, false)
     assert_eq!(
-        compute_feed_pagination([Some(d_dec10)], NaiveDate::from_ymd_opt(2026, 12, 10), true,),
+        compute_feed_pagination([Some(d_dec10)], Some(date(2026, 12, 10)), true,),
         (None, false)
     );
 
@@ -408,8 +410,8 @@ fn email_feed_request_debug_redacts_query_from_and_subject() {
         query: Some("secret-passport-number".to_string()),
         from: Some("doctor@clinic.example".to_string()),
         subject: Some("Confidential lab results".to_string()),
-        since: NaiveDate::from_ymd_opt(2026, 1, 1),
-        before: NaiveDate::from_ymd_opt(2026, 12, 31),
+        since: Some(date(2026, 1, 1)),
+        before: Some(date(2026, 12, 31)),
         unseen_only: true,
         limit: 20,
         refresh: false,
@@ -430,8 +432,7 @@ fn make_raw_hit(
     day: u32,
     ext_key: &str,
 ) -> Result<RawFeedHit> {
-    let dt =
-        DateTime::parse_from_rfc3339(&format!("2026-12-{day:02}T12:00:00Z"))?.with_timezone(&Utc);
+    let dt = format!("2026-12-{day:02}T12:00:00Z").parse::<Timestamp>()?;
     Ok(RawFeedHit {
         source_id,
         source_name: source_name.to_string(),
@@ -702,7 +703,7 @@ fn selective_attachment_indices_filtering_validation_and_backward_compat() -> Re
 fn unified_feed_merges_and_annotates_imap_and_paperless_hits() -> Result<()> {
     let imap_id = Uuid::now_v7();
     let pl_id = Uuid::now_v7();
-    let dt_pl = DateTime::parse_from_rfc3339("2026-12-20T09:00:00Z")?.with_timezone(&Utc);
+    let dt_pl = "2026-12-20T09:00:00Z".parse::<Timestamp>()?;
     let pl_key = format_paperless_external_key(pl_id, 418);
 
     let imap_hit = make_raw_hit(imap_id, "Personal Gmail", 5, 18, "imap-key-5")?;
@@ -793,7 +794,7 @@ fn make_threaded_raw_hit(
         in_reply_to,
         references,
     } = headers;
-    let dt = DateTime::parse_from_rfc3339(date_rfc3339)?.with_timezone(&Utc);
+    let dt = date_rfc3339.parse::<Timestamp>()?;
     let external_key = message_id.and_then(|m| compute_external_key_from_message_id(source_id, m));
     Ok(RawFeedHit {
         source_id,
@@ -1001,9 +1002,7 @@ fn union_find_groups_multi_reply_chains_and_subject_fallbacks_within_source_only
             correspondent: Some("Clinic".to_string()),
             document_type: None,
             tags: vec![],
-            created: Some(
-                DateTime::parse_from_rfc3339("2026-12-12T15:00:00Z")?.with_timezone(&Utc),
-            ),
+            created: Some("2026-12-12T15:00:00Z".parse::<Timestamp>()?),
             archive_serial_number: None,
             original_file_name: Some("visit.pdf".to_string()),
         }),
@@ -1221,7 +1220,7 @@ fn search_as_chains_keeps_sibling_context_with_matched_flags() -> Result<()> {
             from: "Lee <lee@example.com>".to_string(),
             to: "elena@clinic.example".to_string(),
             subject: "Re: Annual Pediatric Well-Visit".to_string(),
-            date: Some(DateTime::parse_from_rfc3339("2026-12-11T10:00:00Z")?.with_timezone(&Utc)),
+            date: Some("2026-12-11T10:00:00Z".parse::<Timestamp>()?),
             message_id: Some("visit-2@example.com".to_string()),
             in_reply_to: Some("visit-1@clinic.example".to_string()),
             references: vec!["visit-1@clinic.example".to_string()],

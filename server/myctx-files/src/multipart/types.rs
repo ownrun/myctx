@@ -1,8 +1,9 @@
 use std::sync::Arc;
 
-use chrono::{DateTime, Utc};
+use jiff::Timestamp;
 use myctx_blobs::s3::{CompletedPart, S3Error};
 use myctx_blobs::s3_store::S3BlobStore;
+use myctx_core::RowTimestamp;
 use myctx_core::config::{FilesConfig, S3StoreConfig};
 use myctx_core::error::{AppError, McpErrorCode, UploadErrorCode};
 use myctx_core::types::{
@@ -189,7 +190,7 @@ pub struct MultipartInitResponse {
     pub total_parts: u32,
     pub chunks_per_part: u32,
     pub next_part_number: u32,
-    pub expires_at: DateTime<Utc>,
+    pub expires_at: Timestamp,
 }
 
 /// `200 OK` response body returned by `PUT .../multipart/{upload_id}/parts/{part_number}`.
@@ -228,9 +229,9 @@ pub struct MultipartStatusResponse {
     pub resolved_mime_type: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub computed_sha256: Option<String>,
-    pub created_at: DateTime<Utc>,
-    pub updated_at: DateTime<Utc>,
-    pub expires_at: DateTime<Utc>,
+    pub created_at: Timestamp,
+    pub updated_at: Timestamp,
+    pub expires_at: Timestamp,
 }
 
 /// R2-compliant framing plan computed for a resumable `LCB2` multipart upload (RFC 0006 Section 4.1).
@@ -427,9 +428,9 @@ pub struct UploadSessionRow {
     pub computed_sha256: Option<String>,
     pub expected_sha256: Option<String>,
     pub status: String,
-    pub created_at: DateTime<Utc>,
-    pub updated_at: DateTime<Utc>,
-    pub expires_at: DateTime<Utc>,
+    pub created_at: Timestamp,
+    pub updated_at: Timestamp,
+    pub expires_at: Timestamp,
     pub is_expired: bool,
     pub lease_active: bool,
     pub is_stale_15m: bool,
@@ -564,9 +565,9 @@ pub fn parse_session_row(row: &sqlx::postgres::PgRow) -> UploadSessionRow {
         computed_sha256: row.get("computed_sha256"),
         expected_sha256: row.get("expected_sha256"),
         status: row.get("status"),
-        created_at: row.get("created_at"),
-        updated_at: row.get("updated_at"),
-        expires_at: row.get("expires_at"),
+        created_at: row.timestamp("created_at"),
+        updated_at: row.timestamp("updated_at"),
+        expires_at: row.timestamp("expires_at"),
         is_expired: row.get("is_expired"),
         lease_active: row.get("lease_active"),
         is_stale_15m: row.get("is_stale_15m"),

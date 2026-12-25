@@ -7,6 +7,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use anyhow::{Context, Result};
+use jiff_sqlx::ToSqlx;
 use myctx_core::db::TxContext;
 use myctx_core::error::AppError;
 use myctx_core::validated::{AuthScope, EffectiveScopes, UserId};
@@ -663,7 +664,7 @@ impl SourceSyncEngine {
                         let current: bool =
                             sqlx::query_scalar("SELECT context.lock_sync_source($1,$2,$3,$4,$5)")
                                 .bind(source_id)
-                                .bind(revision)
+                                .bind(revision.to_sqlx())
                                 .bind(folder)
                                 .bind(previous.map(|p| p.0))
                                 .bind(previous.map(|p| p.1))
@@ -699,7 +700,7 @@ struct AtomicEmailInsert {
     title: String,
     body: String,
     tags: Vec<String>,
-    starts_on: Option<chrono::DateTime<chrono::Utc>>,
+    starts_on: Option<jiff::Timestamp>,
     external_key: String,
     attachments: Vec<StagedAttachment>,
 }
@@ -740,7 +741,7 @@ async fn insert_email_and_attachments_in_tx(
     .bind(&payload.title)
     .bind(&payload.body)
     .bind(&payload.tags)
-    .bind(payload.starts_on)
+    .bind(payload.starts_on.map(ToSqlx::to_sqlx))
     .bind(&payload.external_key)
     .fetch_optional(&mut **tx)
     .await

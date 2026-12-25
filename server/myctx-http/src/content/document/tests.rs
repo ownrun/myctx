@@ -408,7 +408,7 @@ async fn file_sizes_skip_known_lengths_and_bound_ordered_legacy_lookups() {
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::time::SystemTime;
 
-    use chrono::Utc;
+    use jiff::Timestamp;
     use myctx_core::types::BlobMeta;
 
     use crate::test_support::TestBlobStore;
@@ -448,7 +448,7 @@ async fn file_sizes_skip_known_lengths_and_bound_ordered_legacy_lookups() {
             external_size_bytes: (idx == 1).then_some(101),
             checksum: String::new(),
             created_by: "alice".into(),
-            created_at: Utc::now(),
+            created_at: Timestamp::now(),
         })
         .collect();
     let files = resolve_files(&blobs, rows).await;

@@ -8,7 +8,8 @@ use axum::http::{HeaderMap, Method, Request, StatusCode, header};
 use axum::response::Redirect;
 use axum::routing::{get, post};
 use axum::{Json, Router, middleware};
-use chrono::{DateTime, Duration, Utc};
+use jiff::SignedDuration;
+use jiff::Timestamp;
 use jsonwebtoken::jwk::{Jwk, JwkSet, KeyOperations, PublicKeyUse};
 use jsonwebtoken::{Algorithm, EncodingKey, Header, encode};
 use myctx_core::config::{Config, DbRole, RuntimeSecrets};
@@ -362,8 +363,8 @@ introspection_client_secret_env = "MYCTX_INTROSPECT_SECRET"
     secrets.introspection_client_secret = Some(SecretString::from("introspect-sec".to_string()));
     let cfg = Arc::new(Config::from_toml_and_secrets(&toml, secrets)?);
 
-    let now = Utc::now().timestamp();
-    let cutoff = DateTime::from_timestamp(now - 60, 0).context("cutoff")?;
+    let now = Timestamp::now().as_second();
+    let cutoff = Timestamp::from_second(now - 60).context("cutoff")?;
     let users = vec![
         UserIdentity {
             issuer: public_issuer.to_string(),
@@ -731,7 +732,7 @@ required_scopes = ["context:read"]
             bearer_auth_middleware,
         ));
 
-    let now = Utc::now().timestamp();
+    let now = Timestamp::now().as_second();
 
     // 1. Live group gate denies already-provisioned alice without myctx group.
     let tok_no_grp = sign_jwt(
@@ -943,7 +944,7 @@ default_scopes = ["context:read", "context:write", "vault:read", "vault:write", 
             bearer_auth_middleware,
         ));
 
-    let now = Utc::now().timestamp();
+    let now = Timestamp::now().as_second();
 
     // 1. Stock OIDC token (`openid email groups`, zero custom scopes) receives default_scopes.
     let tok_stock = sign_jwt(
@@ -1203,7 +1204,7 @@ fresh_auth_ttl_secs = 300
         .collect();
     let st = params.get("state").context("state")?.clone();
     let nonce = params.get("nonce").context("nonce")?.clone();
-    let now = Utc::now().timestamp();
+    let now = Timestamp::now().as_second();
     *next_id_token.lock().await = sign_jwt(
         Algorithm::EdDSA,
         "web-ed-1",
@@ -1489,7 +1490,7 @@ fresh_auth_ttl_secs = 300
     state
         .mutate_test_store(|s| {
             s.sessions.iter_mut().for_each(|(_, rec)| {
-                rec.eligibility_checked_at = Utc::now() - Duration::seconds(700);
+                rec.eligibility_checked_at = Timestamp::now() - SignedDuration::from_secs(700);
             });
         })
         .await;
@@ -1500,7 +1501,7 @@ fresh_auth_ttl_secs = 300
     state
         .mutate_test_store(|s| {
             s.sessions.iter_mut().for_each(|(_, rec)| {
-                rec.eligibility_checked_at = Utc::now();
+                rec.eligibility_checked_at = Timestamp::now();
             });
         })
         .await;
@@ -1587,7 +1588,7 @@ fresh_auth_ttl_secs = 300
     assert!(state.verify_web_session(&raw_session).await.is_err());
 
     // 5b. The cutoff is compared with the session's own creation time, not the IdP `auth_time`.
-    let cutoff = Utc::now() - Duration::seconds(5);
+    let cutoff = Timestamp::now() - SignedDuration::from_secs(5);
     state
         .mutate_test_store(|s| {
             s.users.iter_mut().for_each(|u| {
@@ -1603,7 +1604,7 @@ fresh_auth_ttl_secs = 300
         .query_pairs()
         .into_owned()
         .collect();
-    let old_auth_time = cutoff.timestamp() - 60;
+    let old_auth_time = cutoff.as_second() - 60;
     *next_id_token.lock().await = sign_jwt(
         Algorithm::EdDSA,
         "web-ed-1",
@@ -1635,15 +1636,15 @@ fresh_auth_ttl_secs = 300
         anyhow::anyhow!("session created after the cutoff must be valid, got {e:?}")
     })?;
     // Fresh-auth still follows the IdP auth_time.
-    assert_eq!(reused.authenticated_at.timestamp(), old_auth_time);
+    assert_eq!(reused.authenticated_at.as_second(), old_auth_time);
     assert!(!reused.is_fresh(30));
     // Created before the cutoff: dead even with no revoked_at and a newer auth_time.
     state
         .mutate_test_store(|s| {
             s.sessions.iter_mut().for_each(|(_, rec)| {
                 if rec.id == reused.session_id {
-                    rec.created_at = cutoff - Duration::seconds(1);
-                    rec.authenticated_at = Utc::now();
+                    rec.created_at = cutoff - SignedDuration::from_secs(1);
+                    rec.authenticated_at = Timestamp::now();
                 }
             });
         })
@@ -1663,7 +1664,7 @@ fresh_auth_ttl_secs = 300
         .mutate_test_store(|s| {
             s.users.iter_mut().for_each(|u| {
                 if u.subject == "sub-demo" {
-                    u.tokens_valid_after = Some(Utc::now());
+                    u.tokens_valid_after = Some(Timestamp::now());
                 }
             });
         })
@@ -1675,7 +1676,7 @@ fresh_auth_ttl_secs = 300
         &ed_enc,
         &serde_json::json!({
             "iss": issuer1, "sub": "sub-demo", "aud": "lc-p1",
-            "exp": now + 300, "iat": now, "auth_time": Utc::now().timestamp(),
+            "exp": now + 300, "iat": now, "auth_time": Timestamp::now().as_second(),
             "nonce": late_params.get("nonce").context("nonce")?,
             "groups": ["myctx"]
         }),
@@ -1749,7 +1750,7 @@ fresh_auth_ttl_secs = 300
             enabled: true,
             allowed_issuer: Some(issuer2.clone()),
             expected_email: Some("alice@example.com".to_string()),
-            expires_at: Utc::now() + Duration::hours(24),
+            expires_at: Timestamp::now() + SignedDuration::from_hours(24),
             redeemed_at: None,
             revoked_at: None,
         }])
@@ -2015,7 +2016,7 @@ required_scopes = ["context:read"]
     );
     let cfg = Arc::new(Config::from_toml_and_secrets(&toml, minimal_secrets())?);
 
-    let now = Utc::now().timestamp();
+    let now = Timestamp::now().as_second();
     let users = vec![UserIdentity {
         issuer: issuer.clone(),
         subject: "sub-alice".to_string(),

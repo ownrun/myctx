@@ -4,7 +4,7 @@
 //! payload stays aligned with the real server JSON contract at compile time.
 
 use anyhow::{Context, Result};
-use chrono::{Duration, SecondsFormat, Utc};
+use jiff::{SignedDuration, Timestamp};
 use myctx_types::{AgentId, ConnectionId, OidcProviderId, SecretFieldId, UserId, Username};
 use myctx_wire::agents::{ApprovalDecision, SecretApprovalView};
 use myctx_wire::auth::{
@@ -33,8 +33,10 @@ pub const DEFAULT_TIMESTAMP: &str = "2026-12-20T12:00:00Z";
 
 /// Format an RFC-3339 UTC timestamp `secs_ahead` seconds from now.
 pub fn future_expiry_iso(secs_ahead: u64) -> String {
-    let delta = Duration::seconds(i64::try_from(secs_ahead).unwrap_or(i64::MAX));
-    (Utc::now() + delta).to_rfc3339_opts(SecondsFormat::Secs, true)
+    let delta = SignedDuration::from_secs(i64::try_from(secs_ahead).unwrap_or(i64::MAX));
+    (Timestamp::now() + delta)
+        .strftime("%Y-%m-%dT%H:%M:%SZ")
+        .to_string()
 }
 
 /// Builder for a signed-in [`MeResponse::SignedIn`] payload.

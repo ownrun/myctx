@@ -1,4 +1,4 @@
-use chrono::Utc;
+use jiff::Timestamp;
 use myctx_core::validated::UserId;
 use uuid::Uuid;
 
@@ -288,7 +288,7 @@ fn paperless_triage_migration_sql_defines_both_source_bound_check_patterns() {
 fn source_record_endpoint_bindings_preserve_legacy_and_uuid_aad_owner() -> anyhow::Result<()> {
     let cipher = SourceCipher::new(&[0x42u8; 32])?;
     let owner_user_id = UserId::from_non_nil(Uuid::now_v7())?;
-    let now = Utc::now();
+    let now = Timestamp::now();
 
     // 1. Legacy pre-migration IMAP row: owner_user_id is UUIDv7, aad_owner is legacy slug "alice".
     let legacy_id = Uuid::now_v7();

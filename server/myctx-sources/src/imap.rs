@@ -9,9 +9,10 @@ use std::task::{Context as TaskContext, Poll};
 use std::time::Duration;
 
 use anyhow::{Context, Result};
-use chrono::{DateTime, Datelike as _, NaiveDate, Utc};
 use futures_util::TryStreamExt;
 use ipnet::{Ipv4Net, Ipv6Net};
+use jiff::Timestamp;
+use jiff::civil::Date;
 use myctx_core::error::AppError;
 use myctx_core::types::BoxFuture;
 use myctx_core::validated::ImapFolder;
@@ -66,9 +67,9 @@ pub struct ImapSearchRequest {
     /// Subject filter (`IMAP SUBJECT`).
     pub subject: Option<String>,
     /// Inclusive lower date bound (`IMAP SINCE DD-Mon-YYYY`).
-    pub since: Option<NaiveDate>,
+    pub since: Option<Date>,
     /// Exclusive upper date bound (`IMAP BEFORE DD-Mon-YYYY`).
-    pub before: Option<NaiveDate>,
+    pub before: Option<Date>,
     /// Restrict to unread messages (`IMAP UNSEEN`).
     pub unseen_only: bool,
     /// Maximum newest matching messages to return (`1..=30`, default `15`).
@@ -82,7 +83,7 @@ pub struct ImapSearchHit {
     pub from: String,
     pub to: String,
     pub subject: String,
-    pub date: Option<DateTime<Utc>>,
+    pub date: Option<Timestamp>,
     pub message_id: Option<String>,
     pub in_reply_to: Option<String>,
     pub references: Vec<String>,
@@ -1023,12 +1024,12 @@ fn verify_uidvalidity(folder: &str, expected: u32, actual: u32) -> Result<(), Ap
     Ok(())
 }
 
-/// Format a `NaiveDate` as RFC 3501 `date-text` (`DD-Mon-YYYY`, locale-independent English months).
-pub fn format_imap_date(date: NaiveDate) -> String {
+/// Format a `Date` as RFC 3501 `date-text` (`DD-Mon-YYYY`, locale-independent English months).
+pub fn format_imap_date(date: Date) -> String {
     const MONTHS: [&str; 12] = [
         "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
     ];
-    let mon = MONTHS[(date.month0() as usize).min(11)];
+    let mon = MONTHS[usize::from(date.month().unsigned_abs() - 1).min(11)];
     format!("{:02}-{mon}-{:04}", date.day(), date.year())
 }
 
@@ -1624,8 +1625,8 @@ mod tests {
             query: Some(r#"quote "here" \ slash"#.to_string()),
             from: Some("billing@irs.gov".to_string()),
             subject: Some("Tax Notice".to_string()),
-            since: Some(NaiveDate::from_ymd_opt(2026, 1, 5).context("valid since date")?),
-            before: Some(NaiveDate::from_ymd_opt(2026, 12, 31).context("valid before date")?),
+            since: Some(jiff::civil::date(2026, 1, 5)),
+            before: Some(jiff::civil::date(2026, 12, 31)),
             unseen_only: true,
             limit: 15,
         };

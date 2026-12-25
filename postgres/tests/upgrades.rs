@@ -109,6 +109,7 @@ async fn migrator_and_revert() -> Result<()> {
         verify_native_embeddings(&ctx_pool, eph_admin).await?;
         verify_page_words(&ctx_pool).await?;
         verify_document_keys(&ctx_pool).await?;
+        verify_document_dates(&ctx_pool).await?;
         ctx_pool.close().await;
         Ok(())
     })
@@ -529,6 +530,67 @@ const RENAME_IDENTITY: &str = r#"SELECT
     set_config('myctx.user_id',context.resolve_user_id('rename_test')::text,true),
     set_config('myctx.scopes','console:full',true),
     set_config('myctx.secret_client','{"client_id":"rename","issuer":"test","subject":"demo","binding":"fixture"}',true)"#;
+
+// "Never" becomes NULL in the document and its history, and new ones are refused.
+async fn verify_document_dates(pool: &sqlx::PgPool) -> Result<()> {
+    let before_dates = RevertArgs {
+        database_url: None,
+        steps: None,
+        to: Some(20261224000007),
+        dry_run: false,
+        yes: true,
+    };
+    cmd_revert(pool, &before_dates).await?;
+    pool.execute(
+        "INSERT INTO context.users(username) VALUES ('dates_mom');
+         INSERT INTO context.documents(space,title,starts_on,ends_on) VALUES
+           ('dates_mom','Never','-infinity','9999-12-31'),
+           ('dates_mom','Forever','2026-01-05','infinity'),
+           ('dates_mom','Passport','2026-01-05','2036-01-05')",
+    )
+    .await?;
+    cmd_migrate(pool).await?;
+    let kept = "SELECT array_agg(concat_ws(' ', title, starts_on IS NOT NULL, ends_on IS NOT NULL, version) ORDER BY title) FROM ";
+    let expected = ["Forever t f 1", "Never f f 1", "Passport t t 1"];
+    let documents: Vec<String> = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+        "{kept} context.documents WHERE space = 'dates_mom'"
+    )))
+    .fetch_one(pool)
+    .await?;
+    assert_eq!(documents, expected);
+    let versions: Vec<String> = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+        "{kept} context.document_versions WHERE space = 'dates_mom'"
+    )))
+    .fetch_one(pool)
+    .await?;
+    assert_eq!(versions, expected);
+    let refused = pool
+        .execute("UPDATE context.documents SET ends_on = '9999-12-31' WHERE space = 'dates_mom'")
+        .await
+        .err()
+        .context("a date outside the range was stored")?;
+    assert_eq!(
+        refused
+            .as_database_error()
+            .and_then(|e| e.code())
+            .as_deref(),
+        Some("23514")
+    );
+    // The last date that the server can read.
+    pool.execute(
+        "UPDATE context.documents SET ends_on = '9999-12-30 22:00:00+00' WHERE space = 'dates_mom'",
+    )
+    .await?;
+    let last: Option<jiff_sqlx::Timestamp> =
+        sqlx::query_scalar("SELECT max(ends_on) FROM context.documents WHERE space = 'dates_mom'")
+            .fetch_one(pool)
+            .await?;
+    assert_eq!(
+        last.map(|ts| ts.to_jiff().as_second()),
+        Some(jiff::Timestamp::MAX.as_second())
+    );
+    Ok(())
+}
 
 // Compare stable names and predicates because recreated functions get different OIDs.
 async fn rename_permissions(pool: &sqlx::PgPool) -> Result<Vec<String>> {
