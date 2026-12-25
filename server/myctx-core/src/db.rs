@@ -2,13 +2,13 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use anyhow::{Context, Result};
-use chrono::{DateTime, Utc};
 use secrecy::ExposeSecret;
 use sqlx::postgres::{PgConnectOptions, PgPoolOptions, PgRow};
 use sqlx::{Executor, PgPool, Postgres, Row, Transaction};
 use tokio::sync::{Notify, watch};
 use uuid::Uuid;
 
+use crate::Timestamp;
 use crate::config::{Config, DbRole};
 use crate::error::{AppError, McpErrorCode};
 use crate::types::{
@@ -24,7 +24,7 @@ pub struct DbUser {
     pub username: DbRole,
     pub display_name: String,
     pub enabled: bool,
-    pub tokens_valid_after: Option<DateTime<Utc>>,
+    pub tokens_valid_after: Option<Timestamp>,
     pub merged_into_user_id: Option<UserId>,
 }
 
@@ -35,7 +35,7 @@ pub struct UserIdentity {
     pub subject: String,
     pub email: String,
     pub email_verified: bool,
-    pub tokens_valid_after: Option<DateTime<Utc>>,
+    pub tokens_valid_after: Option<Timestamp>,
     pub user: DbUser,
 }
 
@@ -49,7 +49,7 @@ impl UserIdentity {
     }
 
     /// Effective token cutoff considering both user-wide and identity-specific revocations.
-    pub fn effective_tokens_valid_after(&self) -> Option<DateTime<Utc>> {
+    pub fn effective_tokens_valid_after(&self) -> Option<Timestamp> {
         match (self.user.tokens_valid_after, self.tokens_valid_after) {
             (Some(u), Some(i)) => Some(u.max(i)),
             (Some(u), None) => Some(u),
@@ -65,7 +65,7 @@ impl UserIdentity {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum IdentityLookupStatus {
     NotFound,
-    Enabled(UserIdentity),
+    Enabled(Box<UserIdentity>),
     Disabled,
 }
 
@@ -106,11 +106,11 @@ pub struct NewWebSession {
     pub identity_subject: String,
     pub upstream_sid: Option<String>,
     pub csrf_secret: [u8; 32],
-    pub authenticated_at: DateTime<Utc>,
-    pub eligibility_checked_at: DateTime<Utc>,
-    pub last_seen_at: DateTime<Utc>,
-    pub idle_expires_at: DateTime<Utc>,
-    pub absolute_expires_at: DateTime<Utc>,
+    pub authenticated_at: Timestamp,
+    pub eligibility_checked_at: Timestamp,
+    pub last_seen_at: Timestamp,
+    pub idle_expires_at: Timestamp,
+    pub absolute_expires_at: Timestamp,
     pub user_agent: String,
 }
 
@@ -521,7 +521,9 @@ impl DbPools {
         if !enabled {
             return Ok(IdentityLookupStatus::Disabled);
         }
-        Ok(IdentityLookupStatus::Enabled(parse_user_identity_row(row)?))
+        Ok(IdentityLookupStatus::Enabled(Box::new(
+            parse_user_identity_row(row)?,
+        )))
     }
 
     /// Look up an enabled user by external OIDC `(issuer, subject)` in `mcp.user_identities JOIN mcp.users_ro`.
@@ -531,7 +533,7 @@ impl DbPools {
         subject: &str,
     ) -> Result<Option<UserIdentity>, AppError> {
         match self.lookup_identity_status(issuer, subject).await? {
-            IdentityLookupStatus::Enabled(identity) => Ok(Some(identity)),
+            IdentityLookupStatus::Enabled(identity) => Ok(Some(*identity)),
             IdentityLookupStatus::NotFound | IdentityLookupStatus::Disabled => Ok(None),
         }
     }
@@ -655,7 +657,7 @@ impl DbPools {
             match self.lookup_identity_status(&issuer, &subject).await? {
                 IdentityLookupStatus::Enabled(identity) => {
                     return Ok(ProvisionedUser {
-                        identity,
+                        identity: *identity,
                         created: false,
                     });
                 }
@@ -921,8 +923,8 @@ impl DbPools {
     pub async fn touch_web_session(
         &self,
         session_id: Uuid,
-        last_seen_at: DateTime<Utc>,
-        idle_expires_at: DateTime<Utc>,
+        last_seen_at: Timestamp,
+        idle_expires_at: Timestamp,
     ) -> Result<(), AppError> {
         sqlx::query(
             "UPDATE mcp.web_sessions
@@ -943,7 +945,7 @@ impl DbPools {
     pub async fn update_web_session_eligibility(
         &self,
         session_id: Uuid,
-        checked_at: DateTime<Utc>,
+        checked_at: Timestamp,
     ) -> Result<(), AppError> {
         sqlx::query(
             "UPDATE mcp.web_sessions
@@ -2069,7 +2071,7 @@ fn parse_user_identity_row(row: PgRow) -> Result<UserIdentity, AppError> {
     let subject: String = row.get("subject");
     let email: String = row.get("email");
     let email_verified: bool = row.get("email_verified");
-    let tokens_valid_after: Option<DateTime<Utc>> = row.get("identity_tokens_valid_after");
+    let tokens_valid_after: Option<Timestamp> = row.get("identity_tokens_valid_after");
     let user = parse_db_user_row(row)?;
     Ok(UserIdentity {
         issuer,

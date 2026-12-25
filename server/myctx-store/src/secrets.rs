@@ -1,6 +1,6 @@
 use std::fmt;
 
-use chrono::{DateTime, Utc};
+use myctx_core::Timestamp;
 use myctx_core::db::{DbPools, TxContext};
 use myctx_core::error::{AppError, McpErrorCode};
 use myctx_core::validated::SecretFieldKey;
@@ -22,13 +22,13 @@ pub struct RevealedSecret {
     pub space: String,
     /// Parent document title when caller also holds `context:read`; `None` for vault-only tokens.
     pub title: Option<String>,
-    pub ends_on: Option<DateTime<Utc>>,
+    pub ends_on: Option<Timestamp>,
     pub version: i32,
     pub latest_version: i32,
     pub versions_available: Vec<i32>,
     pub is_historical: bool,
     pub data: Value,
-    pub updated_at: DateTime<Utc>,
+    pub updated_at: Timestamp,
     pub updated_by: String,
     pub actor_app: Option<String>,
     pub change_reason: Option<String>,
@@ -55,7 +55,7 @@ impl fmt::Debug for RevealedSecret {
 pub struct SecretVersionMeta {
     pub version: i32,
     pub changed_by: String,
-    pub changed_at: DateTime<Utc>,
+    pub changed_at: Timestamp,
 }
 
 /// Metadata-only secret version list for a document.
@@ -94,7 +94,7 @@ pub struct UpsertSecretResult {
     pub changed: bool,
     pub keys: Vec<String>,
     pub merge: bool,
-    pub updated_at: DateTime<Utc>,
+    pub updated_at: Timestamp,
     pub updated_by: String,
 }
 
@@ -128,10 +128,10 @@ pub async fn reveal_secret(
                     document_id: Uuid,
                     space: String,
                     title: Option<String>,
-                    ends_on: Option<DateTime<Utc>>,
+                    ends_on: Option<Timestamp>,
                     latest_version: i32,
                     data: Option<Value>,
-                    updated_at: Option<DateTime<Utc>>,
+                    updated_at: Option<Timestamp>,
                     updated_by: Option<String>,
                 }
 

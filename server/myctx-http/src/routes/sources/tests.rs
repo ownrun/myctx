@@ -1,5 +1,5 @@
 use anyhow::Context as _;
-use chrono::Utc;
+use myctx_core::Timestamp;
 use myctx_core::validated::UserId;
 use myctx_sources::store::{
     ImapSourceConfig, ImapTlsMode, PaperlessSourceConfig, SourceConfig, SourceKind, SourceRecord,
@@ -35,14 +35,14 @@ fn source_view_serializes_expected_fields_without_credentials() -> anyhow::Resul
         credentials_nonce: b"123456789012".to_vec(),
         key_version: myctx_sources::crypto::CredentialKeyVersion::V1Legacy,
         enabled: true,
-        last_sync_at: Some(Utc::now()),
-        last_success_at: Some(Utc::now()),
-        next_sync_at: Some(Utc::now()),
+        last_sync_at: Some(Timestamp::now()),
+        last_success_at: Some(Timestamp::now()),
+        next_sync_at: Some(Timestamp::now()),
         last_sync_count: 3,
         consecutive_errors: 0,
         last_error: None,
-        created_at: Utc::now(),
-        updated_at: Utc::now(),
+        created_at: Timestamp::now(),
+        updated_at: Timestamp::now(),
     };
     let view = source_view(&src, "alice@gmail.com".to_string());
     let json = serde_json::to_value(&view)?;
@@ -115,8 +115,8 @@ fn paperless_source_view_hides_credentials() -> anyhow::Result<()> {
         last_sync_count: 0,
         consecutive_errors: 0,
         last_error: None,
-        created_at: Utc::now(),
-        updated_at: Utc::now(),
+        created_at: Timestamp::now(),
+        updated_at: Timestamp::now(),
     };
     let view = source_view(&pl_src, String::new());
     let view_json = serde_json::to_value(&view)?;

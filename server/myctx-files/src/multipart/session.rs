@@ -1,9 +1,9 @@
 #![expect(clippy::disallowed_methods, reason = "upload sessions live in mcp.*")]
 
-use chrono::{DateTime, Utc};
 use myctx_blobs::crypto::{compute_gen_kek_commitment, open_lcb2_footer, wrap_session_dek};
 use myctx_blobs::s3::{CompletedPart, S3Error};
 use myctx_blobs::s3_store::S3BlobStore;
+use myctx_core::Timestamp;
 use myctx_core::db::TxContext;
 use myctx_core::error::{AppError, UploadErrorCode};
 use myctx_core::types::{
@@ -74,7 +74,7 @@ impl FileTransfers {
             return Err(AppError::Gone("Upload session has expired.".to_string()));
         }
 
-        let created_at: DateTime<Utc> = row.get("created_at");
+        let created_at: Timestamp = row.get("created_at");
         let raw_user_id: Uuid = row.get("user_id");
         let user_id = UserId::from_non_nil(raw_user_id).map_err(|e| {
             AppError::Internal(anyhow::anyhow!("invalid user_id in mcp.blob_uploads: {e}"))
@@ -366,7 +366,7 @@ impl FileTransfers {
 
         let ttl_secs =
             i64::try_from(self.config.files.multipart_session_ttl_secs).unwrap_or(86_400);
-        let expires_at = Utc::now() + chrono::Duration::seconds(ttl_secs);
+        let expires_at = Timestamp::now() + jiff::SignedDuration::from_secs(ttl_secs);
         let total_size_i64 = i64::try_from(input.total_size_bytes).map_err(|_out_of_range| {
             AppError::PayloadTooLarge("File size exceeds BIGINT maximum.".to_string())
         })?;

@@ -1,8 +1,8 @@
 use std::collections::HashMap;
 use std::io::Cursor;
 
-use chrono::{DateTime, Utc};
 use myctx_blobs::StoreLockGuard;
+use myctx_core::Timestamp;
 use myctx_core::db::{DbPools, TxContext, UploadTarget};
 use myctx_core::error::{AppError, McpErrorCode};
 use myctx_core::types::AuthUser;
@@ -854,7 +854,7 @@ pub struct OnDemandDocumentMeta<'a> {
     pub title: &'a str,
     pub body: &'a str,
     pub tags: &'a [String],
-    pub starts_on: Option<DateTime<Utc>>,
+    pub starts_on: Option<Timestamp>,
     pub external_key: &'a str,
     pub link: Option<&'a ImportLink>,
     pub existing_document_label: &'static str,
@@ -1155,7 +1155,7 @@ struct OnDemandEmailInsert {
     title: String,
     body: String,
     tags: Vec<String>,
-    pub starts_on: Option<DateTime<Utc>>,
+    pub starts_on: Option<Timestamp>,
     external_key: String,
     attachments: Vec<StagedAttachment>,
     link: Option<ImportLink>,
@@ -1270,7 +1270,7 @@ struct ExistingThreadUpdate {
     title: String,
     body: String,
     tags: Vec<String>,
-    pub starts_on: Option<DateTime<Utc>>,
+    pub starts_on: Option<Timestamp>,
     external_key: String,
     attachments: Vec<StagedAttachment>,
     link: Option<ImportLink>,

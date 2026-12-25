@@ -1626,8 +1626,8 @@ async fn seed_preview_fixtures(env: &TestServer, alice_jwt: &str) -> Result<Prev
     let long_body_filler = "Section line for paginated markdown preview testing. ".repeat(60);
     let long_body = format!("{long_body_lead}{long_body_filler}END_MARKER_PAGINATION");
     let total_expected_chars = long_body.chars().count() as i64;
-    let expiry_date = (chrono::Utc::now() + chrono::Duration::days(20))
-        .format("%Y-%m-%d")
+    let expiry_date = (myctx_core::Timestamp::now() + jiff::SignedDuration::from_hours(20 * 24))
+        .strftime("%Y-%m-%d")
         .to_string();
 
     let fam_saved = env

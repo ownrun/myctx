@@ -1,8 +1,8 @@
 use std::sync::Arc;
 
-use chrono::{DateTime, Utc};
 use myctx_blobs::BlobStore;
 use myctx_blobs::registry::StoreRegistry;
+use myctx_core::Timestamp;
 use myctx_core::config::FilesConfig;
 use myctx_core::db::{DbPools, TxContext};
 use myctx_core::error::{AppError, McpErrorCode, UploadErrorCode};
@@ -61,7 +61,7 @@ pub struct UploadedFileResult {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub replaced_file_id: Option<Uuid>,
     pub created_by: String,
-    pub created_at: DateTime<Utc>,
+    pub created_at: Timestamp,
 }
 
 impl UploadedFileResult {

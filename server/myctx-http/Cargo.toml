@@ -9,13 +9,13 @@ description = "HTTP API, file links, authentication routes, and embedded web UI 
 axum = { workspace = true }
 base64 = { workspace = true }
 bytes = { workspace = true }
-chrono = { workspace = true }
 cookie = { workspace = true }
 futures-util = { workspace = true }
 hex = { workspace = true }
 html-escape = { workspace = true }
 http-body-util = { workspace = true }
 http-range-header = { workspace = true }
+jiff = { workspace = true }
 myctx-blobs = { workspace = true }
 myctx-core = { workspace = true }
 myctx-files = { workspace = true }

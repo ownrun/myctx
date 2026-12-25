@@ -1,5 +1,5 @@
 use anyhow::{Context as _, Result};
-use chrono::{DateTime, Utc};
+use jiff::Timestamp;
 use myctx_config::LOCAL_STORE_MARKER_FILE;
 use myctx_types::validated::{StoreId, StoreName};
 use serde::{Deserialize, Serialize};
@@ -25,7 +25,7 @@ pub struct LocalStoreMarker {
     pub format: String,
     pub store_id: StoreId,
     pub initial_store_name: StoreName,
-    pub created_at: DateTime<Utc>,
+    pub created_at: Timestamp,
 }
 
 /// Read and parse `<root>/.myctx-store` without mutating disk (`Ok(None)` if absent).

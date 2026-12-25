@@ -1,6 +1,6 @@
 use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
-use chrono::{DateTime, Utc};
+use myctx_core::Timestamp;
 use myctx_core::config::{DbRole, FilesConfig};
 use myctx_core::db::DbPools;
 use myctx_core::error::AppError;
@@ -97,9 +97,9 @@ impl<'a> FileLinks<'a> {
         target: Uuid,
         payload: T,
         lifetime: u64,
-    ) -> Result<(String, DateTime<Utc>), AppError> {
+    ) -> Result<(String, Timestamp), AppError> {
         let token = generate_token_256();
-        let expiry: Option<DateTime<Utc>> =
+        let expiry: Option<Timestamp> =
             sqlx::query_scalar("SELECT mcp.issue_file_link($1,$2,$3,$4,$5,$6,$7)")
                 .bind(hash_capability_token(&token).as_slice())
                 .bind(uid.as_uuid())
@@ -126,7 +126,7 @@ impl<'a> FileLinks<'a> {
         actor: String,
         scopes: EffectiveScopes,
         approval: Option<ApprovedDownload>,
-    ) -> Result<(String, DateTime<Utc>), AppError> {
+    ) -> Result<(String, Timestamp), AppError> {
         let (kind, allowed): (&str, &[AuthScope]) = if approval.is_some() {
             ("secret", &[AuthScope::ContextRead, AuthScope::VaultRead])
         } else {
@@ -149,7 +149,7 @@ impl<'a> FileLinks<'a> {
     pub async fn mint_upload(
         &self,
         req: MintUploadRequest,
-    ) -> Result<(String, DateTime<Utc>), AppError> {
+    ) -> Result<(String, Timestamp), AppError> {
         let payload = Upload {
             identity: Identity::new(
                 req.db_role,

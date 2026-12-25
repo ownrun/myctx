@@ -2,8 +2,8 @@ use std::collections::HashMap;
 use std::fs;
 
 use anyhow::{Context, Result};
-use chrono::{DateTime, Utc};
 use clap::{Args, Subcommand, ValueEnum};
+use myctx_core::Timestamp;
 use myctx_core::config::parse_32_byte_key;
 use myctx_core::validated::{CircleName, DisplayName, OidcIssuer, OidcSubject, UserId, Username};
 use myctx_sources::{CredentialKeyVersion, SourceCipher, SourceConfig, SourceKind, SourceRecord};
@@ -188,12 +188,12 @@ pub struct UserListItem {
     pub display_name: String,
     pub enabled: bool,
     pub merged_into_user_id: Option<UserId>,
-    pub tokens_valid_after: Option<DateTime<Utc>>,
+    pub tokens_valid_after: Option<Timestamp>,
     pub identity_count: i64,
     pub active_session_count: i64,
     pub pending_invite_count: i64,
-    pub created_at: DateTime<Utc>,
-    pub updated_at: DateTime<Utc>,
+    pub created_at: Timestamp,
+    pub updated_at: Timestamp,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -626,7 +626,7 @@ pub async fn disable_user(pool: &PgPool, raw_user: &str) -> Result<u64> {
     for inv in revoked_invites {
         let inv_id: Uuid = inv.get("id");
         let starter_circles: Vec<String> = inv.get("starter_circles");
-        let expires_at: DateTime<Utc> = inv.get("expires_at");
+        let expires_at: Timestamp = inv.get("expires_at");
         sqlx::query(
             "INSERT INTO context.audit_log (
                table_name, action, document_id, document_version, space,
@@ -725,7 +725,7 @@ fn decode_source_row(row: &sqlx::postgres::PgRow) -> Result<SourceRecord> {
 struct SrcCircleMembership {
     circle: String,
     role: String,
-    joined_at: DateTime<Utc>,
+    joined_at: Timestamp,
 }
 
 struct SrcDocumentMembership {
@@ -733,16 +733,16 @@ struct SrcDocumentMembership {
     role: String,
     from_version: i32,
     from_secret_version: i32,
-    added_at: DateTime<Utc>,
+    added_at: Timestamp,
 }
 
 struct MergeMembershipPlan {
     personal_documents_affected: i64,
     src_circles: Vec<SrcCircleMembership>,
-    dst_circle_roles: HashMap<String, (String, DateTime<Utc>)>,
+    dst_circle_roles: HashMap<String, (String, Timestamp)>,
     circle_role_upgrades: Vec<RoleUpgrade>,
     src_documents: Vec<SrcDocumentMembership>,
-    dst_document_roles: HashMap<Uuid, (String, i32, i32, DateTime<Utc>)>,
+    dst_document_roles: HashMap<Uuid, (String, i32, i32, Timestamp)>,
     document_role_upgrades: Vec<RoleUpgrade>,
     identities_count: i64,
     active_web_sessions_count: i64,
@@ -955,7 +955,7 @@ async fn load_merge_membership_plan(
     })
     .collect();
 
-    let dst_circle_roles: HashMap<String, (String, DateTime<Utc>)> = sqlx::query(
+    let dst_circle_roles: HashMap<String, (String, Timestamp)> = sqlx::query(
         "SELECT circle, role, joined_at FROM context.circle_members WHERE user_id = $1",
     )
     .bind(dst.id.as_uuid())
@@ -1005,7 +1005,7 @@ async fn load_merge_membership_plan(
     })
     .collect();
 
-    let dst_document_roles: HashMap<Uuid, (String, i32, i32, DateTime<Utc>)> = sqlx::query(
+    let dst_document_roles: HashMap<Uuid, (String, i32, i32, Timestamp)> = sqlx::query(
         "SELECT document_id, role, from_version, from_secret_version, added_at
          FROM context.document_members
          WHERE user_id = $1",
@@ -2005,7 +2005,7 @@ pub async fn run_users_cmd(args: UsersArgs, fallback_url: Option<&str>) -> Resul
             if !inv.starter_circles.is_empty() {
                 println!("Starter circles:      {}", inv.starter_circles.join(", "));
             }
-            println!("Expires at:           {}", inv.expires_at.to_rfc3339());
+            println!("Expires at:           {}", inv.expires_at.to_rfc3339_secs());
             println!("One-time invite URL:  {}", inv.invite_url);
             Ok(())
         }

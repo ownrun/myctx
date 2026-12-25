@@ -1,6 +1,6 @@
 use std::collections::HashMap;
 
-use chrono::{DateTime, Utc};
+use myctx_core::Timestamp;
 use myctx_core::db::{DbPools, TxContext};
 use myctx_core::error::{AppError, McpErrorCode};
 use myctx_core::validated::UserId;
@@ -18,7 +18,7 @@ use crate::{
 pub struct CircleMemberRow {
     pub member: String,
     pub role: String,
-    pub joined_at: DateTime<Utc>,
+    pub joined_at: Timestamp,
 }
 
 /// Projection options for `load_circle_detail`.
@@ -47,8 +47,8 @@ pub struct CircleDetail {
     pub member_count: i64,
     pub document_count: Option<i64>,
     pub members: Vec<CircleMemberRow>,
-    pub created_at: DateTime<Utc>,
-    pub archived_at: Option<DateTime<Utc>>,
+    pub created_at: Timestamp,
+    pub archived_at: Option<Timestamp>,
 }
 
 #[derive(Debug, Clone)]
@@ -62,7 +62,7 @@ pub struct LeaveCircleResult {
     pub name: String,
     pub description: String,
     pub auto_co_own: bool,
-    pub archived_at: Option<DateTime<Utc>>,
+    pub archived_at: Option<Timestamp>,
     pub detached_document_count: i64,
 }
 
@@ -132,7 +132,7 @@ pub struct MoveDocumentSpaceResult {
     pub audit_redaction: Option<&'static str>,
     pub attached_file_count: Option<i32>,
     pub has_attached_secret: Option<bool>,
-    pub updated_at: DateTime<Utc>,
+    pub updated_at: Timestamp,
     pub my_access: Option<String>,
     pub members: Vec<DocumentMemberRow>,
     pub circles: Vec<DocumentCircleRow>,
@@ -313,7 +313,7 @@ async fn require_circle_owner(
     tx: &mut Transaction<'_, Postgres>,
     circle: &str,
     owner_err_msg: &'static str,
-) -> Result<Option<DateTime<Utc>>, AppError> {
+) -> Result<Option<Timestamp>, AppError> {
     let row = sqlx::query(
         "SELECT archived_at, context.my_circle_access_any(name) AS my_access
          FROM context.circles WHERE name = $1",
@@ -341,7 +341,7 @@ async fn lock_active_circle_as_owner(
     archived_err_msg: &'static str,
 ) -> Result<(), AppError> {
     require_circle_owner(tx, circle, owner_err_msg).await?;
-    let archived_at: Option<DateTime<Utc>> =
+    let archived_at: Option<Timestamp> =
         sqlx::query_scalar("SELECT archived_at FROM context.circles WHERE name = $1 FOR UPDATE")
             .bind(circle)
             .fetch_optional(&mut **tx)
@@ -932,7 +932,7 @@ pub async fn leave_circle(
 async fn fetch_document_access_meta(
     tx: &mut Transaction<'_, Postgres>,
     document_id: Uuid,
-) -> Result<(Option<DateTime<Utc>>, i16, bool), AppError> {
+) -> Result<(Option<Timestamp>, i16, bool), AppError> {
     let row = sqlx::query(
         "SELECT archived_at,
                 context.my_document_access(id) AS my_access,
@@ -1249,7 +1249,7 @@ pub async fn link_document_circle(
                     )
                 })?;
 
-                if circle_row.get::<Option<DateTime<Utc>>, _>("archived_at").is_some() {
+                if circle_row.get::<Option<Timestamp>, _>("archived_at").is_some() {
                     return Err(AppError::tool(
                         params.archived_circle_code,
                         format!("Cannot link document to archived circle `{}`.", params.circle),
@@ -1446,7 +1446,7 @@ pub async fn move_document_space(
                     ));
                 }
                 if preflight
-                    .get::<Option<DateTime<Utc>>, _>("archived_at")
+                    .get::<Option<Timestamp>, _>("archived_at")
                     .is_some()
                 {
                     return Err(AppError::tool(
@@ -1459,7 +1459,7 @@ pub async fn move_document_space(
                 let mut from_space: String = preflight.get("space");
                 let mut title: String = preflight.get("title");
                 let mut current_version: i32 = preflight.get("version");
-                let mut current_updated_at: DateTime<Utc> = preflight.get("updated_at");
+                let mut current_updated_at: Timestamp = preflight.get("updated_at");
                 let mut updated_by: String = preflight.get("updated_by");
 
                 if let Some(expected) = params.expected_version
@@ -1493,7 +1493,7 @@ pub async fn move_document_space(
                     .map_err(AppError::from_sqlx)?
                     .ok_or_else(|| AppError::tool(McpErrorCode::NotFound, "Document not found."))?;
 
-                    if row.get::<Option<DateTime<Utc>>, _>("archived_at").is_some() {
+                    if row.get::<Option<Timestamp>, _>("archived_at").is_some() {
                         return Err(AppError::tool(
                             McpErrorCode::DocumentArchived,
                             "Archived documents cannot be moved; restore the document first.",

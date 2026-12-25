@@ -1,4 +1,4 @@
-use chrono::{DateTime, Utc};
+use myctx_core::Timestamp;
 use myctx_core::error::{AppError, McpErrorCode};
 use myctx_core::types::FileLinkInfo;
 use myctx_store::{DocumentCircleRow, DocumentMemberRow};
@@ -168,8 +168,8 @@ pub struct CatalogEntry {
     pub space: String,
     pub tag: String,
     pub document_count: i64,
-    pub latest_update: Option<DateTime<Utc>>,
-    pub next_expiry: Option<DateTime<Utc>>,
+    pub latest_update: Option<Timestamp>,
+    pub next_expiry: Option<Timestamp>,
 }
 
 #[derive(Debug, Serialize)]
@@ -181,9 +181,9 @@ pub struct RecentDocumentSummary {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub external_key: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub ends_on: Option<DateTime<Utc>>,
+    pub ends_on: Option<Timestamp>,
     pub version: i32,
-    pub updated_at: DateTime<Utc>,
+    pub updated_at: Timestamp,
 }
 
 #[derive(Debug, Serialize)]
@@ -193,10 +193,10 @@ pub struct ExpiringDocumentSummary {
     pub title: String,
     pub tags: Vec<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub starts_on: Option<DateTime<Utc>>,
-    pub ends_on: DateTime<Utc>,
+    pub starts_on: Option<Timestamp>,
+    pub ends_on: Timestamp,
     pub days_left: i32,
-    pub updated_at: DateTime<Utc>,
+    pub updated_at: Timestamp,
 }
 
 #[derive(Debug, Serialize)]
@@ -243,14 +243,14 @@ pub struct SearchHit {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub external_key: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub starts_on: Option<DateTime<Utc>>,
+    pub starts_on: Option<Timestamp>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub ends_on: Option<DateTime<Utc>>,
+    pub ends_on: Option<Timestamp>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub days_left: Option<i32>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub version: Option<i32>,
-    pub updated_at: DateTime<Utc>,
+    pub updated_at: Timestamp,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub updated_by: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -304,20 +304,20 @@ pub struct GetDocumentOutput {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub external_key: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub starts_on: Option<DateTime<Utc>>,
+    pub starts_on: Option<Timestamp>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub ends_on: Option<DateTime<Utc>>,
+    pub ends_on: Option<Timestamp>,
     pub version: i32,
     pub latest_version: i32,
     pub is_historical: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub archived_at: Option<DateTime<Utc>>,
+    pub archived_at: Option<Timestamp>,
     pub created_by: String,
     pub updated_by: String,
-    pub created_at: DateTime<Utc>,
-    pub updated_at: DateTime<Utc>,
+    pub created_at: Timestamp,
+    pub updated_at: Timestamp,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub changed_at: Option<DateTime<Utc>>,
+    pub changed_at: Option<Timestamp>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub changed_by: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -345,14 +345,14 @@ pub struct SaveDocumentOutput {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub external_key: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub starts_on: Option<DateTime<Utc>>,
+    pub starts_on: Option<Timestamp>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub ends_on: Option<DateTime<Utc>>,
+    pub ends_on: Option<Timestamp>,
     pub version: i32,
     pub outcome: &'static str,
     pub changed: bool,
-    pub created_at: DateTime<Utc>,
-    pub updated_at: DateTime<Utc>,
+    pub created_at: Timestamp,
+    pub updated_at: Timestamp,
     pub updated_by: String,
 }
 
@@ -367,7 +367,7 @@ pub struct MoveDocumentSpaceOutput {
     pub audit_redaction: &'static str,
     pub attached_file_count: Option<i32>,
     pub has_attached_secret: Option<bool>,
-    pub updated_at: DateTime<Utc>,
+    pub updated_at: Timestamp,
 }
 
 #[derive(Debug, Serialize)]
@@ -386,7 +386,7 @@ pub struct ArchiveDocumentOutput {
     pub version: Option<i32>,
     pub archived: bool,
     pub changed: bool,
-    pub archived_at: DateTime<Utc>,
+    pub archived_at: Timestamp,
 }
 
 #[derive(Debug, Serialize)]

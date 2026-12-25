@@ -1,4 +1,5 @@
-use chrono::{DateTime, Duration, Utc};
+use jiff::SignedDuration;
+use myctx_core::Timestamp;
 use myctx_core::types::AuthAuditAction;
 
 use super::OAuthState;
@@ -66,8 +67,10 @@ impl Backchannel<'_> {
         let canonical_issuer = provider.config.issuer_trimmed();
         let jti_expires_at = claims
             .exp
-            .and_then(|ts| DateTime::from_timestamp(ts + JWT_CLOCK_SKEW_SECS as i64, 0))
-            .unwrap_or_else(|| Utc::now() + Duration::seconds(BCL_JTI_RETENTION_SECS));
+            .and_then(|ts| Timestamp::from_second(ts + JWT_CLOCK_SKEW_SECS as i64))
+            .unwrap_or_else(|| {
+                Timestamp::now() + SignedDuration::from_secs(BCL_JTI_RETENTION_SECS)
+            });
 
         let request = LogoutRequest {
             issuer: canonical_issuer,

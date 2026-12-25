@@ -16,7 +16,9 @@ url = { workspace = true }
 uuid = { workspace = true }
 
 [dev-dependencies]
+jiff = { workspace = true }
 myctx = { workspace = true }
+myctx-core = { workspace = true }
 percent-encoding = { workspace = true }
 
 [lints]

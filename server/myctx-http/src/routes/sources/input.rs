@@ -1,4 +1,4 @@
-use chrono::NaiveDate;
+use jiff::civil::Date;
 use myctx_core::config::Config;
 use myctx_core::error::AppError;
 use myctx_core::validated::{
@@ -60,7 +60,7 @@ fn validate_email_search_term(
     Ok(Some(trimmed.to_string()))
 }
 
-fn parse_opt_iso_date(raw: Option<&str>, field_name: &str) -> Result<Option<NaiveDate>, AppError> {
+fn parse_opt_iso_date(raw: Option<&str>, field_name: &str) -> Result<Option<Date>, AppError> {
     let Some(s) = raw else {
         return Ok(None);
     };
@@ -68,7 +68,7 @@ fn parse_opt_iso_date(raw: Option<&str>, field_name: &str) -> Result<Option<Naiv
     if trimmed.is_empty() {
         return Ok(None);
     }
-    NaiveDate::parse_from_str(trimmed, "%Y-%m-%d")
+    Date::strptime("%Y-%m-%d", trimmed)
         .map(Some)
         .map_err(|_not_a_date| {
             AppError::BadRequest(format!(

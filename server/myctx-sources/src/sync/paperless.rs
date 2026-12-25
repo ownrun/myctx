@@ -1,4 +1,4 @@
-use chrono::{DateTime, Utc};
+use myctx_core::Timestamp;
 use myctx_core::error::{AppError, McpErrorCode};
 use myctx_core::types::{AuthUser, IMPORTED_OCR_VERSION};
 use uuid::Uuid;
@@ -281,7 +281,7 @@ struct OnDemandPaperlessInsert {
     title: String,
     body: String,
     tags: Vec<String>,
-    starts_on: Option<DateTime<Utc>>,
+    starts_on: Option<Timestamp>,
     external_key: String,
     external_uri: String,
     filename: String,

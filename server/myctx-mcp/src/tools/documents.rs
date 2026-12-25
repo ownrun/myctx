@@ -1,6 +1,6 @@
 use std::collections::{HashMap, HashSet};
 
-use chrono::{DateTime, SecondsFormat, Utc};
+use myctx_core::Timestamp;
 use myctx_core::db::TxContext;
 use myctx_core::error::{AppError, McpErrorCode};
 use myctx_core::types::{AuthUser, FileLinkInfo, MAX_QUERY_CHARS};
@@ -258,9 +258,7 @@ pub async fn orient(
                     sync_mode: src.config.sync_mode().as_str().to_string(),
                     enabled: src.enabled,
                     imported_count,
-                    last_sync_at: src
-                        .last_sync_at
-                        .map(|ts| ts.to_rfc3339_opts(SecondsFormat::Secs, true)),
+                    last_sync_at: src.last_sync_at.map(|ts| ts.to_rfc3339_secs()),
                     last_error: src.last_error,
                 }
             })
@@ -594,8 +592,8 @@ pub async fn get_document(
 
 struct ValidatedSaveFields {
     title: Option<DocumentTitle>,
-    starts_on: Option<DateTime<Utc>>,
-    ends_on: Option<DateTime<Utc>>,
+    starts_on: Option<Timestamp>,
+    ends_on: Option<Timestamp>,
     external_key: Option<ExternalKey>,
     tags: Option<Vec<String>>,
     aliases: Option<Vec<String>>,
@@ -881,7 +879,7 @@ async fn update_existing_document(
                                 "You only have read access to this document and cannot edit it.",
                             ));
                         }
-                        let archived_at: Option<DateTime<Utc>> = r.get("archived_at");
+                        let archived_at: Option<Timestamp> = r.get("archived_at");
                         if archived_at.is_some() {
                             return Err(AppError::tool(
                                 McpErrorCode::DocumentArchived,
@@ -890,7 +888,7 @@ async fn update_existing_document(
                         }
                         let current_version: i32 = r.get("version");
                         let updated_by: String = r.get("updated_by");
-                        let updated_at: DateTime<Utc> = r.get("updated_at");
+                        let updated_at: Timestamp = r.get("updated_at");
                         Err(AppError::tool_with_details(
                             McpErrorCode::VersionConflict,
                             format!(
@@ -1468,7 +1466,7 @@ async fn archive_document(
                                     "You only have read access to this document and cannot archive its files.",
                                 ));
                             }
-                            let archived_at: Option<DateTime<Utc>> = row.get("archived_at");
+                            let archived_at: Option<Timestamp> = row.get("archived_at");
                             if let Some(ts) = archived_at {
                                 Ok(ArchiveDocumentOutput {
                                     target: "file",
@@ -1524,7 +1522,7 @@ async fn archive_document(
     )
     .await
     .map_err(|e| e.into_app_error("Call `get_document` to reload before retrying."))?;
-    let archived_at = res.archived_at.unwrap_or_else(Utc::now);
+    let archived_at = res.archived_at.unwrap_or_else(Timestamp::now);
     json_success(&ArchiveDocumentOutput {
         target: "document",
         id: res.id,
@@ -1618,7 +1616,7 @@ async fn restore_document(
 
                         let document_id: Uuid = existing.get("document_id");
                         let filename: String = existing.get("filename");
-                        let file_archived_at: Option<DateTime<Utc>> = existing.get("archived_at");
+                        let file_archived_at: Option<Timestamp> = existing.get("archived_at");
                         if file_archived_at.is_none() {
                             return Ok(RestoreDocumentOutput {
                                 target: "file",

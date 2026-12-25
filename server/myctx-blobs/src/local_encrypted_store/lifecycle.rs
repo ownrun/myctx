@@ -2,7 +2,7 @@ use std::io::{ErrorKind, Write as _};
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context as _, Result};
-use chrono::Utc;
+use jiff::Timestamp;
 use myctx_config::LOCAL_STORE_MARKER_FILE;
 use myctx_types::validated::{GenerationCommitment, StoreId, StoreName};
 use rustix::io::Errno;
@@ -187,7 +187,7 @@ pub async fn init_local_encrypted_store(
         format: LOCAL_MARKER_FORMAT.to_string(),
         store_id,
         initial_store_name: store_name.clone(),
-        created_at: Utc::now(),
+        created_at: Timestamp::now(),
     };
     write_marker_exclusive(&root_dir, &marker)?;
 
@@ -291,7 +291,7 @@ pub async fn recover_existing_local_encrypted_store(
         format: LOCAL_MARKER_FORMAT.to_string(),
         store_id: envelope.store_id,
         initial_store_name: store_name.clone(),
-        created_at: Utc::now(),
+        created_at: Timestamp::now(),
     };
     write_marker_exclusive(&root_dir, &marker)?;
 

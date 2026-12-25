@@ -1,7 +1,7 @@
 //! Document listings, overview counts and tag facets under the caller's RLS policies.
 use std::collections::{HashMap, HashSet};
 
-use chrono::{DateTime, Utc};
+use myctx_core::Timestamp;
 use myctx_core::config::Config;
 use myctx_core::db::{DbPools, TxContext};
 use myctx_core::error::AppError;
@@ -130,7 +130,7 @@ pub async fn overview(
     .await
     .map_err(AppError::from_sqlx)?;
 
-    let mut space_stats: HashMap<String, (i64, Option<DateTime<Utc>>)> =
+    let mut space_stats: HashMap<String, (i64, Option<Timestamp>)> =
         HashMap::with_capacity(space_rows.len());
     let mut candidate_spaces: HashSet<String> = allowed_spaces
         .iter()
@@ -140,7 +140,7 @@ pub async fn overview(
     space_rows.into_iter().for_each(|r| {
         let sp: String = r.get("space");
         let cnt: i64 = r.get("document_count");
-        let latest: Option<DateTime<Utc>> = r.get("latest_updated_at");
+        let latest: Option<Timestamp> = r.get("latest_updated_at");
         let has_primary: bool = r.get("has_primary");
         if has_primary {
             candidate_spaces.insert(sp.clone());

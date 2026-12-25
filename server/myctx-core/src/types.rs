@@ -1,6 +1,5 @@
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
-use chrono::{DateTime, Utc};
 pub use myctx_types::blob::{
     BlobDeleteBatchResult, BlobEntry, BlobError, BlobListEntry, BlobListPage, BlobMeta,
     BlobPutResult, BlobRef, BoxFuture, FileStorageKind, LCB2_CHUNK_BYTES, LCB2_FOOTER_BYTES,
@@ -11,6 +10,7 @@ use rand::Rng as _;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
+use crate::Timestamp;
 use crate::config::DbRole;
 use crate::validated::{AuditReason, EffectiveScopes, ShortDescription, UserId, Username};
 
@@ -50,14 +50,14 @@ pub struct WebSessionRecord {
     pub identity_subject: String,
     pub upstream_sid: Option<String>,
     pub csrf_secret: [u8; 32],
-    pub authenticated_at: DateTime<Utc>,
-    pub eligibility_checked_at: DateTime<Utc>,
-    pub last_seen_at: DateTime<Utc>,
-    pub idle_expires_at: DateTime<Utc>,
-    pub absolute_expires_at: DateTime<Utc>,
-    pub revoked_at: Option<DateTime<Utc>>,
+    pub authenticated_at: Timestamp,
+    pub eligibility_checked_at: Timestamp,
+    pub last_seen_at: Timestamp,
+    pub idle_expires_at: Timestamp,
+    pub absolute_expires_at: Timestamp,
+    pub revoked_at: Option<Timestamp>,
     pub user_agent: String,
-    pub created_at: DateTime<Utc>,
+    pub created_at: Timestamp,
 }
 
 /// Purpose of a durable OIDC browser transaction in `mcp.auth_transactions`.
@@ -103,9 +103,9 @@ pub struct AuthTransactionRecord {
     pub invite_token_hash: Option<[u8; 32]>,
     pub link_user_id: Option<UserId>,
     pub require_fresh_auth: bool,
-    pub created_at: DateTime<Utc>,
-    pub expires_at: DateTime<Utc>,
-    pub consumed_at: Option<DateTime<Utc>>,
+    pub created_at: Timestamp,
+    pub expires_at: Timestamp,
+    pub consumed_at: Option<Timestamp>,
 }
 
 /// Parameters for creating a new durable row in `mcp.auth_transactions`.
@@ -122,7 +122,7 @@ pub struct NewAuthTransaction {
     pub invite_token_hash: Option<[u8; 32]>,
     pub link_user_id: Option<UserId>,
     pub require_fresh_auth: bool,
-    pub expires_at: DateTime<Utc>,
+    pub expires_at: Timestamp,
 }
 
 /// Linked OIDC identity metadata stored in `mcp.user_identities`.
@@ -132,8 +132,8 @@ pub struct OidcIdentityRecord {
     pub subject: String,
     pub email: String,
     pub email_verified: bool,
-    pub created_at: DateTime<Utc>,
-    pub last_login_at: Option<DateTime<Utc>>,
+    pub created_at: Timestamp,
+    pub last_login_at: Option<Timestamp>,
 }
 
 /// Always-on authentication & account lifecycle audit actions (`mcp.auth_audit_log`).
@@ -171,7 +171,7 @@ impl AuthAuditAction {
 #[derive(Debug, Clone)]
 pub struct AuthAuditRow {
     pub id: i64,
-    pub occurred_at: DateTime<Utc>,
+    pub occurred_at: Timestamp,
     pub user_id: Option<UserId>,
     pub action: String,
     pub actor: String,
@@ -194,7 +194,7 @@ pub struct FileLinkInfo {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub external_uri: Option<String>,
     pub created_by: String,
-    pub created_at: DateTime<Utc>,
+    pub created_at: Timestamp,
 }
 
 /// Stored with the link. Never expose the grant or sign-in binding in a URL.
@@ -214,8 +214,8 @@ pub struct DownloadCap {
     pub db_role: DbRole,
     pub actor: String,
     pub scopes: EffectiveScopes,
-    pub issued_at: DateTime<Utc>,
-    pub expires_at: DateTime<Utc>,
+    pub issued_at: Timestamp,
+    pub expires_at: Timestamp,
 }
 
 /// 2-phase upload lock state preventing double-tap races while bounding retries.
@@ -269,12 +269,12 @@ pub struct UploadCap {
     pub db_role: DbRole,
     pub actor: String,
     pub scopes: EffectiveScopes,
-    pub issued_at: DateTime<Utc>,
+    pub issued_at: Timestamp,
     pub description: ShortDescription,
     pub target: UploadTarget,
     pub reason: Option<AuditReason>,
     pub state: UploadState,
-    pub expires_at: DateTime<Utc>,
+    pub expires_at: Timestamp,
 }
 
 impl UploadCap {

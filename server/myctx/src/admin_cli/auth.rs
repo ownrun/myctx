@@ -3,8 +3,8 @@ use std::collections::BTreeSet;
 use anyhow::{Context, Result};
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
-use chrono::{DateTime, Utc};
 use clap::Args;
+use myctx_core::Timestamp;
 use myctx_core::validated::{
     CircleName, InviteTtlHours, OidcEmail, OidcIssuer, OidcSubject, UserId,
 };
@@ -95,9 +95,9 @@ pub struct UserIdentityListItem {
     pub subject: String,
     pub email: String,
     pub email_verified: bool,
-    pub tokens_valid_after: Option<DateTime<Utc>>,
-    pub created_at: DateTime<Utc>,
-    pub last_login_at: Option<DateTime<Utc>>,
+    pub tokens_valid_after: Option<Timestamp>,
+    pub created_at: Timestamp,
+    pub last_login_at: Option<Timestamp>,
 }
 
 #[derive(Debug, Clone)]
@@ -110,7 +110,7 @@ pub struct CreatedInvite {
     pub allowed_issuer: Option<String>,
     pub expected_email: Option<String>,
     pub starter_circles: Vec<String>,
-    pub expires_at: DateTime<Utc>,
+    pub expires_at: Timestamp,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -329,7 +329,7 @@ pub async fn create_user_invite(pool: &PgPool, args: &UsersInviteArgs) -> Result
     .context("failed inserting invite")?;
 
     let invite_id: Uuid = inv_row.get("id");
-    let expires_at: DateTime<Utc> = inv_row.get("expires_at");
+    let expires_at: Timestamp = inv_row.get("expires_at");
 
     sqlx::query(
         "INSERT INTO context.audit_log (

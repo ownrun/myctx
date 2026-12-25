@@ -1,9 +1,10 @@
 use anyhow::{Context, Result};
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
-use chrono::{DateTime, Duration, Utc};
 use cookie::time::Duration as CookieDuration;
 use cookie::{Cookie, SameSite};
+use jiff::SignedDuration;
+use myctx_core::Timestamp;
 use myctx_core::config::{DbRole, OidcProviderConfig, ProviderRegistrationMode};
 use myctx_core::error::AppError;
 use myctx_core::types::{AuthAuditAction, AuthTransactionPurpose, NewAuthTransaction};
@@ -145,11 +146,11 @@ pub struct WebSessionUser {
     pub oidc_issuer: String,
     pub subject: String,
     pub csrf_token: String,
-    pub authenticated_at: DateTime<Utc>,
-    pub eligibility_checked_at: DateTime<Utc>,
-    pub last_seen_at: DateTime<Utc>,
-    pub idle_expires_at: DateTime<Utc>,
-    pub absolute_expires_at: DateTime<Utc>,
+    pub authenticated_at: Timestamp,
+    pub eligibility_checked_at: Timestamp,
+    pub last_seen_at: Timestamp,
+    pub idle_expires_at: Timestamp,
+    pub absolute_expires_at: Timestamp,
 }
 
 impl WebSessionUser {
@@ -159,12 +160,12 @@ impl WebSessionUser {
 
     /// Returns `true` when the session's `authenticated_at` is within `fresh_auth_ttl_secs`.
     pub fn is_fresh(&self, fresh_auth_ttl_secs: u64) -> bool {
-        Utc::now() <= self.fresh_auth_until(fresh_auth_ttl_secs)
+        Timestamp::now() <= self.fresh_auth_until(fresh_auth_ttl_secs)
     }
 
     /// Timestamp until which this session satisfies fresh-auth checks for sensitive mutations.
-    pub fn fresh_auth_until(&self, fresh_auth_ttl_secs: u64) -> DateTime<Utc> {
-        self.authenticated_at + Duration::seconds(fresh_auth_ttl_secs as i64)
+    pub fn fresh_auth_until(&self, fresh_auth_ttl_secs: u64) -> Timestamp {
+        self.authenticated_at + SignedDuration::from_secs(fresh_auth_ttl_secs as i64)
     }
 
     /// Constant-time CSRF token verification against the session's persisted secret.
@@ -207,7 +208,7 @@ pub async fn begin_oidc_browser_tx(
     let upstream_nonce = generate_random_token();
     let upstream_code_verifier = generate_random_token();
     let upstream_code_challenge = compute_pkce_s256(&upstream_code_verifier);
-    let expires_at = Utc::now() + Duration::seconds(AUTH_TX_TTL_SECS as i64);
+    let expires_at = Timestamp::now() + SignedDuration::from_secs(AUTH_TX_TTL_SECS as i64);
 
     let new_tx = NewAuthTransaction {
         id: Uuid::now_v7(),
@@ -347,7 +348,7 @@ impl OAuthState {
             return Err(ConsoleSessionError::Unauthorized);
         };
 
-        let now = Utc::now();
+        let now = Timestamp::now();
         if session.revoked_at.is_some()
             || session.idle_expires_at <= now
             || session.absolute_expires_at <= now
@@ -384,7 +385,7 @@ impl OAuthState {
             && prov.config.registration == ProviderRegistrationMode::Group
         {
             let recheck_secs = self.config.auth.sessions.eligibility_recheck_ttl_secs as i64;
-            if (now - session.eligibility_checked_at).num_seconds() > recheck_secs {
+            if (now - session.eligibility_checked_at).as_secs() > recheck_secs {
                 let pid = prov.config.id_str().to_string();
                 let reauth_url = format!("/login?provider={pid}");
                 return Err(ConsoleSessionError::EligibilityRecheckRequired {
@@ -397,9 +398,9 @@ impl OAuthState {
         // Debounced 5-minute sliding extension (NEVER touches authenticated_at or eligibility_checked_at).
         let mut last_seen_at = session.last_seen_at;
         let mut idle_expires_at = session.idle_expires_at;
-        if (now - session.last_seen_at).num_seconds() >= SESSION_SLIDING_DEBOUNCE_SECS {
+        if (now - session.last_seen_at).as_secs() >= SESSION_SLIDING_DEBOUNCE_SECS {
             let next_idle = (now
-                + Duration::seconds(self.config.auth.sessions.idle_ttl_secs as i64))
+                + SignedDuration::from_secs(self.config.auth.sessions.idle_ttl_secs as i64))
             .min(session.absolute_expires_at);
             self.repo
                 .touch_web_session_row(session.id, now, next_idle)
@@ -479,7 +480,7 @@ impl OAuthState {
                 "console-ui",
                 session.provider_id.as_deref(),
                 Some(session.session_id),
-                serde_json::json!({ "tokens_valid_after": cutoff.to_rfc3339() }),
+                serde_json::json!({ "tokens_valid_after": cutoff }),
             )
             .await;
 

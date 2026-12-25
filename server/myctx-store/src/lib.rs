@@ -4,7 +4,7 @@ pub mod documents;
 pub mod embeddings;
 pub mod secrets;
 
-use chrono::{DateTime, SecondsFormat, Utc};
+use myctx_core::Timestamp;
 use myctx_core::error::{AppError, McpErrorCode};
 use myctx_core::types::{FileStorageKind, is_managed_blob_uri};
 use serde::{Deserialize, Serialize};
@@ -84,7 +84,7 @@ pub struct RawFileRow {
     pub external_size_bytes: Option<i64>,
     pub checksum: String,
     pub created_by: String,
-    pub created_at: DateTime<Utc>,
+    pub created_at: Timestamp,
 }
 
 /// Active file metadata joined with parent document summary.
@@ -111,7 +111,7 @@ pub struct VersionConflictDetails {
     pub expected_version: i32,
     pub current_version: i32,
     pub updated_by: String,
-    pub updated_at: DateTime<Utc>,
+    pub updated_at: Timestamp,
 }
 
 impl VersionConflictDetails {
@@ -176,11 +176,11 @@ impl VersionedMutationError {
     }
 }
 
-pub fn format_ts(dt: DateTime<Utc>) -> String {
-    dt.to_rfc3339_opts(SecondsFormat::Secs, true)
+pub fn format_ts(dt: Timestamp) -> String {
+    dt.to_rfc3339_secs()
 }
 
-pub fn format_opt_ts(dt: Option<DateTime<Utc>>) -> Option<String> {
+pub fn format_opt_ts(dt: Option<Timestamp>) -> Option<String> {
     dt.map(format_ts)
 }
 
@@ -506,7 +506,7 @@ pub struct FileSearch {
     query: Option<String>,
     kind: Option<String>,
     space: Option<String>,
-    before: Option<(DateTime<Utc>, Uuid)>,
+    before: Option<(Timestamp, Uuid)>,
     limit: i64,
 }
 
@@ -537,7 +537,7 @@ impl FileSearch {
             .map(|s| {
                 s.split_once(',')
                     .and_then(|(ts, id)| {
-                        Some((ts.parse::<DateTime<Utc>>().ok()?, id.parse::<Uuid>().ok()?))
+                        Some((ts.parse::<Timestamp>().ok()?, id.parse::<Uuid>().ok()?))
                     })
                     .ok_or(FileSearchError::Cursor)
             })
@@ -643,7 +643,7 @@ pub async fn browse_files(
     let next_cursor = files
         .last()
         .filter(|_| more)
-        .map(|r| format!("{},{}", r.file.created_at.to_rfc3339(), r.file.id));
+        .map(|r| format!("{},{}", r.file.created_at, r.file.id));
     Ok(FilePage { files, next_cursor })
 }
 
@@ -828,7 +828,7 @@ mod tests {
 
     #[test]
     fn version_conflict_details_roundtrip_and_adapter_messages() -> anyhow::Result<()> {
-        let updated_at = DateTime::parse_from_rfc3339("2026-12-15T00:00:00Z")?.with_timezone(&Utc);
+        let updated_at = "2026-12-15T00:00:00Z".parse::<Timestamp>()?;
         let details = VersionConflictDetails {
             expected_version: 2,
             current_version: 5,

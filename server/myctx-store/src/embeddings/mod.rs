@@ -357,7 +357,7 @@ mod tests {
             ends_on: None,
             days_left: None,
             version: 1,
-            updated_at: chrono::Utc::now(),
+            updated_at: myctx_core::Timestamp::now(),
             updated_by: "test".into(),
             archived_at: None,
             my_access_level: 3,

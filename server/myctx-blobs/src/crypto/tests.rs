@@ -625,3 +625,15 @@ fn read_secret_file_enforces_owner_only_mode_and_size_cap() -> Result<()> {
     assert!(ParsedIdentities::read_secret_file(&oversized).is_err());
     Ok(())
 }
+
+#[test]
+fn reads_envelopes_written_with_chrono() -> Result<()> {
+    let raw = format!(
+        r#"{{"version":{GEN_KEK_ENVELOPE_VERSION},"store_id":"01950a1b-0000-7000-8000-000000000001","gen_id":1,"algorithm":"{GEN_KEK_ENVELOPE_ALGORITHM}","created_at":"2026-12-10T09:00:00.123456789Z","kek_b64":"{}="}}"#,
+        "A".repeat(43)
+    );
+    let envelope: GenKekEnvelope = serde_json::from_str(&raw)?;
+    assert_eq!(*envelope.decode_kek()?, [0u8; 32]);
+    assert_eq!(serde_json::to_string(&envelope)?, raw);
+    Ok(())
+}

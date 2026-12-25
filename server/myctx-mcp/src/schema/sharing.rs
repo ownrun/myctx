@@ -1,4 +1,4 @@
-use chrono::{DateTime, Utc};
+use myctx_core::Timestamp;
 use myctx_store::{DocumentCircleRow, DocumentMemberRow};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -174,7 +174,7 @@ pub struct CircleSummary {
     pub document_count: i64,
     pub members: Vec<CircleMemberSummary>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub archived_at: Option<DateTime<Utc>>,
+    pub archived_at: Option<Timestamp>,
 }
 
 #[derive(Debug, Serialize)]
@@ -186,7 +186,7 @@ pub struct ManageCircleOutput {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub auto_co_own: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub archived_at: Option<DateTime<Utc>>,
+    pub archived_at: Option<Timestamp>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub my_role: Option<String>,
     pub members: Vec<CircleMemberSummary>,

@@ -402,7 +402,7 @@ pub async fn verify_access_token_detailed(
     {
         IdentityLookupStatus::Enabled(identity) => {
             if let Some(cutoff) = identity.effective_tokens_valid_after()
-                && claims.iat < cutoff.timestamp()
+                && claims.iat < cutoff.as_second()
             {
                 return Err(AccessTokenVerifyError::InvalidToken(anyhow::anyhow!(
                     "external AS access token invalidated by tokens_valid_after"
@@ -418,7 +418,7 @@ pub async fn verify_access_token_detailed(
                 });
             }
             check_required_external_scopes(ext, &token_scope, &effective_scopes)?;
-            identity
+            *identity
         }
         IdentityLookupStatus::Disabled => {
             return Err(AccessTokenVerifyError::AccessDenied {
@@ -496,7 +496,7 @@ pub async fn verify_access_token_detailed(
                 }
             };
             if let Some(cutoff) = provisioned.identity.effective_tokens_valid_after()
-                && claims.iat < cutoff.timestamp()
+                && claims.iat < cutoff.as_second()
             {
                 return Err(AccessTokenVerifyError::InvalidToken(anyhow::anyhow!(
                     "external AS access token invalidated by tokens_valid_after"

@@ -1,7 +1,7 @@
-use chrono::{DateTime, Utc};
 use sqlx::{PgPool, Postgres, Row, Transaction};
 use uuid::Uuid;
 
+use crate::Timestamp;
 use crate::error::AppError;
 use crate::types::{AuthAuditAction, AuthAuditRow};
 use crate::validated::UserId;
@@ -189,7 +189,7 @@ pub async fn insert_audit_event(pool: &PgPool, event: &AuditEvent<'_>) {
 #[derive(Debug, Clone)]
 pub struct AuditLogRow {
     pub id: i64,
-    pub occurred_at: DateTime<Utc>,
+    pub occurred_at: Timestamp,
     pub action: String,
     pub actor: String,
     pub source_id: Option<Uuid>,

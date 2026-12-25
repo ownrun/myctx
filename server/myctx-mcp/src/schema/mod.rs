@@ -6,7 +6,8 @@ pub mod sources;
 #[cfg(test)]
 mod tests;
 
-use chrono::{DateTime, NaiveDate, TimeZone, Utc};
+use jiff::civil::Date;
+use myctx_core::Timestamp;
 use myctx_core::error::{AppError, McpErrorCode};
 use myctx_core::validated::Username;
 use uuid::Uuid;
@@ -16,19 +17,13 @@ use uuid::Uuid;
 // ============================================================================
 
 /// Parse ISO-8601 date (`YYYY-MM-DD` -> UTC midnight `00:00:00Z`) or RFC 3339 timestamp.
-pub fn parse_iso_timestamp(raw: &str, field_name: &str) -> Result<DateTime<Utc>, AppError> {
+pub fn parse_iso_timestamp(raw: &str, field_name: &str) -> Result<Timestamp, AppError> {
     let trimmed = raw.trim();
-    if let Ok(dt) = DateTime::parse_from_rfc3339(trimmed) {
-        return Ok(dt.with_timezone(&Utc));
+    if let Ok(ts) = trimmed.parse() {
+        return Ok(ts);
     }
-    if let Ok(date) = NaiveDate::parse_from_str(trimmed, "%Y-%m-%d") {
-        let naive_midnight = date.and_hms_opt(0, 0, 0).ok_or_else(|| {
-            AppError::tool(
-                McpErrorCode::InvalidInput,
-                format!("Invalid date for `{field_name}`."),
-            )
-        })?;
-        return Ok(Utc.from_utc_datetime(&naive_midnight));
+    if let Ok(date) = Date::strptime("%Y-%m-%d", trimmed) {
+        return Ok(Timestamp::from_utc(date));
     }
     Err(AppError::tool(
         McpErrorCode::InvalidInput,
@@ -41,7 +36,7 @@ pub fn parse_iso_timestamp(raw: &str, field_name: &str) -> Result<DateTime<Utc>,
 pub fn parse_opt_timestamp(
     raw: Option<&str>,
     field_name: &str,
-) -> Result<Option<DateTime<Utc>>, AppError> {
+) -> Result<Option<Timestamp>, AppError> {
     match raw {
         None => Ok(None),
         Some(s) => Ok(Some(parse_iso_timestamp(s, field_name)?)),

@@ -699,7 +699,7 @@ struct AtomicEmailInsert {
     title: String,
     body: String,
     tags: Vec<String>,
-    starts_on: Option<chrono::DateTime<chrono::Utc>>,
+    starts_on: Option<myctx_core::Timestamp>,
     external_key: String,
     attachments: Vec<StagedAttachment>,
 }

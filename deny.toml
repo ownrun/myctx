@@ -12,7 +12,7 @@ include-path-dependencies = true
 [advisories]
 yanked = "deny"
 ignore = [
-  { id = "RUSTSEC-2026-0543", reason = "chrono marked unmaintained; still required transitively by async-imap and sqlx (no CVE)" },
+  { id = "RUSTSEC-2026-0543", reason = "chrono is unmaintained, with no known vulnerability. async-imap and rmcp still need it" },
 ]
 
 [licenses]

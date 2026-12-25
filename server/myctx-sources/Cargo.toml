@@ -12,11 +12,11 @@ schemars = ["dep:schemars"]
 aes-gcm = { workspace = true }
 anyhow = { workspace = true }
 async-imap = { workspace = true }
-chrono = { workspace = true }
 futures-util = { workspace = true }
 hex = { workspace = true }
 html-escape = { workspace = true }
 ipnet = { workspace = true }
+jiff = { workspace = true }
 myctx-blobs = { workspace = true }
 myctx-core = { workspace = true }
 myctx-types = { workspace = true }
@@ -27,7 +27,7 @@ schemars = { workspace = true, optional = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 sha2 = { workspace = true }
-sqlx = { workspace = true, features = ["uuid", "chrono", "json"] }
+sqlx = { workspace = true, features = ["uuid", "json"] }
 thiserror = { workspace = true }
 tokio = { workspace = true, features = ["io-util", "sync", "time"] }
 tokio-rustls = { workspace = true }

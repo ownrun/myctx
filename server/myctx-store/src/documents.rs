@@ -6,7 +6,7 @@ use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 use std::time::Instant;
 
-use chrono::{DateTime, Utc};
+use myctx_core::Timestamp;
 use myctx_core::config::{Config, EmbeddingMode};
 use myctx_core::db::{DbPools, TxContext};
 use myctx_core::error::{AppError, McpErrorCode};
@@ -68,13 +68,13 @@ pub struct DocumentListRow {
     pub(crate) semantic_evidence: Option<serde_json::Value>,
     pub tags: Vec<String>,
     pub external_key: Option<String>,
-    pub starts_on: Option<DateTime<Utc>>,
-    pub ends_on: Option<DateTime<Utc>>,
+    pub starts_on: Option<Timestamp>,
+    pub ends_on: Option<Timestamp>,
     pub days_left: Option<i32>,
     pub version: i32,
-    pub updated_at: DateTime<Utc>,
+    pub updated_at: Timestamp,
     pub updated_by: String,
-    pub archived_at: Option<DateTime<Utc>>,
+    pub archived_at: Option<Timestamp>,
     pub my_access_level: i16,
     pub(crate) exact_title: bool,
     pub score: Option<f64>,
@@ -177,19 +177,19 @@ pub struct DocumentLinkDetailRow {
     pub title: String,
     pub external_key: Option<String>,
     pub version: i32,
-    pub updated_at: DateTime<Utc>,
-    pub archived_at: Option<DateTime<Utc>>,
+    pub updated_at: Timestamp,
+    pub archived_at: Option<Timestamp>,
     pub relation: String,
     pub note: String,
     pub created_by: String,
-    pub created_at: DateTime<Utc>,
+    pub created_at: Timestamp,
 }
 
 /// Historical version snapshot row from `context.document_versions`.
 #[derive(Debug, Clone)]
 pub struct DocumentVersionDetailRow {
     pub version: i32,
-    pub changed_at: DateTime<Utc>,
+    pub changed_at: Timestamp,
     pub changed_by: String,
     pub actor_app: Option<String>,
     pub change_reason: Option<String>,
@@ -199,10 +199,10 @@ pub struct DocumentVersionDetailRow {
     pub body: String,
     pub body_total_chars: i32,
     pub tags: Vec<String>,
-    pub starts_on: Option<DateTime<Utc>>,
-    pub ends_on: Option<DateTime<Utc>>,
+    pub starts_on: Option<Timestamp>,
+    pub ends_on: Option<Timestamp>,
     pub days_left: Option<i32>,
-    pub archived_at: Option<DateTime<Utc>>,
+    pub archived_at: Option<Timestamp>,
 }
 
 /// Complete document detail record returned by `get_document_detail`.
@@ -215,18 +215,18 @@ pub struct DocumentDetailRecord {
     pub body_total_chars: i32,
     pub tags: Vec<String>,
     pub external_key: Option<String>,
-    pub starts_on: Option<DateTime<Utc>>,
-    pub ends_on: Option<DateTime<Utc>>,
+    pub starts_on: Option<Timestamp>,
+    pub ends_on: Option<Timestamp>,
     pub days_left: Option<i32>,
     pub version: i32,
     pub latest_version: i32,
     pub is_historical: bool,
     pub created_by: String,
     pub updated_by: String,
-    pub created_at: DateTime<Utc>,
-    pub updated_at: DateTime<Utc>,
-    pub archived_at: Option<DateTime<Utc>>,
-    pub changed_at: Option<DateTime<Utc>>,
+    pub created_at: Timestamp,
+    pub updated_at: Timestamp,
+    pub archived_at: Option<Timestamp>,
+    pub changed_at: Option<Timestamp>,
     pub changed_by: Option<String>,
     pub actor_app: Option<String>,
     pub change_reason: Option<String>,
@@ -257,7 +257,7 @@ pub struct DocumentArchiveStateResult {
     pub space: String,
     pub title: String,
     pub version: i32,
-    pub archived_at: Option<DateTime<Utc>>,
+    pub archived_at: Option<Timestamp>,
     pub changed: bool,
 }
 
@@ -277,7 +277,7 @@ pub struct DocumentLinkMutationResult {
     pub relation: String,
     pub note: String,
     pub created_by: String,
-    pub created_at: DateTime<Utc>,
+    pub created_at: Timestamp,
     pub changed: bool,
 }
 
@@ -1229,7 +1229,7 @@ pub async fn patch_document_in_tx(
             "You only have read access to this document and cannot edit it.",
         ));
     }
-    if row.get::<Option<DateTime<Utc>>, _>("archived_at").is_some() {
+    if row.get::<Option<Timestamp>, _>("archived_at").is_some() {
         return Err(AppError::tool(
             McpErrorCode::DocumentArchived,
             "Document is archived and cannot be edited directly.",
@@ -1291,7 +1291,7 @@ fn check_archive_diag(
     if row.get::<i16, _>("my_access") < 3 {
         return Err(AppError::tool(McpErrorCode::OwnerAccessRequired, owner_msg));
     }
-    let archived_at: Option<DateTime<Utc>> = row.get("archived_at");
+    let archived_at: Option<Timestamp> = row.get("archived_at");
     if archive == archived_at.is_some() {
         return Ok(Some(map_archive_row(row, false)));
     }
