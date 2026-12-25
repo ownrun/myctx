@@ -2278,6 +2278,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "jiff-sqlx"
+version = "1.0.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "a4996ad290ff7f7081becdda47e28556fbebb81618c599eac5d09182b5a60e38"
+dependencies = [
+ "jiff",
+ "sqlx",
+]
+
+[[package]]
 name = "jiff-static"
 version = "1.1.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2799,6 +2809,8 @@ dependencies = [
  "dotenvy",
  "futures-util",
  "http",
+ "jiff",
+ "jiff-sqlx",
  "jsonwebtoken",
  "myctx-blobs",
  "myctx-core",
@@ -2952,6 +2964,7 @@ dependencies = [
  "anyhow",
  "base64 0.23.1",
  "jiff",
+ "jiff-sqlx",
  "myctx-config",
  "myctx-types",
  "rand",
@@ -2975,6 +2988,7 @@ dependencies = [
  "bytes",
  "futures-util",
  "jiff",
+ "jiff-sqlx",
  "myctx-blobs",
  "myctx-core",
  "myctx-postgres-tests",
@@ -3063,6 +3077,7 @@ dependencies = [
  "base64 0.23.1",
  "http",
  "jiff",
+ "jiff-sqlx",
  "myctx-blobs",
  "myctx-core",
  "myctx-files",
@@ -3092,6 +3107,7 @@ dependencies = [
  "hmac",
  "ipnet",
  "jiff",
+ "jiff-sqlx",
  "jsonwebtoken",
  "myctx-core",
  "rand",
@@ -3117,9 +3133,9 @@ dependencies = [
  "anyhow",
  "futures-util",
  "jiff",
+ "jiff-sqlx",
  "myctx",
  "myctx-config",
- "myctx-core",
  "percent-encoding",
  "sqlx",
  "tokio",
@@ -3139,6 +3155,7 @@ dependencies = [
  "html-escape 0.3.1",
  "ipnet",
  "jiff",
+ "jiff-sqlx",
  "mail-parser",
  "myctx-blobs",
  "myctx-core",
@@ -3169,6 +3186,8 @@ dependencies = [
  "anyhow",
  "axum",
  "hex",
+ "jiff",
+ "jiff-sqlx",
  "myctx-core",
  "myctx-postgres-tests",
  "reqwest",

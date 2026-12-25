@@ -27,6 +27,8 @@ use super::*;
 #[case::rfc3339_offset("2026-05-01T14:30:00-04:00", "ends_on", Some("2026-05-01T18:30:00Z"))]
 #[case::rfc3339_utc("2026-12-13T00:00:00Z", "starts_on", Some("2026-12-13T00:00:00Z"))]
 #[case::rejects_us_slash_date("05/01/2026", "starts_on", None)]
+#[case::rejects_never("9999-12-31", "ends_on", None)]
+#[case::rejects_never_with_time("9999-12-31T00:00:00Z", "ends_on", None)]
 #[case::rejects_garbage("not-a-date", "ends_on", None)]
 #[case::rejects_empty("", "starts_on", None)]
 fn parse_iso_timestamp_cases(

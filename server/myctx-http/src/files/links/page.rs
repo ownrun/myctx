@@ -3,7 +3,7 @@ use std::sync::Arc;
 use axum::extract::{Path, State};
 use axum::http::StatusCode;
 use axum::response::{Html, IntoResponse, Response};
-use myctx_core::Timestamp;
+use jiff::Timestamp;
 use myctx_core::error::AppError;
 use myctx_core::types::{UploadState, UploadTarget};
 use myctx_core::validated::ShortDescription;
@@ -111,7 +111,11 @@ pub async fn get_upload_page(
     let script_nonce = generate_nonce_128();
     let max_bytes = state.config.files.max_blob_bytes;
     let max_label = format_bytes(max_bytes);
-    let remaining_mins = (cap.expires_at - Timestamp::now()).as_mins().max(1);
+    let remaining_mins = cap
+        .expires_at
+        .duration_since(Timestamp::now())
+        .as_mins()
+        .max(1);
     let multipart_enabled = state.transfers.is_s3_default_store();
     let upload_cutoff_bytes = state.transfers.default_upload_cutoff_bytes();
     let strict_mime = state.config.files.multipart_strict_mime_allowlist;

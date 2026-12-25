@@ -1,5 +1,5 @@
 use anyhow::Context as _;
-use myctx_core::Timestamp;
+use jiff::Timestamp;
 use myctx_core::validated::UserId;
 use myctx_sources::store::{
     ImapSourceConfig, ImapTlsMode, PaperlessSourceConfig, SourceConfig, SourceKind, SourceRecord,

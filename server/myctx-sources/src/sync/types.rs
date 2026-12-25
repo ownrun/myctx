@@ -1,8 +1,8 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
+use jiff::Timestamp;
 use jiff::civil::Date;
-use myctx_core::Timestamp;
 use myctx_core::error::AppError;
 use myctx_core::validated::{
     DocumentTitle, LinkRelation, McpAuditReason, ShortDescription, SpaceName, UserId,

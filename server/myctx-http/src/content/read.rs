@@ -5,13 +5,14 @@ use axum::extract::{Path, Query, State};
 use axum::http::StatusCode;
 use axum::routing::get;
 use myctx_core::error::AppError;
+use myctx_core::format_ts;
 use myctx_store::documents::{
     DocumentListRow, DocumentsVaultCounts, catalog, history, load_document_version_detail,
     relations,
 };
 use myctx_store::{
     FILE_HISTORY_PAGE_SIZE, FileSearch, access_level_str, browse_files, compute_body_pagination,
-    format_opt_ts, format_ts,
+    format_opt_ts,
 };
 use uuid::Uuid;
 

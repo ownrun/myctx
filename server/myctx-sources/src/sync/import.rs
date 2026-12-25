@@ -1,8 +1,10 @@
 use std::collections::HashMap;
 use std::io::Cursor;
 
+use jiff::Timestamp;
+use jiff_sqlx::ToSqlx;
 use myctx_blobs::StoreLockGuard;
-use myctx_core::Timestamp;
+use myctx_core::RowTimestamp;
 use myctx_core::db::{DbPools, TxContext, UploadTarget};
 use myctx_core::error::{AppError, McpErrorCode};
 use myctx_core::types::AuthUser;
@@ -787,7 +789,7 @@ pub async fn query_source_import_stats(
                             id: row.get("id"),
                             title: row.get("title"),
                             space: row.get("space"),
-                            updated_at: row.get("updated_at"),
+                            updated_at: row.timestamp("updated_at"),
                             link_count: row.get("link_count"),
                         });
                 });
@@ -1099,7 +1101,7 @@ pub async fn upsert_on_demand_document_in_tx(
     .bind(meta.title)
     .bind(meta.body)
     .bind(meta.tags)
-    .bind(meta.starts_on)
+    .bind(meta.starts_on.map(ToSqlx::to_sqlx))
     .bind(meta.external_key)
     .fetch_optional(&mut **tx)
     .await
@@ -1382,7 +1384,7 @@ async fn update_existing_thread_in_tx(
     .bind(&payload.title)
     .bind(&payload.body)
     .bind(&payload.tags)
-    .bind(payload.starts_on)
+    .bind(payload.starts_on.map(ToSqlx::to_sqlx))
     .bind(payload.version)
     .fetch_optional(&mut **tx)
     .await

@@ -1,6 +1,6 @@
 use std::collections::BTreeSet;
 
-use myctx_core::Timestamp;
+use jiff::Timestamp;
 use myctx_core::error::AppError;
 use myctx_core::types::AuthUser;
 use myctx_core::validated::{ImapFolder, Tag, UserId};

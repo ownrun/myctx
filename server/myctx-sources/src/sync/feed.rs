@@ -1,8 +1,9 @@
 use std::collections::{HashMap, HashSet};
 use std::time::Instant;
 
+use jiff::Timestamp;
 use jiff::civil::Date;
-use myctx_core::Timestamp;
+use jiff::tz::TimeZone;
 use myctx_core::db::TxContext;
 use myctx_core::error::{AppError, McpErrorCode};
 use myctx_core::types::AuthUser;
@@ -610,27 +611,26 @@ impl SourceSyncEngine {
             .await
         {
             Ok(list) => {
-                let raw_hits: Vec<RawFeedHit> = list
-                    .documents
-                    .into_iter()
-                    .filter(|doc| {
-                        filters
-                            .since
-                            .is_none_or(|since| doc.created.is_none_or(|dt| dt.date() >= since))
-                            && filters.before.is_none_or(|before| {
-                                doc.created.is_none_or(|dt| dt.date() < before)
+                let raw_hits: Vec<RawFeedHit> =
+                    list.documents
+                        .into_iter()
+                        .filter(|doc| {
+                            filters.since.is_none_or(|since| {
+                                doc.created.is_none_or(|dt| utc_date(dt) >= since)
+                            }) && filters.before.is_none_or(|before| {
+                                doc.created.is_none_or(|dt| utc_date(dt) < before)
                             })
-                    })
-                    .map(|doc| {
-                        let external_key = format_paperless_external_key(src.id, doc.doc_id);
-                        RawFeedHit {
-                            source_id: src.id,
-                            source_name: src.name.clone(),
-                            payload: RawFeedHitPayload::Paperless(doc),
-                            external_key: Some(external_key),
-                        }
-                    })
-                    .collect();
+                        })
+                        .map(|doc| {
+                            let external_key = format_paperless_external_key(src.id, doc.doc_id);
+                            RawFeedHit {
+                                source_id: src.id,
+                                source_name: src.name.clone(),
+                                payload: RawFeedHitPayload::Paperless(doc),
+                                external_key: Some(external_key),
+                            }
+                        })
+                        .collect();
                 let hit_count = raw_hits.len();
                 (
                     EmailFeedSourceStatus::ok(
@@ -1548,6 +1548,10 @@ pub fn annotate_feed_payload(
     (sources, counts, messages)
 }
 
+fn utc_date(ts: Timestamp) -> Date {
+    TimeZone::UTC.to_datetime(ts).date()
+}
+
 /// Compute day-granular IMAP `BEFORE` pagination cursor (`next_before`, `has_more`).
 /// Guarantees strict monotonic progress (`oldest_date < requested_before`) so pagination can never loop.
 pub fn compute_feed_pagination(
@@ -1558,7 +1562,7 @@ pub fn compute_feed_pagination(
     if !more_available {
         return (None, false);
     }
-    let Some(oldest_date) = dates.into_iter().flatten().map(|dt| dt.date()).min() else {
+    let Some(oldest_date) = dates.into_iter().flatten().map(utc_date).min() else {
         return (None, false);
     };
     if requested_before.is_some_and(|b| oldest_date >= b) {

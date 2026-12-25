@@ -1,8 +1,9 @@
 use std::sync::Arc;
 
+use jiff::Timestamp;
 use myctx_blobs::s3::{CompletedPart, S3Error};
 use myctx_blobs::s3_store::S3BlobStore;
-use myctx_core::Timestamp;
+use myctx_core::RowTimestamp;
 use myctx_core::config::{FilesConfig, S3StoreConfig};
 use myctx_core::error::{AppError, McpErrorCode, UploadErrorCode};
 use myctx_core::types::{
@@ -564,9 +565,9 @@ pub fn parse_session_row(row: &sqlx::postgres::PgRow) -> UploadSessionRow {
         computed_sha256: row.get("computed_sha256"),
         expected_sha256: row.get("expected_sha256"),
         status: row.get("status"),
-        created_at: row.get("created_at"),
-        updated_at: row.get("updated_at"),
-        expires_at: row.get("expires_at"),
+        created_at: row.timestamp("created_at"),
+        updated_at: row.timestamp("updated_at"),
+        expires_at: row.timestamp("expires_at"),
         is_expired: row.get("is_expired"),
         lease_active: row.get("lease_active"),
         is_stale_15m: row.get("is_stale_15m"),

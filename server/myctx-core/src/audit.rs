@@ -1,7 +1,8 @@
+use jiff::Timestamp;
 use sqlx::{PgPool, Postgres, Row, Transaction};
 use uuid::Uuid;
 
-use crate::Timestamp;
+use crate::RowTimestamp;
 use crate::error::AppError;
 use crate::types::{AuthAuditAction, AuthAuditRow};
 use crate::validated::UserId;
@@ -223,7 +224,7 @@ pub async fn list_user_audit_log(
         .into_iter()
         .map(|row| AuditLogRow {
             id: row.get("id"),
-            occurred_at: row.get("occurred_at"),
+            occurred_at: row.timestamp("occurred_at"),
             action: row.get("action"),
             actor: row.get("actor"),
             source_id: row.get("source_id"),
@@ -315,7 +316,7 @@ pub async fn list_user_auth_audit_log(
                 .transpose()?;
             Ok(AuthAuditRow {
                 id: row.get("id"),
-                occurred_at: row.get("occurred_at"),
+                occurred_at: row.timestamp("occurred_at"),
                 user_id: parsed_uid,
                 action: row.get("action"),
                 actor: row.get("actor"),

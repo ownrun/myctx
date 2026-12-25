@@ -1,5 +1,7 @@
 use anyhow::{Context, Result};
-use myctx_core::Timestamp;
+use jiff::Timestamp;
+use jiff_sqlx::ToSqlx;
+use myctx_core::RowTimestamp;
 use myctx_core::audit::{NewAuthAuditEvent, insert_auth_audit_event};
 #[cfg(any(test, feature = "test-util"))]
 use myctx_core::config::DbRole;
@@ -270,7 +272,7 @@ impl AuthRepoBackend for PgAuthRepo {
         )
         .bind(request.issuer)
         .bind(request.jti)
-        .bind(request.expires_at)
+        .bind(request.expires_at.to_sqlx())
         .execute(&mut *tx)
         .await?;
         if fresh.rows_affected() == 0 {
@@ -374,11 +376,12 @@ impl AuthRepoBackend for PgAuthRepo {
             .pools
             .with_user_tx(&ctx, |tx| {
                 Box::pin(async move {
-                    let ts: Timestamp = sqlx::query_scalar("SELECT context.revoke_my_sessions()")
-                        .fetch_one(&mut **tx)
-                        .await
-                        .map_err(AppError::from_sqlx)?;
-                    Ok(ts)
+                    let ts: jiff_sqlx::Timestamp =
+                        sqlx::query_scalar("SELECT context.revoke_my_sessions()")
+                            .fetch_one(&mut **tx)
+                            .await
+                            .map_err(AppError::from_sqlx)?;
+                    Ok(ts.to_jiff())
                 })
             })
             .await
@@ -411,7 +414,7 @@ impl AuthRepoBackend for PgAuthRepo {
             username: r.get("username"),
             display_name: r.get("display_name"),
             allowed_issuer: r.get("allowed_issuer"),
-            expires_at: r.get("expires_at"),
+            expires_at: r.timestamp("expires_at"),
         }))
     }
 

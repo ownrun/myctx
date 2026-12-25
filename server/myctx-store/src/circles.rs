@@ -1,6 +1,7 @@
 use std::collections::HashMap;
 
-use myctx_core::Timestamp;
+use jiff::Timestamp;
+use myctx_core::RowTimestamp;
 use myctx_core::db::{DbPools, TxContext};
 use myctx_core::error::{AppError, McpErrorCode};
 use myctx_core::validated::UserId;
@@ -209,7 +210,7 @@ pub async fn load_members_by_circle(
             .push(CircleMemberRow {
                 member: mr.get("member"),
                 role,
-                joined_at: mr.get("joined_at"),
+                joined_at: mr.timestamp("joined_at"),
             });
     });
 
@@ -282,8 +283,8 @@ pub async fn load_circle_detail(
         member_count: members.len() as i64,
         document_count,
         members,
-        created_at: row.get("created_at"),
-        archived_at: row.get("archived_at"),
+        created_at: row.timestamp("created_at"),
+        archived_at: row.opt_timestamp("archived_at"),
     })
 }
 
@@ -329,7 +330,7 @@ async fn require_circle_owner(
             owner_err_msg,
         ));
     }
-    Ok(row.get("archived_at"))
+    Ok(row.opt_timestamp("archived_at"))
 }
 
 /// Plain SELECT owner pre-check + canonical `FOR UPDATE` lock on parent circle.
@@ -341,7 +342,7 @@ async fn lock_active_circle_as_owner(
     archived_err_msg: &'static str,
 ) -> Result<(), AppError> {
     require_circle_owner(tx, circle, owner_err_msg).await?;
-    let archived_at: Option<Timestamp> =
+    let archived_at: Option<jiff_sqlx::Timestamp> =
         sqlx::query_scalar("SELECT archived_at FROM context.circles WHERE name = $1 FOR UPDATE")
             .bind(circle)
             .fetch_optional(&mut **tx)
@@ -545,8 +546,8 @@ pub async fn list_circles(
                             description: r.get("description"),
                             auto_co_own: r.get("auto_co_own"),
                             members,
-                            created_at: r.get("created_at"),
-                            archived_at: r.get("archived_at"),
+                            created_at: r.timestamp("created_at"),
+                            archived_at: r.opt_timestamp("archived_at"),
                         })
                     })
                     .collect())
@@ -917,7 +918,7 @@ pub async fn leave_circle(
                     name: circle,
                     description: circle_row.get("description"),
                     auto_co_own: circle_row.get("auto_co_own"),
-                    archived_at: circle_row.get("archived_at"),
+                    archived_at: circle_row.opt_timestamp("archived_at"),
                     detached_document_count,
                 })
             })
@@ -946,7 +947,7 @@ async fn fetch_document_access_meta(
     .map_err(AppError::from_sqlx)?
     .ok_or_else(|| AppError::tool(McpErrorCode::NotFound, "Document not found."))?;
     Ok((
-        row.get("archived_at"),
+        row.opt_timestamp("archived_at"),
         row.get("my_access"),
         row.get("can_access_vault"),
     ))
@@ -1249,7 +1250,7 @@ pub async fn link_document_circle(
                     )
                 })?;
 
-                if circle_row.get::<Option<Timestamp>, _>("archived_at").is_some() {
+                if circle_row.opt_timestamp("archived_at").is_some() {
                     return Err(AppError::tool(
                         params.archived_circle_code,
                         format!("Cannot link document to archived circle `{}`.", params.circle),
@@ -1446,7 +1447,7 @@ pub async fn move_document_space(
                     ));
                 }
                 if preflight
-                    .get::<Option<Timestamp>, _>("archived_at")
+                    .opt_timestamp("archived_at")
                     .is_some()
                 {
                     return Err(AppError::tool(
@@ -1459,7 +1460,7 @@ pub async fn move_document_space(
                 let mut from_space: String = preflight.get("space");
                 let mut title: String = preflight.get("title");
                 let mut current_version: i32 = preflight.get("version");
-                let mut current_updated_at: Timestamp = preflight.get("updated_at");
+                let mut current_updated_at: Timestamp = preflight.timestamp("updated_at");
                 let mut updated_by: String = preflight.get("updated_by");
 
                 if let Some(expected) = params.expected_version
@@ -1493,7 +1494,7 @@ pub async fn move_document_space(
                     .map_err(AppError::from_sqlx)?
                     .ok_or_else(|| AppError::tool(McpErrorCode::NotFound, "Document not found."))?;
 
-                    if row.get::<Option<Timestamp>, _>("archived_at").is_some() {
+                    if row.opt_timestamp("archived_at").is_some() {
                         return Err(AppError::tool(
                             McpErrorCode::DocumentArchived,
                             "Archived documents cannot be moved; restore the document first.",
@@ -1503,7 +1504,7 @@ pub async fn move_document_space(
                     from_space = row.get("space");
                     title = row.get("title");
                     current_version = row.get("version");
-                    current_updated_at = row.get("updated_at");
+                    current_updated_at = row.timestamp("updated_at");
                     updated_by = row.get("updated_by");
 
                     if let Some(expected) = params.expected_version
@@ -1620,7 +1621,7 @@ pub async fn move_document_space(
                             to_space,
                             moved.get("title"),
                             moved.get("version"),
-                            moved.get("updated_at"),
+                            moved.timestamp("updated_at"),
                             redaction,
                             file_cnt,
                         )

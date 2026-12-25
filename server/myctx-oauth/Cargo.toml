@@ -16,6 +16,7 @@ hmac = { workspace = true }
 hex = { workspace = true }
 ipnet = { workspace = true }
 jiff = { workspace = true }
+jiff-sqlx = { workspace = true }
 jsonwebtoken = { workspace = true }
 myctx-core = { workspace = true }
 rand = { workspace = true }

@@ -17,6 +17,7 @@ hex = { workspace = true }
 html-escape = { workspace = true }
 ipnet = { workspace = true }
 jiff = { workspace = true }
+jiff-sqlx = { workspace = true }
 myctx-blobs = { workspace = true }
 myctx-core = { workspace = true }
 myctx-types = { workspace = true }

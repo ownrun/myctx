@@ -195,7 +195,7 @@ pub async fn mint_web_cookie(
 ) -> Result<String> {
     let raw_tok = format!("lc_ws_{}", generate_random_token());
     let token_hash = hash_token(&raw_tok);
-    let now = myctx_core::Timestamp::now();
+    let now = jiff::Timestamp::now();
     pools
         .create_web_session(&NewWebSession {
             id: Uuid::now_v7(),

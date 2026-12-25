@@ -2,7 +2,7 @@ use std::sync::Arc;
 
 use axum::http::StatusCode;
 use axum::http::header;
-use myctx_core::Timestamp;
+use jiff::Timestamp;
 use myctx_core::config::DbRole;
 use myctx_core::types::AuthAuditRow;
 use myctx_core::validated::UserId;

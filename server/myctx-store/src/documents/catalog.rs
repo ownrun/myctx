@@ -1,7 +1,8 @@
 //! Document listings, overview counts and tag facets under the caller's RLS policies.
 use std::collections::{HashMap, HashSet};
 
-use myctx_core::Timestamp;
+use jiff::Timestamp;
+use myctx_core::RowTimestamp;
 use myctx_core::config::Config;
 use myctx_core::db::{DbPools, TxContext};
 use myctx_core::error::AppError;
@@ -140,7 +141,7 @@ pub async fn overview(
     space_rows.into_iter().for_each(|r| {
         let sp: String = r.get("space");
         let cnt: i64 = r.get("document_count");
-        let latest: Option<Timestamp> = r.get("latest_updated_at");
+        let latest: Option<Timestamp> = r.opt_timestamp("latest_updated_at");
         let has_primary: bool = r.get("has_primary");
         if has_primary {
             candidate_spaces.insert(sp.clone());

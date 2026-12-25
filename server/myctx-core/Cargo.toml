@@ -12,6 +12,7 @@ schemars = ["myctx-types/schemars"]
 anyhow = { workspace = true }
 base64 = { workspace = true }
 jiff = { workspace = true }
+jiff-sqlx = { workspace = true }
 myctx-config = { workspace = true }
 myctx-types = { workspace = true }
 rand = { workspace = true }

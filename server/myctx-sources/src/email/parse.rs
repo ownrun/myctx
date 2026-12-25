@@ -1,5 +1,5 @@
+use jiff::Timestamp;
 use mail_parser::{AddressList, MessageParser, PartRole};
-use myctx_core::Timestamp;
 use myctx_types::mime::{enforce_mime_extension, sanitize_filename, sniff_mime};
 use myctx_types::validated::{DocumentTitle, Tag, ValidationError};
 use serde::Serialize;
@@ -512,7 +512,7 @@ fn extract_subject(raw: Option<&str>) -> String {
 }
 
 fn extract_date(raw: Option<mail_parser::DateTime>) -> Option<Timestamp> {
-    raw.and_then(|dt| Timestamp::from_second(dt.to_timestamp()))
+    raw.and_then(|dt| Timestamp::from_second(dt.to_timestamp()).ok())
 }
 
 fn extract_message_id(raw: Option<&str>) -> Option<String> {

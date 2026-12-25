@@ -6,8 +6,9 @@ pub mod sources;
 #[cfg(test)]
 mod tests;
 
-use jiff::civil::Date;
-use myctx_core::Timestamp;
+use jiff::Timestamp;
+use jiff::civil::{Date, Time};
+use jiff::tz::TimeZone;
 use myctx_core::error::{AppError, McpErrorCode};
 use myctx_core::validated::Username;
 use uuid::Uuid;
@@ -22,13 +23,15 @@ pub fn parse_iso_timestamp(raw: &str, field_name: &str) -> Result<Timestamp, App
     if let Ok(ts) = trimmed.parse() {
         return Ok(ts);
     }
-    if let Ok(date) = Date::strptime("%Y-%m-%d", trimmed) {
-        return Ok(Timestamp::from_utc(date));
+    if let Ok(ts) = Date::strptime("%Y-%m-%d", trimmed)
+        .and_then(|date| TimeZone::UTC.to_timestamp(date.to_datetime(Time::midnight())))
+    {
+        return Ok(ts);
     }
     Err(AppError::tool(
         McpErrorCode::InvalidInput,
         format!(
-            "Invalid `{field_name}`: expected ISO-8601 date (`YYYY-MM-DD`) or RFC 3339 timestamp (`YYYY-MM-DDTHH:MM:SSZ`)."
+            "Invalid `{field_name}`: expected ISO-8601 date (`YYYY-MM-DD`) or RFC 3339 timestamp (`YYYY-MM-DDTHH:MM:SSZ`) before 9999-12-31. Leave it out for no date."
         ),
     ))
 }

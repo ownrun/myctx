@@ -6,7 +6,8 @@ use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 use std::time::Instant;
 
-use myctx_core::Timestamp;
+use jiff::Timestamp;
+use myctx_core::RowTimestamp;
 use myctx_core::config::{Config, EmbeddingMode};
 use myctx_core::db::{DbPools, TxContext};
 use myctx_core::error::{AppError, McpErrorCode};
@@ -310,13 +311,13 @@ pub(crate) fn map_document_list_row(
         semantic_evidence: None,
         tags: r.get("tags"),
         external_key: r.get("external_key"),
-        starts_on: r.get("starts_on"),
-        ends_on: r.get("ends_on"),
+        starts_on: r.opt_timestamp("starts_on"),
+        ends_on: r.opt_timestamp("ends_on"),
         days_left: r.get("days_left"),
         version: r.get("version"),
-        updated_at: r.get("updated_at"),
+        updated_at: r.timestamp("updated_at"),
         updated_by: r.get("updated_by"),
-        archived_at: r.get("archived_at"),
+        archived_at: r.opt_timestamp("archived_at"),
         my_access_level: r.get("my_access_level"),
         exact_title: with_search_meta && r.get("exact_title"),
         score: if with_search_meta {
@@ -835,7 +836,7 @@ pub async fn load_document_version_detail(
 
     Ok(row.map(|r| DocumentVersionDetailRow {
         version: r.get("version"),
-        changed_at: r.get("changed_at"),
+        changed_at: r.timestamp("changed_at"),
         changed_by: r.get("changed_by"),
         actor_app: r.get("actor_app"),
         change_reason: r.get("change_reason"),
@@ -845,10 +846,10 @@ pub async fn load_document_version_detail(
         body: r.get("body"),
         body_total_chars: r.get("body_total_chars"),
         tags: r.get("tags"),
-        starts_on: r.get("starts_on"),
-        ends_on: r.get("ends_on"),
+        starts_on: r.opt_timestamp("starts_on"),
+        ends_on: r.opt_timestamp("ends_on"),
         days_left: r.get("days_left"),
-        archived_at: r.get("archived_at"),
+        archived_at: r.opt_timestamp("archived_at"),
     }))
 }
 
@@ -904,12 +905,12 @@ pub async fn load_document_links_by_dir(
         title: r.get("title"),
         external_key: r.get("external_key"),
         version: r.get("version"),
-        updated_at: r.get("updated_at"),
-        archived_at: r.get("archived_at"),
+        updated_at: r.timestamp("updated_at"),
+        archived_at: r.opt_timestamp("archived_at"),
         relation: r.get("relation"),
         note: r.get("note"),
         created_by: r.get("created_by"),
-        created_at: r.get("created_at"),
+        created_at: r.timestamp("created_at"),
     };
 
     let outgoing = sqlx::query(out_sql)
@@ -1123,17 +1124,17 @@ pub async fn get_document_detail_in_tx(
         body_total_chars: row.get("body_total_chars"),
         tags: row.get("tags"),
         external_key: row.get("external_key"),
-        starts_on: row.get("starts_on"),
-        ends_on: row.get("ends_on"),
+        starts_on: row.opt_timestamp("starts_on"),
+        ends_on: row.opt_timestamp("ends_on"),
         days_left: row.get("days_left"),
         version: latest_version,
         latest_version,
         is_historical: false,
         created_by: row.get("created_by"),
         updated_by: row.get("updated_by"),
-        created_at: row.get("created_at"),
-        updated_at: row.get("updated_at"),
-        archived_at: row.get("archived_at"),
+        created_at: row.timestamp("created_at"),
+        updated_at: row.timestamp("updated_at"),
+        archived_at: row.opt_timestamp("archived_at"),
         changed_at: None,
         changed_by: None,
         actor_app: None,
@@ -1229,7 +1230,7 @@ pub async fn patch_document_in_tx(
             "You only have read access to this document and cannot edit it.",
         ));
     }
-    if row.get::<Option<Timestamp>, _>("archived_at").is_some() {
+    if row.opt_timestamp("archived_at").is_some() {
         return Err(AppError::tool(
             McpErrorCode::DocumentArchived,
             "Document is archived and cannot be edited directly.",
@@ -1263,7 +1264,7 @@ fn version_conflict(expected_version: i32, row: &sqlx::postgres::PgRow) -> Versi
         expected_version,
         current_version: row.get("version"),
         updated_by: row.get("updated_by"),
-        updated_at: row.get("updated_at"),
+        updated_at: row.timestamp("updated_at"),
     }
 }
 
@@ -1277,7 +1278,7 @@ fn map_archive_row(row: &sqlx::postgres::PgRow, changed: bool) -> DocumentArchiv
         space: row.get("space"),
         title: row.get("title"),
         version: row.get("version"),
-        archived_at: row.get("archived_at"),
+        archived_at: row.opt_timestamp("archived_at"),
         changed,
     }
 }
@@ -1291,7 +1292,7 @@ fn check_archive_diag(
     if row.get::<i16, _>("my_access") < 3 {
         return Err(AppError::tool(McpErrorCode::OwnerAccessRequired, owner_msg));
     }
-    let archived_at: Option<Timestamp> = row.get("archived_at");
+    let archived_at: Option<Timestamp> = row.opt_timestamp("archived_at");
     if archive == archived_at.is_some() {
         return Ok(Some(map_archive_row(row, false)));
     }
@@ -1579,7 +1580,7 @@ pub async fn upsert_document_link(
                     relation: row.get("relation"),
                     note: row.get("note"),
                     created_by: row.get("created_by"),
-                    created_at: row.get("created_at"),
+                    created_at: row.timestamp("created_at"),
                     changed: row.get("changed"),
                 })
             })

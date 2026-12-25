@@ -1,7 +1,7 @@
 use std::fmt;
 
 use base64::Engine as _;
-use myctx_core::Timestamp;
+use jiff::Timestamp;
 use myctx_core::error::{AppError, McpErrorCode};
 use myctx_core::types::FileLinkInfo;
 use schemars::JsonSchema;

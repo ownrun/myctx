@@ -4,7 +4,7 @@ use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use cookie::time::Duration as CookieDuration;
 use cookie::{Cookie, SameSite};
 use jiff::SignedDuration;
-use myctx_core::Timestamp;
+use jiff::Timestamp;
 use myctx_core::config::{DbRole, OidcProviderConfig, ProviderRegistrationMode};
 use myctx_core::error::AppError;
 use myctx_core::types::{AuthAuditAction, AuthTransactionPurpose, NewAuthTransaction};
@@ -385,7 +385,7 @@ impl OAuthState {
             && prov.config.registration == ProviderRegistrationMode::Group
         {
             let recheck_secs = self.config.auth.sessions.eligibility_recheck_ttl_secs as i64;
-            if (now - session.eligibility_checked_at).as_secs() > recheck_secs {
+            if now.duration_since(session.eligibility_checked_at).as_secs() > recheck_secs {
                 let pid = prov.config.id_str().to_string();
                 let reauth_url = format!("/login?provider={pid}");
                 return Err(ConsoleSessionError::EligibilityRecheckRequired {
@@ -398,7 +398,7 @@ impl OAuthState {
         // Debounced 5-minute sliding extension (NEVER touches authenticated_at or eligibility_checked_at).
         let mut last_seen_at = session.last_seen_at;
         let mut idle_expires_at = session.idle_expires_at;
-        if (now - session.last_seen_at).as_secs() >= SESSION_SLIDING_DEBOUNCE_SECS {
+        if now.duration_since(session.last_seen_at).as_secs() >= SESSION_SLIDING_DEBOUNCE_SECS {
             let next_idle = (now
                 + SignedDuration::from_secs(self.config.auth.sessions.idle_ttl_secs as i64))
             .min(session.absolute_expires_at);

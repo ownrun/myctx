@@ -9,13 +9,14 @@ use axum::routing::get;
 use futures_util::stream::{self, StreamExt};
 use myctx_blobs::BlobStore;
 use myctx_core::error::{AppError, McpErrorCode};
+use myctx_core::format_ts;
 use myctx_core::validated::{DocumentTitle, Tag};
 use myctx_files::upload::resolve_file_size;
 use myctx_store::documents::{
     self as documents_domain, DocumentDetailRecord, DocumentLookup, GetDocumentParams,
 };
 use myctx_store::{
-    MemberOrder, RawFileRow, access_level_str, compute_body_pagination, format_opt_ts, format_ts,
+    MemberOrder, RawFileRow, access_level_str, compute_body_pagination, format_opt_ts,
 };
 use uuid::Uuid;
 

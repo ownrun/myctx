@@ -8,6 +8,8 @@ description = "PostgreSQL RLS storage and search for myctx with optional hosted 
 [dependencies]
 anyhow = { workspace = true }
 hex = { workspace = true }
+jiff = { workspace = true }
+jiff-sqlx = { workspace = true }
 myctx-core = { workspace = true }
 reqwest = { workspace = true }
 serde = { workspace = true }

@@ -1,8 +1,8 @@
 use std::collections::{HashMap, HashSet};
 use std::time::{Duration, Instant};
 
+use jiff::Timestamp;
 use jiff::civil::Date;
-use myctx_core::Timestamp;
 use myctx_core::validated::UserId;
 use uuid::Uuid;
 

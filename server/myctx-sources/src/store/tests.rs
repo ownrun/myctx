@@ -1,4 +1,4 @@
-use myctx_core::Timestamp;
+use jiff::Timestamp;
 use myctx_core::validated::UserId;
 use uuid::Uuid;
 

@@ -7,7 +7,6 @@ use std::process::Command;
 use std::time::Duration;
 
 use anyhow::{Context, Result};
-use myctx_core::Timestamp;
 use myctx_postgres_tests::{
     allow_temporary_objects, begin_role_tx, exclusive, irreversible, isolated, replace_db_and_creds,
 };
@@ -63,40 +62,6 @@ async fn cleanup_failure_preserves_test_error() -> Result<()> {
     let error = result.err().context("expected test and cleanup errors")?;
     assert_eq!(error.root_cause().to_string(), "original test error");
     assert!(error.to_string().contains("dropping test database"));
-    Ok(())
-}
-
-#[tokio::test]
-async fn timestamps_round_trip() -> Result<()> {
-    let mut conn = maintenance().await?;
-    let texts = [
-        "1969-12-31T23:59:59.5Z",
-        "2000-01-01T00:00:00Z",
-        "2026-12-10T09:00:00.123456Z",
-    ];
-    let expected = texts
-        .iter()
-        .map(|text| text.parse())
-        .collect::<Result<Vec<Timestamp>, _>>()?;
-    let (read, same): (Vec<Timestamp>, bool) =
-        sqlx::query_as("SELECT $1::text[]::timestamptz[], $1::text[]::timestamptz[] = $2")
-            .bind(texts.as_slice())
-            .bind(&expected)
-            .fetch_one(&mut conn)
-            .await?;
-    assert_eq!(read, expected);
-    assert!(same);
-
-    // PostgreSQL stores these, but jiff cannot represent them.
-    let limits: Vec<Timestamp> =
-        sqlx::query_scalar("SELECT '{9999-12-31,infinity,-infinity}'::timestamptz[]")
-            .fetch_one(&mut conn)
-            .await?;
-    let (min, max) = (jiff::Timestamp::MIN, jiff::Timestamp::MAX);
-    assert_eq!(
-        limits.iter().map(|ts| **ts).collect::<Vec<_>>(),
-        [max, max, min]
-    );
     Ok(())
 }
 

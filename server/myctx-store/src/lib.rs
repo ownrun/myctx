@@ -4,8 +4,11 @@ pub mod documents;
 pub mod embeddings;
 pub mod secrets;
 
-use myctx_core::Timestamp;
+use jiff::Timestamp;
+use jiff_sqlx::ToSqlx;
+use myctx_core::RowTimestamp;
 use myctx_core::error::{AppError, McpErrorCode};
+use myctx_core::format_ts;
 use myctx_core::types::{FileStorageKind, is_managed_blob_uri};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -174,10 +177,6 @@ impl VersionedMutationError {
             Self::Other(err) => err,
         }
     }
-}
-
-pub fn format_ts(dt: Timestamp) -> String {
-    dt.to_rfc3339_secs()
 }
 
 pub fn format_opt_ts(dt: Option<Timestamp>) -> Option<String> {
@@ -471,7 +470,7 @@ fn map_raw_file_row(r: &sqlx::postgres::PgRow) -> RawFileRow {
         external_size_bytes: r.get("external_size_bytes"),
         checksum: r.get("checksum"),
         created_by: r.get("created_by"),
-        created_at: r.get("created_at"),
+        created_at: r.timestamp("created_at"),
     }
 }
 
@@ -620,7 +619,7 @@ pub async fn browse_files(
     .bind(search.query.as_deref().map(str::trim).filter(|q| !q.is_empty()))
     .bind(search.kind)
     .bind(search.space)
-    .bind(created_at)
+    .bind(created_at.map(ToSqlx::to_sqlx))
     .bind(id)
     .bind(search.limit + 1)
     .bind(FILE_EXTRACTOR_VERSION)

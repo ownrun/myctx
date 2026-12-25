@@ -1,8 +1,9 @@
 use std::sync::Arc;
 
+use jiff::Timestamp;
 use myctx_blobs::BlobStore;
 use myctx_blobs::registry::StoreRegistry;
-use myctx_core::Timestamp;
+use myctx_core::RowTimestamp;
 use myctx_core::config::FilesConfig;
 use myctx_core::db::{DbPools, TxContext};
 use myctx_core::error::{AppError, McpErrorCode, UploadErrorCode};
@@ -528,7 +529,7 @@ async fn publish_upload(
         external_uri: row.get("external_uri"),
         replaced_file_id: replace_file_id,
         created_by: row.get("created_by"),
-        created_at: row.get("created_at"),
+        created_at: row.timestamp("created_at"),
     })
 }
 

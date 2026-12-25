@@ -1,5 +1,5 @@
 use jiff::SignedDuration;
-use myctx_core::Timestamp;
+use jiff::Timestamp;
 use myctx_core::config::ProviderRegistrationMode;
 use myctx_core::db::{IdentityLookupStatus, NewWebSession, ProvisionOidcUserParams};
 use myctx_core::error::AppError;
@@ -347,7 +347,7 @@ async fn exchange_callback_code_for_claims(
     } else {
         id_claims
             .auth_time
-            .and_then(Timestamp::from_second)
+            .and_then(|ts| Timestamp::from_second(ts).ok())
             .map(|ts| ts.min(now))
             .unwrap_or(now)
     };

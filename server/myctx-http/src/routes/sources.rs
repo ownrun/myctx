@@ -14,6 +14,7 @@ use axum::extract::{Path, State};
 use axum::http::StatusCode;
 use axum::response::Response;
 use axum::routing::{get, post, put};
+use myctx_core::format_ts;
 use myctx_core::types::AuthUser;
 use myctx_core::validated::{EffectiveScopes, UserId};
 use myctx_oauth::WebSessionUser;
@@ -160,9 +161,9 @@ fn email_import_status_wire(status: EmailImportStatus) -> EmailImportStatusWire 
 }
 
 fn source_view(src: &SourceRecord, username: String) -> SourceView {
-    let last_sync_at = src.last_sync_at.map(|ts| ts.to_rfc3339_secs());
-    let last_success_at = src.last_success_at.map(|ts| ts.to_rfc3339_secs());
-    let next_sync_at = src.next_sync_at.map(|ts| ts.to_rfc3339_secs());
+    let last_sync_at = src.last_sync_at.map(format_ts);
+    let last_success_at = src.last_success_at.map(format_ts);
+    let next_sync_at = src.next_sync_at.map(format_ts);
 
     match &src.config {
         SourceConfig::Imap(cfg) => SourceView {

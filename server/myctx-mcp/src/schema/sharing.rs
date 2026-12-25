@@ -1,4 +1,4 @@
-use myctx_core::Timestamp;
+use jiff::Timestamp;
 use myctx_store::{DocumentCircleRow, DocumentMemberRow};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};

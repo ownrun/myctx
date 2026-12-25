@@ -1,6 +1,7 @@
 use std::fmt;
 
-use myctx_core::Timestamp;
+use jiff::Timestamp;
+use myctx_core::RowTimestamp;
 use myctx_core::db::{DbPools, TxContext};
 use myctx_core::error::{AppError, McpErrorCode};
 use myctx_core::validated::SecretFieldKey;
@@ -167,7 +168,7 @@ pub async fn reveal_secret(
                     .await
                     .map_err(AppError::from_sqlx)?;
                     match ctx_row {
-                        Some(cr) => (Some(cr.get("title")), cr.get("ends_on")),
+                        Some(cr) => (Some(cr.get("title")), cr.opt_timestamp("ends_on")),
                         None => (None, None),
                     }
                 } else {
@@ -186,7 +187,7 @@ pub async fn reveal_secret(
                         None
                     },
                     updated_at: if requested_version.is_none() {
-                        Some(row.get("updated_at"))
+                        Some(row.timestamp("updated_at"))
                     } else {
                         None
                     },
@@ -239,7 +240,7 @@ pub async fn reveal_secret(
                         versions_available,
                         is_historical: true,
                         data: ver_row.try_get("data").map_err(AppError::from_sqlx)?,
-                        updated_at: ver_row.get("changed_at"),
+                        updated_at: ver_row.timestamp("changed_at"),
                         updated_by: ver_row.get("changed_by"),
                         actor_app: ver_row.get("actor_app"),
                         change_reason: ver_row.get("change_reason"),
@@ -357,7 +358,7 @@ pub async fn list_secret_versions(
                 .map(|r| SecretVersionMeta {
                     version: r.get("version"),
                     changed_by: r.get("changed_by"),
-                    changed_at: r.get("changed_at"),
+                    changed_at: r.timestamp("changed_at"),
                 })
                 .collect();
 
@@ -529,7 +530,7 @@ pub async fn upsert_secret(
                     changed,
                     keys: row.get("keys"),
                     merge: params.merge,
-                    updated_at: row.get("updated_at"),
+                    updated_at: row.timestamp("updated_at"),
                     updated_by: row.get("updated_by"),
                 }, row.get::<bool, _>("added_key")))
             })

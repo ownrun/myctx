@@ -408,7 +408,7 @@ async fn file_sizes_skip_known_lengths_and_bound_ordered_legacy_lookups() {
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::time::SystemTime;
 
-    use myctx_core::Timestamp;
+    use jiff::Timestamp;
     use myctx_core::types::BlobMeta;
 
     use crate::test_support::TestBlobStore;

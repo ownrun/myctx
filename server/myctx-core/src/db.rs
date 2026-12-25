@@ -2,13 +2,15 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use anyhow::{Context, Result};
+use jiff::Timestamp;
+use jiff_sqlx::ToSqlx;
 use secrecy::ExposeSecret;
 use sqlx::postgres::{PgConnectOptions, PgPoolOptions, PgRow};
 use sqlx::{Executor, PgPool, Postgres, Row, Transaction};
 use tokio::sync::{Notify, watch};
 use uuid::Uuid;
 
-use crate::Timestamp;
+use crate::RowTimestamp;
 use crate::config::{Config, DbRole};
 use crate::error::{AppError, McpErrorCode};
 use crate::types::{
@@ -598,8 +600,8 @@ impl DbPools {
                 subject: row.get("subject"),
                 email: row.get("email"),
                 email_verified: row.get("email_verified"),
-                created_at: row.get("created_at"),
-                last_login_at: row.get("last_login_at"),
+                created_at: row.timestamp("created_at"),
+                last_login_at: row.opt_timestamp("last_login_at"),
             })
             .collect())
     }
@@ -887,11 +889,11 @@ impl DbPools {
         .bind(&session.identity_subject)
         .bind(session.upstream_sid.as_deref())
         .bind(session.csrf_secret.as_slice())
-        .bind(session.authenticated_at)
-        .bind(session.eligibility_checked_at)
-        .bind(session.last_seen_at)
-        .bind(session.idle_expires_at)
-        .bind(session.absolute_expires_at)
+        .bind(session.authenticated_at.to_sqlx())
+        .bind(session.eligibility_checked_at.to_sqlx())
+        .bind(session.last_seen_at.to_sqlx())
+        .bind(session.idle_expires_at.to_sqlx())
+        .bind(session.absolute_expires_at.to_sqlx())
         .bind(&session.user_agent)
         .fetch_one(&self.main)
         .await
@@ -934,8 +936,8 @@ impl DbPools {
                AND revoked_at IS NULL",
         )
         .bind(session_id)
-        .bind(last_seen_at)
-        .bind(idle_expires_at)
+        .bind(last_seen_at.to_sqlx())
+        .bind(idle_expires_at.to_sqlx())
         .execute(&self.main)
         .await
         .map_err(AppError::from_sqlx)?;
@@ -954,7 +956,7 @@ impl DbPools {
                AND revoked_at IS NULL",
         )
         .bind(session_id)
-        .bind(checked_at)
+        .bind(checked_at.to_sqlx())
         .execute(&self.main)
         .await
         .map_err(AppError::from_sqlx)?;
@@ -1075,7 +1077,7 @@ impl DbPools {
         .bind(tx.invite_token_hash.as_ref().map(|h| h.as_slice()))
         .bind(tx.link_user_id.map(UserId::into_uuid))
         .bind(tx.require_fresh_auth)
-        .bind(tx.expires_at)
+        .bind(tx.expires_at.to_sqlx())
         .fetch_one(&self.main)
         .await
         .map_err(AppError::from_sqlx)?;
@@ -2061,7 +2063,7 @@ fn parse_db_user_row(row: PgRow) -> Result<DbUser, AppError> {
         username,
         display_name: row.get("display_name"),
         enabled: row.get("enabled"),
-        tokens_valid_after: row.get("tokens_valid_after"),
+        tokens_valid_after: row.opt_timestamp("tokens_valid_after"),
         merged_into_user_id,
     })
 }
@@ -2071,7 +2073,7 @@ fn parse_user_identity_row(row: PgRow) -> Result<UserIdentity, AppError> {
     let subject: String = row.get("subject");
     let email: String = row.get("email");
     let email_verified: bool = row.get("email_verified");
-    let tokens_valid_after: Option<Timestamp> = row.get("identity_tokens_valid_after");
+    let tokens_valid_after: Option<Timestamp> = row.opt_timestamp("identity_tokens_valid_after");
     let user = parse_db_user_row(row)?;
     Ok(UserIdentity {
         issuer,
@@ -2101,14 +2103,14 @@ fn parse_web_session_row(row: PgRow) -> Result<WebSessionRecord, AppError> {
         identity_subject: row.get("identity_subject"),
         upstream_sid: row.get("upstream_sid"),
         csrf_secret,
-        authenticated_at: row.get("authenticated_at"),
-        eligibility_checked_at: row.get("eligibility_checked_at"),
-        last_seen_at: row.get("last_seen_at"),
-        idle_expires_at: row.get("idle_expires_at"),
-        absolute_expires_at: row.get("absolute_expires_at"),
-        revoked_at: row.get("revoked_at"),
+        authenticated_at: row.timestamp("authenticated_at"),
+        eligibility_checked_at: row.timestamp("eligibility_checked_at"),
+        last_seen_at: row.timestamp("last_seen_at"),
+        idle_expires_at: row.timestamp("idle_expires_at"),
+        absolute_expires_at: row.timestamp("absolute_expires_at"),
+        revoked_at: row.opt_timestamp("revoked_at"),
         user_agent: row.get("user_agent"),
-        created_at: row.get("created_at"),
+        created_at: row.timestamp("created_at"),
     })
 }
 
@@ -2137,9 +2139,9 @@ fn parse_auth_transaction_row(row: PgRow) -> Result<AuthTransactionRecord, AppEr
         invite_token_hash,
         link_user_id,
         require_fresh_auth: row.get("require_fresh_auth"),
-        created_at: row.get("created_at"),
-        expires_at: row.get("expires_at"),
-        consumed_at: row.get("consumed_at"),
+        created_at: row.timestamp("created_at"),
+        expires_at: row.timestamp("expires_at"),
+        consumed_at: row.opt_timestamp("consumed_at"),
     })
 }
 

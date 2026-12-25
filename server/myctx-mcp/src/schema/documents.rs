@@ -1,4 +1,4 @@
-use myctx_core::Timestamp;
+use jiff::Timestamp;
 use myctx_core::error::{AppError, McpErrorCode};
 use myctx_core::types::FileLinkInfo;
 use myctx_store::{DocumentCircleRow, DocumentMemberRow};

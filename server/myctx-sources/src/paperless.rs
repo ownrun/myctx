@@ -2,8 +2,9 @@ use std::collections::{BTreeSet, HashMap};
 use std::net::{IpAddr, SocketAddr};
 use std::time::Duration;
 
+use jiff::Timestamp;
 use jiff::civil::DateTime;
-use myctx_core::Timestamp;
+use jiff::tz::TimeZone;
 use myctx_core::error::AppError;
 use myctx_core::types::BoxFuture;
 use myctx_types::mime::enforce_mime_extension;
@@ -758,10 +759,11 @@ pub fn parse_paperless_datetime(raw: &str) -> Option<Timestamp> {
         return None;
     }
     // A civil date and time, or a date alone, has no offset and counts as UTC.
-    trimmed
-        .parse()
-        .ok()
-        .or_else(|| trimmed.parse::<DateTime>().ok().map(Timestamp::from_utc))
+    trimmed.parse().ok().or_else(|| {
+        TimeZone::UTC
+            .to_timestamp(trimmed.parse::<DateTime>().ok()?)
+            .ok()
+    })
 }
 
 fn resolve_tag_names(tag_ids: &[u64], tags_map: &HashMap<u64, String>) -> Vec<String> {

@@ -11,6 +11,7 @@ use axum::{
     routing::{get, post},
 };
 use myctx_core::config::Config;
+use myctx_core::format_ts;
 use myctx_oauth::broker::{
     AccessTokenVerifyError, CallbackError, CallbackQuery, InviteError, LogoutError,
     complete_callback, sanitize_web_return_to, verify_access_token_detailed,
@@ -410,7 +411,7 @@ async fn invite_get(State(state): State<Arc<OAuthState>>, Path(token): Path<Stri
     let html = format!(
         r#"<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Accept myctx invite</title><style>body{{font-family:system-ui,-apple-system,sans-serif;max-width:460px;margin:64px auto;padding:0 20px;color:#111}}h1{{font-size:1.35rem}}p{{color:#444;line-height:1.5}}.btn{{display:block;width:100%;margin-top:12px;padding:12px 16px;border:0;border-radius:8px;background:#111;color:#fff;font-size:1rem;cursor:pointer}}</style></head><body><h1>Accept myctx invite</h1><p>Sign in to link your account for <strong>{}</strong>. Expires {}.</p><form method="post" action="/invite/accept"><input type="hidden" name="token" value="{}"><input type="hidden" name="csrf" value="{}">{}</form></body></html>"#,
         escape_html(&label),
-        escape_html(&summary.expires_at.to_rfc3339_secs()),
+        escape_html(&format_ts(summary.expires_at)),
         escape_html(trimmed),
         escape_html(&csrf_token),
         buttons_html

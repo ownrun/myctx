@@ -1,4 +1,5 @@
 //! Version list metadata. Historical bodies are read separately.
+use myctx_core::RowTimestamp;
 use myctx_core::error::AppError;
 use serde::Serialize;
 use sqlx::{Postgres, Row, Transaction};
@@ -80,7 +81,7 @@ pub async fn list(
         .into_iter()
         .map(|r| VersionSummary {
             version: r.get("version"),
-            changed_at: format_ts(r.get("changed_at")),
+            changed_at: format_ts(r.timestamp("changed_at")),
             changed_by: r.get("changed_by"),
             actor_app: r.get("actor_app"),
             change_reason: r.get("change_reason"),
@@ -88,9 +89,9 @@ pub async fn list(
             space: r.get("space"),
             title: r.get("title"),
             tags: r.get("tags"),
-            starts_on: format_opt_ts(r.get("starts_on")),
-            ends_on: format_opt_ts(r.get("ends_on")),
-            archived_at: format_opt_ts(r.get("archived_at")),
+            starts_on: format_opt_ts(r.opt_timestamp("starts_on")),
+            ends_on: format_opt_ts(r.opt_timestamp("ends_on")),
+            archived_at: format_opt_ts(r.opt_timestamp("archived_at")),
             body_chars: r.get("body_chars"),
         })
         .collect();

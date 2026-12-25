@@ -6,6 +6,7 @@ use anyhow::{Context, Result};
 use axum::routing::{get, post};
 use axum::{Form, Json, Router};
 use http::{StatusCode, header};
+use jiff::Timestamp;
 use jsonwebtoken::jwk::JwkSet;
 use jsonwebtoken::{Algorithm, EncodingKey, Header, encode};
 use myctx::config::{Config, RuntimeSecrets};
@@ -15,7 +16,7 @@ use myctx::revoke_user_sessions;
 use myctx::server::{ServerComponents, build_app};
 use myctx::validated::UserId;
 use myctx_blobs::{BlobStore, LocalFsBlobStore};
-use myctx_core::Timestamp;
+use myctx_core::RowTimestamp;
 use myctx_test_support::fixtures::{
     TestServer, extract_html_input_value, extract_location_url, extract_query_params,
     extract_set_cookie_pair, header_str,
@@ -687,7 +688,7 @@ pub async fn console_providers(env: &TestServer) -> Result<()> {
     .fetch_one(&env.ephemeral_admin_pool)
     .await?;
     let sess_id: Uuid = before_row.get("id");
-    let orig_auth_at: Timestamp = before_row.get("authenticated_at");
+    let orig_auth_at: Timestamp = before_row.timestamp("authenticated_at");
     sqlx::query(
         "UPDATE mcp.web_sessions
          SET last_seen_at = now() - interval '6 minutes',
@@ -709,8 +710,8 @@ pub async fn console_providers(env: &TestServer) -> Result<()> {
             .bind(sess_id)
             .fetch_one(&env.ephemeral_admin_pool)
             .await?;
-    let after_auth_at: Timestamp = after_row.get("authenticated_at");
-    let after_idle: Timestamp = after_row.get("idle_expires_at");
+    let after_auth_at: Timestamp = after_row.timestamp("authenticated_at");
+    let after_idle: Timestamp = after_row.timestamp("idle_expires_at");
     assert_eq!(after_auth_at, orig_auth_at);
     assert!(after_idle > Timestamp::now() + jiff::SignedDuration::from_mins(30));
 

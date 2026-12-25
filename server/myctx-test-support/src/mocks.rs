@@ -515,7 +515,7 @@ impl MockRauthy {
                                 let guard = next_identity.lock().await;
                                 (guard.sub.clone(), guard.email.clone(), guard.use_es256)
                             };
-                            let now = myctx_core::Timestamp::now().as_second();
+                            let now = jiff::Timestamp::now().as_second();
                             let (hdr, enc) = if use_es256 {
                                 let mut h = Header::new(Algorithm::ES256);
                                 h.kid = Some("rauthy-es256-kid".to_string());
@@ -582,7 +582,7 @@ impl MockRauthy {
         scope: &str,
         client_id: &str,
     ) -> Result<String> {
-        let now = myctx_core::Timestamp::now().as_second();
+        let now = jiff::Timestamp::now().as_second();
         let mut hdr = Header::new(Algorithm::EdDSA);
         hdr.kid = Some("rauthy-e2e-kid".to_string());
         hdr.typ = Some("at+jwt".to_string());

@@ -3,8 +3,8 @@ use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 use anyhow::Context as _;
+use jiff::Timestamp;
 use jiff::civil::date;
-use myctx_core::Timestamp;
 use myctx_core::error::{AppError, McpErrorCode};
 use myctx_core::validated::UserId;
 use uuid::Uuid;

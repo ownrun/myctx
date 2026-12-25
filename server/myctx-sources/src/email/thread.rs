@@ -1,6 +1,7 @@
 use std::collections::{BTreeSet, HashSet};
 use std::ops::ControlFlow;
 
+use myctx_core::format_ts;
 use myctx_types::validated::{DocumentTitle, ValidationError};
 use sha2::{Digest as _, Sha256};
 use uuid::Uuid;
@@ -381,15 +382,12 @@ fn format_email_thread_markdown(
         (Some(e), Some(l)) if e != l => {
             out.push_str(&format!(
                 "- **Messages:** {count} ({} to {})\n",
-                e.to_rfc3339_secs(),
-                l.to_rfc3339_secs()
+                format_ts(e),
+                format_ts(l)
             ));
         }
         (Some(d), _) | (_, Some(d)) => {
-            out.push_str(&format!(
-                "- **Messages:** {count} ({})\n",
-                d.to_rfc3339_secs()
-            ));
+            out.push_str(&format!("- **Messages:** {count} ({})\n", format_ts(d)));
         }
         (None, None) => {
             out.push_str(&format!("- **Messages:** {count}\n"));
@@ -425,7 +423,7 @@ fn format_email_thread_markdown(
             section.push_str(&format!("## {sender} ({date_label})\n\n"));
             append_address_meta_lines(&mut section, parsed);
             if let Some(dt) = parsed.date {
-                section.push_str(&format!("- **Date:** {}\n", dt.to_rfc3339_secs()));
+                section.push_str(&format!("- **Date:** {}\n", format_ts(dt)));
             }
             section.push_str(&format!("- **Subject:** {}\n", parsed.subject));
             if let Some(ref mid) = parsed.message_id {
