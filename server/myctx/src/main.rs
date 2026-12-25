@@ -1014,6 +1014,7 @@ async fn cmd_healthcheck(addr: Option<SocketAddr>) -> Result<()> {
 
     let url = format!("http://{target}/healthz");
     let client = reqwest::Client::builder()
+        .no_proxy()
         .timeout(Duration::from_secs(3))
         .build()
         .context("failed to construct healthcheck HTTP client")?;

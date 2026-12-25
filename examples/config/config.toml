@@ -113,6 +113,7 @@ fresh_auth_ttl = "10m"               # fresh-auth window for sensitive Account a
 # [sources]
 # enabled = true                     # per-user IMAP & Paperless-ngx (requires MYCTX_SOURCES_KEY_FILE)
 # default_poll_interval = "5m"
+# allowed_private_hosts = ["paperless.example"] # hosts every user may connect to on a private address, on any port
 
 # Optional semantic search. See docs/operations/search.md#optional-semantic-search.
 # Optional extra profiles in the deployment environment (outside TOML).
