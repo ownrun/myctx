@@ -709,17 +709,8 @@ pub async fn remember_client_name(
         .await
 }
 
-/// Console-only metadata. Never return the MCP nonce, token binding, or a secret value.
-pub async fn approvals(
-    pools: &DbPools,
-    ctx: &TxContext,
-    document_id: Option<Uuid>,
-) -> Result<Vec<Value>, AppError> {
-    pools
-        .with_user_tx(ctx, move |tx| {
-            Box::pin(async move {
-                sqlx::query_scalar(
-                    "SELECT jsonb_build_object(
+/// Pending and granted reads. The tests check how many history entries it reads.
+pub const APPROVALS: &str = "SELECT jsonb_build_object(
                 'id', a.id, 'document_id', a.document_id, 'title', i.title, 'space', i.space,
                 'key', coalesce(a.key_name,f.filename,'Unavailable file'), 'file_id',a.file_id, 'issuer', n.issuer, 'client_id', n.client_id,
                 'connection_id', encode(sha256(convert_to(a.binding,'UTF8')),'hex'),
@@ -745,25 +736,36 @@ pub async fn approvals(
              LEFT JOIN vault.secrets s ON s.document_id = i.id AND coalesce((s.key_versions ->> a.key_name)::integer,s.version) = a.secret_version
              LEFT JOIN vault.files f ON f.document_id=i.id AND f.id=a.file_id AND f.is_secret AND f.archived_at IS NULL
              -- The first change after the secret was saved, or after this person got access, still has
-             -- the title from before it. Later renames cannot hide it or add work.
+             -- the title from before it. Later renames cannot hide it. The start time is a
+             -- subquery so that the index skips older entries, which an agent could pile up.
              LEFT JOIN LATERAL (
                SELECT coalesce(l.old_data ->> 'title', l.new_data ->> 'title') AS title
                FROM context.audit_log l
                WHERE a.decision = 'pending' AND l.document_id = i.id AND l.table_name = 'context.documents'
-                 AND l.action = 'UPDATE' AND l.changed_at > greatest(context.my_document_added_at(i.id), f.created_at,
+                 AND l.action = 'UPDATE' AND l.changed_at > (SELECT greatest(context.my_document_added_at(i.id), f.created_at,
                    (SELECT v.changed_at FROM vault.secret_versions v
-                    WHERE v.document_id = i.id AND v.version = a.secret_version))
+                    WHERE v.document_id = i.id AND v.version = a.secret_version)))
                  AND coalesce(l.old_data ->> 'title', l.new_data ->> 'title') IS NOT NULL
                ORDER BY l.changed_at, l.id LIMIT 1) past ON true
              WHERE (a.decision = 'always' OR a.request_until > now())
                AND ($1::uuid IS NULL OR (a.document_id = $1 AND a.decision <> 'pending'))
                AND (a.decision = 'pending' OR f.id IS NOT NULL OR s.version IS NOT NULL OR i.id IS NULL)
-             ORDER BY (a.decision = 'pending') DESC, a.requested_at DESC",
-                )
-                .bind(document_id)
-                .fetch_all(&mut **tx)
-                .await
-                .map_err(AppError::from_sqlx)
+             ORDER BY (a.decision = 'pending') DESC, a.requested_at DESC";
+
+/// Console-only metadata. Never return the MCP nonce, token binding, or a secret value.
+pub async fn approvals(
+    pools: &DbPools,
+    ctx: &TxContext,
+    document_id: Option<Uuid>,
+) -> Result<Vec<Value>, AppError> {
+    pools
+        .with_user_tx(ctx, move |tx| {
+            Box::pin(async move {
+                sqlx::query_scalar(APPROVALS)
+                    .bind(document_id)
+                    .fetch_all(&mut **tx)
+                    .await
+                    .map_err(AppError::from_sqlx)
             })
         })
         .await
@@ -774,7 +776,10 @@ pub async fn inactive_agents(pools: &DbPools, ctx: &TxContext) -> Result<Vec<Val
     pools.with_user_tx(ctx, |tx| Box::pin(async move {
         sqlx::query_scalar(
             "SELECT jsonb_build_object('agent_id',g.agent_id,'name',coalesce(g.custom_name,g.default_name))
-             FROM vault.agents g WHERE g.default_name IS NOT NULL AND NOT g.selected_only
+             FROM vault.agents g WHERE g.default_name IS NOT NULL AND NOT (g.selected_only AND NOT (
+               vault.new_agents_limited()
+               AND NOT EXISTS (SELECT FROM vault.agent_documents d WHERE d.user_id = g.user_id AND d.agent_id = g.agent_id)
+               AND NOT EXISTS (SELECT FROM vault.agent_circles c WHERE c.user_id = g.user_id AND c.agent_id = g.agent_id)))
              AND g.files_enabled AND NOT EXISTS (
                SELECT FROM vault.agent_scopes s WHERE s.user_id = g.user_id
                  AND s.agent_id = g.agent_id AND s.expires_at > now()

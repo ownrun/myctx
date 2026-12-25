@@ -153,7 +153,7 @@ Open **Details** to check the client ID, provider and self-reported name. Two re
 
 Open **Agents**, select an agent and choose **Rename** to give it a name you recognize. Names are private to your account. Renaming does not change access. **Forget** releases an unused name when the agent has no unexpired tokens, limits, requests or grants left. Its audit history stays intact.
 
-If you own a document, open its **Vault secret** panel to see who read its secrets, when, and whether they used the console or an agent. It shows reads since you got access. Opening a secret file in the console is not recorded. Other owners of the document see your reads too.
+If you own a document, open its **Vault secret** panel to see who read its secrets, when, and whether they used the console or an agent. It shows the latest reads since you got access. Opening a secret file in the console is not recorded. Other owners of the document see your reads too.
 
 You can review your approvals from either direction. Neither view reveals secret values.
 

@@ -242,9 +242,15 @@ pub fn SecretPanel(
         }
     });
 
-    // Load the reads again after a reveal here, which is itself a read.
+    // Load the reads again after each read made here.
+    let (reads_made, set_reads_made) = signal(0_u32);
+    Effect::new(move |before: Option<()>| {
+        if revealed.get().is_some() && before.is_some() {
+            set_reads_made.update(|n| *n += 1);
+        }
+    });
     let owned_secret = Memo::new(move |_| {
-        let read_here = revealed.get().map(|r| r.version);
+        let read_here = reads_made.get();
         doc.with(|d| {
             (d.has_secret && d.can_reveal_secret && d.my_access == "owner")
                 .then_some((d.id, read_here))
@@ -442,7 +448,10 @@ pub fn SecretPanel(
                         },
                     )
                     .await
-                    .map(|r| r.data)
+                    .map(|r| {
+                        let _ = set_reads_made.try_update(|n| *n += 1);
+                        r.data
+                    })
             };
             if !alive_tok.load(Ordering::Acquire) {
                 return;

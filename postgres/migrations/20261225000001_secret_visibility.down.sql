@@ -2,6 +2,21 @@ DROP FUNCTION context.grant_static_roles();
 ALTER FUNCTION context.grant_roles_before_secret_visibility() RENAME TO grant_static_roles;
 DROP FUNCTION vault.secret_reads(uuid, text);
 DROP INDEX mcp.idx_mcp_auth_audit_log_secret_reads;
+CREATE OR REPLACE FUNCTION vault.forget_agent(aid text) RETURNS boolean
+    LANGUAGE plpgsql SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+DECLARE uid uuid := context._acting_enabled_user_id();
+BEGIN
+  IF uid IS NULL OR NOT context.has_scope('console:full') THEN RETURN false; END IF;
+  PERFORM pg_advisory_xact_lock(hashtextextended(uid::text,507));
+  IF EXISTS (SELECT FROM vault.agents g WHERE user_id = uid AND agent_id = aid
+      AND (selected_only OR NOT files_enabled OR EXISTS (SELECT FROM vault.agent_scopes s
+        WHERE s.user_id = uid AND s.agent_id = aid AND expires_at > now()))) THEN RETURN false; END IF;
+  RETURN vault.forget_inactive_agent(aid);
+END;
+$$;
+
 DROP FUNCTION vault.limit_new_agents(boolean);
 DROP FUNCTION vault.new_agents_limited();
 

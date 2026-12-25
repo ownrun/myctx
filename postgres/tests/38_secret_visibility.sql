@@ -70,6 +70,8 @@ BEGIN
   SELECT id INTO v_aid FROM context.observe_agent(client - 'binding', extract(epoch FROM now())::bigint + 600);
   SELECT id INTO v_new FROM context.observe_agent(client - 'binding' || '{"client_id":"new"}', extract(epoch FROM now())::bigint + 600);
   RESET ROLE;
+  -- An unused agent with only the starting limit can be forgotten. A chosen limit keeps it.
+  UPDATE vault.agent_scopes SET expires_at = now() - interval '1 second' WHERE user_id = v_dad;
   IF v_new IS NULL OR v_new = v_aid THEN RAISE EXCEPTION 'FAIL: expected two agents'; END IF;
   IF (SELECT selected_only FROM vault.agents WHERE user_id = v_dad AND agent_id = v_aid) THEN
     RAISE EXCEPTION 'FAIL: a known agent was limited';
@@ -77,6 +79,36 @@ BEGIN
   IF NOT (SELECT selected_only FROM vault.agents WHERE user_id = v_dad AND agent_id = v_new) THEN
     RAISE EXCEPTION 'FAIL: a new agent started without limits';
   END IF;
+
+  INSERT INTO vault.agent_documents (user_id, agent_id, document_id) VALUES (v_dad, v_new, v_doc);
+  PERFORM set_config('myctx.scopes', 'console:full', true);
+  IF vault.forget_agent(v_new) THEN RAISE EXCEPTION 'FAIL: forgot an agent with a selection'; END IF;
+  DELETE FROM vault.agent_documents WHERE user_id = v_dad;
+  PERFORM vault.limit_new_agents(false);
+  IF vault.forget_agent(v_new) THEN RAISE EXCEPTION 'FAIL: forgot a limited agent that could return without limits'; END IF;
+  PERFORM vault.limit_new_agents(true);
+  IF NOT vault.forget_agent(v_new) THEN RAISE EXCEPTION 'FAIL: could not forget an unused agent'; END IF;
+
+  -- Dad reads in the console and is renamed. Then someone else takes the old name.
+  SET LOCAL ROLE myctx_vault;
+  PERFORM set_config('myctx.user_id', v_mom::text, true);
+  INSERT INTO vault.secrets (document_id, data) VALUES (v_doc, '{"pin": "1"}');
+  PERFORM set_config('myctx.user_id', v_dad::text, true);
+  PERFORM vault.log_secret_read(v_doc, 1, 'v_mom', ARRAY['pin']);
+  RESET ROLE;
+  UPDATE context.users SET username = 'v_father' WHERE id = v_dad;
+  INSERT INTO context.users (username) VALUES ('v_dad');
+  -- The oldest entries use an earlier key for the document. This one is from a forgotten agent.
+  INSERT INTO mcp.auth_audit_log (occurred_at, user_id, action, actor, details)
+    VALUES (clock_timestamp(), v_dad, 'secret.read', 'mcp',
+            jsonb_build_object('item_id', v_doc, 'agent_id', 'gone', 'key', 'old'));
+  SET LOCAL ROLE myctx_vault;
+  PERFORM set_config('myctx.user_id', v_mom::text, true);
+  SELECT * INTO v_reads FROM vault.secret_reads(v_doc, 'console') WHERE target = 'pin';
+  IF v_reads.person IS DISTINCT FROM 'v_father' THEN RAISE EXCEPTION 'FAIL: read shown under a reused name: %', v_reads; END IF;
+  SELECT * INTO v_reads FROM vault.secret_reads(v_doc, 'console') WHERE target = 'old';
+  IF v_reads.agent IS DISTINCT FROM 'Removed agent' THEN RAISE EXCEPTION 'FAIL: old entry: %', v_reads; END IF;
+  RESET ROLE;
 
   RAISE NOTICE 'PASS: 38_secret_visibility.sql';
 END $$;

@@ -1,5 +1,5 @@
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 use anyhow::Result;
 use myctx_browser_tests::fixtures::{
@@ -220,15 +220,22 @@ async fn secret_panel_auto_loads_versions_and_restores_v1_behind_confirm_modal()
     )
     .await?;
 
-    page.route_json(
+    let reads_loaded = Arc::new(AtomicUsize::new(0));
+    let reads_route = Arc::clone(&reads_loaded);
+    page.route(
         format!("**/api/content/documents/{doc_id}/secret/reads"),
-        vec![SecretReadView {
-            read_at: "2026-12-20T12:00:00Z".to_string(),
-            person: "bob".to_string(),
-            target: "pin".to_string(),
-            is_file: false,
-            agent: Some("Research Bot".to_string()),
-        }],
+        move |_| {
+            reads_route.fetch_add(1, Ordering::AcqRel);
+            async move {
+                RouteAction::json(vec![SecretReadView {
+                    read_at: "2026-12-20T12:00:00Z".to_string(),
+                    person: "bob".to_string(),
+                    target: "pin".to_string(),
+                    is_file: false,
+                    agent: Some("Console".to_string()),
+                }])
+            }
+        },
     )
     .await?;
 
@@ -329,7 +336,11 @@ async fn secret_panel_auto_loads_versions_and_restores_v1_behind_confirm_modal()
         .await?;
     page.get_by_text("Secret versions").wait_for().await?;
     page.get_by_text("Who read the secrets").wait_for().await?;
-    page.get_by_text("Research Bot").wait_for().await?;
+    // An app that calls itself "Console" must not look like a read in the console.
+    page.get_by_text(NameMatch::regex("Agent: Console"))
+        .wait_for()
+        .await?;
+    assert_eq!(reads_loaded.load(Ordering::Acquire), 1);
     page.get_by_role("button", Some(NameMatch::exact("Restore")))
         .click()
         .await?;
@@ -345,6 +356,8 @@ async fn secret_panel_auto_loads_versions_and_restores_v1_behind_confirm_modal()
     page.get_by_text(NameMatch::regex("Restored vault secret from v1 as v3"))
         .wait_for()
         .await?;
+    // Restoring reads the old version, so the list loads again.
+    assert_eq!(reads_loaded.load(Ordering::Acquire), 2);
     let recorded_puts = secret_puts.lock().await.clone();
     assert_eq!(
         recorded_puts,

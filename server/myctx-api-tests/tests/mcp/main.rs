@@ -46,6 +46,11 @@ async fn secret_requests_and_reads() -> Result<()> {
 }
 
 #[tokio::test]
+async fn secret_requests_skip_old_history() -> Result<()> {
+    with_server(async |env| secret_visibility::requests_skip_old_history(env).await).await
+}
+
+#[tokio::test]
 async fn new_agents_start_limited() -> Result<()> {
     with_server(async |env| secret_visibility::new_agents_start_limited(env).await).await
 }

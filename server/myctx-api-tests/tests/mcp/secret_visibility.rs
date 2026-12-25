@@ -92,6 +92,49 @@ pub async fn requests_and_reads(env: &TestServer) -> Result<()> {
     Ok(())
 }
 
+fn rows_skipped(plan: &Value) -> u64 {
+    match plan {
+        Value::Object(node) => {
+            let own = node.get("Rows Removed by Filter").and_then(Value::as_u64);
+            own.unwrap_or(0) + node.values().map(rows_skipped).sum::<u64>()
+        }
+        Value::Array(nodes) => nodes.iter().map(rows_skipped).sum(),
+        _ => 0,
+    }
+}
+
+/// Edits from before the secret was saved must not slow down the list of requests.
+pub async fn requests_skip_old_history(env: &TestServer) -> Result<()> {
+    let jwt = env.alice_jwt()?;
+    let alice = env.alice_web().await?;
+    let args = json!({ "title": "Bank login", "body": "Account.", "reason": "test" });
+    let document = env.tool_ok(&jwt, "save_document", args).await?;
+    let id = json_str(&document, "id")?;
+    sqlx::query(
+        "INSERT INTO context.audit_log (changed_at, table_name, action, document_id, space, changed_by, old_data, new_data, changed_fields)
+         SELECT now(), table_name, 'UPDATE', document_id, space, changed_by, new_data, new_data, ARRAY['title']
+         FROM context.audit_log, generate_series(1, 2000)
+         WHERE document_id = $1::uuid AND table_name = 'context.documents'",
+    )
+    .bind(id)
+    .execute(&env.ephemeral_admin_pool)
+    .await?;
+    alice.put_secret(id, 0, json!({ "pin": "4821" })).await?;
+    let ask = json!({ "id": id, "key": "pin", "reason": "test" });
+    env.tool_ok(&jwt, "get_secret", ask).await?;
+
+    let query = myctx::store::secrets::APPROVALS.replace("$1", "NULL");
+    let mut tx = env.begin_vault_tx(env.alice_id).await?;
+    let plan: Value = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+        "EXPLAIN (ANALYZE, FORMAT JSON) {query}"
+    )))
+    .fetch_one(&mut *tx)
+    .await?;
+    let skipped = rows_skipped(&plan);
+    assert!(skipped < 100, "read {skipped} old entries: {plan:#}");
+    Ok(())
+}
+
 /// The setting applies to agents that connect for the first time, not to known ones.
 pub async fn new_agents_start_limited(env: &TestServer) -> Result<()> {
     let known = env.alice_jwt()?;

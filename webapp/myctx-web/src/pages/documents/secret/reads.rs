@@ -54,17 +54,18 @@ pub(super) fn SecretReads(
                     <div class="flush-list">
                         {rows.into_iter().map(|row| {
                             let when = format_relative_past(Some(&row.read_at), &row.read_at);
-                            let through = row.agent.unwrap_or_else(|| "Console".to_string());
+                            // An app can call itself "Console".
+                            let (through, agent) = row.agent.map_or(("Console", String::new()), |name| ("Agent: ", name));
                             let target = if row.is_file { format!("File: {}", row.target) } else { row.target };
                             view! {
                                 <div class="flush-row">
                                     <div class="row-main">
                                         <div class="row-title-line">
                                             <span class="row-title"><bdi>{row.person}</bdi></span>
-                                            <code><bdi>{target}</bdi></code>
+                                            <code class="mono-wrap"><bdi>{target}</bdi></code>
                                         </div>
                                         <div class="row-sub tabular" title=row.read_at>
-                                            {format!("{when} \u{00B7} ")}<bdi>{through}</bdi>
+                                            {format!("{when} \u{00B7} {through}")}<bdi>{agent}</bdi>
                                         </div>
                                     </div>
                                 </div>

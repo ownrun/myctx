@@ -420,7 +420,7 @@ Do not put sensitive information in names.
 
 `server.allow_secrets` is off by default. Only the server checks it.
 
-- **It controls:** showing and changing fields, approvals, secret downloads by assistants, finding secret names in the main search, reading text out of secret files for search, and forgetting unused assistants.
+- **It controls:** showing and changing fields, approvals, secret downloads by assistants, finding secret names in the main search, reading text out of secret files for search, forgetting unused assistants, and showing owners who read the secrets.
 - **It does not control:** opening secret files in the console and finding them by name on the Files page. The console hides the controls to upload or protect a secret file, but its API still accepts both.
 
 Secret values are stored readable in the database and its backups. So is text extracted from files, including secret ones. Files are encrypted only in [encrypted blob stores](operations/storage.md).
@@ -452,7 +452,7 @@ sequenceDiagram
 | **Always allow** works for the same person, sign-in and client ID on any device. An app without a client ID cannot get it. For a file, it also lets that assistant's searches match the text inside, without showing it. | Function |
 | The number of new requests is limited per person. All their assistants share the limit. | Function |
 
-`read` is enough to approve. The document's owner is not asked, and cannot see or revoke another person's approvals. The owner can see each read afterwards.
+`read` is enough to approve. The document's owner is not asked, and cannot see or revoke another person's approvals. The owner can see the latest reads afterwards.
 
 An assistant can rename a document before it asks. The request therefore also shows the title the document had when the secret was saved, or when the person got access if that was later. No earlier title appears if that rename also moved the document from a personal space to a circle, because the history then hides the old title.
 
@@ -499,7 +499,7 @@ The [Agents](sharing.md#agent-access) page sets limits per assistant. An assista
 | **Only selected documents and circles** | Loses `sources:read` and `sources:write` | Function works out the scopes. Server applies them to sources |
 | **Only selected documents and circles** | Cannot create documents or circles | Row rule |
 | Changing the limits or the name | Only the person, in the console | Grant, row rule and function |
-| Forgetting an assistant | Only the person, and only if it has no limits, approvals or valid tokens left | Function |
+| Forgetting an assistant | Only the person, and only if it has no limits, approvals or valid tokens left. An empty selection does not count while **Limit new agents** is on | Function |
 
 - Within its selection, a limited assistant can still edit, link, archive and restore documents with the person's role. That is the person's strongest role, also when it comes from a circle that is not selected.
 - Turning files off does not stop it reading mail and Paperless sources. A selection does.
@@ -616,13 +616,13 @@ Assigning an owner adds one. It does not remove the previous owner. See `myctx -
 | Log | Records | Written by | Who can read it |
 | --- | --- | --- | --- |
 | `context.audit_log` | Every version of documents. Changes to shares, circles, links, accounts, files and secret fields. Secret names, never values | Triggers, functions and operator commands. Server roles cannot write to it directly | Row rules, [by type of entry](#who-can-read-contextaudit_log) |
-| `mcp.auth_audit_log` | Sign-ins, sessions, approvals and approved reads | Server and functions | The person, for their own entries. Server checks |
+| `mcp.auth_audit_log` | Sign-ins, sessions, approvals and approved reads | Server and functions | The person, for their own entries. Server checks. A document's owners also see approved reads of its secrets, through a function |
 | `ingest.audit_log` | Source changes, syncs and imports | Server | Not shown |
 
 - Server roles cannot change or delete entries in any of the three. The database owner can.
 - The document **History** view shows document versions only. No screen shows the other entries in `context.audit_log`, such as shares, circles, links between documents and files.
 - Reading a secret field in the console is recorded in `context.audit_log`. An approved field read is recorded there and in the person's own log. An approved file download is recorded only in the person's own log. Opening a secret file in the console, or any ordinary file, is not recorded in the database.
-- A document's owners see the latest reads of its secrets under **Vault secret**: who, which field or file, when, and whether it was the console or an assistant, by its default name. A function reads the other person's log for this. The name that person gave the assistant stays private.
+- A document's owners see the latest reads of its secrets under **Vault secret**: who, which field or file, when, and whether it was the console or an assistant, by its default name. A function reads the other person's log for this. The name that person gave the assistant stays private. An assistant that the person has forgotten appears without a name.
 - If writing a sign-in entry fails, the sign-in still goes ahead.
 - Each person who becomes a joint owner has an entry. The creator's own share and the link to the home circle do not.
 
@@ -630,7 +630,7 @@ Assigning an owner adds one. It does not remove the previous owner. See `myctx -
 
 ### 8.1 Who can read context.audit_log
 
-Row rules decide this. Only document versions are shown anywhere today.
+Row rules decide this. Only document versions and, for owners, reads of secret fields are shown anywhere today.
 
 | Entry | Who | From when |
 | --- | --- | --- |

@@ -57,10 +57,30 @@ BEGIN
 END;
 $$;
 
+-- An empty selection is the starting point while the setting is on, so it does not keep an unused
+-- agent. If the agent connects again, it starts limited again.
+CREATE OR REPLACE FUNCTION vault.forget_agent(aid text) RETURNS boolean
+    LANGUAGE plpgsql SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+DECLARE uid uuid := context._acting_enabled_user_id();
+BEGIN
+  IF uid IS NULL OR NOT context.has_scope('console:full') THEN RETURN false; END IF;
+  PERFORM pg_advisory_xact_lock(hashtextextended(uid::text,507));
+  IF EXISTS (SELECT FROM vault.agents g WHERE user_id = uid AND agent_id = aid
+      AND ((selected_only AND NOT (vault.new_agents_limited()
+          AND NOT EXISTS (SELECT FROM vault.agent_documents d WHERE d.user_id = uid AND d.agent_id = aid)
+          AND NOT EXISTS (SELECT FROM vault.agent_circles c WHERE c.user_id = uid AND c.agent_id = aid)))
+        OR NOT files_enabled OR EXISTS (SELECT FROM vault.agent_scopes s
+        WHERE s.user_id = uid AND s.agent_id = aid AND expires_at > now()))) THEN RETURN false; END IF;
+  RETURN vault.forget_inactive_agent(aid);
+END;
+$$;
+
 -- Show a document's owner who read its secrets. Reads through an agent are in the reader's own log,
 -- which the owner cannot open. The name that the reader gave the agent stays private.
 CREATE INDEX idx_mcp_auth_audit_log_secret_reads
-    ON mcp.auth_audit_log ((details->>'document_id'), occurred_at DESC) WHERE action = 'secret.read';
+    ON mcp.auth_audit_log ((coalesce(details->>'document_id', details->>'item_id')), occurred_at DESC) WHERE action = 'secret.read';
 
 CREATE FUNCTION vault.secret_reads(p_document uuid, p_console text)
     RETURNS TABLE(read_at timestamptz, person text, target text, is_file boolean, agent text)
@@ -73,19 +93,23 @@ CREATE FUNCTION vault.secret_reads(p_document uuid, p_console text)
     WHERE context.has_scope('console:full') AND context._document_access_for_user(p_document,uid) = 3
   )
   SELECT * FROM (
-    (SELECT l.changed_at, l.changed_by, array_to_string(l.changed_fields,', '), false, NULL::text
+    -- This log keeps the name from the time of the read. Someone else may use that name now.
+    (SELECT l.changed_at, coalesce((
+         SELECT u.username FROM context.audit_log h JOIN context.users u ON u.id = (h.new_data->>'user_id')::uuid
+         WHERE h.document_id IS NULL AND h.table_name = 'context.users' AND h.new_data->>'username' = l.changed_by
+           AND h.changed_at <= l.changed_at ORDER BY h.changed_at DESC LIMIT 1), l.changed_by), array_to_string(l.changed_fields,', '), false, NULL::text
      FROM me JOIN context.audit_log l ON l.changed_at >= me.since
      WHERE l.document_id = p_document AND l.table_name = 'vault.secrets' AND l.action = 'READ'
        AND l.actor_app = p_console
      ORDER BY l.changed_at DESC LIMIT 50)
     UNION ALL
     (SELECT e.occurred_at, u.username, coalesce(e.details->>'key',f.filename,'Removed file'),
-       e.details->>'file_id' IS NOT NULL, coalesce(g.default_name,'Unidentified app')
+       e.details->>'file_id' IS NOT NULL, coalesce(g.default_name, CASE WHEN e.details->>'agent_id' IS NULL THEN 'Unidentified app' ELSE 'Removed agent' END)
      FROM me JOIN mcp.auth_audit_log e ON e.occurred_at >= me.since
      JOIN context.users u ON u.id = e.user_id
      LEFT JOIN vault.agents g ON g.user_id = e.user_id AND g.agent_id = e.details->>'agent_id'
      LEFT JOIN vault.files f ON f.id = (e.details->>'file_id')::uuid AND f.document_id = p_document
-     WHERE e.action = 'secret.read' AND e.details->>'document_id' = p_document::text
+     WHERE e.action = 'secret.read' AND coalesce(e.details->>'document_id', e.details->>'item_id') = p_document::text
        AND NOT EXISTS (SELECT FROM mcp.approval_audit_corrections c WHERE c.event_id = e.id)
      ORDER BY e.occurred_at DESC LIMIT 50)
   ) reads(read_at,person,target,is_file,agent) ORDER BY read_at DESC LIMIT 50
