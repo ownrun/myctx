@@ -221,7 +221,7 @@ BEGIN
   PERFORM pg_catalog.set_config('myctx.scopes', 'context:read,context:write', true);
 
   INSERT INTO context.circles (name, description) VALUES ('sc_cw_circle', 'Created under context:write');
-  IF context.my_circle_role('sc_cw_circle') <> 'owner' THEN
+  IF (SELECT role FROM context.circle_members WHERE circle = 'sc_cw_circle' AND user_id = context.acting_user_id()) IS DISTINCT FROM 'owner' THEN
     RAISE EXCEPTION 'FAIL: creating circle under context:write did not assign owner';
   END IF;
   -- Archiving, restoring and auto_co_own change who can open the linked documents.

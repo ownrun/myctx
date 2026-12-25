@@ -134,17 +134,14 @@ INSERT INTO allowed VALUES
 -- No reason found. Drop the owner rights or the function when its feature changes.
 INSERT INTO allowed VALUES
   ('context.grant_static_roles()'),
-  ('context.my_circle_role(text)'),
   ('context.my_document_access_name(uuid)'),
   ('context.resolve_user_id(text)'),
   ('context.search_document_levels()'),
   ('context.trg_recheck_document_owner()'),
   ('context.trg_users_after_rename_space_sync()'),
   ('context.trg_users_before_write()'),
-  ('context.user_exists(text)'),
   ('vault.agent_includes(text,uuid)'),
   ('vault.forget_inactive_agent(text)'),
-  ('vault.request_secret_key(uuid,text,uuid)'),
   ('vault.set_page_sections()'),
   ('vault.set_page_terms()');
 
