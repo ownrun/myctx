@@ -846,10 +846,12 @@ impl FileTransfers {
             ));
         };
 
-        let expected_pt_i64 = i64::try_from(spec.expected_pt_len)
-            .map_err(|_| AppError::Internal(anyhow::anyhow!("plaintext_bytes BIGINT overflow")))?;
-        let expected_ct_i64 = i64::try_from(spec.expected_ct_len)
-            .map_err(|_| AppError::Internal(anyhow::anyhow!("ciphertext_bytes BIGINT overflow")))?;
+        let expected_pt_i64 = i64::try_from(spec.expected_pt_len).map_err(|_out_of_range| {
+            AppError::Internal(anyhow::anyhow!("plaintext_bytes BIGINT overflow"))
+        })?;
+        let expected_ct_i64 = i64::try_from(spec.expected_ct_len).map_err(|_out_of_range| {
+            AppError::Internal(anyhow::anyhow!("ciphertext_bytes BIGINT overflow"))
+        })?;
 
         sqlx::query(
             "INSERT INTO mcp.blob_upload_parts (

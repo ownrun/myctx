@@ -455,7 +455,7 @@ impl LocalEncryptedBlobStore {
                 Err(e) => return Err(BlobError::Io(e)),
             };
 
-            let total_ct_len = u64::try_from(st.st_size).map_err(|_| {
+            let total_ct_len = u64::try_from(st.st_size).map_err(|_out_of_range| {
                 BlobError::Internal(anyhow::anyhow!(
                     "negative file size {} for blob {blob_id}",
                     st.st_size

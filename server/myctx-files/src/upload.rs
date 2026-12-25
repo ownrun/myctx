@@ -467,7 +467,9 @@ async fn publish_upload(
         .as_ref()
         .map(|_| i64::try_from(size_bytes))
         .transpose()
-        .map_err(|_| AppError::PayloadTooLarge("File size exceeds BIGINT maximum.".into()))?;
+        .map_err(|_out_of_range| {
+            AppError::PayloadTooLarge("File size exceeds BIGINT maximum.".into())
+        })?;
     let (document_id, space) = destination.resolve(tx, &filename).await?;
     let attachment = if let Some(old_id) = replace_file_id {
         let root: Uuid = sqlx::query_scalar(

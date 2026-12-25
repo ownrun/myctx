@@ -212,7 +212,7 @@ pub fn parse_list_objects_v2_xml(xml: &str) -> Result<ListObjectsV2Output, S3Err
             return Ok::<_, S3Error>(());
         }
         let size = match entry.size {
-            Some(raw) => raw.trim().parse::<u64>().map_err(|_| {
+            Some(raw) => raw.trim().parse::<u64>().map_err(|_not_a_number| {
                 S3Error::Protocol(format!("invalid <Size> in ListObjectsV2: {raw:?}"))
             })?,
             None => 0,
@@ -227,7 +227,7 @@ pub fn parse_list_objects_v2_xml(xml: &str) -> Result<ListObjectsV2Output, S3Err
                 entry.key
             ))
         })?;
-        let dt = DateTime::parse_from_rfc3339(last_modified_raw.trim()).map_err(|_| {
+        let dt = DateTime::parse_from_rfc3339(last_modified_raw.trim()).map_err(|_not_a_date| {
             S3Error::Protocol(format!(
                 "invalid <LastModified> in ListObjectsV2: {last_modified_raw:?}"
             ))

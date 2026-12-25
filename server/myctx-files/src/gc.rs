@@ -1517,7 +1517,7 @@ required_scopes = ["context:read"]
         let deleted = admin
             .deleted
             .lock()
-            .map_err(|_| anyhow::anyhow!("poisoned"))?
+            .map_err(|_poisoned| anyhow::anyhow!("poisoned"))?
             .clone();
         assert_eq!(deleted, vec![past_ref]);
         Ok(())

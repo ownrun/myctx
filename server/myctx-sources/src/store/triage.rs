@@ -76,7 +76,7 @@ pub fn validate_paperless_external_key(
     }
     let doc_id: u64 = suffix
         .parse()
-        .map_err(|_| AppError::BadRequest(INVALID_PAPERLESS_KEY_MSG.to_string()))?;
+        .map_err(|_not_a_number| AppError::BadRequest(INVALID_PAPERLESS_KEY_MSG.to_string()))?;
     validate_paperless_doc_id(doc_id)?;
     Ok(doc_id)
 }

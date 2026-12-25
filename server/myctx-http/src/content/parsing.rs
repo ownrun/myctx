@@ -104,8 +104,8 @@ fn parse_source_prefix(raw: Option<&str>) -> Result<Option<String>, QueryError> 
     let Some(s) = raw.map(str::trim).filter(|s| !s.is_empty()) else {
         return Ok(None);
     };
-    let prefix =
-        myctx_core::validated::SourcePrefix::try_new(s).map_err(|_| QueryError::SourcePrefix)?;
+    let prefix = myctx_core::validated::SourcePrefix::try_new(s)
+        .map_err(|_invalid| QueryError::SourcePrefix)?;
     Ok(Some(prefix.email_external_key_prefix()))
 }
 
@@ -297,7 +297,7 @@ pub fn classify_file_for_ui(
 }
 
 pub fn parse_file_id(raw: &str) -> Result<Uuid, ApiErr> {
-    Uuid::parse_str(raw).map_err(|_| bad_request("Invalid file ID."))
+    Uuid::parse_str(raw).map_err(|_not_a_uuid| bad_request("Invalid file ID."))
 }
 
 #[cfg(test)]

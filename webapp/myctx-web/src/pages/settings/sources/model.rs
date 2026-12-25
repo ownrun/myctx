@@ -406,7 +406,7 @@ pub fn validate_paperless_url(raw: &str) -> Result<String, SourceFormError> {
     if trimmed.is_empty() {
         return Err(SourceFormError::MissingBaseUrl);
     }
-    let parsed = Url::parse(trimmed).map_err(|_| SourceFormError::InvalidBaseUrlSyntax)?;
+    let parsed = Url::parse(trimmed).map_err(|_not_a_url| SourceFormError::InvalidBaseUrlSyntax)?;
     if !matches!(parsed.scheme(), "http" | "https") {
         return Err(SourceFormError::InvalidBaseUrlScheme);
     }

@@ -459,7 +459,8 @@ pub async fn update_source_tx(
                     &existing_creds_enc,
                     &existing_creds_nonce,
                 )
-                .map_err(|_| {
+                .map_err(|e| {
+                    tracing::warn!(%source_id, error = %format!("{e:#}"), "failed decrypting saved credentials");
                     AppError::BadRequest(
                         "Unable to decrypt existing credentials; please enter a new password."
                             .to_string(),
@@ -483,8 +484,8 @@ pub async fn update_source_tx(
                     .map_err(|e| AppError::BadRequest(e.to_string()))?;
                 let enc = cipher
                     .encrypt_for_endpoint(&new_binding, &prev_creds)
-                    .map_err(|_| {
-                        AppError::Internal(anyhow::anyhow!("Failed encrypting updated username."))
+                    .map_err(|e| {
+                        AppError::Internal(e.context("Failed encrypting updated username."))
                     })?;
                 (Some(enc), trimmed_user.to_string(), false)
             } else {
@@ -533,7 +534,8 @@ pub async fn update_source_tx(
                     &existing_creds_enc,
                     &existing_creds_nonce,
                 )
-                .map_err(|_| {
+                .map_err(|e| {
+                    tracing::warn!(%source_id, error = %format!("{e:#}"), "failed decrypting saved Paperless credentials");
                     AppError::BadRequest(
                         "Unable to decrypt existing Paperless credentials; please enter a new API token."
                             .to_string(),

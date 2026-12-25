@@ -207,7 +207,7 @@ pub async fn run(hybrid: bool) -> Result<()> {
             let seen = seen.clone();
             async move {
                 let texts: Vec<String> = serde_json::from_value(body["input"].clone())
-                    .map_err(|_| StatusCode::BAD_REQUEST)?;
+                    .map_err(|_may_contain_content| StatusCode::BAD_REQUEST)?;
                 if texts == ["repo changes"] {
                     return Err(StatusCode::SERVICE_UNAVAILABLE);
                 }

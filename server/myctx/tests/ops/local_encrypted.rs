@@ -1088,6 +1088,6 @@ fn local_encrypted_e2e_futures_stay_under_stack_budget() -> Result<()> {
         .context("failed spawning pq-stack-probe thread")?;
     handle
         .join()
-        .map_err(|_| anyhow::anyhow!("pq-stack-probe thread panicked"))??;
+        .map_err(|_panic| anyhow::anyhow!("pq-stack-probe thread panicked"))??;
     Ok(())
 }

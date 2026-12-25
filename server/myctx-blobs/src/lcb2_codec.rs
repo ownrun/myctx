@@ -510,7 +510,7 @@ pub async fn build_lcb2_decrypt_stream(
         st.next_idx += 1;
         let is_final = idx + 1 == st.plan.num_chunks;
         let rec_len = st.plan.record_len(idx);
-        let chunk_idx_u32 = u32::try_from(idx).map_err(|_| {
+        let chunk_idx_u32 = u32::try_from(idx).map_err(|_out_of_range| {
             std::io::Error::new(ErrorKind::InvalidData, "LCB2 chunk_idx exceeds u32::MAX")
         })?;
 

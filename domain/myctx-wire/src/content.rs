@@ -395,7 +395,7 @@ impl<'de> Deserialize<'de> for DocumentLinkDirection {
         D: serde::Deserializer<'de>,
     {
         let raw = String::deserialize(deserializer)?;
-        raw.trim().parse::<Self>().map_err(|_| {
+        raw.trim().parse::<Self>().map_err(|_invalid| {
             serde::de::Error::custom("Invalid `direction`: expected \"outgoing\" or \"incoming\".")
         })
     }

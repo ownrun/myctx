@@ -179,18 +179,15 @@ impl ContentRangeHeader {
         let (start_s, end_s) = span
             .split_once('-')
             .ok_or_else(|| S3Error::Protocol(format!("invalid Content-Range header: {raw:?}")))?;
-        let start = start_s
-            .trim()
-            .parse::<u64>()
-            .map_err(|_| S3Error::Protocol(format!("invalid Content-Range start: {raw:?}")))?;
-        let end_inclusive = end_s
-            .trim()
-            .parse::<u64>()
-            .map_err(|_| S3Error::Protocol(format!("invalid Content-Range end: {raw:?}")))?;
-        let total = total_s
-            .trim()
-            .parse::<u64>()
-            .map_err(|_| S3Error::Protocol(format!("invalid Content-Range total: {raw:?}")))?;
+        let start = start_s.trim().parse::<u64>().map_err(|_not_a_number| {
+            S3Error::Protocol(format!("invalid Content-Range start: {raw:?}"))
+        })?;
+        let end_inclusive = end_s.trim().parse::<u64>().map_err(|_not_a_number| {
+            S3Error::Protocol(format!("invalid Content-Range end: {raw:?}"))
+        })?;
+        let total = total_s.trim().parse::<u64>().map_err(|_not_a_number| {
+            S3Error::Protocol(format!("invalid Content-Range total: {raw:?}"))
+        })?;
         if end_inclusive < start || end_inclusive >= total {
             return Err(S3Error::Protocol(format!(
                 "inconsistent Content-Range bounds: {raw:?}"
@@ -331,7 +328,7 @@ impl GetObjectOutput {
             Ok(Bytes::from(out))
         })
         .await
-        .map_err(|_| {
+        .map_err(|_elapsed| {
             S3Error::Protocol(format!(
                 "S3 response body read timed out after {}ms",
                 body_timeout.as_millis()

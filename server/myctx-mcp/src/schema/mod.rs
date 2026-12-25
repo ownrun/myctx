@@ -49,7 +49,7 @@ pub fn parse_opt_timestamp(
 }
 
 pub fn parse_uuid(raw: &str, field_name: &str) -> Result<Uuid, AppError> {
-    Uuid::parse_str(raw.trim()).map_err(|_| {
+    Uuid::parse_str(raw.trim()).map_err(|_not_a_uuid| {
         AppError::tool(
             McpErrorCode::InvalidInput,
             format!("Invalid UUID for `{field_name}`."),

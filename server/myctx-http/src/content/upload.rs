@@ -110,8 +110,9 @@ fn console_multipart_caller(session: &WebSessionUser) -> MultipartCaller {
 }
 
 fn parse_upload_id(raw: &str) -> Result<Uuid, ApiErr> {
-    Uuid::parse_str(raw)
-        .map_err(|_| ApiErr::from(api_error(StatusCode::BAD_REQUEST, "Invalid upload ID.")))
+    Uuid::parse_str(raw).map_err(|_not_a_uuid| {
+        ApiErr::from(api_error(StatusCode::BAD_REQUEST, "Invalid upload ID."))
+    })
 }
 
 fn console_multipart_err(err: AppError) -> Response {
@@ -319,9 +320,9 @@ fn parse_single_shot_replace_file_id(
             "Invalid `replace_file_id` query parameter.".to_string(),
         ));
     }
-    Uuid::parse_str(trimmed)
-        .map(Some)
-        .map_err(|_| AppError::BadRequest("Invalid `replace_file_id` query parameter.".to_string()))
+    Uuid::parse_str(trimmed).map(Some).map_err(|_not_a_uuid| {
+        AppError::BadRequest("Invalid `replace_file_id` query parameter.".to_string())
+    })
 }
 
 struct ParsedSingleShotUpload {

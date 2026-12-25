@@ -224,7 +224,7 @@ impl SourceCipher {
                     aad: aad.as_bytes(),
                 },
             )
-            .map_err(|_| anyhow::anyhow!("failed to encrypt source credentials"))?;
+            .context("failed to encrypt source credentials")?;
 
         Ok(EncryptedCredentials {
             ciphertext,
@@ -290,7 +290,7 @@ impl SourceCipher {
     ) -> Result<T> {
         let nonce_arr: [u8; 12] = nonce
             .try_into()
-            .map_err(|_| anyhow::anyhow!("invalid AES-256-GCM nonce length {}", nonce.len()))?;
+            .with_context(|| format!("invalid AES-256-GCM nonce length {}", nonce.len()))?;
 
         let plaintext = Zeroizing::new(
             self.cipher
@@ -301,7 +301,7 @@ impl SourceCipher {
                         aad: aad.as_bytes(),
                     },
                 )
-                .map_err(|_| {
+                .map_err(|_opaque| {
                     anyhow::anyhow!(
                         "failed to decrypt credentials for source {source_id} (key mismatch or tampered row)"
                     )

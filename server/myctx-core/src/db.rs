@@ -410,7 +410,7 @@ impl DbPools {
         let mut charge = ctx.clone();
         charge.mode = TxMode::ReadWrite;
         let bytes = i64::try_from(bytes)
-            .map_err(|_| AppError::BadRequest("Invalid embedding size.".into()))?;
+            .map_err(|_out_of_range| AppError::BadRequest("Invalid embedding size.".into()))?;
         let result = self
             .with_user_tx(&charge, move |tx| {
                 Box::pin(async move {
@@ -2082,7 +2082,7 @@ fn parse_user_identity_row(row: PgRow) -> Result<UserIdentity, AppError> {
 }
 
 fn parse_bytes_32(raw: Vec<u8>, label: &str) -> Result<[u8; 32], AppError> {
-    raw.try_into().map_err(|_| {
+    raw.try_into().map_err(|_invalid| {
         AppError::Internal(anyhow::anyhow!("invalid 32-byte column value for {label}"))
     })
 }

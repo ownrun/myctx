@@ -154,7 +154,7 @@ impl BlobId {
         if trimmed.is_empty() {
             return Err(BlobIdError::Empty);
         }
-        let parsed = Uuid::parse_str(trimmed).map_err(|_| BlobIdError::InvalidUuid)?;
+        let parsed = Uuid::parse_str(trimmed).map_err(|_not_a_uuid| BlobIdError::InvalidUuid)?;
         Self::from_uuid(parsed)
     }
 
@@ -166,7 +166,7 @@ impl BlobId {
         if !is_canonical_lowercase_hyphenated_uuid(raw) {
             return Err(BlobIdError::InvalidUuid);
         }
-        let parsed = Uuid::parse_str(raw).map_err(|_| BlobIdError::InvalidUuid)?;
+        let parsed = Uuid::parse_str(raw).map_err(|_not_a_uuid| BlobIdError::InvalidUuid)?;
         Self::from_uuid(parsed)
     }
 
@@ -292,7 +292,7 @@ impl StoreId {
         if trimmed.is_empty() {
             return Err(StoreIdError::Empty);
         }
-        let parsed = Uuid::parse_str(trimmed).map_err(|_| StoreIdError::InvalidUuid)?;
+        let parsed = Uuid::parse_str(trimmed).map_err(|_not_a_uuid| StoreIdError::InvalidUuid)?;
         Self::from_uuid(parsed)
     }
 

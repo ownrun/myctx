@@ -44,8 +44,9 @@ fn duration_to_timer_ms(duration: Duration) -> Result<i32, ApiClientError> {
     // Round fractional milliseconds upward consistently so sub-millisecond and fractional
     // deadlines (e.g. 0.25ms -> 1ms, 1.5ms -> 2ms) never fire early.
     let millis = duration.as_nanos().div_ceil(1_000_000);
-    i32::try_from(millis)
-        .map_err(|_| ApiClientError::local("Request timeout exceeds browser timer limit."))
+    i32::try_from(millis).map_err(|_out_of_range| {
+        ApiClientError::local("Request timeout exceeds browser timer limit.")
+    })
 }
 
 struct BrowserTimer {
@@ -78,7 +79,9 @@ impl BrowserTimer {
                 closure.as_ref(),
                 &JsValue::from_f64(f64::from(delay_ms)),
             )
-            .map_err(|_| ApiClientError::local("Failed scheduling request timeout timer."))?;
+            .map_err(|_js_error| {
+                ApiClientError::local("Failed scheduling request timeout timer.")
+            })?;
         Ok(Self {
             handle,
             _closure: closure,
@@ -114,7 +117,9 @@ impl CallerAbortListener {
         });
         signal
             .add_event_listener_with_callback("abort", closure.as_ref().unchecked_ref())
-            .map_err(|_| ApiClientError::local("Failed attaching request abort listener."))?;
+            .map_err(|_js_error| {
+                ApiClientError::local("Failed attaching request abort listener.")
+            })?;
         Ok(Self {
             signal: signal.clone(),
             closure,
@@ -157,8 +162,9 @@ impl Deadline {
         if timeout == Some(Duration::ZERO) {
             return Err(ApiClientError::timed_out_before_dispatch());
         }
-        let controller = AbortController::new()
-            .map_err(|_| ApiClientError::local("Failed creating request AbortController."))?;
+        let controller = AbortController::new().map_err(|_js_error| {
+            ApiClientError::local("Failed creating request AbortController.")
+        })?;
         let cause = Rc::new(Cell::new(None));
 
         let caller_listener = match caller_signal {
@@ -279,15 +285,18 @@ fn build_gloo_request(
             description,
         } => {
             let form = FormData::new()
-                .map_err(|_| ApiClientError::local("Failed to construct upload form."))?;
+                .map_err(|_js_error| ApiClientError::local("Failed to construct upload form."))?;
             if let Some(desc) = description {
-                form.append_with_str("description", &desc).map_err(|_| {
-                    ApiClientError::local("Failed to attach description to upload request.")
-                })?;
+                form.append_with_str("description", &desc)
+                    .map_err(|_js_error| {
+                        ApiClientError::local("Failed to attach description to upload request.")
+                    })?;
             }
             let effective_name = filename.unwrap_or_else(|| file.name());
             form.append_with_blob_and_filename("file", &file, &effective_name)
-                .map_err(|_| ApiClientError::local("Failed to attach file to upload request."))?;
+                .map_err(|_js_error| {
+                    ApiClientError::local("Failed to attach file to upload request.")
+                })?;
             builder.body(form).map_err(|err| {
                 ApiClientError::local(format!("Failed preparing upload request: {err}"))
             })

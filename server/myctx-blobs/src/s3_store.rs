@@ -568,11 +568,12 @@ impl S3BlobStore {
             ));
         }
 
-        let part_ct_target = usize::try_from(k * LCB2_FULL_RECORD_BYTES).map_err(|_| {
-            BlobError::PayloadTooLarge(
-                "Configured multipart part size exceeds platform usize.".into(),
-            )
-        })?;
+        let part_ct_target =
+            usize::try_from(k * LCB2_FULL_RECORD_BYTES).map_err(|_out_of_range| {
+                BlobError::PayloadTooLarge(
+                    "Configured multipart part size exceeds platform usize.".into(),
+                )
+            })?;
 
         let upload_id = self
             .client

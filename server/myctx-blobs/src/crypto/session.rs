@@ -1,4 +1,4 @@
-use anyhow::Result;
+use anyhow::{Context as _, Result};
 use chacha20poly1305::aead::{Aead, KeyInit, Payload};
 use chacha20poly1305::{XChaCha20Poly1305, XNonce};
 use myctx_types::blob::LCB2_MAX_PLAINTEXT_BYTES;
@@ -80,7 +80,7 @@ pub fn wrap_session_dek_with_nonce(
                 aad: aad.as_slice(),
             },
         )
-        .map_err(|_| anyhow::anyhow!("XChaCha20-Poly1305 session DEK encryption failed"))?;
+        .context("XChaCha20-Poly1305 session DEK encryption failed")?;
     if wrapped.len() != 32 + LCB2_TAG_BYTES {
         anyhow::bail!(
             "unexpected wrapped session DEK length {} (expected 48)",
@@ -140,7 +140,7 @@ pub fn unwrap_session_dek(
     let aad = build_session_dek_aad(store_id, gen_id, blob_id, total_size_bytes);
     let cipher = XChaCha20Poly1305::new(gen_kek.into());
     let nonce = XNonce::try_from(&encrypted_dek[0..LCB2_NONCE_BYTES])
-        .map_err(|_| anyhow::anyhow!("invalid session DEK nonce length"))?;
+        .context("invalid session DEK nonce length")?;
     let decrypted = Zeroizing::new(
         cipher
             .decrypt(
@@ -150,7 +150,7 @@ pub fn unwrap_session_dek(
                     aad: aad.as_slice(),
                 },
             )
-            .map_err(|_| anyhow::anyhow!("session DEK authentication failed"))?,
+            .context("session DEK authentication failed")?,
     );
     if decrypted.len() != 32 {
         anyhow::bail!("decrypted session DEK length {} != 32", decrypted.len());
@@ -189,7 +189,7 @@ pub fn deserialize_sha256_checkpoint(bytes: &[u8]) -> Result<Sha256> {
         );
     }
     let serialized = SerializedState::<Sha256>::try_from(&bytes[2..SHA256_CHECKPOINT_BYTES])
-        .map_err(|_| anyhow::anyhow!("invalid Sha256 serialized state length"))?;
+        .context("invalid Sha256 serialized state length")?;
     <Sha256 as SerializableState>::deserialize(&serialized)
-        .map_err(|_| anyhow::anyhow!("corrupt Sha256 checkpoint state"))
+        .context("corrupt Sha256 checkpoint state")
 }

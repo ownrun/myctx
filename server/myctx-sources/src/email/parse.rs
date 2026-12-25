@@ -131,7 +131,7 @@ pub fn parse_rfc5322_with_selection(
         .ok_or(ParseEmailWithSelectionError::MalformedMessage)?;
 
     let subject = DocumentTitle::try_truncated(extract_subject(message.subject()))
-        .map_err(|_| ParseEmailWithSelectionError::MalformedMessage)?
+        .map_err(|_invalid| ParseEmailWithSelectionError::MalformedMessage)?
         .into_inner();
 
     let (from_display, from_addr_haystack, from_name_haystack) =

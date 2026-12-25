@@ -281,7 +281,7 @@ impl ImapTransport for LiveImapTransport {
                 .await
             })
             .await
-            .map_err(|_| {
+            .map_err(|_elapsed| {
                 anyhow::anyhow!(
                     "IMAP folder sync session for {folder:?} exceeded {}s deadline",
                     IMAP_SESSION_TIMEOUT.as_secs()
@@ -315,7 +315,7 @@ impl ImapTransport for LiveImapTransport {
             let supports_utf8_literal = if has_non_ascii {
                 let caps = timeout(IMAP_OP_TIMEOUT, session.capabilities())
                     .await
-                    .map_err(|_| AppError::BadGateway("IMAP CAPABILITY timed out.".into()))?
+                    .map_err(|_elapsed| AppError::BadGateway("IMAP CAPABILITY timed out.".into()))?
                     .map_err(|e| AppError::BadGateway(format!("IMAP CAPABILITY failed: {e}")))?;
                 caps.has_str("LITERAL+") || caps.has_str("LITERAL-")
             } else {
@@ -341,7 +341,7 @@ impl ImapTransport for LiveImapTransport {
 
             let uid_set = timeout(IMAP_OP_TIMEOUT, session.uid_search(&search_query))
                 .await
-                .map_err(|_| AppError::BadGateway("IMAP UID SEARCH timed out.".into()))?
+                .map_err(|_elapsed| AppError::BadGateway("IMAP UID SEARCH timed out.".into()))?
                 .map_err(|e| AppError::BadGateway(format!("IMAP UID SEARCH failed: {e}")))?;
 
             let mut matched_uids: Vec<u32> = uid_set.into_iter().collect();
@@ -579,7 +579,7 @@ async fn uid_fetch_bounded<S: AsyncRead + AsyncWrite + Unpin + Send + fmt::Debug
         collect_uid_fetch_stream(session, seq_set, query, capacity, max_responses, op_label),
     )
     .await
-    .map_err(|_| {
+    .map_err(|_elapsed| {
         if TokioInstant::now() >= session_deadline {
             anyhow::anyhow!("IMAP session exceeded overall deadline during {op_label}")
         } else {
@@ -810,7 +810,7 @@ async fn fetch_folder_on_session<S: AsyncRead + AsyncWrite + Unpin + Send + fmt:
         })
     })
     .await
-    .map_err(|_| anyhow::anyhow!("IMAP folder sync session for {folder:?} exceeded overall deadline"))?
+    .map_err(|_elapsed| anyhow::anyhow!("IMAP folder sync session for {folder:?} exceeded overall deadline"))?
 }
 
 async fn fetch_messages_by_uid_inner(
@@ -858,7 +858,7 @@ async fn fetch_messages_by_uid_inner(
         .await
     })
     .await
-    .map_err(|_| {
+    .map_err(|_elapsed| {
         AppError::BadGateway(format!(
             "IMAP message fetch session exceeded {}s deadline.",
             IMAP_SESSION_TIMEOUT.as_secs()
@@ -993,7 +993,7 @@ async fn fetch_messages_by_uid_on_session<S: AsyncRead + AsyncWrite + Unpin + Se
         Ok(results)
     })
     .await
-    .map_err(|_| {
+    .map_err(|_elapsed| {
         AppError::BadGateway("IMAP message fetch session exceeded overall deadline.".into())
     })?
 }
@@ -1256,7 +1256,7 @@ async fn connect_and_login(
     let addrs = resolve_and_validate_imap_addr(&cfg.host, cfg.port, allowed_private_hosts).await?;
     let tls_connector = build_tls_connector()?;
     let server_name = ServerName::try_from(cfg.host.clone())
-        .map_err(|_| anyhow::anyhow!("invalid TLS server name {:?}", cfg.host))?;
+        .with_context(|| format!("invalid TLS server name {:?}", cfg.host))?;
 
     let tcp = timeout(IMAP_CONNECT_TIMEOUT, TcpStream::connect(&addrs[..]))
         .await
