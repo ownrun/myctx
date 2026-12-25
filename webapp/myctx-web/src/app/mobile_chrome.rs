@@ -282,7 +282,12 @@ pub(super) fn MobileSettingsDirectory(
                                                     .overview
                                                     .get()
                                                     .and_then(Result::ok)
-                                                    .map(|o| o.circles.into_iter().map(|c| c.circle).collect())
+                                                    .map(|o| {
+                                                        o.circles
+                                                            .into_iter()
+                                                            .map(|c| c.circle.into_inner())
+                                                            .collect()
+                                                    })
                                                     .unwrap_or_default();
                                                 if names.is_empty() {
                                                     "Manage shared spaces".to_string()

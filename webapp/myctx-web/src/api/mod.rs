@@ -1504,8 +1504,8 @@ mod tests {
             src_id,
             &EmailPreviewPayload {
                 folder: "INBOX".to_string(),
-                uid: 1,
-                uidvalidity: 2,
+                uid: myctx_types::ImapUid::try_new(1)?,
+                uidvalidity: myctx_types::ImapUidValidity::try_new(2)?,
                 max_body_chars: None,
             },
         );
@@ -1520,8 +1520,8 @@ mod tests {
             src_id,
             &EmailImportPayload {
                 folder: "INBOX".to_string(),
-                uid: 1,
-                uidvalidity: 2,
+                uid: myctx_types::ImapUid::try_new(1)?,
+                uidvalidity: myctx_types::ImapUidValidity::try_new(2)?,
                 space: None,
                 title: None,
                 tags: Vec::new(),
@@ -1584,10 +1584,11 @@ mod tests {
         );
         assert_eq!(email_undismiss.request().group(), RouteGroup::Api);
 
+        let pl_doc_id = myctx_types::PaperlessDocId::try_new(7)?;
         let pl_prev = api.preview_paperless(
             src_id,
             &PaperlessPreviewPayload {
-                doc_id: 7,
+                doc_id: pl_doc_id,
                 max_body_chars: None,
             },
         );
@@ -1601,7 +1602,7 @@ mod tests {
         let pl_imp = api.import_paperless(
             src_id,
             &PaperlessImportPayload {
-                doc_id: 7,
+                doc_id: pl_doc_id,
                 space: None,
                 title: None,
                 tags: Vec::new(),
@@ -1618,7 +1619,8 @@ mod tests {
         );
         assert_eq!(pl_imp.request().group(), RouteGroup::Slow);
 
-        let pl_dismiss = api.dismiss_paperless(src_id, &PaperlessTriagePayload { doc_id: 7 });
+        let pl_dismiss =
+            api.dismiss_paperless(src_id, &PaperlessTriagePayload { doc_id: pl_doc_id });
         assert_eq!(
             pl_dismiss.request().path(),
             format!("/api/sources/{src_id}/paperless/dismiss")
@@ -1626,7 +1628,8 @@ mod tests {
         assert_eq!(pl_dismiss.request().group(), RouteGroup::Api);
         assert_eq!(pl_dismiss.request().effect_kind(), Effect::Mutation);
 
-        let pl_undismiss = api.undismiss_paperless(src_id, &PaperlessTriagePayload { doc_id: 7 });
+        let pl_undismiss =
+            api.undismiss_paperless(src_id, &PaperlessTriagePayload { doc_id: pl_doc_id });
         assert_eq!(
             pl_undismiss.request().path(),
             format!("/api/sources/{src_id}/paperless/undismiss")

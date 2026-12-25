@@ -5,27 +5,37 @@ use myctx_wire::circles::{AclRole, CircleMemberView, CircleView, CirclesListResp
 
 use super::*;
 
-fn sample_circle_named(name: &str, members: &[(&str, AclRole)], auto_co_own: bool) -> CircleView {
-    CircleView {
-        name: name.to_string(),
+fn sample_circle_named(
+    name: &str,
+    members: &[(&str, AclRole)],
+    auto_co_own: bool,
+) -> anyhow::Result<CircleView> {
+    Ok(CircleView {
+        name: CircleName::try_new(name)?,
         description: "Shared household docs".to_string(),
         auto_co_own,
         my_role: AclRole::Owner,
         document_count: 3,
         members: members
             .iter()
-            .map(|(u, r)| CircleMemberView {
-                member: (*u).to_string(),
-                role: *r,
-                joined_at: Timestamp::UNIX_EPOCH,
+            .map(|(u, r)| {
+                Ok(CircleMemberView {
+                    member: Username::try_new(*u)?,
+                    role: *r,
+                    joined_at: Timestamp::UNIX_EPOCH,
+                })
             })
-            .collect(),
+            .collect::<anyhow::Result<Vec<_>>>()?,
         created_at: Timestamp::UNIX_EPOCH,
         archived_at: None,
-    }
+    })
 }
 
-fn sample_circle(members: &[(&str, AclRole)], auto_co_own: bool) -> CircleView {
+fn known_users(names: &[&str]) -> anyhow::Result<Vec<Username>> {
+    names.iter().map(|u| Ok(Username::try_new(*u)?)).collect()
+}
+
+fn sample_circle(members: &[(&str, AclRole)], auto_co_own: bool) -> anyhow::Result<CircleView> {
     sample_circle_named("family", members, auto_co_own)
 }
 
@@ -95,7 +105,7 @@ fn formats_summary_filters_invitees_and_validates_create_inputs() -> anyhow::Res
             ("harvey", AclRole::Read),
         ],
         true,
-    );
+    )?;
     assert_eq!(
         format_circle_summary(&c),
         "alice, bob, lee +1 \u{00B7} Joint ownership"
@@ -154,17 +164,17 @@ fn builds_partial_circle_update_requests() -> anyhow::Result<()> {
 }
 
 #[test]
-fn reconciles_circle_list_seeds_empty_snapshot_and_reconciles_invitees() {
+fn reconciles_circle_list_seeds_empty_snapshot_and_reconciles_invitees() -> anyhow::Result<()> {
     let mut slot = None;
     upsert_or_seed_circle_list(
         &mut slot,
-        sample_circle(&[("alice", AclRole::Owner)], false),
+        sample_circle(&[("alice", AclRole::Owner)], false)?,
         false,
     );
     assert_eq!(slot.as_ref().map(|r| r.circles.len()), Some(1));
 
     let mut list = slot.map(|r| r.circles).unwrap_or_default();
-    let mut updated = sample_circle(&[("alice", AclRole::Owner), ("bob", AclRole::Write)], true);
+    let mut updated = sample_circle(&[("alice", AclRole::Owner), ("bob", AclRole::Write)], true)?;
     upsert_circle_in_list(&mut list, updated.clone(), false);
     assert_eq!(list.len(), 1);
     assert_eq!(list[0].members.len(), 2);
@@ -190,10 +200,12 @@ fn reconciles_circle_list_seeds_empty_snapshot_and_reconciles_invitees() {
     // Free-text fallback keeps typed input even when known_users is non-empty and all are members.
     assert_eq!(reconcile_invitee_selection("harvey", &[], &[]), "harvey");
     assert_eq!(reconcile_invitee_selection("harvey", &[], &known), "harvey");
+    Ok(())
 }
 
 #[test]
-fn mutation_state_serializes_per_circle_and_rejects_stale_envelopes_and_in_flight_gets() {
+fn mutation_state_serializes_per_circle_and_rejects_stale_envelopes_and_in_flight_gets()
+-> anyhow::Result<()> {
     let mut state = CircleMutationState::default();
 
     // Locking circle A prevents any second concurrent mutation (including creation) on A,
@@ -215,15 +227,15 @@ fn mutation_state_serializes_per_circle_and_rejects_stale_envelopes_and_in_fligh
         circles: vec![sample_circle(
             &[("alice", AclRole::Owner), ("bob", AclRole::Write)],
             false,
-        )],
-        known_users: vec!["alice".to_string(), "bob".to_string()],
+        )?],
+        known_users: known_users(&["alice", "bob"])?,
     };
     let stale_fetched = CirclesListResponse {
         circles: vec![sample_circle(
             &[("alice", AclRole::Owner), ("bob", AclRole::Read)],
             false,
-        )],
-        known_users: vec!["alice".to_string(), "bob".to_string()],
+        )?],
+        known_users: known_users(&["alice", "bob"])?,
     };
     let merged = state.reconcile_fetched_list(
         &mid_mutation_get_epochs,
@@ -241,8 +253,8 @@ fn mutation_state_serializes_per_circle_and_rejects_stale_envelopes_and_in_fligh
             "cabin",
             &[("alice", AclRole::Owner)],
             true,
-        )],
-        known_users: vec!["alice".to_string()],
+        )?],
+        known_users: known_users(&["alice"])?,
     };
     let merged_cabin = state.reconcile_fetched_list(&pre_error_get_epochs, fresh_cabin, None);
     assert!(merged_cabin.circles[0].auto_co_own);
@@ -254,10 +266,11 @@ fn mutation_state_serializes_per_circle_and_rejects_stale_envelopes_and_in_fligh
     assert!(state.is_locked("family"));
     assert!(state.finish_success("family", 3));
     assert!(!state.is_locked("family"));
+    Ok(())
 }
 
 #[test]
-fn ambiguous_failure_locks_circle_until_post_failure_refresh_reconciles() {
+fn ambiguous_failure_locks_circle_until_post_failure_refresh_reconciles() -> anyhow::Result<()> {
     let mut state = CircleMutationState::default();
     let epoch = state.try_lock("family");
     assert_eq!(epoch, Some(1));
@@ -273,8 +286,8 @@ fn ambiguous_failure_locks_circle_until_post_failure_refresh_reconciles() {
         circles: vec![sample_circle(
             &[("alice", AclRole::Owner), ("bob", AclRole::Owner)],
             false,
-        )],
-        known_users: vec!["alice".to_string(), "bob".to_string()],
+        )?],
+        known_users: known_users(&["alice", "bob"])?,
     };
     let _ = state.reconcile_fetched_list(&in_flight_epochs, authoritative.clone(), None);
     assert!(state.is_locked("family"));
@@ -286,11 +299,12 @@ fn ambiguous_failure_locks_circle_until_post_failure_refresh_reconciles() {
     assert!(!state.is_locked("family"));
     assert!(state.reconciling_note("family").is_none());
     assert_eq!(merged.circles[0].members[1].role, AclRole::Owner);
+    Ok(())
 }
 
 #[test]
-fn hydration_key_changes_when_editability_changes() {
-    let mut c = sample_circle(&[("alice", AclRole::Owner), ("bob", AclRole::Owner)], false);
+fn hydration_key_changes_when_editability_changes() -> anyhow::Result<()> {
+    let mut c = sample_circle(&[("alice", AclRole::Owner), ("bob", AclRole::Owner)], false)?;
     let owner_key = hydration_key_for_circle(&c);
 
     c.my_role = AclRole::Write;
@@ -301,30 +315,33 @@ fn hydration_key_changes_when_editability_changes() {
     c.archived_at = Some(Timestamp::UNIX_EPOCH);
     let archived_key = hydration_key_for_circle(&c);
     assert_ne!(owner_key, archived_key);
+    Ok(())
 }
 
 #[test]
-fn formats_member_subtitles_and_role_dropdown_options() {
-    let make_member = |member: &str, role: AclRole| CircleMemberView {
-        member: member.to_string(),
-        role,
-        joined_at: Timestamp::UNIX_EPOCH,
+fn formats_member_subtitles_and_role_dropdown_options() -> anyhow::Result<()> {
+    let make_member = |member: &str, role: AclRole| -> anyhow::Result<CircleMemberView> {
+        Ok(CircleMemberView {
+            member: Username::try_new(member)?,
+            role,
+            joined_at: Timestamp::UNIX_EPOCH,
+        })
     };
 
     assert_eq!(
-        member_subtitle(&make_member("alice", AclRole::Owner), "alice"),
+        member_subtitle(&make_member("alice", AclRole::Owner)?, "alice"),
         None
     );
     assert_eq!(
-        member_subtitle(&make_member("bob", AclRole::Owner), "alice").as_deref(),
+        member_subtitle(&make_member("bob", AclRole::Owner)?, "alice").as_deref(),
         Some("Only bob can step down")
     );
     assert_eq!(
-        member_subtitle(&make_member("lee", AclRole::Write), "alice"),
+        member_subtitle(&make_member("lee", AclRole::Write)?, "alice"),
         None
     );
     assert_eq!(
-        member_subtitle(&make_member("harvey", AclRole::Read), "alice"),
+        member_subtitle(&make_member("harvey", AclRole::Read)?, "alice"),
         None
     );
 
@@ -357,4 +374,5 @@ fn formats_member_subtitles_and_role_dropdown_options() {
         ]
     );
     assert!(step_down.iter().all(|o| o.hint.is_some()));
+    Ok(())
 }

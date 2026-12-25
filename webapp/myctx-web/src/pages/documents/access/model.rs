@@ -21,9 +21,9 @@ pub(super) fn merge_effective_people(
     let mut map: BTreeMap<String, EffectivePerson> = BTreeMap::new();
     doc.members.iter().for_each(|m| {
         map.insert(
-            m.member.clone(),
+            m.member.as_str().to_string(),
             EffectivePerson {
-                username: m.member.clone(),
+                username: m.member.as_str().to_string(),
                 effective_role: m.role,
                 direct_role: Some(m.role),
                 direct_from_version: Some(m.from_version),
@@ -47,9 +47,9 @@ pub(super) fn merge_effective_people(
                 circle_cap
             };
             let entry = map
-                .entry(cm.member.clone())
+                .entry(cm.member.as_str().to_string())
                 .or_insert_with(|| EffectivePerson {
-                    username: cm.member.clone(),
+                    username: cm.member.as_str().to_string(),
                     effective_role: inherited,
                     direct_role: None,
                     direct_from_version: None,
@@ -58,7 +58,9 @@ pub(super) fn merge_effective_people(
             if inherited > entry.effective_role {
                 entry.effective_role = inherited;
             }
-            entry.via_circles.push((linked.circle.clone(), inherited));
+            entry
+                .via_circles
+                .push((linked.circle.as_str().to_string(), inherited));
         });
     });
 

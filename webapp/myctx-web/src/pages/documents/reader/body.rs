@@ -50,13 +50,14 @@ pub(super) fn ReaderDocActionBar(
                     }
                     .into_any(),
                     None => {
-                        let cur_space = doc_state
-                            .get()
-                            .and_then(Result::ok)
-                            .map(|d| d.space)
+                        let cur_space = doc_state.get().and_then(Result::ok).map(|d| d.space);
+                        let is_personal = cur_space
+                            .as_ref()
+                            .is_some_and(|sp| *sp == username_store.get_value());
+                        let sp_for_click = cur_space.clone();
+                        let cur_space_label = cur_space
+                            .map(SpaceName::into_inner)
                             .unwrap_or_default();
-                        let is_personal = cur_space == username_store.get_value();
-                        let sp_for_click = SpaceName::try_new(cur_space.clone()).ok();
                         view! {
                             <nav class="topbar-breadcrumbs" aria-label="Document location">
                                 <button
@@ -77,7 +78,7 @@ pub(super) fn ReaderDocActionBar(
                                     }
                                 >
                                     <Icon name=if is_personal { IconName::User } else { IconName::Users } size=IconSize::Sm />
-                                    <span>{cur_space}</span>
+                                    <span>{cur_space_label}</span>
                                 </button>
                             </nav>
                         }

@@ -286,14 +286,9 @@ pub fn RelationsPanel(
         let Some(alive_tok) = alive.token() else {
             return;
         };
-        let Ok(relation) = LinkRelation::try_new(target.relation) else {
-            let _ = on_flash.try_run(FlashMessage::err("Invalid link relation."));
-            set_pending_unlink.set(None);
-            return;
-        };
         let req = DeleteDocumentLinkRequest {
             to_id: target.to_id,
-            relation,
+            relation: target.relation,
             direction: Some(target.direction),
             reason: None,
         };
@@ -331,7 +326,7 @@ pub fn RelationsPanel(
             .map(|doc| DocPickerOption {
                 id: doc.id,
                 title: doc.title,
-                meta: doc.space,
+                meta: doc.space.into_inner(),
                 badge: Some(format!("v{}", doc.version)),
                 disabled: false,
             })
@@ -357,7 +352,7 @@ pub fn RelationsPanel(
             title: format!("Remove link to \"{}\"?", p.title),
             body: format!(
                 "Removes the \"{}\" link. The document is not deleted.",
-                relation_label(&p.relation)
+                relation_label(p.relation.as_str())
             ),
             confirm_label: "Remove Link".to_string(),
             danger: true,
@@ -466,7 +461,7 @@ pub fn RelationsPanel(
                                                                 .get_untracked()
                                                                 .into_iter()
                                                                 .find(|d| d.id == did)
-                                                                .map(|d| (d.id, d.title, d.space));
+                                                                .map(|d| (d.id, d.title, d.space.into_inner()));
                                                             if let Some(target) = picked {
                                                                 search_timer.clear();
                                                                 search_gen.bump();
@@ -557,7 +552,7 @@ pub fn RelationsPanel(
                                                 let rel_pill = format!(
                                                     "{} {}",
                                                     if link.direction == DocumentLinkDirection::Outgoing { "\u{2192}" } else { "\u{2190}" },
-                                                    relation_label(&link.relation).to_ascii_lowercase()
+                                                    relation_label(link.relation.as_str()).to_ascii_lowercase()
                                                 );
                                                 let dir = link.direction;
                                                 let is_outgoing = link.direction == DocumentLinkDirection::Outgoing;
@@ -571,7 +566,7 @@ pub fn RelationsPanel(
                                                     format_relative_past_ts(link.document.updated_at);
                                                 let updated_iso = format_ts_iso(link.document.updated_at);
                                                 let ver = link.document.version;
-                                                let sp = link.document.space;
+                                                let sp = link.document.space.into_inner();
                                                 let note_text = link.note;
                                                 let created_by = link.created_by;
                                                 let created_at = format_ts_iso(link.created_at);
@@ -747,7 +742,7 @@ fn render_related_group(
                                     </span>
                                 </span>
                                 <span class="item-meta">
-                                    <code class="item-space">{r.space}</code>
+                                    <code class="item-space">{r.space.into_inner()}</code>
                                     {(!shared_tags.is_empty()).then(|| view! {
                                         " "
                                         <span class="meta-sep" aria-hidden="true">"\u{00B7}"</span>

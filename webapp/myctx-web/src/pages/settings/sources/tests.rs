@@ -18,7 +18,7 @@ fn sample_source(id: SourceUuid, kind: SourceKindWire) -> SourceView {
         only_matching_rules: false,
         save_attachments: true,
         max_initial_messages: 50,
-        poll_interval_secs: 300,
+        poll_interval: std::time::Duration::from_secs(300),
         sync_mode: SyncModeWire::Manual,
         base_url: (kind == SourceKindWire::Paperless)
             .then(|| "https://paperless.example.com".to_string()),

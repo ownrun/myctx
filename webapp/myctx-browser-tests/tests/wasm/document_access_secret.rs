@@ -27,7 +27,7 @@ async fn delayed_full_body_load_does_not_wipe_unsaved_secret_edits_archive_disab
 
     page.route_json("**/api/me", signed_in_secrets_me()?)
         .await?;
-    page.route_json("**/api/content/overview*", empty_overview())
+    page.route_json("**/api/content/overview*", empty_overview()?)
         .await?;
     page.route_json("**/api/secret-approvals*", empty_secret_approvals())
         .await?;
@@ -42,7 +42,11 @@ async fn delayed_full_body_load_does_not_wipe_unsaved_secret_edits_archive_disab
             let offset = req.query_param("body_offset").filter(|s| !s.is_empty());
             if offset.is_some() {
                 drop(rx.wait_for(|released| *released).await);
-                let mut tail = document_detail(doc_id, "alice", "Vault Truncated Doc", " + tail");
+                let Ok(mut tail) =
+                    document_detail(doc_id, "alice", "Vault Truncated Doc", " + tail")
+                else {
+                    return RouteAction::Abort;
+                };
                 tail.body_total_chars = 19;
                 tail.body_offset = 12;
                 tail.created_at = myctx_browser_tests::fixtures::utc_ts(2026, 12, 20, 0, 0, 0);
@@ -54,7 +58,11 @@ async fn delayed_full_body_load_does_not_wipe_unsaved_secret_edits_archive_disab
                 return RouteAction::json(tail);
             }
 
-            let mut head = document_detail(doc_id, "alice", "Vault Truncated Doc", "Initial head");
+            let Ok(mut head) =
+                document_detail(doc_id, "alice", "Vault Truncated Doc", "Initial head")
+            else {
+                return RouteAction::Abort;
+            };
             head.body_total_chars = 19;
             head.body_truncated = true;
             head.next_body_offset = Some(12);
@@ -81,7 +89,7 @@ async fn delayed_full_body_load_does_not_wipe_unsaved_secret_edits_archive_disab
 
     page.route_json(
         format!("**/api/content/documents/{doc_id}/secret/reveal"),
-        secret_reveal_response(doc_id, 1, json!({ "api_key": "old-value" })),
+        secret_reveal_response(doc_id, 1, json!({ "api_key": "old-value" }))?,
     )
     .await?;
 
@@ -136,7 +144,7 @@ async fn access_panel_merges_circle_inherited_people_and_confirms_circle_unlink(
 
     page.route_json("**/api/me", signed_in_secrets_me()?)
         .await?;
-    page.route_json("**/api/content/overview*", vault_overview())
+    page.route_json("**/api/content/overview*", vault_overview()?)
         .await?;
     page.route_json(
         "**/api/circles*",
@@ -145,11 +153,15 @@ async fn access_panel_merges_circle_inherited_people_and_confirms_circle_unlink(
                 "family",
                 "Household",
                 vec![
-                    circle_member_view("alice", myctx_types::AclRole::Owner),
-                    circle_member_view("lee", myctx_types::AclRole::Write),
+                    circle_member_view("alice", myctx_types::AclRole::Owner)?,
+                    circle_member_view("lee", myctx_types::AclRole::Write)?,
                 ],
-            )],
-            known_users: vec!["alice".to_string(), "bob".to_string(), "lee".to_string()],
+            )?],
+            known_users: vec![
+                myctx_types::Username::try_new("alice")?,
+                myctx_types::Username::try_new("bob")?,
+                myctx_types::Username::try_new("lee")?,
+            ],
         },
     )
     .await?;
@@ -157,7 +169,7 @@ async fn access_panel_merges_circle_inherited_people_and_confirms_circle_unlink(
         .await?;
     page.route_json(
         format!("**/api/content/documents/{doc_id}*"),
-        household_vault_doc(doc_id, file1, file2),
+        household_vault_doc(doc_id, file1, file2)?,
     )
     .await?;
 
@@ -208,7 +220,7 @@ async fn secret_panel_auto_loads_versions_and_restores_v1_behind_confirm_modal()
 
     page.route_json("**/api/me", signed_in_secrets_me()?)
         .await?;
-    page.route_json("**/api/content/overview*", vault_overview())
+    page.route_json("**/api/content/overview*", vault_overview()?)
         .await?;
     page.route_json("**/api/secret-approvals*", empty_secret_approvals())
         .await?;
@@ -216,7 +228,7 @@ async fn secret_panel_auto_loads_versions_and_restores_v1_behind_confirm_modal()
     // Register general document route before specific secret sub-routes (LIFO).
     page.route_json(
         format!("**/api/content/documents/{doc_id}*"),
-        household_vault_doc(doc_id, file1, file2),
+        household_vault_doc(doc_id, file1, file2)?,
     )
     .await?;
 
@@ -317,11 +329,13 @@ async fn secret_panel_auto_loads_versions_and_restores_v1_behind_confirm_modal()
             } else {
                 json!({ "pin": "2222" })
             };
-            let mut resp = secret_reveal_response(doc_id, ver, data);
-            resp.space = "family".to_string();
-            resp.latest_version = 2;
-            resp.is_historical = ver != 2;
-            RouteAction::json(resp)
+            RouteAction::from_result((|| -> Result<RouteAction> {
+                let mut resp = secret_reveal_response(doc_id, ver, data)?;
+                resp.space = myctx_types::SpaceName::try_new("family")?;
+                resp.latest_version = 2;
+                resp.is_historical = ver != 2;
+                Ok(RouteAction::json(resp))
+            })())
         },
     )
     .await?;
@@ -383,7 +397,7 @@ async fn secret_panel_creates_new_secret_validates_duplicate_keys_and_saves() ->
 
     page.route_json("**/api/me", signed_in_secrets_me()?)
         .await?;
-    page.route_json("**/api/content/overview*", vault_overview())
+    page.route_json("**/api/content/overview*", vault_overview()?)
         .await?;
     page.route_json("**/api/secret-approvals*", empty_secret_approvals())
         .await?;
@@ -406,7 +420,10 @@ async fn secret_panel_creates_new_secret_validates_duplicate_keys_and_saves() ->
                 return RouteAction::Continue;
             }
             let saved = has_secret_doc.load(Ordering::Acquire);
-            let mut doc = document_detail(doc_id, "alice", "Bank Login", "Account details.");
+            let Ok(mut doc) = document_detail(doc_id, "alice", "Bank Login", "Account details.")
+            else {
+                return RouteAction::Abort;
+            };
             doc.has_secret = saved;
             doc.secret_version = saved.then_some(1);
             doc.can_reveal_secret = true;

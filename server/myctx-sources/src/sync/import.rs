@@ -8,7 +8,7 @@ use myctx_core::db::{DbPools, TxContext, UploadTarget};
 use myctx_core::error::{AppError, McpErrorCode};
 use myctx_core::types::AuthUser;
 use myctx_core::validated::{AuthScope, DocumentUuid, McpAuditReason, SourceUuid, SpaceName};
-use myctx_core::{RowEntityUuid, RowTimestamp};
+use myctx_core::{RowEntityUuid, RowTimestamp, RowValidated};
 use sha2::{Digest as _, Sha256};
 use sqlx::Row;
 
@@ -779,7 +779,7 @@ pub async fn query_source_import_stats(
                             .push(SourceImportedEmailSummary {
                                 id: row.entity_uuid("id")?,
                                 title: row.get("title"),
-                                space: row.get("space"),
+                                space: row.validated("space")?,
                                 updated_at: row.timestamp("updated_at"),
                                 link_count: row.get("link_count"),
                             });
@@ -816,12 +816,12 @@ pub struct CommonImportParams {
 pub enum ImportPreflight {
     Archived {
         id: DocumentUuid,
-        space: String,
+        space: SpaceName,
         title: String,
     },
     Existing {
         id: DocumentUuid,
-        space: String,
+        space: SpaceName,
         title: String,
     },
     ReadyToUpdate {
@@ -837,7 +837,7 @@ pub enum ImportPreflight {
 struct ExistingDocumentRow {
     id: DocumentUuid,
     version: i32,
-    space: String,
+    space: SpaceName,
     title: String,
     archived: bool,
     my_access: i16,
@@ -859,18 +859,18 @@ pub struct OnDemandDocumentMeta<'a> {
 pub enum OnDemandDocumentUpsert {
     ArchivedSkip {
         id: DocumentUuid,
-        space: String,
+        space: SpaceName,
         title: String,
     },
     Existing {
         id: DocumentUuid,
-        space: String,
+        space: SpaceName,
         title: String,
         link_added: bool,
     },
     Created {
         id: DocumentUuid,
-        space: String,
+        space: SpaceName,
         title: String,
     },
 }
@@ -923,7 +923,7 @@ async fn query_existing_document_in_tx(
         Ok(ExistingDocumentRow {
             id: r.entity_uuid("id")?,
             version: r.get("version"),
-            space: r.get("space"),
+            space: r.validated("space")?,
             title: r.get("title"),
             archived: r.get("archived"),
             my_access: r.get("my_access"),
@@ -1122,7 +1122,7 @@ pub async fn upsert_on_demand_document_in_tx(
             return Err(AppError::Conflict(meta.concurrent_conflict_msg.to_string()));
         };
         let id: DocumentUuid = row.entity_uuid("id")?;
-        let space: String = row.get("space");
+        let space: SpaceName = row.validated("space")?;
         let title: String = row.get("title");
         let my_access: i16 = row.get("my_access");
         let link_added = apply_link_to_existing_in_tx(
@@ -1143,7 +1143,7 @@ pub async fn upsert_on_demand_document_in_tx(
 
     Ok(OnDemandDocumentUpsert::Created {
         id: inserted_row.entity_uuid("id")?,
-        space: inserted_row.get("space"),
+        space: inserted_row.validated("space")?,
         title: inserted_row.get("title"),
     })
 }
@@ -1392,7 +1392,7 @@ async fn update_existing_thread_in_tx(
         ));
     };
     let document_id: DocumentUuid = row.entity_uuid("id")?;
-    let space: String = row.get("space");
+    let space: SpaceName = row.validated("space")?;
     let title: String = row.get("title");
 
     let attachments_saved =

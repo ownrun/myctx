@@ -1,4 +1,4 @@
-use myctx_types::DocumentUuid;
+use myctx_types::{CircleName, DocumentUuid, SpaceName, Username};
 use myctx_wire::Timestamp;
 use myctx_wire::circles::{AclRole, CircleAccess, CircleMemberView, CircleView};
 use myctx_wire::content::ContentDocumentDetailResponse;
@@ -13,7 +13,7 @@ fn sample_doc(
 ) -> anyhow::Result<ContentDocumentDetailResponse> {
     Ok(ContentDocumentDetailResponse {
         id: DocumentUuid::from_non_nil(Uuid::from_u128(1))?,
-        space: "alice".to_string(),
+        space: SpaceName::try_new("alice")?,
         title: "Home Insurance".to_string(),
         body: String::new(),
         body_total_chars: 0,
@@ -40,9 +40,9 @@ fn sample_doc(
     })
 }
 
-fn sample_circle(name: &str, members: Vec<(&str, AclRole)>) -> CircleView {
-    CircleView {
-        name: name.to_string(),
+fn sample_circle(name: &str, members: Vec<(&str, AclRole)>) -> anyhow::Result<CircleView> {
+    Ok(CircleView {
+        name: CircleName::try_new(name)?,
         description: String::new(),
         auto_co_own: false,
         my_role: AclRole::Owner,
@@ -51,13 +51,15 @@ fn sample_circle(name: &str, members: Vec<(&str, AclRole)>) -> CircleView {
         created_at: Timestamp::UNIX_EPOCH,
         members: members
             .into_iter()
-            .map(|(m, role)| CircleMemberView {
-                member: m.to_string(),
-                role,
-                joined_at: Timestamp::UNIX_EPOCH,
+            .map(|(m, role)| {
+                Ok(CircleMemberView {
+                    member: Username::try_new(m)?,
+                    role,
+                    joined_at: Timestamp::UNIX_EPOCH,
+                })
             })
-            .collect(),
-    }
+            .collect::<anyhow::Result<Vec<_>>>()?,
+    })
 }
 
 #[test]
@@ -72,29 +74,29 @@ fn merge_effective_people_combines_direct_and_circle_caps_and_sorts_self_first()
     let doc = sample_doc(
         vec![
             DocumentMemberView {
-                member: "bob".to_string(),
+                member: Username::try_new("bob")?,
                 role: AclRole::Owner,
                 from_version: 1,
             },
             DocumentMemberView {
-                member: "alice".to_string(),
+                member: Username::try_new("alice")?,
                 role: AclRole::Owner,
                 from_version: 1,
             },
             DocumentMemberView {
-                member: "lee".to_string(),
+                member: Username::try_new("lee")?,
                 role: AclRole::Read,
                 from_version: 2,
             },
         ],
         vec![
             DocumentCircleView {
-                circle: "household".to_string(),
+                circle: CircleName::try_new("household")?,
                 access: CircleAccess::Write,
                 from_version: 2,
             },
             DocumentCircleView {
-                circle: "tax".to_string(),
+                circle: CircleName::try_new("tax")?,
                 access: CircleAccess::Read,
                 from_version: 2,
             },
@@ -108,11 +110,11 @@ fn merge_effective_people_combines_direct_and_circle_caps_and_sorts_self_first()
                 ("harvey", AclRole::Read),
                 ("mom", AclRole::Owner),
             ],
-        ),
+        )?,
         sample_circle(
             "tax",
             vec![("lee", AclRole::Owner), ("dad", AclRole::Write)],
-        ),
+        )?,
     ];
 
     let merged = merge_effective_people(&doc, &circles, "alice");

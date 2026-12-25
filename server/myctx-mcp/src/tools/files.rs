@@ -206,7 +206,7 @@ pub async fn get_file(
             created_by: meta.raw.created_by,
             created_at: meta.raw.created_at,
         },
-        space: meta.space,
+        space: meta.space.into_inner(),
         document_title: meta.document_title,
         document_archived: meta.document_archived,
         download_url: token.as_ref().map(|_| format!("{base}/f/{file_id}")),
@@ -355,12 +355,12 @@ pub async fn upload_file(
             mime_type: uploaded.mime_type,
             storage: uploaded.storage,
             size_bytes: Some(uploaded.size_bytes),
-            checksum: uploaded.checksum,
+            checksum: uploaded.checksum.into_inner(),
             external_uri: uploaded.external_uri,
             created_by: uploaded.created_by,
             created_at: uploaded.created_at,
         },
-        space: uploaded.space,
+        space: uploaded.space.into_inner(),
         replaced_file_id: uploaded.replaced_file_id,
     };
 

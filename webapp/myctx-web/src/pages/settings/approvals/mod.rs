@@ -711,10 +711,10 @@ pub fn SecretApprovalsView(
                                                             >
                                                                 <bdi>{title}</bdi>
                                                             </a>
-                                                            {sp.filter(|s| !s.trim().is_empty()).map(|s| view! {
+                                                            {sp.map(|s| view! {
                                                                 <>
                                                                     <span class="approval-origin-sep" aria-hidden="true">"/"</span>
-                                                                    <span><bdi>{s}</bdi></span>
+                                                                    <span><bdi>{s.into_inner()}</bdi></span>
                                                                 </>
                                                             })}
                                                         </>
@@ -859,7 +859,7 @@ pub fn SecretApprovalsView(
                                             })}
                                             <div class="approval-detail-row">
                                                 <span class="approval-detail-key">"Provider"</span>
-                                                <span class="approval-detail-val mono-wrap"><bdi>{row.issuer.clone()}</bdi></span>
+                                                <span class="approval-detail-val mono-wrap"><bdi>{row.issuer.as_str().to_string()}</bdi></span>
                                             </div>
                                             {row.granted_at.map(|g| {
                                                 let formatted = format_deadline_ts(g);
@@ -1028,7 +1028,11 @@ pub fn SecretApprovalsView(
                                                     let doc_id = first.document_id;
                                                     let doc_href = format!("/?document={doc_id}");
                                                     let title = first.title.clone();
-                                                    let space = first.space.clone().unwrap_or_default();
+                                                    let space = first
+                                                        .space
+                                                        .as_ref()
+                                                        .map(|s| s.as_str().to_string())
+                                                        .unwrap_or_default();
                                                     view! {
                                                         <div class="subject">
                                                             <div>
@@ -1209,7 +1213,11 @@ pub fn SecretApprovalsView(
                                                             let status_href = format!("/?tab=secrets#approval-{gid}");
                                                             let exp_opt = g.expires_at;
                                                             let doc_title = g.title.clone();
-                                                            let doc_space = g.space.clone().unwrap_or_default();
+                                                            let doc_space = g
+                                                                .space
+                                                                .as_ref()
+                                                                .map(|s| s.as_str().to_string())
+                                                                .unwrap_or_default();
                                                             let sec_label = secret_label(&g);
                                                             let ag_label = agent_label(&g);
                                                             let is_file = g.file_id.is_some();
@@ -1231,7 +1239,7 @@ pub fn SecretApprovalsView(
                                                                     if g.can_remember {
                                                                         g.client_id.clone()
                                                                     } else {
-                                                                        g.issuer.clone()
+                                                                        g.issuer.as_str().to_string()
                                                                     }
                                                                 });
                                                             view! {
@@ -1458,7 +1466,12 @@ pub fn SecretApprovalsView(
                                                 let doc_id = g.first.document_id;
                                                 let doc_href = format!("/?document={doc_id}");
                                                 let doc_title = g.first.title.clone();
-                                                let doc_space = g.first.space.clone().unwrap_or_default();
+                                                let doc_space = g
+                                                    .first
+                                                    .space
+                                                    .as_ref()
+                                                    .map(|s| s.as_str().to_string())
+                                                    .unwrap_or_default();
                                                 let is_file = g.first.file_id.is_some();
                                                 let extra = g.related.len().saturating_sub(3);
                                                 view! {

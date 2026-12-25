@@ -6,7 +6,7 @@ use anyhow::Context as _;
 use jiff::Timestamp;
 use jiff::civil::date;
 use myctx_core::error::{AppError, McpErrorCode};
-use myctx_core::validated::{DocumentUuid, SourceUuid, UserId};
+use myctx_core::validated::{DocumentUuid, PaperlessDocId, SourceUuid, SpaceName, UserId};
 use uuid::Uuid;
 
 use super::cache::{
@@ -325,14 +325,14 @@ fn compute_feed_pagination_advances_strictly_and_prevents_loops() -> Result<()> 
 }
 
 #[test]
-fn classify_email_status_enforces_imported_archived_dismissed_new_precedence() {
+fn classify_email_status_enforces_imported_archived_dismissed_new_precedence() -> Result<()> {
     let document_id = DocumentUuid::now_v7();
     let mut existing = HashMap::new();
     existing.insert(
         "k_imp".to_string(),
         ExistingDocumentInfo {
             id: document_id,
-            space: "alice".to_string(),
+            space: SpaceName::try_new("alice")?,
             archived: false,
             covered_keys: HashSet::new(),
         },
@@ -341,7 +341,7 @@ fn classify_email_status_enforces_imported_archived_dismissed_new_precedence() {
         "k_arch".to_string(),
         ExistingDocumentInfo {
             id: document_id,
-            space: "family".to_string(),
+            space: SpaceName::try_new("family")?,
             archived: true,
             covered_keys: HashSet::new(),
         },
@@ -356,13 +356,13 @@ fn classify_email_status_enforces_imported_archived_dismissed_new_precedence() {
     let (st, id, sp) = classify_email_status(Some("k_imp"), &existing, &dismissed);
     assert_eq!(st, EmailImportStatus::Imported);
     assert_eq!(id, Some(document_id));
-    assert_eq!(sp.as_deref(), Some("alice"));
+    assert_eq!(sp.as_ref().map(SpaceName::as_str), Some("alice"));
 
     // Archived overrides Dismissed
     let (st, id, sp) = classify_email_status(Some("k_arch"), &existing, &dismissed);
     assert_eq!(st, EmailImportStatus::Archived);
     assert_eq!(id, Some(document_id));
-    assert_eq!(sp.as_deref(), Some("family"));
+    assert_eq!(sp.as_ref().map(SpaceName::as_str), Some("family"));
 
     // Dismissed when not in context.documents
     let (st, id, sp) = classify_email_status(Some("k_dis"), &existing, &dismissed);
@@ -379,6 +379,7 @@ fn classify_email_status_enforces_imported_archived_dismissed_new_precedence() {
         classify_email_status(None, &existing, &dismissed).0,
         EmailImportStatus::New
     );
+    Ok(())
 }
 
 #[test]
@@ -508,7 +509,7 @@ fn fair_per_source_quota_preserves_quiet_mailbox_and_computes_accurate_new_count
         "noisy-30".to_string(),
         ExistingDocumentInfo {
             id: DocumentUuid::now_v7(),
-            space: "alice".to_string(),
+            space: SpaceName::try_new("alice")?,
             archived: false,
             covered_keys: HashSet::new(),
         },
@@ -706,14 +707,15 @@ fn unified_feed_merges_and_annotates_imap_and_paperless_hits() -> Result<()> {
     let imap_id = SourceUuid::now_v7();
     let pl_id = SourceUuid::now_v7();
     let dt_pl = "2026-12-20T09:00:00Z".parse::<Timestamp>()?;
-    let pl_key = format_paperless_external_key(pl_id, 418);
+    let pl_doc_id = PaperlessDocId::try_new(418)?;
+    let pl_key = format_paperless_external_key(pl_id, pl_doc_id);
 
     let imap_hit = make_raw_hit(imap_id, "Personal Gmail", 5, 18, "imap-key-5")?;
     let pl_hit = RawFeedHit {
         source_id: pl_id,
         source_name: "Home Paperless".to_string(),
         payload: RawFeedHitPayload::Paperless(PaperlessDocumentSummary {
-            doc_id: 418,
+            doc_id: pl_doc_id,
             title: "2025 Federal Tax Return".to_string(),
             correspondent: Some("IRS".to_string()),
             document_type: Some("Tax Return".to_string()),
@@ -755,7 +757,7 @@ fn unified_feed_merges_and_annotates_imap_and_paperless_hits() -> Result<()> {
     assert_eq!(counts.new, 1);
     assert_eq!(counts.dismissed, 1);
     assert_eq!(messages[0].kind, SourceKind::Paperless);
-    assert_eq!(messages[0].doc_id, Some(418));
+    assert_eq!(messages[0].doc_id, Some(pl_doc_id));
     assert_eq!(messages[0].correspondent.as_deref(), Some("IRS"));
     assert_eq!(
         messages[0].external_uri.as_deref(),
@@ -995,11 +997,12 @@ fn union_find_groups_multi_reply_chains_and_subject_fallbacks_within_source_only
     )?;
 
     // 4. Paperless document with matching title -> NEVER grouped!
+    let pl_doc_99 = PaperlessDocId::try_new(99)?;
     let pl_hit = RawFeedHit {
         source_id: pl_id,
         source_name: "Paperless".to_string(),
         payload: RawFeedHitPayload::Paperless(PaperlessDocumentSummary {
-            doc_id: 99,
+            doc_id: pl_doc_99,
             title: "Well-Visit Summary".to_string(),
             correspondent: Some("Clinic".to_string()),
             document_type: None,
@@ -1008,7 +1011,7 @@ fn union_find_groups_multi_reply_chains_and_subject_fallbacks_within_source_only
             archive_serial_number: None,
             original_file_name: Some("visit.pdf".to_string()),
         }),
-        external_key: Some(format_paperless_external_key(pl_id, 99)),
+        external_key: Some(format_paperless_external_key(pl_id, pl_doc_99)),
     };
 
     let grouped = group_email_threads(
@@ -1305,7 +1308,7 @@ fn thread_aware_import_status_bubbles_new_replies_and_tracks_imported_threads() 
         k1.clone(),
         ExistingDocumentInfo {
             id: document_id,
-            space: "family".to_string(),
+            space: SpaceName::try_new("family")?,
             archived: false,
             covered_keys: HashSet::new(),
         },
@@ -1336,7 +1339,7 @@ fn thread_aware_import_status_bubbles_new_replies_and_tracks_imported_threads() 
         thread_id,
         ExistingDocumentInfo {
             id: document_id,
-            space: "family".to_string(),
+            space: SpaceName::try_new("family")?,
             archived: false,
             covered_keys: [k1.clone(), k2.clone()].into_iter().collect(),
         },
@@ -1386,7 +1389,7 @@ fn thread_aware_import_status_bubbles_new_replies_and_tracks_imported_threads() 
         k1,
         ExistingDocumentInfo {
             id: document_id,
-            space: "family".to_string(),
+            space: SpaceName::try_new("family")?,
             archived: true,
             covered_keys: HashSet::new(),
         },

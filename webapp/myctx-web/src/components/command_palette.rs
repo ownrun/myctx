@@ -3,7 +3,7 @@ use std::time::Duration;
 
 use leptos::ev;
 use leptos::prelude::*;
-use myctx_types::{DocumentUuid, SpaceName};
+use myctx_types::DocumentUuid;
 use myctx_wire::content::{ContentDocumentSummary, ContentOverviewResponse, SearchMatch};
 
 use crate::api::{ApiClientError, ConsoleApi};
@@ -201,9 +201,6 @@ fn build_nav_targets(
     if let Some(ov) = overview {
         let circles: BTreeSet<&str> = ov.circles.iter().map(|c| c.circle.as_str()).collect();
         ov.spaces.iter().for_each(|sp| {
-            let Ok(space_name) = SpaceName::try_new(sp.space.clone()) else {
-                return;
-            };
             let kind_label = if circles.contains(sp.space.as_str()) {
                 "Circle"
             } else {
@@ -215,7 +212,7 @@ fn build_nav_targets(
                 keywords: format!("space circle personal {}", sp.space),
                 badge: Some(kind_label.to_string()),
                 route: ConsoleRoute::Documents {
-                    space: Some(space_name),
+                    space: Some(sp.space.clone()),
                     query: None,
                     tags: Vec::new(),
                     origin: None,
@@ -954,7 +951,7 @@ pub fn CommandPalette(
                                                             {snippet_view}
                                                         </span>
                                                         <span class="palette-item-meta tabular">
-                                                            <code class="palette-space">{space}</code>
+                                                            <code class="palette-space">{space.into_inner()}</code>
                                                             <span class="palette-when">{updated}</span>
                                                         </span>
                                                     </button>
@@ -1075,15 +1072,19 @@ pub fn CommandPalette(
 
 #[cfg(test)]
 mod tests {
+    use myctx_types::SpaceName;
     use myctx_wire::Timestamp;
     use myctx_wire::content::{AclRole, CircleSummary, SpaceSummary};
 
     use super::*;
 
-    fn sample_doc(title: &str, matches: Option<Vec<SearchMatch>>) -> ContentDocumentSummary {
-        ContentDocumentSummary {
+    fn sample_doc(
+        title: &str,
+        matches: Option<Vec<SearchMatch>>,
+    ) -> anyhow::Result<ContentDocumentSummary> {
+        Ok(ContentDocumentSummary {
             id: DocumentUuid::now_v7(),
-            space: "alice".to_string(),
+            space: SpaceName::try_new("alice")?,
             title: title.to_string(),
             snippet: "Sample snippet".to_string(),
             snippet_segments: None,
@@ -1101,19 +1102,19 @@ mod tests {
             score: None,
             matches,
             match_type: None,
-        }
+        })
     }
 
-    fn sample_overview() -> ContentOverviewResponse {
-        ContentOverviewResponse {
-            allowed_spaces: vec!["alice".to_string(), "family".to_string()],
+    fn sample_overview() -> anyhow::Result<ContentOverviewResponse> {
+        Ok(ContentOverviewResponse {
+            allowed_spaces: vec![SpaceName::try_new("alice")?, SpaceName::try_new("family")?],
             can_access_vault: true,
             total_documents: 3,
             email_count: 1,
             archived_count: 2,
             expiring_soon_count: 1,
             circles: vec![CircleSummary {
-                circle: "family".to_string(),
+                circle: myctx_types::CircleName::try_new("family")?,
                 role: AclRole::Owner,
                 auto_co_own: false,
                 description: "Shared".to_string(),
@@ -1122,24 +1123,24 @@ mod tests {
             }],
             spaces: vec![
                 SpaceSummary {
-                    space: "alice".to_string(),
+                    space: SpaceName::try_new("alice")?,
                     document_count: 2,
                     latest_updated_at: None,
                 },
                 SpaceSummary {
-                    space: "family".to_string(),
+                    space: SpaceName::try_new("family")?,
                     document_count: 1,
                     latest_updated_at: None,
                 },
             ],
             tags: vec![],
-        }
+        })
     }
 
     #[test]
-    fn empty_query_shows_recent_documents_and_jump_targets() {
-        let ov = sample_overview();
-        let recent = vec![sample_doc("Home insurance", None)];
+    fn empty_query_shows_recent_documents_and_jump_targets() -> anyhow::Result<()> {
+        let ov = sample_overview()?;
+        let recent = vec![sample_doc("Home insurance", None)?];
         let entries = build_palette_entries("", Some(&ov), &recent, &[], true, true, true);
 
         assert_eq!(entries[0].section, PaletteSection::Recent);
@@ -1150,11 +1151,12 @@ mod tests {
         assert!(entries.iter().any(|e| e.key == "nav:feed"));
         assert!(entries.iter().any(|e| e.key == "nav:space:family"));
         assert!(entries.iter().any(|e| e.key == "nav:sources"));
+        Ok(())
     }
 
     #[test]
-    fn non_empty_query_expands_search_matches_and_actions() {
-        let ov = sample_overview();
+    fn non_empty_query_expands_search_matches_and_actions() -> anyhow::Result<()> {
+        let ov = sample_overview()?;
         let file_id = myctx_types::FileUuid::now_v7();
         let res = vec![sample_doc(
             "Router",
@@ -1169,7 +1171,7 @@ mod tests {
                     excerpt: None,
                 },
             ]),
-        )];
+        )?];
         let entries = build_palette_entries("wifi", Some(&ov), &[], &res, true, false, true);
 
         let result_count = entries
@@ -1186,23 +1188,25 @@ mod tests {
         assert!(entries.iter().any(
             |e| matches!(&e.kind, PaletteEntryKind::SearchEmail { query } if query == "wifi")
         ));
+        Ok(())
     }
 
     #[test]
-    fn hides_files_nav_when_vault_disabled() {
-        let mut ov = sample_overview();
+    fn hides_files_nav_when_vault_disabled() -> anyhow::Result<()> {
+        let mut ov = sample_overview()?;
         ov.can_access_vault = false;
         let entries = build_palette_entries("", Some(&ov), &[], &[], false, false, false);
         assert!(!entries.iter().any(|e| e.key == "nav:files"));
         assert!(!entries.iter().any(|e| e.key == "nav:secrets"));
         assert!(!entries.iter().any(|e| e.key == "nav:feed"));
         assert!(!entries.iter().any(|e| e.key == "nav:sources"));
+        Ok(())
     }
 
     #[test]
-    fn preserves_explicit_selection_when_live_results_arrive() {
-        let ov = sample_overview();
-        let res = vec![sample_doc("Boiler manual", None)];
+    fn preserves_explicit_selection_when_live_results_arrive() -> anyhow::Result<()> {
+        let ov = sample_overview()?;
+        let res = vec![sample_doc("Boiler manual", None)?];
         let before = build_palette_entries("boiler", Some(&ov), &[], &[], false, false, false);
         let after = build_palette_entries("boiler", Some(&ov), &[], &res, false, false, false);
         let search_all_key = "search-all:boiler";
@@ -1218,5 +1222,6 @@ mod tests {
             resolve_active_key(&after, Some(search_all_key), true).as_deref(),
             Some(search_all_key)
         );
+        Ok(())
     }
 }

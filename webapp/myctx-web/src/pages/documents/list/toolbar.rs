@@ -1,7 +1,7 @@
 use std::collections::BTreeSet;
 
 use leptos::prelude::*;
-use myctx_types::{SourcePrefix, SpaceName};
+use myctx_types::{DocumentSortOrder, OriginFilter, SourcePrefix, SpaceName};
 use myctx_wire::content::{ContentOverviewResponse, TagSummary};
 
 use super::bulk::BulkSelectState;
@@ -18,13 +18,13 @@ pub(super) struct ListRouteSignals {
     pub space: Signal<Option<SpaceName>>,
     pub query: Signal<Option<String>>,
     pub tags: Signal<Vec<String>>,
-    pub origin: Signal<Option<String>>,
+    pub origin: Signal<Option<OriginFilter>>,
     pub source_prefix: Signal<Option<SourcePrefix>>,
-    pub sort: Signal<Option<String>>,
+    pub sort: Signal<Option<DocumentSortOrder>>,
     pub expiring: Signal<bool>,
     pub archived: Signal<bool>,
     pub searching: Memo<bool>,
-    pub effective_sort: Memo<String>,
+    pub effective_sort: Memo<DocumentSortOrder>,
 }
 
 impl ListRouteSignals {
@@ -37,9 +37,9 @@ impl ListRouteSignals {
         next_space: Option<SpaceName>,
         next_query: Option<String>,
         next_tags: Vec<String>,
-        next_origin: Option<String>,
+        next_origin: Option<OriginFilter>,
         next_src: Option<SourcePrefix>,
-        next_sort: Option<String>,
+        next_sort: Option<DocumentSortOrder>,
         next_expiring: bool,
         next_archived: bool,
     ) -> ConsoleRoute {
@@ -122,7 +122,7 @@ pub(super) fn build_toolbar_menus(
     let filter_menu_options = Signal::derive(move || {
         let cur_exp = route.expiring.get();
         let cur_arch = route.archived.get();
-        let cur_origin = route.origin.get().unwrap_or_default();
+        let cur_origin = route.origin.get();
         let selected_tags: BTreeSet<String> = route.tags.get().into_iter().collect();
         let space_lower = route
             .space
@@ -144,23 +144,23 @@ pub(super) fn build_toolbar_menus(
                 .checked(cur_arch),
         ];
         let show_origin_group = sources_enabled
-            || !cur_origin.is_empty()
+            || cur_origin.is_some()
             || overview.get().is_some_and(|o| o.email_count > 0);
         if show_origin_group {
             opts.push(
                 DropdownOption::new("origin:", "All origins")
                     .group("Origin")
-                    .checked(cur_origin.is_empty()),
+                    .checked(cur_origin.is_none()),
             );
             opts.push(
                 DropdownOption::new("origin:note", "Notes & docs")
                     .group("Origin")
-                    .checked(cur_origin == "note"),
+                    .checked(cur_origin == Some(OriginFilter::Note)),
             );
             opts.push(
                 DropdownOption::new("origin:email", "From connectors")
                     .group("Origin")
-                    .checked(cur_origin == "email"),
+                    .checked(cur_origin == Some(OriginFilter::Email)),
             );
         }
         if selected_tags.len() < MAX_FILTER_TAGS {
@@ -186,26 +186,41 @@ pub(super) fn build_toolbar_menus(
         opts
     });
 
-    let sort_label = Signal::derive(move || match route.effective_sort.get().as_str() {
-        "relevance" => "Relevance".to_string(),
-        "created" => "Created".to_string(),
-        "title" => "Title A-Z".to_string(),
-        "expiring" => "Expiring".to_string(),
-        "version" => "Most revised".to_string(),
-        _ => "Updated".to_string(),
+    let sort_label = Signal::derive(move || match route.effective_sort.get() {
+        DocumentSortOrder::Relevance => "Relevance".to_string(),
+        DocumentSortOrder::Created => "Created".to_string(),
+        DocumentSortOrder::Title => "Title A-Z".to_string(),
+        DocumentSortOrder::Expiring => "Expiring".to_string(),
+        DocumentSortOrder::Version => "Most revised".to_string(),
+        DocumentSortOrder::Updated => "Updated".to_string(),
     });
 
     let sort_menu_options = Signal::derive(move || {
         let cur = route.effective_sort.get();
         let mut opts = Vec::new();
         if route.searching.get() {
-            opts.push(DropdownOption::new("relevance", "Relevance").checked(cur == "relevance"));
+            opts.push(
+                DropdownOption::new("relevance", "Relevance")
+                    .checked(cur == DocumentSortOrder::Relevance),
+            );
         }
-        opts.push(DropdownOption::new("updated", "Updated").checked(cur == "updated"));
-        opts.push(DropdownOption::new("created", "Created").checked(cur == "created"));
-        opts.push(DropdownOption::new("title", "Title A-Z").checked(cur == "title"));
-        opts.push(DropdownOption::new("expiring", "Expiring soon").checked(cur == "expiring"));
-        opts.push(DropdownOption::new("version", "Most revised").checked(cur == "version"));
+        opts.push(
+            DropdownOption::new("updated", "Updated").checked(cur == DocumentSortOrder::Updated),
+        );
+        opts.push(
+            DropdownOption::new("created", "Created").checked(cur == DocumentSortOrder::Created),
+        );
+        opts.push(
+            DropdownOption::new("title", "Title A-Z").checked(cur == DocumentSortOrder::Title),
+        );
+        opts.push(
+            DropdownOption::new("expiring", "Expiring soon")
+                .checked(cur == DocumentSortOrder::Expiring),
+        );
+        opts.push(
+            DropdownOption::new("version", "Most revised")
+                .checked(cur == DocumentSortOrder::Version),
+        );
         opts
     });
 
@@ -297,7 +312,7 @@ pub(super) fn build_toolbar_menus(
                 true,
             ));
         } else if let Some(orig) = val.strip_prefix("origin:") {
-            let next_origin = (!orig.is_empty()).then(|| orig.to_string());
+            let next_origin = OriginFilter::parse_case_insensitive(orig);
             let _ = on_emit_route.try_run((
                 route.build_route(
                     route.space.get_untracked(),
@@ -585,7 +600,10 @@ pub(super) fn ActiveFilterChips(
         <Show when=move || has_removable_chips.get()>
             <div class="collection-active-chips" aria-label="Active filters">
                 {move || route.origin.get().map(|orig| {
-                    let label = if orig == "email" { "From connectors" } else { "Notes & docs" };
+                    let label = match orig {
+                        OriginFilter::Email => "From connectors",
+                        OriginFilter::Note => "Notes & docs",
+                    };
                     view! {
                         <ActiveFilterChip
                             label=label

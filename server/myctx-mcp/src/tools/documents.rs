@@ -83,7 +83,11 @@ pub async fn orient(
             Box::pin(async move {
                 let who = load_whoami(tx).await?;
                 let db_user = who.username;
-                let allowed_spaces = who.allowed_spaces;
+                let allowed_spaces: Vec<String> = who
+                    .allowed_spaces
+                    .into_iter()
+                    .map(SpaceName::into_inner)
+                    .collect();
 
                 let circle_rows = load_my_circles(tx).await?;
                 let (mut members_by_circle, _) =
@@ -93,16 +97,16 @@ pub async fn orient(
                     .into_iter()
                     .map(|r| {
                         let members = members_by_circle
-                            .remove(&r.circle)
+                            .remove(r.circle.as_str())
                             .unwrap_or_default()
                             .into_iter()
                             .map(|m| CircleMemberSummary {
-                                member: m.member,
+                                member: m.member.into_inner(),
                                 role: m.role,
                             })
                             .collect();
                         CircleSummary {
-                            name: r.circle,
+                            name: r.circle.into_inner(),
                             description: r.description,
                             my_role: r.role,
                             auto_co_own: r.auto_co_own,
@@ -327,7 +331,7 @@ pub async fn search_documents(
             let my_access = r.my_access;
             SearchHit {
                 id: r.id,
-                space: r.space,
+                space: r.space.into_inner(),
                 title: r.title,
                 snippet: if expiring_only { None } else { r.snippet },
                 tags: r.tags,
@@ -471,10 +475,10 @@ pub async fn get_document(
     let map_link = |l: myctx_store::documents::DocumentLinkDetailRow| DocumentLinkEntry {
         document_id: l.document_id,
         title: l.title,
-        space: l.space,
+        space: l.space.into_inner(),
         external_key: l.external_key,
         archived: l.archived_at.is_some(),
-        relation: l.relation,
+        relation: l.relation.into_inner(),
         note: l.note,
     };
     let outgoing: Vec<DocumentLinkEntry> = rec.outgoing_links.into_iter().map(map_link).collect();
@@ -487,7 +491,7 @@ pub async fn get_document(
 
     let document = GetDocumentOutput {
         id: rec.id,
-        space: rec.space,
+        space: rec.space.into_inner(),
         my_access: rec.my_access,
         title: rec.title,
         body: rec.body,
@@ -943,8 +947,8 @@ async fn move_document_space(
     json_success(&MoveDocumentSpaceOutput {
         id: moved.document_id,
         title: moved.title,
-        from_space: moved.from_space,
-        to_space: moved.to_space,
+        from_space: moved.from_space.into_inner(),
+        to_space: moved.to_space.into_inner(),
         version: moved.version,
         changed: moved.changed,
         audit_redaction: moved.audit_redaction.unwrap_or("none"),
@@ -1053,7 +1057,7 @@ async fn archive_document(
         target: "document",
         id: ArchiveTargetId::Document(res.id),
         document_id: None,
-        space: Some(res.space),
+        space: Some(res.space.into_inner()),
         title: Some(res.title),
         filename: None,
         version: Some(res.version),
@@ -1131,7 +1135,7 @@ async fn restore_document(
                 target: "document",
                 id: ArchiveTargetId::Document(res.id),
                 document_id: None,
-                space: Some(res.space),
+                space: Some(res.space.into_inner()),
                 title: Some(res.title),
                 filename: None,
                 version: Some(res.version),

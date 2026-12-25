@@ -65,7 +65,12 @@ pub fn AccessPanel(
             }
             match res {
                 Ok(resp) => {
-                    let _ = set_known_users.try_set(resp.known_users);
+                    let _ = set_known_users.try_set(
+                        resp.known_users
+                            .into_iter()
+                            .map(Username::into_inner)
+                            .collect(),
+                    );
                     let _ = set_all_circles.try_set(resp.circles);
                 }
                 Err(err) => {
@@ -84,13 +89,13 @@ pub fn AccessPanel(
     // Initialize target_space and clear inline error only when (doc.id, doc.space) changes.
     Effect::new(move || {
         let d = doc.get();
-        let next_key = (d.id, d.space.clone());
+        let next_key = (d.id, d.space.as_str().to_string());
         let changed = last_space_doc_key
             .try_with_value(|prev| prev.as_ref() != Some(&next_key))
             .unwrap_or(true);
         if changed {
             last_space_doc_key.set_value(Some(next_key));
-            set_target_space.set(d.space);
+            set_target_space.set(d.space.into_inner());
             set_panel_error.set(None);
         }
     });
@@ -116,7 +121,12 @@ pub fn AccessPanel(
     });
 
     let available_users = Memo::new(move |_| {
-        let direct: Vec<String> = doc.get().members.into_iter().map(|m| m.member).collect();
+        let direct: Vec<String> = doc
+            .get()
+            .members
+            .into_iter()
+            .map(|m| m.member.into_inner())
+            .collect();
         known_users
             .get()
             .into_iter()
@@ -125,11 +135,16 @@ pub fn AccessPanel(
     });
 
     let available_circles = Memo::new(move |_| {
-        let linked: Vec<String> = doc.get().circles.into_iter().map(|c| c.circle).collect();
+        let linked: Vec<String> = doc
+            .get()
+            .circles
+            .into_iter()
+            .map(|c| c.circle.into_inner())
+            .collect();
         all_circles
             .get()
             .into_iter()
-            .filter(|c| c.archived_at.is_none() && !linked.iter().any(|l| l == &c.name))
+            .filter(|c| c.archived_at.is_none() && !linked.iter().any(|l| l == c.name.as_str()))
             .collect::<Vec<_>>()
     });
 
@@ -637,8 +652,8 @@ pub fn AccessPanel(
         }
         circles_list.iter().for_each(|c| {
             if c.archived_at.is_none()
-                && (c.my_role.can_write() || c.name == cur)
-                && seen.insert(c.name.clone())
+                && (c.my_role.can_write() || c.name.as_str() == cur.as_str())
+                && seen.insert(c.name.as_str().to_string())
             {
                 let hint = if c.auto_co_own {
                     "Shared circle \u{00B7} Joint ownership"
@@ -646,18 +661,18 @@ pub fn AccessPanel(
                     "Shared circle"
                 };
                 opts.push(
-                    DropdownOption::new(c.name.clone(), c.name.clone())
+                    DropdownOption::new(c.name.as_str(), c.name.as_str())
                         .hint(hint)
                         .icon(IconName::Users)
-                        .checked(is_checked(&c.name)),
+                        .checked(is_checked(c.name.as_str())),
                 );
             }
         });
-        if !cur.is_empty() && seen.insert(cur.clone()) {
+        if !cur.is_empty() && seen.insert(cur.as_str().to_string()) {
             opts.push(
-                DropdownOption::new(cur.clone(), cur.clone())
+                DropdownOption::new(cur.as_str(), cur.as_str())
                     .icon(IconName::Users)
-                    .checked(is_checked(&cur)),
+                    .checked(is_checked(cur.as_str())),
             );
         }
         opts
@@ -720,7 +735,8 @@ pub fn AccessPanel(
             .into_iter()
             .map(|c| {
                 let checked = cur == c.name;
-                let opt = DropdownOption::new(c.name.clone(), c.name).checked(checked);
+                let cname = c.name.into_inner();
+                let opt = DropdownOption::new(cname.clone(), cname).checked(checked);
                 if c.auto_co_own {
                     opt.hint("Joint ownership")
                 } else {
@@ -759,7 +775,7 @@ pub fn AccessPanel(
                                         }
                                     }}
                                 </span>
-                                <span class="row-title"><code>{move || doc.get().space}</code></span>
+                                <span class="row-title"><code>{move || doc.get().space.into_inner()}</code></span>
                             </div>
                             <div class="access-space-desc">
                                 "Moving to a shared circle hides earlier drafts."
@@ -771,7 +787,7 @@ pub fn AccessPanel(
                                 <DropdownMenu
                                     label=Signal::derive(move || {
                                         let t = target_space.get();
-                                        if t.is_empty() { doc.get().space } else { t }
+                                        if t.is_empty() { doc.get().space.into_inner() } else { t }
                                     })
                                     aria_label="Move document to space"
                                     sheet_title="Move to space"
@@ -1005,7 +1021,7 @@ pub fn AccessPanel(
                                 let cname_acc = c.circle.clone();
                                 let cname_rm = c.circle.clone();
                                 let cur_acc = c.access;
-                                let is_home = c.circle == doc_space;
+                                let is_home = c.circle.as_str() == doc_space.as_str();
                                 let row_key = format!("circle:{}", c.circle);
                                 let row_key_rm = row_key.clone();
                                 let acc_opts = Signal::derive(move || {
@@ -1023,7 +1039,7 @@ pub fn AccessPanel(
                                     <div class="flush-row">
                                         <div class="row-main">
                                             <div class="row-title-line">
-                                                <span class="row-title">{c.circle}</span>
+                                                <span class="row-title">{c.circle.into_inner()}</span>
                                                 {is_home.then(|| view! {
                                                     <span class="micro-label">"Home circle"</span>
                                                 })}
@@ -1051,9 +1067,7 @@ pub fn AccessPanel(
                                                                 let Some(new_acc) = CircleAccess::parse_case_insensitive(&val) else {
                                                                     return;
                                                                 };
-                                                                let Ok(circle) = CircleName::try_new(&cname_acc) else {
-                                                                    return;
-                                                                };
+                                                                let circle = cname_acc.clone();
                                                                 let key_busy = format!("circle:{cname_acc}");
                                                                 set_busy_row.set(Some(key_busy));
                                                                 spawn_local(async move {
@@ -1089,7 +1103,7 @@ pub fn AccessPanel(
                                                             on:click=move |_| {
                                                                 set_pending_action.set(Some(
                                                                     PendingAccessAction::UnlinkCircle {
-                                                                        circle: cname_rm.clone(),
+                                                                        circle: cname_rm.as_str().to_string(),
                                                                     },
                                                                 ));
                                                             }

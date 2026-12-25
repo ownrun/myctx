@@ -8,9 +8,9 @@ use myctx_core::db::{DbPools, TxContext};
 use myctx_core::error::{AppError, McpErrorCode, UploadErrorCode};
 use myctx_core::types::{AuthUser, BlobRef, FileStorageKind};
 use myctx_core::validated::{
-    AuditReason, DocumentUuid, FileUuid, Sha256Hex, ShortDescription, UploadFilename,
+    AuditReason, DocumentUuid, FileUuid, Sha256Hex, ShortDescription, SpaceName, UploadFilename,
 };
-use myctx_core::{RowEntityUuid, RowTimestamp};
+use myctx_core::{RowEntityUuid, RowTimestamp, RowValidated};
 use serde::Serialize;
 use sqlx::Row;
 use uuid::Uuid;
@@ -52,12 +52,12 @@ pub struct DirectUploadRequest {
 pub struct UploadedFileResult {
     pub file_id: FileUuid,
     pub document_id: DocumentUuid,
-    pub space: String,
+    pub space: SpaceName,
     pub filename: String,
     pub description: String,
     pub mime_type: String,
     pub size_bytes: u64,
-    pub checksum: String,
+    pub checksum: Sha256Hex,
     pub storage: FileStorageKind,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub external_uri: Option<String>,
@@ -172,9 +172,9 @@ pub async fn verify_upload_preflight(
 pub async fn lock_active_writable_document(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     document_id: DocumentUuid,
-) -> Result<String, AppError> {
+) -> Result<SpaceName, AppError> {
     let check_meta =
-        async |tx: &mut sqlx::Transaction<'_, sqlx::Postgres>| -> Result<(String, bool), AppError> {
+        async |tx: &mut sqlx::Transaction<'_, sqlx::Postgres>| -> Result<(SpaceName, bool), AppError> {
             let row = sqlx::query(
                 "SELECT
                space,
@@ -210,7 +210,7 @@ pub async fn lock_active_writable_document(
                     "Target document was archived before upload finished.",
                 ));
             }
-            Ok((row.get("space"), row.get("has_context_write")))
+            Ok((row.validated::<SpaceName>("space")?, row.get("has_context_write")))
         };
 
     let (space, has_context_write) = check_meta(tx).await?;
@@ -235,7 +235,7 @@ pub async fn lock_active_writable_document(
         ));
     };
 
-    Ok(locked_row.get("space"))
+    locked_row.validated("space")
 }
 
 /// A new personal document and its first attachment must commit together.
@@ -269,11 +269,11 @@ impl UploadDestination {
         self,
         tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
         filename: &str,
-    ) -> Result<(DocumentUuid, String), AppError> {
+    ) -> Result<(DocumentUuid, SpaceName), AppError> {
         match self {
             Self::Existing(id) => Ok((id, lock_active_writable_document(tx, id).await?)),
             Self::NewPrivate => {
-                let (raw_id, space): (Uuid, String) = sqlx::query_as(
+                let row = sqlx::query(
                     "INSERT INTO context.documents (space, title, body)
                      VALUES (context.acting_user(), $1, '') RETURNING id, space",
                 )
@@ -281,11 +281,7 @@ impl UploadDestination {
                 .fetch_one(&mut **tx)
                 .await
                 .map_err(AppError::from_sqlx)?;
-                Ok((
-                    DocumentUuid::from_non_nil(raw_id)
-                        .map_err(|err| AppError::Internal(err.into()))?,
-                    space,
-                ))
+                Ok((row.entity_uuid("id")?, row.validated("space")?))
             }
         }
     }
@@ -510,7 +506,7 @@ async fn publish_upload(
         description: row.get("description"),
         mime_type: row.get("mime_type"),
         size_bytes,
-        checksum: row.get("checksum"),
+        checksum: row.validated("checksum")?,
         storage: if uri.is_some() {
             FileStorageKind::Blob
         } else {

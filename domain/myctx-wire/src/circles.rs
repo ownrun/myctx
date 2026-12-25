@@ -14,7 +14,7 @@ pub struct CirclesListQuery {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CirclesListResponse {
     pub circles: Vec<CircleView>,
-    pub known_users: Vec<String>,
+    pub known_users: Vec<Username>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -24,14 +24,14 @@ pub struct CircleEnvelope {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CircleMemberView {
-    pub member: String,
+    pub member: Username,
     pub role: AclRole,
     pub joined_at: Timestamp,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CircleView {
-    pub name: String,
+    pub name: CircleName,
     pub description: String,
     pub auto_co_own: bool,
     pub my_role: AclRole,
@@ -160,7 +160,7 @@ pub struct MoveDocumentSpaceRequest {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct MoveDocumentSpaceResponse {
     pub document_id: DocumentUuid,
-    pub space: String,
+    pub space: SpaceName,
     pub version: i32,
     pub updated_at: Timestamp,
     pub my_access: Option<AclRole>,

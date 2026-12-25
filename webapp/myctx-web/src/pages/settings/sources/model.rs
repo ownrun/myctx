@@ -551,7 +551,7 @@ pub fn build_imap_payload(input: &ImapFormInput) -> Result<SourcePayload, Source
     payload.only_matching_rules = input.only_matching_rules;
     payload.save_attachments = input.save_attachments;
     payload.max_initial_messages = Some(max_initial);
-    payload.poll_interval_secs = Some(poll_interval);
+    payload.poll_interval = Some(std::time::Duration::from_secs(poll_interval));
     payload.sync_mode = Some(input.sync_mode);
     payload.enabled = input.enabled;
     Ok(payload)

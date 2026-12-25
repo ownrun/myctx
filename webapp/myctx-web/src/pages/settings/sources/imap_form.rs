@@ -104,8 +104,8 @@ pub(super) fn ImapSourceEditor(
         .unwrap_or(defaults.max_initial_messages);
     let mut init_poll_interval = initial_source
         .as_ref()
-        .map(|s| s.poll_interval_secs)
-        .unwrap_or(defaults.poll_interval_secs);
+        .map(|s| s.poll_interval.as_secs())
+        .unwrap_or_else(|| defaults.poll_interval.as_secs());
     let mut init_sync_mode = initial_source
         .as_ref()
         .map(|s| s.sync_mode)
@@ -152,8 +152,8 @@ pub(super) fn ImapSourceEditor(
         if let Some(mi) = d.max_initial_messages {
             init_max_initial = mi;
         }
-        if let Some(pi) = d.poll_interval_secs {
-            init_poll_interval = pi;
+        if let Some(pi) = d.poll_interval {
+            init_poll_interval = pi.as_secs();
         }
         if let Some(sm) = d.sync_mode {
             init_sync_mode = sm;
@@ -169,7 +169,7 @@ pub(super) fn ImapSourceEditor(
         || !init_save_attachments
         || init_sync_mode == SyncModeWire::Auto
         || init_max_initial != defaults.max_initial_messages
-        || init_poll_interval != defaults.poll_interval_secs;
+        || init_poll_interval != defaults.poll_interval.as_secs();
     let next_rule_seed = init_rules.iter().map(|r| r.id).max().unwrap_or(0) + 1;
 
     let base_name = init_name.clone();

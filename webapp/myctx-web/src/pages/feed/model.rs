@@ -3,8 +3,9 @@ use std::error::Error;
 use std::fmt;
 
 use myctx_types::{
-    DocumentTitle, DocumentTitleError, DocumentUuid, ExternalKey, LinkRelation, LinkRelationError,
-    ShortDescription, ShortDescriptionError, SourceUuid, SpaceName, SpaceNameError,
+    DocumentTitle, DocumentTitleError, DocumentUuid, ExternalKey, ImapUid, ImapUidValidity,
+    LinkRelation, LinkRelationError, PaperlessDocId, ShortDescription, ShortDescriptionError,
+    SourceUuid, SpaceName, SpaceNameError,
 };
 use myctx_wire::Timestamp;
 use myctx_wire::sources::{
@@ -209,12 +210,12 @@ pub enum FeedItemKey {
     Imap {
         source_id: SourceUuid,
         folder: String,
-        uidvalidity: u32,
-        uid: u32,
+        uidvalidity: Option<ImapUidValidity>,
+        uid: Option<ImapUid>,
     },
     Paperless {
         source_id: SourceUuid,
-        doc_id: u64,
+        doc_id: Option<PaperlessDocId>,
     },
 }
 
@@ -229,7 +230,7 @@ pub enum FeedUndoEntry {
     Paperless {
         hit_key: FeedItemKey,
         source_id: SourceUuid,
-        doc_id: u64,
+        doc_id: PaperlessDocId,
     },
 }
 
@@ -240,8 +241,11 @@ pub(super) struct FeedToast {
     pub(super) open_document_id: Option<DocumentUuid>,
 }
 
-pub fn hit_doc_id(hit: &EmailFeedHitView) -> u64 {
-    hit.doc_id.unwrap_or(u64::from(hit.uid))
+pub fn hit_doc_id(hit: &EmailFeedHitView) -> Option<PaperlessDocId> {
+    hit.doc_id.or_else(|| {
+        hit.uid
+            .and_then(|u| PaperlessDocId::try_new(u64::from(u.get())).ok())
+    })
 }
 
 pub fn hit_key(hit: &EmailFeedHitView) -> FeedItemKey {
@@ -264,8 +268,8 @@ pub fn member_preview_key(source_id: SourceUuid, member: &EmailThreadMemberView)
     FeedItemKey::Imap {
         source_id,
         folder: member.folder.clone(),
-        uidvalidity: member.uidvalidity,
-        uid: member.uid,
+        uidvalidity: Some(member.uidvalidity),
+        uid: Some(member.uid),
     }
 }
 
@@ -273,15 +277,15 @@ pub fn email_preview_key(preview: &GetEmailOutcomeView) -> FeedItemKey {
     FeedItemKey::Imap {
         source_id: preview.source_id,
         folder: preview.folder.clone(),
-        uidvalidity: preview.uidvalidity,
-        uid: preview.uid,
+        uidvalidity: Some(preview.uidvalidity),
+        uid: Some(preview.uid),
     }
 }
 
 pub fn paperless_preview_key(preview: &PaperlessPreviewOutcomeView) -> FeedItemKey {
     FeedItemKey::Paperless {
         source_id: preview.source_id,
-        doc_id: preview.doc_id,
+        doc_id: Some(preview.doc_id),
     }
 }
 
@@ -291,26 +295,17 @@ pub fn resolve_cached_external_key(
     hit: &EmailFeedHitView,
     active_preview: Option<&GetEmailOutcomeView>,
     cache: &HashMap<FeedItemKey, GetEmailOutcomeView>,
-) -> Option<String> {
-    if let Some(ext) = hit
-        .external_key
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-    {
-        return Some(ext.to_string());
+) -> Option<ExternalKey> {
+    if let Some(ext) = hit.external_key.clone() {
+        return Some(ext);
     }
     let expected = hit_key(hit);
     if let Some(prev) = active_preview
         && email_preview_key(prev) == expected
-        && !prev.external_key.trim().is_empty()
     {
         return Some(prev.external_key.clone());
     }
-    cache
-        .get(&expected)
-        .map(|p| p.external_key.clone())
-        .filter(|s| !s.trim().is_empty())
+    cache.get(&expected).map(|p| p.external_key.clone())
 }
 
 pub fn is_email_chain(hit: &EmailFeedHitView) -> bool {
@@ -434,7 +429,7 @@ pub fn apply_thread_import_result(
     covered_keys: &HashSet<FeedItemKey>,
     next_status: EmailImportStatusWire,
     doc_id: DocumentUuid,
-    space: &str,
+    space: &SpaceName,
 ) {
     let src_id = msg.source_id;
     msg.thread_messages.iter_mut().for_each(|m| {
@@ -446,13 +441,13 @@ pub fn apply_thread_import_result(
         if m.existing_document_id.is_none() {
             m.import_status = next_status;
             m.existing_document_id = Some(doc_id);
-            m.existing_space = Some(space.to_string());
+            m.existing_space = Some(space.clone());
         }
     });
     recompute_thread_aggregate(msg);
     if msg.existing_document_id.is_none() {
         msg.existing_document_id = Some(doc_id);
-        msg.existing_space = Some(space.to_string());
+        msg.existing_space = Some(space.clone());
     }
 }
 
@@ -516,11 +511,11 @@ pub(super) struct CustomImportInput<'a> {
 
 #[derive(Debug, Clone)]
 pub(super) struct CustomImportFields {
-    pub(super) space: Option<String>,
-    pub(super) title: Option<String>,
+    pub(super) space: Option<SpaceName>,
+    pub(super) title: Option<DocumentTitle>,
     pub(super) tags: Vec<String>,
     pub(super) link_to_id: Option<DocumentUuid>,
-    pub(super) link_relation: Option<String>,
+    pub(super) link_relation: Option<LinkRelation>,
     pub(super) link_note: Option<String>,
 }
 
@@ -528,11 +523,7 @@ pub(super) fn build_custom_import_fields(
     input: &CustomImportInput<'_>,
 ) -> Result<CustomImportFields, FeedImportError> {
     let space = if !input.target_space.trim().is_empty() {
-        Some(
-            SpaceName::try_new(input.target_space.trim())
-                .map_err(FeedImportError::Space)?
-                .into_inner(),
-        )
+        Some(SpaceName::try_new(input.target_space.trim()).map_err(FeedImportError::Space)?)
     } else {
         None
     };
@@ -540,11 +531,7 @@ pub(super) fn build_custom_import_fields(
     let title = if input.use_custom {
         let trimmed = input.custom_title_raw.trim();
         if !trimmed.is_empty() && trimmed != input.base_title.trim() {
-            Some(
-                DocumentTitle::try_new(trimmed)
-                    .map_err(FeedImportError::Title)?
-                    .into_inner(),
-            )
+            Some(DocumentTitle::try_new(trimmed).map_err(FeedImportError::Title)?)
         } else {
             None
         }
@@ -562,9 +549,8 @@ pub(super) fn build_custom_import_fields(
         let rel = if input.use_custom {
             LinkRelation::try_new(input.link_relation_raw.trim())
                 .map_err(FeedImportError::LinkRelation)?
-                .into_inner()
         } else {
-            "evidence_for".to_string()
+            LinkRelation::try_new("evidence_for").map_err(FeedImportError::LinkRelation)?
         };
         let note = if input.use_custom {
             let trimmed = input.link_note_raw.trim();
@@ -622,7 +608,12 @@ pub(super) async fn dismiss_hit_on_server(
     };
 
     if hit.kind == SourceKindWire::Paperless {
-        let doc_id = hit_doc_id(hit);
+        let Some(doc_id) = hit_doc_id(hit) else {
+            out.error = Some(ApiClientError::local(
+                "Missing Paperless document ID on feed item.",
+            ));
+            return out;
+        };
         match client
             .dismiss_paperless(hit.source_id, &PaperlessTriagePayload { doc_id })
             .await
@@ -646,18 +637,9 @@ pub(super) async fn dismiss_hit_on_server(
                 continue;
             }
             let m_key = member_preview_key(hit.source_id, m);
-            let ext_key = match m
-                .external_key
-                .as_deref()
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-            {
-                Some(k) => k.to_string(),
-                None => match cache
-                    .get(&m_key)
-                    .map(|p| p.external_key.clone())
-                    .filter(|s| !s.trim().is_empty())
-                {
+            let ext_key = match m.external_key.clone() {
+                Some(k) => k,
+                None => match cache.get(&m_key).map(|p| p.external_key.clone()) {
                     Some(k) => k,
                     None => {
                         let prev_req = EmailPreviewPayload {
@@ -679,14 +661,6 @@ pub(super) async fn dismiss_hit_on_server(
                         }
                     }
                 },
-            };
-
-            let ext_key = match ExternalKey::try_new(ext_key) {
-                Ok(k) => k,
-                Err(err) => {
-                    out.error = Some(ApiClientError::local(err.to_string()));
-                    break;
-                }
             };
 
             match client
@@ -719,10 +693,16 @@ pub(super) async fn dismiss_hit_on_server(
     let ext_key = match resolve_cached_external_key(hit, active_preview, cache) {
         Some(k) => k,
         None => {
+            let (Some(uid), Some(uidvalidity)) = (hit.uid, hit.uidvalidity) else {
+                out.error = Some(ApiClientError::local(
+                    "Missing IMAP message UID on feed item.",
+                ));
+                return out;
+            };
             let prev_req = EmailPreviewPayload {
                 folder: hit.folder.clone(),
-                uid: hit.uid,
-                uidvalidity: hit.uidvalidity,
+                uid,
+                uidvalidity,
                 max_body_chars: Some(256),
             };
             match client.preview_source_email(hit.source_id, &prev_req).await {
@@ -736,14 +716,6 @@ pub(super) async fn dismiss_hit_on_server(
                     return out;
                 }
             }
-        }
-    };
-
-    let ext_key = match ExternalKey::try_new(ext_key) {
-        Ok(k) => k,
-        Err(err) => {
-            out.error = Some(ApiClientError::local(err.to_string()));
-            return out;
         }
     };
 

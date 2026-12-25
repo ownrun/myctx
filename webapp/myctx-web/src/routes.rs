@@ -1,6 +1,6 @@
 use myctx_types::{
-    AgentId, ApprovalUuid, CircleName, ConnectionId, DocumentUuid, SecretFieldId, SourcePrefix,
-    SourceUuid, SpaceName, Tag,
+    AgentId, ApprovalUuid, CircleName, ConnectionId, DocumentSortOrder, DocumentUuid, OriginFilter,
+    SecretFieldId, SourcePrefix, SourceUuid, SpaceName, Tag,
 };
 use strum::{AsRefStr, EnumString, IntoStaticStr, VariantArray};
 use url::{Url, form_urlencoded};
@@ -265,9 +265,9 @@ pub enum ConsoleRoute {
         space: Option<SpaceName>,
         query: Option<String>,
         tags: Vec<String>,
-        origin: Option<String>,
+        origin: Option<OriginFilter>,
         source_prefix: Option<SourcePrefix>,
-        sort: Option<String>,
+        sort: Option<DocumentSortOrder>,
         expiring: bool,
         archived: bool,
     },
@@ -296,26 +296,6 @@ pub enum ConsoleRoute {
 }
 
 const MAX_FILTER_TAGS: usize = 10;
-
-fn normalize_origin_query(raw: Option<&str>) -> Option<String> {
-    match raw?.trim().to_ascii_lowercase().as_str() {
-        "note" => Some("note".to_string()),
-        "email" => Some("email".to_string()),
-        _ => None,
-    }
-}
-
-fn normalize_sort_query(raw: Option<&str>) -> Option<String> {
-    match raw?.trim().to_ascii_lowercase().as_str() {
-        "updated" => Some("updated".to_string()),
-        "created" => Some("created".to_string()),
-        "title" => Some("title".to_string()),
-        "expiring" => Some("expiring".to_string()),
-        "version" => Some("version".to_string()),
-        "relevance" => Some("relevance".to_string()),
-        _ => None,
-    }
-}
 
 const MAX_HISTORY_VERSION: i32 = 100_000;
 const MAX_QUERY_LEN: usize = 200;
@@ -400,14 +380,14 @@ impl ConsoleRoute {
                 } else if clean_tags.len() > 1 {
                     ser.append_pair("tags", &clean_tags.join(","));
                 }
-                if let Some(orig) = normalize_origin_query(origin.as_deref()) {
-                    ser.append_pair("origin", &orig);
+                if let Some(orig) = origin {
+                    ser.append_pair("origin", orig.as_str());
                 }
                 if let Some(src) = source_prefix {
                     ser.append_pair("src", src.as_str());
                 }
-                if let Some(s) = normalize_sort_query(sort.as_deref()) {
-                    ser.append_pair("sort", &s);
+                if let Some(s) = sort {
+                    ser.append_pair("sort", s.as_str());
                 }
                 if *expiring && trimmed_q.is_none() {
                     ser.append_pair("expiring", "1");
@@ -833,9 +813,13 @@ impl ConsoleRoute {
                     space: validated_space,
                     query: cleaned_query,
                     tags: parsed_tags,
-                    origin: normalize_origin_query(origin.as_deref()),
+                    origin: origin
+                        .as_deref()
+                        .and_then(OriginFilter::parse_case_insensitive),
                     source_prefix: normalize_source_prefix(src_prefix.as_deref()),
-                    sort: normalize_sort_query(sort.as_deref()),
+                    sort: sort
+                        .as_deref()
+                        .and_then(DocumentSortOrder::parse_case_insensitive),
                     expiring: eff_expiring,
                     archived: archived && !eff_expiring,
                 }
@@ -1142,9 +1126,9 @@ mod tests {
                 space: Some(family.clone()),
                 query: Some("boiler".to_string()),
                 tags: vec!["home".to_string(), "heating".to_string()],
-                origin: Some("note".to_string()),
+                origin: Some(OriginFilter::Note),
                 source_prefix: Some(SourcePrefix::try_new("0194f0a01111")?),
-                sort: Some("version".to_string()),
+                sort: Some(DocumentSortOrder::Version),
                 expiring: false,
                 archived: false,
             },

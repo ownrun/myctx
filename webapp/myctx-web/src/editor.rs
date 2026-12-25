@@ -584,10 +584,10 @@ mod tests {
 
     use super::*;
 
-    fn sample_doc(version: i32, truncated: bool) -> ContentDocumentDetailResponse {
-        ContentDocumentDetailResponse {
+    fn sample_doc(version: i32, truncated: bool) -> anyhow::Result<ContentDocumentDetailResponse> {
+        Ok(ContentDocumentDetailResponse {
             id: DocumentUuid::now_v7(),
-            space: "personal".to_string(),
+            space: myctx_types::SpaceName::try_new("personal")?,
             title: "Original title".to_string(),
             body: "First 50000 chars".to_string(),
             body_total_chars: if truncated { 70_000 } else { 17 },
@@ -611,12 +611,12 @@ mod tests {
             members: Vec::new(),
             circles: Vec::new(),
             files: Vec::new(),
-        }
+        })
     }
 
     #[test]
     fn title_only_edit_on_truncated_document_never_sends_body() -> anyhow::Result<()> {
-        let doc = sample_doc(3, true);
+        let doc = sample_doc(3, true)?;
         let mut ed = EditorState::from_document(&doc);
         ed.enter_edit(&doc);
         assert!(!ed.body_editable);
@@ -631,17 +631,19 @@ mod tests {
     }
 
     #[test]
-    fn edit_then_done_without_changes_sends_no_patch() {
-        let doc = sample_doc(4, true);
+    fn edit_then_done_without_changes_sends_no_patch() -> anyhow::Result<()> {
+        let doc = sample_doc(4, true)?;
         let mut ed = EditorState::from_document(&doc);
         ed.enter_edit(&doc);
         assert!(ed.request_done().is_none());
         assert!(!ed.editing);
+        Ok(())
     }
 
     #[test]
-    fn concurrent_edit_while_patch_in_flight_serializes_against_new_version() {
-        let doc = sample_doc(7, false);
+    fn concurrent_edit_while_patch_in_flight_serializes_against_new_version() -> anyhow::Result<()>
+    {
+        let doc = sample_doc(7, false)?;
         let mut ed = EditorState::from_document(&doc);
         ed.enter_edit(&doc);
 
@@ -649,7 +651,7 @@ mod tests {
         let first = ed.begin_save();
         assert!(first.is_some());
         let Some((rev1, req1)) = first else {
-            return;
+            return Ok(());
         };
         assert_eq!(req1.expected_version, 7);
         assert_eq!(ed.banner, SaveBanner::Saving);
@@ -667,7 +669,7 @@ mod tests {
         assert!(second.is_some());
         assert_eq!(ed.banner, SaveBanner::Saving);
         let Some((rev2, req2)) = second else {
-            return;
+            return Ok(());
         };
         assert_eq!(req2.expected_version, 8);
         assert_eq!(req2.body.as_deref(), Some("Draft 2"));
@@ -679,11 +681,12 @@ mod tests {
         assert!(ed.on_save_ok(rev2, &v9).is_none());
         assert_eq!(ed.banner, SaveBanner::Saved);
         assert_eq!(ed.acked_version, 9);
+        Ok(())
     }
 
     #[test]
-    fn done_stays_in_edit_mode_on_validation_failure_or_conflict() {
-        let doc = sample_doc(2, false);
+    fn done_stays_in_edit_mode_on_validation_failure_or_conflict() -> anyhow::Result<()> {
+        let doc = sample_doc(2, false)?;
         let mut ed = EditorState::from_document(&doc);
         ed.enter_edit(&doc);
 
@@ -701,11 +704,12 @@ mod tests {
         assert!(ed.editing);
         assert_eq!(ed.draft_title, "Recovered title");
         assert!(matches!(ed.banner, SaveBanner::Conflict { .. }));
+        Ok(())
     }
 
     #[test]
     fn untouched_legacy_tags_are_preserved_when_editing_title() -> anyhow::Result<()> {
-        let mut doc = sample_doc(1, false);
+        let mut doc = sample_doc(1, false)?;
         doc.tags = vec!["Legacy Bad Tag!".to_string()];
         let mut ed = EditorState::from_document(&doc);
         ed.enter_edit(&doc);
@@ -718,8 +722,8 @@ mod tests {
     }
 
     #[test]
-    fn ambiguous_save_followed_by_reverting_draft_blocks_silent_close() {
-        let doc = sample_doc(3, false);
+    fn ambiguous_save_followed_by_reverting_draft_blocks_silent_close() -> anyhow::Result<()> {
+        let doc = sample_doc(3, false)?;
         let mut ed = EditorState::from_document(&doc);
         ed.enter_edit(&doc);
 
@@ -751,11 +755,12 @@ mod tests {
         assert!(!ed.unresolved_ambiguous);
         assert!(!ed.is_dirty());
         assert_eq!(ed.draft_body, "Body B");
+        Ok(())
     }
 
     #[test]
-    fn normalizes_hash_tags_and_builds_descriptive_auto_reasons() {
-        let doc = sample_doc(1, false);
+    fn normalizes_hash_tags_and_builds_descriptive_auto_reasons() -> anyhow::Result<()> {
+        let doc = sample_doc(1, false)?;
         let mut ed = EditorState::from_document(&doc);
         ed.enter_edit(&doc);
 
@@ -797,6 +802,7 @@ mod tests {
             patch.as_ref().and_then(|p| p.reason.as_deref()),
             Some("Updated body (+3 lines; added \"Action items\")")
         );
+        Ok(())
     }
 
     #[test]
@@ -857,8 +863,9 @@ mod tests {
     }
 
     #[test]
-    fn editor_to_backup_and_restore_backup_respect_body_editable_and_tags_modified() {
-        let doc = sample_doc(5, false);
+    fn editor_to_backup_and_restore_backup_respect_body_editable_and_tags_modified()
+    -> anyhow::Result<()> {
+        let doc = sample_doc(5, false)?;
         let mut src = EditorState::from_document(&doc);
         src.enter_edit(&doc);
         src.set_title("Draft title".to_string());
@@ -885,7 +892,7 @@ mod tests {
         assert_eq!(restored.banner, SaveBanner::Dirty);
 
         // Truncated document (`body_editable == false`) ignores backup body.
-        let truncated_doc = sample_doc(5, true);
+        let truncated_doc = sample_doc(5, true)?;
         let mut truncated_ed = EditorState::from_document(&truncated_doc);
         truncated_ed.enter_edit(&truncated_doc);
         assert!(!truncated_ed.body_editable);
@@ -895,7 +902,7 @@ mod tests {
         assert_eq!(truncated_ed.draft_tags, vec!["review", "urgent"]);
 
         // Backup with `tags_modified == false` preserves existing draft tags and leaves flag false.
-        let mut doc_legacy = sample_doc(5, false);
+        let mut doc_legacy = sample_doc(5, false)?;
         doc_legacy.tags = vec!["Legacy Tag!".to_string()];
         let mut legacy_ed = EditorState::from_document(&doc_legacy);
         legacy_ed.enter_edit(&doc_legacy);
@@ -912,11 +919,12 @@ mod tests {
         assert_eq!(legacy_ed.draft_body, "Recovered body");
         assert_eq!(legacy_ed.draft_tags, vec!["Legacy Tag!"]);
         assert!(!legacy_ed.tags_modified);
+        Ok(())
     }
 
     #[test]
-    fn add_tag_enforces_max_per_document_and_rejects_invalid_characters() {
-        let mut doc = sample_doc(1, false);
+    fn add_tag_enforces_max_per_document_and_rejects_invalid_characters() -> anyhow::Result<()> {
+        let mut doc = sample_doc(1, false)?;
         doc.tags.clear();
         let mut ed = EditorState::from_document(&doc);
         ed.enter_edit(&doc);
@@ -952,6 +960,7 @@ mod tests {
                 max_count: Tag::MAX_PER_DOCUMENT,
             })
         );
+        Ok(())
     }
 
     #[test]

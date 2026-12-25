@@ -1,7 +1,7 @@
 use std::collections::{BTreeMap, HashSet};
 use std::time::Duration;
 
-use myctx_types::DocumentUuid;
+use myctx_types::{DocumentSortOrder, DocumentUuid};
 use myctx_wire::Timestamp;
 use myctx_wire::content::ContentDocumentSummary;
 
@@ -60,14 +60,17 @@ pub(super) fn append_unique_documents(
 
 pub(super) fn build_doc_table_entries_with(
     items: Vec<ContentDocumentSummary>,
-    sort: &str,
+    sort: DocumentSortOrder,
     is_search: bool,
     result_gen: u64,
     date_label: impl Fn(Timestamp) -> &'static str,
 ) -> Vec<DocTableEntry> {
     let search_gen = if is_search { result_gen } else { 0 };
-    let group_by_date = matches!(sort, "updated" | "created");
-    let group_by_expiry = sort == "expiring";
+    let group_by_date = matches!(
+        sort,
+        DocumentSortOrder::Updated | DocumentSortOrder::Created
+    );
+    let group_by_expiry = sort == DocumentSortOrder::Expiring;
     if !group_by_date && !group_by_expiry {
         return items
             .into_iter()
@@ -113,7 +116,7 @@ pub(super) fn build_doc_table_entries_with(
 
 pub(super) fn build_doc_table_entries(
     items: Vec<ContentDocumentSummary>,
-    sort: &str,
+    sort: DocumentSortOrder,
     is_search: bool,
     result_gen: u64,
     now_ms: f64,
@@ -163,27 +166,27 @@ pub(super) fn expiry_group_label(days_left: Option<i32>) -> &'static str {
     }
 }
 
-pub(super) fn default_sort_for_view(searching: bool, expiring: bool) -> &'static str {
+pub(super) fn default_sort_for_view(searching: bool, expiring: bool) -> DocumentSortOrder {
     if searching {
-        "relevance"
+        DocumentSortOrder::Relevance
     } else if expiring {
-        "expiring"
+        DocumentSortOrder::Expiring
     } else {
-        "updated"
+        DocumentSortOrder::Updated
     }
 }
 
 pub(super) fn resolve_effective_sort(
     searching: bool,
     expiring: bool,
-    chosen: Option<String>,
-) -> String {
+    chosen: Option<DocumentSortOrder>,
+) -> DocumentSortOrder {
     if let Some(sort) = chosen
-        && (searching || sort != "relevance")
+        && (searching || sort != DocumentSortOrder::Relevance)
     {
         return sort;
     }
-    default_sort_for_view(searching, expiring).to_string()
+    default_sort_for_view(searching, expiring)
 }
 
 /// Toggle `tag_val` in `current`. Returns `None` when adding would exceed `MAX_FILTER_TAGS`.

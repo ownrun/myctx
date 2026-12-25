@@ -15,7 +15,7 @@ use myctx_core::validated::{
     AgentId, AuditReason, AuthScope, BlobId, DocumentUuid, EffectiveScopes, FileUuid,
     ShortDescription, StoreId, StoreName, UploadUuid, UserId,
 };
-use myctx_core::{RowEntityUuid, RowTimestamp};
+use myctx_core::{RowEntityUuid, RowTimestamp, RowValidated};
 use rand::Rng as _;
 use sqlx::Row as _;
 use subtle::ConstantTimeEq as _;
@@ -1506,12 +1506,12 @@ impl FileTransfers {
                     Ok(UploadedFileResult {
                         file_id: row.entity_uuid("id")?,
                         document_id: row.entity_uuid("document_id")?,
-                        space: row.get("space"),
+                        space: row.validated("space")?,
                         filename: row.get("filename"),
                         description: row.get("description"),
                         mime_type: row.get("mime_type"),
                         size_bytes: size_i64.max(0) as u64,
-                        checksum: row.get("checksum"),
+                        checksum: row.validated("checksum")?,
                         storage: FileStorageKind::Blob,
                         external_uri: row.get("external_uri"),
                         replaced_file_id: replace_file_id,

@@ -83,7 +83,7 @@ fn secret_reveal_validation_and_debug_redaction() -> Result<(), Box<dyn std::err
 
     let sample = SecretRevealResponse {
         document_id: DocumentUuid::now_v7(),
-        space: "alice".to_string(),
+        space: myctx_core::validated::SpaceName::try_new("alice")?,
         version: 1,
         latest_version: 1,
         is_historical: false,
@@ -532,7 +532,8 @@ async fn raw_approval_decision_rejects_enum_object_and_preserves_unknown_action_
 #[test]
 fn typed_store_agent_and_approval_entries_match_wire_contracts() -> anyhow::Result<()> {
     use myctx_core::validated::{
-        AgentId, ApprovalUuid, CircleName, ConnectionId, DocumentUuid, SecretFieldId,
+        AgentId, ApprovalUuid, CircleName, ConnectionId, DocumentUuid, SecretFieldId, SpaceName,
+        StoredOidcIssuer,
     };
     use myctx_store::agents::{
         AgentDirectoryEntry, AgentDocumentEntry, AgentDocumentsPage as StoreAgentDocumentsPage,
@@ -559,7 +560,7 @@ fn typed_store_agent_and_approval_entries_match_wire_contracts() -> anyhow::Resu
         id: AgentId::try_new(hex_a)?,
         name: "Research Bot".to_string(),
         client: "dyn$bot".to_string(),
-        issuer: "https://idp.example.com".to_string(),
+        issuer: StoredOidcIssuer::try_new("https://idp.example.com")?,
         seen: ts,
         revision: 3,
         selected: true,
@@ -581,7 +582,7 @@ fn typed_store_agent_and_approval_entries_match_wire_contracts() -> anyhow::Resu
         documents: vec![AgentDocumentEntry {
             id: doc_id,
             title: "Home Policy".to_string(),
-            space: "family".to_string(),
+            space: SpaceName::try_new("family")?,
             role: AclRole::Owner,
             archived: false,
             has_secret: true,
@@ -605,10 +606,10 @@ fn typed_store_agent_and_approval_entries_match_wire_contracts() -> anyhow::Resu
         id: ApprovalUuid::now_v7(),
         document_id: doc_id,
         title: Some("Home Vault".to_string()),
-        space: Some("family".to_string()),
+        space: Some(SpaceName::try_new("family")?),
         key: "wifi_password".to_string(),
         file_id: None,
-        issuer: "https://idp.example.com".to_string(),
+        issuer: StoredOidcIssuer::try_new("https://idp.example.com")?,
         client_id: "dyn$bot".to_string(),
         connection_id: ConnectionId::try_new(hex_b)?,
         agent_id: AgentId::try_new(hex_a)?,

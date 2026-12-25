@@ -1,6 +1,9 @@
+use std::time::Duration;
+
 use anyhow::Context as _;
 use axum::http::StatusCode;
 use jiff::civil::date;
+use myctx_core::validated::{DocumentTitle, ImapUid, ImapUidValidity, LinkRelation, SpaceName};
 use myctx_sources::store::{ImapSourceConfig, ImapTlsMode, SourceKind, SyncMode};
 
 use super::*;
@@ -22,7 +25,7 @@ fn sample_payload() -> SourcePayload {
         only_matching_rules: false,
         save_attachments: true,
         max_initial_messages: Some(25),
-        poll_interval_secs: Some(600),
+        poll_interval: Some(Duration::from_secs(600)),
         sync_mode: None,
         enabled: true,
         base_url: String::new(),
@@ -367,8 +370,8 @@ fn email_feed_and_triage_payloads_validate_redact_and_reject_unknown_fields() ->
 fn parse_email_preview_payload_validates_and_clamps() -> anyhow::Result<()> {
     let p = EmailPreviewPayload {
         folder: "  INBOX  ".to_string(),
-        uid: 42,
-        uidvalidity: 9001,
+        uid: ImapUid::try_new(42)?,
+        uidvalidity: ImapUidValidity::try_new(9001)?,
         max_body_chars: None,
     };
     let (message, max_chars) = parse_email_preview_payload(&p)?;
@@ -380,25 +383,25 @@ fn parse_email_preview_payload_validates_and_clamps() -> anyhow::Result<()> {
     // Clamps below 100 and above 50_000
     let low = EmailPreviewPayload {
         folder: "INBOX".to_string(),
-        uid: 1,
-        uidvalidity: 1,
+        uid: ImapUid::try_new(1)?,
+        uidvalidity: ImapUidValidity::try_new(1)?,
         max_body_chars: Some(10),
     };
     assert_eq!(parse_email_preview_payload(&low)?.1, 100);
 
     let high = EmailPreviewPayload {
         folder: "INBOX".to_string(),
-        uid: 1,
-        uidvalidity: 1,
+        uid: ImapUid::try_new(1)?,
+        uidvalidity: ImapUidValidity::try_new(1)?,
         max_body_chars: Some(999_999),
     };
     assert_eq!(parse_email_preview_payload(&high)?.1, 50_000);
 
-    // Empty folder, uid == 0, uidvalidity == 0 -> 400
+    // Empty folder -> 400
     let empty_folder = EmailPreviewPayload {
         folder: "   ".to_string(),
-        uid: 1,
-        uidvalidity: 1,
+        uid: ImapUid::try_new(1)?,
+        uidvalidity: ImapUidValidity::try_new(1)?,
         max_body_chars: None,
     };
     let Err(err) = parse_email_preview_payload(&empty_folder) else {
@@ -406,27 +409,19 @@ fn parse_email_preview_payload_validates_and_clamps() -> anyhow::Result<()> {
     };
     assert_eq!(err.status_code(), StatusCode::BAD_REQUEST);
 
-    let zero_uid = EmailPreviewPayload {
-        folder: "INBOX".to_string(),
-        uid: 0,
-        uidvalidity: 1,
-        max_body_chars: None,
-    };
-    let Err(err) = parse_email_preview_payload(&zero_uid) else {
-        anyhow::bail!("expected 400 for zero uid");
-    };
-    assert_eq!(err.status_code(), StatusCode::BAD_REQUEST);
-
-    let zero_uv = EmailPreviewPayload {
-        folder: "INBOX".to_string(),
-        uid: 1,
-        uidvalidity: 0,
-        max_body_chars: None,
-    };
-    let Err(err) = parse_email_preview_payload(&zero_uv) else {
-        anyhow::bail!("expected 400 for zero uidvalidity");
-    };
-    assert_eq!(err.status_code(), StatusCode::BAD_REQUEST);
+    // uid == 0 and uidvalidity == 0 are rejected at JSON deserialization (HTTP 400)
+    assert!(
+        serde_json::from_str::<EmailPreviewPayload>(
+            r#"{"folder":"INBOX","uid":0,"uidvalidity":1}"#
+        )
+        .is_err()
+    );
+    assert!(
+        serde_json::from_str::<EmailPreviewPayload>(
+            r#"{"folder":"INBOX","uid":1,"uidvalidity":0}"#
+        )
+        .is_err()
+    );
     Ok(())
 }
 
@@ -435,7 +430,7 @@ fn parse_email_import_payload_validates_defaults_tags_and_links() -> anyhow::Res
     let source_id = SourceUuid::now_v7();
     let target_id = DocumentUuid::now_v7();
 
-    let mut minimal: EmailImportPayload =
+    let minimal: EmailImportPayload =
         serde_json::from_str(r#"{"folder":"INBOX","uid":7,"uidvalidity":123,"tags":null}"#)?;
     let req = parse_email_import_payload(source_id, &minimal)?;
     assert_eq!(req.source_id, source_id);
@@ -448,15 +443,20 @@ fn parse_email_import_payload_validates_defaults_tags_and_links() -> anyhow::Res
     assert!(req.save_attachments.is_none());
     assert!(req.attachment_indices.is_none());
     assert!(req.options.link.is_none());
-    minimal.title = Some(" \t ".into());
+    let blank_title: EmailImportPayload =
+        serde_json::from_str(r#"{"folder":"INBOX","uid":7,"uidvalidity":123,"title":" \t "}"#)?;
     assert!(
-        parse_email_import_payload(source_id, &minimal)?
+        parse_email_import_payload(source_id, &blank_title)?
             .options
             .title
             .is_none()
     );
-    minimal.title = Some("a\nb".into());
-    assert!(parse_email_import_payload(source_id, &minimal).is_err());
+    assert!(
+        serde_json::from_str::<EmailImportPayload>(
+            r#"{"folder":"INBOX","uid":7,"uidvalidity":123,"title":"a\nb"}"#
+        )
+        .is_err()
+    );
     assert_eq!(
         req.options.reason.as_str(),
         "Selective email import via web console"
@@ -465,10 +465,10 @@ fn parse_email_import_payload_validates_defaults_tags_and_links() -> anyhow::Res
     // Full payload with tag normalization, selective attachment_indices dedup, & link
     let full = EmailImportPayload {
         folder: "Receipts".to_string(),
-        uid: 8,
-        uidvalidity: 456,
-        space: Some("  Family ".to_string()),
-        title: Some("  Flight Confirmation ".to_string()),
+        uid: ImapUid::try_new(8)?,
+        uidvalidity: ImapUidValidity::try_new(456)?,
+        space: Some(SpaceName::try_new("  Family ")?),
+        title: Some(DocumentTitle::try_new("  Flight Confirmation ")?),
         tags: vec![
             " Travel ".to_string(),
             "italy".to_string(),
@@ -478,7 +478,7 @@ fn parse_email_import_payload_validates_defaults_tags_and_links() -> anyhow::Res
         save_attachments: Some(false),
         attachment_indices: Some(vec![2, 0, 2, 1]),
         link_to_id: Some(target_id),
-        link_relation: Some("Evidence_For".to_string()),
+        link_relation: Some(LinkRelation::try_new("Evidence_For")?),
         link_note: Some("  Ticket PDF ".to_string()),
         reason: Some("  Import flight ticket ".to_string()),
     };
@@ -507,15 +507,15 @@ fn parse_email_import_payload_validates_defaults_tags_and_links() -> anyhow::Res
     // Reject link_relation/link_note when link_to_id is absent
     let orphan_link = EmailImportPayload {
         folder: "INBOX".to_string(),
-        uid: 1,
-        uidvalidity: 1,
+        uid: ImapUid::try_new(1)?,
+        uidvalidity: ImapUidValidity::try_new(1)?,
         space: None,
         title: None,
         tags: vec![],
         save_attachments: None,
         attachment_indices: None,
         link_to_id: None,
-        link_relation: Some("evidence_for".to_string()),
+        link_relation: Some(LinkRelation::try_new("evidence_for")?),
         link_note: None,
         reason: None,
     };
@@ -524,49 +524,32 @@ fn parse_email_import_payload_validates_defaults_tags_and_links() -> anyhow::Res
     };
     assert_eq!(err.status_code(), StatusCode::BAD_REQUEST);
 
-    // Reject invalid space, invalid link_relation, zero uid/uidvalidity, overlong reason
-    let bad_space = EmailImportPayload {
-        folder: "INBOX".to_string(),
-        uid: 1,
-        uidvalidity: 1,
-        space: Some("bad space!".to_string()),
-        title: None,
-        tags: vec![],
-        save_attachments: None,
-        attachment_indices: None,
-        link_to_id: None,
-        link_relation: None,
-        link_note: None,
-        reason: None,
-    };
-    let Err(err) = parse_email_import_payload(source_id, &bad_space) else {
-        anyhow::bail!("expected 400 for invalid space");
-    };
-    assert_eq!(err.status_code(), StatusCode::BAD_REQUEST);
-
-    let bad_rel = EmailImportPayload {
-        folder: "INBOX".to_string(),
-        uid: 1,
-        uidvalidity: 1,
-        space: None,
-        title: None,
-        tags: vec![],
-        save_attachments: None,
-        attachment_indices: None,
-        link_to_id: Some(target_id),
-        link_relation: Some("bad-dash".to_string()),
-        link_note: None,
-        reason: None,
-    };
-    let Err(err) = parse_email_import_payload(source_id, &bad_rel) else {
-        anyhow::bail!("expected 400 for invalid link_relation");
-    };
-    assert_eq!(err.status_code(), StatusCode::BAD_REQUEST);
+    // Invalid space, invalid link_relation, and zero uid/uidvalidity are rejected at JSON deserialization (HTTP 400)
+    assert!(
+        serde_json::from_str::<EmailImportPayload>(
+            r#"{"folder":"INBOX","uid":1,"uidvalidity":1,"space":"bad space!"}"#
+        )
+        .is_err()
+    );
+    assert!(
+        serde_json::from_value::<EmailImportPayload>(serde_json::json!({
+            "folder": "INBOX",
+            "uid": 1,
+            "uidvalidity": 1,
+            "link_to_id": target_id,
+            "link_relation": "bad-dash"
+        }))
+        .is_err()
+    );
+    assert!(
+        serde_json::from_str::<EmailImportPayload>(r#"{"folder":"INBOX","uid":0,"uidvalidity":1}"#)
+            .is_err()
+    );
 
     let long_reason = EmailImportPayload {
         folder: "INBOX".to_string(),
-        uid: 1,
-        uidvalidity: 1,
+        uid: ImapUid::try_new(1)?,
+        uidvalidity: ImapUidValidity::try_new(1)?,
         space: None,
         title: None,
         tags: vec![],
@@ -612,8 +595,8 @@ fn parse_email_import_payload_validates_attachment_indices_and_limit() -> anyhow
     // Exactly 64 entries is accepted
     let at_limit = EmailImportPayload {
         folder: "INBOX".to_string(),
-        uid: 1,
-        uidvalidity: 1,
+        uid: ImapUid::try_new(1)?,
+        uidvalidity: ImapUidValidity::try_new(1)?,
         space: None,
         title: None,
         tags: vec![],
@@ -633,8 +616,8 @@ fn parse_email_import_payload_validates_attachment_indices_and_limit() -> anyhow
     // > 64 entries is rejected with 400 Bad Request even if entries are duplicates
     let over_limit = EmailImportPayload {
         folder: "INBOX".to_string(),
-        uid: 1,
-        uidvalidity: 1,
+        uid: ImapUid::try_new(1)?,
+        uidvalidity: ImapUidValidity::try_new(1)?,
         space: None,
         title: None,
         tags: vec![],
@@ -676,7 +659,7 @@ fn paperless_feed_kind_and_import_payload_validation() -> anyhow::Result<()> {
         "link_note": "Primary return"
     }))?;
     let parsed = parse_paperless_import_payload(src_id, &imp)?;
-    assert_eq!(parsed.doc_id, 418);
+    assert_eq!(parsed.doc_id.get(), 418);
     assert_eq!(
         parsed.options.space.as_ref().map(|s| s.as_str()),
         Some("family")
@@ -695,8 +678,7 @@ fn paperless_feed_kind_and_import_payload_validation() -> anyhow::Result<()> {
     assert_eq!(link.to_id, target_id);
     assert_eq!(link.relation.as_str(), "evidence_for");
 
-    let bad_imp: PaperlessImportPayload = serde_json::from_str(r#"{"doc_id":0}"#)?;
-    assert!(parse_paperless_import_payload(src_id, &bad_imp).is_err());
+    assert!(serde_json::from_str::<PaperlessImportPayload>(r#"{"doc_id":0}"#).is_err());
 
     Ok(())
 }
@@ -716,12 +698,14 @@ fn parse_email_thread_import_payload_validates_bounds_dedup_and_fields() -> anyh
     // > 25 messages rejected with 400
     let over = EmailThreadImportPayload {
         messages: (1..=26)
-            .map(|uid| ThreadMessageInput {
-                folder: "INBOX".to_string(),
-                uid,
-                uidvalidity: 9001,
+            .map(|uid| {
+                Ok(ThreadMessageInput {
+                    folder: "INBOX".to_string(),
+                    uid: ImapUid::try_new(uid)?,
+                    uidvalidity: ImapUidValidity::try_new(9001)?,
+                })
             })
-            .collect(),
+            .collect::<anyhow::Result<Vec<_>>>()?,
         space: None,
         title: None,
         tags: vec![],

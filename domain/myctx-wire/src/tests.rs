@@ -1,5 +1,8 @@
+use std::time::Duration;
+
 use myctx_types::{
-    AgentId, CircleName, ConnectionId, DocumentUuid, FileUuid, SecretFieldId, ShortDescription,
+    AgentId, CircleName, ConnectionId, DocumentTitle, DocumentUuid, ExternalKey, FileUuid, ImapUid,
+    ImapUidValidity, LinkRelation, PaperlessDocId, SecretFieldId, Sha256Hex, ShortDescription,
     SpaceName, UserId, Username,
 };
 use uuid::Uuid;
@@ -44,7 +47,7 @@ fn error_envelope_roundtrips_with_optional_fields() -> TestResult {
 fn secret_and_source_debug_redacts_sensitive_fields() -> TestResult {
     let reveal = SecretRevealResponse {
         document_id: DocumentUuid::now_v7(),
-        space: "personal".to_string(),
+        space: SpaceName::try_new("personal")?,
         version: 1,
         latest_version: 1,
         is_historical: false,
@@ -120,7 +123,7 @@ fn me_response_distinguishes_signed_in_and_signed_out() -> TestResult {
         user_id: UserId::from_non_nil(Uuid::now_v7())?,
         user: Username::try_new("alice")?,
         display_name: myctx_types::DisplayName::try_new("Alice")?,
-        target_space: "personal".to_string(),
+        target_space: SpaceName::try_new("personal")?,
         csrf_token: "tok".to_string(),
         oidc_display_name: "Dex".to_string(),
         uploads: UploadCapabilitiesView {
@@ -256,12 +259,12 @@ fn wire_nutype_fields_sanitize_and_reject_invalid_values() -> TestResult {
     }))?;
     assert_eq!(agent.id, AgentId::try_new(&digest)?);
 
-    let long_space = "a".repeat(64);
+    let max_space = "a".repeat(63);
     let approval: SecretApprovalView = serde_json::from_value(serde_json::json!({
         "id": Uuid::now_v7(),
         "document_id": Uuid::now_v7(),
         "title": "Doc",
-        "space": long_space,
+        "space": max_space,
         "key": "secret.pin",
         "issuer": "https://idp.example.com",
         "client_id": "dyn$1",
@@ -278,7 +281,31 @@ fn wire_nutype_fields_sanitize_and_reject_invalid_values() -> TestResult {
     assert_eq!(approval.connection_id, ConnectionId::try_new(&digest)?);
     assert_eq!(approval.field_id, SecretFieldId::try_new(&digest)?);
     assert_eq!(approval.decision, ApprovalDecision::Pending);
-    assert_eq!(approval.space.as_deref(), Some(long_space.as_str()));
+    assert_eq!(
+        approval.space.as_ref().map(SpaceName::as_str),
+        Some(max_space.as_str())
+    );
+    assert!(
+        serde_json::from_value::<SecretApprovalView>(serde_json::json!({
+            "id": Uuid::now_v7(),
+            "document_id": Uuid::now_v7(),
+            "title": "Doc",
+            "space": "a".repeat(64),
+            "key": "secret.pin",
+            "issuer": "https://idp.example.com",
+            "client_id": "dyn$1",
+            "connection_id": digest,
+            "agent_id": digest,
+            "field_id": digest,
+            "can_remember": true,
+            "decision": "pending",
+            "requested_at": "2026-12-20T00:00:00Z",
+            "granted_at": null,
+            "expires_at": null,
+            "available": true
+        }))
+        .is_err()
+    );
 
     let invite: InviteCircleMemberRequest = serde_json::from_value(serde_json::json!({
         "member": "alice",
@@ -468,7 +495,7 @@ fn source_feed_preview_and_import_views_deserialize_cleanly()
         "content_total_chars": 8,
         "content_truncated": false
     }))?;
-    assert_eq!(pl_prev.doc_id, 99);
+    assert_eq!(pl_prev.doc_id, PaperlessDocId::try_new(99)?);
 
     let imp: ImportEmailOutcomeView = serde_json::from_value(serde_json::json!({
         "outcome": "created",
@@ -901,7 +928,7 @@ fn wire_timestamps_and_dates_roundtrip_and_reject_invalid_values() -> TestResult
     let ts: Timestamp = "2026-12-20T12:34:56Z".parse()?;
     let reveal = SecretRevealResponse {
         document_id: id,
-        space: "alice".to_string(),
+        space: SpaceName::try_new("alice")?,
         version: 1,
         latest_version: 1,
         is_historical: false,
@@ -1113,6 +1140,320 @@ fn entity_uuid_wire_fields_reject_nil_and_invalid_uuids() -> TestResult {
         serde_json::from_value::<ApprovalDecisionRequest>(serde_json::json!({
             "action": "revoke_connection",
             "expected_ids": [nil]
+        }))
+        .is_err()
+    );
+
+    Ok(())
+}
+
+#[test]
+fn typed_handles_connector_ids_and_poll_interval_roundtrip() -> TestResult {
+    use crate::circles::{CircleView, CirclesListResponse};
+    use crate::content::{
+        CircleSummary, ContentDocumentLinkMutationResponse, ContentDocumentLinkView, SpaceSummary,
+    };
+    use crate::sources::{
+        EmailFeedHitView, EmailImportPayload, EmailPreviewPayload, EmailThreadImportPayload,
+        PaperlessImportPayload, PaperlessPreviewPayload, SourceDefaultsView, SourceDraftView,
+        SourceView, SyncOutcomeView,
+    };
+    use crate::{DocumentCircleView, DocumentMemberView};
+
+    // Identity handles on circle and ACL views.
+    let member: DocumentMemberView = serde_json::from_value(serde_json::json!({
+        "member": "alice",
+        "role": "write",
+        "from_version": 1
+    }))?;
+    assert_eq!(member.member, "alice");
+    assert!(
+        serde_json::from_value::<DocumentMemberView>(serde_json::json!({
+            "member": "Alice",
+            "role": "write",
+            "from_version": 1
+        }))
+        .is_err()
+    );
+
+    let doc_circle: DocumentCircleView = serde_json::from_value(serde_json::json!({
+        "circle": " Family-Home ",
+        "access": "read",
+        "from_version": 1
+    }))?;
+    assert_eq!(doc_circle.circle, "family-home");
+
+    let list: CirclesListResponse = serde_json::from_value(serde_json::json!({
+        "circles": [{
+            "name": "family",
+            "description": "Home",
+            "auto_co_own": false,
+            "my_role": "owner",
+            "document_count": 2,
+            "members": [{
+                "member": "alice",
+                "role": "owner",
+                "joined_at": "2026-12-20T00:00:00Z"
+            }],
+            "created_at": "2026-12-20T00:00:00Z",
+            "archived_at": null
+        }],
+        "known_users": ["alice", "bob"]
+    }))?;
+    assert_eq!(list.circles[0].name, "family");
+    assert_eq!(list.known_users.len(), 2);
+    assert!(
+        serde_json::from_value::<CircleView>(serde_json::json!({
+            "name": "1bad",
+            "description": "",
+            "auto_co_own": false,
+            "my_role": "owner",
+            "document_count": 0,
+            "members": [],
+            "created_at": "2026-12-20T00:00:00Z",
+            "archived_at": null
+        }))
+        .is_err()
+    );
+
+    let circle_summary: CircleSummary = serde_json::from_value(serde_json::json!({
+        "circle": "family",
+        "role": "read",
+        "auto_co_own": false,
+        "description": "",
+        "member_count": 2,
+        "document_count": 3
+    }))?;
+    assert_eq!(circle_summary.circle, "family");
+
+    let space_summary: SpaceSummary = serde_json::from_value(serde_json::json!({
+        "space": "alice",
+        "document_count": 4,
+        "latest_updated_at": null
+    }))?;
+    assert_eq!(space_summary.space, "alice");
+
+    // LinkRelation on link views and mutation responses.
+    let link_mut: ContentDocumentLinkMutationResponse =
+        serde_json::from_value(serde_json::json!({
+            "from_id": Uuid::now_v7(),
+            "to_id": Uuid::now_v7(),
+            "relation": " Evidence_For ",
+            "note": "Exhibit",
+            "created_by": "alice",
+            "created_at": "2026-12-20T00:00:00Z"
+        }))?;
+    assert_eq!(link_mut.relation, "evidence_for");
+
+    let link_view: ContentDocumentLinkView = serde_json::from_value(serde_json::json!({
+        "direction": "outgoing",
+        "relation": "related_to",
+        "note": "",
+        "created_by": "alice",
+        "created_at": "2026-12-20T00:00:00Z",
+        "document": {
+            "id": Uuid::now_v7(),
+            "space": "family",
+            "title": "Policy",
+            "external_key": null,
+            "version": 1,
+            "updated_at": "2026-12-20T00:00:00Z",
+            "archived_at": null
+        }
+    }))?;
+    assert_eq!(link_view.relation, LinkRelation::try_new("related_to")?);
+    assert_eq!(link_view.document.space, "family");
+
+    // Blank optional handles/titles deserialize as None while invalid non-blank inputs fail.
+    let blank_import: EmailImportPayload = serde_json::from_value(serde_json::json!({
+        "folder": "INBOX",
+        "uid": 1,
+        "uidvalidity": 2,
+        "space": "   ",
+        "title": "   ",
+        "link_relation": "  "
+    }))?;
+    assert_eq!(blank_import.uid, ImapUid::try_new(1)?);
+    assert_eq!(blank_import.uidvalidity, ImapUidValidity::try_new(2)?);
+    assert_eq!(blank_import.space, None);
+    assert_eq!(blank_import.title, None);
+    assert_eq!(blank_import.link_relation, None);
+
+    let typed_import: PaperlessImportPayload = serde_json::from_value(serde_json::json!({
+        "doc_id": 42,
+        "space": " Family ",
+        "title": "  Tax Form  ",
+        "link_relation": " Evidence_For "
+    }))?;
+    assert_eq!(typed_import.doc_id, PaperlessDocId::try_new(42)?);
+    assert_eq!(typed_import.space, Some(SpaceName::try_new("family")?));
+    assert_eq!(
+        typed_import.title,
+        Some(DocumentTitle::try_new("Tax Form")?)
+    );
+    assert_eq!(
+        typed_import.link_relation,
+        Some(LinkRelation::try_new("evidence_for")?)
+    );
+    assert!(
+        serde_json::from_value::<PaperlessImportPayload>(serde_json::json!({
+            "doc_id": 42,
+            "space": "INVALID SPACE"
+        }))
+        .is_err()
+    );
+    assert!(
+        serde_json::from_value::<EmailThreadImportPayload>(serde_json::json!({
+            "messages": [{ "folder": "INBOX", "uid": 0, "uidvalidity": 1 }]
+        }))
+        .is_err()
+    );
+    assert!(
+        serde_json::from_value::<EmailPreviewPayload>(serde_json::json!({
+            "folder": "INBOX",
+            "uid": 1,
+            "uidvalidity": 0
+        }))
+        .is_err()
+    );
+    assert!(
+        serde_json::from_value::<PaperlessPreviewPayload>(serde_json::json!({
+            "doc_id": 0
+        }))
+        .is_err()
+    );
+    assert!(
+        serde_json::from_value::<PaperlessPreviewPayload>(serde_json::json!({
+            "doc_id": 1_000_000_000_000_u64
+        }))
+        .is_err()
+    );
+
+    // Paperless feed hit preserves uid/uidvalidity=0 JSON wire format while typing doc_id/external_key.
+    let src_id = Uuid::now_v7();
+    let paperless_hit: EmailFeedHitView = serde_json::from_value(serde_json::json!({
+        "source_id": src_id,
+        "source_name": "Home Paperless",
+        "kind": "paperless",
+        "folder": "",
+        "uidvalidity": 0,
+        "uid": 0,
+        "subject": "Clinic Bill",
+        "external_key": "paperless:abc:99",
+        "import_status": "new",
+        "doc_id": 99
+    }))?;
+    assert_eq!(paperless_hit.uid, None);
+    assert_eq!(paperless_hit.uidvalidity, None);
+    assert_eq!(paperless_hit.doc_id, Some(PaperlessDocId::try_new(99)?));
+    assert_eq!(
+        paperless_hit.external_key,
+        Some(ExternalKey::try_new("paperless:abc:99")?)
+    );
+    let serialized_hit = serde_json::to_value(&paperless_hit)?;
+    assert_eq!(serialized_hit["uid"], 0);
+    assert_eq!(serialized_hit["uidvalidity"], 0);
+    assert_eq!(serialized_hit["doc_id"], 99);
+
+    // Duration serialized as integer seconds under `poll_interval_secs`.
+    let defaults: SourceDefaultsView = serde_json::from_value(serde_json::json!({
+        "max_initial_messages": 50,
+        "poll_interval_secs": 300
+    }))?;
+    assert_eq!(defaults.poll_interval, Duration::from_secs(300));
+    assert_eq!(serde_json::to_value(&defaults)?["poll_interval_secs"], 300);
+
+    let payload: SourcePayload = serde_json::from_value(serde_json::json!({
+        "name": "Inbox",
+        "poll_interval_secs": 600
+    }))?;
+    assert_eq!(payload.poll_interval, Some(Duration::from_secs(600)));
+    assert_eq!(serde_json::to_value(&payload)?["poll_interval_secs"], 600);
+
+    let draft: SourceDraftView = serde_json::from_value(serde_json::json!({
+        "poll_interval_secs": 900
+    }))?;
+    assert_eq!(draft.poll_interval, Some(Duration::from_secs(900)));
+    assert_eq!(serde_json::to_value(&draft)?["poll_interval_secs"], 900);
+
+    let src_view: SourceView = serde_json::from_value(serde_json::json!({
+        "id": src_id,
+        "kind": "imap",
+        "name": "Inbox",
+        "host": "imap.example.com",
+        "port": 993,
+        "tls_mode": "implicit",
+        "username": "alice",
+        "folders": ["INBOX"],
+        "default_tags": ["email"],
+        "sender_rules_text": "",
+        "only_matching_rules": false,
+        "save_attachments": true,
+        "max_initial_messages": 50,
+        "poll_interval_secs": 300,
+        "sync_mode": "manual",
+        "enabled": true,
+        "last_sync_count": 0,
+        "consecutive_errors": 0
+    }))?;
+    assert_eq!(src_view.poll_interval, Duration::from_secs(300));
+    assert_eq!(serde_json::to_value(&src_view)?["poll_interval_secs"], 300);
+
+    // Sha256Hex on UploadedFileView rejects non-hex checksums.
+    assert!(
+        serde_json::from_value::<UploadedFileView>(serde_json::json!({
+            "file_id": Uuid::now_v7(),
+            "document_id": Uuid::now_v7(),
+            "space": "alice",
+            "filename": "scan.pdf",
+            "mime_type": "application/pdf",
+            "size_bytes": 1024,
+            "checksum": "not-sha256",
+            "storage": "blob",
+            "created_by": "alice",
+            "created_at": "2026-12-20T00:00:00Z"
+        }))
+        .is_err()
+    );
+    let valid_sha = "a".repeat(64);
+    let uploaded: UploadedFileView = serde_json::from_value(serde_json::json!({
+        "file_id": Uuid::now_v7(),
+        "document_id": Uuid::now_v7(),
+        "space": "alice",
+        "filename": "scan.pdf",
+        "mime_type": "application/pdf",
+        "size_bytes": 1024,
+        "checksum": valid_sha,
+        "storage": "blob",
+        "created_by": "alice",
+        "created_at": "2026-12-20T00:00:00Z"
+    }))?;
+    assert_eq!(uploaded.checksum, Sha256Hex::try_new(&valid_sha)?);
+
+    // SyncOutcomeView.owner_role and AgentView.issuer validation.
+    let sync_outcome: SyncOutcomeView = serde_json::from_value(serde_json::json!({
+        "source_name": "Inbox",
+        "owner_role": "alice",
+        "fetched_messages": 1,
+        "imported_documents": 1,
+        "attached_files": 0,
+        "skipped_filtered": 0,
+        "skipped_oversized": 0
+    }))?;
+    assert_eq!(sync_outcome.owner_role, "alice");
+    assert!(
+        serde_json::from_value::<AgentView>(serde_json::json!({
+            "id": "0123456789abcdef".repeat(4),
+            "name": "Bot",
+            "client": "dyn$1",
+            "issuer": "   ",
+            "seen": "2026-12-20T00:00:00Z",
+            "revision": 1,
+            "selected": false,
+            "files": false,
+            "documents": [],
+            "circles": [],
+            "tokens": []
         }))
         .is_err()
     );

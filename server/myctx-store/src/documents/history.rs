@@ -1,8 +1,8 @@
 //! Version list metadata. Historical bodies are read separately.
 use jiff::Timestamp;
-use myctx_core::RowTimestamp;
 use myctx_core::error::AppError;
-use myctx_core::validated::DocumentUuid;
+use myctx_core::validated::{DocumentUuid, SpaceName};
+use myctx_core::{RowTimestamp, RowValidated};
 use serde::Serialize;
 use sqlx::{Postgres, Row, Transaction};
 
@@ -22,7 +22,7 @@ pub struct VersionSummary {
     pub actor_app: Option<String>,
     pub change_reason: Option<String>,
     pub changed_fields: Vec<String>,
-    pub space: String,
+    pub space: SpaceName,
     pub title: String,
     pub tags: Vec<String>,
     pub starts_on: Option<Timestamp>,
@@ -78,22 +78,24 @@ pub async fn list(
 
     let versions: Vec<VersionSummary> = rows
         .into_iter()
-        .map(|r| VersionSummary {
-            version: r.get("version"),
-            changed_at: r.timestamp("changed_at"),
-            changed_by: r.get("changed_by"),
-            actor_app: r.get("actor_app"),
-            change_reason: r.get("change_reason"),
-            changed_fields: r.get("changed_fields"),
-            space: r.get("space"),
-            title: r.get("title"),
-            tags: r.get("tags"),
-            starts_on: r.opt_timestamp("starts_on"),
-            ends_on: r.opt_timestamp("ends_on"),
-            archived_at: r.opt_timestamp("archived_at"),
-            body_chars: r.get("body_chars"),
+        .map(|r| {
+            Ok(VersionSummary {
+                version: r.get("version"),
+                changed_at: r.timestamp("changed_at"),
+                changed_by: r.get("changed_by"),
+                actor_app: r.get("actor_app"),
+                change_reason: r.get("change_reason"),
+                changed_fields: r.get("changed_fields"),
+                space: r.validated("space")?,
+                title: r.get("title"),
+                tags: r.get("tags"),
+                starts_on: r.opt_timestamp("starts_on"),
+                ends_on: r.opt_timestamp("ends_on"),
+                archived_at: r.opt_timestamp("archived_at"),
+                body_chars: r.get("body_chars"),
+            })
         })
-        .collect();
+        .collect::<Result<Vec<_>, AppError>>()?;
 
     let hidden_earlier_versions = versions
         .last()

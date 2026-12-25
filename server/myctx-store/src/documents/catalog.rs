@@ -5,8 +5,9 @@ use jiff::Timestamp;
 use myctx_core::config::Config;
 use myctx_core::db::{DbPools, TxContext};
 use myctx_core::error::AppError;
-use myctx_core::validated::DocumentUuid;
-use myctx_core::{RowEntityUuid, RowTimestamp};
+pub use myctx_core::types::{ListingMode, OriginFilter};
+use myctx_core::validated::{DocumentUuid, SpaceName};
+use myctx_core::{RowEntityUuid, RowTimestamp, RowValidated};
 use serde::Serialize;
 use sqlx::{Postgres, Row, Transaction};
 
@@ -23,7 +24,7 @@ const OVERVIEW_TAGS_LIMIT: i64 = 200;
 
 #[derive(Debug, Serialize)]
 pub struct DocumentOverview {
-    pub allowed_spaces: Vec<String>,
+    pub allowed_spaces: Vec<SpaceName>,
     pub can_access_vault: bool,
     pub total_documents: i64,
     pub email_count: i64,
@@ -36,7 +37,7 @@ pub struct DocumentOverview {
 
 #[derive(Debug, Serialize)]
 pub struct SpaceSummary {
-    pub space: String,
+    pub space: SpaceName,
     pub document_count: i64,
     pub latest_updated_at: Option<Timestamp>,
 }
@@ -46,8 +47,6 @@ pub struct TagSummary {
     pub tag: String,
     pub document_count: i64,
 }
-
-pub use myctx_core::types::OriginFilter;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ListingParams {
@@ -119,23 +118,32 @@ pub async fn overview(
     .await
     .map_err(AppError::from_sqlx)?;
 
-    let mut space_stats: HashMap<String, (i64, Option<Timestamp>)> =
+    let mut space_stats: HashMap<SpaceName, (i64, Option<Timestamp>)> =
         HashMap::with_capacity(space_rows.len());
-    let mut candidate_spaces: HashSet<String> = allowed_spaces
+    let circle_spaces: Vec<SpaceName> = circles
         .iter()
-        .chain(circles.iter().map(|c| &c.circle))
+        .map(|c| {
+            SpaceName::try_new(c.circle.as_str()).map_err(|err| AppError::Internal(err.into()))
+        })
+        .collect::<Result<Vec<_>, AppError>>()?;
+    let mut candidate_spaces: HashSet<SpaceName> = allowed_spaces
+        .iter()
         .cloned()
+        .chain(circle_spaces)
         .collect();
-    space_rows.into_iter().for_each(|r| {
-        let sp: String = r.get("space");
-        let cnt: i64 = r.get("document_count");
-        let latest: Option<Timestamp> = r.opt_timestamp("latest_updated_at");
-        let has_primary: bool = r.get("has_primary");
-        if has_primary {
-            candidate_spaces.insert(sp.clone());
-        }
-        space_stats.insert(sp, (cnt, latest));
-    });
+    space_rows
+        .into_iter()
+        .try_for_each(|r| -> Result<(), AppError> {
+            let sp: SpaceName = r.validated("space")?;
+            let cnt: i64 = r.get("document_count");
+            let latest: Option<Timestamp> = r.opt_timestamp("latest_updated_at");
+            let has_primary: bool = r.get("has_primary");
+            if has_primary {
+                candidate_spaces.insert(sp.clone());
+            }
+            space_stats.insert(sp, (cnt, latest));
+            Ok(())
+        })?;
 
     let mut spaces: Vec<SpaceSummary> = candidate_spaces
         .into_iter()
@@ -311,14 +319,6 @@ async fn load_related_tags(
             document_count: r.get("document_count"),
         })
         .collect())
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "lowercase")]
-pub enum ListingMode {
-    Browse,
-    Expiring,
-    Search,
 }
 
 pub struct DocumentPage {

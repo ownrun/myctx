@@ -106,7 +106,7 @@ pub fn SettingsView(
                             set_sources=set_sources
                             defaults=defaults_store.try_get_value().unwrap_or(SourceDefaultsView {
                                 max_initial_messages: 50,
-                                poll_interval_secs: 300,
+                                poll_interval: std::time::Duration::from_secs(300),
                             })
                             target_space=target_space_store.try_get_value().unwrap_or_default()
                             pending_draft=pending_draft

@@ -13,8 +13,8 @@ use myctx_core::db::{DbPools, TxContext};
 use myctx_core::error::{AppError, McpErrorCode};
 pub use myctx_core::types::DocumentSortOrder;
 use myctx_core::types::{AclRole, OriginFilter, SearchMatch, SecretFileRef};
-use myctx_core::validated::{DocumentUuid, FileUuid};
-use myctx_core::{RowEntityUuid, RowTimestamp, collect_entity_uuids, to_raw_uuids};
+use myctx_core::validated::{DocumentUuid, FileUuid, LinkRelation, SpaceName};
+use myctx_core::{RowEntityUuid, RowTimestamp, RowValidated, collect_entity_uuids, to_raw_uuids};
 use serde::Serialize;
 use sqlx::{Postgres, Row, Transaction};
 use uuid::Uuid;
@@ -40,7 +40,7 @@ pub(crate) enum SearchPreview {
 #[derive(Debug, Clone)]
 pub struct DocumentListRow {
     pub id: DocumentUuid,
-    pub space: String,
+    pub space: SpaceName,
     pub title: String,
     pub snippet: Option<String>,
     pub(crate) preview: Option<SearchPreview>,
@@ -156,13 +156,13 @@ pub struct GetDocumentParams {
 #[derive(Debug, Clone)]
 pub struct DocumentLinkDetailRow {
     pub document_id: DocumentUuid,
-    pub space: String,
+    pub space: SpaceName,
     pub title: String,
     pub external_key: Option<String>,
     pub version: i32,
     pub updated_at: Timestamp,
     pub archived_at: Option<Timestamp>,
-    pub relation: String,
+    pub relation: LinkRelation,
     pub note: String,
     pub created_by: String,
     pub created_at: Timestamp,
@@ -177,7 +177,7 @@ pub struct DocumentVersionDetailRow {
     pub actor_app: Option<String>,
     pub change_reason: Option<String>,
     pub changed_fields: Vec<String>,
-    pub space: String,
+    pub space: SpaceName,
     pub title: String,
     pub body: String,
     pub body_total_chars: i32,
@@ -192,7 +192,7 @@ pub struct DocumentVersionDetailRow {
 #[derive(Debug, Clone)]
 pub struct DocumentDetailRecord {
     pub id: DocumentUuid,
-    pub space: String,
+    pub space: SpaceName,
     pub title: String,
     pub body: String,
     pub body_total_chars: i32,
@@ -232,7 +232,7 @@ pub struct DocumentDetailRecord {
 #[derive(Debug, Clone)]
 pub struct DocumentArchiveStateResult {
     pub id: DocumentUuid,
-    pub space: String,
+    pub space: SpaceName,
     pub title: String,
     pub version: i32,
     pub archived_at: Option<Timestamp>,
@@ -252,7 +252,7 @@ pub struct BulkArchiveResult {
 pub struct DocumentLinkMutationResult {
     pub from_id: DocumentUuid,
     pub to_id: DocumentUuid,
-    pub relation: String,
+    pub relation: LinkRelation,
     pub note: String,
     pub created_by: String,
     pub created_at: Timestamp,
@@ -276,7 +276,7 @@ pub(crate) fn map_document_list_row(
 ) -> Result<DocumentListRow, AppError> {
     Ok(DocumentListRow {
         id: r.entity_uuid("id")?,
-        space: r.get("space"),
+        space: r.validated("space")?,
         title: r.get("title"),
         snippet: if with_search_meta {
             None
@@ -841,23 +841,26 @@ pub async fn load_document_version_detail(
     .await
     .map_err(AppError::from_sqlx)?;
 
-    Ok(row.map(|r| DocumentVersionDetailRow {
-        version: r.get("version"),
-        changed_at: r.timestamp("changed_at"),
-        changed_by: r.get("changed_by"),
-        actor_app: r.get("actor_app"),
-        change_reason: r.get("change_reason"),
-        changed_fields: r.get("changed_fields"),
-        space: r.get("space"),
-        title: r.get("title"),
-        body: r.get("body"),
-        body_total_chars: r.get("body_total_chars"),
-        tags: r.get("tags"),
-        starts_on: r.opt_timestamp("starts_on"),
-        ends_on: r.opt_timestamp("ends_on"),
-        days_left: r.get("days_left"),
-        archived_at: r.opt_timestamp("archived_at"),
-    }))
+    row.map(|r| {
+        Ok(DocumentVersionDetailRow {
+            version: r.get("version"),
+            changed_at: r.timestamp("changed_at"),
+            changed_by: r.get("changed_by"),
+            actor_app: r.get("actor_app"),
+            change_reason: r.get("change_reason"),
+            changed_fields: r.get("changed_fields"),
+            space: r.validated("space")?,
+            title: r.get("title"),
+            body: r.get("body"),
+            body_total_chars: r.get("body_total_chars"),
+            tags: r.get("tags"),
+            starts_on: r.opt_timestamp("starts_on"),
+            ends_on: r.opt_timestamp("ends_on"),
+            days_left: r.get("days_left"),
+            archived_at: r.opt_timestamp("archived_at"),
+        })
+    })
+    .transpose()
 }
 
 /// Load outgoing and incoming explicit links from `context.document_links` (two-sided RLS applies).
@@ -909,13 +912,13 @@ pub async fn load_document_links_by_dir(
     let map_row = |r: sqlx::postgres::PgRow| -> Result<DocumentLinkDetailRow, AppError> {
         Ok(DocumentLinkDetailRow {
             document_id: r.entity_uuid("document_id")?,
-            space: r.get("space"),
+            space: r.validated("space")?,
             title: r.get("title"),
             external_key: r.get("external_key"),
             version: r.get("version"),
             updated_at: r.timestamp("updated_at"),
             archived_at: r.opt_timestamp("archived_at"),
-            relation: r.get("relation"),
+            relation: r.validated("relation")?,
             note: r.get("note"),
             created_by: r.get("created_by"),
             created_at: r.timestamp("created_at"),
@@ -1138,7 +1141,7 @@ pub async fn get_document_detail_in_tx(
 
     let mut rec = DocumentDetailRecord {
         id: document_id,
-        space: row.get("space"),
+        space: row.validated("space")?,
         title: row.get("title"),
         body: row.get("body"),
         body_total_chars: row.get("body_total_chars"),
@@ -1309,7 +1312,7 @@ fn map_archive_row(
 ) -> Result<DocumentArchiveStateResult, AppError> {
     Ok(DocumentArchiveStateResult {
         id: row.entity_uuid("id")?,
-        space: row.get("space"),
+        space: row.validated("space")?,
         title: row.get("title"),
         version: row.get("version"),
         archived_at: row.opt_timestamp("archived_at"),
@@ -1619,7 +1622,7 @@ pub async fn upsert_document_link(
                 Ok(DocumentLinkMutationResult {
                     from_id: row.entity_uuid("from_id")?,
                     to_id: row.entity_uuid("to_id")?,
-                    relation: row.get("relation"),
+                    relation: row.validated("relation")?,
                     note: row.get("note"),
                     created_by: row.get("created_by"),
                     created_at: row.timestamp("created_at"),

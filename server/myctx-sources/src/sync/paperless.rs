@@ -1,7 +1,7 @@
 use jiff::Timestamp;
 use myctx_core::error::{AppError, McpErrorCode};
 use myctx_core::types::{AuthUser, IMPORTED_OCR_VERSION};
-use myctx_core::validated::SourceUuid;
+use myctx_core::validated::{PaperlessDocId, SourceUuid};
 use uuid::Uuid;
 
 use super::feed::{classify_email_status, resolve_email_statuses, truncate_preview_body};
@@ -18,7 +18,7 @@ use crate::crypto::PaperlessCredentials;
 use crate::paperless::prepare_paperless_document_for_import;
 use crate::store::{
     PaperlessSourceConfig, SourceAuditAction, SourceKind, SourceRecord,
-    format_paperless_external_key, format_paperless_external_uri, validate_paperless_doc_id,
+    format_paperless_external_key, format_paperless_external_uri,
 };
 
 impl SourceSyncEngine {
@@ -54,10 +54,9 @@ impl SourceSyncEngine {
         &self,
         auth: &AuthUser,
         source_id: SourceUuid,
-        doc_id: u64,
+        doc_id: PaperlessDocId,
         max_body_chars: usize,
     ) -> Result<PaperlessPreviewOutcome, AppError> {
-        validate_paperless_doc_id(doc_id)?;
         let (source, pl_cfg, creds) = self.load_enabled_paperless_source(auth, source_id).await?;
         let doc = self
             .paperless
@@ -113,7 +112,6 @@ impl SourceSyncEngine {
         req: ImportPaperlessRequest,
         audit: SyncAuditContext<'_>,
     ) -> Result<ImportPaperlessOutcome, AppError> {
-        validate_paperless_doc_id(req.doc_id)?;
         let ImportOptions {
             space,
             title,

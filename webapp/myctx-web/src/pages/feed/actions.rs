@@ -3,7 +3,7 @@ use std::sync::atomic::Ordering;
 
 use leptos::prelude::*;
 use leptos::task::spawn_local;
-use myctx_types::{DocumentUuid, ExternalKey, SourceUuid, SpaceName};
+use myctx_types::{DocumentUuid, LinkRelation, SourceUuid, SpaceName};
 use myctx_wire::content::DocumentsQuery;
 use myctx_wire::sources::{
     EmailFeedHitView, EmailFeedPayload, EmailImportPayload, EmailImportStatusWire,
@@ -249,9 +249,16 @@ impl FeedState {
             let Some(alive_tok) = self.alive.token() else {
                 return;
             };
+            let Some(doc_id) = hit_doc_id(&hit) else {
+                self.set_preview_loading.set(false);
+                self.set_preview_error.set(Some(
+                    "Missing Paperless document ID on feed item.".to_string(),
+                ));
+                return;
+            };
             self.set_preview_loading.set(true);
             let req = PaperlessPreviewPayload {
-                doc_id: hit_doc_id(&hit),
+                doc_id,
                 max_body_chars: Some(DEFAULT_PREVIEW_BODY_CHARS),
             };
             let source_id = hit.source_id;
@@ -327,11 +334,17 @@ impl FeedState {
         let Some(alive_tok) = self.alive.token() else {
             return;
         };
+        let (Some(uid), Some(uidvalidity)) = (hit.uid, hit.uidvalidity) else {
+            self.set_preview_loading.set(false);
+            self.set_preview_error
+                .set(Some("Missing IMAP message UID on feed item.".to_string()));
+            return;
+        };
         self.set_preview_loading.set(true);
         let req = EmailPreviewPayload {
             folder: hit.folder,
-            uid: hit.uid,
-            uidvalidity: hit.uidvalidity,
+            uid,
+            uidvalidity,
             max_body_chars: Some(DEFAULT_PREVIEW_BODY_CHARS),
         };
         let source_id = hit.source_id;
@@ -368,7 +381,7 @@ impl FeedState {
         key: &FeedItemKey,
         next_status: EmailImportStatusWire,
         existing_doc: Option<DocumentUuid>,
-        existing_space: Option<String>,
+        existing_space: Option<SpaceName>,
     ) {
         let key_owned = key.clone();
         let _ = self.set_all_messages.try_update(|list| {
@@ -392,7 +405,7 @@ impl FeedState {
         covered: &HashSet<FeedItemKey>,
         next_status: EmailImportStatusWire,
         doc_id: DocumentUuid,
-        space: &str,
+        space: &SpaceName,
     ) {
         let key_owned = key.clone();
         let _ = self.set_all_messages.try_update(|list| {
@@ -410,7 +423,7 @@ impl FeedState {
         m_key: &FeedItemKey,
         next_status: EmailImportStatusWire,
         existing_doc: Option<DocumentUuid>,
-        existing_space: Option<String>,
+        existing_space: Option<SpaceName>,
     ) {
         let parent_owned = parent_key.clone();
         let member_owned = m_key.clone();
@@ -539,18 +552,25 @@ impl FeedState {
 
         spawn_local(async move {
             let res: Result<ImportEmailOutcomeView, ApiClientError> = if is_paperless {
-                let req = PaperlessImportPayload {
-                    doc_id: hit_doc_id(&hit),
-                    space: custom.space,
-                    title: custom.title,
-                    tags: custom.tags,
-                    save_pdf: pl_save_pdf,
-                    link_to_id: custom.link_to_id,
-                    link_relation: custom.link_relation,
-                    link_note: custom.link_note,
-                    reason: Some("Selective Paperless import via web console".to_string()),
-                };
-                client.import_paperless(hit.source_id, &req).await
+                match hit_doc_id(&hit) {
+                    Some(doc_id) => {
+                        let req = PaperlessImportPayload {
+                            doc_id,
+                            space: custom.space,
+                            title: custom.title,
+                            tags: custom.tags,
+                            save_pdf: pl_save_pdf,
+                            link_to_id: custom.link_to_id,
+                            link_relation: custom.link_relation,
+                            link_note: custom.link_note,
+                            reason: Some("Selective Paperless import via web console".to_string()),
+                        };
+                        client.import_paperless(hit.source_id, &req).await
+                    }
+                    None => Err(ApiClientError::local(
+                        "Missing Paperless document ID on feed item.",
+                    )),
+                }
             } else if is_chain {
                 let messages: Vec<ThreadMessageInput> = hit
                     .thread_messages
@@ -575,25 +595,32 @@ impl FeedState {
                 };
                 client.import_source_email_thread(hit.source_id, &req).await
             } else {
-                let save_attachments = match &selected_att {
-                    Some(v) => Some(!v.is_empty()),
-                    None => Some(true),
-                };
-                let req = EmailImportPayload {
-                    folder: hit.folder,
-                    uid: hit.uid,
-                    uidvalidity: hit.uidvalidity,
-                    space: custom.space,
-                    title: custom.title,
-                    tags: custom.tags,
-                    save_attachments,
-                    attachment_indices: selected_att,
-                    link_to_id: custom.link_to_id,
-                    link_relation: custom.link_relation,
-                    link_note: custom.link_note,
-                    reason: Some("Selective email import via web console".to_string()),
-                };
-                client.import_source_email(hit.source_id, &req).await
+                match (hit.uid, hit.uidvalidity) {
+                    (Some(uid), Some(uidvalidity)) => {
+                        let save_attachments = match &selected_att {
+                            Some(v) => Some(!v.is_empty()),
+                            None => Some(true),
+                        };
+                        let req = EmailImportPayload {
+                            folder: hit.folder,
+                            uid,
+                            uidvalidity,
+                            space: custom.space,
+                            title: custom.title,
+                            tags: custom.tags,
+                            save_attachments,
+                            attachment_indices: selected_att,
+                            link_to_id: custom.link_to_id,
+                            link_relation: custom.link_relation,
+                            link_note: custom.link_note,
+                            reason: Some("Selective email import via web console".to_string()),
+                        };
+                        client.import_source_email(hit.source_id, &req).await
+                    }
+                    _ => Err(ApiClientError::local(
+                        "Missing IMAP message UID on feed item.",
+                    )),
+                }
             };
 
             if !alive_tok.load(Ordering::Acquire) {
@@ -687,9 +714,7 @@ impl FeedState {
         let p_key = hit_key(&hit);
         let m_key = member_preview_key(hit.source_id, &member);
         let space_str = self.import_space.get_untracked();
-        let space = SpaceName::try_new(space_str.trim())
-            .ok()
-            .map(SpaceName::into_inner);
+        let space = SpaceName::try_new(space_str.trim()).ok();
         let active_link = self.link_target_id.get_untracked();
         let req = EmailImportPayload {
             folder: member.folder,
@@ -701,7 +726,7 @@ impl FeedState {
             save_attachments: Some(true),
             attachment_indices: None,
             link_to_id: active_link,
-            link_relation: active_link.map(|_| "evidence_for".to_string()),
+            link_relation: active_link.and_then(|_| LinkRelation::try_new("evidence_for").ok()),
             link_note: None,
             reason: Some("Single message import from email chain via web console".to_string()),
         };
@@ -879,14 +904,18 @@ impl FeedState {
         spawn_local(async move {
             let mut mutated = false;
             let result: Result<(), ApiClientError> = if hit.kind == SourceKindWire::Paperless {
-                let doc_id = hit_doc_id(&hit);
-                client
-                    .undismiss_paperless(hit.source_id, &PaperlessTriagePayload { doc_id })
-                    .await
-                    .map(|resp| {
-                        self.update_hit_status(&key, resp.import_status, None, None);
-                        mutated = true;
-                    })
+                match hit_doc_id(&hit) {
+                    Some(doc_id) => client
+                        .undismiss_paperless(hit.source_id, &PaperlessTriagePayload { doc_id })
+                        .await
+                        .map(|resp| {
+                            self.update_hit_status(&key, resp.import_status, None, None);
+                            mutated = true;
+                        }),
+                    None => Err(ApiClientError::local(
+                        "Missing Paperless document ID on feed item.",
+                    )),
+                }
             } else if is_email_chain(&hit) && hit.thread_messages.len() >= 2 {
                 let mut err_out = None;
                 for m in &hit.thread_messages {
@@ -894,18 +923,9 @@ impl FeedState {
                         continue;
                     }
                     let m_key = member_preview_key(hit.source_id, m);
-                    let ext_key = match m
-                        .external_key
-                        .as_deref()
-                        .map(str::trim)
-                        .filter(|s| !s.is_empty())
-                    {
-                        Some(k) => k.to_string(),
-                        None => match cache_snapshot
-                            .get(&m_key)
-                            .map(|p| p.external_key.clone())
-                            .filter(|s| !s.trim().is_empty())
-                        {
+                    let ext_key = match m.external_key.clone() {
+                        Some(k) => k,
+                        None => match cache_snapshot.get(&m_key).map(|p| p.external_key.clone()) {
                             Some(k) => k,
                             None => {
                                 let prev_req = EmailPreviewPayload {
@@ -929,13 +949,6 @@ impl FeedState {
                                 }
                             }
                         },
-                    };
-                    let ext_key = match ExternalKey::try_new(ext_key) {
-                        Ok(k) => k,
-                        Err(err) => {
-                            err_out = Some(ApiClientError::local(err.to_string()));
-                            break;
-                        }
                     };
                     match client
                         .undismiss_source_email(
@@ -967,28 +980,31 @@ impl FeedState {
                     &cache_snapshot,
                 ) {
                     Some(k) => Ok(k),
-                    None => {
-                        let prev_req = EmailPreviewPayload {
-                            folder: hit.folder.clone(),
-                            uid: hit.uid,
-                            uidvalidity: hit.uidvalidity,
-                            max_body_chars: Some(256),
-                        };
-                        client
-                            .preview_source_email(hit.source_id, &prev_req)
-                            .await
-                            .map(|prev| {
-                                let k = prev.external_key.clone();
-                                let _ = self.set_email_cache.try_update(|c| {
-                                    c.insert(key.clone(), prev);
-                                });
-                                k
-                            })
-                    }
+                    None => match (hit.uid, hit.uidvalidity) {
+                        (Some(uid), Some(uidvalidity)) => {
+                            let prev_req = EmailPreviewPayload {
+                                folder: hit.folder.clone(),
+                                uid,
+                                uidvalidity,
+                                max_body_chars: Some(256),
+                            };
+                            client
+                                .preview_source_email(hit.source_id, &prev_req)
+                                .await
+                                .map(|prev| {
+                                    let k = prev.external_key.clone();
+                                    let _ = self.set_email_cache.try_update(|c| {
+                                        c.insert(key.clone(), prev);
+                                    });
+                                    k
+                                })
+                        }
+                        _ => Err(ApiClientError::local(
+                            "Missing IMAP message UID on feed item.",
+                        )),
+                    },
                 };
-                match ext_res.and_then(|raw| {
-                    ExternalKey::try_new(raw).map_err(|err| ApiClientError::local(err.to_string()))
-                }) {
+                match ext_res {
                     Ok(ext_key) => client
                         .undismiss_source_email(
                             hit.source_id,
@@ -1172,9 +1188,7 @@ impl FeedState {
         let Some(alive_tok) = self.alive.token() else {
             return;
         };
-        let target_sp = SpaceName::try_new(self.import_space.get_untracked().trim())
-            .ok()
-            .map(SpaceName::into_inner);
+        let target_sp = SpaceName::try_new(self.import_space.get_untracked().trim()).ok();
         let active_link = self.link_target_id.get_untracked();
         let active_prev = self.email_preview.get_untracked();
         let cache_snapshot = self.email_cache.get_untracked();
@@ -1216,18 +1230,24 @@ impl FeedState {
                     } else {
                         HashSet::new()
                     };
+                    let link_relation =
+                        active_link.and_then(|_| LinkRelation::try_new("evidence_for").ok());
                     let res = if hit.kind == SourceKindWire::Paperless {
+                        let Some(doc_id) = hit_doc_id(&hit) else {
+                            failed += 1;
+                            continue;
+                        };
                         client
                             .import_paperless(
                                 hit.source_id,
                                 &PaperlessImportPayload {
-                                    doc_id: hit_doc_id(&hit),
+                                    doc_id,
                                     space: target_sp.clone(),
                                     title: None,
                                     tags: Vec::new(),
                                     save_pdf: None,
                                     link_to_id: active_link,
-                                    link_relation: active_link.map(|_| "evidence_for".to_string()),
+                                    link_relation,
                                     link_note: None,
                                     reason: Some(
                                         "Batch Paperless import via web console".to_string(),
@@ -1256,7 +1276,7 @@ impl FeedState {
                                     tags: Vec::new(),
                                     save_attachments: Some(true),
                                     link_to_id: active_link,
-                                    link_relation: active_link.map(|_| "evidence_for".to_string()),
+                                    link_relation,
                                     link_note: None,
                                     reason: Some(
                                         "Batch email chain import via web console".to_string(),
@@ -1265,20 +1285,24 @@ impl FeedState {
                             )
                             .await
                     } else {
+                        let (Some(uid), Some(uidvalidity)) = (hit.uid, hit.uidvalidity) else {
+                            failed += 1;
+                            continue;
+                        };
                         client
                             .import_source_email(
                                 hit.source_id,
                                 &EmailImportPayload {
                                     folder: hit.folder.clone(),
-                                    uid: hit.uid,
-                                    uidvalidity: hit.uidvalidity,
+                                    uid,
+                                    uidvalidity,
                                     space: target_sp.clone(),
                                     title: None,
                                     tags: Vec::new(),
                                     save_attachments: Some(true),
                                     attachment_indices: None,
                                     link_to_id: active_link,
-                                    link_relation: active_link.map(|_| "evidence_for".to_string()),
+                                    link_relation,
                                     link_note: None,
                                     reason: Some("Batch email import via web console".to_string()),
                                 },

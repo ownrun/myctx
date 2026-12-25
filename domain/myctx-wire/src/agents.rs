@@ -1,7 +1,8 @@
 use jiff::Timestamp;
 pub use myctx_types::ApprovalDecision;
 use myctx_types::{
-    AclRole, AgentId, ApprovalUuid, CircleName, ConnectionId, DocumentUuid, FileUuid, SecretFieldId,
+    AclRole, AgentId, ApprovalUuid, CircleName, ConnectionId, DocumentUuid, FileUuid,
+    SecretFieldId, SpaceName, StoredOidcIssuer,
 };
 use serde::{Deserialize, Serialize};
 
@@ -16,7 +17,7 @@ pub struct AgentView {
     pub id: AgentId,
     pub name: String,
     pub client: String,
-    pub issuer: String,
+    pub issuer: StoredOidcIssuer,
     pub seen: Timestamp,
     pub revision: i64,
     pub selected: bool,
@@ -33,7 +34,7 @@ pub struct AgentView {
 pub struct AgentDocumentView {
     pub id: DocumentUuid,
     pub title: String,
-    pub space: String,
+    pub space: SpaceName,
     pub role: AclRole,
     pub archived: bool,
     pub has_secret: bool,
@@ -88,11 +89,11 @@ pub struct SecretApprovalView {
     pub id: ApprovalUuid,
     pub document_id: DocumentUuid,
     pub title: Option<String>,
-    pub space: Option<String>,
+    pub space: Option<SpaceName>,
     pub key: String,
     #[serde(default)]
     pub file_id: Option<FileUuid>,
-    pub issuer: String,
+    pub issuer: StoredOidcIssuer,
     pub client_id: String,
     pub connection_id: ConnectionId,
     pub agent_id: AgentId,

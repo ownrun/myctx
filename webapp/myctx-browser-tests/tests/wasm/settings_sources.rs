@@ -26,15 +26,15 @@ async fn setup_sources_base_routes(page: &Page, sources: Vec<SourceView>) -> Res
             .with_sources(sources)
             .with_defaults(SourceDefaultsView {
                 max_initial_messages: 50,
-                poll_interval_secs: 300,
+                poll_interval: std::time::Duration::from_secs(300),
             });
     me_builder.csrf_token = SOURCES_CSRF.to_string();
     me_builder.oidc_display_name = "Dex".to_string();
     page.route_json("**/api/me", me_builder.build()?).await?;
 
-    let mut overview = empty_overview();
-    overview.allowed_spaces = vec!["alice".to_string()];
-    overview.spaces = vec![space_summary("alice", 0)];
+    let mut overview = empty_overview()?;
+    overview.allowed_spaces = vec![myctx_types::SpaceName::try_new("alice")?];
+    overview.spaces = vec![space_summary("alice", 0)?];
     page.route_json("**/api/content/overview*", overview)
         .await?;
     Ok(())
@@ -106,7 +106,7 @@ async fn sources_settings_consumes_draft_setup_link_connects_paperless_ngx_and_d
             source.default_tags = payload.default_tags.clone();
             source.save_attachments = false;
             source.max_initial_messages = 0;
-            source.poll_interval_secs = 0;
+            source.poll_interval = std::time::Duration::ZERO;
             source.base_url = Some(payload.base_url.clone());
             source.include_tags = Some(payload.include_tags.clone());
             *created_payload_route.lock().await = Some(payload);
@@ -280,7 +280,7 @@ async fn settings_sources_fix_button_opens_edit_focuses_password_and_warns_on_se
 
     let me = signed_in_me_builder().with_sources(vec![source]).build()?;
     page.route_json("**/api/me", me).await?;
-    page.route_json("**/api/content/overview*", empty_overview())
+    page.route_json("**/api/content/overview*", empty_overview()?)
         .await?;
 
     // Red Fix button opens edit, focuses password, shows edit-mode presets & connectionChanged warning.

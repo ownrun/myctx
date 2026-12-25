@@ -368,7 +368,7 @@ mod tests {
     fn hit(id: u128, source: &str) -> anyhow::Result<DocumentListRow> {
         Ok(DocumentListRow {
             id: doc_id(id)?,
-            space: "example".into(),
+            space: myctx_core::validated::SpaceName::try_new("example")?,
             title: "example".into(),
             snippet: None,
             preview: Some(SearchPreview::Headline {

@@ -1,8 +1,12 @@
 use std::fmt;
+use std::time::Duration;
 
 use jiff::Timestamp;
 use jiff::civil::Date;
-use myctx_types::{DocumentUuid, ExternalKey, SourceUuid};
+use myctx_types::{
+    DocumentTitle, DocumentUuid, ExternalKey, ImapUid, ImapUidValidity, LinkRelation,
+    PaperlessDocId, SourceUuid, SpaceName, Username,
+};
 pub use myctx_types::{
     EmailImportStatus as EmailImportStatusWire, ImapTlsMode as ImapTlsModeWire,
     ImportEmailStatus as ImportEmailStatusWire, SourceKind as SourceKindWire,
@@ -10,6 +14,88 @@ pub use myctx_types::{
 };
 use serde::{Deserialize, Deserializer, Serialize};
 use zeroize::{Zeroize, ZeroizeOnDrop};
+
+use crate::deserialize_opt_blank_as_none;
+
+mod serde_duration_secs {
+    use std::time::Duration;
+
+    use serde::{Deserialize, Deserializer, Serializer};
+
+    pub fn serialize<S>(value: &Duration, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: Serializer,
+    {
+        serializer.serialize_u64(value.as_secs())
+    }
+
+    pub fn deserialize<'de, D>(deserializer: D) -> Result<Duration, D::Error>
+    where
+        D: Deserializer<'de>,
+    {
+        u64::deserialize(deserializer).map(Duration::from_secs)
+    }
+}
+
+mod serde_opt_duration_secs {
+    use std::time::Duration;
+
+    use serde::{Deserialize, Deserializer, Serializer};
+
+    #[expect(
+        clippy::ref_option,
+        reason = "serde `with` attribute passes &Option<T> to serialize"
+    )]
+    pub fn serialize<S>(value: &Option<Duration>, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: Serializer,
+    {
+        match value {
+            Some(duration) => serializer.serialize_some(&duration.as_secs()),
+            None => serializer.serialize_none(),
+        }
+    }
+
+    pub fn deserialize<'de, D>(deserializer: D) -> Result<Option<Duration>, D::Error>
+    where
+        D: Deserializer<'de>,
+    {
+        Option::<u64>::deserialize(deserializer).map(|opt| opt.map(Duration::from_secs))
+    }
+}
+
+mod serde_opt_zero_as_none {
+    use std::fmt;
+
+    use serde::{Deserialize, Deserializer, Serializer};
+
+    #[expect(
+        clippy::ref_option,
+        reason = "serde `with` attribute passes &Option<T> to serialize"
+    )]
+    pub fn serialize<S, T>(value: &Option<T>, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: Serializer,
+        T: Copy + Into<u32>,
+    {
+        serializer.serialize_u32(value.map_or(0, Into::into))
+    }
+
+    pub fn deserialize<'de, D, T>(deserializer: D) -> Result<Option<T>, D::Error>
+    where
+        D: Deserializer<'de>,
+        T: TryFrom<u32>,
+        T::Error: fmt::Display,
+    {
+        let Some(raw) = Option::<u32>::deserialize(deserializer)? else {
+            return Ok(None);
+        };
+        if raw == 0 {
+            return Ok(None);
+        }
+        T::try_from(raw).map(Some).map_err(serde::de::Error::custom)
+    }
+}
 
 pub fn default_imap_port() -> u16 {
     993
@@ -48,8 +134,8 @@ where
 #[serde(deny_unknown_fields)]
 pub struct ThreadMessageInput {
     pub folder: String,
-    pub uid: u32,
-    pub uidvalidity: u32,
+    pub uid: ImapUid,
+    pub uidvalidity: ImapUidValidity,
 }
 
 #[derive(Clone, Serialize, Deserialize, Zeroize, ZeroizeOnDrop)]
@@ -81,8 +167,13 @@ pub struct SourcePayload {
     pub save_attachments: bool,
     #[serde(default)]
     pub max_initial_messages: Option<u32>,
-    #[serde(default)]
-    pub poll_interval_secs: Option<u64>,
+    #[serde(
+        rename = "poll_interval_secs",
+        default,
+        with = "serde_opt_duration_secs"
+    )]
+    #[zeroize(skip)]
+    pub poll_interval: Option<Duration>,
     #[serde(default)]
     #[zeroize(skip)]
     pub sync_mode: Option<SyncModeWire>,
@@ -114,7 +205,7 @@ impl Default for SourcePayload {
             only_matching_rules: false,
             save_attachments: true,
             max_initial_messages: None,
-            poll_interval_secs: None,
+            poll_interval: None,
             sync_mode: None,
             enabled: true,
             base_url: String::new(),
@@ -145,7 +236,7 @@ impl fmt::Debug for SourcePayload {
             .field("only_matching_rules", &self.only_matching_rules)
             .field("save_attachments", &self.save_attachments)
             .field("max_initial_messages", &self.max_initial_messages)
-            .field("poll_interval_secs", &self.poll_interval_secs)
+            .field("poll_interval", &self.poll_interval)
             .field("sync_mode", &self.sync_mode)
             .field("enabled", &self.enabled)
             .finish()
@@ -192,8 +283,8 @@ impl fmt::Debug for EmailSearchPayload {
 #[serde(deny_unknown_fields)]
 pub struct EmailPreviewPayload {
     pub folder: String,
-    pub uid: u32,
-    pub uidvalidity: u32,
+    pub uid: ImapUid,
+    pub uidvalidity: ImapUidValidity,
     #[serde(default)]
     pub max_body_chars: Option<usize>,
 }
@@ -202,12 +293,12 @@ pub struct EmailPreviewPayload {
 #[serde(deny_unknown_fields)]
 pub struct EmailImportPayload {
     pub folder: String,
-    pub uid: u32,
-    pub uidvalidity: u32,
-    #[serde(default)]
-    pub space: Option<String>,
-    #[serde(default)]
-    pub title: Option<String>,
+    pub uid: ImapUid,
+    pub uidvalidity: ImapUidValidity,
+    #[serde(default, deserialize_with = "deserialize_opt_blank_as_none")]
+    pub space: Option<SpaceName>,
+    #[serde(default, deserialize_with = "deserialize_opt_blank_as_none")]
+    pub title: Option<DocumentTitle>,
     #[serde(default, deserialize_with = "deserialize_null_default")]
     pub tags: Vec<String>,
     #[serde(default)]
@@ -216,8 +307,8 @@ pub struct EmailImportPayload {
     pub attachment_indices: Option<Vec<usize>>,
     #[serde(default)]
     pub link_to_id: Option<DocumentUuid>,
-    #[serde(default)]
-    pub link_relation: Option<String>,
+    #[serde(default, deserialize_with = "deserialize_opt_blank_as_none")]
+    pub link_relation: Option<LinkRelation>,
     #[serde(default)]
     pub link_note: Option<String>,
     #[serde(default)]
@@ -228,18 +319,18 @@ pub struct EmailImportPayload {
 #[serde(deny_unknown_fields)]
 pub struct EmailThreadImportPayload {
     pub messages: Vec<ThreadMessageInput>,
-    #[serde(default)]
-    pub space: Option<String>,
-    #[serde(default)]
-    pub title: Option<String>,
+    #[serde(default, deserialize_with = "deserialize_opt_blank_as_none")]
+    pub space: Option<SpaceName>,
+    #[serde(default, deserialize_with = "deserialize_opt_blank_as_none")]
+    pub title: Option<DocumentTitle>,
     #[serde(default, deserialize_with = "deserialize_null_default")]
     pub tags: Vec<String>,
     #[serde(default)]
     pub save_attachments: Option<bool>,
     #[serde(default)]
     pub link_to_id: Option<DocumentUuid>,
-    #[serde(default)]
-    pub link_relation: Option<String>,
+    #[serde(default, deserialize_with = "deserialize_opt_blank_as_none")]
+    pub link_relation: Option<LinkRelation>,
     #[serde(default)]
     pub link_note: Option<String>,
     #[serde(default)]
@@ -282,7 +373,7 @@ impl fmt::Debug for EmailFeedPayload {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct PaperlessPreviewPayload {
-    pub doc_id: u64,
+    pub doc_id: PaperlessDocId,
     #[serde(default)]
     pub max_body_chars: Option<usize>,
 }
@@ -290,19 +381,19 @@ pub struct PaperlessPreviewPayload {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct PaperlessImportPayload {
-    pub doc_id: u64,
-    #[serde(default)]
-    pub space: Option<String>,
-    #[serde(default)]
-    pub title: Option<String>,
+    pub doc_id: PaperlessDocId,
+    #[serde(default, deserialize_with = "deserialize_opt_blank_as_none")]
+    pub space: Option<SpaceName>,
+    #[serde(default, deserialize_with = "deserialize_opt_blank_as_none")]
+    pub title: Option<DocumentTitle>,
     #[serde(default, deserialize_with = "deserialize_null_default")]
     pub tags: Vec<String>,
     #[serde(default)]
     pub save_pdf: Option<bool>,
     #[serde(default)]
     pub link_to_id: Option<DocumentUuid>,
-    #[serde(default)]
-    pub link_relation: Option<String>,
+    #[serde(default, deserialize_with = "deserialize_opt_blank_as_none")]
+    pub link_relation: Option<LinkRelation>,
     #[serde(default)]
     pub link_note: Option<String>,
     #[serde(default)]
@@ -312,7 +403,7 @@ pub struct PaperlessImportPayload {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct PaperlessTriagePayload {
-    pub doc_id: u64,
+    pub doc_id: PaperlessDocId,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -324,14 +415,15 @@ pub struct EmailTriagePayload {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct EmailTriageResponse {
     pub source_id: SourceUuid,
-    pub external_key: String,
+    pub external_key: ExternalKey,
     pub import_status: EmailImportStatusWire,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SourceDefaultsView {
     pub max_initial_messages: u32,
-    pub poll_interval_secs: u64,
+    #[serde(rename = "poll_interval_secs", with = "serde_duration_secs")]
+    pub poll_interval: Duration,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -349,7 +441,8 @@ pub struct SourceView {
     pub only_matching_rules: bool,
     pub save_attachments: bool,
     pub max_initial_messages: u32,
-    pub poll_interval_secs: u64,
+    #[serde(rename = "poll_interval_secs", with = "serde_duration_secs")]
+    pub poll_interval: Duration,
     pub sync_mode: SyncModeWire,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub base_url: Option<String>,
@@ -410,8 +503,13 @@ pub struct SourceDraftView {
     pub save_attachments: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_initial_messages: Option<u32>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub poll_interval_secs: Option<u64>,
+    #[serde(
+        rename = "poll_interval_secs",
+        default,
+        skip_serializing_if = "Option::is_none",
+        with = "serde_opt_duration_secs"
+    )]
+    pub poll_interval: Option<Duration>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sync_mode: Option<SyncModeWire>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -453,7 +551,7 @@ pub struct PaperlessTestResponse {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SyncOutcomeView {
     pub source_name: String,
-    pub owner_role: String,
+    pub owner_role: Username,
     pub fetched_messages: u32,
     pub imported_documents: u32,
     pub attached_files: u32,
@@ -526,8 +624,8 @@ pub struct EmailFeedCountsView {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct EmailThreadMemberView {
-    pub uid: u32,
-    pub uidvalidity: u32,
+    pub uid: ImapUid,
+    pub uidvalidity: ImapUidValidity,
     pub folder: String,
     pub from: String,
     pub subject: String,
@@ -536,12 +634,12 @@ pub struct EmailThreadMemberView {
     #[serde(default)]
     pub has_attachments: bool,
     #[serde(default)]
-    pub external_key: Option<String>,
+    pub external_key: Option<ExternalKey>,
     pub import_status: EmailImportStatusWire,
     #[serde(default)]
     pub existing_document_id: Option<DocumentUuid>,
     #[serde(default)]
-    pub existing_space: Option<String>,
+    pub existing_space: Option<SpaceName>,
     #[serde(default)]
     pub matched: bool,
 }
@@ -554,10 +652,10 @@ pub struct EmailFeedHitView {
     pub kind: SourceKindWire,
     #[serde(default)]
     pub folder: String,
-    #[serde(default)]
-    pub uidvalidity: u32,
-    #[serde(default)]
-    pub uid: u32,
+    #[serde(default, with = "serde_opt_zero_as_none")]
+    pub uidvalidity: Option<ImapUidValidity>,
+    #[serde(default, with = "serde_opt_zero_as_none")]
+    pub uid: Option<ImapUid>,
     #[serde(default)]
     pub from: String,
     #[serde(default)]
@@ -575,14 +673,14 @@ pub struct EmailFeedHitView {
     #[serde(default)]
     pub has_attachments: bool,
     #[serde(default)]
-    pub external_key: Option<String>,
+    pub external_key: Option<ExternalKey>,
     pub import_status: EmailImportStatusWire,
     #[serde(default)]
     pub existing_document_id: Option<DocumentUuid>,
     #[serde(default)]
-    pub existing_space: Option<String>,
+    pub existing_space: Option<SpaceName>,
     #[serde(default)]
-    pub doc_id: Option<u64>,
+    pub doc_id: Option<PaperlessDocId>,
     #[serde(default)]
     pub correspondent: Option<String>,
     #[serde(default)]
@@ -631,8 +729,8 @@ pub struct GetEmailOutcomeView {
     pub source_id: SourceUuid,
     pub source_name: String,
     pub folder: String,
-    pub uid: u32,
-    pub uidvalidity: u32,
+    pub uid: ImapUid,
+    pub uidvalidity: ImapUidValidity,
     pub from: String,
     #[serde(default)]
     pub to: Option<String>,
@@ -645,12 +743,12 @@ pub struct GetEmailOutcomeView {
     pub date: Option<Timestamp>,
     #[serde(default)]
     pub message_id: Option<String>,
-    pub external_key: String,
+    pub external_key: ExternalKey,
     pub import_status: EmailImportStatusWire,
     #[serde(default)]
     pub existing_document_id: Option<DocumentUuid>,
     #[serde(default)]
-    pub existing_space: Option<String>,
+    pub existing_space: Option<SpaceName>,
     pub body: String,
     pub body_total_chars: usize,
     pub body_truncated: bool,
@@ -662,7 +760,7 @@ pub struct GetEmailOutcomeView {
 pub struct PaperlessPreviewOutcomeView {
     pub source_id: SourceUuid,
     pub source_name: String,
-    pub doc_id: u64,
+    pub doc_id: PaperlessDocId,
     pub title: String,
     #[serde(default)]
     pub correspondent: Option<String>,
@@ -676,7 +774,7 @@ pub struct PaperlessPreviewOutcomeView {
     pub archive_serial_number: Option<i64>,
     #[serde(default)]
     pub original_file_name: Option<String>,
-    pub external_key: String,
+    pub external_key: ExternalKey,
     pub external_uri: String,
     #[serde(default)]
     pub default_save_pdf: bool,
@@ -684,7 +782,7 @@ pub struct PaperlessPreviewOutcomeView {
     #[serde(default)]
     pub existing_document_id: Option<DocumentUuid>,
     #[serde(default)]
-    pub existing_space: Option<String>,
+    pub existing_space: Option<SpaceName>,
     pub content: String,
     pub content_total_chars: usize,
     pub content_truncated: bool,
@@ -695,9 +793,9 @@ pub struct PaperlessPreviewOutcomeView {
 pub struct ImportEmailOutcomeView {
     pub outcome: ImportEmailStatusWire,
     pub document_id: DocumentUuid,
-    pub space: String,
+    pub space: SpaceName,
     pub title: String,
-    pub external_key: String,
+    pub external_key: ExternalKey,
     #[serde(default)]
     pub attachments_saved: u32,
     #[serde(default)]
@@ -713,7 +811,7 @@ pub struct ImportEmailOutcomeView {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PaperlessTriageResponse {
     pub source_id: SourceUuid,
-    pub doc_id: u64,
-    pub external_key: String,
+    pub doc_id: PaperlessDocId,
+    pub external_key: ExternalKey,
     pub import_status: EmailImportStatusWire,
 }

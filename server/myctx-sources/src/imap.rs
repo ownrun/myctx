@@ -1,7 +1,6 @@
 use std::collections::HashSet;
 use std::fmt;
 use std::io;
-use std::num::NonZeroU32;
 use std::pin::Pin;
 use std::sync::Arc;
 use std::task::{Context as TaskContext, Poll};
@@ -13,7 +12,7 @@ use jiff::Timestamp;
 use jiff::civil::Date;
 use myctx_core::error::AppError;
 use myctx_core::types::BoxFuture;
-use myctx_core::validated::ImapFolder;
+use myctx_core::validated::{ImapFolder, ImapUid, ImapUidValidity};
 use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 use tokio::net::TcpStream;
 use tokio::time::{Instant as TokioInstant, timeout, timeout_at};
@@ -98,18 +97,28 @@ pub struct ImapSearchHit {
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct ImapMessageFetchRef {
     pub folder: ImapFolder,
-    pub uid: NonZeroU32,
-    pub uidvalidity: NonZeroU32,
+    pub uid: ImapUid,
+    pub uidvalidity: ImapUidValidity,
 }
 
 impl ImapMessageFetchRef {
+    pub fn try_from_typed(
+        folder: &str,
+        uid: ImapUid,
+        uidvalidity: ImapUidValidity,
+    ) -> Result<Self, AppError> {
+        Ok(Self {
+            folder: ImapFolder::try_new(folder)?,
+            uid,
+            uidvalidity,
+        })
+    }
+
     pub fn try_new(folder: &str, uid: u32, uidvalidity: u32) -> Result<Self, AppError> {
         Ok(Self {
             folder: ImapFolder::try_new(folder)?,
-            uid: NonZeroU32::new(uid)
-                .ok_or_else(|| AppError::BadRequest("UID must be positive.".into()))?,
-            uidvalidity: NonZeroU32::new(uidvalidity)
-                .ok_or_else(|| AppError::BadRequest("UIDVALIDITY must be positive.".into()))?,
+            uid: ImapUid::try_new(uid)?,
+            uidvalidity: ImapUidValidity::try_new(uidvalidity)?,
         })
     }
 }

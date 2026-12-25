@@ -51,7 +51,7 @@ fn map_thread_member(m: EmailThreadMember) -> EmailSearchThreadMember {
         external_key: m.external_key,
         import_status: m.import_status,
         existing_document_id: m.existing_document_id,
-        existing_space: m.existing_space,
+        existing_space: m.existing_space.map(SpaceName::into_inner),
         matched: m.matched,
     }
 }
@@ -66,7 +66,7 @@ fn map_feed_hit(h: EmailFeedHit) -> SourceSearchHit {
             external_key: h.external_key,
             import_status: h.import_status,
             existing_document_id: h.existing_document_id,
-            existing_space: h.existing_space,
+            existing_space: h.existing_space.map(SpaceName::into_inner),
             date,
             folder: Some(h.folder),
             uidvalidity: Some(h.uidvalidity),
@@ -101,7 +101,7 @@ fn map_feed_hit(h: EmailFeedHit) -> SourceSearchHit {
             external_key: h.external_key,
             import_status: h.import_status,
             existing_document_id: h.existing_document_id,
-            existing_space: h.existing_space,
+            existing_space: h.existing_space.map(SpaceName::into_inner),
             date,
             folder: None,
             uidvalidity: None,
@@ -116,7 +116,7 @@ fn map_feed_hit(h: EmailFeedHit) -> SourceSearchHit {
             thread_count: None,
             thread_participants: Vec::new(),
             thread_messages: Vec::new(),
-            paperless_document_id: h.doc_id,
+            paperless_document_id: h.doc_id.map(myctx_core::validated::PaperlessDocId::get),
             title: Some(h.subject),
             correspondent: h.correspondent,
             document_type: h.document_type,
@@ -229,7 +229,7 @@ pub async fn search_sources(
                     external_key: h.external_key,
                     import_status: h.import_status,
                     existing_document_id: h.existing_document_id,
-                    existing_space: h.existing_space,
+                    existing_space: h.existing_space.map(SpaceName::into_inner),
                     date: h.date,
                     folder: Some(outcome.folder.clone()),
                     uidvalidity: Some(outcome.uidvalidity),
@@ -415,7 +415,7 @@ pub async fn get_source_document(
                 body_truncated: outcome.body_truncated,
                 import_status: outcome.import_status,
                 existing_document_id: outcome.existing_document_id,
-                existing_space: outcome.existing_space,
+                existing_space: outcome.existing_space.map(SpaceName::into_inner),
                 folder: Some(outcome.folder),
                 uid: Some(outcome.uid),
                 uidvalidity: Some(outcome.uidvalidity),
@@ -450,7 +450,7 @@ pub async fn get_source_document(
                     "`paperless_document_id` is required for Paperless sources.",
                 )
             })?;
-            validate_paperless_doc_id(doc_id)?;
+            let doc_id = validate_paperless_doc_id(doc_id)?;
 
             let outcome = enabled
                 .sync
@@ -467,7 +467,7 @@ pub async fn get_source_document(
                 body_truncated: outcome.content_truncated,
                 import_status: outcome.import_status,
                 existing_document_id: outcome.existing_document_id,
-                existing_space: outcome.existing_space,
+                existing_space: outcome.existing_space.map(SpaceName::into_inner),
                 folder: None,
                 uid: None,
                 uidvalidity: None,
@@ -477,7 +477,7 @@ pub async fn get_source_document(
                 date: None,
                 message_id: None,
                 attachments: None,
-                paperless_document_id: Some(outcome.doc_id),
+                paperless_document_id: Some(outcome.doc_id.get()),
                 title: Some(outcome.title),
                 correspondent: outcome.correspondent,
                 document_type: outcome.document_type,
@@ -575,7 +575,7 @@ pub async fn import_source_document(
                     kind: SourceKind::Imap,
                     outcome: outcome.outcome,
                     document_id: outcome.document_id,
-                    space: outcome.space,
+                    space: outcome.space.into_inner(),
                     title: outcome.title,
                     external_key: outcome.external_key,
                     external_uri: None,
@@ -624,7 +624,7 @@ pub async fn import_source_document(
                     kind: SourceKind::Imap,
                     outcome: outcome.outcome,
                     document_id: outcome.document_id,
-                    space: outcome.space,
+                    space: outcome.space.into_inner(),
                     title: outcome.title,
                     external_key: outcome.external_key,
                     external_uri: None,
@@ -652,7 +652,7 @@ pub async fn import_source_document(
                     "`paperless_document_id` is required for Paperless sources.",
                 )
             })?;
-            validate_paperless_doc_id(doc_id)?;
+            let doc_id = validate_paperless_doc_id(doc_id)?;
 
             let outcome = enabled
                 .sync
@@ -672,7 +672,7 @@ pub async fn import_source_document(
                 kind: SourceKind::Paperless,
                 outcome: outcome.outcome,
                 document_id: outcome.document_id,
-                space: outcome.space,
+                space: outcome.space.into_inner(),
                 title: outcome.title,
                 external_key: outcome.external_key,
                 external_uri: Some(outcome.external_uri),
@@ -981,7 +981,7 @@ async fn manage_source_sync(
         action: input.action.as_str(),
         source_id: outcome.source_id,
         source_name: outcome.source_name,
-        target_space: outcome.owner_role,
+        target_space: outcome.owner_role.into_inner(),
         fetched_messages: outcome.fetched_messages,
         imported_documents: outcome.imported_documents,
         attached_files: outcome.attached_files,

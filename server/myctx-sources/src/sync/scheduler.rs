@@ -11,7 +11,9 @@ use jiff_sqlx::ToSqlx;
 use myctx_core::RowEntityUuid;
 use myctx_core::db::TxContext;
 use myctx_core::error::AppError;
-use myctx_core::validated::{AuthScope, DocumentUuid, EffectiveScopes, SourceUuid, UserId};
+use myctx_core::validated::{
+    AuthScope, DocumentUuid, EffectiveScopes, SourceUuid, UserId, Username,
+};
 use tokio::sync::watch;
 
 use super::import::{
@@ -350,7 +352,7 @@ impl SourceSyncEngine {
 
         let res = match owner_user {
             Some(ref u) => {
-                self.sync_source_inner(&ctx, source, u.username.as_str(), shutdown)
+                self.sync_source_inner(&ctx, source, &u.username, shutdown)
                     .await
             }
             None => Err(anyhow::anyhow!(
@@ -413,7 +415,7 @@ impl SourceSyncEngine {
         &self,
         ctx: &TxContext,
         source: &SourceRecord,
-        owner_username: &str,
+        owner_username: &Username,
         shutdown: Option<&watch::Receiver<bool>>,
     ) -> Result<(SyncOutcome, bool)> {
         let SourceConfig::Imap(imap_cfg) = &source.config else {
@@ -438,7 +440,7 @@ impl SourceSyncEngine {
             source_id: source.id,
             source_name: source.name.clone(),
             owner_user_id: source.owner_user_id,
-            owner_role: owner_username.to_string(),
+            owner_role: owner_username.clone(),
             fetched_messages: 0,
             imported_documents: 0,
             attached_files: 0,

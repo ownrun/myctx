@@ -5,7 +5,7 @@ use myctx_core::db::{DbPools, TxContext};
 use myctx_core::error::AppError;
 use myctx_core::to_raw_uuids;
 use myctx_core::types::AclRole;
-use myctx_core::validated::{AgentId, CircleName, DocumentUuid};
+use myctx_core::validated::{AgentId, CircleName, DocumentUuid, SpaceName, StoredOidcIssuer};
 use serde::{Deserialize, Serialize};
 use sqlx::types::Json;
 
@@ -36,7 +36,7 @@ pub struct AgentDirectoryEntry {
     pub id: AgentId,
     pub name: String,
     pub client: String,
-    pub issuer: String,
+    pub issuer: StoredOidcIssuer,
     pub seen: Timestamp,
     pub revision: i64,
     pub selected: bool,
@@ -53,7 +53,7 @@ pub struct AgentDirectoryEntry {
 pub struct AgentDocumentEntry {
     pub id: DocumentUuid,
     pub title: String,
-    pub space: String,
+    pub space: SpaceName,
     pub role: AclRole,
     pub archived: bool,
     pub has_secret: bool,

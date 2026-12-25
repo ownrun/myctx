@@ -205,10 +205,15 @@ pub fn CirclesView(
         let Some(circle) = selected_circle.get() else {
             return;
         };
-        let known_users = coordinator
+        let known_users: Vec<String> = coordinator
             .list_data
             .get()
-            .map(|d| d.known_users)
+            .map(|d| {
+                d.known_users
+                    .into_iter()
+                    .map(Username::into_inner)
+                    .collect()
+            })
             .unwrap_or_default();
         let available = available_invitees(&circle, &known_users);
         let current = invite_member.get_untracked();
@@ -748,10 +753,7 @@ pub fn CirclesView(
                         let _ = set_create_auto_co_own.try_set(false);
                         let _ = on_unsaved.try_run(false);
                         if same_selection {
-                            let next_target = CircleName::try_new(created_name.clone())
-                                .ok()
-                                .map(CircleRouteTarget::Detail);
-                            navigate_target(next_target);
+                            navigate_target(Some(CircleRouteTarget::Detail(created_name.clone())));
                         }
                     }
                     let _ = on_flash.try_run(FlashMessage::ok(format!(
@@ -807,10 +809,7 @@ pub fn CirclesView(
         let Some((sel_gen, sel_arc)) = selection_gen.current_token() else {
             return;
         };
-        let Ok(cname) = CircleName::try_new(&circle.name) else {
-            set_settings_error.set(Some("Invalid circle name.".to_string()));
-            return;
-        };
+        let cname = circle.name;
         let Some(epoch) = try_lock_circle(cname.as_str()) else {
             return;
         };
@@ -880,7 +879,7 @@ pub fn CirclesView(
         }
         let role = invite_role.get_untracked();
         if role == "owner" {
-            let cname = circle.name;
+            let cname = circle.name.into_inner();
             open_confirm(PendingConfirm {
                 spec: ConfirmDialogSpec {
                     title: format!("Make {member} a co-owner of \"{cname}\"?"),
@@ -894,7 +893,7 @@ pub fn CirclesView(
                 },
             });
         } else {
-            execute_invite(circle.name, member, role, false);
+            execute_invite(circle.name.into_inner(), member, role, false);
         }
     };
 
@@ -1303,7 +1302,7 @@ pub fn CirclesView(
                                             <div class="list-row">
                                                 <div class="row-main">
                                                     <div class="row-title-line">
-                                                        <span class="row-title">{member_name}</span>
+                                                        <span class="row-title">{member_name.into_inner()}</span>
                                                         {is_self.then(|| view! {
                                                             <span class="micro-label">"You"</span>
                                                         })}
@@ -1348,14 +1347,14 @@ pub fn CirclesView(
                                                                                 },
                                                                                 action: PendingCircleAction::ChangeRole {
                                                                                     circle: cname_role.clone(),
-                                                                                    member: member_for_role.clone(),
+                                                                                    member: member_for_role.as_str().to_string(),
                                                                                     next_role,
                                                                                 },
                                                                             });
                                                                         } else {
                                                                             execute_role_change(
                                                                                 cname_role.clone(),
-                                                                                member_for_role.clone(),
+                                                                                member_for_role.as_str().to_string(),
                                                                                 next_role,
                                                                             );
                                                                         }
@@ -1393,7 +1392,7 @@ pub fn CirclesView(
                                                                             },
                                                                             action: PendingCircleAction::ChangeRole {
                                                                                 circle: cname_step.clone(),
-                                                                                member: member_for_step.clone(),
+                                                                                member: member_for_step.as_str().to_string(),
                                                                                 next_role,
                                                                             },
                                                                         });
@@ -1427,7 +1426,7 @@ pub fn CirclesView(
                                                                         },
                                                                         action: PendingCircleAction::RemoveMember {
                                                                             circle: cname_remove.clone(),
-                                                                            member: member_for_remove.clone(),
+                                                                            member: member_for_remove.as_str().to_string(),
                                                                             is_self: false,
                                                                         },
                                                                     });
@@ -1445,10 +1444,15 @@ pub fn CirclesView(
 
                                 {move || can_edit_settings.get().then(|| {
                                     let invitees_memo = Memo::new(move |_| {
-                                        let known_users = coordinator
+                                        let known_users: Vec<String> = coordinator
                                             .list_data
                                             .get()
-                                            .map(|d| d.known_users)
+                                            .map(|d| {
+                                                d.known_users
+                                                    .into_iter()
+                                                    .map(Username::into_inner)
+                                                    .collect()
+                                            })
                                             .unwrap_or_default();
                                         selected_circle.with(|opt| {
                                             opt.as_ref()
@@ -1717,9 +1721,7 @@ pub fn CirclesView(
                                     children=move |c| {
                                         let is_archived = c.archived_at.is_some();
                                         let summary = format_circle_summary(&c);
-                                        let target_open = CircleName::try_new(c.name.clone())
-                                            .ok()
-                                            .map(CircleRouteTarget::Detail);
+                                        let target_open = Some(CircleRouteTarget::Detail(c.name.clone()));
                                         let role_label = c.my_role.as_str();
                                         view! {
                                             <button
@@ -1733,7 +1735,7 @@ pub fn CirclesView(
                                                 <span class="settings-dir-left">
                                                     <span class="settings-dir-text">
                                                         <span class="row-title-line">
-                                                            <span class="row-title">{c.name}</span>
+                                                            <span class="row-title">{c.name.into_inner()}</span>
                                                             <span class="role-static">{role_label}</span>
                                                             {is_archived.then(|| view! {
                                                                 <span class="archived-badge">"Archived"</span>

@@ -90,6 +90,18 @@ impl RouteAction {
         )
     }
 
+    pub fn from_result(res: Result<Self>) -> Self {
+        match res {
+            Ok(action) => action,
+            Err(err) => Self::Fulfill {
+                status: 500,
+                content_type: "text/plain; charset=utf-8".to_string(),
+                headers: Vec::new(),
+                body: format!("RouteAction::from_result handler failed: {err:#}").into_bytes(),
+            },
+        }
+    }
+
     pub fn json(value: impl serde::Serialize) -> Self {
         Self::json_status(200, value)
     }

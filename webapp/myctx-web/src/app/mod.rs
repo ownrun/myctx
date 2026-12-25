@@ -6,6 +6,7 @@ mod route_view;
 mod state;
 
 use leptos::prelude::*;
+use myctx_types::SpaceName;
 use myctx_wire::auth::MeResponse;
 use myctx_wire::sources::{SourceDefaultsView, SourceKindWire};
 
@@ -155,7 +156,7 @@ pub fn App() -> impl IntoView {
                     username: current_username,
                     raw_display_name,
                     account_initial,
-                    target_space,
+                    target_space: target_space.into_inner(),
                     api: ConsoleApi::new(csrf_token.clone()),
                     csrf_token,
                     allow_secrets,
@@ -164,7 +165,7 @@ pub fn App() -> impl IntoView {
                     uploads,
                     source_defaults: defaults.unwrap_or(SourceDefaultsView {
                         max_initial_messages: 50,
-                        poll_interval_secs: 300,
+                        poll_interval: std::time::Duration::from_secs(300),
                     }),
                 };
                 view! { <SignedInWorkspace state=state session=session /> }.into_any()
@@ -197,7 +198,12 @@ fn SignedInWorkspace(state: AppState, session: SignedInSession) -> impl IntoView
             .overview
             .get()
             .and_then(Result::ok)
-            .map(|o| o.allowed_spaces)
+            .map(|o| {
+                o.allowed_spaces
+                    .into_iter()
+                    .map(SpaceName::into_inner)
+                    .collect()
+            })
             .unwrap_or_default()
     });
     let can_access_vault = Signal::derive(move || {

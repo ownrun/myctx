@@ -876,7 +876,7 @@ impl AppState {
 
 #[cfg(test)]
 mod tests {
-    use myctx_types::{CircleName, SpaceName};
+    use myctx_types::{CircleName, DocumentSortOrder, OriginFilter, SpaceName};
 
     use super::*;
     use crate::routes::{CircleRouteTarget, FeedStatusFilter, FileKindFilter, SourceRouteTarget};
@@ -892,9 +892,9 @@ mod tests {
                 space: Some(SpaceName::try_new("family")?),
                 query: Some("taxes".to_string()),
                 tags: vec!["finance".to_string()],
-                origin: Some("note".to_string()),
+                origin: Some(OriginFilter::Note),
                 source_prefix: None,
-                sort: Some("updated".to_string()),
+                sort: Some(DocumentSortOrder::Updated),
                 expiring: false,
                 archived: true,
             }),
