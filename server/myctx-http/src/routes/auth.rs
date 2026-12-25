@@ -241,6 +241,10 @@ async fn get_api_auth_providers(State(state): State<Arc<ConsoleState>>) -> Respo
     api_json(StatusCode::OK, &AuthProvidersResponse { providers })
 }
 
+#[expect(
+    clippy::disallowed_methods,
+    reason = "the sign-in audit log lives in mcp.*"
+)]
 async fn get_api_auth(
     State(state): State<Arc<ConsoleState>>,
     Session(session): Session,

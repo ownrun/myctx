@@ -1,3 +1,8 @@
+#![expect(
+    clippy::disallowed_methods,
+    reason = "connected sources live in ingest.*"
+)]
+
 use chrono::SecondsFormat;
 use myctx_core::error::{AppError, McpErrorCode};
 use myctx_core::types::{AuthUser, MAX_QUERY_CHARS};

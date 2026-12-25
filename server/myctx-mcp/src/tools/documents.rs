@@ -46,6 +46,10 @@ use crate::schema::{normalize_member_role, parse_opt_timestamp, parse_opt_uuid, 
 // 1. orient
 // ============================================================================
 
+#[expect(
+    clippy::disallowed_methods,
+    reason = "connected sources live in ingest.*"
+)]
 pub async fn orient(
     deps: &ToolDeps,
     auth: &AuthUser,

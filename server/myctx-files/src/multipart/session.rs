@@ -1,3 +1,5 @@
+#![expect(clippy::disallowed_methods, reason = "upload sessions live in mcp.*")]
+
 use chrono::{DateTime, Utc};
 use myctx_blobs::crypto::{compute_gen_kek_commitment, open_lcb2_footer, wrap_session_dek};
 use myctx_blobs::s3::{CompletedPart, S3Error};

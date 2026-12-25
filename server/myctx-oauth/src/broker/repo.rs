@@ -141,6 +141,7 @@ pub struct PgAuthRepo {
 }
 
 impl AuthRepoBackend for PgAuthRepo {
+    #[expect(clippy::disallowed_methods, reason = "sign-in state lives in mcp.*")]
     async fn record_auth_audit(
         &self,
         user_id: Option<UserId>,
@@ -262,6 +263,7 @@ impl AuthRepoBackend for PgAuthRepo {
             .context("failed revoking owned web session")
     }
 
+    #[expect(clippy::disallowed_methods, reason = "sign-in state lives in mcp.*")]
     async fn apply_logout(&self, request: &LogoutRequest<'_>) -> Result<Option<LogoutResult>> {
         // A failed revocation must leave the notification available for retry.
         let mut tx = self.pools.main_pool().begin().await?;
@@ -392,6 +394,7 @@ impl AuthRepoBackend for PgAuthRepo {
         Ok((active_before, cutoff))
     }
 
+    #[expect(clippy::disallowed_methods, reason = "sign-in state lives in mcp.*")]
     async fn lookup_pending_invite_summary(
         &self,
         token_hash: &[u8; 32],
@@ -509,6 +512,7 @@ impl AuthRepo {
         Ok(EffectiveScopes::from_external_scope_str(&effective.join(" "))?.with_agent(Some(id)))
     }
 
+    #[expect(clippy::disallowed_methods, reason = "sign-in state lives in mcp.*")]
     pub async fn approval_binding_key(&self) -> Result<zeroize::Zeroizing<Vec<u8>>> {
         let bytes = match self {
             Self::Pg(pg) => {

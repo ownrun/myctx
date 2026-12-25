@@ -1,3 +1,8 @@
+#![expect(
+    clippy::disallowed_methods,
+    reason = "connected sources live in ingest.*"
+)]
+
 use myctx_core::error::AppError;
 use myctx_core::types::AuthUser;
 use uuid::Uuid;

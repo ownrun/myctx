@@ -371,6 +371,10 @@ fn ready_or_warn<T>(component: &str, check: anyhow::Result<T>) -> bool {
     check.is_ok()
 }
 
+#[expect(
+    clippy::disallowed_methods,
+    reason = "the readiness probe reads no tables"
+)]
 async fn readyz(State(state): State<HealthState>, headers: HeaderMap) -> Response {
     // Reject any request arriving via a reverse proxy (prevents Public VPS Caddy from exposing /readyz).
     if headers.contains_key("x-forwarded-for")

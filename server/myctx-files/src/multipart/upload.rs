@@ -1,3 +1,5 @@
+#![expect(clippy::disallowed_methods, reason = "upload sessions live in mcp.*")]
+
 use std::sync::Arc;
 
 use bytes::Bytes;

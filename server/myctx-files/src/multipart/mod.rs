@@ -1,3 +1,5 @@
+#![expect(clippy::disallowed_methods, reason = "upload sessions live in mcp.*")]
+
 macro_rules! session_select_sql {
     ($suffix:literal) => {
         concat!(

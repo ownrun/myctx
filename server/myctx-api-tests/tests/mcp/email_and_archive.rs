@@ -28,6 +28,10 @@ fn manual_imap_payload(name: &str, default_tags: &[&str]) -> Value {
 }
 
 /// On-Demand Email MCP, Paperless-ngx MCP, and Console HTTP Selective Email & Feed API
+#[expect(
+    clippy::disallowed_methods,
+    reason = "connected sources live in ingest.*"
+)]
 pub async fn on_demand_email(
     env: &TestServer,
     alice_jwt: &str,

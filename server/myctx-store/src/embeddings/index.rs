@@ -23,6 +23,7 @@ struct Worker {
 }
 
 impl Worker {
+    #[expect(clippy::disallowed_methods, reason = "the worker queue lives in mcp.*")]
     async fn enabled(&self, pools: &DbPools) -> Result<bool, AppError> {
         sqlx::query_scalar("SELECT mcp.embedding_worker_enabled($1,$2,$3)")
             .bind(&self.name)
@@ -413,6 +414,7 @@ pub async fn run_indexer(
     }
 }
 
+#[expect(clippy::disallowed_methods, reason = "the worker queue lives in mcp.*")]
 async fn run_profile(
     name: String,
     provider: EmbeddingBackend,
@@ -483,6 +485,7 @@ async fn wait_for_next_pass(pass: Result<Option<Progress>>, work: &mut watch::Re
     }
 }
 
+#[expect(clippy::disallowed_methods, reason = "the worker queue lives in mcp.*")]
 async fn process_next(
     worker: &Worker,
     pools: &DbPools,
