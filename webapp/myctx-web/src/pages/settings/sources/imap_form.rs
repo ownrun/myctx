@@ -4,7 +4,7 @@ use leptos::ev;
 use leptos::prelude::*;
 use myctx_ui::{
     DropdownAlign, DropdownMenu, DropdownOption, DropdownSize, DropdownVariant, FlashError, Icon,
-    IconName, IconSize,
+    IconName, IconSize, QuietCheckbox,
 };
 use myctx_wire::sources::{
     ImapTlsModeWire, SourceDefaultsView, SourceDraftView, SourcePayload, SourceView, SyncModeWire,
@@ -37,6 +37,7 @@ pub(super) fn ImapSourceEditor(
     on_toggle: Callback<SourceView>,
     on_delete: Callback<SourceView>,
     on_dismiss_draft: Callback<()>,
+    on_unsaved: Callback<bool>,
 ) -> impl IntoView {
     let is_edit = initial_source.is_some();
     let edit_id = initial_source.as_ref().map(|s| s.id);
@@ -171,6 +172,21 @@ pub(super) fn ImapSourceEditor(
         || init_poll_interval != defaults.poll_interval_secs;
     let next_rule_seed = init_rules.iter().map(|r| r.id).max().unwrap_or(0) + 1;
 
+    let base_name = init_name.clone();
+    let base_host = init_host.clone();
+    let base_port_raw = init_port.to_string();
+    let base_tls_mode = init_tls;
+    let base_username = init_username.clone();
+    let base_folders_csv = init_folders.clone();
+    let base_default_tags_csv = init_tags.clone();
+    let base_rules = init_rules.clone();
+    let base_only_matching = init_only_matching;
+    let base_save_attachments = init_save_attachments;
+    let base_max_initial_raw = init_max_initial.to_string();
+    let base_poll_interval_raw = init_poll_interval.to_string();
+    let base_sync_mode = init_sync_mode;
+    let base_enabled = init_enabled;
+
     let (preset, set_preset) = signal(init_preset);
     let (manual_preset, set_manual_preset) = signal(false);
     let (name_touched, set_name_touched) = signal(init_name_touched);
@@ -192,6 +208,30 @@ pub(super) fn ImapSourceEditor(
     let (enabled, set_enabled) = signal(init_enabled);
     let (advanced_open, set_advanced_open) = signal(init_advanced);
     let (validation_error, set_validation_error) = signal(Option::<String>::None);
+
+    on_cleanup(move || {
+        let _ = on_unsaved.try_run(false);
+    });
+
+    Effect::new(move || {
+        let baseline_enabled = live_source.get().map_or(base_enabled, |s| s.enabled);
+        let dirty = name.get() != base_name
+            || host.get() != base_host
+            || port_raw.get() != base_port_raw
+            || tls_mode.get() != base_tls_mode
+            || username.get() != base_username
+            || !password.get().is_empty()
+            || folders_csv.get() != base_folders_csv
+            || default_tags_csv.get() != base_default_tags_csv
+            || rules.get() != base_rules
+            || only_matching.get() != base_only_matching
+            || save_attachments.get() != base_save_attachments
+            || max_initial_raw.get() != base_max_initial_raw
+            || poll_interval_raw.get() != base_poll_interval_raw
+            || sync_mode.get() != base_sync_mode
+            || enabled.get() != baseline_enabled;
+        let _ = on_unsaved.try_run(dirty);
+    });
 
     let orig_host_store = StoredValue::new_local(orig_host);
     let max_initial_bound = defaults.max_initial_messages.max(init_max_initial).max(1);
@@ -902,17 +942,13 @@ pub(super) fn ImapSourceEditor(
                                     />
                                 </div>
                                 <label class="check-label">
-                                    <input
-                                        type="checkbox"
-                                        prop:checked=move || only_matching.get()
-                                        disabled=is_busy
-                                        on:change=move |ev| {
-                                            if let Some(target) = ev.target()
-                                                && let Ok(inp) = target.dyn_into::<web_sys::HtmlInputElement>()
-                                            {
-                                                set_only_matching.set(inp.checked());
-                                            }
-                                        }
+                                    <QuietCheckbox
+                                        checked=only_matching
+                                        aria_label="Only import emails matching rules above"
+                                        disabled=Signal::derive(is_busy)
+                                        on_toggle=Callback::new(move |()| {
+                                            set_only_matching.update(|v| *v = !*v);
+                                        })
                                     />
                                     <span>"Only import emails matching rules above"</span>
                                 </label>
@@ -996,32 +1032,24 @@ pub(super) fn ImapSourceEditor(
 
                                 <div class="checks">
                                     <label class="check-label">
-                                        <input
-                                            type="checkbox"
-                                            prop:checked=move || save_attachments.get()
-                                            disabled=is_busy
-                                            on:change=move |ev| {
-                                                if let Some(target) = ev.target()
-                                                    && let Ok(inp) = target.dyn_into::<web_sys::HtmlInputElement>()
-                                                {
-                                                    set_save_attachments.set(inp.checked());
-                                                }
-                                            }
+                                        <QuietCheckbox
+                                            checked=save_attachments
+                                            aria_label="Save PDF & image attachments to vault.files"
+                                            disabled=Signal::derive(is_busy)
+                                            on_toggle=Callback::new(move |()| {
+                                                set_save_attachments.update(|v| *v = !*v);
+                                            })
                                         />
                                         <span>"Save PDF & image attachments to vault.files"</span>
                                     </label>
                                     <label class="check-label">
-                                        <input
-                                            type="checkbox"
-                                            prop:checked=move || enabled.get()
-                                            disabled=is_busy
-                                            on:change=move |ev| {
-                                                if let Some(target) = ev.target()
-                                                    && let Ok(inp) = target.dyn_into::<web_sys::HtmlInputElement>()
-                                                {
-                                                    set_enabled.set(inp.checked());
-                                                }
-                                            }
+                                        <QuietCheckbox
+                                            checked=enabled
+                                            aria_label="Enabled (allow on-demand AI search & syncing)"
+                                            disabled=Signal::derive(is_busy)
+                                            on_toggle=Callback::new(move |()| {
+                                                set_enabled.update(|v| *v = !*v);
+                                            })
                                         />
                                         <span>"Enabled (allow on-demand AI search & syncing)"</span>
                                     </label>
@@ -1065,6 +1093,7 @@ pub(super) fn ImapSourceEditor(
                             class="btn"
                             disabled=move || saving.get()
                             on:click=move |_| {
+                                let _ = on_unsaved.try_run(false);
                                 let _ = on_back.try_run(());
                             }
                         >

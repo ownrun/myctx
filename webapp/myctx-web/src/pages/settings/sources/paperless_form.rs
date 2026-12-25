@@ -25,6 +25,7 @@ pub(super) fn PaperlessSourceEditor(
     on_toggle: Callback<SourceView>,
     on_delete: Callback<SourceView>,
     on_dismiss_draft: Callback<()>,
+    on_unsaved: Callback<bool>,
 ) -> impl IntoView {
     let is_edit = initial_source.is_some();
     let edit_id = initial_source.as_ref().map(|s| s.id);
@@ -72,6 +73,12 @@ pub(super) fn PaperlessSourceEditor(
         }
     }
 
+    let base_name = init_name.clone();
+    let base_url_init = init_base_url.clone();
+    let base_default_tags = init_default_tags.clone();
+    let base_include_tags = init_include_tags.clone();
+    let base_save_pdf = init_save_pdf;
+
     let (name, set_name) = signal(init_name);
     let (base_url, set_base_url) = signal(init_base_url);
     let (api_token, set_api_token) = signal(String::new());
@@ -81,6 +88,20 @@ pub(super) fn PaperlessSourceEditor(
     let (enabled, set_enabled) = signal(init_enabled);
     let (validation_error, set_validation_error) = signal(Option::<String>::None);
     let token_input_ref = NodeRef::<leptos::html::Input>::new();
+
+    on_cleanup(move || {
+        let _ = on_unsaved.try_run(false);
+    });
+
+    Effect::new(move || {
+        let dirty = name.get() != base_name
+            || base_url.get() != base_url_init
+            || !api_token.get().is_empty()
+            || default_tags.get() != base_default_tags
+            || include_tags.get() != base_include_tags
+            || save_pdf.get() != base_save_pdf;
+        let _ = on_unsaved.try_run(dirty);
+    });
 
     Effect::new(move || {
         if focus_secret && let Some(el) = token_input_ref.get() {
@@ -351,6 +372,7 @@ pub(super) fn PaperlessSourceEditor(
                             class="btn"
                             disabled=move || saving.get()
                             on:click=move |_| {
+                                let _ = on_unsaved.try_run(false);
                                 let _ = on_back.try_run(());
                             }
                         >

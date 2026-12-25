@@ -11,15 +11,14 @@ use leptos::task::spawn_local;
 use myctx_http_client::{ApiClientError, ConsoleApi};
 use myctx_types::{AgentId, AgentName, CircleName};
 use myctx_ui::{
-    AliveGuard, ConfirmDialogSpec, ConfirmModal, EmptyState, FlashError, GenCounter, Icon,
-    IconName, IconSize, LoadingBox, TimerSlot, consume_spa_click,
+    AliveGuard, ConfirmDialogSpec, ConfirmModal, EmptyState, FlashError, FlushRadioRow, GenCounter,
+    Icon, IconName, IconSize, LoadingBox, QuietCheckbox, TimerSlot, consume_spa_click,
 };
 use myctx_wire::agents::{
     AgentDocumentsPage, AgentDocumentsQuery, AgentLimitsRequest, AgentView, ApprovalDecision,
     InactiveAgentView, SecretApprovalView,
 };
 use uuid::Uuid;
-use wasm_bindgen::JsCast;
 
 use self::model::*;
 use super::approvals::{
@@ -40,6 +39,7 @@ pub fn AgentsSettingsView(
     on_select_route: Callback<SettingsRoute>,
     on_replace_route: Callback<SettingsRoute>,
     on_open_doc: Callback<Uuid>,
+    on_unsaved: Callback<bool>,
     on_flash: Callback<FlashMessage>,
     on_auth_err: impl Fn(ApiClientError) + Copy + Send + Sync + 'static,
 ) -> impl IntoView {
@@ -101,6 +101,7 @@ pub fn AgentsSettingsView(
     let (edit_circles, set_edit_circles) = signal(Vec::<CircleName>::new());
 
     let (renaming, set_renaming) = signal(false);
+    let (rename_initial, set_rename_initial) = signal(String::new());
     let (rename_value, set_rename_value) = signal(String::new());
     let (saving, set_saving) = signal(false);
     let (action_error, set_action_error) = signal(Option::<String>::None);
@@ -108,6 +109,25 @@ pub fn AgentsSettingsView(
 
     let selected_agent_id = Signal::derive(move || route.get().agent);
     let editing = Signal::derive(move || edit_snapshot.get().is_some());
+
+    on_cleanup(move || {
+        let _ = on_unsaved.try_run(false);
+    });
+
+    Effect::new(move || {
+        let edit_dirty = edit_snapshot.get().is_some_and(|snap| {
+            is_edit_draft_dirty(
+                &snap,
+                edit_selected_only.get(),
+                edit_files.get(),
+                &edit_documents.get(),
+                &edit_circles.get(),
+            )
+        });
+        let rename_dirty =
+            renaming.get() && rename_value.get().trim() != rename_initial.get().trim();
+        let _ = on_unsaved.try_run(edit_dirty || rename_dirty);
+    });
 
     // Centralized browse cancellation and reset so `browse_loading` can never stay stranded.
     let reset_browse = move || {
@@ -460,6 +480,7 @@ pub fn AgentsSettingsView(
                 Ok(_) => {
                     if alive_tok.load(Ordering::Acquire) {
                         let _ = set_renaming.try_set(false);
+                        let _ = on_unsaved.try_run(false);
                         load_agents();
                     }
                     let _ = on_flash.try_run(FlashMessage::ok(format!(
@@ -546,6 +567,7 @@ pub fn AgentsSettingsView(
                 Ok(_) => {
                     if alive_tok.load(Ordering::Acquire) {
                         let _ = set_edit_snapshot.try_set(None);
+                        let _ = on_unsaved.try_run(false);
                         load_agents();
                     }
                     let _ = on_flash.try_run(FlashMessage::ok("Agent access updated."));
@@ -598,6 +620,7 @@ pub fn AgentsSettingsView(
             match res {
                 Ok(_) => {
                     if alive_tok.load(Ordering::Acquire) {
+                        let _ = on_unsaved.try_run(false);
                         load_agents();
                     }
                     let _ = on_flash.try_run(FlashMessage::ok(format!(
@@ -1034,6 +1057,7 @@ pub fn AgentsSettingsView(
                                                         class="btn btn-ghost"
                                                         disabled=move || loading.get() || saving.get()
                                                         on:click=move |_| {
+                                                            set_rename_initial.set(initial.clone());
                                                             set_rename_value.set(initial.clone());
                                                             set_renaming.set(true);
                                                         }
@@ -1061,6 +1085,10 @@ pub fn AgentsSettingsView(
                                                         set_edit_snapshot.set(Some(AgentEditSnapshot {
                                                             agent_id: aid.clone(),
                                                             revision: agent_revision,
+                                                            initial_selected_only: init_selected,
+                                                            initial_files: init_files,
+                                                            initial_documents: docs.clone(),
+                                                            initial_circles: circs.clone(),
                                                         }));
                                                         set_edit_selected_only.set(init_selected);
                                                         set_edit_files.set(init_files);
@@ -1125,6 +1153,7 @@ pub fn AgentsSettingsView(
                                                 on:click=move |_| {
                                                     set_renaming.set(false);
                                                     set_action_error.set(None);
+                                                    let _ = on_unsaved.try_run(false);
                                                 }
                                             >
                                                 "Cancel"
@@ -1183,24 +1212,28 @@ pub fn AgentsSettingsView(
                                     view! {
                                         <fieldset disabled=move || saving.get()>
                                             <legend>"Document access"</legend>
-                                            <label>
-                                                <input
-                                                    type="radio"
-                                                    name="agent-doc-scope"
-                                                    prop:checked=move || !edit_selected_only.get()
-                                                    on:change=move |_| set_edit_selected_only.set(false)
-                                                />
-                                                " All documents I can access"
-                                            </label>
-                                            <label>
-                                                <input
-                                                    type="radio"
-                                                    name="agent-doc-scope"
-                                                    prop:checked=move || edit_selected_only.get()
-                                                    on:change=move |_| set_edit_selected_only.set(true)
-                                                />
-                                                " Only selected documents and circles"
-                                            </label>
+                                            <div class="flush-list" role="radiogroup" aria-label="Document access">
+                                                <label class="u-contents">
+                                                    <FlushRadioRow
+                                                        selected=Signal::derive(move || !edit_selected_only.get())
+                                                        subtitle="Subject to your role on each document."
+                                                        disabled=saving
+                                                        on_select=Callback::new(move |()| set_edit_selected_only.set(false))
+                                                    >
+                                                        "All documents I can access"
+                                                    </FlushRadioRow>
+                                                </label>
+                                                <label class="u-contents">
+                                                    <FlushRadioRow
+                                                        selected=edit_selected_only
+                                                        subtitle="Restrict this agent to specific circles and documents."
+                                                        disabled=saving
+                                                        on_select=Callback::new(move |()| set_edit_selected_only.set(true))
+                                                    >
+                                                        "Only selected documents and circles"
+                                                    </FlushRadioRow>
+                                                </label>
+                                            </div>
 
                                             {move || edit_selected_only.get().then(|| {
                                                 view! {
@@ -1211,16 +1244,20 @@ pub fn AgentsSettingsView(
                                                                 let c_check = cname.clone();
                                                                 let c_toggle = cname.clone();
                                                                 let c_label = cname.as_str().to_string();
+                                                                let c_label_aria = c_label.clone();
                                                                 view! {
                                                                     <label>
-                                                                        <input
-                                                                            type="checkbox"
-                                                                            prop:checked=move || edit_circles.with(|list| list.contains(&c_check))
-                                                                            on:change=move |_| {
+                                                                        <QuietCheckbox
+                                                                            checked=Signal::derive(move || {
+                                                                                edit_circles.with(|list| list.contains(&c_check))
+                                                                            })
+                                                                            aria_label=c_label_aria
+                                                                            disabled=saving
+                                                                            on_toggle=Callback::new(move |()| {
                                                                                 set_edit_circles.update(|list| toggle_item(list, c_toggle.clone()));
-                                                                            }
+                                                                            })
                                                                         />
-                                                                        {format!(" {c_label}")}
+                                                                        <span>{c_label}</span>
                                                                     </label>
                                                                 }
                                                             }).collect_view()}
@@ -1247,18 +1284,15 @@ pub fn AgentsSettingsView(
                                             })}
 
                                             <label>
-                                                <input
-                                                    type="checkbox"
-                                                    prop:checked=move || edit_files.get()
-                                                    on:change=move |ev| {
-                                                        if let Some(target) = ev.target()
-                                                            && let Ok(input) = target.dyn_into::<web_sys::HtmlInputElement>()
-                                                        {
-                                                            set_edit_files.set(input.checked());
-                                                        }
-                                                    }
+                                                <QuietCheckbox
+                                                    checked=edit_files
+                                                    aria_label="Allow ordinary files"
+                                                    disabled=saving
+                                                    on_toggle=Callback::new(move |()| {
+                                                        set_edit_files.update(|v| *v = !*v);
+                                                    })
                                                 />
-                                                " Allow ordinary files"
+                                                <span>"Allow ordinary files"</span>
                                             </label>
                                             <small>"Secret files and fields still require your approval."</small>
 
@@ -1284,6 +1318,7 @@ pub fn AgentsSettingsView(
                                                     on:click=move |_| {
                                                         set_action_error.set(None);
                                                         set_edit_snapshot.set(None);
+                                                        let _ = on_unsaved.try_run(false);
                                                         reset_browse();
                                                         if connected {
                                                             browse_agent_docs(
@@ -1505,20 +1540,19 @@ pub fn AgentsSettingsView(
                                                                             <tr>
                                                                                 <td>
                                                                                     {if is_edit {
+                                                                                        let aria_lbl = format!("Include {}", row.title);
                                                                                         view! {
-                                                                                            <>
-                                                                                                <input
-                                                                                                    type="checkbox"
-                                                                                                    aria-label=format!("Include {}", row.title)
-                                                                                                    disabled=move || saving.get()
-                                                                                                    prop:checked=move || {
+                                                                                            <span class="agent-doc-check-row">
+                                                                                                <QuietCheckbox
+                                                                                                    checked=Signal::derive(move || {
                                                                                                         edit_documents.with(|list| list.contains(&doc_id))
-                                                                                                    }
-                                                                                                    on:change=move |_| {
+                                                                                                    })
+                                                                                                    aria_label=aria_lbl
+                                                                                                    disabled=saving
+                                                                                                    on_toggle=Callback::new(move |()| {
                                                                                                         set_edit_documents.update(|list| toggle_item(list, doc_id));
-                                                                                                    }
+                                                                                                    })
                                                                                                 />
-                                                                                                " "
                                                                                                 <a
                                                                                                     href=doc_href
                                                                                                     target="_blank"
@@ -1526,7 +1560,7 @@ pub fn AgentsSettingsView(
                                                                                                 >
                                                                                                     {row.title}
                                                                                                 </a>
-                                                                                            </>
+                                                                                            </span>
                                                                                         }.into_any()
                                                                                     } else {
                                                                                         view! {

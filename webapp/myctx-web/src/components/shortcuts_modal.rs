@@ -37,15 +37,15 @@ const SHORTCUTS: &[ShortcutRow] = &[
     },
     ShortcutRow {
         keys: &["j", "k"],
-        desc: "Next / previous email in Email Feed",
+        desc: "Next / previous item in Feed",
     },
     ShortcutRow {
         keys: &["i", "s", "u"],
-        desc: "Import / Skip / Restore in Email Feed",
+        desc: "Import / Skip / Restore in Feed",
     },
     ShortcutRow {
         keys: &["c", "r"],
-        desc: "Customize & link / Refresh Email Feed",
+        desc: "Customize & link / Refresh Feed",
     },
     ShortcutRow {
         keys: &["Esc"],

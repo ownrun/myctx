@@ -7,7 +7,7 @@ use myctx_http_client::{ApiClientError, ConsoleApi};
 use myctx_text::email::ParsedEmailBody;
 use myctx_types::{SecretFieldId, SpaceName};
 use myctx_ui::{
-    AliveGuard, CopyFeedback, GenCounter, Icon, IconName, IconSize, MarkdownBodyView,
+    AliveGuard, CopyButton, CopyFeedback, GenCounter, Icon, IconName, IconSize, MarkdownBodyView,
     format_email_date,
 };
 use myctx_wire::content::ContentDocumentDetailResponse;
@@ -111,23 +111,14 @@ pub(super) fn ReaderDocActionBar(
                 <Show when=move || {
                     !edit.is_editing.get() && !display_body.get().trim().is_empty()
                 }>
-                    <button
-                        type="button"
+                    <CopyButton
+                        copied=body_copy.signal()
                         class="reader-copy-body-btn"
-                        class:reader-copy-body-btn-done=move || body_copy.is_copied()
-                        aria-label=move || if body_copy.is_copied() { "Body copied" } else { "Copy document body" }
-                        title=move || if body_copy.is_copied() { "Copied" } else { "Copy body" }
-                        on:click=move |_| {
-                            let _ = on_copy_body.try_run(());
-                        }
-                    >
-                        {move || if body_copy.is_copied() {
-                            view! { <Icon name=IconName::Check size=IconSize::Sm /> }.into_any()
-                        } else {
-                            view! { <Icon name=IconName::Copy size=IconSize::Sm /> }.into_any()
-                        }}
-                        <span>{move || if body_copy.is_copied() { "Copied" } else { "Copy" }}</span>
-                    </button>
+                        copied_class="reader-copy-body-btn-done"
+                        aria_label="Copy document body"
+                        title="Copy body"
+                        on_click=on_copy_body
+                    />
                 </Show>
                 <Show when=move || {
                     doc_state.get().and_then(Result::ok).is_some_and(|d| {

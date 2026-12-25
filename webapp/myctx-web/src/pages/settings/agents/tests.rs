@@ -93,7 +93,28 @@ fn validates_edit_snapshot_optimistic_lock_and_browse_page_consistency() -> anyh
     let snap = AgentEditSnapshot {
         agent_id: agent.id.clone(),
         revision: 2,
+        initial_selected_only: false,
+        initial_files: true,
+        initial_documents: Vec::new(),
+        initial_circles: Vec::new(),
     };
+    assert!(!is_edit_draft_dirty(&snap, false, true, &[], &[]));
+    assert!(is_edit_draft_dirty(&snap, true, true, &[], &[]));
+    assert!(is_edit_draft_dirty(&snap, false, false, &[], &[]));
+    assert!(is_edit_draft_dirty(
+        &snap,
+        false,
+        true,
+        &[Uuid::from_u128(1)],
+        &[]
+    ));
+    assert!(is_edit_draft_dirty(
+        &snap,
+        false,
+        true,
+        &[],
+        &[CircleName::try_new("family")?]
+    ));
     let matching_page = AgentDocumentsPage {
         revision: 2,
         circles: vec![CircleName::try_new("family")?],

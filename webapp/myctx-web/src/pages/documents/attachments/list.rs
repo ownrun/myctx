@@ -3,12 +3,11 @@ use std::collections::BTreeMap;
 use leptos::prelude::*;
 use myctx_http_client::build_file_download_url;
 use myctx_ui::{
-    Icon, IconName, IconSize, PreviewTarget, format_bytes, format_file_type_label,
-    format_relative_past, middle_truncate_filename,
+    Icon, IconName, IconSize, InlineFilterInput, PreviewTarget, format_bytes,
+    format_file_type_label, format_relative_past, middle_truncate_filename,
 };
 use myctx_wire::content::ContentFileView;
 use uuid::Uuid;
-use wasm_bindgen::JsCast;
 
 use super::engine::UploadController;
 use super::model::{count_attachment_kinds, filter_attachments};
@@ -76,37 +75,20 @@ pub(super) fn AttachmentFilterToolbar(
                                 </button>
                             })}
                         </div>
-                        <div class="files-search-wrap">
-                            <span class="files-search-icon" aria-hidden="true">
-                                <Icon name=IconName::Filter size=IconSize::Sm />
-                            </span>
-                            <input
-                                type="search"
-                                class="files-search-input"
-                                data-inline-filter="true"
-                                placeholder="Filter filenames..."
-                                aria-label="Filter attached files by filename"
-                                prop:value=move || file_filter.get()
-                                on:input=move |ev| set_file_filter.set(event_target_value(&ev))
-                                on:keydown=move |ev: web_sys::KeyboardEvent| {
-                                    if ev.key() == "Escape" {
-                                        ev.prevent_default();
-                                        ev.stop_propagation();
-                                        if !file_filter.get_untracked().is_empty() {
-                                            set_file_filter.set(String::new());
-                                        } else if let Some(target) = ev
-                                            .target()
-                                            .and_then(|t| t.dyn_into::<web_sys::HtmlElement>().ok())
-                                        {
-                                            myctx_ui::report_browser_error(
-                                                target.blur(),
-                                                "blur element",
-                                            );
-                                        }
-                                    }
-                                }
-                            />
-                        </div>
+                        <InlineFilterInput
+                            value=file_filter
+                            placeholder=Signal::stored("Filter filenames...".to_string())
+                            aria_label=Signal::stored(
+                                "Filter attached files by filename".to_string(),
+                            )
+                            wrap_class="files-search-wrap"
+                            icon_class="files-search-icon"
+                            input_class="files-search-input"
+                            input_type="search"
+                            show_clear_button=false
+                            on_input=Callback::new(move |val| set_file_filter.set(val))
+                            on_clear=Callback::new(move |()| set_file_filter.set(String::new()))
+                        />
                     </div>
                 }
             }}

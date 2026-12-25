@@ -1,15 +1,13 @@
 use std::collections::HashSet;
 
-use leptos::ev;
 use leptos::prelude::*;
 use myctx_ui::hooks::focus_inline_filter_input;
 use myctx_ui::{
     ActiveFilterChip, DestSplitButton, DropdownAlign, DropdownMenu, DropdownOption,
-    DropdownVariant, FlashError, Icon, IconName, IconSize,
+    DropdownVariant, FlashError, Icon, IconName, IconSize, InlineFilterInput,
 };
 use myctx_wire::sources::{EmailFeedSourceStatusView, SourceKindWire, SyncModeWire};
 use uuid::Uuid;
-use wasm_bindgen::JsCast;
 
 use super::model::{FeedItemKey, FeedRouteParams, MAX_BATCH_SELECT, hit_key, is_batch_selectable};
 use super::state::FeedState;
@@ -407,15 +405,7 @@ pub(super) fn FeedTopbar(
                             >
                                 <Icon name=IconName::Menu size=IconSize::Sm />
                             </button>
-                            <span class="mobile-topbar-title">
-                                {move || {
-                                    if state.sources.get().iter().any(|s| s.kind != SourceKindWire::Imap.as_str()) {
-                                        "Feed"
-                                    } else {
-                                        "Email Feed"
-                                    }
-                                }}
-                            </span>
+                            <span class="mobile-topbar-title">"Feed"</span>
                         </div>
                         <button
                             type="button"
@@ -489,11 +479,23 @@ pub(super) fn FeedTopbar(
 
                         <div class="canvas-topbar-right">
                             <Show when=move || menus.show_keyword_input.get()>
-                                <form
-                                    class="topbar-search-wrap"
-                                    on:submit=move |ev| {
-                                        ev.prevent_default();
-                                        let q = state.search_input.get().trim().to_string();
+                                <InlineFilterInput
+                                    value=state.search_input
+                                    placeholder="Filter feed..."
+                                    aria_label="Filter feed"
+                                    wrap_class="topbar-search-wrap"
+                                    icon_class="topbar-search-icon"
+                                    input_class="topbar-search-input"
+                                    show_clear_when_empty=true
+                                    on_blur=Callback::new(move |()| {
+                                        if state.search_input.get_untracked().trim().is_empty()
+                                            && state.route_query.get_untracked().is_none()
+                                        {
+                                            state.set_keyword_filter_open.set(false);
+                                        }
+                                    })
+                                    on_submit=Callback::new(move |()| {
+                                        let q = state.search_input.get_untracked().trim().to_string();
                                         let next_q = (!q.is_empty()).then_some(q);
                                         let _ = state.on_update_route.try_run(FeedRouteParams {
                                             source: state.selected_source_id.get_untracked(),
@@ -501,63 +503,31 @@ pub(super) fn FeedTopbar(
                                             query: next_q,
                                             link: state.route_link_id.get_untracked(),
                                         });
-                                    }
-                                >
-                                    <span class="topbar-search-icon" aria-hidden="true">
-                                        <Icon name=IconName::Filter size=IconSize::Sm />
-                                    </span>
-                                    <input
-                                        type="text"
-                                        class="topbar-search-input"
-                                        data-inline-filter="true"
-                                        maxlength="200"
-                                        placeholder="Filter feed..."
-                                        aria-label="Filter feed"
-                                        prop:value=move || state.search_input.get()
-                                        on:input=move |ev| state.set_search_input.set(event_target_value(&ev))
-                                        on:blur=move |_| {
-                                            if state.search_input.get_untracked().trim().is_empty()
-                                                && state.route_query.get_untracked().is_none()
-                                            {
-                                                state.set_keyword_filter_open.set(false);
-                                            }
-                                        }
-                                        on:keydown=move |ev: ev::KeyboardEvent| {
-                                            if ev.key() == "Escape" {
-                                                ev.prevent_default();
-                                                ev.stop_propagation();
-                                                if !state.search_input.get_untracked().is_empty()
-                                                    || state.route_query.get_untracked().is_some()
-                                                {
-                                                    state.set_search_input.set(String::new());
-                                                    let _ = state.on_update_route.try_run(FeedRouteParams {
-                                                        source: state.selected_source_id.get_untracked(),
-                                                        status: state.status_filter.get_untracked(),
-                                                        query: None,
-                                                        link: state.route_link_id.get_untracked(),
-                                                    });
-                                                }
-                                                state.set_keyword_filter_open.set(false);
-                                                if let Some(el) = ev
-                                                    .target()
-                                                    .and_then(|t| t.dyn_into::<web_sys::HtmlElement>().ok())
-                                                {
-                                                    myctx_ui::report_browser_error(
-                                                        el.blur(),
-                                                        "blur element",
-                                                    );
-                                                }
-                                            }
-                                        }
-                                    />
-                                    <button
-                                        type="button"
-                                        class="search-clear"
-                                        aria-label="Clear filter"
-                                        on:mousedown=|ev| ev.prevent_default()
-                                        on:click=move |_| {
-                                            state.set_search_input.set(String::new());
-                                            state.set_keyword_filter_open.set(false);
+                                    })
+                                    on_input=Callback::new(move |val: String| {
+                                        state.set_search_input.set(val);
+                                    })
+                                    on_clear=Callback::new(move |()| {
+                                        state.set_search_input.set(String::new());
+                                        let _ = state.on_update_route.try_run(FeedRouteParams {
+                                            source: state.selected_source_id.get_untracked(),
+                                            status: state.status_filter.get_untracked(),
+                                            query: None,
+                                            link: state.route_link_id.get_untracked(),
+                                        });
+                                    })
+                                    on_clear_button=Callback::new(move |()| {
+                                        state.set_search_input.set(String::new());
+                                        state.set_keyword_filter_open.set(false);
+                                        let _ = state.on_update_route.try_run(FeedRouteParams {
+                                            source: state.selected_source_id.get_untracked(),
+                                            status: state.status_filter.get_untracked(),
+                                            query: None,
+                                            link: state.route_link_id.get_untracked(),
+                                        });
+                                    })
+                                    on_escape_empty=Callback::new(move |()| {
+                                        if state.route_query.get_untracked().is_some() {
                                             let _ = state.on_update_route.try_run(FeedRouteParams {
                                                 source: state.selected_source_id.get_untracked(),
                                                 status: state.status_filter.get_untracked(),
@@ -565,10 +535,9 @@ pub(super) fn FeedTopbar(
                                                 link: state.route_link_id.get_untracked(),
                                             });
                                         }
-                                    >
-                                        <Icon name=IconName::Close size=IconSize::Sm />
-                                    </button>
-                                </form>
+                                        state.set_keyword_filter_open.set(false);
+                                    })
+                                />
                             </Show>
 
                             <DropdownMenu
@@ -739,11 +708,14 @@ pub(super) fn FeedMobileFilterbar(
                     </div>
                 </div>
                 <Show when=move || menus.show_keyword_input.get()>
-                    <form
-                        class="collection-search-wrap collection-keyword-row"
-                        on:submit=move |ev: ev::SubmitEvent| {
-                            ev.prevent_default();
-                            let q = state.search_input.get().trim().to_string();
+                    <InlineFilterInput
+                        value=state.search_input
+                        placeholder="Filter feed..."
+                        aria_label="Filter feed"
+                        wrap_class="collection-search-wrap collection-keyword-row"
+                        show_clear_when_empty=true
+                        on_submit=Callback::new(move |()| {
+                            let q = state.search_input.get_untracked().trim().to_string();
                             let next_q = (!q.is_empty()).then_some(q);
                             let _ = state.on_update_route.try_run(FeedRouteParams {
                                 source: state.selected_source_id.get_untracked(),
@@ -751,57 +723,31 @@ pub(super) fn FeedMobileFilterbar(
                                 query: next_q,
                                 link: state.route_link_id.get_untracked(),
                             });
-                        }
-                    >
-                        <span class="collection-search-icon" aria-hidden="true">
-                            <Icon name=IconName::Filter size=IconSize::Sm />
-                        </span>
-                        <input
-                            type="text"
-                            class="collection-search-input"
-                            data-inline-filter="true"
-                            maxlength="200"
-                            placeholder="Filter feed..."
-                            aria-label="Filter feed"
-                            prop:value=move || state.search_input.get()
-                            on:input=move |ev| state.set_search_input.set(event_target_value(&ev))
-                            on:keydown=move |ev: ev::KeyboardEvent| {
-                                if ev.key() == "Escape" {
-                                    ev.prevent_default();
-                                    ev.stop_propagation();
-                                    let had_text = !state.search_input.get_untracked().is_empty()
-                                        || state.route_query.get_untracked().is_some();
-                                    if had_text {
-                                        state.set_search_input.set(String::new());
-                                        let _ = state.on_update_route.try_run(FeedRouteParams {
-                                            source: state.selected_source_id.get_untracked(),
-                                            status: state.status_filter.get_untracked(),
-                                            query: None,
-                                            link: state.route_link_id.get_untracked(),
-                                        });
-                                    } else {
-                                        state.set_keyword_filter_open.set(false);
-                                        if let Some(target) = ev
-                                            .target()
-                                            .and_then(|t| t.dyn_into::<web_sys::HtmlElement>().ok())
-                                        {
-                                            myctx_ui::report_browser_error(
-                                                target.blur(),
-                                                "blur element",
-                                            );
-                                        }
-                                    }
-                                }
-                            }
-                        />
-                        <button
-                            type="button"
-                            class="search-clear"
-                            aria-label="Clear filter"
-                            on:mousedown=|ev| ev.prevent_default()
-                            on:click=move |_| {
-                                state.set_search_input.set(String::new());
-                                state.set_keyword_filter_open.set(false);
+                        })
+                        on_input=Callback::new(move |val: String| {
+                            state.set_search_input.set(val);
+                        })
+                        on_clear=Callback::new(move |()| {
+                            state.set_search_input.set(String::new());
+                            let _ = state.on_update_route.try_run(FeedRouteParams {
+                                source: state.selected_source_id.get_untracked(),
+                                status: state.status_filter.get_untracked(),
+                                query: None,
+                                link: state.route_link_id.get_untracked(),
+                            });
+                        })
+                        on_clear_button=Callback::new(move |()| {
+                            state.set_search_input.set(String::new());
+                            state.set_keyword_filter_open.set(false);
+                            let _ = state.on_update_route.try_run(FeedRouteParams {
+                                source: state.selected_source_id.get_untracked(),
+                                status: state.status_filter.get_untracked(),
+                                query: None,
+                                link: state.route_link_id.get_untracked(),
+                            });
+                        })
+                        on_escape_empty=Callback::new(move |()| {
+                            if state.route_query.get_untracked().is_some() {
                                 let _ = state.on_update_route.try_run(FeedRouteParams {
                                     source: state.selected_source_id.get_untracked(),
                                     status: state.status_filter.get_untracked(),
@@ -809,10 +755,9 @@ pub(super) fn FeedMobileFilterbar(
                                     link: state.route_link_id.get_untracked(),
                                 });
                             }
-                        >
-                            <Icon name=IconName::Close size=IconSize::Sm />
-                        </button>
-                    </form>
+                            state.set_keyword_filter_open.set(false);
+                        })
+                    />
                 </Show>
             </div>
         </Show>

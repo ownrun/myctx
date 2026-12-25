@@ -22,6 +22,33 @@ pub(super) struct PendingForget {
 pub(super) struct AgentEditSnapshot {
     pub(super) agent_id: AgentId,
     pub(super) revision: i64,
+    pub(super) initial_selected_only: bool,
+    pub(super) initial_files: bool,
+    pub(super) initial_documents: Vec<Uuid>,
+    pub(super) initial_circles: Vec<CircleName>,
+}
+
+pub(super) fn is_edit_draft_dirty(
+    snapshot: &AgentEditSnapshot,
+    selected_only: bool,
+    files: bool,
+    documents: &[Uuid],
+    circles: &[CircleName],
+) -> bool {
+    if selected_only != snapshot.initial_selected_only || files != snapshot.initial_files {
+        return true;
+    }
+    let docs_changed = documents.len() != snapshot.initial_documents.len()
+        || documents
+            .iter()
+            .any(|d| !snapshot.initial_documents.contains(d));
+    if docs_changed {
+        return true;
+    }
+    circles.len() != snapshot.initial_circles.len()
+        || circles
+            .iter()
+            .any(|c| !snapshot.initial_circles.contains(c))
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

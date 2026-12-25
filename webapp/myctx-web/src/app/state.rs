@@ -608,7 +608,7 @@ impl AppState {
         if self.editor_unsaved.get_untracked() {
             self.show_flash(
                 FlashKind::Err,
-                "Finish or resolve unsaved edits before leaving this document.".to_string(),
+                "Finish or resolve unsaved edits before leaving this page.".to_string(),
             );
             return false;
         }

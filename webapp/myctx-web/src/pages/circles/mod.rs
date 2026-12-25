@@ -32,6 +32,7 @@ pub fn CirclesView(
     on_select_target: Callback<Option<CircleRouteTarget>>,
     on_open_space: impl Fn(SpaceName) + Copy + Send + Sync + 'static,
     on_mutated: Callback<()>,
+    on_unsaved: Callback<bool>,
     on_flash: Callback<FlashMessage>,
     on_auth_err: impl Fn(ApiClientError) + Copy + Send + Sync + 'static,
 ) -> impl IntoView {
@@ -174,6 +175,30 @@ pub fn CirclesView(
                 set_settings_error.set(None);
             }
         }
+    });
+
+    on_cleanup(move || {
+        let _ = on_unsaved.try_run(false);
+    });
+
+    Effect::new(move || {
+        let dirty = match selection.get() {
+            CircleSelection::Creating => {
+                !create_name.get().trim().is_empty()
+                    || !create_desc.get().trim().is_empty()
+                    || create_auto_co_own.get()
+            }
+            CircleSelection::Detail(_) => selected_circle.with(|opt| {
+                opt.as_ref().is_some_and(|c| {
+                    c.my_role == "owner"
+                        && c.archived_at.is_none()
+                        && (edit_desc.get().trim() != c.description.trim()
+                            || edit_auto_co_own.get() != c.auto_co_own)
+                })
+            }),
+            CircleSelection::List => false,
+        };
+        let _ = on_unsaved.try_run(dirty);
     });
 
     Effect::new(move || {
@@ -439,6 +464,7 @@ pub fn CirclesView(
                     coordinator.notify_changed();
                     if is_self {
                         if same_selection {
+                            let _ = on_unsaved.try_run(false);
                             navigate_target(None);
                         }
                         let detached = if resp.detached_document_count > 0 {
@@ -524,6 +550,7 @@ pub fn CirclesView(
                     let _ = on_mutated.try_run(());
                     coordinator.notify_changed();
                     if archive && !coordinator.include_archived.get_untracked() && same_selection {
+                        let _ = on_unsaved.try_run(false);
                         navigate_target(None);
                     }
                     let _ = on_flash.try_run(FlashMessage::ok(if archive {
@@ -653,6 +680,7 @@ pub fn CirclesView(
                         let _ = set_create_name.try_set(String::new());
                         let _ = set_create_desc.try_set(String::new());
                         let _ = set_create_auto_co_own.try_set(false);
+                        let _ = on_unsaved.try_run(false);
                         if same_selection {
                             let next_target = CircleName::try_new(created_name.clone())
                                 .ok()
@@ -901,7 +929,14 @@ pub fn CirclesView(
                                     type="button"
                                     class="btn btn-sm"
                                     disabled=move || creating.get()
-                                    on:click=move |_| navigate_target(None)
+                                    on:click=move |_| {
+                                        set_create_name.set(String::new());
+                                        set_create_desc.set(String::new());
+                                        set_create_auto_co_own.set(false);
+                                        set_create_error.set(None);
+                                        let _ = on_unsaved.try_run(false);
+                                        navigate_target(None);
+                                    }
                                 >
                                     "Cancel"
                                 </button>

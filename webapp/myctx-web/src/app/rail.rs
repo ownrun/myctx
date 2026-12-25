@@ -432,14 +432,12 @@ pub(super) fn PrimaryRail(
                                         } else {
                                             view! { <Icon name=IconName::Mail size=IconSize::Sm /> }.into_any()
                                         }}
-                                        <span class="rail-nav-label">
-                                            {move || if has_non_imap_source.get() { "Feed" } else { "Email Feed" }}
-                                        </span>
+                                        <span class="rail-nav-label">"Feed"</span>
                                     </span>
                                 </button>
                             </div>
                             <Show when=move || state.feed_expanded.get()>
-                                <div class="rail-space-children" role="group" aria-label="Connected sources">
+                                <div class="rail-space-children" role="group" aria-label="Connected connectors">
                                     <For
                                         each=move || state.sources.get()
                                         key=|src| {

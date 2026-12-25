@@ -1,12 +1,14 @@
 use leptos::prelude::*;
 use myctx_ui::{
-    DropdownAlign, DropdownMenu, DropdownOption, DropdownSize, DropdownVariant, FlashError,
-    FlushRadioRow, Icon, IconName, IconSize, MarkdownBodyView, QuietCheckbox, SectionHead,
-    format_bytes, format_email_date, format_relative_past,
+    DocPickerOption, DocumentSearchPicker, DropdownAlign, DropdownMenu, DropdownOption,
+    DropdownSize, DropdownVariant, FlashError, FlushRadioRow, Icon, IconName, IconSize,
+    MarkdownBodyView, QuietCheckbox, SectionHead, format_bytes, format_email_date,
+    format_relative_past,
 };
 use myctx_wire::sources::{
     EmailFeedHitView, EmailImportStatusWire, GetEmailOutcomeView, PaperlessPreviewOutcomeView,
 };
+use uuid::Uuid;
 
 use super::model::{extract_sender_display, format_thread_member_date, member_preview_key};
 use super::state::FeedState;
@@ -55,6 +57,21 @@ pub(super) fn FeedCustomizeForm(state: FeedState, hit: EmailFeedHitView) -> impl
             })
             .collect::<Vec<_>>()
     });
+    let picker_options = Signal::derive(move || {
+        state
+            .doc_search_results
+            .get()
+            .into_iter()
+            .map(|d| DocPickerOption {
+                id: d.id,
+                title: d.title,
+                meta: d.space,
+                badge: None,
+                disabled: false,
+            })
+            .collect::<Vec<_>>()
+    });
+    let show_picker_dropdown = Signal::derive(move || !state.doc_search_q.get().trim().is_empty());
 
     view! {
         <form
@@ -157,96 +174,49 @@ pub(super) fn FeedCustomizeForm(state: FeedState, hit: EmailFeedHitView) -> impl
                         .into_any()
                     }
                     None => view! {
-                        <>
-                            <input
-                                type="text"
-                                class="link-search-input"
-                                aria-label="Search documents to link"
-                                placeholder="Search documents to link..."
-                                disabled=move || state.mutating.get()
-                                prop:value=move || state.doc_search_q.get()
-                                on:input=move |ev| {
-                                    let next_q = event_target_value(&ev);
-                                    state.set_doc_search_q.set(next_q.clone());
-                                    state.doc_search_timer.clear();
-                                    if next_q.trim().is_empty() {
-                                        state.doc_search_gen.bump();
-                                        state.set_doc_search_results.set(Vec::new());
-                                        state.set_doc_search_loading.set(false);
-                                        state.set_doc_search_error.set(None);
-                                        return;
-                                    }
-                                    state.doc_search_timer.schedule(220, move || {
-                                        state.run_doc_search(next_q);
-                                    });
+                        <DocumentSearchPicker
+                            query=state.doc_search_q
+                            options=picker_options
+                            loading=state.doc_search_loading
+                            error=state.doc_search_error
+                            disabled=state.mutating
+                            show_dropdown=show_picker_dropdown
+                            placeholder="Search documents to link..."
+                            aria_label="Search documents to link"
+                            listbox_label="Document link results"
+                            on_input=Callback::new(move |next_q: String| {
+                                state.set_doc_search_q.set(next_q.clone());
+                                state.doc_search_timer.clear();
+                                if next_q.trim().is_empty() {
+                                    state.doc_search_gen.bump();
+                                    state.set_doc_search_results.set(Vec::new());
+                                    state.set_doc_search_loading.set(false);
+                                    state.set_doc_search_error.set(None);
+                                    return;
                                 }
-                            />
-                            {move || {
-                                if let Some(err) = state.doc_search_error.get() {
-                                    return Some(
-                                        view! {
-                                            <div class="field-error" role="alert">{err}</div>
-                                        }
-                                        .into_any(),
-                                    );
-                                }
-                                if state.doc_search_loading.get() {
-                                    return Some(
-                                        view! {
-                                            <div class="hint u-mt-6" role="status">"Searching documents..."</div>
-                                        }
-                                        .into_any(),
-                                    );
-                                }
-                                let docs = state.doc_search_results.get();
-                                if docs.is_empty() {
-                                    let q_now = state.doc_search_q.get();
-                                    if !q_now.trim().is_empty() {
-                                        return Some(
-                                            view! {
-                                                <div class="hint u-mt-6">"No matching documents."</div>
-                                            }
-                                            .into_any(),
-                                        );
-                                    }
-                                    return None;
-                                }
-                                Some(view! {
-                                    <div class="link-search-results" role="listbox" aria-label="Document link results">
-                                        {docs
-                                            .into_iter()
-                                            .map(|d| {
-                                                let id = d.id;
-                                                let title = d.title.clone();
-                                                let sp = d.space.clone();
-                                                let lbl_click = format!("{} ({})", d.title, d.space);
-                                                view! {
-                                                    <button
-                                                        type="button"
-                                                        class="link-search-hit"
-                                                        role="option"
-                                                        disabled=move || state.mutating.get()
-                                                        on:click=move |_| {
-                                                            state.set_link_target_id.set(Some(id));
-                                                            state.set_link_target_label.set(Some(lbl_click.clone()));
-                                                            state.doc_search_timer.clear();
-                                                            state.doc_search_gen.bump();
-                                                            state.set_doc_search_q.set(String::new());
-                                                            state.set_doc_search_results.set(Vec::new());
-                                                            state.set_doc_search_loading.set(false);
-                                                            state.set_doc_search_error.set(None);
-                                                        }
-                                                    >
-                                                        <span class="link-hit-title">{title}</span>
-                                                        <span class="link-hit-meta tabular"><code>{sp}</code></span>
-                                                    </button>
-                                                }
-                                            })
-                                            .collect_view()}
-                                    </div>
-                                }.into_any())
-                            }}
-                        </>
+                                state.doc_search_timer.schedule(200, move || {
+                                    state.run_doc_search(next_q);
+                                });
+                            })
+                            on_select=Callback::new(move |id: Uuid| {
+                                let label = state
+                                    .doc_search_results
+                                    .with_untracked(|docs| {
+                                        docs.iter()
+                                            .find(|d| d.id == id)
+                                            .map(|d| format!("{} ({})", d.title, d.space))
+                                    })
+                                    .unwrap_or_else(|| id.to_string());
+                                state.set_link_target_id.set(Some(id));
+                                state.set_link_target_label.set(Some(label));
+                                state.doc_search_timer.clear();
+                                state.doc_search_gen.bump();
+                                state.set_doc_search_q.set(String::new());
+                                state.set_doc_search_results.set(Vec::new());
+                                state.set_doc_search_loading.set(false);
+                                state.set_doc_search_error.set(None);
+                            })
+                        />
                     }
                     .into_any(),
                 }}

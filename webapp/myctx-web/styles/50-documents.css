@@ -212,14 +212,6 @@
   justify-content: center;
 }
 
-.item-select-checkbox {
-  width: 15px;
-  height: 15px;
-  margin: 0;
-  cursor: pointer;
-  accent-color: var(--fg);
-}
-
 .item-select-spacer {
   display: inline-block;
   width: 15px;

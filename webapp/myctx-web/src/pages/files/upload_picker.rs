@@ -7,7 +7,8 @@ use myctx_http_client::upload::{SINGLE_SHOT_CANCEL_WARNING, can_upload_private_f
 use myctx_http_client::{ApiClientError, ConsoleApi};
 use myctx_types::UploadFilename;
 use myctx_ui::{
-    AliveGuard, GenCounter, Icon, IconName, IconSize, SecretFileOption, TimerSlot, format_bytes,
+    AliveGuard, DocPickerOption, DocumentSearchPicker, GenCounter, Icon, IconName, IconSize,
+    SecretFileOption, TimerSlot, format_bytes,
 };
 use myctx_wire::auth::UploadCapabilitiesView;
 use myctx_wire::content::{ContentDocumentSummary, DocumentsQuery};
@@ -174,7 +175,7 @@ impl UploadPickerState {
     pub(super) fn schedule_attach_doc_search(self, raw: String) {
         self.doc_picker_timer.clear();
         let trimmed = raw.trim().to_string();
-        let delay = if trimmed.is_empty() { 0 } else { 250 };
+        let delay = if trimmed.is_empty() { 0 } else { 200 };
         self.set_attach_doc_loading.set(true);
         let alive_tok = self.alive.token();
         self.doc_picker_timer.schedule(delay, move || {
@@ -355,6 +356,31 @@ pub(super) fn FilesUploadPicker(
     secrets_enabled: bool,
 ) -> impl IntoView {
     let file_input_ref = NodeRef::<leptos::html::Input>::new();
+    let attach_doc_options = Signal::derive(move || {
+        state
+            .attach_doc_results
+            .get()
+            .into_iter()
+            .map(|doc| {
+                let can_attach = doc.archived_at.is_none()
+                    && matches!(doc.my_access.as_str(), "owner" | "write");
+                let badge = if doc.archived_at.is_some() {
+                    Some("archived".to_string())
+                } else if !can_attach {
+                    Some("read only".to_string())
+                } else {
+                    None
+                };
+                DocPickerOption {
+                    id: doc.id,
+                    title: doc.title,
+                    meta: doc.space,
+                    badge,
+                    disabled: !can_attach,
+                }
+            })
+            .collect::<Vec<_>>()
+    });
 
     view! {
         <Show when=move || drag_over.get() && state.can_upload()>
@@ -606,57 +632,37 @@ pub(super) fn FilesUploadPicker(
                                     } else {
                                         view! {
                                             <div class="doc-picker">
-                                                <input
-                                                    type="search"
+                                                <DocumentSearchPicker
+                                                    query=state.attach_doc_query
+                                                    options=attach_doc_options
+                                                    loading=state.attach_doc_loading
+                                                    disabled=state.uploading
                                                     placeholder="Search documents to attach to..."
-                                                    aria-label="Find a document"
-                                                    maxlength="200"
-                                                    prop:value=move || state.attach_doc_query.get()
-                                                    on:input=move |ev| {
-                                                        let val = event_target_value(&ev);
+                                                    aria_label="Find a document"
+                                                    listbox_label="Documents to attach to"
+                                                    loading_label="Loading documents..."
+                                                    empty_label="No matching documents."
+                                                    results_class="doc-choices"
+                                                    option_class="choice"
+                                                    on_input=Callback::new(move |val: String| {
                                                         state.set_attach_doc_query.set(val.clone());
                                                         state.schedule_attach_doc_search(val);
-                                                    }
+                                                    })
+                                                    on_select=Callback::new(move |did: Uuid| {
+                                                        if let Some(doc) = state
+                                                            .attach_doc_results
+                                                            .get_untracked()
+                                                            .into_iter()
+                                                            .find(|d| d.id == did)
+                                                        {
+                                                            state.set_attach_target_doc.set(Some((
+                                                                did,
+                                                                doc.title,
+                                                                doc.space,
+                                                            )));
+                                                        }
+                                                    })
                                                 />
-                                                {move || {
-                                                    if state.attach_doc_loading.get() {
-                                                        return view! { <p class="dest-note" role="status">"Loading documents..."</p> }.into_any();
-                                                    }
-                                                    let docs = state.attach_doc_results.get();
-                                                    if docs.is_empty() {
-                                                        return view! { <p class="dest-note">"No matching documents."</p> }.into_any();
-                                                    }
-                                                    view! {
-                                                        <div class="doc-choices">
-                                                            {docs.into_iter().map(|doc| {
-                                                                let did = doc.id;
-                                                                let writable = doc.archived_at.is_none()
-                                                                    && matches!(doc.my_access.as_str(), "owner" | "write");
-                                                                let title = doc.title.clone();
-                                                                let title_pick = doc.title;
-                                                                let sp_display = if writable {
-                                                                    doc.space.clone()
-                                                                } else {
-                                                                    format!("{} (read only)", doc.space)
-                                                                };
-                                                                let sp_pick = doc.space;
-                                                                view! {
-                                                                    <button
-                                                                        type="button"
-                                                                        class="choice"
-                                                                        disabled=move || !writable || state.uploading.get()
-                                                                        on:click=move |_| {
-                                                                            state.set_attach_target_doc.set(Some((did, title_pick.clone(), sp_pick.clone())));
-                                                                        }
-                                                                    >
-                                                                        <span class="choice-title">{title}</span>
-                                                                        <small>{sp_display}</small>
-                                                                    </button>
-                                                                }
-                                                            }).collect_view()}
-                                                        </div>
-                                                    }.into_any()
-                                                }}
                                             </div>
                                         }.into_any()
                                     }

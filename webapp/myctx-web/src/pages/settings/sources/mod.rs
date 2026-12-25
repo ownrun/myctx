@@ -36,6 +36,7 @@ pub fn SourcesSettingsView(
     on_replace_route: Callback<SettingsRoute>,
     on_open_feed_source: Callback<Option<Uuid>>,
     on_sources_synced: Callback<()>,
+    on_unsaved: Callback<bool>,
     on_flash: Callback<FlashMessage>,
     on_auth_err: impl Fn(ApiClientError) + Copy + Send + Sync + 'static,
 ) -> impl IntoView {
@@ -88,8 +89,15 @@ pub fn SourcesSettingsView(
         if !matches!(cur, ActiveEditorView::Edit(..)) {
             set_focus_secret_target.set(None);
         }
+        if !matches!(cur, ActiveEditorView::Add(_) | ActiveEditorView::Edit(..)) {
+            let _ = on_unsaved.try_run(false);
+        }
         set_editor_error.set(None);
         set_saving.set(false);
+    });
+
+    on_cleanup(move || {
+        let _ = on_unsaved.try_run(false);
     });
 
     let set_busy = move |id: Uuid, action: Option<BusyAction>| {
@@ -334,6 +342,7 @@ pub fn SourcesSettingsView(
                         let _ = set_pending_draft.try_set(None);
                     }
                     if route_target.get_untracked() == Some(SourceRouteTarget::Edit(id)) {
+                        let _ = on_unsaved.try_run(false);
                         let _ = on_select_route.try_run(SettingsRoute::sources(None));
                     }
                     let _ = on_flash.try_run(FlashMessage::ok(format!("Deleted \"{name}\".")));
@@ -408,6 +417,7 @@ pub fn SourcesSettingsView(
                         if same_editor {
                             let _ = set_clear_secret_nonce.try_update(|n| *n = n.saturating_add(1));
                             let _ = set_pending_draft.try_set(None);
+                            let _ = on_unsaved.try_run(false);
                             let _ = on_select_route.try_run(SettingsRoute::sources(None));
                         }
                         if saved.is_paperless() {
@@ -433,6 +443,7 @@ pub fn SourcesSettingsView(
                         if same_editor {
                             let _ = set_clear_secret_nonce.try_update(|n| *n = n.saturating_add(1));
                             let _ = set_pending_draft.try_set(None);
+                            let _ = on_unsaved.try_run(false);
                             let _ = on_replace_route.try_run(SettingsRoute::sources(Some(
                                 SourceRouteTarget::Edit(created_id),
                             )));
@@ -766,6 +777,7 @@ pub fn SourcesSettingsView(
                                 on_toggle=run_toggle
                                 on_delete=request_delete
                                 on_dismiss_draft=Callback::new(move |()| set_pending_draft.set(None))
+                                on_unsaved=on_unsaved
                             />
                         }.into_any(),
                         SourceKindWire::Imap => view! {
@@ -789,6 +801,7 @@ pub fn SourcesSettingsView(
                                 on_toggle=run_toggle
                                 on_delete=request_delete
                                 on_dismiss_draft=Callback::new(move |()| set_pending_draft.set(None))
+                                on_unsaved=on_unsaved
                             />
                         }.into_any(),
                     }
@@ -835,6 +848,7 @@ pub fn SourcesSettingsView(
                                     on_toggle=run_toggle
                                     on_delete=request_delete
                                     on_dismiss_draft=Callback::new(move |()| set_pending_draft.set(None))
+                                    on_unsaved=on_unsaved
                                 />
                             }.into_any()
                         }
@@ -863,6 +877,7 @@ pub fn SourcesSettingsView(
                                     on_toggle=run_toggle
                                     on_delete=request_delete
                                     on_dismiss_draft=Callback::new(move |()| set_pending_draft.set(None))
+                                    on_unsaved=on_unsaved
                                 />
                             }.into_any()
                         }

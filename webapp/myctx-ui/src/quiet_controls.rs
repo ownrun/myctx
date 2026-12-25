@@ -6,8 +6,9 @@ use crate::icon::{Icon, IconName, IconSize};
 #[component]
 pub fn QuietCheckbox(
     #[prop(into)] checked: Signal<bool>,
-    #[prop(into)] aria_label: String,
+    #[prop(into)] aria_label: Signal<String>,
     #[prop(optional, into)] disabled: Signal<bool>,
+    #[prop(optional, into)] indeterminate: Signal<bool>,
     on_toggle: Callback<()>,
 ) -> impl IntoView {
     view! {
@@ -15,17 +16,47 @@ pub fn QuietCheckbox(
             type="button"
             role="checkbox"
             class="quiet-checkbox"
-            class:quiet-checkbox-checked=move || checked.get()
-            aria-checked=move || if checked.get() { "true" } else { "false" }
-            aria-label=aria_label
+            class:quiet-checkbox-checked=move || checked.get() || indeterminate.get()
+            class:quiet-checkbox-indeterminate=move || !checked.get() && indeterminate.get()
+            aria-checked=move || {
+                if checked.get() {
+                    "true"
+                } else if indeterminate.get() {
+                    "mixed"
+                } else {
+                    "false"
+                }
+            }
+            aria-label=move || aria_label.get()
             disabled=move || disabled.get()
             on:click=move |_| {
                 let _ = on_toggle.try_run(());
             }
         >
-            <Show when=move || checked.get()>
-                <Icon name=IconName::Check size=IconSize::Sm />
-            </Show>
+            {move || {
+                if checked.get() {
+                    Some(view! { <Icon name=IconName::Check size=IconSize::Sm /> }.into_any())
+                } else if indeterminate.get() {
+                    Some(
+                        view! {
+                            <svg
+                                class="icon icon-sm"
+                                viewBox="0 0 16 16"
+                                fill="none"
+                                stroke="currentColor"
+                                stroke-width="2"
+                                stroke-linecap="round"
+                                aria-hidden="true"
+                            >
+                                <path d="M4 8h8" />
+                            </svg>
+                        }
+                        .into_any(),
+                    )
+                } else {
+                    None
+                }
+            }}
         </button>
     }
 }

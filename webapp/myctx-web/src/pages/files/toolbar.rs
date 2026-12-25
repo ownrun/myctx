@@ -1,9 +1,8 @@
-use leptos::ev;
 use leptos::prelude::*;
 use myctx_types::SpaceName;
 use myctx_ui::{
     ActiveFilterChip, DropdownAlign, DropdownMenu, DropdownOption, DropdownVariant, Icon, IconName,
-    IconSize,
+    IconSize, InlineFilterInput,
 };
 use strum::VariantArray;
 
@@ -244,8 +243,6 @@ pub(super) fn FilesMobileFilterbar(
     on_inline_input: Callback<String>,
     on_clear_inline: Callback<()>,
 ) -> impl IntoView {
-    let filter_input_ref = NodeRef::<leptos::html::Input>::new();
-
     view! {
         <Show when=move || !is_desktop_rail.get()>
             <div class="collection-filterbar">
@@ -278,48 +275,15 @@ pub(super) fn FilesMobileFilterbar(
                         on_toggle_upload=toolbar.on_toggle_upload
                     />
                 </div>
-                <div class="collection-search-wrap collection-keyword-row">
-                    <span class="collection-search-icon" aria-hidden="true">
-                        <Icon name=IconName::Filter size=IconSize::Sm />
-                    </span>
-                    <input
-                        node_ref=filter_input_ref
-                        type="text"
-                        data-inline-filter="true"
-                        class="collection-search-input"
-                        maxlength="200"
-                        placeholder="Filter files or indexed text..."
-                        aria-label="Search files"
-                        prop:value=move || filter_input.get()
-                        on:input=move |ev| {
-                            let _ = on_inline_input.try_run(event_target_value(&ev));
-                        }
-                        on:keydown=move |ev: ev::KeyboardEvent| {
-                            if ev.key() == "Escape" {
-                                ev.prevent_default();
-                                ev.stop_propagation();
-                                if !filter_input.get_untracked().is_empty() {
-                                    let _ = on_clear_inline.try_run(());
-                                } else if let Some(el) = filter_input_ref.get_untracked() {
-                                    myctx_ui::report_browser_error(el.blur(), "blur element");
-                                }
-                            }
-                        }
-                    />
-                    <Show when=move || !filter_input.get().is_empty()>
-                        <button
-                            type="button"
-                            class="search-clear"
-                            aria-label="Clear file search"
-                            on:mousedown=|ev| ev.prevent_default()
-                            on:click=move |_| {
-                                let _ = on_clear_inline.try_run(());
-                            }
-                        >
-                            <Icon name=IconName::Close size=IconSize::Sm />
-                        </button>
-                    </Show>
-                </div>
+                <InlineFilterInput
+                    value=filter_input
+                    placeholder=Signal::stored("Filter files or indexed text...".to_string())
+                    aria_label=Signal::stored("Search files".to_string())
+                    wrap_class="collection-search-wrap collection-keyword-row"
+                    clear_label=Signal::stored("Clear file search".to_string())
+                    on_input=on_inline_input
+                    on_clear=on_clear_inline
+                />
             </div>
         </Show>
     }
@@ -332,59 +296,22 @@ pub(super) fn FilesIntroRow(
     on_inline_input: Callback<String>,
     on_clear_inline: Callback<()>,
 ) -> impl IntoView {
-    let filter_input_ref = NodeRef::<leptos::html::Input>::new();
-
     view! {
         <div class="files-intro-row">
             <p class="files-subnote">
                 "Attachments across your documents. Files marked secret need your approval before an agent can download them."
             </p>
             <Show when=move || is_desktop_rail.get()>
-                <div class="collection-search-wrap files-inline-filter">
-                    <span class="collection-search-icon" aria-hidden="true">
-                        <Icon name=IconName::Filter size=IconSize::Sm />
-                    </span>
-                    <input
-                        node_ref=filter_input_ref
-                        type="text"
-                        data-inline-filter="true"
-                        class="collection-search-input"
-                        maxlength="200"
-                        placeholder="Filter files or text..."
-                        aria-label="Search files"
-                        prop:value=move || filter_input.get()
-                        on:input=move |ev| {
-                            let _ = on_inline_input.try_run(event_target_value(&ev));
-                        }
-                        on:keydown=move |ev: ev::KeyboardEvent| {
-                            if ev.key() == "Escape" {
-                                ev.prevent_default();
-                                ev.stop_propagation();
-                                if !filter_input.get_untracked().is_empty() {
-                                    let _ = on_clear_inline.try_run(());
-                                } else if let Some(el) = filter_input_ref.get_untracked() {
-                                    myctx_ui::report_browser_error(el.blur(), "blur element");
-                                }
-                            }
-                        }
-                    />
-                    <Show when=move || !filter_input.get().is_empty()>
-                        <button
-                            type="button"
-                            class="search-clear"
-                            aria-label="Clear file search"
-                            on:mousedown=|ev| ev.prevent_default()
-                            on:click=move |_| {
-                                let _ = on_clear_inline.try_run(());
-                                if let Some(el) = filter_input_ref.get_untracked() {
-                                    myctx_ui::hooks::try_focus(&el);
-                                }
-                            }
-                        >
-                            <Icon name=IconName::Close size=IconSize::Sm />
-                        </button>
-                    </Show>
-                </div>
+                <InlineFilterInput
+                    value=filter_input
+                    placeholder=Signal::stored("Filter files or text...".to_string())
+                    aria_label=Signal::stored("Search files".to_string())
+                    wrap_class="collection-search-wrap files-inline-filter"
+                    clear_label=Signal::stored("Clear file search".to_string())
+                    clear_refocuses=true
+                    on_input=on_inline_input
+                    on_clear=on_clear_inline
+                />
             </Show>
         </div>
     }
