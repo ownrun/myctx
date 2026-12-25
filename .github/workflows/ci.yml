@@ -27,7 +27,7 @@ jobs:
   checks:
     runs-on: ubuntu-26.04
     outputs:
-      format: ${{ steps.changes.outputs.format }}
+      lint: ${{ steps.changes.outputs.lint }}
       rust: ${{ steps.changes.outputs.rust }}
       dependencies: ${{ steps.changes.outputs.dependencies }}
       webapp: ${{ steps.changes.outputs.webapp }}
@@ -150,9 +150,9 @@ jobs:
       - name: Check workspace dependencies, licenses, sources and advisories
         run: cargo deny check bans licenses sources advisories
 
-  format:
+  lint:
     needs: checks
-    if: needs.checks.outputs.format == 'true'
+    if: needs.checks.outputs.lint == 'true'
     runs-on: ubuntu-26.04
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -165,6 +165,8 @@ jobs:
         with:
           shared-key: ci-dylint
           cache-on-failure: true
+          # Pull requests can read caches from main but not from each other. Saving theirs evicts the shared ones.
+          save-if: ${{ github.ref == 'refs/heads/main' }}
           cache-directories: |
             ~/.dylint_drivers
             ~/.cargo/bin
@@ -193,6 +195,7 @@ jobs:
         with:
           shared-key: ci-debug-${{ github.job }}
           cache-on-failure: true
+          save-if: ${{ github.ref == 'refs/heads/main' }}
 
       - name: Run Clippy
         run: |
@@ -236,8 +239,9 @@ jobs:
       - name: Cache Cargo artifacts
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
-          shared-key: ci-debug-${{ github.job }}-${{ matrix.suite }}-${{ github.event_name == 'pull_request' && 'pr' || 'full' }}
+          shared-key: ci-debug-${{ github.job }}-${{ matrix.suite }}
           cache-on-failure: true
+          save-if: ${{ github.ref == 'refs/heads/main' }}
 
       - name: Check Wasm and run host tests
         if: matrix.suite == 'host'
@@ -293,6 +297,7 @@ jobs:
         with:
           shared-key: ci-debug-${{ github.job }}
           cache-on-failure: true
+          save-if: ${{ github.ref == 'refs/heads/main' }}
 
       # Cargo builds one dependency graph and runs integration binaries in sequence.
       - name: Run selected PostgreSQL suites
@@ -364,8 +369,9 @@ jobs:
         if: needs.checks.outputs.demo == 'true'
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
-          shared-key: ci-debug-demo-${{ github.event_name == 'pull_request' && 'pr' || 'full' }}
+          shared-key: ci-debug-demo
           cache-on-failure: true
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       - uses: ./.github/actions/build-web
         if: needs.checks.outputs.demo == 'true'
       - name: Test the browser demo
@@ -413,7 +419,7 @@ jobs:
           jq -e 'type == "array" and any(.[]; contains("Home insurance renewal"))' "$RUNNER_TEMP/pages.json"
 
   ci:
-    needs: [checks, dependencies, format, rust, webapp, postgres, mcp, package, demo, pdf]
+    needs: [checks, dependencies, lint, rust, webapp, postgres, mcp, package, demo, pdf]
     if: always()
     runs-on: ubuntu-26.04
     steps:

@@ -4,6 +4,7 @@ set -euo pipefail
 binary=$(realpath "${1:?pass the myctx binary}")
 assets=$(realpath one-click-deploy/providers/railway)
 engine=${CONTAINER_ENGINE:-docker}
+image=docker.io/$(awk '/image:/ {print $2}' examples/compose.postgres.yaml)
 scratch=$(mktemp -d)
 cd "$scratch"
 server=
@@ -19,7 +20,7 @@ export POSTGRES_PASSWORD
 POSTGRES_PASSWORD=$(openssl rand -hex 32)
 OWNER_PASSWORD=$(openssl rand -hex 32)
 RUNTIME_PASSWORD=$(openssl rand -hex 32)
-db=$("$engine" run -d -p 127.0.0.1::5432 -e POSTGRES_PASSWORD -e POSTGRES_DB=context postgres:18)
+db=$("$engine" run -d -p 127.0.0.1::5432 -e POSTGRES_PASSWORD -e POSTGRES_DB=context "$image")
 pg=$("$engine" port "$db" 5432)
 port=$(python3 -c 'import socket; s = socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1])')
 config=$(sed -e "s/0.0.0.0:8090/127.0.0.1:$port/" \

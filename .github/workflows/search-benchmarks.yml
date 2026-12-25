@@ -4,22 +4,12 @@ on:
   pull_request:
     paths:
       - '.github/workflows/search-benchmarks.yml'
-      - 'Cargo.toml'
       - 'postgres/migrations/**'
-      - 'server/myctx-store/**'
-      - 'server/myctx-core/src/db*'
-      - 'server/myctx-api-tests/**'
-      - 'server/myctx-test-support/**'
-      - 'server/myctx-http/src/**'
-      - 'server/myctx-mcp/src/**'
-      - 'server/myctx-oauth/src/**'
-      - 'server/myctx/src/server*'
-      - 'server/myctx/src/server/**'
-      - 'server/myctx-config/src/**'
-      - 'postgres/src/**'
-      - 'server/myctx/sql/roles.sql'
-      - 'examples/compose.postgres.yaml'
-      - 'Cargo.lock'
+      - 'domain/myctx-types/src/search.rs'
+      - 'server/myctx-store/src/documents.rs'
+      - 'server/myctx-store/src/search_*.sql'
+      - 'server/myctx-store/src/embeddings/**'
+      - 'server/myctx-api-tests/benches/**'
   workflow_dispatch:
     inputs:
       docs:

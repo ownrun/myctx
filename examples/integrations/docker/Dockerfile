@@ -3,7 +3,7 @@
 # Build from repository root:
 #   docker build -f examples/integrations/docker/Dockerfile -t myctx:latest .
 
-FROM rust:1.100.1-slim-bookworm@sha256:47145dcd375f5f2a29b245a79009b5a341c6001cf42e9bff5f5e5ab9f4abf16a AS base
+FROM rust:1-slim-bookworm AS base
 
 ARG TARGETARCH
 ARG TRUNK_VERSION=0.22.2
