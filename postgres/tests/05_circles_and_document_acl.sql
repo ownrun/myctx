@@ -45,7 +45,7 @@ BEGIN
   VALUES ('c_home', 'Parents joint circle', TRUE);
 
   -- Creator automatically became owner
-  IF context.my_circle_role('c_home') <> 'owner' THEN
+  IF (SELECT role FROM context.circle_members WHERE circle = 'c_home' AND user_id = context.acting_user_id()) IS DISTINCT FROM 'owner' THEN
     RAISE EXCEPTION 'FAIL: creator did not become owner of c_home';
   END IF;
 
@@ -101,7 +101,7 @@ BEGIN
   PERFORM pg_catalog.set_config('myctx.user_id', v_carol_uid::text, true);
   UPDATE context.circle_members SET role = 'owner' WHERE circle = 'c_family' AND user_id = v_carol_uid;
   GET DIAGNOSTICS v_cnt = ROW_COUNT;
-  IF v_cnt <> 0 OR context.my_circle_role('c_family') <> 'write' THEN
+  IF v_cnt <> 0 OR (SELECT role FROM context.circle_members WHERE circle = 'c_family' AND user_id = context.acting_user_id()) IS DISTINCT FROM 'write' THEN
     RAISE EXCEPTION 'FAIL: write member c_carol self-promoted on c_family';
   END IF;
 

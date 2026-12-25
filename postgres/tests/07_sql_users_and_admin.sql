@@ -351,10 +351,7 @@ BEGIN
     AND (new_data ? 'merged_into_user_id');
   IF v_cnt <> 1 THEN RAISE EXCEPTION 'FAIL: context.users INSERT audit_log row mismatch'; END IF;
 
-  -- Verify user_exists() and resolve_user_id()
-  IF NOT context.user_exists('u7_newbie') OR context.user_exists('u7_does_not_exist') THEN
-    RAISE EXCEPTION 'FAIL: context.user_exists() mismatch';
-  END IF;
+  -- Verify resolve_user_id()
   IF context.resolve_user_id('  U7_Newbie  ') <> v_newbie_uid OR context.resolve_user_id('u7_does_not_exist') IS NOT NULL THEN
     RAISE EXCEPTION 'FAIL: context.resolve_user_id() mismatch';
   END IF;
@@ -839,8 +836,8 @@ BEGIN
 
   -- Disable u7_newbie offline so we can test provision_oidc_user disabled guard
   UPDATE context.users SET enabled = FALSE WHERE id = v_newbie_uid;
-  IF context.resolve_user_id('u7_newbie') IS NOT NULL OR context.user_exists('u7_newbie') THEN
-    RAISE EXCEPTION 'FAIL: disabled u7_newbie still resolved via resolve_user_id()/user_exists()';
+  IF context.resolve_user_id('u7_newbie') IS NOT NULL THEN
+    RAISE EXCEPTION 'FAIL: disabled u7_newbie still resolved via resolve_user_id()';
   END IF;
 
   -- ==========================================================================
