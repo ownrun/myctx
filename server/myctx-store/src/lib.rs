@@ -9,7 +9,7 @@ use jiff_sqlx::ToSqlx;
 use myctx_core::RowTimestamp;
 use myctx_core::error::{AppError, McpErrorCode};
 use myctx_core::format_ts;
-use myctx_core::types::{FileStorageKind, is_managed_blob_uri};
+use myctx_core::types::{AclRole, CircleAccess, FileStorageKind, is_managed_blob_uri};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sqlx::{Postgres, Row, Transaction};
@@ -26,12 +26,22 @@ pub enum MemberOrder {
     RoleAlphaThenUsername,
 }
 
-pub(crate) fn role_rank(role: &str) -> u8 {
-    match role {
-        "owner" => 1,
-        "write" => 2,
-        _ => 3,
-    }
+pub(crate) fn parse_acl_role(raw: &str) -> Result<AclRole, AppError> {
+    raw.parse::<AclRole>().map_err(|err| {
+        AppError::Internal(anyhow::anyhow!("unexpected ACL role from database: {err}"))
+    })
+}
+
+pub(crate) fn parse_circle_access(raw: &str) -> Result<CircleAccess, AppError> {
+    raw.parse::<CircleAccess>().map_err(|err| {
+        AppError::Internal(anyhow::anyhow!(
+            "unexpected circle access from database: {err}"
+        ))
+    })
+}
+
+pub fn access_role(level: i16) -> AclRole {
+    AclRole::from_level(level).unwrap_or(AclRole::Read)
 }
 
 /// Caller identity from `context.whoami()`.
@@ -46,7 +56,7 @@ pub struct WhoamiRow {
 #[derive(Debug, Clone, Serialize)]
 pub struct MyCircleRow {
     pub circle: String,
-    pub role: String,
+    pub role: AclRole,
     pub auto_co_own: bool,
     pub description: String,
     pub member_count: i64,
@@ -58,7 +68,7 @@ pub struct MyCircleRow {
 #[derive(Debug, Clone, Serialize)]
 pub struct DocumentMemberRow {
     pub member: String,
-    pub role: String,
+    pub role: AclRole,
     pub from_version: i32,
 }
 
@@ -67,7 +77,7 @@ pub struct DocumentMemberRow {
 #[derive(Debug, Clone, Serialize)]
 pub struct DocumentCircleRow {
     pub circle: String,
-    pub access: String,
+    pub access: CircleAccess,
     pub from_version: i32,
 }
 
@@ -181,19 +191,6 @@ impl VersionedMutationError {
 
 pub fn format_opt_ts(dt: Option<Timestamp>) -> Option<String> {
     dt.map(format_ts)
-}
-
-pub fn access_level_name(level: i16) -> Option<&'static str> {
-    match level {
-        3 => Some("owner"),
-        2 => Some("write"),
-        1 => Some("read"),
-        _ => None,
-    }
-}
-
-pub fn access_level_str(level: i16) -> &'static str {
-    access_level_name(level).unwrap_or("read")
 }
 
 pub fn classify_file_storage(has_data: bool, external_uri: Option<&str>) -> FileStorageKind {
@@ -383,17 +380,19 @@ pub async fn load_my_circles(
     .fetch_all(&mut **tx)
     .await
     .map_err(AppError::from_sqlx)?;
-    Ok(rows
-        .into_iter()
-        .map(|r| MyCircleRow {
-            circle: r.get("circle"),
-            role: r.get("role"),
-            auto_co_own: r.get("auto_co_own"),
-            description: r.get("description"),
-            member_count: r.get("member_count"),
-            document_count: r.get("document_count"),
+    rows.into_iter()
+        .map(|r| {
+            let raw_role: String = r.get("role");
+            Ok(MyCircleRow {
+                circle: r.get("circle"),
+                role: parse_acl_role(&raw_role)?,
+                auto_co_own: r.get("auto_co_own"),
+                description: r.get("description"),
+                member_count: r.get("member_count"),
+                document_count: r.get("document_count"),
+            })
         })
-        .collect())
+        .collect()
 }
 
 /// Load direct member and circle ACL rows for a document (strictly omits `from_secret_version`).
@@ -414,21 +413,27 @@ pub async fn load_document_acl_rows(
     .await
     .map_err(AppError::from_sqlx)?
     .into_iter()
-    .map(|r| DocumentMemberRow {
-        member: r.get("member"),
-        role: r.get("role"),
-        from_version: r.get("from_version"),
+    .map(|r| {
+        let raw_role: String = r.get("role");
+        Ok(DocumentMemberRow {
+            member: r.get("member"),
+            role: parse_acl_role(&raw_role)?,
+            from_version: r.get("from_version"),
+        })
     })
-    .collect();
+    .collect::<Result<Vec<_>, AppError>>()?;
 
     match order {
-        MemberOrder::RoleThenUsername => members.sort_by(|a, b| {
-            role_rank(&a.role)
-                .cmp(&role_rank(&b.role))
-                .then_with(|| a.member.cmp(&b.member))
-        }),
+        MemberOrder::RoleThenUsername => {
+            members.sort_by(|a, b| b.role.cmp(&a.role).then_with(|| a.member.cmp(&b.member)))
+        }
         MemberOrder::RoleAlphaThenUsername => {
-            members.sort_by(|a, b| a.role.cmp(&b.role).then_with(|| a.member.cmp(&b.member)));
+            members.sort_by(|a, b| {
+                a.role
+                    .as_str()
+                    .cmp(b.role.as_str())
+                    .then_with(|| a.member.cmp(&b.member))
+            });
         }
         MemberOrder::UsernameAsc => {}
     }
@@ -445,12 +450,15 @@ pub async fn load_document_acl_rows(
     .await
     .map_err(AppError::from_sqlx)?
     .into_iter()
-    .map(|r| DocumentCircleRow {
-        circle: r.get("circle"),
-        access: r.get("access"),
-        from_version: r.get("from_version"),
+    .map(|r| {
+        let raw_access: String = r.get("access");
+        Ok(DocumentCircleRow {
+            circle: r.get("circle"),
+            access: parse_circle_access(&raw_access)?,
+            from_version: r.get("from_version"),
+        })
     })
-    .collect();
+    .collect::<Result<Vec<_>, AppError>>()?;
 
     Ok((members, circles))
 }
@@ -813,16 +821,35 @@ mod tests {
 
     #[test]
     fn access_level_mapping_matches_sql_semantics() {
-        assert_eq!(access_level_name(3), Some("owner"));
-        assert_eq!(access_level_name(2), Some("write"));
-        assert_eq!(access_level_name(1), Some("read"));
-        assert_eq!(access_level_name(0), None);
-        assert_eq!(access_level_name(-1), None);
+        assert_eq!(AclRole::from_level(3), Some(AclRole::Owner));
+        assert_eq!(AclRole::from_level(2), Some(AclRole::Write));
+        assert_eq!(AclRole::from_level(1), Some(AclRole::Read));
+        assert_eq!(AclRole::from_level(0), None);
+        assert_eq!(AclRole::from_level(-1), None);
 
-        assert_eq!(access_level_str(3), "owner");
-        assert_eq!(access_level_str(2), "write");
-        assert_eq!(access_level_str(1), "read");
-        assert_eq!(access_level_str(0), "read");
+        assert_eq!(access_role(3), AclRole::Owner);
+        assert_eq!(access_role(2), AclRole::Write);
+        assert_eq!(access_role(1), AclRole::Read);
+        assert_eq!(access_role(0), AclRole::Read);
+    }
+
+    #[test]
+    fn parse_db_acl_and_circle_access_fail_closed_on_unknown_values() -> anyhow::Result<()> {
+        assert_eq!(parse_acl_role("read")?, AclRole::Read);
+        assert_eq!(parse_acl_role("write")?, AclRole::Write);
+        assert_eq!(parse_acl_role("owner")?, AclRole::Owner);
+        assert!(matches!(
+            parse_acl_role("superadmin"),
+            Err(AppError::Internal(_))
+        ));
+
+        assert_eq!(parse_circle_access("read")?, CircleAccess::Read);
+        assert_eq!(parse_circle_access("write")?, CircleAccess::Write);
+        assert!(matches!(
+            parse_circle_access("owner"),
+            Err(AppError::Internal(_))
+        ));
+        Ok(())
     }
 
     #[test]

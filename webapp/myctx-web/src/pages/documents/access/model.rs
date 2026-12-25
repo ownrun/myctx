@@ -4,22 +4,13 @@ use myctx_types::{CircleName, SpaceName, Username};
 use myctx_wire::circles::{AclRole, CircleAccess, CircleView};
 use myctx_wire::content::ContentDocumentDetailResponse;
 
-pub(super) fn role_rank(role: &str) -> u8 {
-    match role {
-        "owner" => 3,
-        "write" => 2,
-        "read" => 1,
-        _ => 0,
-    }
-}
-
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct EffectivePerson {
     pub(super) username: String,
-    pub(super) effective_role: String,
-    pub(super) direct_role: Option<String>,
+    pub(super) effective_role: AclRole,
+    pub(super) direct_role: Option<AclRole>,
     pub(super) direct_from_version: Option<i32>,
-    pub(super) via_circles: Vec<(String, String)>,
+    pub(super) via_circles: Vec<(String, AclRole)>,
 }
 
 pub(super) fn merge_effective_people(
@@ -33,8 +24,8 @@ pub(super) fn merge_effective_people(
             m.member.clone(),
             EffectivePerson {
                 username: m.member.clone(),
-                effective_role: m.role.clone(),
-                direct_role: Some(m.role.clone()),
+                effective_role: m.role,
+                direct_role: Some(m.role),
                 direct_from_version: Some(m.from_version),
                 via_circles: Vec::new(),
             },
@@ -45,14 +36,13 @@ pub(super) fn merge_effective_people(
         let Some(circle_info) = all_circles.iter().find(|c| c.name == linked.circle) else {
             return;
         };
-        let circle_cap = if linked.access == "write" {
-            "write"
-        } else {
-            "read"
+        let circle_cap = match linked.access {
+            CircleAccess::Write => AclRole::Write,
+            CircleAccess::Read => AclRole::Read,
         };
         circle_info.members.iter().for_each(|cm| {
-            let inherited = if cm.role == "read" {
-                "read"
+            let inherited = if cm.role == AclRole::Read {
+                AclRole::Read
             } else {
                 circle_cap
             };
@@ -60,24 +50,22 @@ pub(super) fn merge_effective_people(
                 .entry(cm.member.clone())
                 .or_insert_with(|| EffectivePerson {
                     username: cm.member.clone(),
-                    effective_role: inherited.to_string(),
+                    effective_role: inherited,
                     direct_role: None,
                     direct_from_version: None,
                     via_circles: Vec::new(),
                 });
-            if role_rank(inherited) > role_rank(&entry.effective_role) {
-                entry.effective_role = inherited.to_string();
+            if inherited > entry.effective_role {
+                entry.effective_role = inherited;
             }
-            entry
-                .via_circles
-                .push((linked.circle.clone(), inherited.to_string()));
+            entry.via_circles.push((linked.circle.clone(), inherited));
         });
     });
 
     let mut out: Vec<EffectivePerson> = map.into_values().collect();
     out.sort_by(|a, b| {
-        role_rank(&b.effective_role)
-            .cmp(&role_rank(&a.effective_role))
+        b.effective_role
+            .cmp(&a.effective_role)
             .then_with(|| {
                 let a_self = a.username.eq_ignore_ascii_case(current_username);
                 let b_self = b.username.eq_ignore_ascii_case(current_username);

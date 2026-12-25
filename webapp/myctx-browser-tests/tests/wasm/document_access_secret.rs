@@ -146,8 +146,8 @@ async fn access_panel_merges_circle_inherited_people_and_confirms_circle_unlink(
                 "family",
                 "Household",
                 vec![
-                    circle_member_view("alice", "owner"),
-                    circle_member_view("lee", "write"),
+                    circle_member_view("alice", myctx_types::AclRole::Owner),
+                    circle_member_view("lee", myctx_types::AclRole::Write),
                 ],
             )],
             known_users: vec!["alice".to_string(), "bob".to_string(), "lee".to_string()],

@@ -11,14 +11,15 @@ use myctx_core::RowTimestamp;
 use myctx_core::config::{Config, EmbeddingMode};
 use myctx_core::db::{DbPools, TxContext};
 use myctx_core::error::{AppError, McpErrorCode};
+use myctx_core::types::{AclRole, OriginFilter};
 use serde::Serialize;
 use sqlx::{Postgres, Row, Transaction};
 use uuid::Uuid;
 
 use crate::{
     DocumentCircleRow, DocumentMemberRow, MemberOrder, RawFileRow, VaultSecretPrivileges,
-    VersionConflictDetails, VersionedMutationError, access_level_name, access_level_str,
-    can_read_vault, load_document_acl_rows, load_document_files, lock_active_document_for_share,
+    VersionConflictDetails, VersionedMutationError, access_role, can_read_vault,
+    load_document_acl_rows, load_document_files, lock_active_document_for_share,
     vault_secret_privileges,
 };
 
@@ -76,7 +77,7 @@ pub struct DocumentListRow {
     pub updated_at: Timestamp,
     pub updated_by: String,
     pub archived_at: Option<Timestamp>,
-    pub my_access_level: i16,
+    pub my_access: Option<AclRole>,
     pub(crate) exact_title: bool,
     pub score: Option<f64>,
     pub match_type: Option<String>,
@@ -86,10 +87,6 @@ pub struct DocumentListRow {
 impl DocumentListRow {
     fn needs_preview(&self) -> bool {
         self.preview.is_some() || self.evidence.is_some() || self.semantic_evidence.is_some()
-    }
-
-    pub fn my_access_name(&self) -> Option<&'static str> {
-        access_level_name(self.my_access_level)
     }
 }
 
@@ -118,7 +115,7 @@ pub struct SearchDocumentsQuery {
     pub include_archived: bool,
     pub sql_limit: i32,
     pub expiring: Option<ExpiringSearchFilter>,
-    pub origin: Option<&'static str>,
+    pub origin: Option<OriginFilter>,
     pub source_prefix: Option<String>,
     pub sort: DocumentSortOrder,
 }
@@ -130,7 +127,7 @@ pub struct ExpiringDocumentsQuery<'a> {
     pub include_snippet: bool,
     pub space: Option<&'a str>,
     pub tags: Option<&'a [String]>,
-    pub origin: Option<&'static str>,
+    pub origin: Option<OriginFilter>,
     pub source_prefix: Option<&'a str>,
     pub sort: DocumentSortOrder,
     pub limit: i64,
@@ -142,7 +139,7 @@ pub struct BrowseDocumentsQuery<'a> {
     pub include_archived: bool,
     pub space: Option<&'a str>,
     pub tags: Option<&'a [String]>,
-    pub origin: Option<&'static str>,
+    pub origin: Option<OriginFilter>,
     pub source_prefix: Option<&'a str>,
     pub sort: DocumentSortOrder,
     pub limit: i64,
@@ -232,7 +229,7 @@ pub struct DocumentDetailRecord {
     pub actor_app: Option<String>,
     pub change_reason: Option<String>,
     pub changed_fields: Option<Vec<String>>,
-    pub my_access_level: i16,
+    pub my_access: AclRole,
     pub can_access_vault: bool,
     pub secret_privileges: VaultSecretPrivileges,
     pub secret_version: Option<i32>,
@@ -243,12 +240,6 @@ pub struct DocumentDetailRecord {
     pub outgoing_links: Vec<DocumentLinkDetailRow>,
     pub incoming_links: Vec<DocumentLinkDetailRow>,
     pub files: Vec<RawFileRow>,
-}
-
-impl DocumentDetailRecord {
-    pub fn my_access_name(&self) -> &'static str {
-        access_level_str(self.my_access_level)
-    }
 }
 
 /// Outcome of `archive_document` or `restore_document`.
@@ -318,7 +309,7 @@ pub(crate) fn map_document_list_row(
         updated_at: r.timestamp("updated_at"),
         updated_by: r.get("updated_by"),
         archived_at: r.opt_timestamp("archived_at"),
-        my_access_level: r.get("my_access_level"),
+        my_access: AclRole::from_level(r.get("my_access_level")),
         exact_title: with_search_meta && r.get("exact_title"),
         score: if with_search_meta {
             Some(r.get("score"))
@@ -548,7 +539,7 @@ async fn lexical_with_timing(
         .bind(expiring_days)
         .bind(include_overdue)
         .bind(console_window)
-        .bind(q.origin)
+        .bind(q.origin.map(OriginFilter::as_str))
         .bind(q.source_prefix.as_deref())
         .bind(include_secrets)
         .bind(crate::FILE_EXTRACTOR_VERSION)
@@ -709,7 +700,7 @@ pub async fn query_expiring_documents(
         .bind(q.include_overdue)
         .bind(q.space)
         .bind(q.tags)
-        .bind(q.origin)
+        .bind(q.origin.map(OriginFilter::as_str))
         .bind(q.source_prefix)
         .bind(q.limit)
         .bind(q.offset)
@@ -780,7 +771,7 @@ pub async fn query_browse_documents(
         .bind(q.include_archived)
         .bind(q.space)
         .bind(q.tags)
-        .bind(q.origin)
+        .bind(q.origin.map(OriginFilter::as_str))
         .bind(q.source_prefix)
         .bind(q.limit)
         .bind(q.offset)
@@ -1066,7 +1057,7 @@ pub async fn get_document_detail_in_tx(
 
     let document_id: Uuid = row.get("id");
     let latest_version: i32 = row.get("version");
-    let my_access_level: i16 = row.get("my_access_level");
+    let my_access = access_role(row.get("my_access_level"));
     let can_access_vault: bool = row.get("can_access_vault");
     let has_secret_flag: bool = row.get("has_secret");
 
@@ -1140,7 +1131,7 @@ pub async fn get_document_detail_in_tx(
         actor_app: None,
         change_reason: None,
         changed_fields: None,
-        my_access_level,
+        my_access,
         can_access_vault,
         secret_privileges,
         secret_version,

@@ -444,14 +444,14 @@ pub(super) fn PrimaryRail(
                                             (
                                                 src.id,
                                                 src.name.clone(),
-                                                src.kind.clone(),
+                                                src.kind,
                                                 src.last_error.is_some(),
                                             )
                                         }
                                         children=move |src| {
                                             let sid = src.id;
                                             let has_err = src.last_error.is_some();
-                                            let is_pl = src.kind == SourceKindWire::Paperless.as_str();
+                                            let is_pl = src.kind == SourceKindWire::Paperless;
                                             view! {
                                                 <button
                                                     type="button"

@@ -14,6 +14,7 @@ use myctx_blobs::s3_store::S3BlobStore;
 use myctx_core::error::{AppError, UploadErrorCode};
 use myctx_core::types::{
     LCB2_CHUNK_BYTES, LCB2_FOOTER_BYTES, LCB2_FULL_RECORD_BYTES, LCB2_RECORD_OVERHEAD_BYTES,
+    MultipartUploadStatus,
 };
 use myctx_core::validated::{BlobId, StoreId};
 use sha2::{Digest as _, Sha256};
@@ -171,7 +172,7 @@ impl FileTransfers {
         let Some(row) = row else {
             return Err(AppError::NotFound("Upload session not found.".to_string()));
         };
-        let session = parse_session_row(&row);
+        let session = parse_session_row(&row)?;
         if session.user_id != caller.user_id.as_uuid() {
             return Err(AppError::NotFound("Upload session not found.".to_string()));
         }
@@ -185,27 +186,27 @@ impl FileTransfers {
             }
         }
 
-        match session.status.as_str() {
-            "open" => {}
-            "initializing" => {
+        match session.status {
+            MultipartUploadStatus::Open => {}
+            MultipartUploadStatus::Initializing => {
                 return Err(AppError::upload(
                     UploadErrorCode::UploadInitializing,
                     "Upload session is still initializing.",
                 ));
             }
-            "completing" => {
+            MultipartUploadStatus::Completing => {
                 return Err(AppError::upload(
                     UploadErrorCode::CompletionInProgress,
                     "Upload completion is already in progress.",
                 ));
             }
-            "object_committed" | "published" => {
+            MultipartUploadStatus::ObjectCommitted | MultipartUploadStatus::Published => {
                 return Err(AppError::upload(
                     UploadErrorCode::AlreadyCommitted,
                     "Upload has already been committed.",
                 ));
             }
-            _ => {
+            MultipartUploadStatus::AbortRequested | MultipartUploadStatus::Aborted => {
                 return Err(AppError::upload(
                     UploadErrorCode::UploadAborted,
                     "Upload session has been aborted.",

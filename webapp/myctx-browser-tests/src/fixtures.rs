@@ -5,7 +5,10 @@
 
 use anyhow::{Context, Result};
 use jiff::{SignedDuration, Timestamp};
-use myctx_types::{AgentId, ConnectionId, OidcProviderId, SecretFieldId, UserId, Username};
+use myctx_types::{
+    AclRole, AgentId, CircleAccess, ConnectionId, OidcProviderId, ProviderRegistrationMode,
+    SecretFieldId, UserId, Username,
+};
 use myctx_wire::agents::{ApprovalDecision, SecretApprovalView};
 use myctx_wire::auth::{
     AuthInfoResponse, AuthProviderView, AuthProvidersResponse, MeResponse, UploadCapabilitiesView,
@@ -196,7 +199,7 @@ pub fn vault_overview() -> ContentOverviewResponse {
 
 pub fn circle_summary(
     circle: impl Into<String>,
-    role: impl Into<String>,
+    role: AclRole,
     auto_co_own: bool,
     description: impl Into<String>,
     member_count: i64,
@@ -204,7 +207,7 @@ pub fn circle_summary(
 ) -> CircleSummary {
     CircleSummary {
         circle: circle.into(),
-        role: role.into(),
+        role,
         auto_co_own,
         description: description.into(),
         member_count,
@@ -259,7 +262,7 @@ pub fn document_summary(
         archived_at: None,
         file_count: 0,
         has_secret: false,
-        my_access: "owner".to_string(),
+        my_access: AclRole::Owner,
         score: None,
         matches: None,
         match_type: None,
@@ -296,7 +299,7 @@ pub fn document_detail(
         secret_version: None,
         can_reveal_secret: false,
         can_manage_secret: false,
-        my_access: "owner".to_string(),
+        my_access: AclRole::Owner,
         members: Vec::new(),
         circles: Vec::new(),
         files: Vec::new(),
@@ -450,10 +453,10 @@ pub fn empty_circles_response() -> CirclesListResponse {
     }
 }
 
-pub fn circle_member_view(member: impl Into<String>, role: impl Into<String>) -> CircleMemberView {
+pub fn circle_member_view(member: impl Into<String>, role: AclRole) -> CircleMemberView {
     CircleMemberView {
         member: member.into(),
-        role: role.into(),
+        role,
         joined_at: "2026-12-20T00:00:00Z".to_string(),
     }
 }
@@ -467,7 +470,7 @@ pub fn circle_view(
         name: name.into(),
         description: description.into(),
         auto_co_own: false,
-        my_role: "owner".to_string(),
+        my_role: AclRole::Owner,
         document_count: 1,
         members,
         created_at: "2026-12-20T00:00:00Z".to_string(),
@@ -478,7 +481,7 @@ pub fn circle_view(
 pub fn owner_member(member: impl Into<String>) -> DocumentMemberView {
     DocumentMemberView {
         member: member.into(),
-        role: "owner".to_string(),
+        role: AclRole::Owner,
         from_version: 1,
     }
 }
@@ -490,7 +493,7 @@ pub fn auth_provider_view(
     Ok(AuthProviderView {
         id: OidcProviderId::try_new(id.into()).context("build fixture OidcProviderId")?,
         display_name: display_name.into(),
-        registration: "open".to_string(),
+        registration: ProviderRegistrationMode::Anyone,
     })
 }
 
@@ -549,13 +552,13 @@ pub fn household_vault_doc(
         owner_member("alice"),
         DocumentMemberView {
             member: "bob".to_string(),
-            role: "read".to_string(),
+            role: AclRole::Read,
             from_version: 1,
         },
     ];
     doc.circles = vec![DocumentCircleView {
         circle: "family".to_string(),
-        access: "write".to_string(),
+        access: CircleAccess::Write,
         from_version: 1,
     }];
     doc.files = vec![f1, f2];
@@ -565,7 +568,7 @@ pub fn household_vault_doc(
 pub fn imap_source_view(id: Uuid, name: impl Into<String>, folders: Vec<&str>) -> SourceView {
     SourceView {
         id,
-        kind: SourceKindWire::Imap.as_str().to_string(),
+        kind: SourceKindWire::Imap,
         name: name.into(),
         host: "imap.example.com".to_string(),
         port: 993,
@@ -595,7 +598,7 @@ pub fn imap_source_view(id: Uuid, name: impl Into<String>, folders: Vec<&str>) -
 pub fn paperless_source_view(id: Uuid, name: impl Into<String>, save_pdf: bool) -> SourceView {
     SourceView {
         id,
-        kind: SourceKindWire::Paperless.as_str().to_string(),
+        kind: SourceKindWire::Paperless,
         name: name.into(),
         host: String::new(),
         port: 0,
@@ -707,7 +710,7 @@ mod tests {
         let circle_json = serde_json::to_string(&circle_view(
             "family",
             "Shared",
-            vec![circle_member_view("alice", "owner")],
+            vec![circle_member_view("alice", AclRole::Owner)],
         ))?;
         let _: CircleView = serde_json::from_str(&circle_json)?;
 

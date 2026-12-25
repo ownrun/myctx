@@ -355,7 +355,7 @@ pub(super) fn ReaderInspector(
                                 .collect();
                             let people_n = doc.members.len();
                             let circle_n = doc.circles.len();
-                            let owners = doc.members.iter().filter(|m| m.role == "owner").count();
+                            let owners = doc.members.iter().filter(|m| m.role.is_owner()).count();
                             let access_label = if circle_n == 0 && people_n <= 1 {
                                 "Private".to_string()
                             } else {
@@ -377,12 +377,12 @@ pub(super) fn ReaderInspector(
                                     parts.join(" \u{00B7} ")
                                 }
                             };
-                            let access_btn_lbl = if doc.my_access == "owner" && doc.archived_at.is_none() {
+                            let access_btn_lbl = if doc.my_access.is_owner() && doc.archived_at.is_none() {
                                 "Manage"
                             } else {
                                 "View"
                             };
-                            let links_btn_lbl = if doc.my_access != "read" && doc.archived_at.is_none() {
+                            let links_btn_lbl = if doc.my_access.can_write() && doc.archived_at.is_none() {
                                 "Manage"
                             } else {
                                 "View all"

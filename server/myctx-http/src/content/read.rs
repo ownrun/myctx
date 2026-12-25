@@ -6,13 +6,13 @@ use axum::http::StatusCode;
 use axum::routing::get;
 use myctx_core::error::AppError;
 use myctx_core::format_ts;
+use myctx_core::types::AclRole;
 use myctx_store::documents::{
     DocumentListRow, DocumentsVaultCounts, catalog, history, load_document_version_detail,
     relations,
 };
 use myctx_store::{
-    FILE_HISTORY_PAGE_SIZE, FileSearch, access_level_str, browse_files, compute_body_pagination,
-    format_opt_ts,
+    FILE_HISTORY_PAGE_SIZE, FileSearch, browse_files, compute_body_pagination, format_opt_ts,
 };
 use uuid::Uuid;
 
@@ -101,7 +101,7 @@ fn document_list_row_to_summary(
         archived_at: format_opt_ts(row.archived_at),
         file_count: counts.file_counts.get(&row.id).copied().unwrap_or(0),
         has_secret: counts.secret_ids.contains(&row.id),
-        my_access: access_level_str(row.my_access_level).to_string(),
+        my_access: row.my_access.unwrap_or(AclRole::Read),
         score: row.score,
         match_type: row.match_type,
         matches: row.matches,

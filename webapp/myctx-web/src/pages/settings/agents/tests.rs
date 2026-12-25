@@ -1,5 +1,6 @@
 use myctx_types::{ConnectionId, SecretFieldId};
 use myctx_wire::agents::AgentDocumentView;
+use myctx_wire::circles::AclRole;
 
 use super::*;
 
@@ -19,12 +20,12 @@ fn sample_agent(selected: bool) -> anyhow::Result<AgentView> {
     })
 }
 
-fn sample_doc(role: &str, has_secret: bool) -> anyhow::Result<AgentDocumentView> {
+fn sample_doc(role: AclRole, has_secret: bool) -> anyhow::Result<AgentDocumentView> {
     Ok(AgentDocumentView {
         id: Uuid::from_u128(1),
         title: "Taxes".to_string(),
         space: "personal".to_string(),
-        role: role.to_string(),
+        role,
         archived: false,
         has_secret,
         files: vec!["form.pdf".to_string()],
@@ -65,7 +66,7 @@ fn computes_effective_document_access_summary() -> anyhow::Result<()> {
     .into_iter()
     .map(str::to_string)
     .collect();
-    let doc = sample_doc("owner", true)?;
+    let doc = sample_doc(AclRole::Owner, true)?;
 
     assert_eq!(
         format_document_access(&agent, &scopes, &doc, true, false, true),

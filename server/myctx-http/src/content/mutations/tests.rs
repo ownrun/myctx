@@ -1,5 +1,6 @@
 use axum::body::Bytes;
-use myctx_store::access_level_str;
+use myctx_core::types::AclRole;
+use myctx_store::access_role;
 use myctx_store::secrets::{MAX_SECRET_DATA_BYTES, MAX_SECRET_KEYS};
 use rstest::rstest;
 use uuid::Uuid;
@@ -9,10 +10,10 @@ use crate::content::dto::*;
 
 #[test]
 fn content_mutation_validation_and_access_level_mapping() -> anyhow::Result<()> {
-    assert_eq!(access_level_str(3), "owner");
-    assert_eq!(access_level_str(2), "write");
-    assert_eq!(access_level_str(1), "read");
-    assert_eq!(access_level_str(0), "read");
+    assert_eq!(access_role(3), AclRole::Owner);
+    assert_eq!(access_role(2), AclRole::Write);
+    assert_eq!(access_role(1), AclRole::Read);
+    assert_eq!(access_role(0), AclRole::Read);
 
     // Reason defaults, trims, enforces 500-char limit and blocks control chars
     assert_eq!(

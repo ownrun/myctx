@@ -229,7 +229,7 @@ pub(super) fn format_document_access(
     let secrets = secrets_enabled && (notes || downloads);
 
     let mut labels: Vec<&'static str> = Vec::new();
-    let can_write = row.role != "read";
+    let can_write = row.role.can_write();
     if notes {
         labels.push(if can_write && active_scopes.contains("context:write") {
             "Edit"
@@ -240,7 +240,7 @@ pub(super) fn format_document_access(
     if downloads && !row.archived && can_write && active_scopes.contains("vault:write") {
         labels.push("Upload");
     }
-    if active_scopes.contains("sharing:write") && row.role == "owner" {
+    if active_scopes.contains("sharing:write") && row.role.is_owner() {
         labels.push("Share");
     }
     if secrets && !row.archived && row.has_secret {

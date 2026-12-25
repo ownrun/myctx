@@ -360,7 +360,7 @@ mod tests {
             updated_at: jiff::Timestamp::now(),
             updated_by: "test".into(),
             archived_at: None,
-            my_access_level: 3,
+            my_access: Some(myctx_core::types::AclRole::Owner),
             exact_title: false,
             score: Some(0.7),
             match_type: Some(source.into()),

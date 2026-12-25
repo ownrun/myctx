@@ -11,6 +11,7 @@ pub mod sources;
 #[cfg(test)]
 mod tests;
 
+use myctx_types::{AclRole, CircleAccess};
 use serde::{Deserialize, Serialize};
 
 /// Generic `{ "ok": true }` acknowledgment envelope.
@@ -53,7 +54,7 @@ pub struct ApiErrorBody {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DocumentMemberView {
     pub member: String,
-    pub role: String,
+    pub role: AclRole,
     pub from_version: i32,
 }
 
@@ -61,6 +62,6 @@ pub struct DocumentMemberView {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DocumentCircleView {
     pub circle: String,
-    pub access: String,
+    pub access: CircleAccess,
     pub from_version: i32,
 }

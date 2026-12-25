@@ -10,6 +10,7 @@ use myctx_blobs::safe_fs::{StoreLockGuard, validate_local_store_dirfd_overlaps};
 use myctx_core::config::{Config, FilesConfig, StoreConfig, normalize_database_url};
 use myctx_core::types::BlobRef;
 use myctx_core::validated::{BlobId, StoreId, StoreName};
+use myctx_types::StoreKind;
 use serde::Serialize;
 use sqlx::postgres::PgPoolOptions;
 use sqlx::{PgPool, Postgres, Row as _, Transaction};
@@ -120,7 +121,7 @@ impl Default for GcBlobsOptions {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct StoreGcReport {
     pub store: StoreName,
-    pub store_type: String,
+    pub store_type: StoreKind,
     pub dry_run: bool,
     pub scanned: u64,
     pub referenced: u64,
@@ -138,14 +139,14 @@ pub struct StoreGcReport {
 impl StoreGcReport {
     fn from_stats(
         store: StoreName,
-        store_type: &str,
+        store_type: StoreKind,
         dry_run: bool,
         stats: GcStats,
         tmp_orphans: Option<TmpSweepStats>,
     ) -> Self {
         Self {
             store,
-            store_type: store_type.to_string(),
+            store_type,
             dry_run,
             scanned: stats.scanned,
             referenced: stats.referenced,
@@ -186,11 +187,11 @@ enum PreparedGcAdmin {
 }
 
 impl PreparedGcAdmin {
-    fn store_type(&self) -> &'static str {
+    fn store_type(&self) -> StoreKind {
         match self {
-            Self::LocalCas(_) => "local",
-            Self::LocalEncrypted(_) => "local_encrypted",
-            Self::S3Encrypted(_) => "s3",
+            Self::LocalCas(_) => StoreKind::Local,
+            Self::LocalEncrypted(_) => StoreKind::LocalEncrypted,
+            Self::S3Encrypted(_) => StoreKind::S3,
         }
     }
 
@@ -421,7 +422,7 @@ pub async fn run_gc_blobs_with_options(
 
         tracing::info!(
             store = %store_name,
-            store_type,
+            store_type = %store_type,
             dry_run = opts.dry_run,
             grace_period_secs = effective_grace.as_secs(),
             scanned = stats.scanned,
@@ -1609,7 +1610,7 @@ required_scopes = ["context:read"]
             grace_period_secs: 0,
             stores: vec![StoreGcReport::from_stats(
                 store_name.clone(),
-                "local_encrypted",
+                StoreKind::LocalEncrypted,
                 false,
                 blob_stats,
                 Some(tmp_stats),
@@ -1618,6 +1619,7 @@ required_scopes = ["context:read"]
         };
         let json = serde_json::to_value(&report)?;
         assert_eq!(json["totals"]["failed"], 2);
+        assert_eq!(json["stores"][0]["store_type"], "local_encrypted");
         assert_eq!(json["stores"][0]["tmp_orphans"]["failed"], 2);
 
         // End-to-end non-root filesystem test: read-only `.tmp/` causes unlink failure recorded

@@ -190,7 +190,7 @@ pub fn CirclesView(
             }
             CircleSelection::Detail(_) => selected_circle.with(|opt| {
                 opt.as_ref().is_some_and(|c| {
-                    c.my_role == "owner"
+                    c.my_role.is_owner()
                         && c.archived_at.is_none()
                         && (edit_desc.get().trim() != c.description.trim()
                             || edit_auto_co_own.get() != c.auto_co_own)
@@ -778,7 +778,7 @@ pub fn CirclesView(
         let Some(circle) = selected_circle.get_untracked() else {
             return;
         };
-        if circle.my_role != "owner" || circle.archived_at.is_some() {
+        if !circle.my_role.is_owner() || circle.archived_at.is_some() {
             return;
         }
         let raw_desc = edit_desc.get_untracked();
@@ -856,7 +856,7 @@ pub fn CirclesView(
         let Some(circle) = selected_circle.get_untracked() else {
             return;
         };
-        if circle.my_role != "owner"
+        if !circle.my_role.is_owner()
             || circle.archived_at.is_some()
             || coordinator
                 .state
@@ -1021,7 +1021,7 @@ pub fn CirclesView(
                 let has_selected_circle =
                     Memo::new(move |_| selected_circle.with(Option::is_some));
                 let is_owner = Memo::new(move |_| {
-                    selected_circle.with(|c| c.as_ref().is_some_and(|c| c.my_role == "owner"))
+                    selected_circle.with(|c| c.as_ref().is_some_and(|c| c.my_role.is_owner()))
                 });
                 let is_archived = Memo::new(move |_| {
                     selected_circle.with(|c| c.as_ref().is_some_and(|c| c.archived_at.is_some()))
@@ -1030,7 +1030,7 @@ pub fn CirclesView(
                 let owner_count = Memo::new(move |_| {
                     selected_circle.with(|c| {
                         c.as_ref().map_or(0, |c| {
-                            c.members.iter().filter(|m| m.role == "owner").count()
+                            c.members.iter().filter(|m| m.role.is_owner()).count()
                         })
                     })
                 });
@@ -1279,7 +1279,7 @@ pub fn CirclesView(
                             <div class="surface-box">
                                 <For
                                     each=move || members_list.get()
-                                    key=|m| (m.member.clone(), m.role.clone())
+                                    key=|m| (m.member.clone(), m.role)
                                     children=move |m| {
                                         let me = current_user_store.try_get_value().unwrap_or_default();
                                         let is_self = m.member == me;
@@ -1288,7 +1288,7 @@ pub fn CirclesView(
                                         let member_store = StoredValue::new(m.member);
                                         let role_store = StoredValue::new(m.role);
                                         let row_controls = Memo::new(move |_| {
-                                            role_store.with_value(|r| {
+                                            role_store.with_value(|&r| {
                                                 member_controls(
                                                     is_owner.get(),
                                                     is_archived.get(),
@@ -1316,15 +1316,15 @@ pub fn CirclesView(
                                                         let controls = row_controls.get();
                                                         let current_role = role_store.get_value();
                                                         if controls.can_change_role_to_any {
-                                                            let role_cur = current_role.clone();
-                                                            let role_opts = circle_role_options(&current_role);
+                                                            let role_cur = current_role;
+                                                            let role_opts = circle_role_options(current_role);
                                                             let member_for_role = member_store.get_value();
                                                             let cname_role = target_store.get_value();
                                                             let aria = format!("Role for {member_for_role}");
                                                             let sheet = format!("Role for {member_for_role}");
                                                             view! {
                                                                 <DropdownMenu
-                                                                    label=current_role
+                                                                    label=current_role.as_str()
                                                                     aria_label=aria
                                                                     sheet_title=sheet
                                                                     variant=DropdownVariant::Select
@@ -1333,7 +1333,7 @@ pub fn CirclesView(
                                                                     options=role_opts
                                                                     disabled=is_circle_busy
                                                                     on_select=Callback::new(move |next_role: String| {
-                                                                        if next_role == role_cur {
+                                                                        if next_role == role_cur.as_str() {
                                                                             return;
                                                                         }
                                                                         if next_role == "owner" {
@@ -1401,7 +1401,7 @@ pub fn CirclesView(
                                                                 />
                                                             }.into_any()
                                                         } else {
-                                                            view! { <span class="role-static">{current_role}</span> }.into_any()
+                                                            view! { <span class="role-static">{current_role.as_str()}</span> }.into_any()
                                                         }
                                                     }}
 
@@ -1477,7 +1477,9 @@ pub fn CirclesView(
                                         }
                                     });
                                     let invite_role_opts = Signal::derive(move || {
-                                        circle_role_options(&invite_role.get())
+                                        let role = AclRole::parse_case_insensitive(&invite_role.get())
+                                            .unwrap_or(AclRole::Write);
+                                        circle_role_options(role)
                                     });
                                     view! {
                                         <form class="invite-inline-row" on:submit=on_invite_submit>
@@ -1708,7 +1710,7 @@ pub fn CirclesView(
                                         c.description.clone(),
                                         c.members.len(),
                                         c.document_count,
-                                        c.my_role.clone(),
+                                        c.my_role,
                                         c.archived_at.is_some(),
                                         format_circle_summary(c),
                                     )
@@ -1718,7 +1720,7 @@ pub fn CirclesView(
                                         let target_open = CircleName::try_new(c.name.clone())
                                             .ok()
                                             .map(CircleRouteTarget::Detail);
-                                        let role_label = c.my_role.clone();
+                                        let role_label = c.my_role.as_str();
                                         view! {
                                             <button
                                                 type="button"
@@ -1732,9 +1734,7 @@ pub fn CirclesView(
                                                     <span class="settings-dir-text">
                                                         <span class="row-title-line">
                                                             <span class="row-title">{c.name}</span>
-                                                            {(!role_label.is_empty()).then(|| view! {
-                                                                <span class="role-static">{role_label}</span>
-                                                            })}
+                                                            <span class="role-static">{role_label}</span>
                                                             {is_archived.then(|| view! {
                                                                 <span class="archived-badge">"Archived"</span>
                                                             })}

@@ -96,14 +96,14 @@ pub fn AccessPanel(
     });
 
     let is_archived = Memo::new(move |_| doc.get().archived_at.is_some());
-    let is_owner = Memo::new(move |_| doc.get().my_access == "owner");
+    let is_owner = Memo::new(move |_| doc.get().my_access.is_owner());
     let can_manage = Memo::new(move |_| is_owner.get() && !is_archived.get());
     let has_secret = Memo::new(move |_| doc.get().has_secret);
     let owner_count = Memo::new(move |_| {
         doc.get()
             .members
             .iter()
-            .filter(|m| m.role == "owner")
+            .filter(|m| m.role.is_owner())
             .count()
     });
 
@@ -637,7 +637,7 @@ pub fn AccessPanel(
         }
         circles_list.iter().for_each(|c| {
             if c.archived_at.is_none()
-                && (matches!(c.my_role.as_str(), "owner" | "write") || c.name == cur)
+                && (c.my_role.can_write() || c.name == cur)
                 && seen.insert(c.name.clone())
             {
                 let hint = if c.auto_co_own {
@@ -823,7 +823,7 @@ pub fn AccessPanel(
                         people.into_iter().map(|p| {
                             let uname = p.username.clone();
                             let is_self = uname.eq_ignore_ascii_case(&cur_user);
-                            let is_direct_owner = p.direct_role.as_deref() == Some("owner");
+                            let is_direct_owner = p.direct_role == Some(AclRole::Owner);
                             let is_sole_owner = is_self && is_direct_owner && owners <= 1;
                             let can_change_role = p.direct_role.is_some() && manage && !is_direct_owner;
                             let can_remove = p.direct_role.is_some() && manage && (!is_direct_owner || (is_self && owners > 1));
@@ -831,13 +831,13 @@ pub fn AccessPanel(
                             let row_key_btn = row_key.clone();
                             let name_role = uname.clone();
                             let name_rm = uname.clone();
-                            let direct_role = p.direct_role.clone();
+                            let direct_role = p.direct_role;
                             let via_names: Vec<String> = p.via_circles.iter().map(|(c, _)| c.clone()).collect();
-                            let subtitle = match direct_role.as_deref() {
-                                Some("owner") if owners > 1 && !via_names.is_empty() => format!("Joint owner \u{00B7} Also in {}", via_names.join(", ")),
-                                Some("owner") if owners > 1 => "Joint owner".to_string(),
-                                Some("owner") if !via_names.is_empty() => format!("Direct owner \u{00B7} Also in {}", via_names.join(", ")),
-                                Some("owner") => "Direct owner".to_string(),
+                            let subtitle = match direct_role {
+                                Some(AclRole::Owner) if owners > 1 && !via_names.is_empty() => format!("Joint owner \u{00B7} Also in {}", via_names.join(", ")),
+                                Some(AclRole::Owner) if owners > 1 => "Joint owner".to_string(),
+                                Some(AclRole::Owner) if !via_names.is_empty() => format!("Direct owner \u{00B7} Also in {}", via_names.join(", ")),
+                                Some(AclRole::Owner) => "Direct owner".to_string(),
                                 Some(_) if !via_names.is_empty() => format!("Direct share \u{00B7} Also in {}", via_names.join(", ")),
                                 Some(_) => "Direct share".to_string(),
                                 None if !via_names.is_empty() => format!("Via {}", via_names.join(", ")),
@@ -854,21 +854,16 @@ pub fn AccessPanel(
                                     </div>
                                     <div class="member-row-controls">
                                         {if let Some(cur_r) = direct_role && can_change_role {
-                                            let prev_role = cur_r.clone();
-                                            let cur_static: &'static str = match cur_r.as_str() {
-                                                "owner" => "owner",
-                                                "write" => "write",
-                                                _ => "read",
-                                            };
+                                            let prev_role = cur_r;
                                             let role_label = format!("Access role for {name_role}");
                                             view! {
                                                 <DropdownMenu
-                                                    label=cur_r
+                                                    label=cur_r.as_str()
                                                     aria_label=role_label
                                                     variant=DropdownVariant::Select
                                                     size=DropdownSize::Sm
                                                     align=DropdownAlign::Right
-                                                    options=member_role_opts_for(cur_static)
+                                                    options=member_role_opts_for(cur_r.as_str())
                                                     disabled=Signal::derive(move || {
                                                         busy_row.get().as_deref() == Some(row_key.as_str()) || is_sole_owner
                                                     })
@@ -876,17 +871,17 @@ pub fn AccessPanel(
                                                         let Some(new_role) = AclRole::parse_case_insensitive(&val) else {
                                                             return;
                                                         };
-                                                        if new_role.as_str() == prev_role {
+                                                        if new_role == prev_role {
                                                             return;
                                                         }
-                                                        let needs_confirm = new_role == AclRole::Owner
-                                                            || (is_self && prev_role == "owner");
+                                                        let needs_confirm = new_role.is_owner()
+                                                            || (is_self && prev_role.is_owner());
                                                         if needs_confirm {
                                                             set_pending_action.set(Some(
                                                                 PendingAccessAction::PromoteOrDemoteMember {
                                                                     member: name_role.clone(),
                                                                     new_role,
-                                                                    is_self_step_down: is_self && prev_role == "owner",
+                                                                    is_self_step_down: is_self && prev_role.is_owner(),
                                                                 },
                                                             ));
                                                         } else {
@@ -896,7 +891,7 @@ pub fn AccessPanel(
                                                 />
                                             }.into_any()
                                         } else {
-                                            view! { <span class="role-static">{p.effective_role}</span> }.into_any()
+                                            view! { <span class="role-static">{p.effective_role.as_str()}</span> }.into_any()
                                         }}
                                         {can_remove.then(|| view! {
                                             <button
@@ -1009,22 +1004,19 @@ pub fn AccessPanel(
                             {d.circles.into_iter().map(|c| {
                                 let cname_acc = c.circle.clone();
                                 let cname_rm = c.circle.clone();
-                                let cur_acc = c.access.clone();
+                                let cur_acc = c.access;
                                 let is_home = c.circle == doc_space;
                                 let row_key = format!("circle:{}", c.circle);
                                 let row_key_rm = row_key.clone();
-                                let acc_opts = Signal::derive({
-                                    let ca = cur_acc.clone();
-                                    move || {
-                                        vec![
-                                            DropdownOption::new("read", "read")
-                                                .hint("Read-only cap")
-                                                .checked(ca == "read"),
-                                            DropdownOption::new("write", "write")
-                                                .hint("Up to write")
-                                                .checked(ca == "write"),
-                                        ]
-                                    }
+                                let acc_opts = Signal::derive(move || {
+                                    vec![
+                                        DropdownOption::new("read", "read")
+                                            .hint("Read-only cap")
+                                            .checked(cur_acc == CircleAccess::Read),
+                                        DropdownOption::new("write", "write")
+                                            .hint("Up to write")
+                                            .checked(cur_acc == CircleAccess::Write),
+                                    ]
                                 });
                                 let aria_circle = format!("Access cap for circle {}", c.circle);
                                 view! {
@@ -1042,7 +1034,7 @@ pub fn AccessPanel(
                                                 view! {
                                                     <>
                                                         <DropdownMenu
-                                                            label=cur_acc
+                                                            label=cur_acc.as_str()
                                                             aria_label=aria_circle
                                                             variant=DropdownVariant::Select
                                                             size=DropdownSize::Sm
@@ -1107,7 +1099,7 @@ pub fn AccessPanel(
                                                     </>
                                                 }.into_any()
                                             } else {
-                                                view! { <span class="role-static">{cur_acc}</span> }.into_any()
+                                                view! { <span class="role-static">{cur_acc.as_str()}</span> }.into_any()
                                             }}
                                         </div>
                                     </div>

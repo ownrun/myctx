@@ -37,7 +37,14 @@ async fn files_view_shows_personal_circle_space_menu_details_type_filter_chips_a
     let mut overview = vault_overview();
     overview.allowed_spaces = vec!["alice".to_string(), "household".to_string()];
     overview.spaces = vec![space_summary("alice", 1), space_summary("household", 1)];
-    overview.circles = vec![circle_summary("household", "owner", true, "", 2, 1)];
+    overview.circles = vec![circle_summary(
+        "household",
+        myctx_types::AclRole::Owner,
+        true,
+        "",
+        2,
+        1,
+    )];
     page.route_json("**/api/content/overview*", overview)
         .await?;
 

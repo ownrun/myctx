@@ -1039,7 +1039,7 @@ pub fn CommandPalette(
 
 #[cfg(test)]
 mod tests {
-    use myctx_wire::content::{CircleSummary, SpaceSummary};
+    use myctx_wire::content::{AclRole, CircleSummary, SpaceSummary};
 
     use super::*;
 
@@ -1060,7 +1060,7 @@ mod tests {
             archived_at: None,
             file_count: 0,
             has_secret: false,
-            my_access: "owner".to_string(),
+            my_access: AclRole::Owner,
             score: None,
             matches,
             match_type: None,
@@ -1077,7 +1077,7 @@ mod tests {
             expiring_soon_count: 1,
             circles: vec![CircleSummary {
                 circle: "family".to_string(),
-                role: "owner".to_string(),
+                role: AclRole::Owner,
                 auto_co_own: false,
                 description: "Shared".to_string(),
                 member_count: 2,

@@ -21,8 +21,8 @@ use myctx_store::documents::{
     ExpiringSearchFilter, GetDocumentParams, MAX_EXPIRING_FILTER_DAYS, SearchDocumentsQuery,
 };
 use myctx_store::{
-    MemberOrder, access_level_str, classify_file_storage, load_document_acl_rows, load_my_circles,
-    load_whoami, lock_active_document_for_share, require_vault_usage,
+    MemberOrder, classify_file_storage, load_document_acl_rows, load_my_circles, load_whoami,
+    lock_active_document_for_share, require_vault_usage,
 };
 use rmcp::model::CallToolResult;
 use serde_json::json;
@@ -383,7 +383,7 @@ pub async fn search_documents(
         .into_iter()
         .take(limit as usize)
         .map(|r| {
-            let my_access = r.my_access_name().map(str::to_string);
+            let my_access = r.my_access;
             SearchHit {
                 id: r.id,
                 space: r.space,
@@ -544,11 +544,10 @@ pub async fn get_document(
         Some(DocumentLinks { outgoing, incoming })
     };
 
-    let my_access = access_level_str(rec.my_access_level).to_string();
     let document = GetDocumentOutput {
         id: rec.id,
         space: rec.space,
-        my_access,
+        my_access: rec.my_access,
         title: rec.title,
         body: rec.body,
         body_offset,

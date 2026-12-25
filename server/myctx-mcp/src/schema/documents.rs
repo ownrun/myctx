@@ -1,6 +1,6 @@
 use jiff::Timestamp;
 use myctx_core::error::{AppError, McpErrorCode};
-use myctx_core::types::FileLinkInfo;
+use myctx_core::types::{AclRole, FileLinkInfo};
 use myctx_store::{DocumentCircleRow, DocumentMemberRow};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -259,7 +259,7 @@ pub struct SearchHit {
     pub matches: Option<serde_json::Value>,
     pub match_type: String,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub my_access: Option<String>,
+    pub my_access: Option<AclRole>,
 }
 
 #[derive(Debug, Serialize)]
@@ -292,7 +292,7 @@ pub struct DocumentLinks {
 pub struct GetDocumentOutput {
     pub id: Uuid,
     pub space: String,
-    pub my_access: String,
+    pub my_access: AclRole,
     pub title: String,
     pub body: String,
     pub body_offset: u32,

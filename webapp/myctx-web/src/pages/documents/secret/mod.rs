@@ -252,7 +252,7 @@ pub fn SecretPanel(
     let owned_secret = Memo::new(move |_| {
         let read_here = reads_made.get();
         doc.with(|d| {
-            (d.has_secret && d.can_reveal_secret && d.my_access == "owner")
+            (d.has_secret && d.can_reveal_secret && d.my_access.is_owner())
                 .then_some((d.id, read_here))
         })
     });

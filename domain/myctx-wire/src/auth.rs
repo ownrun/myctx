@@ -1,3 +1,4 @@
+pub use myctx_types::ProviderRegistrationMode;
 use myctx_types::{OidcProviderId, UserId, Username};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
@@ -110,7 +111,7 @@ pub struct LogoutAllResponse {
 pub struct AuthProviderView {
     pub id: OidcProviderId,
     pub display_name: String,
-    pub registration: String,
+    pub registration: ProviderRegistrationMode,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

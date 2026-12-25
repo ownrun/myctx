@@ -1,4 +1,4 @@
-use myctx_wire::content::ContentDocumentSummary;
+use myctx_wire::content::{AclRole, ContentDocumentSummary};
 use uuid::Uuid;
 
 use super::model::{
@@ -7,7 +7,7 @@ use super::model::{
     expiry_group_label, is_archivable_row, resolve_effective_sort, toggle_tag_list,
 };
 
-fn sample_summary(my_access: &str, archived_at: Option<&str>) -> ContentDocumentSummary {
+fn sample_summary(my_access: AclRole, archived_at: Option<&str>) -> ContentDocumentSummary {
     ContentDocumentSummary {
         id: Uuid::from_u128(1),
         space: "alice".to_string(),
@@ -24,7 +24,7 @@ fn sample_summary(my_access: &str, archived_at: Option<&str>) -> ContentDocument
         archived_at: archived_at.map(str::to_string),
         file_count: 0,
         has_secret: false,
-        my_access: my_access.to_string(),
+        my_access,
         score: None,
         matches: None,
         match_type: None,
@@ -33,11 +33,11 @@ fn sample_summary(my_access: &str, archived_at: Option<&str>) -> ContentDocument
 
 #[test]
 fn is_archivable_row_requires_active_owner() {
-    assert!(is_archivable_row(&sample_summary("owner", None)));
-    assert!(!is_archivable_row(&sample_summary("write", None)));
-    assert!(!is_archivable_row(&sample_summary("read", None)));
+    assert!(is_archivable_row(&sample_summary(AclRole::Owner, None)));
+    assert!(!is_archivable_row(&sample_summary(AclRole::Write, None)));
+    assert!(!is_archivable_row(&sample_summary(AclRole::Read, None)));
     assert!(!is_archivable_row(&sample_summary(
-        "owner",
+        AclRole::Owner,
         Some("2026-01-02T00:00:00Z"),
     )));
 }
@@ -148,12 +148,12 @@ fn toggle_tag_list_adds_removes_and_caps_at_max_filter_tags() {
 
 #[test]
 fn build_doc_table_entries_groups_by_date_or_expiry_and_preserves_stable_keys() {
-    let mut doc_a = sample_summary("owner", None);
+    let mut doc_a = sample_summary(AclRole::Owner, None);
     doc_a.id = Uuid::from_u128(10);
     doc_a.days_left = Some(5);
     doc_a.updated_at = "today".to_string();
 
-    let mut doc_b = sample_summary("owner", None);
+    let mut doc_b = sample_summary(AclRole::Owner, None);
     doc_b.id = Uuid::from_u128(20);
     doc_b.days_left = Some(-2);
     doc_b.updated_at = "earlier".to_string();
@@ -214,7 +214,7 @@ fn build_doc_table_entries_groups_by_date_or_expiry_and_preserves_stable_keys() 
 
 #[test]
 fn doc_table_key_tracks_search_gen_only_in_search_mode() {
-    let mut doc = sample_summary("owner", None);
+    let mut doc = sample_summary(AclRole::Owner, None);
     doc.id = Uuid::from_u128(42);
 
     let search_gen_1 =
@@ -251,11 +251,11 @@ fn doc_table_key_tracks_search_gen_only_in_search_mode() {
 
 #[test]
 fn append_unique_documents_skips_overlapping_offset_ids() {
-    let mut doc_a = sample_summary("owner", None);
+    let mut doc_a = sample_summary(AclRole::Owner, None);
     doc_a.id = Uuid::from_u128(1);
-    let mut doc_b = sample_summary("owner", None);
+    let mut doc_b = sample_summary(AclRole::Owner, None);
     doc_b.id = Uuid::from_u128(2);
-    let mut doc_c = sample_summary("owner", None);
+    let mut doc_c = sample_summary(AclRole::Owner, None);
     doc_c.id = Uuid::from_u128(3);
 
     let mut all = vec![doc_a, doc_b.clone()];

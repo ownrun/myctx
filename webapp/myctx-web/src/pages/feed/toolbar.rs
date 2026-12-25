@@ -454,14 +454,14 @@ pub(super) fn FeedTopbar(
                                 <DropdownMenu
                                     label=menus.scope_label
                                     aria_label=Signal::derive(move || {
-                                        if state.sources.get().iter().any(|s| s.kind.eq_ignore_ascii_case("paperless")) {
+                                        if state.sources.get().iter().any(myctx_wire::sources::SourceView::is_paperless) {
                                             "Select source".to_string()
                                         } else {
                                             "Select mailbox".to_string()
                                         }
                                     })
                                     sheet_title=Signal::derive(move || {
-                                        if state.sources.get().iter().any(|s| s.kind.eq_ignore_ascii_case("paperless")) {
+                                        if state.sources.get().iter().any(myctx_wire::sources::SourceView::is_paperless) {
                                             "Sources".to_string()
                                         } else {
                                             "Mailbox".to_string()
@@ -647,14 +647,14 @@ pub(super) fn FeedMobileFilterbar(
                     <DropdownMenu
                         label=menus.scope_label
                         aria_label=Signal::derive(move || {
-                            if state.sources.get().iter().any(|s| s.kind.eq_ignore_ascii_case("paperless")) {
+                            if state.sources.get().iter().any(myctx_wire::sources::SourceView::is_paperless) {
                                 "Select source".to_string()
                             } else {
                                 "Select mailbox".to_string()
                             }
                         })
                         sheet_title=Signal::derive(move || {
-                            if state.sources.get().iter().any(|s| s.kind.eq_ignore_ascii_case("paperless")) {
+                            if state.sources.get().iter().any(myctx_wire::sources::SourceView::is_paperless) {
                                 "Sources".to_string()
                             } else {
                                 "Mailbox".to_string()

@@ -4,6 +4,7 @@ use jiff::Timestamp;
 use myctx_core::RowTimestamp;
 use myctx_core::db::{DbPools, TxContext};
 use myctx_core::error::{AppError, McpErrorCode};
+use myctx_core::types::{AclRole, CircleAccess};
 use myctx_core::validated::UserId;
 use serde_json::{Value, json};
 use sqlx::{Postgres, Row, Transaction};
@@ -12,13 +13,13 @@ use uuid::Uuid;
 use crate::{
     DocumentCircleRow, DocumentMemberRow, MemberOrder, VersionConflictDetails,
     VersionedMutationError, check_document_has_secret, check_document_has_secret_strict,
-    load_document_acl_rows, resolve_enabled_user_id, role_rank,
+    load_document_acl_rows, parse_acl_role, resolve_enabled_user_id,
 };
 
 #[derive(Debug, Clone)]
 pub struct CircleMemberRow {
     pub member: String,
-    pub role: String,
+    pub role: AclRole,
     pub joined_at: Timestamp,
 }
 
@@ -44,7 +45,7 @@ pub struct CircleDetail {
     pub name: String,
     pub description: String,
     pub auto_co_own: bool,
-    pub my_role: Option<String>,
+    pub my_role: Option<AclRole>,
     pub member_count: i64,
     pub document_count: Option<i64>,
     pub members: Vec<CircleMemberRow>,
@@ -70,7 +71,7 @@ pub struct LeaveCircleResult {
 #[derive(Debug, Clone)]
 pub struct DocumentAclResult {
     pub document_id: Uuid,
-    pub my_access: Option<String>,
+    pub my_access: Option<AclRole>,
     pub members: Vec<DocumentMemberRow>,
     pub circles: Vec<DocumentCircleRow>,
     /// `Some(bool)` when caller had vault privilege during the tx, `None` otherwise.
@@ -81,7 +82,7 @@ pub struct DocumentAclResult {
 pub struct InviteCircleMemberParams {
     pub circle: String,
     pub member: String,
-    pub role: &'static str,
+    pub role: AclRole,
     pub confirm_share_secret: bool,
     pub archived_circle_code: McpErrorCode,
 }
@@ -90,7 +91,7 @@ pub struct InviteCircleMemberParams {
 pub struct AddDocumentMemberParams {
     pub document_id: Uuid,
     pub member: String,
-    pub role: &'static str,
+    pub role: AclRole,
     pub confirm_share_secret: bool,
     pub confirm_action: Option<&'static str>,
     pub member_order: MemberOrder,
@@ -100,7 +101,7 @@ pub struct AddDocumentMemberParams {
 pub struct LinkDocumentCircleParams {
     pub document_id: Uuid,
     pub circle: String,
-    pub access: &'static str,
+    pub access: CircleAccess,
     pub confirm_share_secret: bool,
     pub confirm_action: Option<&'static str>,
     pub archived_circle_code: McpErrorCode,
@@ -134,7 +135,7 @@ pub struct MoveDocumentSpaceResult {
     pub attached_file_count: Option<i32>,
     pub has_attached_secret: Option<bool>,
     pub updated_at: Timestamp,
-    pub my_access: Option<String>,
+    pub my_access: Option<AclRole>,
     pub members: Vec<DocumentMemberRow>,
     pub circles: Vec<DocumentCircleRow>,
 }
@@ -180,7 +181,7 @@ pub async fn load_members_by_circle(
 ) -> Result<
     (
         HashMap<String, Vec<CircleMemberRow>>,
-        HashMap<String, String>,
+        HashMap<String, AclRole>,
     ),
     AppError,
 > {
@@ -197,36 +198,40 @@ pub async fn load_members_by_circle(
     .map_err(AppError::from_sqlx)?;
 
     let mut members_by_circle: HashMap<String, Vec<CircleMemberRow>> = HashMap::new();
-    let mut my_roles: HashMap<String, String> = HashMap::new();
-    rows.into_iter().for_each(|mr| {
-        let circle_name: String = mr.get("circle");
-        let role: String = mr.get("role");
-        if caller_user_id.is_some_and(|cid| mr.get::<Uuid, _>("user_id") == cid.as_uuid()) {
-            my_roles.insert(circle_name.clone(), role.clone());
-        }
-        members_by_circle
-            .entry(circle_name)
-            .or_default()
-            .push(CircleMemberRow {
-                member: mr.get("member"),
-                role,
-                joined_at: mr.timestamp("joined_at"),
-            });
-    });
+    let mut my_roles: HashMap<String, AclRole> = HashMap::new();
+    rows.into_iter()
+        .try_for_each(|mr| -> Result<(), AppError> {
+            let circle_name: String = mr.get("circle");
+            let raw_role: String = mr.get("role");
+            let role = parse_acl_role(&raw_role)?;
+            if caller_user_id.is_some_and(|cid| mr.get::<Uuid, _>("user_id") == cid.as_uuid()) {
+                my_roles.insert(circle_name.clone(), role);
+            }
+            members_by_circle
+                .entry(circle_name)
+                .or_default()
+                .push(CircleMemberRow {
+                    member: mr.get("member"),
+                    role,
+                    joined_at: mr.timestamp("joined_at"),
+                });
+            Ok(())
+        })?;
 
     match order {
         MemberOrder::RoleThenUsername => {
             members_by_circle.values_mut().for_each(|list| {
-                list.sort_by(|a, b| {
-                    role_rank(&a.role)
-                        .cmp(&role_rank(&b.role))
-                        .then_with(|| a.member.cmp(&b.member))
-                });
+                list.sort_by(|a, b| b.role.cmp(&a.role).then_with(|| a.member.cmp(&b.member)));
             });
         }
         MemberOrder::RoleAlphaThenUsername => {
             members_by_circle.values_mut().for_each(|list| {
-                list.sort_by(|a, b| a.role.cmp(&b.role).then_with(|| a.member.cmp(&b.member)));
+                list.sort_by(|a, b| {
+                    a.role
+                        .as_str()
+                        .cmp(b.role.as_str())
+                        .then_with(|| a.member.cmp(&b.member))
+                });
             });
         }
         MemberOrder::UsernameAsc => {}
@@ -359,7 +364,7 @@ async fn load_scoped_member(
     tx: &mut Transaction<'_, Postgres>,
     scope: MemberScope<'_>,
     member: &str,
-) -> Result<(Uuid, String), AppError> {
+) -> Result<(Uuid, AclRole), AppError> {
     let row = match scope {
         MemberScope::Circle(circle) => sqlx::query(
             "SELECT cm.user_id, cm.role FROM context.circle_members cm
@@ -383,7 +388,8 @@ async fn load_scoped_member(
         .map_err(AppError::from_sqlx)?,
     }
     .ok_or_else(|| AppError::tool(McpErrorCode::NotFound, scope.not_found_msg()))?;
-    Ok((row.get("user_id"), row.get("role")))
+    let raw_role: String = row.get("role");
+    Ok((row.get("user_id"), parse_acl_role(&raw_role)?))
 }
 
 async fn scoped_member_recheck_err(
@@ -416,7 +422,10 @@ async fn scoped_member_recheck_err(
     match recheck {
         Err(e) => e,
         Ok(None) => AppError::tool(McpErrorCode::NotFound, scope.not_found_msg()),
-        Ok(Some(r)) if r == "owner" && allow_self_owner != Some(target_user_id) => {
+        Ok(Some(r))
+            if r.parse::<AclRole>().ok() == Some(AclRole::Owner)
+                && allow_self_owner != Some(target_user_id) =>
+        {
             AppError::tool(McpErrorCode::CannotModifyCoOwner, co_owner_msg)
         }
         Ok(Some(_)) => AppError::tool(McpErrorCode::OwnerAccessRequired, owner_msg),
@@ -428,12 +437,12 @@ async fn mutate_scoped_member_role(
     scope: MemberScope<'_>,
     caller_user_id: UserId,
     member: &str,
-    new_role: &'static str,
+    new_role: AclRole,
     co_owner_msg: &'static str,
     owner_msg: &'static str,
 ) -> Result<(), AppError> {
     let (target_user_id, current_role) = load_scoped_member(tx, scope, member).await?;
-    if current_role == "owner" && target_user_id != caller_user_id.as_uuid() && new_role != "owner"
+    if current_role.is_owner() && target_user_id != caller_user_id.as_uuid() && !new_role.is_owner()
     {
         return Err(AppError::tool(
             McpErrorCode::CannotModifyCoOwner,
@@ -447,7 +456,7 @@ async fn mutate_scoped_member_role(
             )
             .bind(circle)
             .bind(target_user_id)
-            .bind(new_role)
+            .bind(new_role.as_str())
             .execute(&mut **tx)
             .await
             .map_err(AppError::from_sqlx)?,
@@ -456,7 +465,7 @@ async fn mutate_scoped_member_role(
             )
             .bind(document_id)
             .bind(target_user_id)
-            .bind(new_role)
+            .bind(new_role.as_str())
             .execute(&mut **tx)
             .await
             .map_err(AppError::from_sqlx)?,
@@ -753,7 +762,7 @@ pub async fn invite_circle_member(
                 )
                 .bind(&circle)
                 .bind(target_user_id)
-                .bind(role)
+                .bind(role.as_str())
                 .execute(&mut **tx)
                 .await
                 .map_err(AppError::from_sqlx)?;
@@ -769,7 +778,7 @@ pub async fn set_circle_member_role(
     ctx: &TxContext,
     circle: String,
     member: String,
-    new_role: &'static str,
+    new_role: AclRole,
     archived_err_code: McpErrorCode,
     detail_options: CircleDetailOptions,
 ) -> Result<CircleDetail, AppError> {
@@ -824,7 +833,7 @@ pub async fn remove_circle_member(
 
                 let scope = MemberScope::Circle(&circle);
                 let (target_user_id, current_role) = load_scoped_member(tx, scope, &member).await?;
-                if current_role == "owner" {
+                if current_role.is_owner() {
                     return Err(AppError::tool(
                         McpErrorCode::CannotModifyCoOwner,
                         "Cannot remove another circle owner; owners can only leave voluntarily.",
@@ -983,6 +992,7 @@ async fn finish_document_acl(
             .fetch_one(&mut **tx)
             .await
             .map_err(AppError::from_sqlx)?;
+    let my_access = my_access.as_deref().map(parse_acl_role).transpose()?;
     if my_access.is_none() {
         return Ok(DocumentAclResult {
             document_id,
@@ -1082,7 +1092,7 @@ pub async fn add_document_member(
                 )
                 .bind(params.document_id)
                 .bind(target_user_id)
-                .bind(params.role)
+                .bind(params.role.as_str())
                 .execute(&mut **tx)
                 .await
                 .map_err(AppError::from_sqlx)?;
@@ -1098,7 +1108,7 @@ pub async fn set_document_member_role(
     ctx: &TxContext,
     document_id: Uuid,
     member: String,
-    new_role: &'static str,
+    new_role: AclRole,
     order: MemberOrder,
 ) -> Result<DocumentAclResult, AppError> {
     let caller_user_id = ctx.user_id;
@@ -1150,7 +1160,7 @@ pub async fn remove_document_member(
 
                 let scope = MemberScope::Document(document_id);
                 let (target_user_id, current_role) = load_scoped_member(tx, scope, &member).await?;
-                if current_role == "owner" {
+                if current_role.is_owner() {
                     return Err(AppError::tool(
                         McpErrorCode::CannotModifyCoOwner,
                         "Cannot remove another document owner; owners can only leave voluntarily.",
@@ -1289,7 +1299,7 @@ pub async fn link_document_circle(
                 )
                 .bind(params.document_id)
                 .bind(&params.circle)
-                .bind(params.access)
+                .bind(params.access.as_str())
                 .execute(&mut **tx)
                 .await
                 .map_err(AppError::from_sqlx)?;
@@ -1305,7 +1315,7 @@ pub async fn set_document_circle_access(
     ctx: &TxContext,
     document_id: Uuid,
     circle: String,
-    access: &'static str,
+    access: CircleAccess,
     order: MemberOrder,
 ) -> Result<DocumentAclResult, AppError> {
     pools
@@ -1324,7 +1334,7 @@ pub async fn set_document_circle_access(
                 )
                 .bind(document_id)
                 .bind(&circle)
-                .bind(access)
+                .bind(access.as_str())
                 .execute(&mut **tx)
                 .await
                 .map_err(AppError::from_sqlx)?;

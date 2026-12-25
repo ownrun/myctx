@@ -1514,7 +1514,7 @@ pub fn AgentsSettingsView(
                                                                         row.title.clone(),
                                                                         row.space.clone(),
                                                                         row.archived,
-                                                                        row.role.clone(),
+                                                                        row.role,
                                                                         row.has_secret,
                                                                         row.files.clone(),
                                                                         *is_edit,
