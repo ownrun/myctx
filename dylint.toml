@@ -3,4 +3,9 @@ macros = [
   "anyhow::anyhow",
   "anyhow::bail",
   "anyhow::ensure",
+  "tracing::debug",
+  "tracing::error",
+  "tracing::info",
+  "tracing::trace",
+  "tracing::warn",
 ]
