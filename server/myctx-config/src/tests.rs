@@ -75,10 +75,16 @@ allowed_groups = ["myctx"]
         vec!["context:read", "context:write"]
     );
     assert_eq!(cfg.auth.external_as.required_scopes, vec!["context:read"]);
-    assert_eq!(cfg.auth.sessions.idle_ttl_secs, 604_800);
-    assert_eq!(cfg.auth.sessions.absolute_ttl_secs, 2_592_000);
-    assert_eq!(cfg.auth.sessions.eligibility_recheck_ttl_secs, 86_400);
-    assert_eq!(cfg.auth.sessions.fresh_auth_ttl_secs, 600);
+    assert_eq!(cfg.auth.sessions.idle_ttl, Duration::from_secs(604_800));
+    assert_eq!(
+        cfg.auth.sessions.absolute_ttl,
+        Duration::from_secs(2_592_000)
+    );
+    assert_eq!(
+        cfg.auth.sessions.eligibility_recheck_ttl,
+        Duration::from_secs(86_400)
+    );
+    assert_eq!(cfg.auth.sessions.fresh_auth_ttl, Duration::from_secs(600));
     Ok(())
 }
 
@@ -434,10 +440,10 @@ required_scopes = ["context:read", "context:write"]
 
     // Session TTL invariants fail closed.
     [
-        "[auth.sessions]\nidle_ttl_secs = 0",
-        "[auth.sessions]\nidle_ttl_secs = 100\nabsolute_ttl_secs = 50",
-        "[auth.sessions]\nfresh_auth_ttl_secs = 0",
-        "[auth.sessions]\neligibility_recheck_ttl_secs = 9999999",
+        "[auth.sessions]\nidle_ttl = \"0s\"",
+        "[auth.sessions]\nidle_ttl = \"100s\"\nabsolute_ttl = \"50s\"",
+        "[auth.sessions]\nfresh_auth_ttl = \"0s\"",
+        "[auth.sessions]\neligibility_recheck_ttl = \"120d\"",
     ]
     .into_iter()
     .for_each(|bad_sessions| {
@@ -1478,7 +1484,10 @@ blob_dir = "/tmp/lc-blobs"
 
     // Defaults and byte-limit helpers at K = 64
     let default_cfg = Config::from_toml_and_secrets(&base(""), minimal_secrets())?;
-    assert_eq!(default_cfg.files.multipart_session_ttl_secs, 86_400);
+    assert_eq!(
+        default_cfg.files.multipart_session_ttl,
+        Duration::from_secs(86_400)
+    );
     assert!(!default_cfg.files.multipart_strict_mime_allowlist);
     assert_eq!(default_cfg.files.max_proxied_chunks_per_part, 64);
     assert_eq!(
@@ -1493,11 +1502,14 @@ blob_dir = "/tmp/lc-blobs"
     // Explicit valid boundary overrides
     let custom_cfg = Config::from_toml_and_secrets(
         &base(
-            "multipart_session_ttl_secs = 60\nmultipart_strict_mime_allowlist = true\nmultipart_chunks_per_part = 5\nmax_proxied_chunks_per_part = 5119\n",
+            "multipart_session_ttl = \"60s\"\nmultipart_strict_mime_allowlist = true\nmultipart_chunks_per_part = 5\nmax_proxied_chunks_per_part = 5119\n",
         ),
         minimal_secrets(),
     )?;
-    assert_eq!(custom_cfg.files.multipart_session_ttl_secs, 60);
+    assert_eq!(
+        custom_cfg.files.multipart_session_ttl,
+        Duration::from_secs(60)
+    );
     assert!(custom_cfg.files.multipart_strict_mime_allowlist);
     assert_eq!(custom_cfg.files.max_proxied_chunks_per_part, 5119);
     assert_eq!(
@@ -1511,8 +1523,8 @@ blob_dir = "/tmp/lc-blobs"
 
     // Reject out-of-range TTL and chunk bounds
     [
-        "multipart_session_ttl_secs = 59\n",
-        "multipart_session_ttl_secs = 604801\n",
+        "multipart_session_ttl = \"59s\"\n",
+        "multipart_session_ttl = \"7d 1s\"\n",
         "multipart_chunks_per_part = 5\nmax_proxied_chunks_per_part = 4\n",
         "max_proxied_chunks_per_part = 5120\n",
         "multipart_chunks_per_part = 32\nmax_proxied_chunks_per_part = 16\n",
@@ -2504,13 +2516,124 @@ required_scopes = ["openid"]
 
 #[test]
 fn download_links_last_at_most_an_hour() {
-    let resolve = |ttl: u64| {
-        let raw = toml::from_str::<RawFilesConfig>(&format!("download_ttl_secs = {ttl}"))?;
+    let resolve = |snippet: &str| {
+        let raw = toml::from_str::<RawFilesConfig>(snippet)?;
         resolve_raw_files(raw, FilesValidationMode::Strict)
     };
-    assert!(resolve(3600).is_ok());
-    assert!(resolve(3601).is_err());
-    assert!(resolve(0).is_err());
+    assert!(resolve("download_ttl = \"1h\"").is_ok());
+    assert!(resolve("download_ttl = \"PT3600S\"").is_ok());
+    assert!(resolve("download_ttl = \"1h 1s\"").is_err());
+    assert!(resolve("download_ttl = \"0s\"").is_err());
+    assert!(resolve("download_ttl = \"500ms\"").is_err());
+    assert!(resolve("download_ttl_secs = 3600").is_err());
+}
+
+#[test]
+fn duration_strings_parse_friendly_and_iso8601_and_reject_invalid() -> Result<()> {
+    assert_eq!(parse_config_duration("500ms")?, Duration::from_millis(500));
+    assert_eq!(parse_config_duration("30s")?, Duration::from_secs(30));
+    assert_eq!(parse_config_duration("5m")?, Duration::from_secs(300));
+    assert_eq!(parse_config_duration("1h 30m")?, Duration::from_secs(5_400));
+    assert_eq!(parse_config_duration("24h")?, Duration::from_secs(86_400));
+    assert_eq!(parse_config_duration("7d")?, Duration::from_secs(604_800));
+    assert_eq!(parse_config_duration("1w")?, Duration::from_secs(604_800));
+    assert_eq!(
+        parse_config_duration("30d")?,
+        Duration::from_secs(2_592_000)
+    );
+    assert_eq!(parse_config_duration("PT5M")?, Duration::from_secs(300));
+    assert_eq!(parse_config_duration("P7D")?, Duration::from_secs(604_800));
+
+    [
+        "",
+        "   ",
+        "-5s",
+        "-1d",
+        "1mo",
+        "1y",
+        "P1M",
+        "P1Y",
+        "notaduration",
+    ]
+    .into_iter()
+    .for_each(|bad| {
+        assert!(
+            parse_config_duration(bad).is_err(),
+            "expected error for duration {bad:?}"
+        );
+    });
+
+    let toml = r#"
+[server]
+public_base_url = "https://ctx.example.com"
+db_statement_timeout = "1500ms"
+db_file_statement_timeout = "45s"
+mcp_request_timeout = "PT45S"
+file_request_timeout = "3m"
+
+[auth.provider]
+issuer = "https://auth.example.com/auth/v1"
+client_id = "myctx-console"
+
+[auth.sessions]
+idle_ttl = "7d"
+absolute_ttl = "30d"
+eligibility_recheck_ttl = "1d"
+fresh_auth_ttl = "10m"
+
+[files]
+blob_dir = "/tmp/lc-blobs"
+download_ttl = "20m"
+upload_ttl = "15m"
+multipart_session_ttl = "2d"
+
+[sources]
+poll_tick = "45s"
+default_poll_interval = "10m"
+"#;
+    let cfg = Config::from_toml_and_secrets(toml, minimal_secrets())?;
+    assert_eq!(cfg.server.db_statement_timeout, Duration::from_millis(1500));
+    assert_eq!(
+        cfg.server.db_file_statement_timeout,
+        Duration::from_secs(45)
+    );
+    assert_eq!(cfg.server.mcp_request_timeout, Duration::from_secs(45));
+    assert_eq!(cfg.server.file_request_timeout, Duration::from_secs(180));
+    assert_eq!(cfg.auth.sessions.idle_ttl, Duration::from_secs(604_800));
+    assert_eq!(
+        cfg.auth.sessions.absolute_ttl,
+        Duration::from_secs(2_592_000)
+    );
+    assert_eq!(
+        cfg.auth.sessions.eligibility_recheck_ttl,
+        Duration::from_secs(86_400)
+    );
+    assert_eq!(cfg.auth.sessions.fresh_auth_ttl, Duration::from_secs(600));
+    assert_eq!(cfg.files.download_ttl, Duration::from_secs(1_200));
+    assert_eq!(cfg.files.upload_ttl, Duration::from_secs(900));
+    assert_eq!(
+        cfg.files.multipart_session_ttl,
+        Duration::from_secs(172_800)
+    );
+    assert_eq!(cfg.sources.poll_tick, Duration::from_secs(45));
+    assert_eq!(cfg.sources.default_poll_interval, Duration::from_secs(600));
+
+    // Removed legacy numeric keys must fail closed under deny_unknown_fields.
+    [
+        "[server]\npublic_base_url = \"https://ctx.example.com\"\ndb_statement_timeout_ms = 10000\n[auth.provider]\nissuer = \"https://auth.example.com/auth/v1\"\nclient_id = \"myctx-console\"\n",
+        "[server]\npublic_base_url = \"https://ctx.example.com\"\n[auth.provider]\nissuer = \"https://auth.example.com/auth/v1\"\nclient_id = \"myctx-console\"\n[auth.sessions]\nidle_ttl_secs = 604800\n",
+        "[server]\npublic_base_url = \"https://ctx.example.com\"\n[auth.provider]\nissuer = \"https://auth.example.com/auth/v1\"\nclient_id = \"myctx-console\"\n[files]\ndownload_ttl_secs = 900\n",
+        "[server]\npublic_base_url = \"https://ctx.example.com\"\n[auth.provider]\nissuer = \"https://auth.example.com/auth/v1\"\nclient_id = \"myctx-console\"\n[sources]\npoll_tick_secs = 30\n",
+    ]
+    .into_iter()
+    .for_each(|legacy| {
+        assert!(
+            Config::from_toml_and_secrets(legacy, minimal_secrets()).is_err(),
+            "expected legacy key rejection for:\n{legacy}"
+        );
+    });
+
+    Ok(())
 }
 
 #[test]

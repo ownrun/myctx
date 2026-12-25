@@ -1,4 +1,5 @@
 use std::collections::BTreeSet;
+use std::time::Duration;
 
 use leptos::ev;
 use leptos::prelude::*;
@@ -16,7 +17,7 @@ use crate::ui::{
     clean_browse_snippet, format_relative_past_ts, restore_focus_deferred, trap_dialog_tab,
 };
 
-const DEBOUNCE_MS: u64 = 180;
+const DEBOUNCE_DELAY: Duration = Duration::from_millis(180);
 const MAX_RECENT_DOCS: usize = 5;
 const MAX_SEARCH_RESULTS: usize = 8;
 const MAX_MATCHES_PER_DOC: usize = 3;
@@ -525,7 +526,7 @@ pub fn CommandPalette(
         }
         set_searching.set(true);
         let alive_tok = alive.token();
-        debounce_timer.schedule(DEBOUNCE_MS as u32, move || {
+        debounce_timer.schedule(DEBOUNCE_DELAY, move || {
             if alive_tok
                 .as_ref()
                 .is_some_and(|t| !t.load(std::sync::atomic::Ordering::Acquire))

@@ -67,7 +67,7 @@ async fn compilation(env: &StoreFixture) -> Result<()> {
         env.alice_id,
         EffectiveScopes::console_full(),
         "jit-test".into(),
-        30_000,
+        std::time::Duration::from_secs(30),
     );
     let plan: Value = env
         .pools

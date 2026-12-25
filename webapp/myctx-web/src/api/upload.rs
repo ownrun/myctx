@@ -1,3 +1,5 @@
+use std::time::Duration;
+
 use myctx_types::{DocumentUuid, FileUuid, UploadUuid};
 use myctx_wire::auth::UploadCapabilitiesView;
 use serde::{Deserialize, Serialize};
@@ -197,29 +199,29 @@ pub fn is_terminal_upload_http_status(status: u16, code: Option<&str>) -> bool {
 
 /// Compute exponential backoff delay (or `Retry-After` seconds, clamped to 30s) plus up to 500ms
 /// jitter from `jitter_unit` in `[0.0, 1.0]`.
-pub fn compute_retry_delay_ms(
+pub fn compute_retry_delay(
     attempt: u32,
     retry_after_header: Option<&str>,
     jitter_unit: f64,
-) -> u32 {
+) -> Duration {
     let clamped_jitter = if jitter_unit.is_finite() {
         jitter_unit.clamp(0.0, 1.0)
     } else {
         0.0
     };
-    let jitter_ms = (clamped_jitter * 500.0).floor() as u32;
+    let jitter = Duration::from_millis((clamped_jitter * 500.0).floor() as u64);
     if let Some(raw) = retry_after_header
         && let Ok(secs) = raw.trim().parse::<f64>()
         && secs.is_finite()
         && secs >= 0.0
     {
-        let clamped_ms = ((secs * 1000.0).round() as u64).min(30_000) as u32;
-        return clamped_ms.saturating_add(jitter_ms);
+        let clamped_ms = ((secs * 1000.0).round() as u64).min(30_000);
+        return Duration::from_millis(clamped_ms).saturating_add(jitter);
     }
-    let exp_ms = 1000u32
-        .saturating_mul(1u32.checked_shl(attempt.min(4)).unwrap_or(16))
+    let exp_ms = 1000u64
+        .saturating_mul(1u64.checked_shl(attempt.min(4)).unwrap_or(16))
         .min(16_000);
-    exp_ms.saturating_add(jitter_ms)
+    Duration::from_millis(exp_ms).saturating_add(jitter)
 }
 
 pub fn slice_part_range(total_size: u64, part_number: u32, part_size_bytes: u64) -> (u64, u64) {
@@ -689,11 +691,26 @@ mod tests {
 
     #[test]
     fn computes_retry_delay_and_part_ranges() {
-        assert_eq!(compute_retry_delay_ms(0, None, 0.0), 1000);
-        assert_eq!(compute_retry_delay_ms(2, None, 0.5), 4250);
-        assert_eq!(compute_retry_delay_ms(10, None, 0.0), 16_000);
-        assert_eq!(compute_retry_delay_ms(0, Some("3"), 0.0), 3000);
-        assert_eq!(compute_retry_delay_ms(0, Some("120"), 0.0), 30_000);
+        assert_eq!(
+            compute_retry_delay(0, None, 0.0),
+            Duration::from_millis(1000)
+        );
+        assert_eq!(
+            compute_retry_delay(2, None, 0.5),
+            Duration::from_millis(4250)
+        );
+        assert_eq!(
+            compute_retry_delay(10, None, 0.0),
+            Duration::from_millis(16_000)
+        );
+        assert_eq!(
+            compute_retry_delay(0, Some("3"), 0.0),
+            Duration::from_millis(3000)
+        );
+        assert_eq!(
+            compute_retry_delay(0, Some("120"), 0.0),
+            Duration::from_millis(30_000)
+        );
 
         assert_eq!(slice_part_range(12_000_000, 1, 5_000_000), (0, 5_000_000));
         assert_eq!(

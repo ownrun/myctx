@@ -194,7 +194,7 @@ async fn index_one(
         scopes,
         "embedding-worker".into(),
         None,
-        pools.default_statement_timeout_ms(),
+        pools.default_statement_timeout(),
     );
     let model_key = worker.model.clone();
     let Some((id, version, title, body)) =
@@ -277,7 +277,7 @@ async fn index_target(
         EffectiveScopes::console_full().for_background(),
         "embedding-worker".into(),
         Some("Index searchable attachment metadata and passages".into()),
-        pools.default_statement_timeout_ms(),
+        pools.default_statement_timeout(),
     );
     let model = worker.model.clone();
     let target = pools

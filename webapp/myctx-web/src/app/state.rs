@@ -1,5 +1,6 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::atomic::Ordering;
+use std::time::Duration;
 
 use leptos::ev;
 use leptos::prelude::*;
@@ -304,7 +305,7 @@ impl AppState {
         let is_ok = flash.kind == FlashKind::Ok;
         let _ = self.set_flash_state.try_set(Some(flash));
         if is_ok {
-            self.flash_timer.schedule(8000, move || {
+            self.flash_timer.schedule(Duration::from_secs(8), move || {
                 let _ = self.set_flash_state.try_set(None);
             });
         }

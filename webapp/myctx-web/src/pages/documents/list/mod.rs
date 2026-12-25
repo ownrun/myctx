@@ -18,7 +18,7 @@ use myctx_wire::content::{
 
 use self::bulk::{BulkActionBar, BulkSelectState};
 use self::model::{
-    INLINE_DEBOUNCE_MS, MAX_FILTER_TAGS, append_unique_documents, default_sort_for_view,
+    INLINE_DEBOUNCE, MAX_FILTER_TAGS, append_unique_documents, default_sort_for_view,
     resolve_effective_sort, toggle_tag_list,
 };
 use self::table::DocumentTable;
@@ -417,7 +417,7 @@ pub fn DocumentsView(
             return;
         }
         let alive_tok = alive.token();
-        inline_debounce.schedule(INLINE_DEBOUNCE_MS as u32, move || {
+        inline_debounce.schedule(INLINE_DEBOUNCE, move || {
             if alive_tok
                 .as_ref()
                 .is_some_and(|t| !t.load(Ordering::Acquire))

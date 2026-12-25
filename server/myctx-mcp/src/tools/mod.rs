@@ -52,7 +52,7 @@ fn ro_ctx(deps: &ToolDeps, auth: &AuthUser) -> TxContext {
         auth.user_id,
         auth.scopes.clone(),
         auth.actor.clone(),
-        deps.pools.default_statement_timeout_ms(),
+        deps.pools.default_statement_timeout(),
     )
     .with_credential_id(auth.credential_id.clone())
 }
@@ -63,7 +63,7 @@ pub fn rw_ctx(deps: &ToolDeps, auth: &AuthUser, reason: String) -> TxContext {
         auth.scopes.clone(),
         auth.actor.clone(),
         Some(reason),
-        deps.pools.default_statement_timeout_ms(),
+        deps.pools.default_statement_timeout(),
     )
     .with_credential_id(auth.credential_id.clone())
 }

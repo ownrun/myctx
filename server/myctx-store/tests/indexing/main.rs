@@ -32,7 +32,12 @@ async fn with_store(run: impl AsyncFnOnce(&StoreFixture) -> Result<()>) -> Resul
         let env = StoreFixture {
             proxy_url,
             ephemeral_admin_pool: db.admin.clone(),
-            pools: DbPools::from_pools(proxy.clone(), proxy.clone(), 30_000, 30_000),
+            pools: DbPools::from_pools(
+                proxy.clone(),
+                proxy.clone(),
+                std::time::Duration::from_secs(30),
+                std::time::Duration::from_secs(30),
+            ),
             alice_id,
         };
         let result = run(&env).await;

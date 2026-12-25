@@ -1,6 +1,7 @@
 mod auth;
 mod cli_loaders;
 mod defaults;
+mod duration;
 mod embeddings;
 mod files;
 mod prereqs;
@@ -11,24 +12,26 @@ mod server;
 mod tests;
 
 use std::fs;
+use std::time::Duration;
 
 use anyhow::{Context, Result};
 pub use auth::{
     AuthConfig, ClientAuthMethod, DEFAULT_OIDC_PROVIDER_ID, ExternalAsConfig, OidcProviderConfig,
     ProviderRegistrationMode, SessionsConfig,
 };
+pub use duration::parse_config_duration;
 pub use embeddings::{BgeM3Host, EmbeddingBackend, EmbeddingMode, EmbeddingsConfig};
 pub use files::{
     DEFAULT_LOCAL_STORE_NAME, DEFAULT_MAX_OPEN_UPLOADS_PER_USER,
     DEFAULT_MAX_PROXIED_CHUNKS_PER_PART, DEFAULT_MULTIPART_CHUNKS_PER_PART,
-    DEFAULT_MULTIPART_SESSION_TTL_SECS, DEFAULT_S3_CONNECT_TIMEOUT_SECS,
+    DEFAULT_MULTIPART_SESSION_TTL, DEFAULT_S3_CONNECT_TIMEOUT,
     DEFAULT_S3_PROVIDER_MAX_OBJECT_BYTES, DEFAULT_S3_PROVIDER_MAX_PART_BYTES,
-    DEFAULT_S3_REQUEST_TIMEOUT_SECS, DEFAULT_UPLOAD_CUTOFF_BYTES, EncryptedStoreBootstrapConfig,
+    DEFAULT_S3_REQUEST_TIMEOUT, DEFAULT_UPLOAD_CUTOFF_BYTES, EncryptedStoreBootstrapConfig,
     EncryptedStoreCliConfig, EncryptedStoreCliTarget, EncryptionMode, FilesConfig,
     GenerationConfig, LOCAL_STORE_MARKER_FILE, LocalCasConfig, LocalEncryptedConfig,
     LocalStoreQualifyConfig, MAX_IDENTITIES_BYTES, MAX_MULTIPART_CHUNKS_PER_PART,
-    MAX_MULTIPART_SESSION_TTL_SECS, MAX_STORE_RECIPIENTS, MAX_UPLOAD_CUTOFF_BYTES,
-    MIN_MULTIPART_CHUNKS_PER_PART, MIN_MULTIPART_SESSION_TTL_SECS, RecipientPolicy, S3SseMode,
+    MAX_MULTIPART_SESSION_TTL, MAX_STORE_RECIPIENTS, MAX_UPLOAD_CUTOFF_BYTES,
+    MIN_MULTIPART_CHUNKS_PER_PART, MIN_MULTIPART_SESSION_TTL, RecipientPolicy, S3SseMode,
     S3StoreBootstrapConfig, S3StoreCliConfig, S3StoreConfig, StoreConfig, StoreEncryptionConfig,
 };
 use myctx_types::validated::StoreName;
@@ -50,9 +53,9 @@ pub use server::{
 use crate::auth::{RawAuthConfig, resolve_raw_auth};
 use crate::defaults::{
     default_sources_max_initial_messages, default_sources_max_message_bytes,
-    default_sources_max_sources_per_user, default_sources_poll_interval_secs,
-    default_sources_poll_tick_secs,
+    default_sources_max_sources_per_user, default_sources_poll_interval, default_sources_poll_tick,
 };
+use crate::duration::deserialize_duration;
 use crate::files::{FilesValidationMode, RawFilesConfig, resolve_raw_files};
 use crate::secrets::missing_s3_creds_message;
 use crate::server::{RawServerConfig, resolve_raw_server};
@@ -110,10 +113,16 @@ struct RawConfig {
 pub struct SourcesConfig {
     #[serde(default)]
     pub enabled: bool,
-    #[serde(default = "default_sources_poll_tick_secs")]
-    pub poll_tick_secs: u64,
-    #[serde(default = "default_sources_poll_interval_secs")]
-    pub default_poll_interval_secs: u64,
+    #[serde(
+        default = "default_sources_poll_tick",
+        deserialize_with = "deserialize_duration"
+    )]
+    pub poll_tick: Duration,
+    #[serde(
+        default = "default_sources_poll_interval",
+        deserialize_with = "deserialize_duration"
+    )]
+    pub default_poll_interval: Duration,
     #[serde(default = "default_sources_max_message_bytes")]
     pub max_message_bytes: usize,
     #[serde(default = "default_sources_max_initial_messages")]
@@ -128,8 +137,8 @@ impl Default for SourcesConfig {
     fn default() -> Self {
         Self {
             enabled: false,
-            poll_tick_secs: default_sources_poll_tick_secs(),
-            default_poll_interval_secs: default_sources_poll_interval_secs(),
+            poll_tick: default_sources_poll_tick(),
+            default_poll_interval: default_sources_poll_interval(),
             max_message_bytes: default_sources_max_message_bytes(),
             max_initial_messages: default_sources_max_initial_messages(),
             max_sources_per_user: default_sources_max_sources_per_user(),
@@ -314,11 +323,13 @@ impl Config {
             })?;
         }
 
-        if self.sources.poll_tick_secs < 10 {
-            anyhow::bail!("sources.poll_tick_secs must be >= 10");
+        if self.sources.poll_tick < Duration::from_secs(10) {
+            anyhow::bail!("sources.poll_tick must be >= 10s");
         }
-        if !(60..=86_400).contains(&self.sources.default_poll_interval_secs) {
-            anyhow::bail!("sources.default_poll_interval_secs must be between 60 and 86400");
+        if !(Duration::from_secs(60)..=Duration::from_secs(86_400))
+            .contains(&self.sources.default_poll_interval)
+        {
+            anyhow::bail!("sources.default_poll_interval must be between 1m and 24h");
         }
         if self.sources.max_message_bytes < 64 * 1024 {
             anyhow::bail!("sources.max_message_bytes must be >= 65536");

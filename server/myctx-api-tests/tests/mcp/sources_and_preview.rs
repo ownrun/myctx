@@ -1575,7 +1575,12 @@ async fn verify_successive_edits(
             }
         })
         .connect_lazy_with((*env.pools.main_pool().connect_options()).clone());
-    let pools = DbPools::from_pools(pool.clone(), pool, 5_000, 30_000);
+    let pools = DbPools::from_pools(
+        pool.clone(),
+        pool,
+        std::time::Duration::from_secs(5),
+        std::time::Duration::from_secs(30),
+    );
     let app = myctx_http::router(Arc::new(ConsoleState {
         config: env.config.clone(),
         oauth: env.oauth.clone(),
@@ -3159,8 +3164,8 @@ async fn verify_preview_disabled_sources_and_triage_check(
         pools: myctx::db::DbPools::from_pools(
             console_pool.clone(),
             console_pool.clone(),
-            env.pools.default_statement_timeout_ms(),
-            env.pools.file_statement_timeout_ms(),
+            env.pools.default_statement_timeout(),
+            env.pools.file_statement_timeout(),
         ),
         oauth: env.oauth.clone(),
         files,
@@ -3313,7 +3318,7 @@ fn alice_ctx(env: &TestServer) -> TxContext {
         EffectiveScopes::console_full(),
         "test".into(),
         None,
-        env.pools.default_statement_timeout_ms(),
+        env.pools.default_statement_timeout(),
     )
 }
 

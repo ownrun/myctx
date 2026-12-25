@@ -12,7 +12,12 @@ use sqlx::PgPool;
 
 async fn replica(url: &str) -> Result<DbPools> {
     let pool = PgPool::connect(url).await?;
-    Ok(DbPools::from_pools(pool.clone(), pool, 10_000, 30_000))
+    Ok(DbPools::from_pools(
+        pool.clone(),
+        pool,
+        std::time::Duration::from_secs(10),
+        std::time::Duration::from_secs(30),
+    ))
 }
 
 #[tokio::test]

@@ -30,7 +30,7 @@ scopes_supported = ["context:read", "context:write", "vault:read", "vault:write"
 required_scopes = ["context:read", "context:write"]
 
 [auth.sessions]
-idle_ttl_secs = 604800
-absolute_ttl_secs = 2592000
-eligibility_recheck_ttl_secs = 86400
-fresh_auth_ttl_secs = 600
+idle_ttl = "7d"
+absolute_ttl = "30d"
+eligibility_recheck_ttl = "24h"
+fresh_auth_ttl = "10m"

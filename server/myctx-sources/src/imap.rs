@@ -1938,7 +1938,7 @@ mod tests {
             only_matching_rules: false,
             save_attachments: false,
             max_initial_messages: 25,
-            poll_interval_secs: 900,
+            poll_interval: Duration::from_secs(900),
             sync_mode: crate::store::SyncMode::Auto,
         }
     }

@@ -48,10 +48,10 @@ required_scopes = ["context:read"]   # initial 401 WWW-Authenticate scopes (keep
 # introspection_client_secret_env = "MYCTX_INTROSPECT_SECRET"
 
 [auth.sessions]
-idle_ttl_secs = 604800               # 7d sliding idle expiry
-absolute_ttl_secs = 2592000          # 30d absolute session expiry
-eligibility_recheck_ttl_secs = 86400 # 24h group eligibility recheck interval
-fresh_auth_ttl_secs = 600            # 10m fresh-auth window for sensitive Account actions
+idle_ttl = "7d"                      # sliding idle expiry
+absolute_ttl = "30d"                 # absolute session expiry
+eligibility_recheck_ttl = "24h"      # group eligibility recheck interval
+fresh_auth_ttl = "10m"               # fresh-auth window for sensitive Account actions
 
 # [files]
 # blob_dir = "/var/lib/myctx/blobs"
@@ -111,7 +111,7 @@ fresh_auth_ttl_secs = 600            # 10m fresh-auth window for sensitive Accou
 
 # [sources]
 # enabled = true                     # per-user IMAP & Paperless-ngx (requires MYCTX_SOURCES_KEY_FILE)
-# default_poll_interval_secs = 300
+# default_poll_interval = "5m"
 
 # Optional semantic search. See docs/operations/search.md#optional-semantic-search.
 # Optional extra profiles in the deployment environment (outside TOML).

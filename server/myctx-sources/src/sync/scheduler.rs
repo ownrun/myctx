@@ -61,7 +61,7 @@ impl SourceSyncEngine {
             background_sync_scopes()?,
             "email-sync".to_string(),
             None,
-            self.pools.default_statement_timeout_ms(),
+            self.pools.default_statement_timeout(),
         ))
     }
 
@@ -89,9 +89,9 @@ impl SourceSyncEngine {
 
     /// Background polling loop spawned by `myctx serve` when `sources.enabled = true`.
     pub async fn run_background_loop(self: Arc<Self>, mut shutdown: watch::Receiver<bool>) {
-        let tick = Duration::from_secs(self.config.sources.poll_tick_secs);
+        let tick = self.config.sources.poll_tick;
         tracing::info!(
-            poll_tick_secs = self.config.sources.poll_tick_secs,
+            poll_tick_secs = tick.as_secs(),
             "email sources background sync loop started"
         );
 
@@ -636,7 +636,7 @@ impl SourceSyncEngine {
             source.owner_user_id,
             sync_scopes.clone(),
             "email-sync".to_string(),
-            self.pools.default_statement_timeout_ms(),
+            self.pools.default_statement_timeout(),
         );
         let preflight_space = target_space.clone();
         let preflight_key = document.external_key.clone();

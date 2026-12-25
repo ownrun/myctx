@@ -1,3 +1,5 @@
+use std::time::Duration;
+
 use jiff::Timestamp;
 use myctx_core::error::AppError;
 use myctx_core::types::generate_random_token;
@@ -6,7 +8,7 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest as _, Sha256};
 use sqlx::{PgPool, types::Json};
 
-use crate::store::{ImapTlsMode, SourceKind, SyncMode};
+use crate::store::{ImapTlsMode, SourceKind, SyncMode, serde_opt_duration_secs};
 
 /// Non-secret pre-filled source configuration created by an AI agent via `create_source_setup_link`.
 /// Passwords and API tokens are NEVER accepted or stored here - the user enters secrets in `/sources`.
@@ -44,8 +46,13 @@ pub struct SourceDraft {
     pub save_attachments: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub max_initial_messages: Option<u32>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub poll_interval_secs: Option<u64>,
+    #[serde(
+        rename = "poll_interval_secs",
+        default,
+        skip_serializing_if = "Option::is_none",
+        with = "serde_opt_duration_secs"
+    )]
+    pub poll_interval: Option<Duration>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub sync_mode: Option<SyncMode>,
     #[serde(skip_serializing_if = "Option::is_none")]

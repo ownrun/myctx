@@ -1060,8 +1060,8 @@ mod tests {
     use std::io::Cursor;
 
     use myctx_config::{
-        DEFAULT_S3_CONNECT_TIMEOUT_SECS, DEFAULT_S3_PROVIDER_MAX_OBJECT_BYTES,
-        DEFAULT_S3_PROVIDER_MAX_PART_BYTES, DEFAULT_S3_REQUEST_TIMEOUT_SECS, EncryptionMode,
+        DEFAULT_S3_CONNECT_TIMEOUT, DEFAULT_S3_PROVIDER_MAX_OBJECT_BYTES,
+        DEFAULT_S3_PROVIDER_MAX_PART_BYTES, DEFAULT_S3_REQUEST_TIMEOUT, EncryptionMode,
         FilesConfig, GenerationConfig, RecipientPolicy, S3Credentials, S3SseMode, S3StoreConfig,
         StoreEncryptionConfig,
     };
@@ -1416,8 +1416,8 @@ mod tests {
             provider_max_part_bytes: DEFAULT_S3_PROVIDER_MAX_PART_BYTES,
             provider_max_object_bytes: DEFAULT_S3_PROVIDER_MAX_OBJECT_BYTES,
             sse: S3SseMode::None,
-            request_timeout_secs: DEFAULT_S3_REQUEST_TIMEOUT_SECS,
-            connect_timeout_secs: DEFAULT_S3_CONNECT_TIMEOUT_SECS,
+            request_timeout: DEFAULT_S3_REQUEST_TIMEOUT,
+            connect_timeout: DEFAULT_S3_CONNECT_TIMEOUT,
             encryption: StoreEncryptionConfig {
                 mode: EncryptionMode::Encrypted,
                 store_id: Some(store_id),
@@ -1554,8 +1554,8 @@ mod tests {
             provider_max_part_bytes: DEFAULT_S3_PROVIDER_MAX_PART_BYTES,
             provider_max_object_bytes: DEFAULT_S3_PROVIDER_MAX_OBJECT_BYTES,
             sse: S3SseMode::None,
-            request_timeout_secs: DEFAULT_S3_REQUEST_TIMEOUT_SECS,
-            connect_timeout_secs: DEFAULT_S3_CONNECT_TIMEOUT_SECS,
+            request_timeout: DEFAULT_S3_REQUEST_TIMEOUT,
+            connect_timeout: DEFAULT_S3_CONNECT_TIMEOUT,
             encryption: StoreEncryptionConfig {
                 mode: EncryptionMode::Encrypted,
                 store_id: Some(store_id),

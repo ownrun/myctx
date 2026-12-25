@@ -50,8 +50,8 @@ fn password(name: &str) -> Result<SecretString> {
     Ok(value.into())
 }
 
-async fn wait_for_postgres(options: &PgConnectOptions, seconds: u32) -> Result<PgConnection> {
-    let deadline = tokio::time::Instant::now() + Duration::from_secs(seconds.into());
+async fn wait_for_postgres(options: &PgConnectOptions, timeout: Duration) -> Result<PgConnection> {
+    let deadline = tokio::time::Instant::now() + timeout;
     loop {
         match tokio::time::timeout_at(deadline, PgConnection::connect_with(options))
             .await
@@ -171,7 +171,12 @@ pub async fn cmd_bootstrap(args: BootstrapArgs) -> Result<()> {
             .password(pw)
     };
     let owner_options = options("context", owner);
-    match wait_for_postgres(&owner_options, args.wait_for_db_secs).await {
+    match wait_for_postgres(
+        &owner_options,
+        Duration::from_secs(args.wait_for_db_secs.into()),
+    )
+    .await
+    {
         Ok(conn) => conn.close().await?,
         Err(refused) if login_refused(&refused) => {
             let setup = async {

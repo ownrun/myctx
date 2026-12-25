@@ -1,4 +1,5 @@
 use std::collections::BTreeSet;
+use std::time::Duration;
 
 use jiff::Timestamp;
 use myctx_core::error::AppError;
@@ -76,6 +77,53 @@ pub struct SenderRule {
     pub tags: Vec<String>,
 }
 
+pub(crate) mod serde_duration_secs {
+    use std::time::Duration;
+
+    use serde::{Deserialize, Deserializer, Serializer};
+
+    pub fn serialize<S>(value: &Duration, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: Serializer,
+    {
+        serializer.serialize_u64(value.as_secs())
+    }
+
+    pub fn deserialize<'de, D>(deserializer: D) -> Result<Duration, D::Error>
+    where
+        D: Deserializer<'de>,
+    {
+        u64::deserialize(deserializer).map(Duration::from_secs)
+    }
+}
+
+pub(crate) mod serde_opt_duration_secs {
+    use std::time::Duration;
+
+    use serde::{Deserialize, Deserializer, Serializer};
+
+    #[expect(
+        clippy::ref_option,
+        reason = "serde `with` attribute passes &Option<T> to serialize"
+    )]
+    pub fn serialize<S>(value: &Option<Duration>, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: Serializer,
+    {
+        match value {
+            Some(d) => serializer.serialize_some(&d.as_secs()),
+            None => serializer.serialize_none(),
+        }
+    }
+
+    pub fn deserialize<'de, D>(deserializer: D) -> Result<Option<Duration>, D::Error>
+    where
+        D: Deserializer<'de>,
+    {
+        Option::<u64>::deserialize(deserializer).map(|opt| opt.map(Duration::from_secs))
+    }
+}
+
 /// Non-secret configuration persisted in `ingest.sources.config` for an IMAP source.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ImapSourceConfig {
@@ -97,8 +145,12 @@ pub struct ImapSourceConfig {
     pub save_attachments: bool,
     #[serde(default = "default_max_initial")]
     pub max_initial_messages: u32,
-    #[serde(default = "default_poll_interval")]
-    pub poll_interval_secs: u64,
+    #[serde(
+        rename = "poll_interval_secs",
+        default = "default_poll_interval",
+        with = "serde_duration_secs"
+    )]
+    pub poll_interval: Duration,
     #[serde(default = "default_sync_mode")]
     pub sync_mode: SyncMode,
 }
@@ -118,8 +170,8 @@ fn default_true() -> bool {
 fn default_max_initial() -> u32 {
     50
 }
-fn default_poll_interval() -> u64 {
-    300
+fn default_poll_interval() -> Duration {
+    Duration::from_secs(300)
 }
 fn default_sync_mode() -> SyncMode {
     SyncMode::Auto
@@ -230,7 +282,9 @@ impl ImapSourceConfig {
 
         let cap = max_initial_cap.clamp(1, 500);
         self.max_initial_messages = self.max_initial_messages.clamp(1, cap);
-        self.poll_interval_secs = self.poll_interval_secs.clamp(60, 86_400);
+        self.poll_interval = self
+            .poll_interval
+            .clamp(Duration::from_secs(60), Duration::from_secs(86_400));
 
         Ok(())
     }
@@ -373,10 +427,10 @@ impl SourceConfig {
         }
     }
 
-    pub const fn poll_interval_secs(&self) -> u64 {
+    pub const fn poll_interval(&self) -> Duration {
         match self {
-            Self::Imap(cfg) => cfg.poll_interval_secs,
-            Self::Paperless(_) => 300,
+            Self::Imap(cfg) => cfg.poll_interval,
+            Self::Paperless(_) => Duration::from_secs(300),
         }
     }
 

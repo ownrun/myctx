@@ -215,7 +215,7 @@ impl SourceSyncEngine {
             auth.user_id,
             auth.scopes.clone(),
             auth.actor.clone(),
-            self.pools.default_statement_timeout_ms(),
+            self.pools.default_statement_timeout(),
         )
         .with_credential_id(auth.credential_id.clone())
     }
@@ -267,9 +267,9 @@ impl SourceSyncEngine {
         ) -> BoxFuture<'c, Result<T, AppError>>,
     {
         let timeout_ms = if use_file_pool {
-            self.pools.file_statement_timeout_ms()
+            self.pools.file_statement_timeout()
         } else {
-            self.pools.default_statement_timeout_ms()
+            self.pools.default_statement_timeout()
         };
         let ctx = match actor {
             SyncActor::User(auth) => TxContext::read_write(

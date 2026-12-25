@@ -11,10 +11,10 @@ use zeroize::Zeroizing;
 
 use super::OAuthState;
 use super::oidc::{
-    JWT_CLOCK_SKEW_SECS, OidcDiscoveryDoc, OidcIdTokenClaims, OidcProviderRuntime,
-    OidcTokenResponse, apply_oidc_token_client_auth, build_oidc_request,
-    derive_jit_username_and_display, discover_oidc_provider, extract_groups_from_claims,
-    read_bounded_json, verified_email, verify_oidc_id_token,
+    JWT_CLOCK_SKEW, OidcDiscoveryDoc, OidcIdTokenClaims, OidcProviderRuntime, OidcTokenResponse,
+    apply_oidc_token_client_auth, build_oidc_request, derive_jit_username_and_display,
+    discover_oidc_provider, extract_groups_from_claims, read_bounded_json, verified_email,
+    verify_oidc_id_token,
 };
 use super::session::{
     AUTH_TX_TOKEN_PREFIX, WEB_SESSION_TOKEN_PREFIX, generate_random_bytes_32,
@@ -333,16 +333,28 @@ async fn exchange_callback_code_for_claims(
                 "The identity provider did not confirm a recent authentication timestamp (auth_time).",
             ));
         };
-        let max_age = (state.config.auth.sessions.fresh_auth_ttl_secs + JWT_CLOCK_SKEW_SECS) as i64;
-        if now.as_second() - auth_time_ts > max_age {
+        let max_age = SignedDuration::try_from(
+            state
+                .config
+                .auth
+                .sessions
+                .fresh_auth_ttl
+                .saturating_add(JWT_CLOCK_SKEW),
+        )
+        .unwrap_or(SignedDuration::MAX);
+        let Ok(auth_time) = Timestamp::from_second(auth_time_ts) else {
+            return Err(CallbackError::Denied(
+                "Fresh authentication required",
+                "Your sign-in was not recent enough. Please authenticate again.",
+            ));
+        };
+        if now.duration_since(auth_time) > max_age {
             return Err(CallbackError::Denied(
                 "Fresh authentication required",
                 "Your sign-in was not recent enough. Please authenticate again.",
             ));
         }
-        Timestamp::from_second(auth_time_ts)
-            .map(|ts| ts.min(now))
-            .unwrap_or(now)
+        auth_time.min(now)
     } else {
         id_claims
             .auth_time
@@ -559,11 +571,11 @@ async fn mint_callback_web_session(
     let raw_session_token = format!("{WEB_SESSION_TOKEN_PREFIX}{}", generate_random_token());
     let session_id = SessionUuid::now_v7();
     let sessions_cfg = state.config.auth.sessions;
-    let absolute_expires_at =
-        verified.now + SignedDuration::from_secs(sessions_cfg.absolute_ttl_secs as i64);
-    let idle_expires_at = (verified.now
-        + SignedDuration::from_secs(sessions_cfg.idle_ttl_secs as i64))
-    .min(absolute_expires_at);
+    let absolute_ttl =
+        SignedDuration::try_from(sessions_cfg.absolute_ttl).unwrap_or(SignedDuration::MAX);
+    let idle_ttl = SignedDuration::try_from(sessions_cfg.idle_ttl).unwrap_or(SignedDuration::MAX);
+    let absolute_expires_at = verified.now + absolute_ttl;
+    let idle_expires_at = (verified.now + idle_ttl).min(absolute_expires_at);
     let user_agent: String = user_agent
         .unwrap_or("")
         .chars()

@@ -4,10 +4,10 @@ use std::path::{Path, PathBuf};
 use age::secrecy::ExposeSecret as _;
 use anyhow::Result;
 use myctx_config::{
-    DEFAULT_S3_CONNECT_TIMEOUT_SECS, DEFAULT_S3_PROVIDER_MAX_OBJECT_BYTES,
-    DEFAULT_S3_PROVIDER_MAX_PART_BYTES, DEFAULT_S3_REQUEST_TIMEOUT_SECS, EncryptionMode,
-    FilesConfig, GenerationConfig, LocalEncryptedConfig, RecipientPolicy, RuntimeSecrets,
-    S3Credentials, S3SseMode, S3StoreConfig, StoreEncryptionConfig, StoreSecrets,
+    DEFAULT_S3_CONNECT_TIMEOUT, DEFAULT_S3_PROVIDER_MAX_OBJECT_BYTES,
+    DEFAULT_S3_PROVIDER_MAX_PART_BYTES, DEFAULT_S3_REQUEST_TIMEOUT, EncryptionMode, FilesConfig,
+    GenerationConfig, LocalEncryptedConfig, RecipientPolicy, RuntimeSecrets, S3Credentials,
+    S3SseMode, S3StoreConfig, StoreEncryptionConfig, StoreSecrets,
 };
 use myctx_types::validated::{
     AgeRecipient, GenerationCommitment, S3Bucket, S3Prefix, S3Region, StoreId, StoreName,
@@ -389,8 +389,8 @@ impl TestS3Fixture {
             provider_max_part_bytes: DEFAULT_S3_PROVIDER_MAX_PART_BYTES,
             provider_max_object_bytes: DEFAULT_S3_PROVIDER_MAX_OBJECT_BYTES,
             sse: S3SseMode::None,
-            request_timeout_secs: DEFAULT_S3_REQUEST_TIMEOUT_SECS,
-            connect_timeout_secs: DEFAULT_S3_CONNECT_TIMEOUT_SECS,
+            request_timeout: DEFAULT_S3_REQUEST_TIMEOUT,
+            connect_timeout: DEFAULT_S3_CONNECT_TIMEOUT,
             encryption: StoreEncryptionConfig {
                 mode: EncryptionMode::Encrypted,
                 store_id: Some(store_id),

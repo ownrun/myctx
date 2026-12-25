@@ -35,7 +35,7 @@ impl FilesState {
             cap.user_id,
             cap.scopes.clone(),
             cap.actor.clone(),
-            self.pools.default_statement_timeout_ms(),
+            self.pools.default_statement_timeout(),
         );
         UploadDestination::Existing(cap.document_id)
             .preflight(
@@ -307,7 +307,7 @@ impl ReservedUpload<'_> {
             cap.scopes.clone(),
             cap.actor.clone(),
             Some(cap.reason_or(default_reason)),
-            state.pools.file_statement_timeout_ms(),
+            state.pools.file_statement_timeout(),
         );
         let result = crate::upload::commit_upload(
             &state.pools,

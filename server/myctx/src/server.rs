@@ -90,8 +90,8 @@ pub fn build_app(components: ServerComponents) -> Result<Router> {
         sources,
     } = components;
 
-    let mcp_timeout = Duration::from_secs(config.server.mcp_request_timeout_secs);
-    let file_timeout = Duration::from_secs(config.server.file_request_timeout_secs);
+    let mcp_timeout = config.server.mcp_request_timeout;
+    let file_timeout = config.server.file_request_timeout;
 
     // 1. External-AS RFC 9728 PRM, OIDC callback, and Back-Channel Logout routes.
     let oauth_routes = oauth::router(oauth.clone())
@@ -150,10 +150,13 @@ pub fn build_app(components: ServerComponents) -> Result<Router> {
         .layer(mcp_cors);
 
     // 3. Mobile file gateway routes (concurrency limit + route-scoped timeouts: standard routes keep
-    // `file_request_timeout_secs`, while `PUT /u/{tok}/multipart/{upload_id}/parts/{part_number}`
+    // `file_request_timeout`, while `PUT /u/{tok}/multipart/{upload_id}/parts/{part_number}`
     // receives at least 360s so slow uplinks can stream 16-64 MiB parts cleanly).
     let transfers = files.transfers.clone();
-    let part_timeout = Duration::from_secs(config.server.file_request_timeout_secs.max(360));
+    let part_timeout = config
+        .server
+        .file_request_timeout
+        .max(Duration::from_secs(360));
     let (file_standard, file_multipart_part) = file_links::split_routers(files);
     let file_router = file_standard
         .layer(ConcurrencyLimitLayer::new(16))
@@ -531,7 +534,12 @@ blob_dir = "{}"
             PgPoolOptions::new().connect_lazy("postgres://myctx_mcp:pw@127.0.0.1:5432/context")?;
         let file_pool =
             PgPoolOptions::new().connect_lazy("postgres://myctx_mcp:pw@127.0.0.1:5432/context")?;
-        let pools = DbPools::from_pools(main_pool, file_pool, 10_000, 30_000);
+        let pools = DbPools::from_pools(
+            main_pool,
+            file_pool,
+            std::time::Duration::from_secs(10),
+            std::time::Duration::from_secs(30),
+        );
         let blobs: Arc<dyn BlobStore> =
             Arc::new(LocalFsBlobStore::open(blob_dir.path().to_path_buf())?);
         let oauth = Arc::new(OAuthState::new(config.clone(), pools.clone())?);
@@ -1281,7 +1289,12 @@ recipients = ["{pub_rec}"]
         let file_pool = PgPoolOptions::new()
             .acquire_timeout(Duration::from_millis(200))
             .connect_lazy("postgres://myctx_mcp:pw@127.0.0.1:1/context")?;
-        let pools = DbPools::from_pools(main_pool, file_pool, 10_000, 30_000);
+        let pools = DbPools::from_pools(
+            main_pool,
+            file_pool,
+            std::time::Duration::from_secs(10),
+            std::time::Duration::from_secs(30),
+        );
         let oauth = Arc::new(OAuthState::new(config.clone(), pools.clone())?);
         let files = Arc::new(FilesState::with_registry(
             config.clone(),

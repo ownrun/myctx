@@ -5,6 +5,7 @@ mod tests;
 
 use std::collections::{HashMap, HashSet};
 use std::sync::atomic::Ordering;
+use std::time::Duration;
 
 use leptos::ev;
 use leptos::prelude::*;
@@ -19,7 +20,7 @@ use self::defaults::NewAgentLimit;
 use self::model::*;
 use super::approvals::{
     SecretApprovalsView, SharedApprovals, access_agent_id, agent_label, group_approvals_by_agent,
-    is_expired_ts, next_deadline_delay_ms,
+    is_expired_ts, next_deadline_delay,
 };
 use crate::api::{ApiClientError, ConsoleApi};
 use crate::app::{AppOverlayState, ShellContext};
@@ -400,7 +401,7 @@ pub fn AgentsSettingsView(
                     .filter_map(|r| r.expires_at)
                     .map(|ts| ts.as_millisecond() as f64),
             );
-        if let Some(delay) = next_deadline_delay_ms(deadlines, cur_now, 10_000) {
+        if let Some(delay) = next_deadline_delay(deadlines, cur_now, Duration::from_secs(10)) {
             timer_slot.schedule(delay, move || {
                 let _ = set_now_ms.try_set(js_sys::Date::now());
             });

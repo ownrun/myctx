@@ -3,6 +3,7 @@ mod model;
 mod tests;
 
 use std::sync::atomic::Ordering;
+use std::time::Duration;
 
 use leptos::ev;
 use leptos::prelude::*;
@@ -165,7 +166,7 @@ pub fn RelationsPanel(
         }
         set_picker_searching.set(true);
         let alive_tok = alive.token();
-        search_timer.schedule(200, move || {
+        search_timer.schedule(Duration::from_millis(200), move || {
             if alive_tok
                 .as_ref()
                 .is_some_and(|t| !t.load(Ordering::Acquire))

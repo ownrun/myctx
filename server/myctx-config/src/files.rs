@@ -1,6 +1,7 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs;
 use std::path::{Component, Path, PathBuf};
+use std::time::Duration;
 
 use anyhow::{Context, Result};
 use myctx_types::blob::{
@@ -14,15 +15,15 @@ use serde::Deserialize;
 use url::Url;
 
 use crate::defaults::{
-    default_allow_inline_images, default_blob_dir, default_download_ttl_secs,
-    default_max_blob_bytes, default_max_capabilities, default_max_concurrent_transfers,
-    default_max_direct_upload_bytes, default_max_inline_image_bytes,
-    default_max_open_uploads_per_user, default_max_proxied_chunks_per_part,
-    default_multipart_chunks_per_part, default_multipart_session_ttl_secs,
-    default_s3_connect_timeout_secs, default_s3_provider_max_object_bytes,
-    default_s3_provider_max_part_bytes, default_s3_request_timeout_secs, default_true,
-    default_upload_cutoff_bytes, default_upload_ttl_secs,
+    default_allow_inline_images, default_blob_dir, default_download_ttl, default_max_blob_bytes,
+    default_max_capabilities, default_max_concurrent_transfers, default_max_direct_upload_bytes,
+    default_max_inline_image_bytes, default_max_open_uploads_per_user,
+    default_max_proxied_chunks_per_part, default_multipart_chunks_per_part,
+    default_multipart_session_ttl, default_s3_connect_timeout,
+    default_s3_provider_max_object_bytes, default_s3_provider_max_part_bytes,
+    default_s3_request_timeout, default_true, default_upload_cutoff_bytes, default_upload_ttl,
 };
+use crate::duration::deserialize_duration;
 use crate::secrets::S3Credentials;
 
 /// Default store name synthesized when legacy `[files].blob_dir` is used without `[files.stores]`.
@@ -57,16 +58,16 @@ pub const DEFAULT_MULTIPART_CHUNKS_PER_PART: u32 = 16;
 pub const DEFAULT_MAX_PROXIED_CHUNKS_PER_PART: u32 = 64;
 
 /// Minimum configurable resumable multipart session lifetime (`1m`, backwards-compatible with Phase 1).
-pub const MIN_MULTIPART_SESSION_TTL_SECS: u64 = 60;
+pub const MIN_MULTIPART_SESSION_TTL: Duration = Duration::from_secs(60);
 
 /// Anyone holding a download token can use it, so it must not live long.
-const MAX_DOWNLOAD_TTL_SECS: u64 = 3600;
+const MAX_DOWNLOAD_TTL: Duration = Duration::from_secs(3600);
 
 /// Maximum configurable resumable multipart session lifetime (`7d`).
-pub const MAX_MULTIPART_SESSION_TTL_SECS: u64 = 604_800;
+pub const MAX_MULTIPART_SESSION_TTL: Duration = Duration::from_secs(604_800);
 
 /// Default durable resumable multipart session lifetime (`24h`).
-pub const DEFAULT_MULTIPART_SESSION_TTL_SECS: u64 = 86_400;
+pub const DEFAULT_MULTIPART_SESSION_TTL: Duration = Duration::from_secs(86_400);
 
 /// Default maximum open resumable multipart upload sessions per user.
 pub const DEFAULT_MAX_OPEN_UPLOADS_PER_USER: usize = 8;
@@ -78,10 +79,10 @@ pub const DEFAULT_S3_PROVIDER_MAX_PART_BYTES: u64 = 5_363_466_240;
 pub const DEFAULT_S3_PROVIDER_MAX_OBJECT_BYTES: u64 = 5_492_189_429_760;
 
 /// Default per-request S3 HTTP timeout (`120s`).
-pub const DEFAULT_S3_REQUEST_TIMEOUT_SECS: u64 = 120;
+pub const DEFAULT_S3_REQUEST_TIMEOUT: Duration = Duration::from_secs(120);
 
 /// Default S3 TCP/TLS connect timeout (`10s`).
-pub const DEFAULT_S3_CONNECT_TIMEOUT_SECS: u64 = 10;
+pub const DEFAULT_S3_CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// Legacy plaintext content-addressed local filesystem blob store (`type = "local"` without `[encryption]`).
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -187,8 +188,8 @@ pub struct S3StoreConfig {
     pub provider_max_part_bytes: u64,
     pub provider_max_object_bytes: u64,
     pub sse: S3SseMode,
-    pub request_timeout_secs: u64,
-    pub connect_timeout_secs: u64,
+    pub request_timeout: Duration,
+    pub connect_timeout: Duration,
     pub encryption: StoreEncryptionConfig,
 }
 
@@ -329,10 +330,16 @@ struct RawS3StoreConfig {
     provider_max_object_bytes: u64,
     #[serde(default)]
     sse: S3SseMode,
-    #[serde(default = "default_s3_request_timeout_secs")]
-    request_timeout_secs: u64,
-    #[serde(default = "default_s3_connect_timeout_secs")]
-    connect_timeout_secs: u64,
+    #[serde(
+        default = "default_s3_request_timeout",
+        deserialize_with = "deserialize_duration"
+    )]
+    request_timeout: Duration,
+    #[serde(
+        default = "default_s3_connect_timeout",
+        deserialize_with = "deserialize_duration"
+    )]
+    connect_timeout: Duration,
     encryption: RawStoreEncryptionConfig,
 }
 
@@ -363,10 +370,16 @@ pub struct RawFilesConfig {
     max_blob_bytes: u64,
     #[serde(default = "default_max_direct_upload_bytes")]
     max_direct_upload_bytes: usize,
-    #[serde(default = "default_download_ttl_secs")]
-    download_ttl_secs: u64,
-    #[serde(default = "default_upload_ttl_secs")]
-    upload_ttl_secs: u64,
+    #[serde(
+        default = "default_download_ttl",
+        deserialize_with = "deserialize_duration"
+    )]
+    download_ttl: Duration,
+    #[serde(
+        default = "default_upload_ttl",
+        deserialize_with = "deserialize_duration"
+    )]
+    upload_ttl: Duration,
     #[serde(default = "default_max_inline_image_bytes")]
     max_inline_image_bytes: usize,
     #[serde(default = "default_max_concurrent_transfers")]
@@ -381,8 +394,11 @@ pub struct RawFilesConfig {
     multipart_chunks_per_part: u32,
     #[serde(default = "default_max_proxied_chunks_per_part")]
     max_proxied_chunks_per_part: u32,
-    #[serde(default = "default_multipart_session_ttl_secs")]
-    multipart_session_ttl_secs: u64,
+    #[serde(
+        default = "default_multipart_session_ttl",
+        deserialize_with = "deserialize_duration"
+    )]
+    multipart_session_ttl: Duration,
     #[serde(default = "default_max_open_uploads_per_user")]
     max_open_uploads_per_user: usize,
     #[serde(default)]
@@ -398,8 +414,8 @@ impl Default for RawFilesConfig {
             inline_threshold_bytes: 0,
             max_blob_bytes: default_max_blob_bytes(),
             max_direct_upload_bytes: default_max_direct_upload_bytes(),
-            download_ttl_secs: default_download_ttl_secs(),
-            upload_ttl_secs: default_upload_ttl_secs(),
+            download_ttl: default_download_ttl(),
+            upload_ttl: default_upload_ttl(),
             max_inline_image_bytes: default_max_inline_image_bytes(),
             max_concurrent_transfers: default_max_concurrent_transfers(),
             allow_inline_images: default_allow_inline_images(),
@@ -407,7 +423,7 @@ impl Default for RawFilesConfig {
             upload_cutoff_bytes: default_upload_cutoff_bytes(),
             multipart_chunks_per_part: default_multipart_chunks_per_part(),
             max_proxied_chunks_per_part: default_max_proxied_chunks_per_part(),
-            multipart_session_ttl_secs: default_multipart_session_ttl_secs(),
+            multipart_session_ttl: default_multipart_session_ttl(),
             max_open_uploads_per_user: default_max_open_uploads_per_user(),
             multipart_strict_mime_allowlist: false,
         }
@@ -425,8 +441,8 @@ pub struct FilesConfig {
     pub inline_threshold_bytes: u64,
     pub max_blob_bytes: u64,
     pub max_direct_upload_bytes: usize,
-    pub download_ttl_secs: u64,
-    pub upload_ttl_secs: u64,
+    pub download_ttl: Duration,
+    pub upload_ttl: Duration,
     pub max_inline_image_bytes: usize,
     pub max_concurrent_transfers: usize,
     pub allow_inline_images: bool,
@@ -434,7 +450,7 @@ pub struct FilesConfig {
     pub upload_cutoff_bytes: u64,
     pub multipart_chunks_per_part: u32,
     pub max_proxied_chunks_per_part: u32,
-    pub multipart_session_ttl_secs: u64,
+    pub multipart_session_ttl: Duration,
     pub max_open_uploads_per_user: usize,
     pub multipart_strict_mime_allowlist: bool,
 }
@@ -1047,19 +1063,22 @@ pub fn resolve_raw_files(raw: RawFilesConfig, mode: FilesValidationMode) -> Resu
             raw.multipart_chunks_per_part
         );
     }
-    if !(MIN_MULTIPART_SESSION_TTL_SECS..=MAX_MULTIPART_SESSION_TTL_SECS)
-        .contains(&raw.multipart_session_ttl_secs)
-    {
+    let multipart_session_ttl = raw.multipart_session_ttl;
+    if !(MIN_MULTIPART_SESSION_TTL..=MAX_MULTIPART_SESSION_TTL).contains(&multipart_session_ttl) {
         anyhow::bail!(
-            "files.multipart_session_ttl_secs must be between {MIN_MULTIPART_SESSION_TTL_SECS} and {MAX_MULTIPART_SESSION_TTL_SECS}"
+            "files.multipart_session_ttl must be between {}s and {}s",
+            MIN_MULTIPART_SESSION_TTL.as_secs(),
+            MAX_MULTIPART_SESSION_TTL.as_secs()
         );
     }
-    if !(1..=MAX_DOWNLOAD_TTL_SECS).contains(&raw.download_ttl_secs) {
+    let download_ttl = raw.download_ttl;
+    if !(Duration::from_secs(1)..=MAX_DOWNLOAD_TTL).contains(&download_ttl) {
         anyhow::bail!(
-            "files.download_ttl_secs ({}) must be between 1 and {MAX_DOWNLOAD_TTL_SECS}",
-            raw.download_ttl_secs
+            "files.download_ttl ({download_ttl:?}) must be between 1s and {}s",
+            MAX_DOWNLOAD_TTL.as_secs()
         );
     }
+    let upload_ttl = raw.upload_ttl;
     if raw.max_open_uploads_per_user == 0 || raw.max_open_uploads_per_user > 100 {
         anyhow::bail!("files.max_open_uploads_per_user must be between 1 and 100");
     }
@@ -1160,8 +1179,8 @@ pub fn resolve_raw_files(raw: RawFilesConfig, mode: FilesValidationMode) -> Resu
                             provider_max_part_bytes,
                             provider_max_object_bytes,
                             sse,
-                            request_timeout_secs,
-                            connect_timeout_secs,
+                            request_timeout,
+                            connect_timeout,
                             encryption,
                         } = *raw_s3;
                         let canonical_endpoint =
@@ -1175,11 +1194,11 @@ pub fn resolve_raw_files(raw: RawFilesConfig, mode: FilesValidationMode) -> Resu
                                 .with_context(|| format!("invalid {label}.prefix: {p:?}"))?,
                             None => S3Prefix::default(),
                         };
-                        if request_timeout_secs == 0 {
-                            anyhow::bail!("{label}.request_timeout_secs must be >= 1");
+                        if request_timeout.is_zero() {
+                            anyhow::bail!("{label}.request_timeout must be > 0");
                         }
-                        if connect_timeout_secs == 0 {
-                            anyhow::bail!("{label}.connect_timeout_secs must be >= 1");
+                        if connect_timeout.is_zero() {
+                            anyhow::bail!("{label}.connect_timeout must be > 0");
                         }
                         if let Some(cutoff) = upload_cutoff_bytes
                             && (cutoff == 0 || cutoff > MAX_UPLOAD_CUTOFF_BYTES)
@@ -1202,8 +1221,8 @@ pub fn resolve_raw_files(raw: RawFilesConfig, mode: FilesValidationMode) -> Resu
                             provider_max_part_bytes,
                             provider_max_object_bytes,
                             sse,
-                            request_timeout_secs,
-                            connect_timeout_secs,
+                            request_timeout,
+                            connect_timeout,
                             encryption,
                         };
 
@@ -1300,8 +1319,8 @@ pub fn resolve_raw_files(raw: RawFilesConfig, mode: FilesValidationMode) -> Resu
         inline_threshold_bytes: raw.inline_threshold_bytes,
         max_blob_bytes: raw.max_blob_bytes,
         max_direct_upload_bytes: raw.max_direct_upload_bytes,
-        download_ttl_secs: raw.download_ttl_secs,
-        upload_ttl_secs: raw.upload_ttl_secs,
+        download_ttl,
+        upload_ttl,
         max_inline_image_bytes: raw.max_inline_image_bytes,
         max_concurrent_transfers: raw.max_concurrent_transfers,
         allow_inline_images: raw.allow_inline_images,
@@ -1309,7 +1328,7 @@ pub fn resolve_raw_files(raw: RawFilesConfig, mode: FilesValidationMode) -> Resu
         upload_cutoff_bytes: raw.upload_cutoff_bytes,
         multipart_chunks_per_part: raw.multipart_chunks_per_part,
         max_proxied_chunks_per_part: raw.max_proxied_chunks_per_part,
-        multipart_session_ttl_secs: raw.multipart_session_ttl_secs,
+        multipart_session_ttl,
         max_open_uploads_per_user: raw.max_open_uploads_per_user,
         multipart_strict_mime_allowlist: raw.multipart_strict_mime_allowlist,
     })

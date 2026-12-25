@@ -40,7 +40,7 @@ pub use self::session::{
     WebSessionUser, compute_pkce_s256, decode_identity_id, encode_identity_id,
     generate_random_token, hash_token,
 };
-use self::session::{AUTH_TX_TTL_SECS, INVITE_CSRF_TTL_SECS};
+use self::session::{AUTH_TX_TTL, INVITE_CSRF_TTL};
 
 /// Shared external-AS Resource Server, OIDC RP BFF, Back-Channel Logout, and Invite state.
 pub struct OAuthState {
@@ -193,7 +193,7 @@ impl OAuthState {
         AuthCookie::WebSession.build_set(
             self.is_https(),
             raw_token,
-            self.config.auth.sessions.absolute_ttl_secs,
+            self.config.auth.sessions.absolute_ttl,
         )
     }
 
@@ -202,7 +202,7 @@ impl OAuthState {
     }
 
     pub fn build_auth_tx_cookie(&self, raw_tx: &str) -> String {
-        AuthCookie::AuthTx.build_set(self.is_https(), raw_tx, AUTH_TX_TTL_SECS)
+        AuthCookie::AuthTx.build_set(self.is_https(), raw_tx, AUTH_TX_TTL)
     }
 
     pub fn build_clear_auth_tx_cookie(&self) -> String {
@@ -210,7 +210,7 @@ impl OAuthState {
     }
 
     pub fn build_invite_csrf_cookie(&self, csrf_token: &str) -> String {
-        AuthCookie::InviteCsrf.build_set(self.is_https(), csrf_token, INVITE_CSRF_TTL_SECS)
+        AuthCookie::InviteCsrf.build_set(self.is_https(), csrf_token, INVITE_CSRF_TTL)
     }
 
     pub fn build_clear_invite_csrf_cookie(&self) -> String {

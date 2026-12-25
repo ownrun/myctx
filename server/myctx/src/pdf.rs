@@ -141,7 +141,7 @@ impl Extractor {
             user,
             scopes.clone(),
             "pdf-worker".into(),
-            pools.file_statement_timeout_ms(),
+            pools.file_statement_timeout(),
         );
         let after = cursor.map(FileUuid::into_uuid);
         let (skip_ids, skip_checksums): (Vec<Uuid>, Vec<String>) = unreadable
@@ -221,7 +221,7 @@ impl Extractor {
             scopes,
             "pdf-worker".into(),
             Some("Index file text".into()),
-            pools.file_statement_timeout_ms(),
+            pools.file_statement_timeout(),
         );
         let inserted = pools
             .with_user_tx(&write, move |tx| {

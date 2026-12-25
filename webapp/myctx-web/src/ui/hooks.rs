@@ -2,6 +2,7 @@ use std::cell::Cell;
 use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::time::Duration;
 
 use leptos::prelude::*;
 use wasm_bindgen::closure::Closure;
@@ -420,7 +421,7 @@ impl Drop for JsTimeoutHandle {
 
 /// Schedule a one-shot browser timeout returning a `JsTimeoutHandle` that preserves full JS
 /// timer IDs and cancels automatically on `.clear()` or drop.
-pub(crate) fn set_js_timeout<F>(cb: F, delay_ms: u32) -> Option<JsTimeoutHandle>
+pub(crate) fn set_js_timeout<F>(cb: F, delay: Duration) -> Option<JsTimeoutHandle>
 where
     F: FnOnce() + 'static,
 {
@@ -436,6 +437,7 @@ where
             f();
         }
     }) as Box<dyn FnMut()>);
+    let delay_ms = u32::try_from(delay.as_millis()).unwrap_or(u32::MAX);
     let id = set_fn
         .call2(
             &window,
@@ -480,7 +482,7 @@ impl TimerSlot {
         });
     }
 
-    pub fn schedule<F>(self, delay_ms: u32, cb: F)
+    pub fn schedule<F>(self, delay: Duration, cb: F)
     where
         F: FnOnce() + 'static,
     {
@@ -500,7 +502,7 @@ impl TimerSlot {
                     });
                     cb();
                 },
-                delay_ms,
+                delay,
             );
         });
     }

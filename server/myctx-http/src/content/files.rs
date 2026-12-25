@@ -383,7 +383,7 @@ async fn get_api_content_file(
             session.user_id,
             EffectiveScopes::console_full(),
             AUDIT_ACTOR_UI.to_string(),
-            state.pools.file_statement_timeout_ms(),
+            state.pools.file_statement_timeout(),
         );
         let bytes_res = if let Some(current) = history_of {
             load_inline_file_version(&state.pools, &file_tx_ctx, file_id, current).await
@@ -498,7 +498,7 @@ async fn get_api_content_file_text(
             session.user_id,
             EffectiveScopes::console_full(),
             AUDIT_ACTOR_UI.to_string(),
-            state.pools.file_statement_timeout_ms(),
+            state.pools.file_statement_timeout(),
         );
         let chunk_res = load_inline_file_preview(
             &state.pools,

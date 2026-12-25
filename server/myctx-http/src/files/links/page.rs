@@ -3,7 +3,7 @@ use std::sync::Arc;
 use axum::extract::{Path, State};
 use axum::http::StatusCode;
 use axum::response::{Html, IntoResponse, Response};
-use jiff::Timestamp;
+use jiff::{SignedDuration, Timestamp};
 use myctx_core::error::AppError;
 use myctx_core::types::{UploadState, UploadTarget};
 use myctx_core::validated::ShortDescription;
@@ -17,7 +17,7 @@ use crate::http_util::escape_html;
 const UPLOAD_PAGE_TEMPLATE: &str = include_str!("upload_page.html");
 
 pub struct UploadPageRenderParams<'a> {
-    pub remaining_mins: i64,
+    pub remaining: SignedDuration,
     pub max_label: &'a str,
     pub format_hint: &'a str,
     pub replace_notice: &'a str,
@@ -30,9 +30,10 @@ pub struct UploadPageRenderParams<'a> {
 }
 
 pub fn render_upload_page(params: &UploadPageRenderParams<'_>) -> String {
+    let remaining_mins = params.remaining.as_mins().max(1);
     UPLOAD_PAGE_TEMPLATE
         .trim_end_matches('\n')
-        .replace("{{REMAINING_MINS}}", &params.remaining_mins.to_string())
+        .replace("{{REMAINING_MINS}}", &remaining_mins.to_string())
         .replace("{{MAX_LABEL}}", params.max_label)
         .replace("{{FORMAT_HINT}}", params.format_hint)
         .replace("{{REPLACE_NOTICE}}", params.replace_notice)
@@ -111,11 +112,7 @@ pub async fn get_upload_page(
     let script_nonce = generate_nonce_128();
     let max_bytes = state.config.files.max_blob_bytes;
     let max_label = format_bytes(max_bytes);
-    let remaining_mins = cap
-        .expires_at
-        .duration_since(Timestamp::now())
-        .as_mins()
-        .max(1);
+    let remaining = cap.expires_at.duration_since(Timestamp::now());
     let multipart_enabled = state.transfers.is_s3_default_store();
     let upload_cutoff_bytes = state.transfers.default_upload_cutoff_bytes();
     let strict_mime = state.config.files.multipart_strict_mime_allowlist;
@@ -139,7 +136,7 @@ pub async fn get_upload_page(
     };
 
     let html = render_upload_page(&UploadPageRenderParams {
-        remaining_mins,
+        remaining,
         max_label: &max_label,
         format_hint,
         replace_notice,

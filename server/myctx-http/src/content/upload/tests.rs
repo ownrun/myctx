@@ -772,14 +772,18 @@ async fn single_shot_encrypted_local_store_write_lock_and_inline_bypass() -> any
     let unreachable_pool = sqlx::postgres::PgPoolOptions::new()
         .acquire_timeout(Duration::from_millis(200))
         .connect_lazy("postgres://myctx_mcp:pw@127.0.0.1:1/context")?;
-    let failing_pools =
-        DbPools::from_pools(unreachable_pool.clone(), unreachable_pool, 5_000, 30_000);
+    let failing_pools = DbPools::from_pools(
+        unreachable_pool.clone(),
+        unreachable_pool,
+        Duration::from_secs(5),
+        Duration::from_secs(30),
+    );
     let write_ctx = TxContext::read_write(
         myctx_core::validated::UserId::from_non_nil(Uuid::now_v7())?,
         EffectiveScopes::console_full(),
         AUDIT_ACTOR_UI.to_string(),
         Some(parsed_for_commit_err.reason.clone()),
-        30_000,
+        Duration::from_secs(30),
     );
 
     let commit_err = commit_single_shot_upload(

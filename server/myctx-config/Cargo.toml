@@ -9,6 +9,7 @@ description = "Configuration parsing, validation, and runtime prerequisite check
 anyhow = { workspace = true }
 base16ct = { workspace = true }
 base64 = { workspace = true }
+jiff = { workspace = true }
 myctx-types = { workspace = true }
 secrecy = { workspace = true }
 serde = { workspace = true }

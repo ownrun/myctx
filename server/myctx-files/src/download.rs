@@ -161,7 +161,7 @@ impl FilesState {
             cap.scopes,
             cap.actor,
             Some("Approved file download".into()),
-            self.pools.file_statement_timeout_ms(),
+            self.pools.file_statement_timeout(),
         );
         ctx.secret_client = Some(approval.client);
         let file_id = cap.file_id;

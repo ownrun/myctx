@@ -1,3 +1,5 @@
+use std::time::Duration;
+
 use leptos::prelude::*;
 use myctx_types::DocumentUuid;
 use myctx_wire::Timestamp;
@@ -179,7 +181,7 @@ pub(super) fn FeedCustomizeForm(state: FeedState, hit: EmailFeedHitView) -> impl
                                     state.set_doc_search_error.set(None);
                                     return;
                                 }
-                                state.doc_search_timer.schedule(200, move || {
+                                state.doc_search_timer.schedule(Duration::from_millis(200), move || {
                                     state.run_doc_search(next_q);
                                 });
                             })

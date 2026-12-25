@@ -3,10 +3,9 @@ use std::time::Duration;
 use anyhow::{Context as _, Result};
 use myctx_blobs::s3::S3Error;
 use myctx_core::config::{
-    DEFAULT_S3_CONNECT_TIMEOUT_SECS, DEFAULT_S3_PROVIDER_MAX_OBJECT_BYTES,
-    DEFAULT_S3_PROVIDER_MAX_PART_BYTES, DEFAULT_S3_REQUEST_TIMEOUT_SECS, EncryptionMode,
-    FilesConfig, GenerationConfig, RecipientPolicy, S3SseMode, S3StoreConfig,
-    StoreEncryptionConfig,
+    DEFAULT_S3_CONNECT_TIMEOUT, DEFAULT_S3_PROVIDER_MAX_OBJECT_BYTES,
+    DEFAULT_S3_PROVIDER_MAX_PART_BYTES, DEFAULT_S3_REQUEST_TIMEOUT, EncryptionMode, FilesConfig,
+    GenerationConfig, RecipientPolicy, S3SseMode, S3StoreConfig, StoreEncryptionConfig,
 };
 use myctx_core::error::{AppError, McpErrorCode, UploadErrorCode};
 use myctx_core::validated::{
@@ -38,8 +37,8 @@ fn test_s3_config(
         provider_max_part_bytes: max_part,
         provider_max_object_bytes: max_obj,
         sse: S3SseMode::None,
-        request_timeout_secs: DEFAULT_S3_REQUEST_TIMEOUT_SECS,
-        connect_timeout_secs: DEFAULT_S3_CONNECT_TIMEOUT_SECS,
+        request_timeout: DEFAULT_S3_REQUEST_TIMEOUT,
+        connect_timeout: DEFAULT_S3_CONNECT_TIMEOUT,
         encryption: StoreEncryptionConfig {
             mode: EncryptionMode::Encrypted,
             store_id: Some(store_id),

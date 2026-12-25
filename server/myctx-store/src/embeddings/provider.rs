@@ -104,7 +104,7 @@ pub(super) fn describe(backend: &EmbeddingBackend) -> (&'static str, &str) {
 pub struct ProviderCheck {
     pub provider: &'static str,
     pub model: String,
-    pub query_ms: u128,
+    pub query_duration: Duration,
     /// Whether the vectors match BGE-M3. None for any other model.
     pub same_model: Option<bool>,
 }
@@ -130,7 +130,7 @@ pub async fn check_provider(backend: &EmbeddingBackend) -> Result<ProviderCheck>
     let query = backend
         .encode(&["How long does a passport renewal take?"], deadline)
         .await?;
-    let query_ms = started.elapsed().as_millis();
+    let query_duration = started.elapsed();
     let texts = [answer, "Oil the bicycle chain once a month.", &long];
     let passages = backend.encode(&texts, deadline).await?;
     let (provider, model) = describe(backend);
@@ -143,7 +143,7 @@ pub async fn check_provider(backend: &EmbeddingBackend) -> Result<ProviderCheck>
     Ok(ProviderCheck {
         provider,
         model: model.into(),
-        query_ms,
+        query_duration,
         same_model,
     })
 }

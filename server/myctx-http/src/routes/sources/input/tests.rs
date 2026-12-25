@@ -58,7 +58,10 @@ fn parse_source_payload_validates_fields_and_password_requirement() -> anyhow::R
     assert_eq!(parsed_cfg.folders, vec!["INBOX", "receipts"]);
     assert_eq!(parsed_cfg.sender_rules.len(), 2);
     assert_eq!(parsed_cfg.max_initial_messages, 25);
-    assert_eq!(parsed_cfg.poll_interval_secs, 600);
+    assert_eq!(
+        parsed_cfg.poll_interval,
+        std::time::Duration::from_secs(600)
+    );
     assert_eq!(parsed_cfg.sync_mode, SyncMode::Manual);
     assert!(parsed_cfg.save_attachments);
     assert!(!parsed_cfg.only_matching_rules);
@@ -164,7 +167,7 @@ fn connection_endpoint_changed_cases(
         only_matching_rules: false,
         save_attachments: true,
         max_initial_messages: 50,
-        poll_interval_secs: 300,
+        poll_interval: std::time::Duration::from_secs(300),
         sync_mode: SyncMode::Auto,
     };
     let mut next = base.clone();
@@ -172,7 +175,7 @@ fn connection_endpoint_changed_cases(
     next.port = next_port;
     next.tls_mode = next_tls;
     next.folders.push("Archive".to_string());
-    next.poll_interval_secs = 600;
+    next.poll_interval = std::time::Duration::from_secs(600);
     assert_eq!(base.endpoint_changed(&next), expected);
 }
 

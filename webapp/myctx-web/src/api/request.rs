@@ -24,7 +24,7 @@ pub enum RouteGroup {
     Api,
     /// Slow external-source routes (server timeout in `server/myctx-http/src/routes/sources.rs`).
     Slow,
-    /// File transfers and multipart uploads (configurable server `file_request_timeout_secs`).
+    /// File transfers and multipart uploads (configurable server `file_request_timeout`).
     File,
 }
 
@@ -32,7 +32,7 @@ pub enum RouteGroup {
 ///
 /// Defaults intentionally sit slightly above the server-side timeouts so the server's
 /// structured `408` normally arrives first and post-timeout reconciliation GETs do not
-/// race active server writes. `file` defaults to `None` because `file_request_timeout_secs`
+/// race active server writes. `file` defaults to `None` because `file_request_timeout`
 /// is deployment-configurable on the server.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct TimeoutPolicy {

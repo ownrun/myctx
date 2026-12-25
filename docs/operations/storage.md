@@ -52,7 +52,7 @@ After an interrupted `init` or a lost snippet:
 
    Docker Compose (from `examples/integrations/docker/`): run `docker compose config -q`, then prefix both with `docker compose run --rm --no-deps`.
 5. Replace the bootstrap encryption block with the printed snippet; archive a copy.
-6. Apply [`lifecycle-versioned.json`](../../examples/integrations/s3/lifecycle-versioned.json) (versioned buckets) or [`lifecycle-r2.json`](../../examples/integrations/s3/lifecycle-r2.json) (unversioned). Match `Prefix` to your store and keep `DaysAfterInitiation` strictly longer than `files.multipart_session_ttl_secs`.
+6. Apply [`lifecycle-versioned.json`](../../examples/integrations/s3/lifecycle-versioned.json) (versioned buckets) or [`lifecycle-r2.json`](../../examples/integrations/s3/lifecycle-r2.json) (unversioned). Match `Prefix` to your store and keep `DaysAfterInitiation` strictly longer than `files.multipart_session_ttl`.
 7. Run `myctx doctor`, start the service, and test an upload and offline recovery before storing irreplaceable files.
 
 <a name="maintain-encrypted-stores"></a>

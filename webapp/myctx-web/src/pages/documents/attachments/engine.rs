@@ -18,7 +18,7 @@ use super::run_tracker::{
 use crate::api::upload::{
     AttachmentUploadMode, COMPLETION_ABORT_CONFLICT_WARNING, MAX_PART_RETRIES, PendingInitAction,
     SINGLE_SHOT_CANCEL_WARNING, StatusFailureAction, StoredMultipartSession, UploadPhase,
-    can_upload_attachment, classify_status_failure, compute_retry_delay_ms,
+    can_upload_attachment, classify_status_failure, compute_retry_delay,
     is_completion_abort_conflict, is_lease_retry_code, is_retryable_http_status,
     is_terminal_upload_http_status, list_stored_sessions_for_document, load_stored_sessions,
     remove_stored_session, resolve_attachment_upload_mode, resolve_resumable_session,
@@ -1070,13 +1070,13 @@ impl UploadController {
                                 || lease_retry;
 
                             if retryable && attempt < MAX_PART_RETRIES {
-                                let delay = compute_retry_delay_ms(
+                                let delay = compute_retry_delay(
                                     attempt,
                                     err.retry_after.as_deref(),
                                     js_sys::Math::random(),
                                 );
                                 attempt += 1;
-                                let secs = delay.div_ceil(1000);
+                                let secs = delay.as_millis().div_ceil(1000);
                                 let kind_label = if err.timed_out {
                                     "Request timed out"
                                 } else if err.status == 0 {
@@ -1227,13 +1227,13 @@ impl UploadController {
                             || is_retryable_http_status(err.status)
                             || is_lease_retry_code(err.status, err.code.as_deref());
                         if retryable && complete_attempt < MAX_PART_RETRIES {
-                            let delay = compute_retry_delay_ms(
+                            let delay = compute_retry_delay(
                                 complete_attempt,
                                 err.retry_after.as_deref(),
                                 js_sys::Math::random(),
                             );
                             complete_attempt += 1;
-                            let secs = delay.div_ceil(1000);
+                            let secs = delay.as_millis().div_ceil(1000);
                             let _ = set_upload_state.try_update(|s| {
                                 s.status_note = Some(format!(
                                     "Finalizing temporarily busy; retrying in {secs}s..."

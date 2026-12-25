@@ -125,7 +125,7 @@ fn build_upload_capabilities(state: &ConsoleState) -> UploadCapabilitiesView {
 }
 
 fn require_fresh_auth(state: &ConsoleState, session: &WebSessionUser) -> Result<(), Response> {
-    if session.is_fresh(state.config.auth.sessions.fresh_auth_ttl_secs) {
+    if session.is_fresh(state.config.auth.sessions.fresh_auth_ttl) {
         return Ok(());
     }
     let provider_id = session
@@ -279,7 +279,7 @@ async fn get_api_auth(
         .collect();
     let audit_log: Vec<AuthAuditEntryView> =
         audit_rows.into_iter().map(auth_audit_entry_view).collect();
-    let fresh_auth_until = session.fresh_auth_until(state.config.auth.sessions.fresh_auth_ttl_secs);
+    let fresh_auth_until = session.fresh_auth_until(state.config.auth.sessions.fresh_auth_ttl);
 
     Ok(api_json(
         StatusCode::OK,
@@ -352,7 +352,7 @@ async fn get_api_me(State(state): State<Arc<ConsoleState>>, headers: HeaderMap) 
         (
             Some(SourceDefaultsView {
                 max_initial_messages: state.config.sources.max_initial_messages,
-                poll_interval_secs: state.config.sources.default_poll_interval_secs,
+                poll_interval_secs: state.config.sources.default_poll_interval.as_secs(),
             }),
             views,
         )

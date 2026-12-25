@@ -1,3 +1,5 @@
+use std::time::Duration;
+
 use anyhow::{Context, Result};
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
@@ -38,9 +40,9 @@ pub const WEB_SESSION_COOKIE_NAME: &str = "lc_session";
 pub const AUTH_TX_COOKIE_NAME: &str = "lc_tx";
 pub const WEB_SESSION_TOKEN_PREFIX: &str = "lc_ws_";
 pub const AUTH_TX_TOKEN_PREFIX: &str = "lc_tx_";
-pub const AUTH_TX_TTL_SECS: u64 = 300;
-pub const INVITE_CSRF_TTL_SECS: u64 = 600;
-const SESSION_SLIDING_DEBOUNCE_SECS: i64 = 300;
+pub const AUTH_TX_TTL: Duration = Duration::from_secs(300);
+pub const INVITE_CSRF_TTL: Duration = Duration::from_secs(600);
+const SESSION_SLIDING_DEBOUNCE: SignedDuration = SignedDuration::from_secs(300);
 
 /// Typed first-party authentication cookies issued by the OIDC RP BFF.
 /// Enforces consistent `__Host-` prefix, `Path=/`, `HttpOnly`, `SameSite=Lax`, and `Secure`
@@ -64,8 +66,8 @@ impl AuthCookie {
         }
     }
 
-    pub fn build_set(self, is_https: bool, value: &str, max_age_secs: u64) -> String {
-        let max_age = i64::try_from(max_age_secs).unwrap_or(i64::MAX);
+    pub fn build_set(self, is_https: bool, value: &str, max_age: Duration) -> String {
+        let max_age = i64::try_from(max_age.as_secs()).unwrap_or(i64::MAX);
         Cookie::build((self.name(is_https), value))
             .http_only(true)
             .same_site(SameSite::Lax)
@@ -77,7 +79,7 @@ impl AuthCookie {
     }
 
     pub fn build_clear(self, is_https: bool) -> String {
-        self.build_set(is_https, "", 0)
+        self.build_set(is_https, "", Duration::ZERO)
     }
 }
 
@@ -159,14 +161,15 @@ impl WebSessionUser {
         &self.db_role
     }
 
-    /// Returns `true` when the session's `authenticated_at` is within `fresh_auth_ttl_secs`.
-    pub fn is_fresh(&self, fresh_auth_ttl_secs: u64) -> bool {
-        Timestamp::now() <= self.fresh_auth_until(fresh_auth_ttl_secs)
+    /// Returns `true` when the session's `authenticated_at` is within `fresh_auth_ttl`.
+    pub fn is_fresh(&self, fresh_auth_ttl: Duration) -> bool {
+        Timestamp::now() <= self.fresh_auth_until(fresh_auth_ttl)
     }
 
     /// Timestamp until which this session satisfies fresh-auth checks for sensitive mutations.
-    pub fn fresh_auth_until(&self, fresh_auth_ttl_secs: u64) -> Timestamp {
-        self.authenticated_at + SignedDuration::from_secs(fresh_auth_ttl_secs as i64)
+    pub fn fresh_auth_until(&self, fresh_auth_ttl: Duration) -> Timestamp {
+        let ttl = SignedDuration::try_from(fresh_auth_ttl).unwrap_or(SignedDuration::MAX);
+        self.authenticated_at + ttl
     }
 
     /// Constant-time CSRF token verification against the session's persisted secret.
@@ -209,7 +212,8 @@ pub async fn begin_oidc_browser_tx(
     let upstream_nonce = generate_random_token();
     let upstream_code_verifier = generate_random_token();
     let upstream_code_challenge = compute_pkce_s256(&upstream_code_verifier);
-    let expires_at = Timestamp::now() + SignedDuration::from_secs(AUTH_TX_TTL_SECS as i64);
+    let auth_tx_ttl = SignedDuration::try_from(AUTH_TX_TTL).unwrap_or(SignedDuration::MAX);
+    let expires_at = Timestamp::now() + auth_tx_ttl;
 
     let new_tx = NewAuthTransaction {
         id: AuthTxUuid::now_v7(),
@@ -227,7 +231,7 @@ pub async fn begin_oidc_browser_tx(
     };
     let _ = state.repo.create_auth_tx(&new_tx).await?;
 
-    let max_age = require_fresh_auth.then_some(state.config.auth.sessions.fresh_auth_ttl_secs);
+    let max_age = require_fresh_auth.then_some(state.config.auth.sessions.fresh_auth_ttl);
     let url = build_oidc_authorize_url(
         state,
         &provider.config,
@@ -248,7 +252,7 @@ fn build_oidc_authorize_url(
     upstream_state: &str,
     upstream_nonce: &str,
     upstream_code_challenge: &str,
-    max_age_secs: Option<u64>,
+    max_age: Option<Duration>,
 ) -> Result<Url> {
     let base = state.config.server.public_base_url_trimmed();
     let callback = format!("{base}/oauth/callback");
@@ -265,8 +269,8 @@ fn build_oidc_authorize_url(
             .append_pair("nonce", upstream_nonce)
             .append_pair("code_challenge", upstream_code_challenge)
             .append_pair("code_challenge_method", "S256");
-        if let Some(max_age) = max_age_secs {
-            qp.append_pair("max_age", &max_age.to_string());
+        if let Some(max_age) = max_age {
+            qp.append_pair("max_age", &max_age.as_secs().to_string());
         }
     }
     Ok(url)
@@ -385,8 +389,10 @@ impl OAuthState {
         if let Some(prov) = provider
             && prov.config.registration == ProviderRegistrationMode::Group
         {
-            let recheck_secs = self.config.auth.sessions.eligibility_recheck_ttl_secs as i64;
-            if now.duration_since(session.eligibility_checked_at).as_secs() > recheck_secs {
+            let recheck_ttl =
+                SignedDuration::try_from(self.config.auth.sessions.eligibility_recheck_ttl)
+                    .unwrap_or(SignedDuration::MAX);
+            if now.duration_since(session.eligibility_checked_at) > recheck_ttl {
                 let pid = prov.config.id_str().to_string();
                 let reauth_url = format!("/login?provider={pid}");
                 return Err(ConsoleSessionError::EligibilityRecheckRequired {
@@ -399,10 +405,10 @@ impl OAuthState {
         // Debounced 5-minute sliding extension (NEVER touches authenticated_at or eligibility_checked_at).
         let mut last_seen_at = session.last_seen_at;
         let mut idle_expires_at = session.idle_expires_at;
-        if now.duration_since(session.last_seen_at).as_secs() >= SESSION_SLIDING_DEBOUNCE_SECS {
-            let next_idle = (now
-                + SignedDuration::from_secs(self.config.auth.sessions.idle_ttl_secs as i64))
-            .min(session.absolute_expires_at);
+        if now.duration_since(session.last_seen_at) >= SESSION_SLIDING_DEBOUNCE {
+            let idle_ttl = SignedDuration::try_from(self.config.auth.sessions.idle_ttl)
+                .unwrap_or(SignedDuration::MAX);
+            let next_idle = (now + idle_ttl).min(session.absolute_expires_at);
             self.repo
                 .touch_web_session_row(session.id, now, next_idle)
                 .await;
