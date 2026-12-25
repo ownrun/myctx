@@ -1,12 +1,12 @@
 use std::collections::BTreeMap;
 
-use myctx_http_client::ApiClientError;
 use myctx_text::markdown::HeadingEntry;
 use myctx_types::SourcePrefix;
-use myctx_ui::format_relative_past;
 use uuid::Uuid;
 
+use crate::api::ApiClientError;
 use crate::editor::LocalDraftBackup;
+use crate::ui::format_relative_past;
 
 pub(super) const SECRET_AUTOHIDE_SECS: u32 = 60;
 pub(super) const INSPECTOR_OPEN_STORAGE_KEY: &str = "lc_reader_inspector_open";
@@ -83,7 +83,7 @@ pub(super) fn save_local_draft(user_id: &str, id: Uuid, backup: &LocalDraftBacku
 
 pub(super) fn clear_local_draft(user_id: &str, id: Uuid) {
     if let Some(storage) = web_sys::window().and_then(|w| w.session_storage().ok().flatten()) {
-        myctx_ui::report_browser_error(
+        crate::ui::report_browser_error(
             storage.remove_item(&draft_storage_key(user_id, id)),
             "remove draft",
         );
@@ -107,7 +107,7 @@ pub fn clear_all_local_drafts() {
         .filter(|key| key.starts_with(LOCAL_DRAFT_PREFIX))
         .collect();
     keys.into_iter().for_each(|key| {
-        myctx_ui::report_browser_error(storage.remove_item(&key), "clear local draft on sign out");
+        crate::ui::report_browser_error(storage.remove_item(&key), "clear local draft on sign out");
     });
 }
 
@@ -136,7 +136,7 @@ pub(super) fn load_initial_inspector_open() -> bool {
 
 pub(super) fn save_inspector_open_pref(open: bool) {
     if let Some(storage) = web_sys::window().and_then(|w| w.local_storage().ok().flatten()) {
-        myctx_ui::report_browser_error(
+        crate::ui::report_browser_error(
             storage.set_item(INSPECTOR_OPEN_STORAGE_KEY, if open { "1" } else { "0" }),
             "save inspector state",
         );

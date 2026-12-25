@@ -3,7 +3,6 @@ use std::sync::atomic::Ordering;
 
 use leptos::prelude::*;
 use leptos::task::spawn_local;
-use myctx_http_client::ApiClientError;
 use myctx_types::{ExternalKey, SpaceName};
 use myctx_wire::content::DocumentsQuery;
 use myctx_wire::sources::{
@@ -22,6 +21,7 @@ use super::model::{
     paperless_preview_key, recompute_thread_aggregate, resolve_cached_external_key,
 };
 use super::state::FeedState;
+use crate::api::ApiClientError;
 use crate::routes::{FeedStatusFilter, FlashMessage, is_auth_redirect_error};
 
 impl FeedState {

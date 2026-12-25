@@ -4,10 +4,6 @@ use std::sync::atomic::Ordering;
 use leptos::ev;
 use leptos::prelude::*;
 use leptos::task::spawn_local;
-use myctx_http_client::upload::clear_stored_sessions;
-use myctx_http_client::{ApiClientError, ConsoleApi};
-use myctx_ui::hooks::focus_inline_filter_input;
-use myctx_ui::{GenCounter, TimerSlot, has_blocking_dialog, is_typing_target, trap_dialog_tab};
 use myctx_wire::agents::ApprovalDecision;
 use myctx_wire::auth::{AuthProviderView, MeResponse, UploadCapabilitiesView};
 use myctx_wire::content::{
@@ -21,12 +17,16 @@ use super::browser::{
     read_history_idx, read_initial_draft_token, read_initial_url_flash,
     replace_browser_route_indexed, set_document_title, strip_flash_params_preserve_url,
 };
+use crate::api::upload::clear_stored_sessions;
+use crate::api::{ApiClientError, ConsoleApi};
 use crate::pages::settings::sources::{BoundSourceDraft, bind_source_draft};
 use crate::routes::{
     ConsoleRoute, FlashKind, FlashMessage, SettingsRoute, SettingsTab, ThemeMode,
     is_auth_redirect_error, is_safe_external_nav_url,
 };
 use crate::search_preview::{DocumentFocusTarget, PreviewHandoffSlot};
+use crate::ui::focus_inline_filter_input;
+use crate::ui::{GenCounter, TimerSlot, has_blocking_dialog, is_typing_target, trap_dialog_tab};
 
 /// Shared read-only signal for coordinating overlays across the app shell.
 #[derive(Clone, Copy)]
@@ -340,7 +340,7 @@ impl AppState {
                         .count();
                     let _ = self.set_secret_pending_count.try_set(count);
                 }
-                res => myctx_ui::report_browser_error(res, "load pending secret approvals"),
+                res => crate::ui::report_browser_error(res, "load pending secret approvals"),
             }
         });
     }
@@ -375,7 +375,7 @@ impl AppState {
                             Ok(resp) => {
                                 let _ = self.set_auth_providers.try_set(resp.providers);
                             }
-                            res => myctx_ui::report_browser_error(res, "load sign-in providers"),
+                            res => crate::ui::report_browser_error(res, "load sign-in providers"),
                         }
                     });
                     None
@@ -538,7 +538,7 @@ impl AppState {
                 Ok(resp) => {
                     let _ = self.set_auth_providers.try_set(resp.providers);
                 }
-                res => myctx_ui::report_browser_error(res, "load sign-in providers"),
+                res => crate::ui::report_browser_error(res, "load sign-in providers"),
             }
         });
     }
@@ -554,7 +554,7 @@ impl AppState {
         if self.mobile_drawer_open.get_untracked() {
             self.set_mobile_drawer_open.set(false);
             if let Some(btn) = self.mobile_menu_btn_ref.get_untracked() {
-                myctx_ui::hooks::try_focus(&btn);
+                crate::ui::try_focus(&btn);
             }
         }
         if self.recent_documents.get_untracked().is_empty()
@@ -597,7 +597,7 @@ impl AppState {
         if self.mobile_drawer_open.get_untracked() {
             self.set_mobile_drawer_open.set(false);
             if let Some(btn) = self.mobile_menu_btn_ref.get_untracked() {
-                myctx_ui::hooks::try_focus(&btn);
+                crate::ui::try_focus(&btn);
             }
         }
         self.set_shortcuts_open.set(true);
@@ -676,7 +676,7 @@ impl AppState {
             if let Some(window) = web_sys::window()
                 && let Ok(history) = window.history()
             {
-                myctx_ui::report_browser_error(
+                crate::ui::report_browser_error(
                     history.go_with_delta(delta),
                     "update browser history",
                 );

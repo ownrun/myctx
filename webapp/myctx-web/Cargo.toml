@@ -8,13 +8,13 @@ description = "Leptos CSR WebAssembly console application for myctx"
 
 [dependencies]
 console_error_panic_hook = { workspace = true }
+gloo-net = { workspace = true }
 js-sys = { workspace = true }
 leptos = { workspace = true }
-myctx-http-client = { workspace = true }
 myctx-text = { workspace = true }
 myctx-types = { workspace = true }
-myctx-ui = { workspace = true }
 myctx-wire = { workspace = true }
+serde = { workspace = true }
 serde_json = { workspace = true }
 strum = { workspace = true }
 url = { workspace = true }
@@ -28,15 +28,19 @@ web-sys = { workspace = true, features = [
   "BeforeUnloadEvent",
   "Blob",
   "Clipboard",
+  "console",
   "DataTransfer",
   "Document",
+  "DomRect",
   "DragEvent",
   "Element",
   "Event",
   "EventTarget",
   "File",
   "FileList",
+  "FormData",
   "History",
+  "HtmlButtonElement",
   "HtmlElement",
   "HtmlInputElement",
   "HtmlSelectElement",
@@ -44,7 +48,12 @@ web-sys = { workspace = true, features = [
   "KeyboardEvent",
   "Location",
   "MediaQueryList",
+  "MouseEvent",
   "Navigator",
+  "Node",
+  "NodeList",
+  "RequestCredentials",
+  "RequestMode",
   "ScrollIntoViewOptions",
   "ScrollLogicalPosition",
   "Storage",

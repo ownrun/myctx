@@ -4,7 +4,6 @@ mod approvals;
 pub mod sources;
 
 use leptos::prelude::*;
-use myctx_http_client::{ApiClientError, ConsoleApi};
 use myctx_types::AgentId;
 use myctx_wire::sources::{SourceDefaultsView, SourceView};
 use uuid::Uuid;
@@ -13,6 +12,7 @@ use self::account::AccountSettingsView;
 use self::agents::AgentsSettingsView;
 use self::approvals::SecretApprovalsView;
 use self::sources::{BoundSourceDraft, SourcesSettingsView};
+use crate::api::{ApiClientError, ConsoleApi};
 use crate::routes::{FlashMessage, SettingsRoute, SettingsTab, ThemeMode};
 
 #[component]

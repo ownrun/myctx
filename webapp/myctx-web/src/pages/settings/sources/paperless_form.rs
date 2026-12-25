@@ -1,11 +1,11 @@
 use leptos::ev;
 use leptos::prelude::*;
-use myctx_ui::{FlashError, FlushRadioRow, Icon, IconName, IconSize, SectionHead};
 use myctx_wire::sources::{SourceDraftView, SourcePayload, SourceView};
 use uuid::Uuid;
 
 use super::model::*;
 use crate::app::ShellContext;
+use crate::ui::{FlashError, FlushRadioRow, Icon, IconName, IconSize, SectionHead};
 
 #[component]
 pub(super) fn PaperlessSourceEditor(
@@ -105,7 +105,7 @@ pub(super) fn PaperlessSourceEditor(
 
     Effect::new(move || {
         if focus_secret && let Some(el) = token_input_ref.get() {
-            myctx_ui::hooks::try_focus(&el);
+            crate::ui::try_focus(&el);
         }
     });
 

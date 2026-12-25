@@ -96,11 +96,11 @@ pub fn trap_dialog_tab(dialog: &web_sys::Element, ev: &web_sys::KeyboardEvent) {
     if ev.shift_key() {
         if matches!(active_in_list, None | Some(0)) {
             ev.prevent_default();
-            crate::hooks::try_focus(last);
+            crate::ui::hooks::try_focus(last);
         }
     } else if active_in_list.is_none() || active_in_list == Some(focusables.len() - 1) {
         ev.prevent_default();
-        crate::hooks::try_focus(first);
+        crate::ui::hooks::try_focus(first);
     }
 }
 
@@ -111,7 +111,7 @@ pub fn try_focus(el: &web_sys::HtmlElement) -> bool {
     }
     let result = el.focus();
     let focused = result.is_ok();
-    crate::report_browser_error(result, "focus element");
+    crate::ui::report_browser_error(result, "focus element");
     focused
 }
 
@@ -255,7 +255,7 @@ impl Default for FileDropTracker {
 }
 
 pub fn scroll_into_view_deferred(id: String) {
-    crate::report_browser_error(
+    crate::ui::report_browser_error(
         set_timeout_with_handle(
             move || {
                 if let Some(el) = web_sys::window()
@@ -277,7 +277,7 @@ pub fn restore_focus_deferred(target: Option<web_sys::HtmlElement>) {
     let Some(el) = target else {
         return;
     };
-    crate::report_browser_error(
+    crate::ui::report_browser_error(
         set_timeout_with_handle(
             move || {
                 try_focus(&el);
@@ -310,7 +310,7 @@ pub(crate) fn restore_focus_or_fallback_deferred(target: Option<web_sys::HtmlEle
             && let Ok(html_el) = fallback.dyn_into::<web_sys::HtmlElement>()
         {
             if !html_el.has_attribute("tabindex") {
-                crate::report_browser_error(
+                crate::ui::report_browser_error(
                     html_el.set_attribute("tabindex", "-1"),
                     "make the fallback focusable",
                 );
@@ -404,7 +404,7 @@ impl JsTimeoutHandle {
             && let Ok(clear_val) = js_sys::Reflect::get(&window, &JsValue::from_str("clearTimeout"))
             && let Ok(clear_fn) = clear_val.dyn_into::<js_sys::Function>()
         {
-            crate::report_browser_error(clear_fn.call1(&window, &self.id), "clear timeout");
+            crate::ui::report_browser_error(clear_fn.call1(&window, &self.id), "clear timeout");
         }
     }
 }

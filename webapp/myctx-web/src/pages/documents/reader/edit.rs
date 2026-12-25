@@ -3,12 +3,7 @@ use std::sync::atomic::Ordering;
 use leptos::ev;
 use leptos::prelude::*;
 use leptos::task::spawn_local;
-use myctx_http_client::{ApiClientError, ConsoleApi};
 use myctx_types::{DocumentTitle, Tag};
-use myctx_ui::{
-    AliveGuard, ConfirmDialogSpec, ConfirmModal, FlashError, GenCounter, Icon, IconName, IconSize,
-    TimerSlot,
-};
 use myctx_wire::content::{ContentDocumentDetailResponse, UpdateContentDocumentRequest};
 use uuid::Uuid;
 
@@ -16,9 +11,14 @@ use super::model::{
     DocPanel, clear_local_draft, format_save_conflict_message, load_local_draft, save_local_draft,
 };
 use super::secret_bar::InlineSecretController;
+use crate::api::{ApiClientError, ConsoleApi};
 use crate::editor::{EditorState, LocalDraftBackup, SaveBanner};
 use crate::pages::documents::history::HistoryMode;
 use crate::routes::FlashMessage;
+use crate::ui::{
+    AliveGuard, ConfirmDialogSpec, ConfirmModal, FlashError, GenCounter, Icon, IconName, IconSize,
+    TimerSlot,
+};
 
 #[derive(Clone, Copy)]
 pub(super) struct EditorController {

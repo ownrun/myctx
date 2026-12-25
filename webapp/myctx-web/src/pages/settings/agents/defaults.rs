@@ -2,9 +2,10 @@ use std::sync::atomic::Ordering;
 
 use leptos::prelude::*;
 use leptos::task::spawn_local;
-use myctx_http_client::{ApiCall, ApiClientError, ConsoleApi};
-use myctx_ui::{AliveGuard, FlashError, ToggleSwitch};
 use myctx_wire::agents::NewAgentDefaults;
+
+use crate::api::{ApiCall, ApiClientError, ConsoleApi};
+use crate::ui::{AliveGuard, FlashError, ToggleSwitch};
 
 /// Lets a person start every new agent without access to any document.
 #[component]

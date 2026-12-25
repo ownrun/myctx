@@ -1,9 +1,11 @@
+mod api;
 mod app;
 mod components;
 mod editor;
 mod pages;
 mod routes;
 mod search_preview;
+mod ui;
 
 fn main() {
     console_error_panic_hook::set_once();

@@ -7,21 +7,21 @@ use std::sync::atomic::Ordering;
 use leptos::ev;
 use leptos::prelude::*;
 use leptos::task::spawn_local;
-use myctx_http_client::{ApiClientError, ConsoleApi};
 use myctx_types::{CircleName, ShortDescription, SpaceName, Username};
-use myctx_ui::{
-    AliveGuard, ConfirmDialogSpec, ConfirmModal, DropdownAlign, DropdownMenu, DropdownOption,
-    DropdownSize, DropdownVariant, EmptyState, FlashError, GenCounter, Icon, IconName, IconSize,
-    LoadingBox, MascotScene, SectionHead, ToggleSwitch,
-};
 use myctx_wire::circles::{
     AclRole, CreateCircleRequest, InviteCircleMemberRequest, RestoreCircleRequest, SetRoleRequest,
 };
 
 pub use self::model::CirclesCoordinator;
 use self::model::*;
+use crate::api::{ApiClientError, ConsoleApi};
 use crate::app::{AppOverlayState, ShellContext};
 use crate::routes::{CircleRouteTarget, FlashMessage};
+use crate::ui::{
+    AliveGuard, ConfirmDialogSpec, ConfirmModal, DropdownAlign, DropdownMenu, DropdownOption,
+    DropdownSize, DropdownVariant, EmptyState, FlashError, GenCounter, Icon, IconName, IconSize,
+    LoadingBox, MascotScene, SectionHead, ToggleSwitch,
+};
 
 #[component]
 pub fn CirclesView(
@@ -1174,7 +1174,7 @@ pub fn CirclesView(
                                                 href=href
                                                 class="btn btn-sm"
                                                 on:click=move |ev: ev::MouseEvent| {
-                                                    if !myctx_ui::consume_spa_click(&ev) {
+                                                    if !crate::ui::consume_spa_click(&ev) {
                                                         return;
                                                     }
                                                     on_open_space(sp.clone());

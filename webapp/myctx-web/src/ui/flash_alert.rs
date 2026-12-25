@@ -1,6 +1,6 @@
 use leptos::prelude::*;
 
-use crate::icon::{Icon, IconName, IconSize};
+use crate::ui::icon::{Icon, IconName, IconSize};
 
 /// Inline error flash banner with an alert icon, optional retry button, and optional dismiss button.
 #[component]

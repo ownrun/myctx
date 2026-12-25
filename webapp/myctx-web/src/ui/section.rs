@@ -1,6 +1,6 @@
 use leptos::prelude::*;
 
-use crate::mascot::{FolderMascot, MascotScene};
+use crate::ui::mascot::{FolderMascot, MascotScene};
 
 /// Inline status loading box (`<div class="loading-box" role="status">`).
 #[component]

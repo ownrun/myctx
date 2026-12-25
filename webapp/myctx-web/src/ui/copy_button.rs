@@ -2,8 +2,8 @@ use std::sync::atomic::Ordering;
 
 use leptos::prelude::*;
 
-use crate::hooks::{AliveGuard, GenCounter, TimerSlot};
-use crate::icon::{Icon, IconName, IconSize};
+use crate::ui::hooks::{AliveGuard, GenCounter, TimerSlot};
+use crate::ui::icon::{Icon, IconName, IconSize};
 
 pub const DEFAULT_COPY_FEEDBACK_MS: u32 = 1500;
 
@@ -62,7 +62,7 @@ impl CopyFeedback {
             on_error();
             return;
         };
-        crate::copy_to_clipboard(window.navigator().clipboard().write_text(text), move |ok| {
+        crate::ui::copy_to_clipboard(window.navigator().clipboard().write_text(text), move |ok| {
             if !alive_tok.load(Ordering::Acquire) || gen_arc.load(Ordering::Acquire) != my_gen {
                 return;
             }
@@ -126,7 +126,7 @@ impl KeyedCopyFeedback {
         };
         let set_copied_key = self.set_copied_key;
         let timer = self.timer;
-        crate::copy_to_clipboard(window.navigator().clipboard().write_text(text), move |ok| {
+        crate::ui::copy_to_clipboard(window.navigator().clipboard().write_text(text), move |ok| {
             if !alive_tok.load(Ordering::Acquire) || gen_arc.load(Ordering::Acquire) != my_gen {
                 return;
             }

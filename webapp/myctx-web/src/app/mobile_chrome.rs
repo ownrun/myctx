@@ -1,11 +1,11 @@
 use leptos::prelude::*;
-use myctx_ui::{Icon, IconName, IconSize, has_blocking_dialog};
 
 use super::auth_views::FlashBanner;
 use super::state::{AppState, SignedInSession};
 use crate::routes::{
     CircleRouteTarget, ConsoleRoute, SettingsRoute, SettingsTab, SourceRouteTarget,
 };
+use crate::ui::{Icon, IconName, IconSize, has_blocking_dialog};
 
 #[component]
 pub(super) fn MobileTopbar(

@@ -10,12 +10,6 @@ use std::time::Duration;
 use leptos::ev;
 use leptos::prelude::*;
 use leptos::task::spawn_local;
-use myctx_http_client::{ApiClientError, ConsoleApi};
-use myctx_ui::{
-    AliveGuard, ConfirmDialogSpec, ConfirmModal, CopyButton, FlashError, GenCounter, Icon,
-    IconName, IconSize, KeyedCopyFeedback, LoadingBox, SectionHead, format_relative_past_ts,
-    format_ts_iso,
-};
 use myctx_wire::agents::SecretApprovalView;
 use myctx_wire::content::{
     ContentDocumentDetailResponse, PutSecretRequest, SecretRevealRequest, SecretRevealResponse,
@@ -28,7 +22,13 @@ use self::model::{
     granted_agents_by_field, secret_data_to_rows, validate_secret_rows,
 };
 use self::reads::SecretReads;
+use crate::api::{ApiClientError, ConsoleApi};
 use crate::routes::FlashMessage;
+use crate::ui::{
+    AliveGuard, ConfirmDialogSpec, ConfirmModal, CopyButton, FlashError, GenCounter, Icon,
+    IconName, IconSize, KeyedCopyFeedback, LoadingBox, SectionHead, format_relative_past_ts,
+    format_ts_iso,
+};
 
 #[component]
 pub fn SecretPanel(
@@ -223,7 +223,7 @@ pub fn SecretPanel(
                             if err.requires_auth_redirect() {
                                 let _ = on_auth_err.try_run(err);
                             } else {
-                                myctx_ui::report_browser_error(
+                                crate::ui::report_browser_error(
                                     Err::<(), _>(err),
                                     "load secret approvals",
                                 );
@@ -477,7 +477,7 @@ pub fn SecretPanel(
             };
             let res = client.put_document_secret(d.id, &req).await;
             if !alive_tok.load(Ordering::Acquire) {
-                myctx_ui::report_browser_error(res, "restore document secret");
+                crate::ui::report_browser_error(res, "restore document secret");
                 return;
             }
             let _ = set_busy.try_set(false);

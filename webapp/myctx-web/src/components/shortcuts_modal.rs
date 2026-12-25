@@ -1,6 +1,7 @@
 use leptos::ev;
 use leptos::prelude::*;
-use myctx_ui::{
+
+use crate::ui::{
     Icon, IconName, IconSize, ModalShell, capture_active_element, restore_focus_deferred,
     trap_dialog_tab,
 };
@@ -65,7 +66,7 @@ pub fn ShortcutsModal(on_close: Callback<()>) -> impl IntoView {
 
     Effect::new(move || {
         if let Some(btn) = close_btn_ref.get() {
-            myctx_ui::hooks::try_focus(&btn);
+            crate::ui::try_focus(&btn);
         }
     });
 

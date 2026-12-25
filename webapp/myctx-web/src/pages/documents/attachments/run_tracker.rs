@@ -3,10 +3,6 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use leptos::prelude::*;
-use myctx_http_client::upload::{
-    LeasePollErrorClass, PendingInitAction, classify_lease_poll_error, compute_retry_delay_ms,
-};
-use myctx_http_client::{ApiClientError, ConsoleApi};
 use myctx_wire::content::MultipartStatusResponse;
 use uuid::Uuid;
 use wasm_bindgen::JsCast;
@@ -14,6 +10,10 @@ use wasm_bindgen::closure::Closure;
 use wasm_bindgen_futures::JsFuture;
 
 use super::model::{ActiveUploadKind, UploadAbortReason, UploadUiState};
+use crate::api::upload::{
+    LeasePollErrorClass, PendingInitAction, classify_lease_poll_error, compute_retry_delay_ms,
+};
+use crate::api::{ApiClientError, ConsoleApi};
 
 pub(super) trait AbortHandle {
     fn abort(&self);
@@ -188,7 +188,7 @@ pub(super) async fn sleep_abortable(ms: u32, signal: &web_sys::AbortSignal) -> b
             move || {
                 *timer_slot_for_timer.borrow_mut() = None;
                 if let Some(cb) = abort_cb_for_timer.borrow_mut().take() {
-                    myctx_ui::report_browser_error(
+                    crate::ui::report_browser_error(
                         sig_for_timer.remove_event_listener_with_callback(
                             "abort",
                             cb.as_ref().unchecked_ref(),
@@ -196,7 +196,7 @@ pub(super) async fn sleep_abortable(ms: u32, signal: &web_sys::AbortSignal) -> b
                         "remove abort listener",
                     );
                 }
-                myctx_ui::report_browser_error(
+                crate::ui::report_browser_error(
                     resolve_timer.call0(&wasm_bindgen::JsValue::NULL),
                     "finish upload delay",
                 );
@@ -204,7 +204,7 @@ pub(super) async fn sleep_abortable(ms: u32, signal: &web_sys::AbortSignal) -> b
             Duration::from_millis(u64::from(ms)),
         ) else {
             // Never leave the promise unsettled if timer registration fails.
-            myctx_ui::report_browser_error(
+            crate::ui::report_browser_error(
                 resolve.call0(&wasm_bindgen::JsValue::NULL),
                 "finish upload delay",
             );
@@ -220,13 +220,13 @@ pub(super) async fn sleep_abortable(ms: u32, signal: &web_sys::AbortSignal) -> b
                 h.clear();
             }
             if let Some(cb) = abort_cb_for_abort.borrow_mut().take() {
-                myctx_ui::report_browser_error(
+                crate::ui::report_browser_error(
                     sig_for_abort
                         .remove_event_listener_with_callback("abort", cb.as_ref().unchecked_ref()),
                     "remove abort listener",
                 );
             }
-            myctx_ui::report_browser_error(
+            crate::ui::report_browser_error(
                 resolve_abort.call0(&wasm_bindgen::JsValue::NULL),
                 "finish upload delay",
             );
@@ -240,13 +240,13 @@ pub(super) async fn sleep_abortable(ms: u32, signal: &web_sys::AbortSignal) -> b
             if let Some(h) = timer_slot.borrow_mut().take() {
                 h.clear();
             }
-            myctx_ui::report_browser_error(
+            crate::ui::report_browser_error(
                 resolve.call0(&wasm_bindgen::JsValue::NULL),
                 "finish upload delay",
             );
         }
     });
-    myctx_ui::report_browser_error(JsFuture::from(promise).await, "finish upload delay");
+    crate::ui::report_browser_error(JsFuture::from(promise).await, "finish upload delay");
     !signal.aborted()
 }
 
@@ -323,9 +323,8 @@ mod tests {
     use std::cell::{Cell, RefCell};
     use std::rc::Rc;
 
-    use myctx_http_client::upload::PendingInitAction;
-
     use super::{AbortHandle, RunTrackerCore, abort_run, defer_init_action, start_run_with};
+    use crate::api::upload::PendingInitAction;
     use crate::pages::documents::attachments::model::{ActiveUploadKind, UploadAbortReason};
 
     #[derive(Clone, Default)]

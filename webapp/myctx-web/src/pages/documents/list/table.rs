@@ -1,16 +1,16 @@
 use std::collections::BTreeSet;
 
 use leptos::prelude::*;
-use myctx_ui::{
-    Icon, IconName, IconSize, QuietCheckbox, clean_browse_snippet, format_relative_past_ts,
-    format_ts_iso,
-};
 use myctx_wire::content::{ContentDocumentSummary, SearchMatch};
 use uuid::Uuid;
 
 use super::bulk::BulkSelectState;
 use super::model::{DocTableEntry, MAX_BULK_SELECT, build_doc_table_entries, is_archivable_row};
 use crate::routes::FlashMessage;
+use crate::ui::{
+    Icon, IconName, IconSize, QuietCheckbox, clean_browse_snippet, format_relative_past_ts,
+    format_ts_iso,
+};
 
 #[component]
 pub(super) fn DocumentTable(

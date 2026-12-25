@@ -12,13 +12,8 @@ use std::sync::atomic::Ordering;
 
 use leptos::prelude::*;
 use leptos::task::spawn_local;
-use myctx_http_client::{ApiClientError, ConsoleApi};
 use myctx_text::email::extract_email_envelope;
 use myctx_types::SpaceName;
-use myctx_ui::{
-    AliveGuard, CopyFeedback, FileDropTracker, FilePreviewModal, FlashError, GenCounter, Icon,
-    IconName, IconSize, PreviewTarget, has_blocking_dialog, is_typing_target,
-};
 use myctx_wire::auth::UploadCapabilitiesView;
 use myctx_wire::content::{ContentDocumentDetailResponse, DocumentDetailQuery};
 use uuid::Uuid;
@@ -36,10 +31,15 @@ use super::attachments::AttachmentsPanel;
 use super::history::{HistoryMode, HistoryPanel};
 use super::relations::RelationsPanel;
 use super::secret::SecretPanel;
+use crate::api::{ApiClientError, ConsoleApi};
 use crate::app::AppOverlayState;
 use crate::editor::EditorState;
 use crate::routes::{ConsoleRoute, FeedStatusFilter, FlashMessage};
 use crate::search_preview::DocumentFocusTarget;
+use crate::ui::{
+    AliveGuard, CopyFeedback, FileDropTracker, FilePreviewModal, FlashError, GenCounter, Icon,
+    IconName, IconSize, PreviewTarget, has_blocking_dialog, is_typing_target,
+};
 
 #[component]
 pub fn DocumentReaderView(
@@ -513,7 +513,7 @@ pub fn DocumentReaderView(
             }
         });
     if let Some(doc) = web_sys::window().and_then(|w| w.document()) {
-        myctx_ui::report_browser_error(
+        crate::ui::report_browser_error(
             doc.add_event_listener_with_callback(
                 "keydown",
                 reader_keydown_closure.as_ref().unchecked_ref(),
@@ -528,7 +528,7 @@ pub fn DocumentReaderView(
             if let Some(cb) = slot.take()
                 && let Some(doc) = web_sys::window().and_then(|w| w.document())
             {
-                myctx_ui::report_browser_error(
+                crate::ui::report_browser_error(
                     doc.remove_event_listener_with_callback("keydown", cb.as_ref().unchecked_ref()),
                     "remove reader keydown listener",
                 );

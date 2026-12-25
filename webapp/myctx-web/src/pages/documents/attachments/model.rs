@@ -1,8 +1,7 @@
-use myctx_http_client::upload::{
-    PendingInitAction, SessionIdentity, StoredMultipartSession, UploadPhase,
-};
 use myctx_wire::content::ContentFileView;
 use uuid::Uuid;
+
+use crate::api::upload::{PendingInitAction, SessionIdentity, StoredMultipartSession, UploadPhase};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum ActiveUploadKind {

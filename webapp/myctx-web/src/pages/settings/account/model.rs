@@ -1,10 +1,10 @@
 use std::collections::HashSet;
 
-use myctx_ui::PendingConfirm;
 use myctx_wire::auth::{AuthAuditEntryView, AuthProviderView, UserIdentityView};
 use uuid::Uuid;
 
 use crate::routes::AuditFilter;
+use crate::ui::PendingConfirm;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) enum PendingAccountAction {

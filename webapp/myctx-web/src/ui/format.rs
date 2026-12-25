@@ -31,11 +31,6 @@ pub fn start_of_today_ms() -> f64 {
     .get_time()
 }
 
-#[cfg(not(target_arch = "wasm32"))]
-pub fn start_of_today_ms() -> f64 {
-    0.0
-}
-
 /// Format an ISO-8601 date prefix (`YYYY-MM-DD...`) as `"Jan 5"` or `"Jan 5, 2025"` when in a different year.
 pub fn format_short_date_with_year(iso: &str, current_year: Option<i32>) -> String {
     let trimmed = iso.trim();
@@ -199,13 +194,13 @@ pub fn format_email_date(raw: &str) -> String {
     ]
     .into_iter()
     .for_each(|(key, val)| {
-        crate::report_browser_error(
+        crate::ui::report_browser_error(
             js_sys::Reflect::set(&opts, &key.into(), &val.into()),
             "format email date option",
         );
     });
     if date.get_full_year() != now.get_full_year() {
-        crate::report_browser_error(
+        crate::ui::report_browser_error(
             js_sys::Reflect::set(&opts, &"year".into(), &"numeric".into()),
             "format email date option",
         );

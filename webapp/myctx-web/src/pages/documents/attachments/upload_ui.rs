@@ -1,13 +1,13 @@
 use leptos::ev;
 use leptos::prelude::*;
-use myctx_http_client::upload::{
-    PendingInitAction, UploadPhase, calculate_upload_progress, remove_stored_session,
-};
-use myctx_ui::{Icon, IconName, IconSize, SecretFileOption, format_bytes};
 use myctx_wire::content::ContentFileView;
 use wasm_bindgen::JsCast;
 
 use super::engine::UploadController;
+use crate::api::upload::{
+    PendingInitAction, UploadPhase, calculate_upload_progress, remove_stored_session,
+};
+use crate::ui::{Icon, IconName, IconSize, SecretFileOption, format_bytes};
 
 #[component]
 pub(super) fn UploadHeaderSection(

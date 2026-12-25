@@ -3,11 +3,11 @@ use std::sync::atomic::Ordering;
 use leptos::ev;
 use leptos::prelude::*;
 
-use crate::hooks::{
+use crate::ui::hooks::{
     AliveGuard, capture_active_element, has_other_blocking_dialog, restore_focus_deferred,
     trap_dialog_tab, try_focus,
 };
-use crate::icon::{Icon, IconName, IconSize};
+use crate::ui::icon::{Icon, IconName, IconSize};
 
 /// Shared accessible modal dialog shell: full-screen scrim, click-outside dismiss,
 /// `role="dialog"`, `aria-modal="true"`, and click-propagation isolation.

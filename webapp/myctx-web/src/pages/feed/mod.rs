@@ -10,8 +10,6 @@ mod tests;
 mod toolbar;
 
 use leptos::prelude::*;
-use myctx_http_client::{ApiClientError, ConsoleApi};
-use myctx_ui::{EmptyState, Icon, IconName, IconSize};
 use myctx_wire::sources::SourceView;
 use uuid::Uuid;
 
@@ -21,8 +19,10 @@ use self::reader::{FeedReaderPane, FeedToastBanner};
 use self::shortcuts::install_feed_listeners;
 use self::state::FeedState;
 use self::toolbar::{FeedTopbar, build_feed_toolbar_menus};
+use crate::api::{ApiClientError, ConsoleApi};
 use crate::components::{ResolvedShellTopbar, SidebarExpandButton, TopbarSearchButton};
 use crate::routes::{FeedStatusFilter, FlashMessage};
+use crate::ui::{EmptyState, Icon, IconName, IconSize};
 
 #[component]
 pub fn FeedView(

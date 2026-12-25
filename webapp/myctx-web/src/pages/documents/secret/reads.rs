@@ -2,12 +2,13 @@ use std::sync::atomic::Ordering;
 
 use leptos::prelude::*;
 use leptos::task::spawn_local;
-use myctx_http_client::{ApiClientError, ConsoleApi};
-use myctx_ui::{
-    AliveGuard, FlashError, LoadingBox, SectionHead, format_relative_past_ts, format_ts_iso,
-};
 use myctx_wire::content::{SecretReadTarget, SecretReadView, SecretReader};
 use uuid::Uuid;
+
+use crate::api::{ApiClientError, ConsoleApi};
+use crate::ui::{
+    AliveGuard, FlashError, LoadingBox, SectionHead, format_relative_past_ts, format_ts_iso,
+};
 
 /// Shows a document's owner who read its secrets.
 #[component]

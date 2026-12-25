@@ -1,10 +1,4 @@
 use leptos::prelude::*;
-use myctx_ui::{
-    DocPickerOption, DocumentSearchPicker, DropdownAlign, DropdownMenu, DropdownOption,
-    DropdownSize, DropdownVariant, FlashError, FlushRadioRow, Icon, IconName, IconSize,
-    MarkdownBodyView, QuietCheckbox, SectionHead, format_bytes, format_email_date_ts,
-    format_relative_past_ts, format_ts_iso,
-};
 use myctx_wire::Timestamp;
 use myctx_wire::sources::{
     EmailFeedHitView, EmailImportStatusWire, GetEmailOutcomeView, PaperlessPreviewOutcomeView,
@@ -14,6 +8,12 @@ use uuid::Uuid;
 use super::model::{extract_sender_display, format_thread_member_date, member_preview_key};
 use super::state::FeedState;
 use crate::routes::{ConsoleRoute, FlashMessage};
+use crate::ui::{
+    DocPickerOption, DocumentSearchPicker, DropdownAlign, DropdownMenu, DropdownOption,
+    DropdownSize, DropdownVariant, FlashError, FlushRadioRow, Icon, IconName, IconSize,
+    MarkdownBodyView, QuietCheckbox, SectionHead, format_bytes, format_email_date_ts,
+    format_relative_past_ts, format_ts_iso,
+};
 
 const FEED_LINK_RELATIONS: &[(&str, &str, &str)] = &[
     ("evidence_for", "Evidence for", "Supports a claim or filing"),

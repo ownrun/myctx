@@ -5,19 +5,19 @@ use std::time::Duration;
 use leptos::ev;
 use leptos::prelude::*;
 use leptos::task::spawn_local;
-use myctx_http_client::{ApiClientError, ConsoleApi};
 use myctx_types::SecretFieldId;
-use myctx_ui::{
-    AliveGuard, CopyButton, FlashError, Icon, IconName, IconSize, KeyedCopyFeedback,
-    consume_spa_click,
-};
 use myctx_wire::content::{
     ContentDocumentDetailResponse, SecretRevealRequest, SecretRevealResponse,
 };
 use uuid::Uuid;
 
 use super::model::{DocPanel, SECRET_AUTOHIDE_SECS, SECRET_VISIBLE_CAP};
+use crate::api::{ApiClientError, ConsoleApi};
 use crate::routes::{ConsoleRoute, FlashMessage, SettingsRoute};
+use crate::ui::{
+    AliveGuard, CopyButton, FlashError, Icon, IconName, IconSize, KeyedCopyFeedback,
+    consume_spa_click,
+};
 
 #[derive(Clone, Copy)]
 pub(super) struct InlineSecretController {

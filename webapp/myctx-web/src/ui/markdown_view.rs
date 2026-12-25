@@ -4,9 +4,9 @@ use leptos::ev;
 use leptos::prelude::*;
 use myctx_text::markdown::{BlockNode, InlineNode, InternalLinkCanonicalizer, parse_markdown_with};
 
-use crate::copy_button::{CopyButton, CopyFeedback};
-use crate::hooks::consume_spa_click;
-use crate::icon::{Icon, IconName, IconSize};
+use crate::ui::copy_button::{CopyButton, CopyFeedback};
+use crate::ui::hooks::consume_spa_click;
+use crate::ui::icon::{Icon, IconName, IconSize};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum ResolvedLink {

@@ -9,13 +9,7 @@ use std::sync::atomic::Ordering;
 use leptos::ev;
 use leptos::prelude::*;
 use leptos::task::spawn_local;
-use myctx_http_client::{ApiClientError, ConsoleApi};
 use myctx_types::{AgentId, AgentName, CircleName};
-use myctx_ui::{
-    AliveGuard, ConfirmDialogSpec, ConfirmModal, EmptyState, FlashError, FlushRadioRow, GenCounter,
-    Icon, IconName, IconSize, InlineFilterInput, LoadingBox, QuietCheckbox, TimerSlot,
-    consume_spa_click, format_relative_future_ts, format_relative_past_ts, format_ts_iso,
-};
 use myctx_wire::agents::{
     AgentDocumentsPage, AgentDocumentsQuery, AgentLimitsRequest, AgentView, ApprovalDecision,
     InactiveAgentView, SecretApprovalView,
@@ -28,9 +22,15 @@ use super::approvals::{
     SecretApprovalsView, SharedApprovals, access_agent_id, agent_label, group_approvals_by_agent,
     is_expired_ts, next_deadline_delay_ms,
 };
+use crate::api::{ApiClientError, ConsoleApi};
 use crate::app::{AppOverlayState, ShellContext};
 use crate::components::{SidebarExpandButton, TopbarSearchButton};
 use crate::routes::{FlashMessage, SettingsRoute, is_auth_redirect_error};
+use crate::ui::{
+    AliveGuard, ConfirmDialogSpec, ConfirmModal, EmptyState, FlashError, FlushRadioRow, GenCounter,
+    Icon, IconName, IconSize, InlineFilterInput, LoadingBox, QuietCheckbox, TimerSlot,
+    consume_spa_click, format_relative_future_ts, format_relative_past_ts, format_ts_iso,
+};
 
 #[component]
 pub fn AgentsSettingsView(
@@ -820,7 +820,7 @@ pub fn AgentsSettingsView(
                                 <a
                                     href="/?tab=agents"
                                     on:click=move |ev: ev::MouseEvent| {
-                                        if !myctx_ui::consume_spa_click(&ev) {
+                                        if !crate::ui::consume_spa_click(&ev) {
                                             return;
                                         }
                                         let _ = on_select_route.try_run(SettingsRoute::agents(None));
@@ -1574,7 +1574,7 @@ pub fn AgentsSettingsView(
                                                                                             <a
                                                                                                 href=doc_href
                                                                                                 on:click=move |ev: ev::MouseEvent| {
-                                                                                                    if !myctx_ui::consume_spa_click(&ev) {
+                                                                                                    if !crate::ui::consume_spa_click(&ev) {
                                                                                                         return;
                                                                                                     }
                                                                                                     let _ = on_open_doc.try_run(doc_id);
@@ -1869,7 +1869,7 @@ pub fn AgentsSettingsView(
                                                                     <a
                                                                         href=href
                                                                         on:click=move |ev: ev::MouseEvent| {
-                                                                            if !myctx_ui::consume_spa_click(&ev) {
+                                                                            if !crate::ui::consume_spa_click(&ev) {
                                                                                 return;
                                                                             }
                                                                             let _ = on_select_route.try_run(SettingsRoute::agents(Some(aid_open.clone())));
@@ -1905,7 +1905,7 @@ pub fn AgentsSettingsView(
                                                                                 <a
                                                                                     href=href_sec.clone()
                                                                                     on:click=move |ev: ev::MouseEvent| {
-                                                                                        if !myctx_ui::consume_spa_click(&ev) {
+                                                                                        if !crate::ui::consume_spa_click(&ev) {
                                                                                             return;
                                                                                         }
                                                                                         let _ = on_select_route.try_run(SettingsRoute::agents(Some(aid_c.clone())));
@@ -1920,7 +1920,7 @@ pub fn AgentsSettingsView(
                                                                                 <a
                                                                                     href=href_sec.clone()
                                                                                     on:click=move |ev: ev::MouseEvent| {
-                                                                                        if !myctx_ui::consume_spa_click(&ev) {
+                                                                                        if !crate::ui::consume_spa_click(&ev) {
                                                                                             return;
                                                                                         }
                                                                                         let _ = on_select_route.try_run(SettingsRoute::agents(Some(aid_c.clone())));

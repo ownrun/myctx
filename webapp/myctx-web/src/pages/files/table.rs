@@ -1,11 +1,12 @@
 use leptos::prelude::*;
-use myctx_http_client::build_file_download_url;
-use myctx_ui::{
+use myctx_wire::content::FileListEntry;
+use uuid::Uuid;
+
+use crate::api::build_file_download_url;
+use crate::ui::{
     EmptyState, Icon, IconName, IconSize, LoadingBox, MascotScene, PreviewTarget, format_bytes,
     format_file_type_label, format_relative_past_ts, format_ts_iso,
 };
-use myctx_wire::content::FileListEntry;
-use uuid::Uuid;
 
 #[component]
 pub(super) fn FilesTable(

@@ -200,7 +200,7 @@ jobs:
       - name: Run Clippy
         run: |
           set -euo pipefail
-          cargo clippy --workspace --exclude myctx-browser-tests --exclude myctx-http-client --exclude myctx-text --exclude myctx-ui --exclude myctx-web --all-targets --locked -- -D warnings
+          cargo clippy --workspace --exclude myctx-browser-tests --exclude myctx-text --exclude myctx-web --all-targets --locked -- -D warnings
           cargo clippy -p myctx-types --no-default-features --all-targets --locked -- -D warnings
           cargo clippy -p myctx-wire --all-targets --locked -- -D warnings
           cargo clippy -p myctx-config --all-targets --locked -- -D warnings
@@ -211,7 +211,7 @@ jobs:
       - name: Run Rust workspace and no-default-features tests
         run: |
           set -euo pipefail
-          cargo test --workspace --exclude myctx-http-client --exclude myctx-text --exclude myctx-ui --exclude myctx-web --exclude myctx-browser-tests --exclude myctx-api-tests --exclude myctx-postgres-tests --locked -- --nocapture
+          cargo test --workspace --exclude myctx-text --exclude myctx-web --exclude myctx-browser-tests --exclude myctx-api-tests --exclude myctx-postgres-tests --locked -- --nocapture
           cargo test --locked -p myctx-postgres-tests -p myctx-api-tests --lib
           cargo test -p myctx-types --no-default-features --locked
 
@@ -249,9 +249,9 @@ jobs:
           set -euo pipefail
           cargo clippy -p myctx-text --all-targets --locked -- -D warnings
           cargo clippy -p myctx-browser-tests --all-targets --locked -- -D warnings
-          cargo clippy -p myctx-text -p myctx-http-client -p myctx-ui -p myctx-web --target wasm32-unknown-unknown --locked -- -D warnings
-          cargo clippy -p myctx-text -p myctx-http-client -p myctx-ui -p myctx-web --tests --locked -- -D warnings
-          cargo test -p myctx-text -p myctx-http-client -p myctx-ui -p myctx-web --locked
+          cargo clippy -p myctx-text -p myctx-web --target wasm32-unknown-unknown --locked -- -D warnings
+          cargo clippy -p myctx-text -p myctx-web --tests --locked -- -D warnings
+          cargo test -p myctx-text -p myctx-web --locked
           cargo test -p myctx-browser-tests --lib --locked
       - uses: ./.github/actions/build-web
         if: matrix.suite == 'browser'

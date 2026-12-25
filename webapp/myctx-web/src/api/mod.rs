@@ -1,9 +1,7 @@
-#![warn(unreachable_pub)]
-
-pub mod error;
-pub mod request;
+mod error;
+mod request;
 mod transport;
-pub mod upload;
+pub(crate) mod upload;
 
 use std::future::{Future, IntoFuture};
 use std::pin::Pin;
@@ -45,18 +43,17 @@ use myctx_wire::sources::{
     EmailThreadImportPayload, EmailTriagePayload, EmailTriageResponse, GetEmailOutcomeView,
     ImportEmailOutcomeView, PaperlessImportPayload, PaperlessPreviewOutcomeView,
     PaperlessPreviewPayload, PaperlessTriagePayload, PaperlessTriageResponse, SourceEnvelope,
-    SourcePayload, SourceTestResponse, SourceToggleResponse, SourcesListEnvelope, SyncResponse,
+    SourcePayload, SourceTestResponse, SourceToggleResponse, SyncResponse,
 };
 use myctx_wire::{DeletedResponse, OkResponse};
 use url::form_urlencoded;
 use uuid::Uuid;
 use web_sys::{AbortSignal, Blob};
 
-pub use crate::error::{ApiClientError, Effect};
+pub(crate) use crate::api::error::{ApiClientError, Effect};
 #[cfg(test)]
-use crate::request::HttpMethod;
-pub use crate::request::Timeout;
-use crate::request::{ApiRequest, RouteGroup, TimeoutPolicy};
+use crate::api::request::HttpMethod;
+use crate::api::request::{ApiRequest, RouteGroup, TimeoutPolicy};
 
 const MAX_BODY_CHUNKS: usize = 32;
 const MAX_VERSION_RESTARTS: usize = 3;
@@ -64,28 +61,17 @@ const MAX_VERSION_RESTARTS: usize = 3;
 /// Owned, fluent per-request execution handle returned by `ConsoleApi` methods.
 ///
 /// Implements `IntoFuture` so callers with default options simply `.await` it, while callers
-/// needing custom deadlines or cancellation chain `.timeout(...)` / `.signal(...)`.
+/// needing cancellation chain `.signal(...)`.
 /// Because `ApiCall<T>` owns a cheap `ConsoleApi` handle and cloned `AbortSignal`, it can be
 /// constructed outside `spawn_local` and moved directly into an `async move` block.
 #[must_use = "HTTP calls do nothing unless awaited"]
 pub struct ApiCall<T> {
     client: ConsoleApi,
     request: ApiRequest<T>,
-    timeout: Timeout,
     signal: Option<AbortSignal>,
 }
 
 impl<T> ApiCall<T> {
-    pub fn timeout(mut self, timeout: impl Into<Timeout>) -> Self {
-        self.timeout = timeout.into();
-        self
-    }
-
-    pub fn no_timeout(mut self) -> Self {
-        self.timeout = Timeout::Never;
-        self
-    }
-
     pub fn signal(mut self, signal: &AbortSignal) -> Self {
         self.signal = Some(signal.clone());
         self
@@ -96,7 +82,8 @@ impl<T> ApiCall<T> {
         self
     }
 
-    /// Inspect the underlying pure `ApiRequest<T>` (useful in host unit tests).
+    /// Inspect the underlying pure `ApiRequest<T>`.
+    #[cfg(test)]
     pub fn request(&self) -> &ApiRequest<T> {
         &self.request
     }
@@ -104,11 +91,9 @@ impl<T> ApiCall<T> {
     /// Resolve the effective client timeout that will be enforced for this call.
     #[cfg(test)]
     pub(crate) fn effective_timeout(&self) -> Option<Duration> {
-        self.client.timeouts.resolve(
-            self.request.group(),
-            self.request.effect_kind(),
-            self.timeout,
-        )
+        self.client
+            .timeouts
+            .resolve(self.request.group(), self.request.effect_kind())
     }
 }
 
@@ -122,7 +107,6 @@ impl<T: 'static> IntoFuture for ApiCall<T> {
                 &self.client.csrf_token,
                 &self.client.timeouts,
                 self.request,
-                self.timeout,
                 self.signal.as_ref(),
             )
             .await
@@ -165,7 +149,6 @@ pub struct UploadCall<K = DocumentUpload> {
     filename: Option<String>,
     description: Option<String>,
     is_secret: bool,
-    timeout: Timeout,
     signal: Option<AbortSignal>,
 }
 
@@ -198,23 +181,8 @@ impl<K: UploadTarget> UploadCall<K> {
         self
     }
 
-    pub fn timeout(mut self, timeout: impl Into<Timeout>) -> Self {
-        self.timeout = timeout.into();
-        self
-    }
-
-    pub fn no_timeout(mut self) -> Self {
-        self.timeout = Timeout::Never;
-        self
-    }
-
     pub fn signal(mut self, signal: &AbortSignal) -> Self {
         self.signal = Some(signal.clone());
-        self
-    }
-
-    pub fn signal_opt(mut self, signal: Option<&AbortSignal>) -> Self {
-        self.signal = signal.cloned();
         self
     }
 
@@ -232,7 +200,6 @@ impl<K: UploadTarget> UploadCall<K> {
         ApiCall {
             client: self.client,
             request: req,
-            timeout: self.timeout,
             signal: self.signal,
         }
     }
@@ -276,16 +243,11 @@ impl ConsoleApi {
         self
     }
 
-    pub fn timeouts(&self) -> &TimeoutPolicy {
-        &self.timeouts
-    }
-
     /// Execute any pure `ApiRequest<T>` constructed in a domain or state layer.
     pub fn call<T>(&self, request: ApiRequest<T>) -> ApiCall<T> {
         ApiCall {
             client: self.clone(),
             request,
-            timeout: Timeout::Default,
             signal: None,
         }
     }
@@ -699,7 +661,6 @@ impl ConsoleApi {
             filename: None,
             description: None,
             is_secret: false,
-            timeout: Timeout::Default,
             signal: None,
         }
     }
@@ -712,7 +673,6 @@ impl ConsoleApi {
             filename: None,
             description: None,
             is_secret: false,
-            timeout: Timeout::Default,
             signal: None,
         }
     }
@@ -969,10 +929,6 @@ impl ConsoleApi {
     pub fn consume_source_draft(&self, token: &str) -> ApiCall<DraftEnvelope> {
         let encoded = encode_path_segment(token);
         self.call(ApiRequest::get(format!("/api/draft/{encoded}")).effect(Effect::Mutation))
-    }
-
-    pub fn sources(&self) -> ApiCall<SourcesListEnvelope> {
-        self.call(ApiRequest::get("/api/sources"))
     }
 
     pub fn create_source(&self, payload: &SourcePayload) -> ApiCall<SourceEnvelope> {
@@ -1468,13 +1424,6 @@ mod tests {
         assert_eq!(draft_call.request().effect_kind(), Effect::Mutation);
         assert!(!draft_call.request().requires_csrf());
 
-        let list_sources = api.sources();
-        assert_eq!(list_sources.request().method(), HttpMethod::Get);
-        assert_eq!(list_sources.request().path(), "/api/sources");
-        assert_eq!(list_sources.request().group(), RouteGroup::Api);
-        assert_eq!(list_sources.request().effect_kind(), Effect::Read);
-        assert!(!list_sources.request().requires_csrf());
-
         let payload = SourcePayload::default();
         let create_src = api.create_source(&payload);
         assert_eq!(create_src.request().method(), HttpMethod::Post);
@@ -1669,11 +1618,13 @@ mod tests {
     }
 
     #[test]
-    fn owned_api_call_propagates_timeout_policy_and_supports_overrides() -> anyhow::Result<()> {
-        let policy = TimeoutPolicy::default()
-            .api_read(Some(Duration::from_secs(15)))
-            .api_mutation(Some(Duration::from_secs(50)))
-            .file(Some(Duration::from_secs(300)));
+    fn owned_api_call_propagates_timeout_policy() -> anyhow::Result<()> {
+        let policy = TimeoutPolicy {
+            api_read: Some(Duration::from_secs(15)),
+            api_mutation: Some(Duration::from_secs(50)),
+            file: Some(Duration::from_secs(300)),
+            ..TimeoutPolicy::default()
+        };
 
         // Construct an owned ApiCall and drop the originating ConsoleApi to verify `'static` ownership.
         let owned_read: ApiCall<CirclesListResponse> = {
@@ -1685,17 +1636,10 @@ mod tests {
             Some(Duration::from_secs(15))
         );
 
-        let overridden = owned_read.timeout(Duration::from_secs(5));
-        assert_eq!(overridden.effective_timeout(), Some(Duration::from_secs(5)));
-
-        let disabled = overridden.timeout(None);
-        assert_eq!(disabled.effective_timeout(), None);
-
         let api = ConsoleApi::new("csrf").with_timeouts(policy);
         let family = CircleName::try_new("family")?;
         let mutation = api.archive_circle(&family, None);
         assert_eq!(mutation.effective_timeout(), Some(Duration::from_secs(50)));
-        assert_eq!(mutation.no_timeout().effective_timeout(), None);
 
         let file_call = api.multipart_abort(Uuid::from_u128(1), Uuid::from_u128(2));
         assert_eq!(

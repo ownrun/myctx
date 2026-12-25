@@ -299,50 +299,6 @@ class RepositoryChecks(unittest.TestCase):
                 ],
             )
 
-    def test_webapp_dead_exports_catches_reexport_fn_and_variant(self):
-        with tempfile.TemporaryDirectory() as directory:
-            root = Path(directory)
-            (root / "webapp/myctx-ui/src").mkdir(parents=True)
-            (root / "webapp/myctx-web/src").mkdir(parents=True)
-            (root / "webapp/myctx-ui/src/lib.rs").write_text(
-                "#[cfg(test)]\n"
-                "mod tests;\n"
-                "pub mod icon;\n"
-                "pub use crate::{\n"
-                "    // keep comments out of parsed symbols\n"
-                "    icon::{IconName, live_helper, unused_reexport},\n"
-                "};\n",
-                encoding="utf-8",
-            )
-            (root / "webapp/myctx-ui/src/icon.rs").write_text(
-                "pub enum IconName {\n"
-                "    Live(String, Payload),\n"
-                "    Structured { label: String },\n"
-                "    Dead,\n"
-                "}\n"
-                "pub fn live_helper() {}\n"
-                "pub fn unused_reexport() { live_helper(); }\n"
-                "pub fn dead_fn() {}\n"
-                "#[cfg(test)]\n"
-                "mod tests {\n"
-                "    fn use_dead() { super::dead_fn(); }\n"
-                "}\n",
-                encoding="utf-8",
-            )
-            (root / "webapp/myctx-web/src/main.rs").write_text(
-                "fn main() { let _ = (IconName::Live, IconName::Structured { label: String::new() }); live_helper(); }\n",
-                encoding="utf-8",
-            )
-            errors = check.check_webapp_dead_exports(root)
-            self.assertEqual(
-                errors,
-                [
-                    "webapp/myctx-ui/src/lib.rs: unused pub re-export `unused_reexport`",
-                    "webapp/myctx-ui/src/icon.rs: dead pub fn `dead_fn` (unused in production code)",
-                    "webapp/myctx-ui/src/icon.rs: dead pub enum variant `IconName::Dead`",
-                ],
-            )
-
 
 class Packaging(unittest.TestCase):
     def test_one_build_per_platform(self):

@@ -11,12 +11,7 @@ use std::sync::atomic::Ordering;
 use leptos::ev;
 use leptos::prelude::*;
 use leptos::task::spawn_local;
-use myctx_http_client::{ApiClientError, ConsoleApi};
 use myctx_types::{SourcePrefix, SpaceName};
-use myctx_ui::{
-    AliveGuard, EmptyState, FlashError, GenCounter, LoadingBox, MascotScene, TimerSlot,
-    has_blocking_dialog, is_typing_target,
-};
 use myctx_wire::content::{
     ContentDocumentSummary, ContentOverviewResponse, DocumentsQuery, SearchMatch, TagSummary,
 };
@@ -32,10 +27,15 @@ use self::toolbar::{
     ActiveFilterChips, ExpiryNoticeBanner, ListDesktopTopbar, ListMobileFilterbar,
     ListRouteSignals, build_toolbar_menus,
 };
+use crate::api::{ApiClientError, ConsoleApi};
 use crate::app::AppOverlayState;
 use crate::components::ResolvedShellTopbar;
 use crate::routes::{ConsoleRoute, FlashMessage, SettingsRoute};
 use crate::search_preview::{PreviewFetchState, PreviewHandoffSlot, SearchPreviewHandle};
+use crate::ui::{
+    AliveGuard, EmptyState, FlashError, GenCounter, LoadingBox, MascotScene, TimerSlot,
+    has_blocking_dialog, is_typing_target,
+};
 
 #[component]
 pub fn DocumentsView(
@@ -624,9 +624,9 @@ pub fn DocumentsView(
         ev.prevent_default();
         set_keyword_filter_open.set(true);
         request_animation_frame(move || {
-            if !myctx_ui::hooks::focus_inline_filter_input()
+            if !crate::ui::focus_inline_filter_input()
                 && let Some(el) = filter_input_ref.try_get_untracked().flatten()
-                && myctx_ui::hooks::try_focus(&el)
+                && crate::ui::try_focus(&el)
             {
                 el.select();
             }

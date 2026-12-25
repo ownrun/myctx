@@ -4,18 +4,7 @@ use std::sync::atomic::Ordering;
 
 use leptos::prelude::*;
 use leptos::task::spawn_local;
-use myctx_http_client::upload::{
-    AttachmentUploadMode, COMPLETION_ABORT_CONFLICT_WARNING, MAX_PART_RETRIES, PendingInitAction,
-    SINGLE_SHOT_CANCEL_WARNING, StatusFailureAction, StoredMultipartSession, UploadPhase,
-    can_upload_attachment, classify_status_failure, compute_retry_delay_ms,
-    is_completion_abort_conflict, is_lease_retry_code, is_retryable_http_status,
-    is_terminal_upload_http_status, list_stored_sessions_for_document, load_stored_sessions,
-    remove_stored_session, resolve_attachment_upload_mode, resolve_resumable_session,
-    save_stored_session, slice_part_range,
-};
-use myctx_http_client::{ApiClientError, ConsoleApi};
 use myctx_types::{ShortDescription, UploadFilename};
-use myctx_ui::{AliveGuard, format_bytes};
 use myctx_wire::auth::UploadCapabilitiesView;
 use myctx_wire::content::MultipartInitRequest;
 use uuid::Uuid;
@@ -27,7 +16,18 @@ use super::run_tracker::{
     LeasePollOutcome, RunTrackerInner, abort_run, defer_init_action, poll_status_until_idle,
     sleep_abortable, start_run,
 };
+use crate::api::upload::{
+    AttachmentUploadMode, COMPLETION_ABORT_CONFLICT_WARNING, MAX_PART_RETRIES, PendingInitAction,
+    SINGLE_SHOT_CANCEL_WARNING, StatusFailureAction, StoredMultipartSession, UploadPhase,
+    can_upload_attachment, classify_status_failure, compute_retry_delay_ms,
+    is_completion_abort_conflict, is_lease_retry_code, is_retryable_http_status,
+    is_terminal_upload_http_status, list_stored_sessions_for_document, load_stored_sessions,
+    remove_stored_session, resolve_attachment_upload_mode, resolve_resumable_session,
+    save_stored_session, slice_part_range,
+};
+use crate::api::{ApiClientError, ConsoleApi};
 use crate::routes::FlashMessage;
+use crate::ui::{AliveGuard, format_bytes};
 
 #[derive(Clone, Copy)]
 pub(super) struct UploadController {
@@ -772,7 +772,7 @@ impl UploadController {
                                     run.finish();
                                     return;
                                 }
-                                myctx_ui::report_browser_error(
+                                crate::ui::report_browser_error(
                                     Err::<(), _>(abort_err),
                                     "abort multipart upload",
                                 );
@@ -855,7 +855,7 @@ impl UploadController {
                                         let _ = on_auth_err.try_run(abort_err);
                                         return;
                                     }
-                                    myctx_ui::report_browser_error(
+                                    crate::ui::report_browser_error(
                                         Err::<(), _>(abort_err),
                                         "abort multipart upload",
                                     );

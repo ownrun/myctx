@@ -1,6 +1,6 @@
 use leptos::prelude::*;
 
-use crate::icon::{Icon, IconName, IconSize};
+use crate::ui::icon::{Icon, IconName, IconSize};
 
 /// Minimal hairline checkbox rendered as a `role="checkbox"` button.
 #[component]

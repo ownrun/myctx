@@ -7,14 +7,7 @@ use std::sync::atomic::Ordering;
 use leptos::ev;
 use leptos::prelude::*;
 use leptos::task::spawn_local;
-use myctx_http_client::{ApiClientError, ConsoleApi};
 use myctx_types::{LinkRelation, ShortDescription};
-use myctx_ui::{
-    AliveGuard, ConfirmDialogSpec, ConfirmModal, DocPickerOption, DocumentSearchPicker,
-    DropdownAlign, DropdownMenu, DropdownOption, DropdownSize, DropdownVariant, FlashError,
-    GenCounter, Icon, IconName, IconSize, LoadingBox, SectionHead, TimerSlot,
-    format_relative_past_ts, format_ts_iso,
-};
 use myctx_wire::content::{
     ContentDocumentRelationsResponse, ContentDocumentSummary, CreateDocumentLinkRequest,
     DeleteDocumentLinkRequest, DocumentLinkDirection, DocumentsQuery, RelatedDocumentView,
@@ -22,7 +15,14 @@ use myctx_wire::content::{
 use uuid::Uuid;
 
 use self::model::{PendingUnlink, RELATION_OPTIONS, group_related_documents, relation_label};
+use crate::api::{ApiClientError, ConsoleApi};
 use crate::routes::FlashMessage;
+use crate::ui::{
+    AliveGuard, ConfirmDialogSpec, ConfirmModal, DocPickerOption, DocumentSearchPicker,
+    DropdownAlign, DropdownMenu, DropdownOption, DropdownSize, DropdownVariant, FlashError,
+    GenCounter, Icon, IconName, IconSize, LoadingBox, SectionHead, TimerSlot,
+    format_relative_past_ts, format_ts_iso,
+};
 
 #[component]
 pub fn RelationsPanel(
