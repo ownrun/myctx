@@ -12,8 +12,6 @@ use std::time::Duration as StdDuration;
 use anyhow::{Context, Result};
 use myctx_core::config::Config;
 use myctx_core::db::DbPools;
-#[cfg(any(test, feature = "test-util"))]
-use myctx_core::db::UserIdentity;
 use tokio::sync::{Mutex, RwLock};
 
 pub use self::callback::{CallbackError, CallbackQuery, SignIn, complete_callback};
@@ -41,6 +39,8 @@ pub use self::session::{
     generate_random_token, hash_token,
 };
 use self::session::{AUTH_TX_TTL, INVITE_CSRF_TTL};
+#[cfg(any(test, feature = "test-util"))]
+use crate::db::UserIdentity;
 
 /// Shared external-AS Resource Server, OIDC RP BFF, Back-Channel Logout, and Invite state.
 pub struct OAuthState {

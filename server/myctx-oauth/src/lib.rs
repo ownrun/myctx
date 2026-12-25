@@ -1,4 +1,5 @@
 pub mod broker;
+pub mod db;
 
 pub use broker::{
     AUTH_TX_COOKIE_NAME, AuthCookie, AuthPruneCounts, ConsoleSessionError, OAuthState,

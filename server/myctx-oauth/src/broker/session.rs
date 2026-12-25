@@ -9,7 +9,7 @@ use jiff::SignedDuration;
 use jiff::Timestamp;
 use myctx_core::config::{DbRole, OidcProviderConfig, ProviderRegistrationMode};
 use myctx_core::error::AppError;
-use myctx_core::types::{AuthAuditAction, AuthTransactionPurpose, NewAuthTransaction};
+use myctx_core::types::AuthAuditAction;
 use myctx_core::validated::{
     AuthTxUuid, OidcProviderId, OidcSubject, SessionUuid, StoredOidcIssuer, UserId, Username,
 };
@@ -20,6 +20,7 @@ use url::Url;
 
 use super::OAuthState;
 use super::oidc::{OidcProviderRuntime, discover_oidc_provider};
+use crate::db::{AuthTransactionPurpose, NewAuthTransaction};
 
 const MAX_WEB_RETURN_TO_LEN: usize = 1024;
 pub fn sanitize_web_return_to(raw: &str) -> String {

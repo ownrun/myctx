@@ -19,8 +19,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::config::DbRole;
 use crate::validated::{
-    AuthTxUuid, EffectiveScopes, OidcProviderId, OidcSubject, SessionUuid, StoredOidcIssuer,
-    UserId, Username,
+    EffectiveScopes, OidcSubject, SessionUuid, StoredOidcIssuer, UserId, Username,
 };
 
 /// Authenticated caller extracted from a verified external-AS Bearer JWT on `/mcp`.
@@ -48,101 +47,6 @@ impl AuthUser {
     pub fn username(&self) -> &Username {
         &self.db_role
     }
-}
-
-/// Durable sliding Web Console BFF session stored in `mcp.web_sessions`.
-#[derive(Debug, Clone)]
-pub struct WebSessionRecord {
-    pub id: SessionUuid,
-    pub user_id: UserId,
-    pub identity_issuer: StoredOidcIssuer,
-    pub identity_subject: OidcSubject,
-    pub upstream_sid: Option<String>,
-    pub csrf_secret: [u8; 32],
-    pub authenticated_at: Timestamp,
-    pub eligibility_checked_at: Timestamp,
-    pub last_seen_at: Timestamp,
-    pub idle_expires_at: Timestamp,
-    pub absolute_expires_at: Timestamp,
-    pub revoked_at: Option<Timestamp>,
-    pub user_agent: String,
-    pub created_at: Timestamp,
-}
-
-/// Purpose of a durable OIDC browser transaction in `mcp.auth_transactions`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum AuthTransactionPurpose {
-    Login,
-    Invite,
-    Link,
-    Reauth,
-}
-
-impl AuthTransactionPurpose {
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            Self::Login => "login",
-            Self::Invite => "invite",
-            Self::Link => "link",
-            Self::Reauth => "reauth",
-        }
-    }
-
-    pub fn parse(raw: &str) -> Option<Self> {
-        match raw {
-            "login" => Some(Self::Login),
-            "invite" => Some(Self::Invite),
-            "link" => Some(Self::Link),
-            "reauth" => Some(Self::Reauth),
-            _ => None,
-        }
-    }
-}
-
-/// Durable OIDC PKCE / invite / link / reauth transaction stored in `mcp.auth_transactions`.
-#[derive(Debug, Clone)]
-pub struct AuthTransactionRecord {
-    pub id: AuthTxUuid,
-    pub purpose: AuthTransactionPurpose,
-    pub provider_id: OidcProviderId,
-    pub nonce: String,
-    pub pkce_verifier: String,
-    pub return_to: String,
-    pub invite_token_hash: Option<[u8; 32]>,
-    pub link_user_id: Option<UserId>,
-    pub require_fresh_auth: bool,
-    pub created_at: Timestamp,
-    pub expires_at: Timestamp,
-    pub consumed_at: Option<Timestamp>,
-}
-
-/// Parameters for creating a new durable row in `mcp.auth_transactions`.
-#[derive(Debug, Clone)]
-pub struct NewAuthTransaction {
-    pub id: AuthTxUuid,
-    pub tx_hash: [u8; 32],
-    pub purpose: AuthTransactionPurpose,
-    pub provider_id: OidcProviderId,
-    pub state_hash: [u8; 32],
-    pub nonce: String,
-    pub pkce_verifier: String,
-    pub return_to: String,
-    pub invite_token_hash: Option<[u8; 32]>,
-    pub link_user_id: Option<UserId>,
-    pub require_fresh_auth: bool,
-    pub expires_at: Timestamp,
-}
-
-/// Linked OIDC identity metadata stored in `mcp.user_identities`.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct OidcIdentityRecord {
-    pub issuer: StoredOidcIssuer,
-    pub subject: OidcSubject,
-    pub email: String,
-    pub email_verified: bool,
-    pub created_at: Timestamp,
-    pub last_login_at: Option<Timestamp>,
 }
 
 /// Always-on authentication & account lifecycle audit actions (`mcp.auth_audit_log`).
