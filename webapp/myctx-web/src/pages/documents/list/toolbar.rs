@@ -78,6 +78,7 @@ pub(super) fn build_toolbar_menus(
     route: ListRouteSignals,
     overview: Signal<Option<ContentOverviewResponse>>,
     related_tags: ReadSignal<Vec<TagSummary>>,
+    sources_enabled: bool,
     filter_input_ref: NodeRef<leptos::html::Input>,
     set_keyword_filter_open: WriteSignal<bool>,
     on_emit_route: Callback<(ConsoleRoute, bool)>,
@@ -163,16 +164,27 @@ pub(super) fn build_toolbar_menus(
             DropdownOption::new("status:archived", "Archived")
                 .group("Status")
                 .checked(cur_arch),
-            DropdownOption::new("origin:", "All origins")
-                .group("Origin")
-                .checked(cur_origin.is_empty()),
-            DropdownOption::new("origin:note", "Notes & docs")
-                .group("Origin")
-                .checked(cur_origin == "note"),
-            DropdownOption::new("origin:email", "From connectors")
-                .group("Origin")
-                .checked(cur_origin == "email"),
         ];
+        let show_origin_group = sources_enabled
+            || !cur_origin.is_empty()
+            || overview.get().is_some_and(|o| o.email_count > 0);
+        if show_origin_group {
+            opts.push(
+                DropdownOption::new("origin:", "All origins")
+                    .group("Origin")
+                    .checked(cur_origin.is_empty()),
+            );
+            opts.push(
+                DropdownOption::new("origin:note", "Notes & docs")
+                    .group("Origin")
+                    .checked(cur_origin == "note"),
+            );
+            opts.push(
+                DropdownOption::new("origin:email", "From connectors")
+                    .group("Origin")
+                    .checked(cur_origin == "email"),
+            );
+        }
         if selected_tags.len() < MAX_FILTER_TAGS {
             let facet_source = {
                 let rel = related_tags.get();
@@ -361,6 +373,8 @@ pub(super) fn ListDesktopTopbar(
     on_open_palette: Callback<()>,
     route: ListRouteSignals,
     menus: ListToolbarMenus,
+    show_space_menu: Signal<bool>,
+    show_doc_filters: Signal<bool>,
     show_keyword_input: Signal<bool>,
     filter_input: ReadSignal<String>,
     filter_input_ref: NodeRef<leptos::html::Input>,
@@ -377,19 +391,26 @@ pub(super) fn ListDesktopTopbar(
                         <SidebarExpandButton show=show_rail_expand on_expand=on_expand_rail />
 
                         <nav class="topbar-breadcrumbs topbar-breadcrumbs-primary" aria-label="Collection scope">
-                            <div
-                                class="topbar-scope-menu"
-                                class:topbar-scope-menu-muted=move || !route.tags.get().is_empty()
+                            <Show
+                                when=move || show_space_menu.get()
+                                fallback=|| view! {
+                                    <span class="topbar-title-crumb">"Documents"</span>
+                                }
                             >
-                                <DropdownMenu
-                                    label=menus.scope_label
-                                    aria_label="Switch space scope"
-                                    options=menus.scope_menu_options
-                                    variant=DropdownVariant::Ghost
-                                    align=DropdownAlign::Left
-                                    on_select=menus.handle_scope_select
-                                />
-                            </div>
+                                <div
+                                    class="topbar-scope-menu"
+                                    class:topbar-scope-menu-muted=move || !route.tags.get().is_empty()
+                                >
+                                    <DropdownMenu
+                                        label=menus.scope_label
+                                        aria_label="Switch space scope"
+                                        options=menus.scope_menu_options
+                                        variant=DropdownVariant::Ghost
+                                        align=DropdownAlign::Left
+                                        on_select=menus.handle_scope_select
+                                    />
+                                </div>
+                            </Show>
                             {move || {
                                 let current_tags = route.tags.get();
                                 let total = current_tags.len();
@@ -478,17 +499,19 @@ pub(super) fn ListDesktopTopbar(
                             />
                         </Show>
 
-                        <DropdownMenu
-                            label="Filter"
-                            icon=IconName::Filter
-                            aria_label="Filter documents by keyword, status, origin, or tag"
-                            sheet_title="Filter"
-                            options=menus.filter_menu_options
-                            variant=DropdownVariant::Secondary
-                            align=DropdownAlign::Right
-                            active=menus.filter_active
-                            on_select=menus.handle_filter_select
-                        />
+                        <Show when=move || show_doc_filters.get()>
+                            <DropdownMenu
+                                label="Filter"
+                                icon=IconName::Filter
+                                aria_label="Filter documents by keyword, status, origin, or tag"
+                                sheet_title="Filter"
+                                options=menus.filter_menu_options
+                                variant=DropdownVariant::Secondary
+                                align=DropdownAlign::Right
+                                active=menus.filter_active
+                                on_select=menus.handle_filter_select
+                            />
+                        </Show>
                     </div>
                 </div>
             </div>
@@ -501,6 +524,7 @@ pub(super) fn ListMobileFilterbar(
     is_desktop_rail: Signal<bool>,
     menus: ListToolbarMenus,
     bulk: BulkSelectState,
+    show_doc_filters: Signal<bool>,
     show_keyword_input: Signal<bool>,
     filter_input: ReadSignal<String>,
     filter_input_ref: NodeRef<leptos::html::Input>,
@@ -510,7 +534,7 @@ pub(super) fn ListMobileFilterbar(
     on_clear_inline: Callback<()>,
 ) -> impl IntoView {
     view! {
-        <Show when=move || !is_desktop_rail.get()>
+        <Show when=move || !is_desktop_rail.get() && show_doc_filters.get()>
             <div class="collection-filterbar">
                 <div class="collection-menus collection-menus-mobile">
                     <DropdownMenu

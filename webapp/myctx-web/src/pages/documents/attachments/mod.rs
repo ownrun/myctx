@@ -180,8 +180,6 @@ pub fn AttachmentsPanel(
                 upload=upload
                 files=files
                 upload_input_ref=upload_input_ref
-                drag_over=drag_over
-                max_upload_label=max_upload_label.clone()
             />
 
             <UploadStagingAndProgress

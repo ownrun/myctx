@@ -10,7 +10,9 @@ use std::sync::atomic::Ordering;
 use leptos::prelude::*;
 use leptos::task::spawn_local;
 use myctx_http_client::{ApiClientError, ConsoleApi};
-use myctx_ui::{AliveGuard, ConfirmDialogSpec, ConfirmModal, GenCounter, Icon, IconName, IconSize};
+use myctx_ui::{
+    AliveGuard, ConfirmDialogSpec, ConfirmModal, EmptyState, GenCounter, Icon, IconName, IconSize,
+};
 use myctx_wire::sources::{
     SourceDefaultsView, SourceKindWire, SourcePayload, SourceView, SyncModeWire,
 };
@@ -510,11 +512,7 @@ pub fn SourcesSettingsView(
                             let all_sources = sources.get();
                             if all_sources.is_empty() {
                                 return view! {
-                                    <div class="flush-empty-action">
-                                        <div class="flush-empty-copy">
-                                            <strong>"No connectors yet"</strong>
-                                        </div>
-                                    </div>
+                                    <EmptyState title="No connectors yet" />
                                 }.into_any();
                             }
                             view! {

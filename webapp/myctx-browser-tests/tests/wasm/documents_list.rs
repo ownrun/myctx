@@ -6,7 +6,7 @@ use std::time::Duration;
 use anyhow::Result;
 use myctx_browser_tests::fixtures::{
     api_error, document_summary, empty_documents_response, empty_overview, signed_in_me,
-    tag_summary, vault_overview,
+    signed_in_me_builder, tag_summary, vault_overview,
 };
 use myctx_browser_tests::{NameMatch, Page, RouteAction, WasmTestEnv};
 use myctx_wire::content::{ContentBulkArchiveRequest, ContentBulkArchiveResponse, ListingMode};
@@ -269,8 +269,15 @@ async fn inline_debounce_type_and_revert_cancels_cleanly_and_failed_replacement_
     let page = env.new_page().await?;
     let doc_id = Uuid::parse_str("11111111-1111-4111-8111-111111111111")?;
 
-    page.route_json("**/api/me", signed_in_me()?).await?;
-    page.route_json("**/api/content/overview*", vault_overview())
+    page.route_json(
+        "**/api/me",
+        signed_in_me_builder().with_sources_enabled(true).build()?,
+    )
+    .await?;
+    let mut overview = vault_overview();
+    overview.total_documents = 1;
+    overview.email_count = 1;
+    page.route_json("**/api/content/overview*", overview)
         .await?;
 
     let doc_queries: Arc<Mutex<Vec<Option<String>>>> = Arc::new(Mutex::new(Vec::new()));
@@ -345,8 +352,15 @@ async fn palette_search_resets_origin_filter_and_reuses_preview_in_one_request()
     let page = env.new_page().await?;
     let doc_id = Uuid::parse_str("cccccccc-cccc-4ccc-8ccc-cccccccccccc")?;
 
-    page.route_json("**/api/me", signed_in_me()?).await?;
-    page.route_json("**/api/content/overview*", vault_overview())
+    page.route_json(
+        "**/api/me",
+        signed_in_me_builder().with_sources_enabled(true).build()?,
+    )
+    .await?;
+    let mut overview = vault_overview();
+    overview.total_documents = 1;
+    overview.email_count = 1;
+    page.route_json("**/api/content/overview*", overview)
         .await?;
 
     let doc_calls = Arc::new(Mutex::new(Vec::<(Option<String>, Option<String>)>::new()));

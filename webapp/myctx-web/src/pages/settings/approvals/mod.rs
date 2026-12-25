@@ -1377,27 +1377,31 @@ pub fn SecretApprovalsView(
                     let has_matched_groups =
                         Memo::new(move |_| !matched_groups.with(Vec::is_empty));
 
+                    let has_pending = !pending_rows.is_empty();
+
                     view! {
                         <>
-                            {(!pending_rows.is_empty()).then(|| {
+                            {has_pending.then(|| {
                                 render_pending_requests(pending_rows, false, on_select_route)
                             })}
 
                             <div class="section-block">
-                                <SectionHead title="Approved secrets">
-                                    <Show when=move || has_groups || !search.get().is_empty()>
-                                        <div class="section-head-actions">
-                                            <InlineFilterInput
-                                                value=Signal::derive(move || search.get())
-                                                placeholder=Signal::derive(move || "Filter...".to_string())
-                                                aria_label=Signal::derive(move || "Filter approved secrets".to_string())
-                                                wrap_class="collection-search-wrap approval-filter-wrap"
-                                                on_input=Callback::new(move |val| set_search.set(val))
-                                                on_clear=Callback::new(move |()| set_search.set(String::new()))
-                                            />
-                                        </div>
-                                    </Show>
-                                </SectionHead>
+                                <Show when=move || has_pending || has_groups || !search.get().is_empty()>
+                                    <SectionHead title="Approved secrets">
+                                        <Show when=move || has_groups || !search.get().is_empty()>
+                                            <div class="section-head-actions">
+                                                <InlineFilterInput
+                                                    value=Signal::derive(move || search.get())
+                                                    placeholder=Signal::derive(move || "Filter...".to_string())
+                                                    aria_label=Signal::derive(move || "Filter approved secrets".to_string())
+                                                    wrap_class="collection-search-wrap approval-filter-wrap"
+                                                    on_input=Callback::new(move |val| set_search.set(val))
+                                                    on_clear=Callback::new(move |()| set_search.set(String::new()))
+                                                />
+                                            </div>
+                                        </Show>
+                                    </SectionHead>
+                                </Show>
 
                                 <Show
                                     when=move || has_matched_groups.get()

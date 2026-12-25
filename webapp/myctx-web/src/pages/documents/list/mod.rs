@@ -650,12 +650,27 @@ pub fn DocumentsView(
         route,
         overview,
         related_tags,
+        sources_enabled,
         filter_input_ref,
         set_keyword_filter_open,
         on_update_route,
         on_toggle_tag_cb,
         on_reset_inline_for_expiring,
     );
+
+    let show_doc_filters = Signal::derive(move || {
+        overview
+            .get()
+            .is_none_or(|o| o.total_documents > 0 || o.archived_count > 0)
+            || !items.with(Vec::is_empty)
+            || has_any_filter()
+            || show_keyword_input.get()
+    });
+    let show_space_menu = Signal::derive(move || {
+        route.space.get().is_some()
+            || (show_doc_filters.get()
+                && overview.get().is_some_and(|o| o.allowed_spaces.len() > 1))
+    });
 
     view! {
         <div class="collection-view">
@@ -666,6 +681,8 @@ pub fn DocumentsView(
                 on_open_palette=on_open_palette
                 route=route
                 menus=menus
+                show_space_menu=show_space_menu
+                show_doc_filters=show_doc_filters
                 show_keyword_input=show_keyword_input
                 filter_input=filter_input
                 filter_input_ref=filter_input_ref
@@ -680,6 +697,7 @@ pub fn DocumentsView(
                     is_desktop_rail=is_desktop_rail
                     menus=menus
                     bulk=bulk
+                    show_doc_filters=show_doc_filters
                     show_keyword_input=show_keyword_input
                     filter_input=filter_input
                     filter_input_ref=filter_input_ref

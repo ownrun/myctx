@@ -218,7 +218,15 @@ async fn files_inline_debounce_cancels_on_revert_and_retry_recovers_after_error(
                 return RouteAction::json_status(503, api_error("Files index busy"));
             }
             let mut resp = empty_files_response();
-            if q.as_deref() == Some("invoice") {
+            if q.is_none() {
+                let seed_id =
+                    Uuid::parse_str("eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee").unwrap_or(file_id);
+                let mut seed = content_file_view(seed_id, "notes-2026.pdf", "application/pdf");
+                seed.preview_kind = Some("pdf".to_string());
+                seed.created_at = "2026-12-20T00:00:00Z".to_string();
+                resp.files
+                    .push(file_list_entry(seed, doc_id, "Notes Doc", "alice"));
+            } else if q.as_deref() == Some("invoice") {
                 let mut file = content_file_view(file_id, "invoice-2026.pdf", "application/pdf");
                 file.preview_kind = Some("pdf".to_string());
                 file.created_at = "2026-12-20T00:00:00Z".to_string();
@@ -240,7 +248,7 @@ async fn files_inline_debounce_cancels_on_revert_and_retry_recovers_after_error(
     page.get_by_role("button", Some(NameMatch::exact("Files")))
         .click()
         .await?;
-    page.get_by_text("No files attached yet").wait_for().await?;
+    page.get_by_text("notes-2026.pdf").wait_for().await?;
     file_queries.lock().await.clear();
 
     let files_filter = page.locator(r#"input[data-inline-filter="true"]"#);

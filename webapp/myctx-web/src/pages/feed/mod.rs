@@ -11,7 +11,7 @@ mod toolbar;
 
 use leptos::prelude::*;
 use myctx_http_client::{ApiClientError, ConsoleApi};
-use myctx_ui::{Icon, IconName, IconSize};
+use myctx_ui::{EmptyState, Icon, IconName, IconSize};
 use myctx_wire::sources::SourceView;
 use uuid::Uuid;
 
@@ -21,7 +21,7 @@ use self::reader::{FeedReaderPane, FeedToastBanner};
 use self::shortcuts::install_feed_listeners;
 use self::state::FeedState;
 use self::toolbar::{FeedTopbar, build_feed_toolbar_menus};
-use crate::components::ResolvedShellTopbar;
+use crate::components::{ResolvedShellTopbar, SidebarExpandButton, TopbarSearchButton};
 use crate::routes::{FeedStatusFilter, FlashMessage};
 
 #[component]
@@ -67,11 +67,25 @@ pub fn FeedView(
             <Show
                 when=move || !state.sources.get().is_empty()
                 fallback=move || view! {
-                    <div class="collection-canvas">
-                        <div class="flush-empty-action">
-                            <div class="flush-empty-copy">
-                                <strong>"No connectors"</strong>
+                    <Show when=move || shell.is_desktop_rail.get()>
+                        <div class="canvas-topbar">
+                            <div class="canvas-topbar-inner">
+                                <div class="canvas-topbar-left">
+                                    <SidebarExpandButton
+                                        show=shell.show_rail_expand
+                                        on_expand=shell.on_expand_rail
+                                    />
+                                    <nav class="topbar-breadcrumbs topbar-breadcrumbs-primary" aria-label="Feed scope">
+                                        <span class="topbar-title-crumb">"Feed"</span>
+                                    </nav>
+                                </div>
+                                <TopbarSearchButton on_open=shell.on_open_palette />
+                                <div class="canvas-topbar-right"></div>
                             </div>
+                        </div>
+                    </Show>
+                    <div class="collection-canvas">
+                        <EmptyState title="No connectors">
                             <button
                                 type="button"
                                 class="btn btn-primary btn-sm"
@@ -82,7 +96,7 @@ pub fn FeedView(
                                 <Icon name=IconName::Plus size=IconSize::Sm />
                                 <span>"Open Connectors"</span>
                             </button>
-                        </div>
+                        </EmptyState>
                     </div>
                 }
             >

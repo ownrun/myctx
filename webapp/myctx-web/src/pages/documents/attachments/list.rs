@@ -144,7 +144,7 @@ pub(super) fn AttachmentsTable(
                     <Show when=move || upload.can_upload()>
                         <button
                             type="button"
-                            class="btn btn-sm"
+                            class="btn btn-primary btn-sm"
                             disabled=move || upload.upload_state.get().phase.is_busy()
                             on:click=move |_| {
                                 upload.pending_replace_target.set_value(None);
@@ -154,7 +154,7 @@ pub(super) fn AttachmentsTable(
                             }
                         >
                             <Icon name=IconName::Upload size=IconSize::Sm />
-                            <span>"Choose file"</span>
+                            <span>"Upload file"</span>
                         </button>
                     </Show>
                 </div>
@@ -183,7 +183,7 @@ pub(super) fn AttachmentsTable(
                         <span>"Filename"</span>
                         <span>"Added"</span>
                         <span class="files-col-right">"Size"</span>
-                        <span class="files-col-right">"Actions"</span>
+                        <span class="files-col-right"></span>
                     </div>
                     <For
                         each=move || filtered_files.get()
