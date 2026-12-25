@@ -9,16 +9,16 @@ use axum::extract::{Path, Query, State};
 use axum::http::StatusCode;
 use axum::routing::{get, post, put};
 use myctx_core::error::AppError;
-use myctx_core::validated::{AgentName, SecretFieldKey, UploadFilename, Username};
+use myctx_core::validated::{AgentId, AgentName, SecretFieldKey, UploadFilename, Username};
 use myctx_oauth::WebSessionUser;
-use myctx_store::agents;
+use myctx_store::agents::{self, AgentDocumentsFilter, AgentLimits};
 use myctx_store::documents as documents_domain;
 use myctx_store::secrets::{
     self as secrets_domain, MAX_SECRET_DATA_BYTES, MAX_SECRET_KEYS, RevokeScope, SecretRead,
-    UpsertSecretParams,
+    SingleApprovalAction, UpsertSecretParams,
 };
 use myctx_wire::OkResponse;
-use myctx_wire::agents::NewAgentDefaults;
+use myctx_wire::agents::{AgentDocumentsQuery, AgentLimitsRequest, NewAgentDefaults};
 use myctx_wire::content::{DocumentLinkDirection, SecretReadTarget, SecretReadView, SecretReader};
 use serde::Deserialize;
 use uuid::Uuid;
@@ -624,15 +624,28 @@ async fn put_agent_defaults(
     Ok(no_cache_json(&NewAgentDefaults { limited }))
 }
 
+fn parse_agent_id(raw: String) -> Result<AgentId, ApiErr> {
+    let Ok(id) = AgentId::try_new(raw) else {
+        return Err(bad_request("Unknown agent."));
+    };
+    Ok(id)
+}
+
 async fn get_agent_documents(
     State(state): State<Arc<ConsoleState>>,
     Path(agent): Path<String>,
-    Query(page): Query<agents::Browse>,
+    Query(page): Query<AgentDocumentsQuery>,
     Session(session): Session,
 ) -> ApiResult {
+    let agent = parse_agent_id(agent)?;
     let ctx = state.read_tx(session.user_id);
+    let filter = AgentDocumentsFilter {
+        q: page.q,
+        offset: page.offset,
+        edit: page.edit,
+    };
     Ok(no_cache_json(
-        &agents::documents(&state.pools, &ctx, agent, page).await?,
+        &agents::documents(&state.pools, &ctx, agent, filter).await?,
     ))
 }
 
@@ -640,10 +653,19 @@ async fn put_agent_access(
     State(state): State<Arc<ConsoleState>>,
     Path(agent): Path<String>,
     Session(session): Session,
-    payload: Result<Json<agents::Limits>, JsonRejection>,
+    payload: Result<Json<AgentLimitsRequest>, JsonRejection>,
 ) -> ApiResult {
+    let agent = parse_agent_id(agent)?;
+    let req = parse_json(payload)?;
     let ctx = state.write_tx(session.user_id, "Update agent access".into());
-    agents::save(&state.pools, &ctx, agent, parse_json(payload)?).await?;
+    let limits = AgentLimits {
+        revision: req.revision,
+        selected: req.selected,
+        files: req.files,
+        documents: req.documents,
+        circles: req.circles,
+    };
+    agents::save(&state.pools, &ctx, agent, limits).await?;
     Ok(no_cache_json(&OkResponse::OK))
 }
 
@@ -712,6 +734,7 @@ async fn forget_agent(
     Session(session): Session,
 ) -> ApiResult {
     require_secrets_enabled(&state, "Secrets are disabled.")?;
+    let agent = parse_agent_id(agent)?;
     let tx = state.write_tx(session.user_id, "Forget inactive agent".into());
     secrets_domain::forget_agent(&state.pools, &tx, agent).await?;
     Ok(no_cache_json(&OkResponse::OK))
@@ -723,9 +746,10 @@ async fn put_agent_name(
     Session(session): Session,
     payload: Result<Json<AgentNameRequest>, JsonRejection>,
 ) -> ApiResult {
+    let agent = parse_agent_id(agent)?;
     let payload = parse_json(payload)?;
     let tx = state.write_tx(session.user_id, "Rename agent".into());
-    secrets_domain::name_agent(&state.pools, &tx, agent, payload.name.into_inner()).await?;
+    secrets_domain::name_agent(&state.pools, &tx, agent, payload.name).await?;
     Ok(no_cache_json(&OkResponse::OK))
 }
 
@@ -762,27 +786,36 @@ async fn decide_approval(
     let id = parse_document_id(&raw_id)?;
     let decision = parse_approval_decision(parse_json(payload)?)?;
     let tx = state.write_tx(session.user_id, "Review secret access".to_string());
-    let scope = match decision.action {
-        ApprovalAction::RevokeAgent => Some(RevokeScope::Agent),
-        ApprovalAction::RevokeConnection => Some(RevokeScope::Connection),
-        ApprovalAction::RevokeField => Some(RevokeScope::Field),
-        ApprovalAction::Once
-        | ApprovalAction::Always
-        | ApprovalAction::Deny
-        | ApprovalAction::Revoke => None,
+    enum DecisionTarget {
+        Revoke(RevokeScope),
+        Single(SingleApprovalAction),
+    }
+
+    let target = match decision.action {
+        ApprovalAction::RevokeAgent => DecisionTarget::Revoke(RevokeScope::Agent),
+        ApprovalAction::RevokeConnection => DecisionTarget::Revoke(RevokeScope::Connection),
+        ApprovalAction::RevokeField => DecisionTarget::Revoke(RevokeScope::Field),
+        ApprovalAction::Once => DecisionTarget::Single(SingleApprovalAction::Once),
+        ApprovalAction::Always => DecisionTarget::Single(SingleApprovalAction::Always),
+        ApprovalAction::Deny => DecisionTarget::Single(SingleApprovalAction::Deny),
+        ApprovalAction::Revoke => DecisionTarget::Single(SingleApprovalAction::Revoke),
     };
-    if let Some(scope) = scope {
-        let ids = decision
-            .expected_ids
-            .ok_or_else(|| bad_request("Missing approval IDs."))?;
-        secrets_domain::revoke_approvals(&state.pools, &tx, id, scope, ids).await?;
-    } else if decision.expected_ids.is_some()
-        || !secrets_domain::decide_approval(&state.pools, &tx, id, decision.action.as_str().into())
-            .await?
-    {
-        return Err(bad_request(
-            "This request is unavailable or the decision is not allowed.",
-        ));
+    match target {
+        DecisionTarget::Revoke(scope) => {
+            let ids = decision
+                .expected_ids
+                .ok_or_else(|| bad_request("Missing approval IDs."))?;
+            secrets_domain::revoke_approvals(&state.pools, &tx, id, scope, ids).await?;
+        }
+        DecisionTarget::Single(action) => {
+            if decision.expected_ids.is_some()
+                || !secrets_domain::decide_approval(&state.pools, &tx, id, action).await?
+            {
+                return Err(bad_request(
+                    "This request is unavailable or the decision is not allowed.",
+                ));
+            }
+        }
     }
     Ok(no_cache_json(&OkResponse::OK))
 }
