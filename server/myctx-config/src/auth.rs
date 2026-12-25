@@ -39,7 +39,7 @@ pub struct OidcProviderConfig {
     /// Human-readable IdP label shown on sign-in & invite buttons (e.g. `"Rauthy"`, `"Keycloak"`).
     pub display_name: String,
     /// Canonical public OIDC issuer URL (without trailing slash).
-    pub issuer: String,
+    pub issuer: OidcIssuer,
     /// OIDC client ID registered with the upstream identity provider for Web Console RP flows.
     pub client_id: String,
     /// OIDC token-endpoint client authentication method (`none`, `client_secret_basic`, `client_secret_post`).
@@ -73,12 +73,12 @@ impl OidcProviderConfig {
 
     /// Canonical public OIDC issuer URL without trailing slash.
     pub fn issuer_trimmed(&self) -> &str {
-        self.issuer.trim_end_matches('/')
+        self.issuer.as_str()
     }
 
     /// Host (and optional non-default port) from `issuer` (e.g. `auth.example.com`).
     pub fn public_host(&self) -> Result<String> {
-        let parsed = Url::parse(&self.issuer)
+        let parsed = Url::parse(self.issuer.as_str())
             .with_context(|| format!("invalid provider issuer: {}", self.issuer))?;
         let host = parsed.host_str().context("provider issuer missing host")?;
         Ok(match parsed.port() {
@@ -148,7 +148,7 @@ pub struct ExternalAsConfig {
     /// Configured OIDC provider ID acting as the external MCP OAuth 2.1 Authorization Server.
     pub provider_id: OidcProviderId,
     /// Canonical external AS issuer URL without trailing slash (resolved from `provider_id`).
-    pub issuer: String,
+    pub issuer: OidcIssuer,
     /// Scopes advertised in RFC 9728 `scopes_supported`.
     pub scopes_supported: Vec<String>,
     /// Initial scopes advertised in `401 WWW-Authenticate` challenges and required on every `/mcp` token.
@@ -335,9 +335,8 @@ fn validate_and_build_oidc_provider(
     let id = OidcProviderId::try_new(&raw_id)
         .with_context(|| format!("invalid {label}.id: {raw_id:?}"))?;
 
-    let canonical_issuer = OidcIssuer::try_new(&raw.issuer)
+    let issuer = OidcIssuer::try_new(&raw.issuer)
         .with_context(|| format!("invalid {label}.issuer: {}", raw.issuer))?;
-    let issuer = canonical_issuer.into_inner();
 
     let internal_url = match raw.internal_url {
         Some(raw_internal) => {
@@ -462,7 +461,7 @@ fn validate_and_build_oidc_provider(
             }
         }
         ProviderRegistrationMode::Anyone => {
-            if is_public_consumer_issuer(&issuer) {
+            if is_public_consumer_issuer(issuer.as_str()) {
                 anyhow::bail!(
                     "{label}: registration = \"anyone\" is forbidden for public consumer issuer {issuer:?}; use registration = \"invite_only\" or \"group\""
                 );
@@ -679,7 +678,7 @@ fn validate_and_build_external_as(
 
     Ok(ExternalAsConfig {
         provider_id: provider.id.clone(),
-        issuer: provider.issuer_trimmed().to_string(),
+        issuer: provider.issuer.clone(),
         scopes_supported,
         required_scopes,
         default_scopes,

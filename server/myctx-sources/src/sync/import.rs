@@ -675,7 +675,7 @@ pub async fn stage_attachments_for_import(
                 mime_type: att.mime_type,
                 external_uri: put.blob_ref.to_uri(),
                 external_size_bytes,
-                checksum: put.sha256_hex,
+                checksum: put.sha256_hex.into_inner(),
             });
         }
     }

@@ -346,15 +346,14 @@ impl BlobStore for LocalFsBlobStore {
             }
 
             let digest = hasher.finalize();
-            let sha256_hex = encode_hex_lower(&digest);
-            let sha_validated = Sha256Hex::try_new(&sha256_hex).map_err(|e| {
+            let sha_validated = Sha256Hex::try_new(encode_hex_lower(&digest)).map_err(|e| {
                 BlobError::Internal(anyhow::anyhow!("invalid computed sha256 hex: {e}"))
             })?;
-            let blob_ref = BlobRef::LocalSha256(sha_validated);
-            let final_path = self.blob_path(&sha256_hex)?;
+            let blob_ref = BlobRef::LocalSha256(sha_validated.clone());
+            let final_path = self.blob_path(sha_validated.as_str())?;
 
-            let level1 = self.sha256_dir().join(&sha256_hex[0..2]);
-            let level2 = level1.join(&sha256_hex[2..4]);
+            let level1 = self.sha256_dir().join(&sha_validated.as_str()[0..2]);
+            let level2 = level1.join(&sha_validated.as_str()[2..4]);
             if let Err(err) = ensure_shard_dirs_async(&level1, &level2).await {
                 tmp_guard.cleanup().await;
                 return Err(err);
@@ -370,7 +369,8 @@ impl BlobStore for LocalFsBlobStore {
                     Ok(())
                 }
                 Err(e) if e.kind() == ErrorKind::AlreadyExists => {
-                    verify_existing_local_blob(&final_path, total_bytes, &sha256_hex).await
+                    verify_existing_local_blob(&final_path, total_bytes, sha_validated.as_str())
+                        .await
                 }
                 Err(e) if e.kind() == ErrorKind::Unsupported => {
                     // Fallback on filesystems without hard links
@@ -381,7 +381,7 @@ impl BlobStore for LocalFsBlobStore {
                     sync_dir_async(level2).await?;
                     return Ok(BlobPutResult {
                         blob_ref,
-                        sha256_hex,
+                        sha256_hex: sha_validated,
                         size_bytes: total_bytes,
                         stored_size_bytes: None,
                     });
@@ -394,7 +394,7 @@ impl BlobStore for LocalFsBlobStore {
 
             Ok(BlobPutResult {
                 blob_ref,
-                sha256_hex,
+                sha256_hex: sha_validated,
                 size_bytes: total_bytes,
                 stored_size_bytes: None,
             })
@@ -577,18 +577,11 @@ impl BlobStoreAdmin for LocalFsBlobStore {
             let mut entries = Vec::new();
             let mut last_hex = None;
             page_items.into_iter().for_each(|item| {
-                let Ok(sha) = Sha256Hex::try_new(&item.sha256_hex) else {
-                    return;
-                };
-                let key = format!(
-                    "sha256/{}/{}/{}",
-                    &item.sha256_hex[0..2],
-                    &item.sha256_hex[2..4],
-                    item.sha256_hex
-                );
-                last_hex = Some(item.sha256_hex);
+                let hex = item.sha256_hex.as_str();
+                let key = format!("sha256/{}/{}/{}", &hex[0..2], &hex[2..4], hex);
+                last_hex = Some(hex.to_string());
                 entries.push(BlobListEntry {
-                    blob_ref: BlobRef::LocalSha256(sha),
+                    blob_ref: BlobRef::LocalSha256(item.sha256_hex),
                     key,
                     size_bytes: item.size_bytes,
                     modified_at: item.modified_at,
@@ -818,16 +811,20 @@ fn scan_blobs_sync(sha_root: &Path) -> Result<Vec<BlobEntry>, BlobError> {
                         if meta.file_type().is_symlink() || !meta.file_type().is_file() {
                             return Ok::<_, BlobError>(());
                         }
-                        let Some(hex) = item.file_name().to_str().map(str::to_string) else {
+                        let file_name = item.file_name();
+                        let Some(hex_raw) = file_name.to_str() else {
                             return Ok::<_, BlobError>(());
                         };
-                        if !is_valid_sha256_hex(&hex) || !hex.starts_with(&format!("{hh}{jj}")) {
+                        let Ok(sha256_hex) = Sha256Hex::try_new(hex_raw) else {
+                            return Ok::<_, BlobError>(());
+                        };
+                        if !sha256_hex.as_str().starts_with(&format!("{hh}{jj}")) {
                             return Ok::<_, BlobError>(());
                         }
                         let modified_at = checked_metadata_effective_timestamp(&meta)
                             .unwrap_or_else(invalid_timestamp_sentinel);
                         out.push(BlobEntry {
-                            sha256_hex: hex,
+                            sha256_hex,
                             size_bytes: meta.len(),
                             modified_at,
                         });

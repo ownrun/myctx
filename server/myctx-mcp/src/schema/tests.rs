@@ -660,10 +660,9 @@ fn source_search_hit_serializes_imap_threaded_and_paperless_variants() -> anyhow
 #[test]
 fn validated_newtype_schemas_delegate_to_flat_primitives() -> anyhow::Result<()> {
     use myctx_core::validated::{
-        AuditReason, BootstrapTtlMinutes, CircleName, DisplayName, ExternalKey, ImapFolder,
-        InviteTtlHours, InviteTtlSeconds, LinkRelation, McpAuditReason, OidcIssuer, OidcSubject,
-        Sha256Hex, ShortDescription, SourceName, SpaceName, StoredOidcIssuer, Tag, UploadFilename,
-        Username,
+        AuditReason, CircleName, DisplayName, ExternalKey, ImapFolder, InviteTtlHours,
+        LinkRelation, McpAuditReason, OidcIssuer, OidcSubject, Sha256Hex, ShortDescription,
+        SourceName, SpaceName, StoredOidcIssuer, Tag, UploadFilename, Username,
     };
 
     let string_schemas = [
@@ -694,18 +693,9 @@ fn validated_newtype_schemas_delegate_to_flat_primitives() -> anyhow::Result<()>
     });
 
     let expected_u32 = serde_json::to_value(schema_for!(u32))?;
-    let expected_i32 = serde_json::to_value(schema_for!(i32))?;
     assert_eq!(
         serde_json::to_value(schema_for!(InviteTtlHours))?,
         expected_u32
-    );
-    assert_eq!(
-        serde_json::to_value(schema_for!(BootstrapTtlMinutes))?,
-        expected_u32
-    );
-    assert_eq!(
-        serde_json::to_value(schema_for!(InviteTtlSeconds))?,
-        expected_i32
     );
     Ok(())
 }

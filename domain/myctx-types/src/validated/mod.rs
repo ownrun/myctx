@@ -90,10 +90,6 @@ pub enum ValidationError {
     #[error(transparent)]
     InviteTtlHours(#[from] InviteTtlHoursError),
     #[error(transparent)]
-    InviteTtlSeconds(#[from] InviteTtlSecondsError),
-    #[error(transparent)]
-    BootstrapTtlMinutes(#[from] BootstrapTtlMinutesError),
-    #[error(transparent)]
     CircleName(#[from] CircleNameError),
     #[error(transparent)]
     SpaceName(#[from] SpaceNameError),
@@ -194,8 +190,6 @@ impl_json_schema_delegate! {
     OidcSubject => String,
     OidcEmail => String,
     InviteTtlHours => u32,
-    InviteTtlSeconds => i32,
-    BootstrapTtlMinutes => u32,
     CircleName => String,
     SpaceName => String,
     Tag => String,

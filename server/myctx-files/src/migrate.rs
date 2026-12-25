@@ -806,7 +806,7 @@ async fn migrate_one_row_inner(
     )
     .bind(&new_uri)
     .bind(new_size_i64)
-    .bind(&put.sha256_hex)
+    .bind(put.sha256_hex.as_str())
     .bind(row.file_id)
     .bind(&row.external_uri)
     .execute(&mut *tx)
@@ -1310,7 +1310,7 @@ mod tests {
             .join("sha256")
             .join(&cas_put.sha256_hex[0..2])
             .join(&cas_put.sha256_hex[2..4])
-            .join(&cas_put.sha256_hex);
+            .join(cas_put.sha256_hex.as_str());
         let mut damaged = payload.clone();
         damaged[0] ^= 0xFF;
         fs::write(&cas_file_path, &damaged)?;

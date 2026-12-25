@@ -10,10 +10,11 @@ use myctx_core::db::TxContext;
 use myctx_core::error::{AppError, UploadErrorCode};
 use myctx_core::types::{
     BlobRef, FileStorageKind, LCB2_CHUNK_BYTES, LCB2_FOOTER_BYTES, MultipartUploadStatus,
-    is_valid_sha256_hex, lcb2_ciphertext_len,
+    lcb2_ciphertext_len,
 };
 use myctx_core::validated::{
-    AuditReason, AuthScope, BlobId, EffectiveScopes, ShortDescription, StoreId, StoreName, UserId,
+    AgentId, AuditReason, AuthScope, BlobId, EffectiveScopes, ShortDescription, StoreId, StoreName,
+    UserId,
 };
 use rand::Rng as _;
 use sqlx::Row as _;
@@ -104,11 +105,20 @@ impl FileTransfers {
                 },
             )?;
 
+        let agent_id = row
+            .get::<Option<String>, _>("agent_id")
+            .map(AgentId::try_new)
+            .transpose()
+            .map_err(|err| {
+                AppError::Internal(anyhow::anyhow!(
+                    "invalid agent_id in mcp.blob_uploads: {err}"
+                ))
+            })?;
         Ok(MultipartCaller {
             user_id: db_user.user_id,
             username: db_user.username,
             actor: row.get("actor"),
-            scopes: cap_scopes.with_agent(row.get("agent_id")),
+            scopes: cap_scopes.with_agent(agent_id),
             capability_token_hash: Some(provided_hash),
         })
     }
@@ -312,19 +322,7 @@ impl FileTransfers {
             }
             _ => None,
         };
-        let expected_sha256 = match input.expected_sha256.as_deref() {
-            Some(raw) if !raw.trim().is_empty() => {
-                let norm = raw.trim().to_ascii_lowercase();
-                if !is_valid_sha256_hex(&norm) {
-                    return Err(AppError::BadRequest(
-                        "Invalid expected_sha256 (expected 64 lowercase hexadecimal characters)."
-                            .to_string(),
-                    ));
-                }
-                Some(norm)
-            }
-            _ => None,
-        };
+        let expected_sha256 = input.expected_sha256;
         let actor = if caller.actor.trim().is_empty() {
             "myctx-upload".to_string()
         } else {
@@ -486,9 +484,13 @@ impl FileTransfers {
         .bind(total_size_i64)
         .bind(part_size_i64)
         .bind(total_parts_i32)
-        .bind(expected_sha256.as_deref())
+        .bind(
+            expected_sha256
+                .as_ref()
+                .map(myctx_core::validated::Sha256Hex::as_str),
+        )
         .bind(expires_at.to_sqlx())
-        .bind(caller.scopes.agent_id())
+        .bind(caller.scopes.agent_id().map(AgentId::as_str))
         .bind(input.is_secret)
         .execute(&mut *init_tx)
         .await
@@ -613,7 +615,7 @@ impl FileTransfers {
             upload_id,
             file_id,
             document_id: input.document_id,
-            store_name: s3_store.store_name().as_str().to_string(),
+            store_name: s3_store.store_name().clone(),
             filename,
             total_size_bytes: input.total_size_bytes,
             part_size_bytes: framing.part_size_bytes,

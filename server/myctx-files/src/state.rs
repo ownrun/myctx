@@ -178,6 +178,20 @@ impl FilesState {
             .description
             .unwrap_or_else(|| cap.description.as_str().to_owned());
 
+        let expected_sha256 = match req.expected_sha256.as_deref() {
+            Some(raw) if !raw.trim().is_empty() => {
+                let norm = raw.trim().to_ascii_lowercase();
+                let sha = myctx_core::validated::Sha256Hex::try_new(&norm).map_err(|_invalid| {
+                    AppError::BadRequest(
+                        "Invalid expected_sha256 (expected 64 lowercase hexadecimal characters)."
+                            .to_string(),
+                    )
+                })?;
+                Some(sha)
+            }
+            _ => None,
+        };
+
         reservation
             .run(self.transfers.init_claimed_upload(
                 &caller,
@@ -188,7 +202,7 @@ impl FilesState {
                     description,
                     declared_mime_type: req.mime_type,
                     total_size_bytes: req.total_size_bytes,
-                    expected_sha256: req.expected_sha256,
+                    expected_sha256,
                     replace_file_id: cap.target.replace_file_id(),
                     reason,
                 },

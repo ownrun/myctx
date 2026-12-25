@@ -12,7 +12,7 @@ use myctx_types::blob::{
     BlobError, LCB2_CHUNK_BYTES, LCB2_FOOTER_BYTES, LCB2_FULL_RECORD_BYTES, is_valid_sha256_hex,
     lcb2_ciphertext_len,
 };
-use myctx_types::validated::{BlobId, StoreId, StoreName};
+use myctx_types::validated::{BlobId, Sha256Hex, StoreId, StoreName};
 use rand::Rng as _;
 use secrecy::{ExposeSecret as _, SecretString};
 use sha2::{Digest as _, Sha256};
@@ -40,7 +40,7 @@ pub struct VerifiedBlobReport {
     pub gen_id: u32,
     pub plaintext_len: u64,
     pub ciphertext_len: u64,
-    pub plaintext_sha256_hex: String,
+    pub plaintext_sha256_hex: Sha256Hex,
     pub full_payload_verified: bool,
 }
 
@@ -50,7 +50,7 @@ pub struct Lcb2EncryptedStreamSummary {
     pub plaintext_len: u64,
     pub ciphertext_len: u64,
     pub plaintext_sha256: [u8; 32],
-    pub plaintext_sha256_hex: String,
+    pub plaintext_sha256_hex: Sha256Hex,
 }
 
 /// Eagerly fetch, decrypt, and constant-time commitment-verify every generation in
@@ -282,11 +282,15 @@ impl Lcb2StreamEncryptor {
         out.extend_from_slice(&footer);
         self.ciphertext_len = self.ciphertext_len.saturating_add(LCB2_FOOTER_BYTES);
 
+        let plaintext_sha256_hex = Sha256Hex::try_new(encode_hex_lower(&plaintext_sha256))
+            .map_err(|e| {
+                BlobError::Internal(anyhow::anyhow!("invalid computed sha256 hex: {e}"))
+            })?;
         Ok(Lcb2EncryptedStreamSummary {
             plaintext_len: self.plaintext_len,
             ciphertext_len: self.ciphertext_len,
             plaintext_sha256,
-            plaintext_sha256_hex: encode_hex_lower(&plaintext_sha256),
+            plaintext_sha256_hex,
         })
     }
 }
@@ -714,7 +718,8 @@ where
     let store_id = footer.header.store_id;
     let gen_id = footer.header.gen_id;
     let plaintext_len = footer.header.plaintext_len;
-    let plaintext_sha256_hex = footer.plaintext_sha256_hex();
+    let plaintext_sha256_hex = Sha256Hex::try_new(footer.plaintext_sha256_hex())
+        .map_err(|e| BlobError::Internal(anyhow::anyhow!("invalid footer sha256 hex: {e}")))?;
 
     if headers_only {
         return Ok(VerifiedBlobReport {

@@ -317,7 +317,7 @@ pub async fn run_recover_blob_from_store(
         );
     }
     let digest_hex = encode_hex_lower(&hasher.finalize());
-    if digest_hex != footer.plaintext_sha256_hex {
+    if digest_hex != footer.plaintext_sha256_hex.as_str() {
         anyhow::bail!(
             "recovered plaintext SHA-256 mismatch: got {digest_hex}, expected {}",
             footer.plaintext_sha256_hex
@@ -330,6 +330,6 @@ pub async fn run_recover_blob_from_store(
         gen_id: footer.gen_id,
         blob_id: opts.blob_id,
         plaintext_len: footer.plaintext_len,
-        plaintext_sha256_hex: footer.plaintext_sha256_hex,
+        plaintext_sha256_hex: footer.plaintext_sha256_hex.into_inner(),
     })
 }

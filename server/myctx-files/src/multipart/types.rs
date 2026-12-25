@@ -10,7 +10,9 @@ use myctx_core::types::{
     LCB2_CHUNK_BYTES, LCB2_FOOTER_BYTES, LCB2_FULL_RECORD_BYTES, LCB2_MAX_PLAINTEXT_BYTES,
     LCB2_RECORD_OVERHEAD_BYTES, lcb2_ciphertext_len,
 };
-use myctx_core::validated::{BlobId, EffectiveScopes, StoreId, StoreName, UserId, Username};
+use myctx_core::validated::{
+    BlobId, EffectiveScopes, Sha256Hex, StoreId, StoreName, UserId, Username,
+};
 use myctx_types::MultipartUploadStatus;
 use serde::Serialize;
 use sha2::{Digest as _, Sha256};
@@ -172,7 +174,7 @@ pub struct MultipartInitInput {
     pub description: String,
     pub declared_mime_type: Option<String>,
     pub total_size_bytes: u64,
-    pub expected_sha256: Option<String>,
+    pub expected_sha256: Option<Sha256Hex>,
     pub is_secret: bool,
     pub replace_file_id: Option<Uuid>,
     pub reason: String,
@@ -184,7 +186,7 @@ pub struct MultipartInitResponse {
     pub upload_id: Uuid,
     pub file_id: Uuid,
     pub document_id: Uuid,
-    pub store_name: String,
+    pub store_name: StoreName,
     pub filename: String,
     pub total_size_bytes: u64,
     pub part_size_bytes: u64,
@@ -216,7 +218,7 @@ pub struct MultipartStatusResponse {
     pub upload_id: Uuid,
     pub file_id: Uuid,
     pub document_id: Uuid,
-    pub store_name: String,
+    pub store_name: StoreName,
     pub filename: String,
     pub status: MultipartUploadStatus,
     pub total_size_bytes: u64,
@@ -229,7 +231,7 @@ pub struct MultipartStatusResponse {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub resolved_mime_type: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub computed_sha256: Option<String>,
+    pub computed_sha256: Option<Sha256Hex>,
     pub created_at: Timestamp,
     pub updated_at: Timestamp,
     pub expires_at: Timestamp,
@@ -405,7 +407,7 @@ pub struct UploadSessionRow {
     pub is_secret: bool,
     pub replace_file_id: Option<Uuid>,
     pub capability_token_hash: Option<Vec<u8>>,
-    pub store_name: String,
+    pub store_name: StoreName,
     pub store_id: Uuid,
     pub blob_id: Uuid,
     pub s3_key: String,
@@ -426,8 +428,8 @@ pub struct UploadSessionRow {
     pub next_part_number: i32,
     pub in_flight_part: Option<i32>,
     pub sha256_checkpoint: Option<Vec<u8>>,
-    pub computed_sha256: Option<String>,
-    pub expected_sha256: Option<String>,
+    pub computed_sha256: Option<Sha256Hex>,
+    pub expected_sha256: Option<Sha256Hex>,
     pub status: MultipartUploadStatus,
     pub created_at: Timestamp,
     pub updated_at: Timestamp,
@@ -448,8 +450,7 @@ impl UploadSessionRow {
     }
 
     pub fn store_name_validated(&self) -> Result<StoreName, AppError> {
-        StoreName::try_new(&self.store_name)
-            .map_err(|e| AppError::Internal(anyhow::anyhow!("invalid store_name in DB row: {e}")))
+        Ok(self.store_name.clone())
     }
 
     pub fn total_size_u64(&self) -> Result<u64, AppError> {
@@ -543,6 +544,30 @@ pub fn parse_upload_status(raw: &str) -> Result<MultipartUploadStatus, AppError>
 pub fn parse_session_row(row: &sqlx::postgres::PgRow) -> Result<UploadSessionRow, AppError> {
     let raw_status: String = row.get("status");
     let status = parse_upload_status(&raw_status)?;
+    let raw_store_name: String = row.get("store_name");
+    let store_name = StoreName::try_new(&raw_store_name).map_err(|err| {
+        AppError::Internal(anyhow::anyhow!(
+            "invalid store_name in mcp.blob_uploads: {err}"
+        ))
+    })?;
+    let computed_sha256 = row
+        .get::<Option<String>, _>("computed_sha256")
+        .map(Sha256Hex::try_new)
+        .transpose()
+        .map_err(|err| {
+            AppError::Internal(anyhow::anyhow!(
+                "invalid computed_sha256 in mcp.blob_uploads: {err}"
+            ))
+        })?;
+    let expected_sha256 = row
+        .get::<Option<String>, _>("expected_sha256")
+        .map(Sha256Hex::try_new)
+        .transpose()
+        .map_err(|err| {
+            AppError::Internal(anyhow::anyhow!(
+                "invalid expected_sha256 in mcp.blob_uploads: {err}"
+            ))
+        })?;
     Ok(UploadSessionRow {
         id: row.get("id"),
         file_id: row.get("file_id"),
@@ -552,7 +577,7 @@ pub fn parse_session_row(row: &sqlx::postgres::PgRow) -> Result<UploadSessionRow
         is_secret: row.get("is_secret"),
         replace_file_id: row.get("replace_file_id"),
         capability_token_hash: row.get("capability_token_hash"),
-        store_name: row.get("store_name"),
+        store_name,
         store_id: row.get("store_id"),
         blob_id: row.get("blob_id"),
         s3_key: row.get("s3_key"),
@@ -573,8 +598,8 @@ pub fn parse_session_row(row: &sqlx::postgres::PgRow) -> Result<UploadSessionRow
         next_part_number: row.get("next_part_number"),
         in_flight_part: row.get("in_flight_part"),
         sha256_checkpoint: row.get("sha256_checkpoint"),
-        computed_sha256: row.get("computed_sha256"),
-        expected_sha256: row.get("expected_sha256"),
+        computed_sha256,
+        expected_sha256,
         status,
         created_at: row.timestamp("created_at"),
         updated_at: row.timestamp("updated_at"),

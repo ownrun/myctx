@@ -16,7 +16,10 @@ use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 use crate::config::DbRole;
-use crate::validated::{AuditReason, EffectiveScopes, ShortDescription, UserId, Username};
+use crate::validated::{
+    AuditReason, EffectiveScopes, OidcProviderId, OidcSubject, ShortDescription, StoredOidcIssuer,
+    UserId, Username,
+};
 
 /// Authenticated caller extracted from a verified external-AS Bearer JWT on `/mcp`.
 #[derive(Debug, Clone)]
@@ -24,9 +27,9 @@ pub struct AuthUser {
     /// Immutable user UUID (`context.users.id`), bound as `myctx.user_id` GUC.
     pub user_id: UserId,
     /// Immutable external OIDC subject (`sub`).
-    pub subject: String,
+    pub subject: OidcSubject,
     /// Canonical external OIDC issuer URL (`iss`, without trailing slash).
-    pub issuer: String,
+    pub issuer: StoredOidcIssuer,
     /// Current live username (`context.users.username`, synced on verification).
     pub db_role: DbRole,
     pub client_id: String,
@@ -50,8 +53,8 @@ impl AuthUser {
 pub struct WebSessionRecord {
     pub id: Uuid,
     pub user_id: UserId,
-    pub identity_issuer: String,
-    pub identity_subject: String,
+    pub identity_issuer: StoredOidcIssuer,
+    pub identity_subject: OidcSubject,
     pub upstream_sid: Option<String>,
     pub csrf_secret: [u8; 32],
     pub authenticated_at: Timestamp,
@@ -100,7 +103,7 @@ impl AuthTransactionPurpose {
 pub struct AuthTransactionRecord {
     pub id: Uuid,
     pub purpose: AuthTransactionPurpose,
-    pub provider_id: String,
+    pub provider_id: OidcProviderId,
     pub nonce: String,
     pub pkce_verifier: String,
     pub return_to: String,
@@ -118,7 +121,7 @@ pub struct NewAuthTransaction {
     pub id: Uuid,
     pub tx_hash: [u8; 32],
     pub purpose: AuthTransactionPurpose,
-    pub provider_id: String,
+    pub provider_id: OidcProviderId,
     pub state_hash: [u8; 32],
     pub nonce: String,
     pub pkce_verifier: String,
@@ -132,8 +135,8 @@ pub struct NewAuthTransaction {
 /// Linked OIDC identity metadata stored in `mcp.user_identities`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct OidcIdentityRecord {
-    pub issuer: String,
-    pub subject: String,
+    pub issuer: StoredOidcIssuer,
+    pub subject: OidcSubject,
     pub email: String,
     pub email_verified: bool,
     pub created_at: Timestamp,

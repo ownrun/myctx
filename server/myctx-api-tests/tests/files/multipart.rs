@@ -1731,7 +1731,7 @@ async fn publisher_and_sweeper(env: &TestServer, fixture: UploadFixture) -> Resu
         },
         StagedUpload::Blob {
             blob_ref: BlobRef::parse(&uri_5b).context("invalid uri_5b")?,
-            sha256_hex: sha_5b,
+            sha256_hex: myctx::validated::Sha256Hex::try_new(sha_5b)?,
             size_bytes: payload_5b.len() as u64,
         },
         Some(file_5b_id),

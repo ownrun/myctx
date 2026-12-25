@@ -1505,7 +1505,7 @@ async fn rotate_gen_one_row_inner(
         );
     }
     if let Some(ref exp_sha) = expected_sha
-        && put.sha256_hex != *exp_sha
+        && put.sha256_hex.as_str() != exp_sha.as_str()
     {
         anyhow::bail!(
             "re-encrypted blob SHA-256 ({}) != vault.files.checksum ({exp_sha})",

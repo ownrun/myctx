@@ -518,7 +518,7 @@ async fn recover_blob_from_s3_streams_verifies_0600_and_refuses_clobber() -> Res
     assert_eq!(info.gen_id, 1);
     assert_eq!(info.blob_id, blob_id);
     assert_eq!(info.plaintext_len, payload.len() as u64);
-    assert_eq!(info.plaintext_sha256_hex, put.sha256_hex);
+    assert_eq!(info.plaintext_sha256_hex, put.sha256_hex.as_str());
     assert_eq!(fs::read(&out_path)?, payload);
     #[cfg(unix)]
     {
@@ -826,7 +826,7 @@ async fn local_encrypted_recover_blob_from_store_and_local_qualify() -> Result<(
     assert_eq!(info.gen_id, 1);
     assert_eq!(info.blob_id, blob_id);
     assert_eq!(info.plaintext_len, payload.len() as u64);
-    assert_eq!(info.plaintext_sha256_hex, put.sha256_hex);
+    assert_eq!(info.plaintext_sha256_hex, put.sha256_hex.as_str());
     assert_eq!(fs::read(&out_path)?, payload);
     assert_eq!(fs::metadata(&out_path)?.permissions().mode() & 0o777, 0o600);
 
