@@ -131,7 +131,8 @@ async fn transactional_sql() -> Result<()> {
 async fn until_blocked(admin: &sqlx::PgPool) -> sqlx::Result<()> {
     while !sqlx::query_scalar::<_, bool>(
         "SELECT EXISTS (SELECT FROM pg_stat_activity
-         WHERE datname = current_database() AND cardinality(pg_blocking_pids(pid)) > 0)",
+         WHERE datname = current_database()
+           AND (cardinality(pg_blocking_pids(pid)) > 0 OR wait_event = 'PgSleep'))",
     )
     .fetch_one(admin)
     .await?
@@ -331,8 +332,15 @@ async fn a_save_waits_for_a_language_change() -> Result<()> {
             ),
             (
                 "INSERT INTO vault.secrets (document_id, data)
-                 SELECT id, '{\"door_codes\":\"v1:0000000000000000:1\"}' FROM context.documents",
+                 SELECT id, '{\"door_codes\":\"v1:0000000000000000:1\"}' FROM context.documents;
+                 INSERT INTO vault.files (document_id, filename, mime_type, data)
+                 SELECT id, 'scan.pdf', 'application/pdf', 'sample' FROM context.documents",
                 "SELECT terms @@ 'code' FROM vault.field_terms",
+            ),
+            (
+                "INSERT INTO vault.file_pages (file_id, checksum, extractor, page_no, body)
+                 SELECT id, checksum, 1, 1, 'Sheds' FROM vault.files",
+                "SELECT terms @@ 'shed' FROM vault.file_pages",
             ),
         ] {
             db.admin
@@ -363,44 +371,73 @@ async fn a_save_waits_for_a_language_change() -> Result<()> {
     .await
 }
 
-// Saving a secret locks its document first. A language change must wait for that lock
-// before it takes its own, or the two deadlock.
+// A save locks its document or, without access to notes, its secret first. A language change
+// must wait for either without holding a lock that the save still needs, or the two deadlock.
 #[tokio::test]
 async fn a_language_change_waits_for_an_open_save() -> Result<()> {
     isolated(async |db| {
         db.prepare().await?;
         let ana = db.create_user("ana").await?;
-        let mut tx = begin_role_tx(&db.admin, "myctx_vault", ana).await?;
-        tx.execute("INSERT INTO context.documents (space, title) VALUES ('ana', 'Sheds')")
-            .await?;
-        tx.commit().await?;
+        for first in [
+            "SELECT FROM context.documents FOR SHARE",
+            "SELECT FROM vault.secrets FOR UPDATE",
+        ] {
+            db.admin
+                .execute("SELECT context.search_set_languages('{}')")
+                .await?;
+            let mut tx = begin_role_tx(&db.admin, "myctx_vault", ana).await?;
+            tx.execute("INSERT INTO context.documents (space, title) VALUES ('ana', 'Sheds')")
+                .await?;
+            tx.commit().await?;
 
-        let mut save = begin_role_tx(&db.admin, "myctx_vault", ana).await?;
-        save.execute("SELECT FROM context.documents FOR SHARE")
-            .await?;
-        let (saved, changed) = tokio::time::timeout(Duration::from_secs(10), async {
-            tokio::join!(
-                async {
-                    until_blocked(&db.admin).await?;
-                    save.execute(
-                        "INSERT INTO vault.secrets (document_id, data)
-                         SELECT id, '{\"door_codes\":\"v1:0000000000000000:1\"}' FROM context.documents",
-                    )
-                    .await?;
-                    save.commit().await
-                },
-                db.admin
-                    .execute("SELECT context.search_set_languages('{english}')")
-            )
-        })
-        .await
-        .context("the language change never waited for the save")?;
-        saved?;
-        changed?;
-        assert!(
-            sqlx::query_scalar::<_, bool>("SELECT terms @@ 'code' FROM vault.field_terms")
+            let mut save = begin_role_tx(&db.admin, "myctx_vault", ana).await?;
+            save.execute(first).await?;
+            let (saved, changed) = tokio::time::timeout(Duration::from_secs(10), async {
+                tokio::join!(
+                    async {
+                        until_blocked(&db.admin).await?;
+                        save.execute(
+                            "INSERT INTO vault.secrets (document_id, data)
+                             SELECT id, '{\"door_codes\":\"v1:0000000000000000:1\"}'
+                             FROM context.documents d
+                             WHERE NOT EXISTS (SELECT FROM vault.secrets WHERE document_id = d.id)",
+                        )
+                        .await?;
+                        save.commit().await
+                    },
+                    db.admin
+                        .execute("SELECT context.search_set_languages('{english}')")
+                )
+            })
+            .await
+            .context("the language change never waited for the save")?;
+            saved.with_context(|| format!("saving after {first}"))?;
+            changed.with_context(|| format!("changing the languages after {first}"))?;
+            assert!(
+                sqlx::query_scalar::<_, bool>(
+                    "SELECT bool_and(terms @@ 'code') FROM vault.field_terms"
+                )
                 .fetch_one(&db.admin)
                 .await?
+            );
+        }
+        // The operator's own limit still ends the wait.
+        let mut open = begin_role_tx(&db.admin, "myctx_vault", ana).await?;
+        open.execute("SELECT FROM context.documents FOR SHARE")
+            .await?;
+        let mut change = db.admin.begin().await?;
+        change.execute("SET LOCAL lock_timeout = '50ms'").await?;
+        let error = tokio::time::timeout(
+            Duration::from_secs(10),
+            change.execute("SELECT context.search_set_languages('{}')"),
+        )
+        .await
+        .context("the language change ignored lock_timeout")?
+        .err()
+        .context("the language change did not wait")?;
+        assert_eq!(
+            error.as_database_error().and_then(|e| e.code()).as_deref(),
+            Some("55P03")
         );
         Ok(())
     })

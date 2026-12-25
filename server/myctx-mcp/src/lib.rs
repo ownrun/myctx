@@ -197,7 +197,7 @@ impl MyctxMcpServer {
 
     #[tool(
         name = "get_document",
-        description = "Read a document's metadata, ACLs, links, chunked Markdown body, files, and secret presence (never raw secrets). Optional `version` reads history.",
+        description = "Read a document's metadata, ACLs, links, chunked Markdown body, files, and secret field names (never values). Optional `version` reads history.",
         annotations(
             title = "Get Document",
             read_only_hint = true,

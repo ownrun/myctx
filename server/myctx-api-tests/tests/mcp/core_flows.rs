@@ -1474,6 +1474,18 @@ pub async fn inline_files_and_archive(
     assert_eq!(blocks[1]["type"], "image");
     assert_eq!(blocks[1]["mimeType"], "image/png");
 
+    env.alice_web()
+        .await?
+        .put_secret(
+            priv_document_id,
+            0,
+            json!({"door_code":"RAW-SECRET-ARCHIVED"}),
+        )
+        .await?;
+    let get = json!({"id":priv_document_id,"include_archived":true});
+    let shown = env.tool_ok(alice_jwt, "get_document", get.clone()).await?;
+    assert_eq!(shown["secret_fields"], json!(["door_code"]));
+
     // Soft-archive the private document + idempotent replay
     let arch_document = env
         .tool_ok(
@@ -1485,6 +1497,9 @@ pub async fn inline_files_and_archive(
     assert_eq!(arch_document["target"], "document");
     assert_eq!(arch_document["archived"], true);
     assert_eq!(arch_document["changed"], true);
+    let shown = env.tool_ok(alice_jwt, "get_document", get).await?;
+    assert_eq!(shown["has_secret"], true);
+    assert!(shown.get("secret_fields").is_none());
 
     let arch_again = env
         .tool_ok(

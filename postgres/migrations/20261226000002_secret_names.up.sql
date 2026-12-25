@@ -54,6 +54,7 @@ CREATE OR REPLACE FUNCTION context.search_set_languages(p_languages regconfig[])
 AS $function$
 DECLARE
   v_documents BIGINT;
+  v_waiting BOOLEAN;
 BEGIN
   IF p_languages IS NULL
      OR cardinality(p_languages) > 8
@@ -64,8 +65,21 @@ BEGIN
   END IF;
 
   -- A save that is in progress would keep the words of the old languages. EXCLUSIVE also waits
-  -- for one that has only locked its document, which would deadlock with the updates below.
-  LOCK TABLE context.documents, vault.file_pages, vault.secrets IN EXCLUSIVE MODE;
+  -- for one that has only locked its row. Saves take these locks in either order, so never wait
+  -- for the second while holding the first: let go of both and try again.
+  LOOP
+    BEGIN
+      v_waiting := false;
+      LOCK TABLE context.documents IN EXCLUSIVE MODE;
+      v_waiting := true;
+      LOCK TABLE vault.file_pages, vault.secrets IN EXCLUSIVE MODE NOWAIT;
+      EXIT;
+    EXCEPTION WHEN lock_not_available THEN
+      -- The operator's lock_timeout ends the first wait with the same error.
+      IF NOT v_waiting THEN RAISE; END IF;
+    END;
+    PERFORM pg_sleep(0.05);
+  END LOOP;
   UPDATE context.search_settings SET languages = p_languages;
 
   -- Rewrites search_tsv only: trg_documents_before_write sees no meaningful change (version,
@@ -100,7 +114,7 @@ AS $function$
     SELECT 'simple'::regconfig AS cfg UNION SELECT unnest(languages) FROM context.search_settings
   ), asked AS MATERIALIZED (
     -- The name must supply a word that no language ignores.
-    SELECT string_agg(quote_literal(l.lexeme),' | ')::tsquery AS any_word
+    SELECT string_agg(DISTINCT quote_literal(l.lexeme),' | ')::tsquery AS any_word
     FROM unnest(string_to_array(needle,' ')) w CROSS JOIN configs
     CROSS JOIN LATERAL unnest(to_tsvector(cfg,w)) l
     WHERE NOT EXISTS (SELECT FROM configs c WHERE to_tsvector(c.cfg,w)=''::tsvector)
