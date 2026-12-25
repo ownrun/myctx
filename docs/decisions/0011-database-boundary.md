@@ -1,6 +1,6 @@
 # Keep access rules in PostgreSQL, move the rest out
 
-**Accepted.** Not built
+**Accepted.** Only the refusal of a missing assistant is built
 
 ## 1. Context
 
@@ -29,7 +29,8 @@ Should the rules leave the database as well?
   more.
 - **A missing assistant is refused.** Each transaction says whether it acts for
   the console, an assistant or background work. PostgreSQL refuses an assistant
-  without its ID. Today a missing ID means that no limits apply.
+  without its ID. The console is known by its own scope, and background work by a
+  label that only the server's workers set.
 - **New logic goes in Rust.** A function with owner rights needs one of these
   reasons: a policy depends on it, it protects ownership or sharing, it writes
   the audit log, or it must see something the caller may not. A test keeps the

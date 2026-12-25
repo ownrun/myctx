@@ -43,6 +43,8 @@ BEGIN
   INSERT INTO vault.files(document_id,filename,mime_type,data) VALUES
     (direct,'visible.txt','text/plain','visible'),(hidden,'hidden.txt','text/plain','hidden');
 
+  -- Every transaction below names its assistant or is the console. Registering needs neither.
+  PERFORM set_config('myctx.caller','',true);
   SET LOCAL ROLE myctx_user;
   PERFORM set_config('myctx.scopes','context:read',true);
   SELECT id INTO aid FROM context.observe_agent(client,extract(epoch FROM now())::bigint+600);
@@ -173,6 +175,19 @@ BEGIN
   END;
   IF detail IS DISTINCT FROM 'sharing_scope_required' THEN
     RAISE EXCEPTION 'limited agent moved a plain record with files disabled (%)', detail; END IF;
+
+  -- A lost assistant ID must not lift the limits, even though the scopes are valid.
+  PERFORM set_config('myctx.agent_id','',true);
+  detail := NULL;
+  BEGIN
+    PERFORM count(*) FROM context.documents;
+  EXCEPTION WHEN raise_exception THEN detail := SQLERRM;
+  END;
+  IF detail IS DISTINCT FROM 'Unidentified caller' THEN
+    RAISE EXCEPTION 'a missing assistant ID was accepted (%)', detail; END IF;
+  PERFORM set_config('myctx.caller','background',true);
+  IF (SELECT count(*) FROM context.documents) <> 4 THEN
+    RAISE EXCEPTION 'background work was limited'; END IF;
 END;
 $$;
 ROLLBACK;

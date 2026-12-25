@@ -41,6 +41,9 @@ SET LOCAL myctx.secret_client = :'agent_identity';
 \endif
 SET LOCAL myctx.actor = 'home-agent';
 SET LOCAL myctx.scopes = 'vault:read';
+SELECT id AS agent_id FROM context.observe_agent(:'agent_identity'::jsonb - 'binding' - 'connection_until',
+  extract(epoch FROM now() + interval '1 hour')::bigint) \gset
+SET LOCAL myctx.agent_id = :'agent_id';
 SELECT vault.request_secret_key(:'wifi_document', 'wifi_password', nullif(:'nonce','')::uuid) AS response \gset
 \if :{?seed_wifi}
   -- Keep the request private to the caller.

@@ -33,15 +33,15 @@ use crate::store::{
 /// reads/writes context documents, attaches vault files, and tracks source state
 /// (never `sharing:write` or `console:full`).
 fn background_sync_scopes() -> Result<EffectiveScopes> {
-    EffectiveScopes::from_scopes([
+    Ok(EffectiveScopes::from_scopes([
         AuthScope::ContextRead,
         AuthScope::ContextWrite,
         AuthScope::VaultRead,
         AuthScope::VaultWrite,
         AuthScope::SourcesRead,
         AuthScope::SourcesWrite,
-    ])
-    .map_err(Into::into)
+    ])?
+    .for_background())
 }
 
 enum EmailPreflight {
@@ -771,6 +771,7 @@ mod tests {
     #[test]
     fn background_sync_has_only_document_file_and_source_access() -> Result<()> {
         let scopes = background_sync_scopes()?;
+        assert!(scopes.is_background());
         assert!(!scopes.is_console_full());
         assert!(!scopes.has(AuthScope::SharingWrite));
         [

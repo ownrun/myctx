@@ -134,7 +134,8 @@ impl Extractor {
                 AuthScope::VaultRead,
                 AuthScope::VaultWrite,
             ])?
-        };
+        }
+        .for_background();
         let pdf = self.endpoint.is_some();
         let ctx = TxContext::read_only(
             user,

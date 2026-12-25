@@ -9,7 +9,7 @@ use myctx::db::DbPools;
 use myctx::files::{FilesState, hash_capability_token};
 use myctx::http::file_links::router;
 use myctx::types::{ApprovedDownload, MintUploadRequest, UploadState, UploadTarget};
-use myctx::validated::{AuthScope, EffectiveScopes};
+use myctx::validated::{AgentId, AuthScope, EffectiveScopes};
 use myctx_api_tests::with_server;
 use myctx_blobs::LocalFsBlobStore;
 use myctx_test_support::fixtures::{TestServer, with_fixture};
@@ -577,6 +577,11 @@ async fn shared_state(env: &TestServer, peer: &Arc<FilesState>) -> anyhow::Resul
     let text = axum::body::to_bytes(exhausted.into_body(), 16384).await?;
     assert!(std::str::from_utf8(&text)?.contains("Upload retry limit reached"));
 
+    let agent: String =
+        sqlx::query_scalar("SELECT agent_id FROM vault.agents WHERE user_id = $1 LIMIT 1")
+            .bind(owner.as_uuid())
+            .fetch_one(&env.ephemeral_admin_pool)
+            .await?;
     let (download, _) = issuer
         .links()
         .mint_download(
@@ -588,7 +593,8 @@ async fn shared_state(env: &TestServer, peer: &Arc<FilesState>) -> anyhow::Resul
                 AuthScope::ContextRead,
                 AuthScope::VaultRead,
                 AuthScope::VaultWrite,
-            ])?,
+            ])?
+            .with_agent(Some(AgentId::try_new(agent)?)),
             None,
         )
         .await?;

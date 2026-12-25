@@ -202,6 +202,7 @@ flowchart LR
 - `myctx_vault` is chosen for scopes that cover files, for the console and for secret requests.
 - No server role can delete documents, circles, files or a document's set of secret fields. Documents, circles and files can be archived. A writer can remove single secret fields in the console, but not the last one. Earlier values stay in the history.
 - A transaction without a person or without scopes finds no documents, circles, files or secrets and cannot write. A few helper functions still answer, for example whether a username exists.
+- A transaction with scopes must also have an assistant ID, the console scope or the label for [background work](#73-work-without-a-request). Otherwise PostgreSQL stops it with an error when it reads or changes a record. Registering an assistant at sign-in is the exception, because that creates its ID.
 - At startup the server checks its own rights and refuses to run if they are wrong. See [the checks](../server/myctx-core/src/db.rs).
 
 Anyone who has the `myctx_mcp` password can act as any enabled person and read all their documents, file records and secrets. Protect it like the data itself.
@@ -592,7 +593,7 @@ An import that you or an assistant start uses the caller's own scopes and limits
 **Semantic search** covers only people and circles that an operator has enrolled, and never documents tagged `no-embed`. Files need a separate enrolment. PostgreSQL checks this when indexing and again when searching. Secret files and names are indexed only with `allow_secrets` on and a [local provider](operations/search.md#optional-semantic-search). Secret values are never indexed.
 
 - A mail sync uses its own scopes. An assistant that starts one with `manage_source`, or turns on automatic sync, therefore needs the scopes for what the sync creates: `context:write`, and `vault:write` if the source saves attachments. Only the server checks that.
-- Background work has no assistant, so assistant limits do not apply to it.
+- Background work has no assistant, so assistant limits do not apply to it. The server labels it, and PostgreSQL trusts the label.
 
 <a name="operator-commands"></a>
 
@@ -651,7 +652,7 @@ If the server code gets one of these wrong, PostgreSQL does not stop it.
 | Area | Checked only by the server |
 | --- | --- |
 | Identity | Token, session, CSRF and recent sign-in checks. `required_scopes`, `default_scopes` and `public_tool_list`. Registration mode and groups. That the person, scopes and assistant set for a transaction are true |
-| Assistants | That the assistant's ID is passed on: without it, no limits apply |
+| Assistants | That the assistant's ID is the right one, and that a request is not labelled as background work |
 | Sources | That a source belongs to the person when they open, search, change or delete it. `sources:read` and `sources:write` for assistants. Who may read a mail thread that an import adds to. That the password is entered again when a source's address changes |
 | Sign-ins and sessions | That the person sees and changes only their own, and sees only their own log entries |
 | Documents and circles | The numbers for size limits. The version check on edits. [What is refused on an archived document](#archived-documents). Settings of an archived circle |

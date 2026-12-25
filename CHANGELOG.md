@@ -8,6 +8,8 @@ The space menus on Documents and Files offer the spaces of documents that others
 
 An upload link works again at once after a request with an invalid `expected_sha256`.
 
+PostgreSQL now refuses an assistant when the server does not pass on its ID. Before, such a mistake in the server would have lifted the assistant's limits. No such mistake is known. Stop myctx before you upgrade the database, because mail sync and indexing in older versions fail with the new rule.
+
 ## v0.1.9
 
 This release fixes several security problems. Back up first and read the steps below, because some settings and permissions change.

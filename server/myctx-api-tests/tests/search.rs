@@ -984,7 +984,7 @@ async fn unreadable_files(env: &TestServer) -> Result<()> {
     .await?;
     tx.commit().await?;
 
-    let extractor = Extractor::configured(true, true)?.context("text extractor")?;
+    let extractor = Extractor::configured(false, true)?.context("text extractor")?;
     let blobs = LocalFsBlobStore::open(env.blob_dir.clone())?;
     let (mut cursor, mut unreadable) = (None, UnreadableFiles::new());
     let mut processed = 0;

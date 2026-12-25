@@ -188,6 +188,7 @@ async fn verify_approval_migration(pool: &sqlx::PgPool) -> Result<()> {
         BEGIN
           PERFORM set_config('myctx.user_id',context.resolve_user_id('migration_test')::text,true);
           SET LOCAL myctx.scopes = 'vault:read';
+          SET LOCAL myctx.caller = 'background';
           SET LOCAL myctx.secret_client = '{"issuer":"test","subject":"demo","client_id":"app","binding":"fixture"}';
           PERFORM vault.request_secret_key(id,'pending',NULL) FROM context.documents WHERE space = 'migration_test';
         END $$"#,

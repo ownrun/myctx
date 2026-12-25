@@ -3,6 +3,7 @@
 -- Compare the same owner's direct selection, selected circle and full library.
 \set ON_ERROR_STOP on
 BEGIN;
+SET LOCAL myctx.caller = 'background';
 SET LOCAL jit=off;
 SET LOCAL plan_cache_mode=force_generic_plan;
 INSERT INTO context.users(username) VALUES ('access_bench') RETURNING id AS owner \gset
