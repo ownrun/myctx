@@ -13,14 +13,14 @@ concurrency:
 
 jobs:
   verify:
-    runs-on: blacksmith-2vcpu-ubuntu-2604
+    runs-on: ubuntu-26.04
     outputs:
       tag: ${{ steps.candidate.outputs.tag }}
       image: ${{ steps.candidate.outputs.image }}
       run: ${{ steps.candidate.outputs.run }}
       artifact: ${{ steps.candidate.outputs.artifact }}
     steps:
-      - uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1.8.3
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
           persist-credentials: false
@@ -38,7 +38,7 @@ jobs:
     needs: verify
     if: github.ref == 'refs/heads/main'
     environment: release
-    runs-on: blacksmith-4vcpu-ubuntu-2604
+    runs-on: ubuntu-26.04
     permissions:
       actions: read
       contents: write
@@ -49,7 +49,7 @@ jobs:
       TAG: ${{ needs.verify.outputs.tag }}
       IMAGE: ${{ needs.verify.outputs.image }}
     steps:
-      - uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1.8.3
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
           persist-credentials: false
