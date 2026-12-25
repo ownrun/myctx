@@ -3,6 +3,7 @@ pub mod draft;
 pub mod email;
 pub mod imap;
 pub mod paperless;
+mod resolve;
 pub mod store;
 pub mod sync;
 
@@ -31,8 +32,7 @@ pub use paperless::{
     LivePaperlessTransport, MAX_PAPERLESS_JSON_BYTES, MAX_PAPERLESS_PDF_BYTES,
     PaperlessDocumentDetail, PaperlessDocumentSummary, PaperlessDownloadedPdf, PaperlessListResult,
     PaperlessTestResult, PaperlessTransport, PreparedPaperlessDocument, parse_paperless_datetime,
-    prepare_paperless_document_for_import, resolve_and_validate_paperless_addr,
-    sanitize_pdf_filename, validate_and_normalize_base_url,
+    prepare_paperless_document_for_import, sanitize_pdf_filename, validate_and_normalize_base_url,
 };
 pub use store::{
     CredentialUpdate, EMAIL_EXTERNAL_KEY_LEN, ImapCursor, ImapSourceConfig, ImapTlsMode,

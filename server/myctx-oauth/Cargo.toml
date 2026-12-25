@@ -14,7 +14,6 @@ base64 = { workspace = true }
 cookie = { workspace = true }
 hmac = { workspace = true }
 hex = { workspace = true }
-ipnet = { workspace = true }
 jiff = { workspace = true }
 jiff-sqlx = { workspace = true }
 jsonwebtoken = { workspace = true }
