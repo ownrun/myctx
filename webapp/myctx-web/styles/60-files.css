@@ -248,42 +248,6 @@
   font-size: 12.5px;
 }
 
-.files-inline-drop {
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  gap: 8px;
-  width: 100%;
-  padding: 13px 16px;
-  border: 1px dashed var(--border-strong);
-  border-radius: var(--radius);
-  background: var(--surface-elevated);
-  color: var(--muted);
-  font: inherit;
-  font-size: 13px;
-  font-weight: 500;
-  cursor: pointer;
-  transition: border-color 0.12s ease, background-color 0.12s ease, color 0.12s ease;
-}
-
-.files-inline-drop:hover:not(:disabled),
-.files-inline-drop-active {
-  border-color: var(--focus);
-  background: color-mix(in srgb, var(--focus) 7%, var(--surface-elevated));
-  color: var(--fg);
-}
-
-.files-inline-drop:disabled {
-  opacity: 0.55;
-  cursor: default;
-}
-
-.files-inline-drop-limit {
-  font-size: 12px;
-  font-weight: 400;
-  color: var(--subtle);
-}
-
 .files-empty-drop {
   display: flex;
   flex-direction: column;

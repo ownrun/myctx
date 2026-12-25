@@ -314,6 +314,15 @@ pub fn FilesView(
             .collect::<Vec<_>>()
     });
 
+    let show_file_filters = Signal::derive(move || {
+        !items.with(Vec::is_empty) || has_any_filter.get() || !filter_input.get().is_empty()
+    });
+    let show_space_picker = Signal::derive(move || {
+        can_access_vault.get()
+            && (space.get().is_some()
+                || (show_file_filters.get() && allowed_spaces.with(|s| s.len() > 1)))
+    });
+
     view! {
         <div
             class="collection-view files-drop-host"
@@ -334,6 +343,8 @@ pub fn FilesView(
                 on_expand_rail=shell.on_expand_rail
                 on_open_palette=shell.on_open_palette
                 can_access_vault=can_access_vault
+                show_space_picker=show_space_picker
+                show_file_filters=show_file_filters
                 toolbar=toolbar
             />
 
@@ -349,18 +360,22 @@ pub fn FilesView(
                 >
                     <FilesMobileFilterbar
                         is_desktop_rail=shell.is_desktop_rail
+                        show_space_picker=show_space_picker
+                        show_file_filters=show_file_filters
                         toolbar=toolbar
                         filter_input=filter_input
                         on_inline_input=handle_inline_input
                         on_clear_inline=clear_inline_filter
                     />
 
-                    <FilesIntroRow
-                        is_desktop_rail=shell.is_desktop_rail
-                        filter_input=filter_input
-                        on_inline_input=handle_inline_input
-                        on_clear_inline=clear_inline_filter
-                    />
+                    <Show when=move || show_file_filters.get()>
+                        <FilesIntroRow
+                            is_desktop_rail=shell.is_desktop_rail
+                            filter_input=filter_input
+                            on_inline_input=handle_inline_input
+                            on_clear_inline=clear_inline_filter
+                        />
+                    </Show>
 
                     <FilesUploadPicker
                         state=upload_state

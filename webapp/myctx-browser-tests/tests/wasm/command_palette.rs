@@ -23,6 +23,7 @@ async fn command_palette_live_search_hands_off_in_flight_preview_on_enter_reuses
     page.route_json("**/api/me", signed_in_me()?).await?;
     let mut overview = empty_overview();
     overview.total_documents = 1;
+    overview.email_count = 1;
     overview.expiring_soon_count = 1;
     overview.archived_count = 1;
     overview.spaces = vec![space_summary("alice", 1)];

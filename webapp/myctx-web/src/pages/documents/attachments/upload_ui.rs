@@ -14,8 +14,6 @@ pub(super) fn UploadHeaderSection(
     upload: UploadController,
     files: Signal<Vec<ContentFileView>>,
     upload_input_ref: NodeRef<leptos::html::Input>,
-    drag_over: ReadSignal<bool>,
-    max_upload_label: Option<String>,
 ) -> impl IntoView {
     view! {
         <div class="files-view-head">
@@ -36,7 +34,10 @@ pub(super) fn UploadHeaderSection(
                 }}
             </div>
 
-            <Show when=move || upload.can_upload()>
+            <Show when=move || {
+                upload.can_upload()
+                    && (!files.with(Vec::is_empty) || upload.upload_state.get().phase.is_busy())
+            }>
                 <button
                     type="button"
                     class="btn btn-primary btn-sm"
@@ -95,33 +96,6 @@ pub(super) fn UploadHeaderSection(
                     }
                 />
             </div>
-        </Show>
-
-        <Show when=move || upload.can_upload() && !files.get().is_empty()>
-            <button
-                type="button"
-                class="files-inline-drop"
-                class:files-inline-drop-active=move || drag_over.get()
-                disabled=move || upload.upload_state.get().phase.is_busy()
-                on:click=move |_| {
-                    upload.pending_replace_target.set_value(None);
-                    if let Some(el) = upload_input_ref.get_untracked() {
-                        el.click();
-                    }
-                }
-            >
-                <Icon name=IconName::Upload size=IconSize::Sm />
-                <span>
-                    {move || if drag_over.get() {
-                        "Drop to attach"
-                    } else {
-                        "Drop a file here"
-                    }}
-                </span>
-                {max_upload_label.clone().map(|lbl| view! {
-                    <span class="files-inline-drop-limit tabular">{format!("Up to {lbl}")}</span>
-                })}
-            </button>
         </Show>
     }
 }

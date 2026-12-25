@@ -181,6 +181,8 @@ pub(super) fn FilesDesktopTopbar(
     on_expand_rail: Callback<()>,
     on_open_palette: Callback<()>,
     can_access_vault: Signal<bool>,
+    show_space_picker: Signal<bool>,
+    show_file_filters: Signal<bool>,
     toolbar: FilesToolbarState,
 ) -> impl IntoView {
     view! {
@@ -192,17 +194,19 @@ pub(super) fn FilesDesktopTopbar(
 
                         <nav class="topbar-breadcrumbs topbar-breadcrumbs-primary" aria-label="Files scope">
                             <span class="topbar-title-crumb">"Files"</span>
-                            <span class="topbar-crumb-sep" aria-hidden="true">"/"</span>
-                            <div class="topbar-scope-menu">
-                                <DropdownMenu
-                                    label=toolbar.space_label
-                                    aria_label="Switch space scope"
-                                    options=toolbar.space_menu_options
-                                    variant=DropdownVariant::Ghost
-                                    align=DropdownAlign::Left
-                                    on_select=toolbar.on_select_space
-                                />
-                            </div>
+                            <Show when=move || show_space_picker.get()>
+                                <span class="topbar-crumb-sep" aria-hidden="true">"/"</span>
+                                <div class="topbar-scope-menu">
+                                    <DropdownMenu
+                                        label=toolbar.space_label
+                                        aria_label="Switch space scope"
+                                        options=toolbar.space_menu_options
+                                        variant=DropdownVariant::Ghost
+                                        align=DropdownAlign::Left
+                                        on_select=toolbar.on_select_space
+                                    />
+                                </div>
+                            </Show>
                         </nav>
                     </div>
 
@@ -210,17 +214,19 @@ pub(super) fn FilesDesktopTopbar(
 
                     <div class="canvas-topbar-right">
                         <Show when=move || can_access_vault.get()>
-                            <DropdownMenu
-                                label=toolbar.type_label
-                                icon=IconName::Filter
-                                aria_label="Filter files by type"
-                                sheet_title="File type"
-                                options=toolbar.type_menu_options
-                                variant=DropdownVariant::Secondary
-                                align=DropdownAlign::Right
-                                active=toolbar.type_active
-                                on_select=toolbar.on_select_type
-                            />
+                            <Show when=move || show_file_filters.get()>
+                                <DropdownMenu
+                                    label=toolbar.type_label
+                                    icon=IconName::Filter
+                                    aria_label="Filter files by type"
+                                    sheet_title="File type"
+                                    options=toolbar.type_menu_options
+                                    variant=DropdownVariant::Secondary
+                                    align=DropdownAlign::Right
+                                    active=toolbar.type_active
+                                    on_select=toolbar.on_select_type
+                                />
+                            </Show>
                             <UploadToggleButton
                                 can_upload=toolbar.can_upload
                                 picking_upload=toolbar.picking_upload
@@ -238,36 +244,45 @@ pub(super) fn FilesDesktopTopbar(
 #[component]
 pub(super) fn FilesMobileFilterbar(
     is_desktop_rail: Signal<bool>,
+    show_space_picker: Signal<bool>,
+    show_file_filters: Signal<bool>,
     toolbar: FilesToolbarState,
     filter_input: ReadSignal<String>,
     on_inline_input: Callback<String>,
     on_clear_inline: Callback<()>,
 ) -> impl IntoView {
     view! {
-        <Show when=move || !is_desktop_rail.get()>
+        <Show when=move || {
+            !is_desktop_rail.get()
+                && (show_file_filters.get() || show_space_picker.get() || toolbar.can_upload.get())
+        }>
             <div class="collection-filterbar">
                 <div class="collection-menus collection-menus-mobile">
-                    <DropdownMenu
-                        label=toolbar.space_label
-                        aria_label="Switch space scope"
-                        sheet_title="Space"
-                        options=toolbar.space_menu_options
-                        variant=DropdownVariant::Secondary
-                        align=DropdownAlign::Left
-                        active=toolbar.space_active
-                        on_select=toolbar.on_select_space
-                    />
-                    <DropdownMenu
-                        label=toolbar.type_label
-                        icon=IconName::Filter
-                        aria_label="Filter files by type"
-                        sheet_title="File type"
-                        options=toolbar.type_menu_options
-                        variant=DropdownVariant::Secondary
-                        align=DropdownAlign::Left
-                        active=toolbar.type_active
-                        on_select=toolbar.on_select_type
-                    />
+                    <Show when=move || show_space_picker.get()>
+                        <DropdownMenu
+                            label=toolbar.space_label
+                            aria_label="Switch space scope"
+                            sheet_title="Space"
+                            options=toolbar.space_menu_options
+                            variant=DropdownVariant::Secondary
+                            align=DropdownAlign::Left
+                            active=toolbar.space_active
+                            on_select=toolbar.on_select_space
+                        />
+                    </Show>
+                    <Show when=move || show_file_filters.get()>
+                        <DropdownMenu
+                            label=toolbar.type_label
+                            icon=IconName::Filter
+                            aria_label="Filter files by type"
+                            sheet_title="File type"
+                            options=toolbar.type_menu_options
+                            variant=DropdownVariant::Secondary
+                            align=DropdownAlign::Left
+                            active=toolbar.type_active
+                            on_select=toolbar.on_select_type
+                        />
+                    </Show>
                     <UploadToggleButton
                         can_upload=toolbar.can_upload
                         picking_upload=toolbar.picking_upload
@@ -275,15 +290,17 @@ pub(super) fn FilesMobileFilterbar(
                         on_toggle_upload=toolbar.on_toggle_upload
                     />
                 </div>
-                <InlineFilterInput
-                    value=filter_input
-                    placeholder=Signal::stored("Filter...".to_string())
-                    aria_label=Signal::stored("Search files".to_string())
-                    wrap_class="collection-search-wrap collection-keyword-row"
-                    clear_label=Signal::stored("Clear file search".to_string())
-                    on_input=on_inline_input
-                    on_clear=on_clear_inline
-                />
+                <Show when=move || show_file_filters.get()>
+                    <InlineFilterInput
+                        value=filter_input
+                        placeholder=Signal::stored("Filter...".to_string())
+                        aria_label=Signal::stored("Search files".to_string())
+                        wrap_class="collection-search-wrap collection-keyword-row"
+                        clear_label=Signal::stored("Clear file search".to_string())
+                        on_input=on_inline_input
+                        on_clear=on_clear_inline
+                    />
+                </Show>
             </div>
         </Show>
     }
