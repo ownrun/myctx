@@ -2,11 +2,10 @@ use anyhow::{Context, Result};
 use myctx_core::config::{DbRole, FilesConfig};
 use myctx_core::db::DbPools;
 use myctx_core::error::AppError;
-use myctx_core::types::{MintUploadRequest, UploadTarget};
 use myctx_core::validated::{
     AuthScope, DocumentUuid, EffectiveScopes, FileUuid, ShortDescription, UserId,
 };
-use myctx_files::FileLinks;
+use myctx_files::{FileLinks, MintUploadRequest, UploadLinkTarget};
 use myctx_postgres_tests::isolated;
 use sqlx::PgPool;
 
@@ -82,7 +81,7 @@ async fn upload_links_validate_metadata_and_limit_scopes() -> Result<()> {
             actor: "claude-mcp".to_string(),
             scopes: EffectiveScopes::from_scopes([AuthScope::VaultRead, AuthScope::VaultWrite])?,
             description: "Scan".to_string(),
-            target: UploadTarget::AttachNew,
+            target: UploadLinkTarget::AttachNew,
             reason: "Upload".to_string(),
         };
         for bad in [

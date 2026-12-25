@@ -3,14 +3,13 @@ use base64::engine::general_purpose::STANDARD as BASE64_STANDARD;
 use myctx_core::RowEntityUuid as _;
 use myctx_core::db::TxContext;
 use myctx_core::error::{AppError, McpErrorCode};
-use myctx_core::types::{
-    AuthUser, BlobRef, FileLinkInfo, FileStorageKind, MintUploadRequest, UploadTarget,
-};
+use myctx_core::types::{AuthUser, BlobRef, FileStorageKind};
 use myctx_core::validated::{
     AuthScope, DocumentUuid, FileUuid, McpAuditReason, ShortDescription, UploadFilename,
 };
 use myctx_files::{
-    DirectUploadRequest, resolve_file_size, store_direct_upload, store_direct_upload_with_registry,
+    DirectUploadRequest, MintUploadRequest, UploadLinkTarget, resolve_file_size,
+    store_direct_upload, store_direct_upload_with_registry,
 };
 use myctx_store::{FileSearch, browse_files, classify_file_storage, load_active_file_meta};
 use rmcp::model::{CallToolResult, ContentBlock};
@@ -19,9 +18,9 @@ use tokio::io::AsyncReadExt;
 
 use super::{ToolDeps, json_success, require_scopes, ro_ctx};
 use crate::schema::files::{
-    ACCEPTED_UPLOAD_MIME_TYPES, CreateUploadLinkInput, CreateUploadLinkOutput, GetFileInput,
-    GetFileOutput, INLINE_IMAGE_MIME_TYPES, ReplacingFileInfo, SearchFilesInput, UploadFileInput,
-    UploadFileOutput, decode_upload_content,
+    ACCEPTED_UPLOAD_MIME_TYPES, CreateUploadLinkInput, CreateUploadLinkOutput, FileLinkInfo,
+    GetFileInput, GetFileOutput, INLINE_IMAGE_MIME_TYPES, ReplacingFileInfo, SearchFilesInput,
+    UploadFileInput, UploadFileOutput, decode_upload_content,
 };
 use crate::schema::{parse_opt_uuid, parse_uuid};
 
@@ -388,8 +387,8 @@ pub async fn create_upload_link(
             scopes: auth.scopes.clone(),
             description,
             target: match replace_file_id {
-                Some(file_id) => UploadTarget::ReplaceExisting { file_id },
-                None => UploadTarget::AttachNew,
+                Some(file_id) => UploadLinkTarget::ReplaceExisting { file_id },
+                None => UploadLinkTarget::AttachNew,
             },
             reason: if reason.is_empty() {
                 "mobile file upload".to_string()
@@ -471,7 +470,19 @@ pub async fn upload_file(
     };
 
     let output = UploadFileOutput {
-        file: uploaded.to_file_link_info(),
+        file: FileLinkInfo {
+            id: uploaded.file_id,
+            document_id: uploaded.document_id,
+            filename: uploaded.filename,
+            description: uploaded.description,
+            mime_type: uploaded.mime_type,
+            storage: uploaded.storage,
+            size_bytes: Some(uploaded.size_bytes),
+            checksum: uploaded.checksum,
+            external_uri: uploaded.external_uri,
+            created_by: uploaded.created_by,
+            created_at: uploaded.created_at,
+        },
         space: uploaded.space,
         replaced_file_id: uploaded.replaced_file_id,
     };

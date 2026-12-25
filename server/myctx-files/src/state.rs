@@ -5,15 +5,14 @@ use myctx_blobs::{BlobStore, StoreRegistry};
 use myctx_core::config::Config;
 use myctx_core::db::{DbPools, TxContext};
 use myctx_core::error::AppError;
-use myctx_core::types::{UploadCap, UploadState};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use uuid::Uuid;
 
 use crate::{
     CommitUploadParams, FileLinks, FileTransfers, MultipartCaller, MultipartInitInput,
-    MultipartInitResponse, ReplaceMissingBehavior, StagedUpload, UploadDestination,
-    UploadedFileResult, hash_capability_token,
+    MultipartInitResponse, ReplaceMissingBehavior, StagedUpload, UploadCap, UploadDestination,
+    UploadState, UploadedFileResult, hash_capability_token,
 };
 
 /// File services shared by link redemption and uploads.

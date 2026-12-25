@@ -4,7 +4,7 @@ use jiff::Timestamp;
 use jiff_sqlx::ToSqlx;
 use myctx_core::db::TxContext;
 use myctx_core::error::{AppError, McpErrorCode};
-use myctx_core::types::{AuthUser, FileLinkInfo, MAX_QUERY_CHARS};
+use myctx_core::types::{AuthUser, MAX_QUERY_CHARS};
 use myctx_core::validated::{
     AuthScope, DocumentTitle, DocumentUuid, ExternalKey, FileUuid, McpAuditReason, SourceUuid,
     SpaceName, Tag,
@@ -42,6 +42,7 @@ use crate::schema::documents::{
     SaveDocumentCircleLink, SaveDocumentInput, SaveDocumentOutput, SearchDocumentsInput,
     SearchDocumentsOutput, SearchHit, normalize_search_aliases, validate_body_offset,
 };
+use crate::schema::files::FileLinkInfo;
 use crate::schema::sharing::{CircleLinkAccess, CircleMemberSummary, CircleSummary};
 use crate::schema::{normalize_member_role, parse_opt_timestamp, parse_opt_uuid, parse_uuid};
 

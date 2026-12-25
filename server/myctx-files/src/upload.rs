@@ -6,7 +6,7 @@ use myctx_blobs::registry::StoreRegistry;
 use myctx_core::config::FilesConfig;
 use myctx_core::db::{DbPools, TxContext};
 use myctx_core::error::{AppError, McpErrorCode, UploadErrorCode};
-use myctx_core::types::{AuthUser, BlobRef, FileLinkInfo, FileStorageKind};
+use myctx_core::types::{AuthUser, BlobRef, FileStorageKind};
 use myctx_core::validated::{
     AuditReason, DocumentUuid, FileUuid, Sha256Hex, ShortDescription, UploadFilename,
 };
@@ -65,25 +65,6 @@ pub struct UploadedFileResult {
     pub replaced_file_id: Option<FileUuid>,
     pub created_by: String,
     pub created_at: Timestamp,
-}
-
-impl UploadedFileResult {
-    /// Convert this upload result into the shared `FileLinkInfo` metadata summary.
-    pub fn to_file_link_info(&self) -> FileLinkInfo {
-        FileLinkInfo {
-            id: self.file_id,
-            document_id: self.document_id,
-            filename: self.filename.clone(),
-            description: self.description.clone(),
-            mime_type: self.mime_type.clone(),
-            storage: self.storage,
-            size_bytes: Some(self.size_bytes),
-            checksum: self.checksum.clone(),
-            external_uri: self.external_uri.clone(),
-            created_by: self.created_by.clone(),
-            created_at: self.created_at,
-        }
-    }
 }
 
 /// Controls how `verify_upload_preflight` reports a missing or already-archived `replace_file_id`.
