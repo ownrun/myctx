@@ -26,6 +26,9 @@ use crate::crypto::ImapCredentials;
 use crate::email::parse_rfc5322_header_preview;
 use crate::store::{ImapCursor, ImapSourceConfig, ImapTlsMode};
 
+/// `async-imap` logs passwords and emails at trace level, so `log/max_level_debug` compiles that out.
+const _: () = assert!(!matches!(log::STATIC_MAX_LEVEL, log::LevelFilter::Trace));
+
 const IMAP_CONNECT_TIMEOUT: Duration = Duration::from_secs(20);
 const IMAP_OP_TIMEOUT: Duration = Duration::from_secs(45);
 pub(crate) const IMAP_SESSION_TIMEOUT: Duration = Duration::from_secs(180);

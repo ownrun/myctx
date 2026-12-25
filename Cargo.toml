@@ -66,6 +66,7 @@ jiff-sqlx = { version = "1", features = ["postgres"] }
 js-sys = "0.3"
 jsonwebtoken = { version = "12", default-features = false, features = ["rust_crypto", "use_pem"] }
 leptos = { version = "0.8", features = ["csr"] }
+log = { version = "0.4", features = ["max_level_debug"] }
 myctx = { path = "server/myctx" }
 myctx-blobs = { path = "server/myctx-blobs" }
 myctx-config = { path = "server/myctx-config" }
