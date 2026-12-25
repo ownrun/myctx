@@ -1,5 +1,5 @@
 # Quick development build of the server for browser and agent demos.
-# The browser target embeds webapp/myctx-web/dist (built via ./scripts/build-web.sh).
+# The browser target embeds webapp/myctx-web/dist (built via trunk build --locked --release in webapp/myctx-web).
 FROM rust:1-slim-bookworm AS builder-base
 WORKDIR /src
 COPY Cargo.toml Cargo.lock ./

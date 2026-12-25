@@ -15,7 +15,6 @@ server:
   - '!**/*.[mM][dD]'
   - '!docs/assets/**'
   - '!{.rumdl.toml,LICENSE,deny.toml,dylint.toml,rustfmt.toml,server.json}'
-  - '!scripts/build-web.sh'
   - '!.github/{ci,docker,actions}/**'
   - '!.github/workflows/{demo,release,package,publish-mcp,providers}.yml'
   - '!.github/release.py'
@@ -36,7 +35,6 @@ dependencies:
   - .github/ci/dependencies.sh
 webapp:
   - .github/actions/build-web/**
-  - scripts/build-web.sh
   - 'webapp/**'
   - '!webapp/myctx-browser-tests/tests/demo.rs'
   - 'domain/**'
@@ -84,7 +82,6 @@ package:
   - '!**/*.[mM][dD]'
 demo:
   - .github/actions/build-web/**
-  - scripts/build-web.sh
   - 'webapp/myctx-web/**'
   - 'webapp/myctx-text/**'
   - 'domain/**'

@@ -40,7 +40,6 @@ def path_cases():
         ("postgres/tests/example file.sql", {"sql"}),
         ("server/myctx/assets/icon.svg", server),
         (".github/actions/build-web/action.yml", {"webapp", "demo"}),
-        ("scripts/build-web.sh", {"webapp", "demo"}),
         ("examples/demo/compose.yaml", {"demo"}),
         ("examples/demo/demo.toml", {"demo", "rust"}),
         ("examples/integrations/rauthy-external-as/myctx.toml", {"agent", "rust"}),
