@@ -3,6 +3,7 @@ pub mod download;
 pub mod gc;
 pub mod migrate;
 pub mod multipart;
+pub mod rotate;
 pub mod security;
 mod state;
 #[cfg(any(test, feature = "test-util"))]
@@ -29,15 +30,19 @@ pub use migrate::{
     format_local_preflight_conflicts, open_registry_for_migrate_blobs, run_migrate_blobs,
 };
 pub use multipart::{
-    MultipartCaller, MultipartFraming, MultipartInitInput, MultipartInitResponse,
-    MultipartPartResponse, MultipartStatusResponse, MultipartSweepStats, UploadCompletion,
-    compute_multipart_framing, hash_capability_token,
+    DrainUploadsReport, MultipartCaller, MultipartFraming, MultipartInitInput,
+    MultipartInitResponse, MultipartPartResponse, MultipartStatusResponse, MultipartSweepStats,
+    UploadCompletion, compute_multipart_framing, hash_capability_token, run_keys_drain_uploads,
 };
 use myctx_blobs::StoreRegistry;
 use myctx_core::config::Config;
 use myctx_core::db::DbPools;
 use myctx_core::error::AppError;
 use myctx_core::validated::UploadUuid;
+pub use rotate::{
+    DEFAULT_ROTATE_GEN_CONCURRENCY, MAX_ROTATE_GEN_CONCURRENCY, RotateGenFailure,
+    RotateGenReencryptOptions, RotateGenReencryptReport, run_keys_rotate_gen_reencrypt_encrypted,
+};
 pub use security::{
     INLINE_PREVIEW_MIMES, SniffedMime, enforce_upload_mime_policy, extract_and_validate_filename,
     format_bytes, is_inline_preview_allowed, normalize_and_validate_mime_type,

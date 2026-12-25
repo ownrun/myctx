@@ -11,14 +11,15 @@ use std::time::Duration;
 use age::secrecy::ExposeSecret as _;
 use anyhow::{Context, Result};
 use myctx::blobs_cli::{
-    KeysInitOutcome, RecoverBlobFromStoreOptions, RotateGenReencryptOptions, VerifyBlobsOptions,
+    KeysInitOutcome, RecoverBlobFromStoreOptions, VerifyBlobsOptions,
     build_backup_manifest_with_env, run_keys_init_encrypted, run_keys_rotate_gen_init_encrypted,
-    run_keys_rotate_gen_reencrypt_encrypted, run_recover_blob_from_store,
-    run_verify_blobs_encrypted, validate_all_referenced_encrypted_stores,
+    run_recover_blob_from_store, run_verify_blobs_encrypted,
+    validate_all_referenced_encrypted_stores,
 };
 use myctx::config::{Config, StoreSecrets};
 use myctx::files::{
-    GcBlobsOptions, MigrateBlobsOptions, run_gc_blobs_with_options, run_migrate_blobs,
+    GcBlobsOptions, MigrateBlobsOptions, RotateGenReencryptOptions, run_gc_blobs_with_options,
+    run_keys_rotate_gen_reencrypt_encrypted, run_migrate_blobs,
 };
 use myctx::types::BlobRef;
 use myctx::validated::{StoreId, StoreName};
