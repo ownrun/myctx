@@ -110,7 +110,7 @@ async fn spawn_dist_server(dist_dir: PathBuf) -> Result<(String, tokio::task::Jo
                 .with_state(state);
             let task = tokio::spawn(async move {
                 if let Err(err) = axum::serve(listener, router).await {
-                    eprintln!("static dist server error: {err}");
+                    tracing::error!("static dist server error: {err}");
                 }
             });
             Ok::<_, anyhow::Error>((addr, task))

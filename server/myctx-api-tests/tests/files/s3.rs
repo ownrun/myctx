@@ -366,7 +366,7 @@ recipients = [{recipients_toml}]
     })?;
     let s3_server_task = tokio::spawn(async move {
         if let Err(err) = axum::serve(s3_listener, s3_app).await {
-            eprintln!("mock server failed: {err}");
+            tracing::error!("mock server failed: {err}");
         }
     });
 

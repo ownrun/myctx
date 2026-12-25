@@ -2948,6 +2948,7 @@ dependencies = [
  "tempfile",
  "tokio",
  "tokio-tungstenite",
+ "tracing",
  "url",
  "uuid",
 ]
@@ -3238,6 +3239,7 @@ dependencies = [
  "sqlx",
  "tokio",
  "tower",
+ "tracing",
  "url",
  "uuid",
 ]

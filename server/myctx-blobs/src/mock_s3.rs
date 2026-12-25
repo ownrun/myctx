@@ -133,7 +133,7 @@ impl MockS3Server {
 
         let task = tokio::spawn(async move {
             if let Err(err) = axum::serve(listener, app).await {
-                eprintln!("mock server failed: {err}");
+                tracing::error!("mock server failed: {err}");
             }
         });
 
