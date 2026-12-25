@@ -7,8 +7,8 @@ use myctx_sources::ImapMessageFetchRef;
 use myctx_sources::crypto::{ImapCredentials, PaperlessCredentials};
 use myctx_sources::imap::ImapSearchRequest;
 use myctx_sources::store::{
-    CredentialUpdate, ImapSourceConfig, ImapTlsMode, PaperlessSourceConfig, SourceChange,
-    SourceConfig, SourceKind, SyncMode, parse_sender_rules_lines, validate_paperless_doc_id,
+    CredentialUpdate, ImapSourceConfig, PaperlessSourceConfig, SourceChange, SourceConfig,
+    SourceKind, SyncMode, parse_sender_rules_lines, validate_paperless_doc_id,
 };
 use myctx_sources::sync::{
     EmailFeedRequest, ImportEmailRequest, ImportEmailThreadRequest, ImportLink, ImportOptions,
@@ -95,15 +95,7 @@ pub fn parse_email_search_payload(
 }
 
 pub fn parse_email_feed_payload(payload: &EmailFeedPayload) -> Result<EmailFeedRequest, AppError> {
-    let kind = match payload
-        .kind
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-    {
-        Some(raw) => Some(SourceKind::parse_user_input(raw)?),
-        None => None,
-    };
+    let kind = payload.kind;
     let folder = ImapFolder::try_optional(payload.folder.as_deref())?.map(ImapFolder::into_inner);
     let query = validate_email_search_term(payload.query.as_deref(), "query")?;
     let before = payload.before;
@@ -263,19 +255,12 @@ pub fn parse_source_payload(
     default_sync_mode: SyncMode,
 ) -> Result<SourceChange, AppError> {
     let name = SourceName::try_new(&payload.name)?.into_inner();
-    let kind = match payload.kind.as_deref() {
-        Some(raw) => SourceKind::parse_user_input(raw)?,
-        None => SourceKind::Imap,
-    };
-
-    let sync_mode = match payload.sync_mode.as_deref() {
-        Some(raw) => SyncMode::parse(raw)?,
-        None => default_sync_mode,
-    };
+    let kind = payload.kind.unwrap_or(SourceKind::Imap);
+    let sync_mode = payload.sync_mode.unwrap_or(default_sync_mode);
 
     match kind {
         SourceKind::Imap => {
-            let tls_mode = ImapTlsMode::parse(&payload.tls_mode)?;
+            let tls_mode = payload.tls_mode;
             let sender_rules = parse_sender_rules_lines(&payload.sender_rules_text)?;
 
             let max_initial_messages = payload

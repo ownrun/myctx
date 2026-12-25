@@ -1,4 +1,4 @@
-use myctx_wire::content::RelatedDocumentView;
+use myctx_wire::content::{DocumentLinkDirection, RelatedDocumentKind, RelatedDocumentView};
 use uuid::Uuid;
 
 pub(super) const RELATION_OPTIONS: &[(&str, &str, &str)] = &[
@@ -23,7 +23,7 @@ pub(super) struct PendingUnlink {
     pub(super) to_id: Uuid,
     pub(super) title: String,
     pub(super) relation: String,
-    pub(super) direction: String,
+    pub(super) direction: DocumentLinkDirection,
 }
 
 #[derive(Debug, Default, PartialEq, Eq)]
@@ -37,11 +37,10 @@ pub(super) fn group_related_documents(related: Vec<RelatedDocumentView>) -> Grou
     let mut grouped = GroupedRelatedDocs::default();
     related
         .into_iter()
-        .for_each(|item| match item.relation_kind.as_str() {
-            "predecessor" | "supersedes" | "superseded_by" => grouped.superseded.push(item),
-            "reference" | "mention" | "mentioned_in" | "backlink" => grouped.mentioned.push(item),
-            "shared_tags" => grouped.similar.push(item),
-            _ => {}
+        .for_each(|item| match item.relation_kind {
+            RelatedDocumentKind::Predecessor => grouped.superseded.push(item),
+            RelatedDocumentKind::Reference => grouped.mentioned.push(item),
+            RelatedDocumentKind::SharedTags => grouped.similar.push(item),
         });
     grouped
 }

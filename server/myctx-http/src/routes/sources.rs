@@ -24,14 +24,12 @@ use myctx_sources::store::{
     list_user_sources, toggle_source_enabled_with_audit,
 };
 use myctx_sources::sync::{
-    ConnectionTest, EmailImportStatus, PaperlessTriageOutcome, SourceSyncEngine, SyncAuditContext,
-    SyncOutcome,
+    ConnectionTest, PaperlessTriageOutcome, SourceSyncEngine, SyncAuditContext, SyncOutcome,
 };
 use myctx_wire::DeletedResponse;
 use myctx_wire::sources::{
-    DraftEnvelope, EmailImportStatusWire, EmailTriageResponse, ImapTestResponse, ImapTlsModeWire,
-    PaperlessTestResponse, SourceDraftView, SourceEnvelope, SourceKindWire, SourceToggleResponse,
-    SourcesListEnvelope, SyncModeWire, SyncOutcomeView, SyncResponse,
+    DraftEnvelope, EmailTriageResponse, ImapTestResponse, PaperlessTestResponse, SourceDraftView,
+    SourceEnvelope, SourceToggleResponse, SourcesListEnvelope, SyncOutcomeView, SyncResponse,
 };
 pub use myctx_wire::sources::{SourceDefaultsView, SourceView};
 
@@ -129,36 +127,6 @@ pub fn router(state: &Arc<ConsoleState>) -> ConsoleRouter {
     ))
 }
 
-fn source_kind_wire(kind: SourceKind) -> SourceKindWire {
-    match kind {
-        SourceKind::Imap => SourceKindWire::Imap,
-        SourceKind::Paperless => SourceKindWire::Paperless,
-    }
-}
-
-fn imap_tls_mode_wire(mode: ImapTlsMode) -> ImapTlsModeWire {
-    match mode {
-        ImapTlsMode::Implicit => ImapTlsModeWire::Implicit,
-        ImapTlsMode::StartTls => ImapTlsModeWire::StartTls,
-    }
-}
-
-fn sync_mode_wire(mode: SyncMode) -> SyncModeWire {
-    match mode {
-        SyncMode::Manual => SyncModeWire::Manual,
-        SyncMode::Auto => SyncModeWire::Auto,
-    }
-}
-
-fn email_import_status_wire(status: EmailImportStatus) -> EmailImportStatusWire {
-    match status {
-        EmailImportStatus::New => EmailImportStatusWire::New,
-        EmailImportStatus::Imported => EmailImportStatusWire::Imported,
-        EmailImportStatus::Archived => EmailImportStatusWire::Archived,
-        EmailImportStatus::Dismissed => EmailImportStatusWire::Dismissed,
-    }
-}
-
 fn source_view(src: &SourceRecord, username: String) -> SourceView {
     let last_sync_at = src.last_sync_at;
     let last_success_at = src.last_success_at;
@@ -167,11 +135,11 @@ fn source_view(src: &SourceRecord, username: String) -> SourceView {
     match &src.config {
         SourceConfig::Imap(cfg) => SourceView {
             id: src.id,
-            kind: SourceKindWire::Imap,
+            kind: SourceKind::Imap,
             name: src.name.clone(),
             host: cfg.host.clone(),
             port: cfg.port,
-            tls_mode: imap_tls_mode_wire(cfg.tls_mode),
+            tls_mode: cfg.tls_mode,
             username,
             folders: cfg.folders.clone(),
             default_tags: cfg.default_tags.clone(),
@@ -180,7 +148,7 @@ fn source_view(src: &SourceRecord, username: String) -> SourceView {
             save_attachments: cfg.save_attachments,
             max_initial_messages: cfg.max_initial_messages,
             poll_interval_secs: cfg.poll_interval_secs,
-            sync_mode: sync_mode_wire(cfg.sync_mode),
+            sync_mode: cfg.sync_mode,
             base_url: None,
             include_tags: None,
             save_pdf: None,
@@ -194,11 +162,11 @@ fn source_view(src: &SourceRecord, username: String) -> SourceView {
         },
         SourceConfig::Paperless(cfg) => SourceView {
             id: src.id,
-            kind: SourceKindWire::Paperless,
+            kind: SourceKind::Paperless,
             name: src.name.clone(),
             host: String::new(),
             port: 0,
-            tls_mode: ImapTlsModeWire::Implicit,
+            tls_mode: ImapTlsMode::Implicit,
             username: String::new(),
             folders: Vec::new(),
             default_tags: cfg.default_tags.clone(),
@@ -207,7 +175,7 @@ fn source_view(src: &SourceRecord, username: String) -> SourceView {
             save_attachments: cfg.save_pdf,
             max_initial_messages: 0,
             poll_interval_secs: 0,
-            sync_mode: sync_mode_wire(cfg.sync_mode),
+            sync_mode: cfg.sync_mode,
             base_url: Some(cfg.base_url.clone()),
             include_tags: Some(cfg.include_tags.clone()),
             save_pdf: Some(cfg.save_pdf),
@@ -225,14 +193,14 @@ fn source_view(src: &SourceRecord, username: String) -> SourceView {
 fn source_draft_view(draft: SourceDraft) -> SourceDraftView {
     SourceDraftView {
         source_id: draft.source_id,
-        kind: draft.kind.map(source_kind_wire),
+        kind: draft.kind,
         name: draft.name,
         base_url: draft.base_url,
         include_tags: draft.include_tags,
         save_pdf: draft.save_pdf,
         host: draft.host,
         port: draft.port,
-        tls_mode: draft.tls_mode.map(imap_tls_mode_wire),
+        tls_mode: draft.tls_mode,
         username: draft.username,
         folders: draft.folders,
         default_tags: draft.default_tags,
@@ -241,7 +209,7 @@ fn source_draft_view(draft: SourceDraft) -> SourceDraftView {
         save_attachments: draft.save_attachments,
         max_initial_messages: draft.max_initial_messages,
         poll_interval_secs: draft.poll_interval_secs,
-        sync_mode: draft.sync_mode.map(sync_mode_wire),
+        sync_mode: draft.sync_mode,
         enabled: draft.enabled,
     }
 }
@@ -730,7 +698,7 @@ async fn handle_email_triage_mutation(
         &EmailTriageResponse {
             source_id,
             external_key,
-            import_status: email_import_status_wire(import_status),
+            import_status,
         },
     ))
 }

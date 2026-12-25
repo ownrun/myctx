@@ -1,10 +1,10 @@
 use myctx_wire::Timestamp;
-use myctx_wire::content::RelatedDocumentView;
+use myctx_wire::content::{DocumentLinkDirection, RelatedDocumentKind, RelatedDocumentView};
 use uuid::Uuid;
 
 use super::model::{group_related_documents, relation_label};
 
-fn related(id: u128, kind: &str) -> RelatedDocumentView {
+fn related(id: u128, kind: RelatedDocumentKind) -> RelatedDocumentView {
     RelatedDocumentView {
         id: Uuid::from_u128(id),
         title: format!("Doc {id}"),
@@ -14,8 +14,8 @@ fn related(id: u128, kind: &str) -> RelatedDocumentView {
         version: 1,
         updated_at: Timestamp::UNIX_EPOCH,
         archived_at: None,
-        relation_kind: kind.to_string(),
-        direction: Some("outgoing".to_string()),
+        relation_kind: kind,
+        direction: Some(DocumentLinkDirection::Outgoing),
         shared_tags: Vec::new(),
     }
 }
@@ -30,21 +30,17 @@ fn relation_label_formats_known_and_custom_slugs() {
 }
 
 #[test]
-fn group_related_documents_partitions_known_kinds_and_ignores_unknown() {
+fn group_related_documents_partitions_known_kinds() {
     let grouped = group_related_documents(vec![
-        related(1, "predecessor"),
-        related(2, "supersedes"),
-        related(3, "superseded_by"),
-        related(4, "reference"),
-        related(5, "mention"),
-        related(6, "mentioned_in"),
-        related(7, "backlink"),
-        related(8, "shared_tags"),
-        related(9, "unknown_future_kind"),
+        related(1, RelatedDocumentKind::Predecessor),
+        related(2, RelatedDocumentKind::Reference),
+        related(3, RelatedDocumentKind::Reference),
+        related(4, RelatedDocumentKind::SharedTags),
     ]);
 
-    assert_eq!(grouped.superseded.len(), 3);
-    assert_eq!(grouped.mentioned.len(), 4);
+    assert_eq!(grouped.superseded.len(), 1);
+    assert_eq!(grouped.superseded[0].id, Uuid::from_u128(1));
+    assert_eq!(grouped.mentioned.len(), 2);
     assert_eq!(grouped.similar.len(), 1);
-    assert_eq!(grouped.similar[0].id, Uuid::from_u128(8));
+    assert_eq!(grouped.similar[0].id, Uuid::from_u128(4));
 }

@@ -1,5 +1,5 @@
 use myctx_wire::Timestamp;
-use myctx_wire::content::ContentFileView;
+use myctx_wire::content::{ContentFileView, PreviewKind};
 use uuid::Uuid;
 
 use super::model::{
@@ -12,7 +12,7 @@ fn sample_file(
     id: u128,
     filename: &str,
     mime_type: &str,
-    preview_kind: Option<&str>,
+    preview_kind: Option<PreviewKind>,
     description: &str,
 ) -> ContentFileView {
     ContentFileView {
@@ -25,7 +25,7 @@ fn sample_file(
         external_uri: None,
         size_bytes: Some(1024),
         downloadable: true,
-        preview_kind: preview_kind.map(str::to_string),
+        preview_kind,
         created_at: Timestamp::UNIX_EPOCH,
     }
 }
@@ -34,9 +34,15 @@ fn sample_file(
 fn classify_and_count_attachment_kinds_handles_pdf_extension_mime_and_preview_kind() {
     let files = vec![
         sample_file(1, "policy.pdf", "application/octet-stream", None, ""),
-        sample_file(2, "scan", "application/pdf", Some("pdf"), ""),
-        sample_file(3, "photo.webp", "image/webp", Some("image"), ""),
-        sample_file(4, "notes.txt", "text/plain", Some("text"), "renewal notes"),
+        sample_file(2, "scan", "application/pdf", Some(PreviewKind::Pdf), ""),
+        sample_file(3, "photo.webp", "image/webp", Some(PreviewKind::Image), ""),
+        sample_file(
+            4,
+            "notes.txt",
+            "text/plain",
+            Some(PreviewKind::Text),
+            "renewal notes",
+        ),
     ];
 
     assert_eq!(classify_attachment_kind(&files[0]), AttachmentKind::Pdf);
@@ -62,11 +68,23 @@ fn filter_attachments_combines_kind_filter_and_case_insensitive_search() {
             1,
             "HomePolicy.PDF",
             "application/pdf",
-            Some("pdf"),
+            Some(PreviewKind::Pdf),
             "2026 renewal",
         ),
-        sample_file(2, "deck.png", "image/png", Some("image"), "front porch"),
-        sample_file(3, "notes.txt", "text/plain", Some("text"), "Porch paint"),
+        sample_file(
+            2,
+            "deck.png",
+            "image/png",
+            Some(PreviewKind::Image),
+            "front porch",
+        ),
+        sample_file(
+            3,
+            "notes.txt",
+            "text/plain",
+            Some(PreviewKind::Text),
+            "Porch paint",
+        ),
     ];
 
     let pdfs = filter_attachments(files.clone(), "pdf", "");

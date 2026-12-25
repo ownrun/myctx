@@ -1,7 +1,7 @@
 use std::collections::BTreeMap;
 
 use leptos::prelude::*;
-use myctx_wire::content::ContentFileView;
+use myctx_wire::content::{ContentFileView, PreviewKind};
 use uuid::Uuid;
 
 use super::engine::UploadController;
@@ -308,8 +308,10 @@ fn AttachmentRow(
                         <Icon
                             name=if is_image {
                                 IconName::Image
-                            } else if file.preview_kind.as_deref() == Some("pdf")
-                                || file.preview_kind.as_deref() == Some("text")
+                            } else if matches!(
+                                file.preview_kind,
+                                Some(PreviewKind::Pdf | PreviewKind::Text)
+                            )
                                 || file.mime_type.eq_ignore_ascii_case("application/pdf")
                             {
                                 IconName::FileText

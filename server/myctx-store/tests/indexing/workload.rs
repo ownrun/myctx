@@ -623,9 +623,10 @@ async fn files_list(env: &StoreFixture) -> Result<()> {
         ("-", None, None, None),
     ];
     for (query, kind, space, expected) in searches {
+        let parsed_kind = FileSearch::parse_kind(kind.map(str::to_owned))?;
         let search = FileSearch::new(
             Some(query.into()),
-            kind.map(str::to_owned),
+            parsed_kind,
             space.map(str::to_owned),
             None,
             10,

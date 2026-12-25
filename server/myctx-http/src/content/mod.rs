@@ -37,7 +37,7 @@ pub fn transfers(state: &Arc<ConsoleState>) -> ConsoleRouter {
 
 fn file_view(f: RawFileRow, size_bytes: Option<u64>) -> ContentFileView {
     let (downloadable, _, public_uri) = classify_file_for_ui(f.has_data, f.external_uri.as_deref());
-    let preview_kind = classify_preview_kind(downloadable, &f.mime_type).map(str::to_owned);
+    let preview_kind = classify_preview_kind(downloadable, &f.mime_type);
     ContentFileView {
         revision: f.revision,
         is_secret: f.is_secret,

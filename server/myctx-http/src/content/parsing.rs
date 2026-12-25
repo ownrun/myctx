@@ -1,6 +1,6 @@
 use std::collections::HashSet;
 
-use myctx_core::types::{BlobRef, MAX_QUERY_CHARS};
+use myctx_core::types::{BlobRef, MAX_QUERY_CHARS, PreviewKind};
 use myctx_files::security::is_inline_preview_allowed;
 use myctx_store::documents::catalog::{ListingParams, OriginFilter};
 use myctx_store::documents::{DocumentSortOrder as SortOrder, MAX_EXPIRING_FILTER_DAYS};
@@ -111,15 +111,9 @@ fn parse_sort_param(raw: Option<&str>) -> Result<Option<SortOrder>, QueryError> 
     let Some(s) = raw.map(str::trim).filter(|s| !s.is_empty()) else {
         return Ok(None);
     };
-    match s.to_ascii_lowercase().as_str() {
-        "updated" => Ok(Some(SortOrder::Updated)),
-        "created" => Ok(Some(SortOrder::Created)),
-        "title" => Ok(Some(SortOrder::Title)),
-        "expiring" => Ok(Some(SortOrder::Expiring)),
-        "version" => Ok(Some(SortOrder::Version)),
-        "relevance" => Ok(Some(SortOrder::Relevance)),
-        _ => Err(QueryError::Sort),
-    }
+    SortOrder::parse_case_insensitive(s)
+        .map(Some)
+        .ok_or(QueryError::Sort)
 }
 
 pub fn parse_documents_params(q: &DocumentsQuery) -> Result<ListingParams, QueryError> {
@@ -213,18 +207,18 @@ pub fn is_text_preview_allowed(mime_type: &str) -> bool {
     TEXT_PREVIEW_MIMES.contains(&essence.as_str())
 }
 
-pub fn classify_preview_kind(downloadable: bool, mime_type: &str) -> Option<&'static str> {
+pub fn classify_preview_kind(downloadable: bool, mime_type: &str) -> Option<PreviewKind> {
     if !downloadable {
         return None;
     }
     if is_inline_preview_allowed(mime_type) {
         if mime_type.trim().eq_ignore_ascii_case("application/pdf") {
-            return Some("pdf");
+            return Some(PreviewKind::Pdf);
         }
-        return Some("image");
+        return Some(PreviewKind::Image);
     }
     if is_text_preview_allowed(mime_type) {
-        return Some("text");
+        return Some(PreviewKind::Text);
     }
     None
 }

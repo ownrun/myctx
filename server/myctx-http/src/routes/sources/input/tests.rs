@@ -14,7 +14,7 @@ fn sample_payload() -> SourcePayload {
         name: "Alice Private Inbox".to_string(),
         host: "IMAP.GMAIL.COM".to_string(),
         port: 993,
-        tls_mode: "implicit".to_string(),
+        tls_mode: ImapTlsMode::Implicit,
         username: "alice@gmail.com".to_string(),
         password: "super-secret-password".to_string(),
         folders: vec!["INBOX".to_string(), "receipts".to_string()],
@@ -70,15 +70,19 @@ fn parse_source_payload_validates_fields_and_password_requirement() -> anyhow::R
     assert_eq!(creds.username, "alice@gmail.com");
     assert_eq!(creds.password, "super-secret-password");
 
-    // Explicit sync_mode overrides default; invalid value is rejected
+    // Explicit sync_mode overrides default; invalid value is rejected at deserialization
     let mut auto_payload = sample_payload();
-    auto_payload.sync_mode = Some("auto".to_string());
+    auto_payload.sync_mode = Some(SyncMode::Auto);
     let auto_parsed = parse_source_payload(&auto_payload, &cfg, true, SyncMode::Manual)?;
     assert_eq!(auto_parsed.config.sync_mode(), SyncMode::Auto);
 
-    let mut bad_mode = sample_payload();
-    bad_mode.sync_mode = Some("realtime".to_string());
-    assert!(parse_source_payload(&bad_mode, &cfg, true, SyncMode::Manual).is_err());
+    assert!(
+        serde_json::from_value::<SourcePayload>(serde_json::json!({
+            "name": "Bad",
+            "sync_mode": "realtime"
+        }))
+        .is_err()
+    );
 
     // Blank password rejected on create (require_secret = true), allowed on edit (require_secret = false)
     let mut blank_pw = sample_payload();
@@ -95,10 +99,14 @@ fn parse_source_payload_validates_fields_and_password_requirement() -> anyhow::R
     bad_port.port = 0;
     assert!(parse_source_payload(&bad_port, &cfg, true, SyncMode::Manual).is_err());
 
-    // Invalid TLS mode rejected
-    let mut bad_tls = sample_payload();
-    bad_tls.tls_mode = "plaintext".to_string();
-    assert!(parse_source_payload(&bad_tls, &cfg, true, SyncMode::Manual).is_err());
+    // Invalid TLS mode rejected at deserialization
+    assert!(
+        serde_json::from_value::<SourcePayload>(serde_json::json!({
+            "name": "Bad TLS",
+            "tls_mode": "plaintext"
+        }))
+        .is_err()
+    );
 
     // Paperless payload create/edit validation
     let pl_json = serde_json::json!({
@@ -652,8 +660,7 @@ fn paperless_feed_kind_and_import_payload_validation() -> anyhow::Result<()> {
     assert_eq!(req.kind, Some(SourceKind::Paperless));
     assert_eq!(req.limit, 15);
 
-    let bad_feed: EmailFeedPayload = serde_json::from_str(r#"{"kind":"dropbox"}"#)?;
-    assert!(parse_email_feed_payload(&bad_feed).is_err());
+    assert!(serde_json::from_str::<EmailFeedPayload>(r#"{"kind":"dropbox"}"#).is_err());
 
     // Paperless import payload validation
     let imp: PaperlessImportPayload = serde_json::from_value(serde_json::json!({

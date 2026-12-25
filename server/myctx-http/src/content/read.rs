@@ -145,7 +145,7 @@ async fn get_api_content_documents(
         StatusCode::OK,
         &ContentDocumentsResponse {
             mode,
-            sort: page.sort.as_str().to_string(),
+            sort: page.sort,
             documents,
             related_tags,
             has_more,
@@ -197,8 +197,9 @@ async fn get_api_content_files(
 ) -> ApiResult {
     let query = parse_query(query)?;
     let limit = query.limit.unwrap_or(DEFAULT_PAGE_SIZE);
-    let search = FileSearch::new(query.q, query.kind, query.space, query.before, limit)
-        .map_err(bad_request)?;
+    let kind = FileSearch::parse_kind(query.kind).map_err(bad_request)?;
+    let search =
+        FileSearch::new(query.q, kind, query.space, query.before, limit).map_err(bad_request)?;
     let tx_ctx = state.read_tx(session.user_id);
     let page = state
         .pools

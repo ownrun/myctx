@@ -10,7 +10,8 @@ use leptos::task::spawn_local;
 use myctx_types::{LinkRelation, ShortDescription};
 use myctx_wire::content::{
     ContentDocumentRelationsResponse, ContentDocumentSummary, CreateDocumentLinkRequest,
-    DeleteDocumentLinkRequest, DocumentLinkDirection, DocumentsQuery, RelatedDocumentView,
+    DeleteDocumentLinkRequest, DocumentLinkDirection, DocumentsQuery, RelatedDocumentKind,
+    RelatedDocumentView,
 };
 use uuid::Uuid;
 
@@ -289,14 +290,10 @@ pub fn RelationsPanel(
             set_pending_unlink.set(None);
             return;
         };
-        let direction = target
-            .direction
-            .parse::<DocumentLinkDirection>()
-            .unwrap_or_default();
         let req = DeleteDocumentLinkRequest {
             to_id: target.to_id,
             relation,
-            direction: Some(direction),
+            direction: Some(target.direction),
             reason: None,
         };
         set_busy.set(true);
@@ -558,11 +555,11 @@ pub fn RelationsPanel(
                                                 let rel = link.relation.clone();
                                                 let rel_pill = format!(
                                                     "{} {}",
-                                                    if link.direction == "outgoing" { "\u{2192}" } else { "\u{2190}" },
+                                                    if link.direction == DocumentLinkDirection::Outgoing { "\u{2192}" } else { "\u{2190}" },
                                                     relation_label(&link.relation).to_ascii_lowercase()
                                                 );
-                                                let dir = link.direction.clone();
-                                                let is_outgoing = link.direction == "outgoing";
+                                                let dir = link.direction;
+                                                let is_outgoing = link.direction == DocumentLinkDirection::Outgoing;
                                                 let is_email = link
                                                     .document
                                                     .external_key
@@ -624,7 +621,6 @@ pub fn RelationsPanel(
                                                                 let title_aria = title_aria.clone();
                                                                 let title_unlink = title_unlink.clone();
                                                                 let rel = rel.clone();
-                                                                let dir = dir.clone();
                                                                 view! {
                                                                     <button
                                                                         type="button"
@@ -637,7 +633,7 @@ pub fn RelationsPanel(
                                                                                 to_id: tid,
                                                                                 title: title_unlink.clone(),
                                                                                 relation: rel.clone(),
-                                                                                direction: dir.clone(),
+                                                                                direction: dir,
                                                                             }));
                                                                         }
                                                                     >
@@ -706,11 +702,11 @@ fn render_related_group(
                         .as_deref()
                         .is_some_and(|k| k.starts_with("email:"));
                     let is_archived = r.archived_at.is_some();
-                    let dir_label = if r.relation_kind == "reference" {
-                        match r.direction.as_deref() {
-                            Some("outgoing") => Some("References"),
-                            Some("incoming") => Some("Referenced by"),
-                            _ => None,
+                    let dir_label = if r.relation_kind == RelatedDocumentKind::Reference {
+                        match r.direction {
+                            Some(DocumentLinkDirection::Outgoing) => Some("References"),
+                            Some(DocumentLinkDirection::Incoming) => Some("Referenced by"),
+                            None => None,
                         }
                     } else {
                         None

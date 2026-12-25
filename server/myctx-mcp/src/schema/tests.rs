@@ -17,8 +17,8 @@ use super::sharing::{
 };
 use super::sources::{
     EmailSearchThreadMember, GetSourceDocumentInput, ImportSourceDocumentInput, ManageSourceAction,
-    ManageSourceInput, SearchSourcesInput, SourceSearchHit, parse_email_status_filter,
-    parse_imap_date_filter, validate_imap_search_term,
+    ManageSourceInput, SearchSourcesInput, SourceSearchHit, parse_imap_date_filter,
+    validate_imap_search_term,
 };
 use super::*;
 
@@ -385,8 +385,11 @@ fn unified_source_tool_inputs_reject_unknown_fields_and_control_chars() -> anyho
         "limit": 10
     }))?;
     assert_eq!(search.limit, Some(10));
-    assert_eq!(search.status.as_deref(), Some("new"));
-    assert_eq!(search.kind.as_deref(), Some("imap"));
+    assert_eq!(
+        search.status,
+        Some(myctx_core::types::SourceStatusFilter::New)
+    );
+    assert_eq!(search.kind, Some(myctx_core::types::SourceKind::Imap));
 
     // Unified cross-source search omits `source_id`
     let unified_search: SearchSourcesInput = serde_json::from_value(serde_json::json!({
@@ -396,30 +399,54 @@ fn unified_source_tool_inputs_reject_unknown_fields_and_control_chars() -> anyho
         "limit": 15
     }))?;
     assert!(unified_search.source_id.is_none());
-    assert_eq!(unified_search.kind.as_deref(), Some("paperless"));
-
-    assert_eq!(parse_email_status_filter(None)?, None);
-    assert_eq!(parse_email_status_filter(Some("all"))?, None);
     assert_eq!(
-        parse_email_status_filter(Some(" NEW "))?,
+        unified_search.kind,
+        Some(myctx_core::types::SourceKind::Paperless)
+    );
+
+    assert_eq!(
+        serde_json::from_value::<myctx_core::types::SourceStatusFilter>(serde_json::json!("all"))?
+            .into_status(),
+        None
+    );
+    assert_eq!(
+        serde_json::from_value::<myctx_core::types::SourceStatusFilter>(serde_json::json!("new"))?
+            .into_status(),
         Some(myctx_sources::EmailImportStatus::New)
     );
     assert_eq!(
-        parse_email_status_filter(Some("imported"))?,
+        serde_json::from_value::<myctx_core::types::SourceStatusFilter>(serde_json::json!(
+            "imported"
+        ))?
+        .into_status(),
         Some(myctx_sources::EmailImportStatus::Imported)
     );
     assert_eq!(
-        parse_email_status_filter(Some("archived"))?,
+        serde_json::from_value::<myctx_core::types::SourceStatusFilter>(serde_json::json!(
+            "archived"
+        ))?
+        .into_status(),
         Some(myctx_sources::EmailImportStatus::Archived)
     );
     assert_eq!(
-        parse_email_status_filter(Some("dismissed"))?,
+        serde_json::from_value::<myctx_core::types::SourceStatusFilter>(serde_json::json!(
+            "dismissed"
+        ))?
+        .into_status(),
         Some(myctx_sources::EmailImportStatus::Dismissed)
     );
-    assert!(matches!(
-        parse_email_status_filter(Some("bogus")),
-        Err(err) if err.mcp_error_payload().error.code == McpErrorCode::InvalidInput
-    ));
+    assert!(
+        serde_json::from_value::<SearchSourcesInput>(serde_json::json!({
+            "status": "bogus"
+        }))
+        .is_err()
+    );
+    assert!(
+        serde_json::from_value::<SearchSourcesInput>(serde_json::json!({
+            "kind": "dropbox"
+        }))
+        .is_err()
+    );
     assert!(
         serde_json::from_value::<SearchSourcesInput>(serde_json::json!({
             "source_id": "00000000-0000-0000-0000-000000000001",
@@ -564,12 +591,12 @@ fn source_search_hit_serializes_imap_threaded_and_paperless_variants() -> anyhow
     let standalone = SourceSearchHit {
         source_id: src_id,
         source_name: "Gmail".to_string(),
-        kind: "imap",
+        kind: myctx_core::types::SourceKind::Imap,
         external_key: Some(format!(
             "email:{}:000000000000000000000001",
             src_id.simple()
         )),
-        import_status: "new",
+        import_status: myctx_sources::EmailImportStatus::New,
         existing_document_id: None,
         existing_space: None,
         date: Some("2026-12-12T10:00:00Z".parse()?),
@@ -621,7 +648,7 @@ fn source_search_hit_serializes_imap_threaded_and_paperless_variants() -> anyhow
                     "email:{}:000000000000000000000001",
                     src_id.simple()
                 )),
-                import_status: "imported",
+                import_status: myctx_sources::EmailImportStatus::Imported,
                 existing_document_id: Some(Uuid::now_v7()),
                 existing_space: Some("family".to_string()),
                 matched: false,
@@ -638,7 +665,7 @@ fn source_search_hit_serializes_imap_threaded_and_paperless_variants() -> anyhow
                     "email:{}:000000000000000000000002",
                     src_id.simple()
                 )),
-                import_status: "new",
+                import_status: myctx_sources::EmailImportStatus::New,
                 existing_document_id: None,
                 existing_space: None,
                 matched: true,

@@ -50,8 +50,9 @@ async fn setup_owned_and_readonly_documents(
     page.route("**/api/content/documents*", move |req| async move {
         let sort = req
             .query_param("sort")
-            .filter(|s| !s.is_empty())
-            .unwrap_or_else(|| "updated".to_string());
+            .as_deref()
+            .and_then(myctx_wire::content::DocumentSortOrder::parse_case_insensitive)
+            .unwrap_or(myctx_wire::content::DocumentSortOrder::Updated);
 
         let mut owned = document_summary(owned_id, "alice", "Owned Policy");
         owned.snippet = "Coverage overview text".to_string();
@@ -114,7 +115,10 @@ async fn text_searches_request_relevance_and_browsing_keeps_the_updated_sort() -
             } else {
                 ListingMode::Browse
             };
-            resp.sort = sort.unwrap_or_else(|| "updated".to_string());
+            resp.sort = sort
+                .as_deref()
+                .and_then(myctx_wire::content::DocumentSortOrder::parse_case_insensitive)
+                .unwrap_or(myctx_wire::content::DocumentSortOrder::Updated);
             resp.documents = vec![doc];
             RouteAction::json(resp)
         }
@@ -203,7 +207,7 @@ async fn inline_keyword_filter_responds_to_slash_shortcut_ignores_whitespace_and
 
             let mut resp = empty_documents_response();
             resp.mode = ListingMode::Search;
-            resp.sort = "relevance".to_string();
+            resp.sort = myctx_wire::content::DocumentSortOrder::Relevance;
             resp.documents = vec![doc];
             RouteAction::json(resp)
         }
@@ -383,7 +387,7 @@ async fn palette_search_resets_origin_filter_and_reuses_preview_in_one_request()
                 doc.match_type = Some("keyword".to_string());
 
                 resp.mode = ListingMode::Search;
-                resp.sort = "relevance".to_string();
+                resp.sort = myctx_wire::content::DocumentSortOrder::Relevance;
                 resp.documents = vec![doc];
             }
             RouteAction::json(resp)

@@ -157,7 +157,7 @@ pub async fn set_triage_with_audit(
             .ok_or_else(|| {
                 AppError::tool(McpErrorCode::NotFound, "Source not found in your account.")
             })?;
-    let external_key = target.into_key(source_id, SourceKind::parse(&kind)?)?;
+    let external_key = target.into_key(source_id, super::types::parse_db_source_kind(&kind)?)?;
     let (sql, action) = if dismiss {
         (DISMISS_TRIAGE_SQL, SourceAuditAction::EmailDismissed)
     } else {

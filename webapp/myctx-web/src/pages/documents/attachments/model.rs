@@ -1,4 +1,4 @@
-use myctx_wire::content::ContentFileView;
+use myctx_wire::content::{ContentFileView, PreviewKind};
 use uuid::Uuid;
 
 use crate::api::upload::{PendingInitAction, SessionIdentity, StoredMultipartSession, UploadPhase};
@@ -101,12 +101,12 @@ pub(super) struct AttachmentKindCounts {
 
 pub(super) fn classify_attachment_kind(file: &ContentFileView) -> AttachmentKind {
     let mime = file.mime_type.to_ascii_lowercase();
-    if file.preview_kind.as_deref() == Some("pdf")
+    if file.preview_kind == Some(PreviewKind::Pdf)
         || mime == "application/pdf"
         || file.filename.to_ascii_lowercase().ends_with(".pdf")
     {
         AttachmentKind::Pdf
-    } else if file.preview_kind.as_deref() == Some("image") || mime.starts_with("image/") {
+    } else if file.preview_kind == Some(PreviewKind::Image) || mime.starts_with("image/") {
         AttachmentKind::Image
     } else {
         AttachmentKind::Other

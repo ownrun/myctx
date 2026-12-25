@@ -8,7 +8,7 @@ use jiff::Timestamp;
 use jiff_sqlx::ToSqlx;
 use myctx_core::RowTimestamp;
 use myctx_core::error::{AppError, McpErrorCode};
-use myctx_core::types::{AclRole, CircleAccess, FileStorageKind, is_managed_blob_uri};
+use myctx_core::types::{AclRole, CircleAccess, FileKind, FileStorageKind, is_managed_blob_uri};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sqlx::{Postgres, Row, Transaction};
@@ -506,7 +506,7 @@ pub enum FileSearchError {
 
 pub struct FileSearch {
     query: Option<String>,
-    kind: Option<String>,
+    kind: Option<FileKind>,
     space: Option<String>,
     before: Option<(Timestamp, Uuid)>,
     limit: i64,
@@ -515,19 +515,13 @@ pub struct FileSearch {
 impl FileSearch {
     pub fn new(
         query: Option<String>,
-        kind: Option<String>,
+        kind: Option<FileKind>,
         space: Option<String>,
         cursor: Option<String>,
         limit: i64,
     ) -> Result<Self, FileSearchError> {
         if !(1..=50).contains(&limit) {
             return Err(FileSearchError::PageSize);
-        }
-        if !matches!(
-            kind.as_deref(),
-            None | Some("pdf" | "image" | "text" | "other")
-        ) {
-            return Err(FileSearchError::FileType);
         }
         if query
             .as_ref()
@@ -551,6 +545,14 @@ impl FileSearch {
             before,
             limit,
         })
+    }
+
+    pub fn parse_kind(raw: Option<String>) -> Result<Option<FileKind>, FileSearchError> {
+        raw.as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(|s| FileKind::parse_case_insensitive(s).ok_or(FileSearchError::FileType))
+            .transpose()
     }
 }
 
@@ -620,7 +622,7 @@ pub async fn browse_files(
          ORDER BY f.created_at DESC, f.id DESC LIMIT $6",
     ))
     .bind(search.query.as_deref().map(str::trim).filter(|q| !q.is_empty()))
-    .bind(search.kind)
+    .bind(search.kind.map(FileKind::as_str))
     .bind(search.space)
     .bind(created_at.map(ToSqlx::to_sqlx))
     .bind(id)
@@ -808,8 +810,12 @@ mod tests {
     fn file_search_errors_identify_the_invalid_input() {
         let bad_limit = FileSearch::new(None, None, None, None, 0);
         assert!(matches!(bad_limit, Err(FileSearchError::PageSize)));
-        let bad_kind = FileSearch::new(None, Some("unknown".into()), None, None, 1);
+        let bad_kind = FileSearch::parse_kind(Some("unknown".into()));
         assert!(matches!(bad_kind, Err(FileSearchError::FileType)));
+        assert_eq!(
+            FileSearch::parse_kind(Some("pdf".into())),
+            Ok(Some(FileKind::Pdf))
+        );
         let bad_cursor = FileSearch::new(None, None, None, Some("broken".into()), 1);
         assert!(matches!(bad_cursor, Err(FileSearchError::Cursor)));
     }

@@ -4,7 +4,7 @@ use std::sync::atomic::Ordering;
 use leptos::ev;
 use leptos::prelude::*;
 use leptos::task::spawn_local;
-use myctx_wire::content::{ContentFileTextResponse, ContentFileView};
+use myctx_wire::content::{ContentFileTextResponse, ContentFileView, PreviewKind};
 use uuid::Uuid;
 
 use crate::api::{ApiClientError, ConsoleApi, build_file_download_url};
@@ -120,7 +120,7 @@ pub fn FilePreviewModal(
         let cur = current_target.get();
         copy_feedback.reset();
         text_gen.bump();
-        if cur.file.preview_kind.as_deref() != Some("text") {
+        if cur.file.preview_kind != Some(PreviewKind::Text) {
             set_text_data.set(None);
             return;
         }
@@ -173,7 +173,7 @@ pub fn FilePreviewModal(
     });
 
     let dialog_class = Signal::derive(move || {
-        if current_target.get().file.preview_kind.as_deref() == Some("pdf") {
+        if current_target.get().file.preview_kind == Some(PreviewKind::Pdf) {
             "lightbox-dialog file-preview-dialog file-preview-dialog-pdf".to_string()
         } else {
             "lightbox-dialog file-preview-dialog".to_string()
@@ -195,9 +195,9 @@ pub fn FilePreviewModal(
                     let file = cur.file;
                     let history_of = cur.history_of;
                     let page = cur.page;
-                    let kind = file.preview_kind.clone().unwrap_or_default();
+                    let kind = file.preview_kind;
                     let base_inline_url = build_file_download_url(file.id, true, history_of);
-                    let inline_url = if kind == "pdf"
+                    let inline_url = if kind == Some(PreviewKind::Pdf)
                         && let Some(p) = page
                     {
                         format!("{base_inline_url}#page={p}")
@@ -214,8 +214,8 @@ pub fn FilePreviewModal(
                         desc.clone()
                     };
                     let can_dl = file.downloadable;
-                    let is_pdf = kind == "pdf";
-                    let is_text = kind == "text";
+                    let is_pdf = kind == Some(PreviewKind::Pdf);
+                    let is_text = kind == Some(PreviewKind::Text);
                     let sub_text = {
                         let mut parts = file.mime_type;
                         if let Some(sz) = size_label {
@@ -302,17 +302,17 @@ pub fn FilePreviewModal(
                             </div>
 
                             <div class="file-preview-stage">
-                                {if kind == "image" {
+                                {if kind == Some(PreviewKind::Image) {
                                     view! {
                                         <img src=inline_url alt=img_alt class="lightbox-img" />
                                     }
                                     .into_any()
-                                } else if kind == "pdf" {
+                                } else if kind == Some(PreviewKind::Pdf) {
                                     view! {
                                         <iframe src=inline_url title=filename class="file-preview-pdf"></iframe>
                                     }
                                     .into_any()
-                                } else if kind == "text" {
+                                } else if kind == Some(PreviewKind::Text) {
                                     view! {
                                         {move || match text_data.get() {
                                             None => view! { <div class="preview-status" role="status">"Loading text preview..."</div> }.into_any(),
@@ -380,7 +380,7 @@ fn wrap_gallery_index(current: usize, total: usize, forward: bool) -> usize {
 
 #[cfg(test)]
 mod tests {
-    use myctx_wire::content::ContentFileView;
+    use myctx_wire::content::{ContentFileView, PreviewKind};
     use uuid::Uuid;
 
     use super::{PreviewTarget, resolve_gallery, wrap_gallery_index};
@@ -397,7 +397,7 @@ mod tests {
                 external_uri: None,
                 size_bytes: Some(128),
                 downloadable: true,
-                preview_kind: Some("pdf".to_string()),
+                preview_kind: Some(PreviewKind::Pdf),
                 created_at: myctx_wire::Timestamp::from_second(1_797_724_800).unwrap_or_default(),
             },
             history_of,

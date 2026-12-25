@@ -11,6 +11,7 @@ use myctx_core::RowTimestamp;
 use myctx_core::config::{Config, EmbeddingMode};
 use myctx_core::db::{DbPools, TxContext};
 use myctx_core::error::{AppError, McpErrorCode};
+pub use myctx_core::types::DocumentSortOrder;
 use myctx_core::types::{AclRole, OriginFilter, SearchMatch, SecretFileRef};
 use serde::Serialize;
 use sqlx::{Postgres, Row, Transaction};
@@ -22,30 +23,6 @@ use crate::{
     load_document_acl_rows, load_document_files, lock_active_document_for_share,
     vault_secret_privileges,
 };
-
-/// Sort order for document list/search/expiring queries.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum DocumentSortOrder {
-    Updated,
-    Created,
-    Title,
-    Expiring,
-    Version,
-    Relevance,
-}
-
-impl DocumentSortOrder {
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::Updated => "updated",
-            Self::Created => "created",
-            Self::Title => "title",
-            Self::Expiring => "expiring",
-            Self::Version => "version",
-            Self::Relevance => "relevance",
-        }
-    }
-}
 
 /// An instruction for the final, version-checked read. Never includes body text.
 #[derive(Debug, Clone, Serialize)]

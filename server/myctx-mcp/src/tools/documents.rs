@@ -255,9 +255,9 @@ pub async fn orient(
                     .map_or(0, |st| st.imported_count);
                 OrientSourceSummary {
                     id: src.id,
-                    kind: src.kind.as_str().to_string(),
+                    kind: src.kind,
                     name: src.name,
-                    sync_mode: src.config.sync_mode().as_str().to_string(),
+                    sync_mode: src.config.sync_mode(),
                     enabled: src.enabled,
                     imported_count,
                     last_sync_at: src.last_sync_at,

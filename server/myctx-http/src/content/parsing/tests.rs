@@ -345,14 +345,18 @@ fn classify_file_for_ui_hides_blob_uri_and_keeps_external_refs() {
 }
 
 #[rstest]
-#[case::pdf(true, "application/pdf", Some("pdf"))]
-#[case::png(true, "image/png", Some("image"))]
-#[case::jpeg_upper(true, "IMAGE/JPEG", Some("image"))]
-#[case::heic(true, "image/heic", Some("image"))]
-#[case::text_plain(true, "text/plain; charset=utf-8", Some("text"))]
-#[case::markdown(true, "text/markdown", Some("text"))]
-#[case::json(true, "application/json", Some("text"))]
-#[case::yaml(true, "application/x-yaml", Some("text"))]
+#[case::pdf(true, "application/pdf", Some(myctx_core::types::PreviewKind::Pdf))]
+#[case::png(true, "image/png", Some(myctx_core::types::PreviewKind::Image))]
+#[case::jpeg_upper(true, "IMAGE/JPEG", Some(myctx_core::types::PreviewKind::Image))]
+#[case::heic(true, "image/heic", Some(myctx_core::types::PreviewKind::Image))]
+#[case::text_plain(
+    true,
+    "text/plain; charset=utf-8",
+    Some(myctx_core::types::PreviewKind::Text)
+)]
+#[case::markdown(true, "text/markdown", Some(myctx_core::types::PreviewKind::Text))]
+#[case::json(true, "application/json", Some(myctx_core::types::PreviewKind::Text))]
+#[case::yaml(true, "application/x-yaml", Some(myctx_core::types::PreviewKind::Text))]
 #[case::rejects_svg(true, "image/svg+xml", None)]
 #[case::rejects_html(true, "text/html", None)]
 #[case::rejects_octet(true, "application/octet-stream", None)]
@@ -360,7 +364,7 @@ fn classify_file_for_ui_hides_blob_uri_and_keeps_external_refs() {
 fn classify_preview_kind_cases(
     #[case] downloadable: bool,
     #[case] mime: &str,
-    #[case] expected: Option<&'static str>,
+    #[case] expected: Option<myctx_core::types::PreviewKind>,
 ) {
     assert_eq!(classify_preview_kind(downloadable, mime), expected);
 }

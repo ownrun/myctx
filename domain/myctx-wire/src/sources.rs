@@ -3,8 +3,12 @@ use std::fmt;
 use jiff::Timestamp;
 use jiff::civil::Date;
 use myctx_types::ExternalKey;
+pub use myctx_types::{
+    EmailImportStatus as EmailImportStatusWire, ImapTlsMode as ImapTlsModeWire,
+    ImportEmailStatus as ImportEmailStatusWire, SourceKind as SourceKindWire,
+    SyncMode as SyncModeWire,
+};
 use serde::{Deserialize, Deserializer, Serialize};
-use strum::{AsRefStr, Display, EnumString, IntoStaticStr, VariantArray};
 use uuid::Uuid;
 use zeroize::{Zeroize, ZeroizeOnDrop};
 
@@ -41,152 +45,6 @@ where
         .map(Some)
         .map_err(|_not_a_date| serde::de::Error::custom("expected ISO date YYYY-MM-DD"))
 }
-
-#[derive(
-    Debug,
-    Clone,
-    Copy,
-    PartialEq,
-    Eq,
-    Hash,
-    Default,
-    Serialize,
-    Deserialize,
-    AsRefStr,
-    IntoStaticStr,
-    Display,
-    EnumString,
-    VariantArray,
-)]
-#[serde(rename_all = "lowercase")]
-#[strum(serialize_all = "lowercase")]
-pub enum SourceKindWire {
-    #[default]
-    Imap,
-    Paperless,
-}
-
-impl SourceKindWire {
-    pub fn as_str(self) -> &'static str {
-        self.into()
-    }
-}
-
-#[derive(
-    Debug,
-    Clone,
-    Copy,
-    PartialEq,
-    Eq,
-    Default,
-    Serialize,
-    Deserialize,
-    AsRefStr,
-    IntoStaticStr,
-    Display,
-    EnumString,
-    VariantArray,
-)]
-#[serde(rename_all = "lowercase")]
-#[strum(serialize_all = "lowercase")]
-pub enum ImapTlsModeWire {
-    #[default]
-    Implicit,
-    StartTls,
-}
-
-impl ImapTlsModeWire {
-    pub fn as_str(self) -> &'static str {
-        self.into()
-    }
-}
-
-#[derive(
-    Debug,
-    Clone,
-    Copy,
-    PartialEq,
-    Eq,
-    Default,
-    Serialize,
-    Deserialize,
-    AsRefStr,
-    IntoStaticStr,
-    Display,
-    EnumString,
-    VariantArray,
-)]
-#[serde(rename_all = "snake_case")]
-#[strum(serialize_all = "snake_case")]
-pub enum SyncModeWire {
-    Manual,
-    #[default]
-    Auto,
-}
-
-impl SyncModeWire {
-    pub fn as_str(self) -> &'static str {
-        self.into()
-    }
-}
-
-#[derive(
-    Debug,
-    Clone,
-    Copy,
-    PartialEq,
-    Eq,
-    Serialize,
-    Deserialize,
-    AsRefStr,
-    IntoStaticStr,
-    Display,
-    EnumString,
-    VariantArray,
-)]
-#[serde(rename_all = "snake_case")]
-#[strum(serialize_all = "snake_case")]
-pub enum EmailImportStatusWire {
-    New,
-    Imported,
-    Archived,
-    Dismissed,
-}
-
-impl EmailImportStatusWire {
-    pub fn as_str(self) -> &'static str {
-        self.into()
-    }
-}
-
-#[derive(
-    Debug,
-    Clone,
-    Copy,
-    PartialEq,
-    Eq,
-    Serialize,
-    Deserialize,
-    AsRefStr,
-    IntoStaticStr,
-    Display,
-    EnumString,
-    VariantArray,
-)]
-#[serde(rename_all = "snake_case")]
-#[strum(serialize_all = "snake_case")]
-pub enum ImportEmailStatusWire {
-    Created,
-    Existing,
-    ArchivedSkip,
-}
-
-impl ImportEmailStatusWire {
-    pub fn as_str(self) -> &'static str {
-        self.into()
-    }
-}
-
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ThreadMessageInput {
@@ -198,14 +56,16 @@ pub struct ThreadMessageInput {
 #[derive(Clone, Serialize, Deserialize, Zeroize, ZeroizeOnDrop)]
 pub struct SourcePayload {
     #[serde(default)]
-    pub kind: Option<String>,
+    #[zeroize(skip)]
+    pub kind: Option<SourceKindWire>,
     pub name: String,
     #[serde(default)]
     pub host: String,
     #[serde(default = "default_imap_port")]
     pub port: u16,
     #[serde(default)]
-    pub tls_mode: String,
+    #[zeroize(skip)]
+    pub tls_mode: ImapTlsModeWire,
     #[serde(default)]
     pub username: String,
     #[serde(default)]
@@ -225,7 +85,8 @@ pub struct SourcePayload {
     #[serde(default)]
     pub poll_interval_secs: Option<u64>,
     #[serde(default)]
-    pub sync_mode: Option<String>,
+    #[zeroize(skip)]
+    pub sync_mode: Option<SyncModeWire>,
     #[serde(default = "default_true")]
     pub enabled: bool,
     #[serde(default)]
@@ -245,7 +106,7 @@ impl Default for SourcePayload {
             name: String::new(),
             host: String::new(),
             port: default_imap_port(),
-            tls_mode: ImapTlsModeWire::Implicit.as_str().to_string(),
+            tls_mode: ImapTlsModeWire::Implicit,
             username: String::new(),
             password: String::new(),
             folders: Vec::new(),
@@ -392,7 +253,7 @@ pub struct EmailFeedPayload {
     #[serde(default)]
     pub source_id: Option<Uuid>,
     #[serde(default)]
-    pub kind: Option<String>,
+    pub kind: Option<SourceKindWire>,
     #[serde(default)]
     pub folder: Option<String>,
     #[serde(default)]

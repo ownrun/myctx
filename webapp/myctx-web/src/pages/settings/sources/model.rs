@@ -539,11 +539,11 @@ pub fn build_imap_payload(input: &ImapFormInput) -> Result<SourcePayload, Source
     let sender_rules_text = serialize_rule_rows(&input.rules);
 
     let mut payload = SourcePayload::default();
-    payload.kind = Some(SourceKindWire::Imap.as_str().to_string());
+    payload.kind = Some(SourceKindWire::Imap);
     payload.name = name;
     payload.host = host.to_string();
     payload.port = port;
-    payload.tls_mode = input.tls_mode.as_str().to_string();
+    payload.tls_mode = input.tls_mode;
     payload.username = username.to_string();
     payload.password = input.password.clone();
     payload.folders = folders;
@@ -553,7 +553,7 @@ pub fn build_imap_payload(input: &ImapFormInput) -> Result<SourcePayload, Source
     payload.save_attachments = input.save_attachments;
     payload.max_initial_messages = Some(max_initial);
     payload.poll_interval_secs = Some(poll_interval);
-    payload.sync_mode = Some(input.sync_mode.as_str().to_string());
+    payload.sync_mode = Some(input.sync_mode);
     payload.enabled = input.enabled;
     Ok(payload)
 }
@@ -614,14 +614,14 @@ pub fn build_paperless_payload(
     }
 
     let mut payload = SourcePayload::default();
-    payload.kind = Some(SourceKindWire::Paperless.as_str().to_string());
+    payload.kind = Some(SourceKindWire::Paperless);
     payload.name = name;
     payload.base_url = base_url;
     payload.api_token = api_token.to_string();
     payload.default_tags = parse_csv_list(&input.default_tags_csv, true);
     payload.include_tags = parse_csv_list(&input.include_tags_csv, true);
     payload.save_pdf = input.save_pdf;
-    payload.sync_mode = Some(SyncModeWire::Manual.as_str().to_string());
+    payload.sync_mode = Some(SyncModeWire::Manual);
     payload.enabled = input.enabled;
     Ok(payload)
 }

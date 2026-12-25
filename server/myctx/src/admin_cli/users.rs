@@ -697,7 +697,9 @@ pub async fn enable_user(pool: &PgPool, raw_user: &str) -> Result<()> {
 fn decode_source_row(row: &sqlx::postgres::PgRow) -> Result<SourceRecord> {
     let owner_user_id = UserId::from_non_nil(row.get::<Uuid, _>("owner_user_id"))?;
     let raw_kind: String = row.get("kind");
-    let kind = SourceKind::parse(&raw_kind).map_err(|e| anyhow::anyhow!("{e}"))?;
+    let kind = raw_kind
+        .parse::<SourceKind>()
+        .map_err(|e| anyhow::anyhow!("{e}"))?;
     let raw_key_version: i16 = row.get("key_version");
     let key_version = CredentialKeyVersion::try_from(raw_key_version)?;
     let config_val: serde_json::Value = row.get("config");

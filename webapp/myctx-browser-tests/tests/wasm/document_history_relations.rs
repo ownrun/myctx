@@ -232,7 +232,7 @@ async fn relations_panel_preloads_candidates_creates_custom_link_and_unlinks_wit
                     created_links_route.fetch_add(1, Ordering::AcqRel);
                     let mut guard = links_route.lock().await;
                     *guard = vec![ContentDocumentLinkView {
-                        direction: "outgoing".to_string(),
+                        direction: myctx_wire::content::DocumentLinkDirection::Outgoing,
                         relation: "custom_dossier".to_string(),
                         note: "Warranty".to_string(),
                         created_by: "alice".to_string(),
