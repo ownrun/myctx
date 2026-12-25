@@ -83,7 +83,7 @@ CREATE INDEX idx_mcp_auth_audit_log_secret_reads
     ON mcp.auth_audit_log ((coalesce(details->>'document_id', details->>'item_id')), occurred_at DESC) WHERE action = 'secret.read';
 
 CREATE FUNCTION vault.secret_reads(p_document uuid, p_console text)
-    RETURNS TABLE(read_at timestamptz, person text, target text, is_file boolean, agent text)
+    RETURNS TABLE(read_at timestamptz, person text, keys text[], filename text, in_console boolean, agent_id text, agent_name text)
     LANGUAGE sql STABLE SECURITY DEFINER
     SET search_path TO 'pg_catalog', 'pg_temp'
     AS $$
@@ -97,14 +97,14 @@ CREATE FUNCTION vault.secret_reads(p_document uuid, p_console text)
     (SELECT l.changed_at, coalesce((
          SELECT u.username FROM context.audit_log h JOIN context.users u ON u.id = (h.new_data->>'user_id')::uuid
          WHERE h.document_id IS NULL AND h.table_name = 'context.users' AND h.new_data->>'username' = l.changed_by
-           AND h.changed_at <= l.changed_at ORDER BY h.changed_at DESC LIMIT 1), l.changed_by), array_to_string(l.changed_fields,', '), false, NULL::text
+           AND h.changed_at <= l.changed_at ORDER BY h.changed_at DESC LIMIT 1), l.changed_by), l.changed_fields, NULL::text, true, NULL::text, NULL::text
      FROM me JOIN context.audit_log l ON l.changed_at >= me.since
      WHERE l.document_id = p_document AND l.table_name = 'vault.secrets' AND l.action = 'READ'
        AND l.actor_app = p_console
      ORDER BY l.changed_at DESC LIMIT 50)
     UNION ALL
-    (SELECT e.occurred_at, u.username, coalesce(e.details->>'key',f.filename,'Removed file'),
-       e.details->>'file_id' IS NOT NULL, coalesce(g.default_name, CASE WHEN e.details->>'agent_id' IS NULL THEN 'Unidentified app' ELSE 'Removed agent' END)
+    (SELECT e.occurred_at, u.username, CASE WHEN e.details->>'file_id' IS NULL THEN ARRAY[e.details->>'key'] END,
+       f.filename, false, e.details->>'agent_id', g.default_name
      FROM me JOIN mcp.auth_audit_log e ON e.occurred_at >= me.since
      JOIN context.users u ON u.id = e.user_id
      LEFT JOIN vault.agents g ON g.user_id = e.user_id AND g.agent_id = e.details->>'agent_id'
@@ -112,7 +112,7 @@ CREATE FUNCTION vault.secret_reads(p_document uuid, p_console text)
      WHERE e.action = 'secret.read' AND coalesce(e.details->>'document_id', e.details->>'item_id') = p_document::text
        AND NOT EXISTS (SELECT FROM mcp.approval_audit_corrections c WHERE c.event_id = e.id)
      ORDER BY e.occurred_at DESC LIMIT 50)
-  ) reads(read_at,person,target,is_file,agent) ORDER BY read_at DESC LIMIT 50
+  ) reads(read_at,person,keys,filename,in_console,agent_id,agent_name) ORDER BY read_at DESC LIMIT 50
 $$;
 
 ALTER FUNCTION context.grant_static_roles() RENAME TO grant_roles_before_secret_visibility;

@@ -8,10 +8,11 @@ use myctx_browser_tests::fixtures::{
     secret_reveal_response, signed_in_secrets_me, vault_overview,
 };
 use myctx_browser_tests::{NameMatch, RouteAction, WasmTestEnv};
+use myctx_types::{AgentName, SecretFieldKey, Username};
 use myctx_wire::circles::CirclesListResponse;
 use myctx_wire::content::{
-    PutSecretRequest, PutSecretResponse, SecretReadView, SecretRevealRequest, SecretVersionSummary,
-    SecretVersionsResponse,
+    PutSecretRequest, PutSecretResponse, SecretReadTarget, SecretReadView, SecretReader,
+    SecretRevealRequest, SecretVersionSummary, SecretVersionsResponse,
 };
 use serde_json::json;
 use tokio::sync::{Mutex, watch};
@@ -220,19 +221,23 @@ async fn secret_panel_auto_loads_versions_and_restores_v1_behind_confirm_modal()
     )
     .await?;
 
+    let read_at = "2026-12-20T12:00:00Z".parse()?;
+    let person = Username::try_new("bob")?;
+    let key = SecretFieldKey::try_new("pin")?;
+    let agent = AgentName::try_new("Console")?;
     let reads_loaded = Arc::new(AtomicUsize::new(0));
     let reads_route = Arc::clone(&reads_loaded);
     page.route(
         format!("**/api/content/documents/{doc_id}/secret/reads"),
         move |_| {
             reads_route.fetch_add(1, Ordering::AcqRel);
+            let (person, key, agent) = (person.clone(), key.clone(), agent.clone());
             async move {
                 RouteAction::json(vec![SecretReadView {
-                    read_at: "2026-12-20T12:00:00Z".to_string(),
-                    person: "bob".to_string(),
-                    target: "pin".to_string(),
-                    is_file: false,
-                    agent: Some("Console".to_string()),
+                    read_at,
+                    person,
+                    target: SecretReadTarget::Fields(vec![key]),
+                    reader: SecretReader::Agent(agent),
                 }])
             }
         },

@@ -46,8 +46,8 @@ BEGIN
   IF EXISTS (SELECT FROM vault.secret_reads(v_doc, 'console')) THEN RAISE EXCEPTION 'FAIL: a stranger saw the reads'; END IF;
   PERFORM set_config('myctx.user_id', v_mom::text, true);
   SELECT * INTO v_reads FROM vault.secret_reads(v_doc, 'console');
-  IF (v_reads.person, v_reads.target, v_reads.is_file, v_reads.agent)
-     IS DISTINCT FROM ('v_dad'::text, 'codes.txt'::text, true, 'Helper'::text) THEN
+  IF (v_reads.person, v_reads.keys, v_reads.filename, v_reads.in_console, v_reads.agent_name)
+     IS DISTINCT FROM ('v_dad'::text, NULL::text[], 'codes.txt'::text, false, 'Helper'::text) THEN
     RAISE EXCEPTION 'FAIL: the owner saw %', v_reads;
   END IF;
   -- Agents never see the reads and cannot change the setting.
@@ -104,10 +104,10 @@ BEGIN
             jsonb_build_object('item_id', v_doc, 'agent_id', 'gone', 'key', 'old'));
   SET LOCAL ROLE myctx_vault;
   PERFORM set_config('myctx.user_id', v_mom::text, true);
-  SELECT * INTO v_reads FROM vault.secret_reads(v_doc, 'console') WHERE target = 'pin';
+  SELECT * INTO v_reads FROM vault.secret_reads(v_doc, 'console') WHERE keys = ARRAY['pin'];
   IF v_reads.person IS DISTINCT FROM 'v_father' THEN RAISE EXCEPTION 'FAIL: read shown under a reused name: %', v_reads; END IF;
-  SELECT * INTO v_reads FROM vault.secret_reads(v_doc, 'console') WHERE target = 'old';
-  IF v_reads.agent IS DISTINCT FROM 'Removed agent' THEN RAISE EXCEPTION 'FAIL: old entry: %', v_reads; END IF;
+  SELECT * INTO v_reads FROM vault.secret_reads(v_doc, 'console') WHERE keys = ARRAY['old'];
+  IF (v_reads.agent_id, v_reads.agent_name) IS DISTINCT FROM ('gone'::text, NULL::text) THEN RAISE EXCEPTION 'FAIL: old entry: %', v_reads; END IF;
   RESET ROLE;
 
   RAISE NOTICE 'PASS: 38_secret_visibility.sql';

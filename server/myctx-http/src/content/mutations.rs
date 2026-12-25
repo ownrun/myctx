@@ -8,18 +8,20 @@ use axum::extract::rejection::JsonRejection;
 use axum::extract::{Path, Query, State};
 use axum::http::StatusCode;
 use axum::routing::{get, post, put};
+use myctx_core::error::AppError;
 use myctx_core::format_ts;
-use myctx_core::validated::SecretFieldKey;
+use myctx_core::validated::{AgentName, SecretFieldKey, UploadFilename, Username};
 use myctx_oauth::WebSessionUser;
 use myctx_store::agents;
 use myctx_store::documents as documents_domain;
 use myctx_store::format_opt_ts;
 use myctx_store::secrets::{
-    self as secrets_domain, MAX_SECRET_DATA_BYTES, MAX_SECRET_KEYS, RevokeScope, UpsertSecretParams,
+    self as secrets_domain, MAX_SECRET_DATA_BYTES, MAX_SECRET_KEYS, RevokeScope, SecretRead,
+    UpsertSecretParams,
 };
 use myctx_wire::OkResponse;
 use myctx_wire::agents::NewAgentDefaults;
-use myctx_wire::content::DocumentLinkDirection;
+use myctx_wire::content::{DocumentLinkDirection, SecretReadTarget, SecretReadView, SecretReader};
 use serde::Deserialize;
 use uuid::Uuid;
 
@@ -384,9 +386,51 @@ async fn get_api_content_document_secret_reads(
     require_secrets_enabled(&state, "Vault secrets are disabled on this server.")?;
     let document_id = parse_document_id(&raw_id)?;
     let ctx = state.read_tx(session.user_id);
-    Ok(no_cache_json(
-        &secrets_domain::secret_reads(&state.pools, &ctx, document_id).await?,
-    ))
+    let reads = secrets_domain::secret_reads(&state.pools, &ctx, document_id)
+        .await?
+        .into_iter()
+        .map(secret_read_view)
+        .collect::<Result<Vec<_>, AppError>>()?;
+    Ok(no_cache_json(&reads))
+}
+
+fn secret_read_view(read: SecretRead) -> Result<SecretReadView, AppError> {
+    let target = match read.keys {
+        // A name from before validation must not hide the other reads.
+        Some(keys) => SecretReadTarget::Fields(
+            keys.into_iter()
+                .filter_map(|key| {
+                    SecretFieldKey::try_new(key)
+                        .inspect_err(|error| {
+                            tracing::warn!(%error, "secret read has an invalid field name");
+                        })
+                        .ok()
+                })
+                .collect(),
+        ),
+        None => SecretReadTarget::File(
+            read.filename
+                .as_deref()
+                .and_then(UploadFilename::sanitize_truncated)
+                .map(UploadFilename::try_new)
+                .transpose()
+                .map_err(|error| AppError::Internal(error.into()))?,
+        ),
+    };
+    let reader = match (read.in_console, read.agent_name, read.agent_id) {
+        (true, ..) => SecretReader::Console,
+        (false, Some(name), _) => SecretReader::Agent(
+            AgentName::try_new(name).map_err(|error| AppError::Internal(error.into()))?,
+        ),
+        (false, None, Some(_)) => SecretReader::RemovedAgent,
+        (false, None, None) => SecretReader::UnidentifiedApp,
+    };
+    Ok(SecretReadView {
+        read_at: read.read_at,
+        person: Username::try_new(read.person).map_err(|error| AppError::Internal(error.into()))?,
+        target,
+        reader,
+    })
 }
 
 async fn put_api_content_document_secret(

@@ -74,11 +74,10 @@ pub async fn requests_and_reads(env: &TestServer) -> Result<()> {
     let reads = reads.as_array().context("reads")?;
     assert_eq!(reads.len(), 2, "each read appears once: {reads:?}");
     assert_eq!(reads[0]["person"], env.alice_role);
-    assert_eq!(reads[0]["agent"], Value::Null);
+    assert_eq!(reads[0]["reader"], "console");
     assert_eq!(reads[1]["person"], env.bob_role);
-    assert_eq!(reads[1]["target"], "pin");
-    assert_eq!(reads[1]["is_file"], false);
-    assert!(reads[1]["agent"].is_string(), "{reads:?}");
+    assert_eq!(reads[1]["target"], json!({ "fields": ["pin"] }));
+    assert!(reads[1]["reader"]["agent"].is_string(), "{reads:?}");
     assert!(!json!(reads).to_string().contains("4821"));
     bob.expect_err(
         Method::GET,

@@ -4,7 +4,7 @@ use leptos::prelude::*;
 use leptos::task::spawn_local;
 use myctx_http_client::{ApiClientError, ConsoleApi};
 use myctx_ui::{AliveGuard, FlashError, LoadingBox, SectionHead, format_relative_past};
-use myctx_wire::content::SecretReadView;
+use myctx_wire::content::{SecretReadTarget, SecretReadView, SecretReader};
 use uuid::Uuid;
 
 /// Shows a document's owner who read its secrets.
@@ -53,19 +53,31 @@ pub(super) fn SecretReads(
                 Some(Ok(rows)) => view! {
                     <div class="flush-list">
                         {rows.into_iter().map(|row| {
-                            let when = format_relative_past(Some(&row.read_at), &row.read_at);
-                            // An app can call itself "Console".
-                            let (through, agent) = row.agent.map_or(("Console", String::new()), |name| ("Agent: ", name));
-                            let target = if row.is_file { format!("File: {}", row.target) } else { row.target };
+                            let when = row.read_at.to_string();
+                            let ago = format_relative_past(Some(&when), &when);
+                            let (through, agent) = match row.reader {
+                                SecretReader::Console => ("Console", String::new()),
+                                SecretReader::Agent(name) => ("Agent: ", name.into_inner()),
+                                SecretReader::RemovedAgent => ("Removed agent", String::new()),
+                                SecretReader::UnidentifiedApp => ("Unidentified app", String::new()),
+                            };
+                            let target = match row.target {
+                                SecretReadTarget::Fields(keys) if keys.is_empty() => "Unknown field".to_string(),
+                                SecretReadTarget::Fields(keys) => {
+                                    keys.iter().map(|key| key.as_str()).collect::<Vec<_>>().join(", ")
+                                }
+                                SecretReadTarget::File(Some(name)) => format!("File: {name}"),
+                                SecretReadTarget::File(None) => "Removed file".to_string(),
+                            };
                             view! {
                                 <div class="flush-row">
                                     <div class="row-main">
                                         <div class="row-title-line">
-                                            <span class="row-title"><bdi>{row.person}</bdi></span>
+                                            <span class="row-title"><bdi>{row.person.into_inner()}</bdi></span>
                                             <code class="mono-wrap"><bdi>{target}</bdi></code>
                                         </div>
-                                        <div class="row-sub tabular" title=row.read_at>
-                                            {format!("{when} \u{00B7} {through}")}<bdi>{agent}</bdi>
+                                        <div class="row-sub tabular" title=when>
+                                            {format!("{ago} \u{00B7} {through}")}<bdi>{agent}</bdi>
                                         </div>
                                     </div>
                                 </div>

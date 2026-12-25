@@ -373,12 +373,23 @@ pub async fn list_secret_versions(
         .await
 }
 
+pub struct SecretRead {
+    pub read_at: Timestamp,
+    pub person: String,
+    /// Missing for a file.
+    pub keys: Option<Vec<String>>,
+    pub filename: Option<String>,
+    pub in_console: bool,
+    pub agent_id: Option<String>,
+    pub agent_name: Option<String>,
+}
+
 /// List who read the document's secrets. Only its owners may see this.
 pub async fn secret_reads(
     pools: &DbPools,
     ctx: &TxContext,
     document_id: Uuid,
-) -> Result<Vec<Value>, AppError> {
+) -> Result<Vec<SecretRead>, AppError> {
     pools
         .with_user_tx(ctx, move |tx| {
             Box::pin(async move {
@@ -396,12 +407,23 @@ pub async fn secret_reads(
                         McpErrorCode::OwnerAccessRequired,
                         "Only a document owner can see who read its secrets.",
                     )),
-                    _ => sqlx::query_scalar("SELECT to_jsonb(r) FROM vault.secret_reads($1,$2) r")
+                    _ => Ok(sqlx::query("SELECT * FROM vault.secret_reads($1,$2)")
                         .bind(document_id)
                         .bind(AUDIT_ACTOR_UI)
                         .fetch_all(&mut **tx)
                         .await
-                        .map_err(AppError::from_sqlx),
+                        .map_err(AppError::from_sqlx)?
+                        .into_iter()
+                        .map(|row| SecretRead {
+                            read_at: row.timestamp("read_at"),
+                            person: row.get("person"),
+                            keys: row.get("keys"),
+                            filename: row.get("filename"),
+                            in_console: row.get("in_console"),
+                            agent_id: row.get("agent_id"),
+                            agent_name: row.get("agent_name"),
+                        })
+                        .collect()),
                 }
             })
         })

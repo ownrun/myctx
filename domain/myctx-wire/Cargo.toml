@@ -6,6 +6,7 @@ license = { workspace = true }
 description = "Portable JSON wire request, response, and error contracts shared between the myctx server and web console"
 
 [dependencies]
+jiff = { workspace = true }
 myctx-types = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
